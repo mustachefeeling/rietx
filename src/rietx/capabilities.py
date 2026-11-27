@@ -464,10 +464,11 @@ _RADIATION_NOTES: dict[str, tuple[str, str]] = {
                     "exponential profile, the bank's own d⁴·sinθ Lorentz "
                     "factor, the incident spectrum and the channel width per "
                     "channel. Rietveld refinement of one bank against a "
-                    "structure, with the phase's own size and microstrain; "
-                    "JointRefinement fits several banks, or a bank beside a "
-                    "constant-wavelength scan, as one residual. Le Bail and "
-                    "Pawley extraction on a bank are not written"),
+                    "structure, with the phase's own size and microstrain "
+                    "and a magnetic moment stated by its magnetic space "
+                    "group; JointRefinement fits several banks, or a bank "
+                    "beside a constant-wavelength scan, as one residual. Le "
+                    "Bail and Pawley extraction on a bank are not written"),
 }
 
 
