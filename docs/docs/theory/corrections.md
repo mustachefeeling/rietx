@@ -366,7 +366,17 @@ absorption as an intensity trend in $\lambda$, and the manual gives the
 refined factor that job: "The lack of an absorption correction is compensated
 largely by the refinement of the sample absorption factor" {cite}`larson2004`.
 The refined $A_B$ is then an effective factor of the histogram, not the
-specimen's $\mu R/\lambda$. It correlates with $B_{\text{iso}}$ and with site
+specimen's $\mu R/\lambda$. Its sign can be either. The normalised data carry
+the net factor $A_{\text{specimen}}/A_{\text{V}}$, and $1/A_{\text{V}}$ rises
+with $\lambda$, so a weakly absorbing specimen over an uncorrected vanadium
+needs a negative $A_B$. The field therefore has no lower bound, and the
+report calls a negative value a net factor rather than a specimen's
+$\mu R/\lambda$; $\mu R = A_B\lambda$ is then outside the Rouse fit's domain
+and the cylinder factor is evaluated as an extrapolation. The
+incident-spectrum coefficients are a second smooth function of $\lambda$ and
+partly degenerate with $A_B$, so freeing them beside it widens its esd; read
+it against a fit that holds them.
+It correlates with $B_{\text{iso}}$ and with site
 occupancies, which is why leaving a real one out biases both. A radius and
 the factor together are refused: they are two sources of one $\mu R$.
 

@@ -38,6 +38,7 @@ from tests.test_tof_corrections import (
     TOF_LO,
     _d_of,
     _generated,
+    _spectrum,
     bank,
     blank_pattern,
     silicon,
@@ -252,6 +253,9 @@ def test_a_known_factor_is_recovered_and_leaving_it_out_leaves_the_long_d_defici
     said = [d for d in with_it.diagnostics if d.code == "SPECIMEN_ABSORPTION_TOF"]
     assert len(said) == 1 and said[0].where == [PATH]
     assert f"{ab.value:.4g}" in said[0].message
+    # a positive factor is not called a net factor: the arm the negative
+    # test's wording assertion needs in order to mean anything
+    assert "net factor" not in said[0].message
     # µR at both window ends, for the refined A_B (not the starting 0): the
     # same pair a model compiled at the refined value carries
     lo, hi = compile_tof_model(silicon(), ab_bank(ab.value), data).mu_r_range
@@ -265,6 +269,100 @@ def test_a_known_factor_is_recovered_and_leaving_it_out_leaves_the_long_d_defici
     assert _long_d_ratio(without) < 0.95
     assert abs(b_without.value - BISO_GEN) > 10.0 * b_without.stderr
     assert "SPECIMEN_ABSORPTION_TOF" not in [d.code for d in without.diagnostics]
+
+
+#: Å⁻¹.  A net factor of the size a weakly absorbing specimen over an
+#: uncorrected vanadium rod gives (the #1867 review's Si-against-V estimate,
+#: about −0.06): µR = A_B·λ then runs about −0.05 to −0.32 over the bank.
+AB_NET = -0.06
+
+
+def test_a_negative_factor_is_recovered_off_any_bound_and_called_a_net_factor():
+    """The field has no lower bound, and a negative refined value says what it is.
+
+    An uncorrected vanadium normalisation puts 1/A_V(λ), which rises with λ,
+    into the data, so the net factor A_specimen/A_V can need A_B < 0 (the
+    #1867 review).  Generated at A_B = −0.06 and refitted from 0: the value
+    comes back within three esds and off any bound (a floor at 0 would leave
+    it sitting there, ``FLOOR_HIT``), and the info line calls it a net factor
+    and not a specimen's µR/λ, with advice to match.  The positive recovery
+    test above asserts the wording is absent there, so this cannot pass on a
+    message that always says it.
+    """
+    data = _generated(silicon(BISO_GEN), ab_bank(AB_NET), seed=SEED)
+    table = ParameterTable(silicon(), ab_bank(0.0))
+    assert next(e for e in table.entries if e.path == PATH).lo == -np.inf
+
+    result = _fit(data, with_factor=True)
+    ab = {p.path: p for p in result.parameters}[PATH]
+    assert ab.stderr is not None
+    assert abs(ab.value - AB_NET) < 3.0 * ab.stderr
+    assert ab.at_bound is False
+    codes = [d.code for d in result.diagnostics]
+    assert "FLOOR_HIT" not in codes and "BOUND_HIT" not in codes
+
+    said = [d for d in result.diagnostics if d.code == "SPECIMEN_ABSORPTION_TOF"]
+    assert len(said) == 1 and said[0].where == [PATH]
+    assert "net factor and not a specimen's µR/λ" in said[0].message
+    assert "Rouse fit's domain" in said[0].message
+    assert said[0].suggestion.startswith("quote A_B as a net factor")
+    # µR < 0 is below the domain, not past its top: the long-λ warning is
+    # about µR > CYLINDER_MU_R_MAX and stays silent
+    lo, hi = compile_tof_model(silicon(), ab_bank(ab.value), data).mu_r_range
+    assert hi < lo < 0.0
+    assert "ABSORPTION_MU_R_OUT_OF_RANGE" not in codes
+
+
+def _spectrum_bank(value: float):
+    ins = bank(spectrum=_spectrum())
+    ins.geometry.mu_r_per_angstrom = P(value=value)
+    return ins
+
+
+def test_freeing_the_incident_spectrum_beside_the_factor_widens_its_esd():
+    """Two smooth functions of λ in one fit: what the result reports then.
+
+    The incident-spectrum coefficients are held by default; a caller who frees
+    them beside A_B has the moderator's shape and the absorption factor both
+    acting on the intensity along the bank (the #1867 review's request).
+    Generated with the synthetic type-1 spectrum and A_B = 0.10, refitted from
+    A_B = 0 twice on the same pattern: spectrum held, then P1-P5 (the constant
+    and the first two amplitude/rate pairs) freed beside A_B and Biso.
+
+    What is pinned is the shape the answer takes, not a landing: both fits put
+    A_B and Biso within three esds of where they were generated, and the
+    freed fit's A_B esd is more than ten times the held fit's (135× when this
+    was written), so the covariance with the spectrum is carried in the esd
+    rather than hidden.  The pair warnings are not asserted: with five
+    coefficients free they name spectrum-spectrum pairs, and the shared
+    direction between A_B and the spectrum spans several columns, which a
+    pairwise ρ does not see.
+    """
+    data = _generated(silicon(BISO_GEN), _spectrum_bank(AB_GEN), seed=SEED)
+    spectrum = [f"instrument.source.incident_spectrum.p{i}" for i in range(1, 6)]
+
+    def fit(free_spectrum: bool):
+        late = ["phases.*.cell.a", "phases.*.atoms.*.biso", PATH]
+        if free_spectrum:
+            late += spectrum
+        plan = rx.RefinementPlan(stages=[
+            rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.c*"]),
+            rx.Stage("late", late),
+        ])
+        plan.intermediate_ftol = None
+        result = rx.Refinement(silicon(1.0), _spectrum_bank(0.0),
+                               history=False).fit(data, plan=plan)
+        return {p.path: p for p in result.parameters}
+
+    held, freed = fit(False), fit(True)
+    assert not [p for p in spectrum if p in held]
+    assert all(freed[p].stderr is not None for p in spectrum)
+    for rows in (held, freed):
+        ab, biso = rows[PATH], rows["phases.0.atoms.0.biso"]
+        assert ab.stderr is not None and biso.stderr is not None
+        assert abs(ab.value - AB_GEN) < 3.0 * ab.stderr
+        assert abs(biso.value - BISO_GEN) < 3.0 * biso.stderr
+    assert freed[PATH].stderr > 10.0 * held[PATH].stderr
 
 
 # ----------------------------------------------------------- the misuses

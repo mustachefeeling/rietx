@@ -415,11 +415,14 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
             "Declare it instead of `capillary_radius_mm`, never beside it. A bank "
             "normalised by a vanadium spectrum that was not corrected for absorption "
             "carries that absorption too, and A_B takes it up, so it is then an "
-            "effective factor of the histogram rather than the specimen's µR/λ. Free "
-            "it with Biso and read their correlation."
+            "effective factor of the histogram rather than the specimen's µR/λ. "
+            "It has no lower bound: an uncorrected vanadium puts 1/A_V(λ), which "
+            "rises with λ, into the data, so the net factor A_specimen/A_V can need "
+            "a negative A_B, and the report then calls it a net factor. Free it "
+            "with Biso and read their correlation."
         ),
         unit="Å⁻¹", default="None (off)",
-        typical="0-0.3 Å⁻¹; 0 is no absorption",
+        typical="0-0.3 Å⁻¹ for a specimen; 0 is no absorption; negative is a net factor",
         anchor="theory/corrections.html#the-sample-absorption-factor-of-a-time-of-flight-bank",
     ),
     # Surface roughness is an opt-in Bragg-Brentano block and the two models

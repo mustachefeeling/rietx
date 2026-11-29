@@ -140,17 +140,30 @@ def _tof_absorption_diagnostics(model, values: dict[str, float] | None = None
                      f"{lo:.3f} to {hi:.3f} across the fitted window, "
                      f"through the Rouse et al. (1970) cylinder factor"
                      + ("" if a_b >= 0.0 else
-                        f". A_B is negative, so µR is outside the Rouse "
-                        f"fit's domain (0 <= µR <= {CYLINDER_MU_R_MAX:g}) and "
-                        f"the factor is not a specimen absorption: it is "
-                        f"carrying some other intensity trend with λ")),
-            suggestion=("read A_B with its esd in the parameter table. It is "
-                        "the specimen's µR/λ only when the normalising "
-                        "vanadium spectrum was itself corrected for "
-                        "absorption; otherwise it is an effective factor of "
-                        "the histogram (the manual's 'compensated largely'). "
-                        "It correlates with Biso and with occupancies, so read "
-                        "their correlation before quoting either"))]
+                        f". A_B is negative, so it is a net factor and not a "
+                        f"specimen's µR/λ: an intensity that rises with λ, "
+                        f"which is what the ratio A_specimen/A_vanadium does "
+                        f"when the normalising vanadium spectrum was not "
+                        f"corrected for absorption. µR = A_B·λ is then "
+                        f"outside the Rouse fit's domain (0 <= µR <= "
+                        f"{CYLINDER_MU_R_MAX:g}), where the cylinder factor "
+                        f"is an extrapolation")),
+            suggestion=(("read A_B with its esd in the parameter table. It is "
+                         "the specimen's µR/λ only when the normalising "
+                         "vanadium spectrum was itself corrected for "
+                         "absorption; otherwise it is an effective factor of "
+                         "the histogram (the manual's 'compensated largely'). "
+                         "It correlates with Biso and with occupancies, so read "
+                         "their correlation before quoting either")
+                        if a_b >= 0.0 else
+                        ("quote A_B as a net factor of the normalisation, never "
+                         "as the specimen's µR/λ. To separate the two, correct "
+                         "the vanadium spectrum for its own absorption in the "
+                         "reduction and refit; A_B then measures the specimen "
+                         "together with whatever else sits in its beam and not "
+                         "the vanadium's. It correlates with Biso and with "
+                         "occupancies, so read their correlation before "
+                         "quoting either")))]
     else:
         where = ["instrument.geometry.capillary_radius_mm"]
         out = [Diagnostic(
