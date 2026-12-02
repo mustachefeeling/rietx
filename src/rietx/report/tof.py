@@ -13,7 +13,11 @@ refinement page.  Two kinds:
   channel width W(T), applied on a bank declared ``"counts"``
   (``TOF_CHANNEL_WIDTH_APPLIED``); an undeclared basis never reaches here,
   being refused at the fit's door
-  (:func:`~rietx.schemas.pattern.require_intensity_basis`).
+  (:func:`~rietx.schemas.pattern.require_intensity_basis`).  The declared
+  incident spectrum, the other factor of the same relation
+  (``TOF_INCIDENT_SPECTRUM_APPLIED``, with the
+  ``TOF_INCIDENT_SPECTRUM_EXTRAPOLATED`` warning where the fitted window
+  leaves the range the spectrum was fitted over).
 * **A "did not run here" line.**  ``BACKGROUND_PEAK_WIDTH_UNAVAILABLE`` says
   at info level that the constant-wavelength hump-width guard abstained on a
   bank that declares a hump, so an unrun check never reads as a clean one.
@@ -27,6 +31,8 @@ imports this module.
 """
 
 from __future__ import annotations
+
+import numpy as np
 
 from ..model.absorption import CYLINDER_MU_R_MAX
 from ..schemas.common import Diagnostic
@@ -177,3 +183,87 @@ def _tof_intensity_basis_diagnostics(model) -> list[Diagnostic]:
                     "by the bin width, say so with "
                     "intensity_basis='density' — applying W twice biases "
                     "Biso the other way by the same amount"))]
+
+
+def _tof_incident_spectrum_diagnostics(model, values) -> list[Diagnostic]:
+    """What the declared incident spectrum did, and where it was extrapolated.
+
+    The other factor of GSAS's I_o = I'_o/(W·I_i), and reported on the rule
+    :func:`_tof_intensity_basis_diagnostics` states for W: a factor with a
+    shape in flight time was in the model, and nothing else in the result
+    says so.  The likeliest misuse is a spectrum applied to a histogram its
+    reduction already divided by a vanadium measurement; a smooth envelope in
+    λ and an isotropic displacement parameter are nearly the same shape
+    (:class:`~rietx.schemas.instrument.IncidentSpectrum`), so a fit that
+    applies it twice gives the envelope to Biso, and the info line quotes the
+    factor across the window for a reader to weigh that (tof1548 hostile
+    review, should-fix 5).
+
+    The warning is the absorption pair's: the spectrum is GSAS's fitted
+    function, measured over the window its ``ITYP`` record states, and outside
+    it the function is an extrapolation.  It fires on any excursion, since the
+    window is a fact of the record and how far is in the message; nothing is
+    clipped (``IncidentSpectrum.tof_min_us``).  Silent with no spectrum
+    (``ITYP 0``), and the warning silent where the record states no window.
+    """
+    from ..refine import _is_tof  # refine imports this module
+
+    if not _is_tof(model) or not getattr(model, "spectrum_itype", 0):
+        return []
+    spectrum = model.incident_spectrum(values)
+    if spectrum is None:
+        return []
+    i_t = np.asarray(spectrum, dtype=np.float64)
+    tof = np.asarray(model.tof, dtype=np.float64)
+    lo, hi = float(np.min(i_t)), float(np.max(i_t))
+    ratio = hi / lo if lo > 0.0 else float("nan")
+    where = ["instrument.source.incident_spectrum"]
+    out = [Diagnostic(
+        level="info", code="TOF_INCIDENT_SPECTRUM_APPLIED", where=where,
+        message=(f"the incident spectrum this bank declares (GSAS ITYP "
+                 f"{model.spectrum_itype}) multiplied the calculated Bragg sum "
+                 f"channel by channel: I_i is {float(i_t[0]):.4g} at "
+                 f"{model.tof_min:.0f} µs and {float(i_t[-1]):.4g} at "
+                 f"{model.tof_max:.0f} µs, a factor of {ratio:.2f} between its "
+                 f"smallest and largest value across the fitted window. It is "
+                 f"the moderator's output, which a histogram divided by a "
+                 f"vanadium measurement no longer carries"),
+        suggestion=("if this bank's reduction already divided by a vanadium "
+                    "spectrum, set instrument.source.incident_spectrum = "
+                    "IncidentSpectrum() and refit: applied twice, the "
+                    "envelope's slope in wavelength is taken up by the "
+                    "displacement parameters"))]
+    window = getattr(model, "spectrum_window", None) or (None, None)
+    w_lo, w_hi = window
+    below = w_lo is not None and model.tof_min < w_lo
+    above = w_hi is not None and model.tof_max > w_hi
+    if below or above:
+        parts = []
+        if below:
+            parts.append(f"{w_lo - model.tof_min:.0f} µs below its start, where "
+                         f"I_i reaches {float(i_t[0]):.4g}")
+        if above:
+            parts.append(f"{model.tof_max - w_hi:.0f} µs past its end, where "
+                         f"I_i reaches {float(i_t[-1]):.4g}")
+        span = (f"{'?' if w_lo is None else f'{w_lo:.0f}'} to "
+                f"{'?' if w_hi is None else f'{w_hi:.0f}'} µs")
+        ends = [f"{float(np.interp(t, tof, i_t)):.4g} at {t:.0f} µs"
+                for t in (w_lo, w_hi)
+                if t is not None and tof[0] <= t <= tof[-1]]
+        out.append(Diagnostic(
+            level="warning", code="TOF_INCIDENT_SPECTRUM_EXTRAPOLATED",
+            where=where,
+            message=(f"the incident spectrum was fitted over {span} (its ITYP "
+                     f"record), and this fit's window runs {model.tof_min:.0f} "
+                     f"to {model.tof_max:.0f} µs: "
+                     + ", and ".join(parts)
+                     + ". Outside its range GSAS's function is an "
+                       "extrapolation, and nothing measured its shape there"
+                     + (f"; I_i at the spectrum's own ends is "
+                        f"{' and '.join(ends)}" if ends else "")),
+            suggestion=("fit the spectrum's own range, fit(two_theta_limits="
+                        "(lo, hi)) in µs on a bank, or check the spectrum "
+                        "against a vanadium run over the whole window before "
+                        "quoting a displacement parameter from this fit")))
+    return out
+

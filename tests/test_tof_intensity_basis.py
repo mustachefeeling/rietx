@@ -554,3 +554,64 @@ def test_predict_and_the_summary_probe_keep_a_counts_banks_channel_width(
     monkeypatch.setattr(rx.Refinement, "suggest", spy)
     ref.summary()
     assert seen == ["counts"]
+
+
+# ------------------------------------------- the other factor: I_i(T)
+def _with_spectrum(window=(None, None), itype=1):
+    """The log-binned bank with a GSAS type-1 spectrum whose record states
+    ``window`` (µs), or none at all with ``itype=0``: I_i = 1 + 2·exp(−0.05 T)
+    with T in ms, so the envelope falls by a factor of about 1.9 from 8 to
+    45 ms, a slope a displacement parameter could take up."""
+    from rietx.schemas.instrument import IncidentSpectrum
+
+    ins = bank()
+    spec = (IncidentSpectrum() if itype == 0 else IncidentSpectrum(
+        itype=1, coefficients=[P(value=v) for v in [1.0, 2.0, 0.05] + [0.0] * 8],
+        tof_min_us=window[0], tof_max_us=window[1]))
+    ins = ins.model_copy(update={"source": ins.source.model_copy(
+        update={"incident_spectrum": spec})})
+    model = compile_tof_model(silicon(), ins, blank("density"))
+    return model, values_of(silicon(), ins)
+
+
+def test_an_applied_incident_spectrum_says_so_and_none_says_nothing():
+    """tof1548 hostile review, should-fix 5: the spectrum is a factor with a
+    shape in flight time, and nothing else in a result says it was applied;
+    the likeliest misuse is a spectrum applied to data a vanadium run already
+    divided, so the line quotes the factor across the window."""
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+
+    assert _tof_incident_spectrum_diagnostics(*_with_spectrum(itype=0)) == []
+    model, values = _with_spectrum((TOF_LO - 100.0, TOF_HI + 100.0))
+    [said] = _tof_incident_spectrum_diagnostics(model, values)
+    assert said.code == "TOF_INCIDENT_SPECTRUM_APPLIED" and said.level == "info"
+    i_t = np.asarray(model.incident_spectrum(values))
+    assert i_t.max() / i_t.min() > 1.5
+    assert f"a factor of {i_t.max() / i_t.min():.2f}" in said.message
+    assert "ITYP 1" in said.message and "vanadium" in said.suggestion
+    assert said.where == ["instrument.source.incident_spectrum"]
+
+
+@pytest.mark.parametrize("window, side", [
+    ((TOF_LO + 2000.0, TOF_HI + 100.0), "below its start"),
+    ((TOF_LO - 100.0, TOF_HI - 5000.0), "past its end"),
+])
+def test_a_window_past_the_spectrums_own_range_is_a_warning(window, side):
+    """The window the spectrum was fitted over is a fact of its ITYP record;
+    a fit reaching past it evaluates GSAS's function by extrapolation, and
+    the warning names how far, in µs, on each side it is crossed."""
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+
+    codes = {d.code: d for d in _tof_incident_spectrum_diagnostics(
+        *_with_spectrum(window))}
+    warn = codes["TOF_INCIDENT_SPECTRUM_EXTRAPOLATED"]
+    assert warn.level == "warning" and side in warn.message
+    assert "TOF_INCIDENT_SPECTRUM_APPLIED" in codes
+    model, _ = _with_spectrum(window)
+    gap = (window[0] - model.tof_min if side == "below its start"
+           else model.tof_max - window[1])
+    assert f"{gap:.0f} µs {side}" in warn.message
+    # no stated window, and a window that holds the fit: no warning
+    for quiet in ((None, None), (TOF_LO - 100.0, TOF_HI + 100.0)):
+        assert "TOF_INCIDENT_SPECTRUM_EXTRAPOLATED" not in {
+            d.code for d in _tof_incident_spectrum_diagnostics(*_with_spectrum(quiet))}

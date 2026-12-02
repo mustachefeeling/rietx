@@ -1224,6 +1224,15 @@ def _topas_tof_flags(flag: str) -> list:
     return found
 
 
+def _spectrum_window(window: tuple) -> list:
+    """The incident-spectrum report on ``test_tof_intensity_basis``'s
+    log-binned bank, its type-1 spectrum fitted over ``window`` (µs)."""
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+    from tests.test_tof_intensity_basis import _with_spectrum
+
+    return _tof_incident_spectrum_diagnostics(*_with_spectrum(window))
+
+
 # ------------------------------------------------------------ peak equations
 
 
@@ -1458,6 +1467,10 @@ SILENCE: dict[str, Pair] = {
     "STAGE_WINDOWS_STALE": Pair(
         functools.partial(_windows_stale, 0.3), functools.partial(_windows_stale, None),
         "tests/test_window_loss.py"),
+    "TOF_INCIDENT_SPECTRUM_EXTRAPOLATED": Pair(
+        functools.partial(_spectrum_window, (10000.0, 40000.0)),
+        functools.partial(_spectrum_window, (7000.0, 46000.0)),
+        "tests/test_tof_intensity_basis.py::test_a_window_past_the_spectrums_own_range_is_a_warning"),
     "TOPAS_TOF_FLAG_HELD": Pair(
         functools.partial(_topas_tof_flags, "@"),
         functools.partial(_topas_tof_flags, "!"),

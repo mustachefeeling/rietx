@@ -166,6 +166,7 @@ from .report.schemas import (
 from .report.tof import (
     _tof_absorption_diagnostics,
     _tof_background_peak_diagnostics,
+    _tof_incident_spectrum_diagnostics,
     _tof_intensity_basis_diagnostics,
 )
 from .schemas.common import Diagnostic, Parameter, Provenance, check_mode
@@ -10625,6 +10626,7 @@ def _build_result(model: AnyCompiledModel, table: ParameterTable,
     # The other half of GSAS's I_o = I'_o/(W·I_i): whether the channel width
     # was applied, and — the case that matters — whether nobody said.
     diagnostics = diagnostics + _tof_intensity_basis_diagnostics(model)
+    diagnostics = diagnostics + _tof_incident_spectrum_diagnostics(model, values)
 
     # The position aberration this geometry has and could not express, for the
     # same reason as above: nothing else in the result says it was unavailable

@@ -324,6 +324,15 @@ class TopasTOFBank:
     #: than dropping the flag without a word (io/CLAUDE.md, #1548 review
     #: item 5).
     held: list = field(default_factory=list)
+    #: The constructs whose law was read by evaluating the file's own equation
+    #: over :data:`_D_SAMPLE_RANGE` (``pk_xo``, ``pv_fwhm``/``pv_lor``,
+    #: ``exp_conv_const``).  Only such an equation can hold a term that is not
+    #: a power of d, for which the sampled range decides the reading; a macro's
+    #: law (``TOF_x_axis_calibration``, ``TOF_PV``, ``TOF_Exponential``) is a
+    #: sum of powers of d (measured, module docstring), read the same over any
+    #: range.  :func:`to_tof_refinement` reports a bank whose own d range
+    #: leaves the sampled one (``TOPAS_TOF_LAW_RANGE``).
+    evaluated: list = field(default_factory=list)
 
     def refuse(self, construct: str, why: str) -> None:
         if (construct, why) not in self.refused:
@@ -581,6 +590,7 @@ def _read_bank(k, constructs, span, bodies, file_reads) -> TopasTOFBank:
     bank.sources = first.sources
     bank.flagged = first.flagged
     bank.held = list(first.held)
+    bank.evaluated = list(dict.fromkeys(c for one in per_phase for c in one.evaluated))
     bank.lorentz_d4 = all(one.lorentz_d4 for one in per_phase)
     _profile_flags(bank, [span_reads, file_reads])
 
@@ -661,6 +671,7 @@ def _read_calibration(bank, text, names, symbols, reads) -> None:
                 if refined and c != 0.0:
                     bank.held.append((f"instrument.source.{key}", refined))
         bank.sources["calibration"] = "pk_xo"
+        bank.evaluated.append("pk_xo")
         return
     bank.refuse("calibration", "no TOF_x_axis_calibration or pk_xo this "
                 "reader can find, so no reflection has a flight time")
@@ -751,6 +762,7 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
                       + [kw for kw in ("pv_fwhm", "pv_lor")
                          if _keyword_flagged(text, kw)])
             bank.sources["widths"] = "pv_fwhm/pv_lor"
+            bank.evaluated.extend(["pv_fwhm"] + (["pv_lor"] if lor_direct else []))
     else:
         bank.refuse("peak width", "no TOF_PV or pv_fwhm this reader can find")
     if fwhm_law is not None:
@@ -788,6 +800,8 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
         bank.flag("exponentials", _refined_in(expr, reads)
                   + (["exp_conv_const"] if _keyword_flagged(text, "exp_conv_const")
                      else []))
+        if "exp_conv_const" not in bank.evaluated:
+            bank.evaluated.append("exp_conv_const")
         c1 = law(1.0)
         side = "late" if c1 > 0 else "early"
         sides[side].append(lambda d, law=law: LN1000 / abs(law(d)))
@@ -880,7 +894,13 @@ def to_tof_refinement(model, *, dataset: int, two_theta_bank_deg: float,
     cannot carry: a coefficient the file refines through a macro's arguments
     or an expression (``TOF_PV``'s width, say) has no one declaration whose
     flag it is, so it arrives held, and ``TOPAS_TOF_FLAG_HELD`` names each at
-    ``warning`` with what it costs (:attr:`TopasTOFBank.held`).
+    ``warning`` with what it costs (:attr:`TopasTOFBank.held`).  And, at
+    ``info``, ``TOPAS_TOF_LAW_RANGE`` when a law the file states as an
+    equation was judged over :data:`_D_SAMPLE_RANGE` and the bank's own d
+    range, from ``start_X``/``finish_X`` and the calibration, leaves it
+    (:attr:`TopasTOFBank.evaluated`; #1548 review round 3, follow-up 2).  A
+    file that states no ``start_X`` and ``finish_X`` takes its range from the
+    data file, which this reader does not open, so the check needs both.
     """
     from ...schemas.common import Diagnostic
     from ...schemas.instrument import BackgroundChebyshev, Instrument, ProfileTOF
@@ -956,6 +976,37 @@ def to_tof_refinement(model, *, dataset: int, two_theta_bank_deg: float,
     instrument = instrument.model_copy(update={"source": src.model_copy(update={
         key: getattr(src, key).model_copy(update={"vary": cal[key].vary})
         for key in ("difc", "difa", "tzero", "difb")})})
+    if (diagnostics is not None and bank.evaluated
+            and bank.start_x is not None and bank.finish_x is not None):
+        d_ends = sorted(float(instrument.source.d_from_tof(x))
+                        for x in (bank.start_x, bank.finish_x))
+        lo, hi = _D_SAMPLE_RANGE
+        if d_ends[0] < lo or d_ends[1] > hi:
+            fed = {"pk_xo": ("tzero", "difc", "difa", "difb"),
+                   "pv_fwhm": tuple(f"profile_tof.{k}" for k in (
+                       "sig0", "sig1", "sig2", "gam0", "gam1", "gam2")),
+                   "exp_conv_const": tuple(f"profile_tof.{k}" for k in (
+                       "alpha0", "alpha1", "beta0", "beta1"))}
+            fed["pv_lor"] = fed["pv_fwhm"]
+            where = [f"instrument.source.{k}" for c in bank.evaluated
+                     for k in fed[c]]
+            diagnostics.append(Diagnostic(
+                level="info", code="TOPAS_TOF_LAW_RANGE",
+                where=list(dict.fromkeys(where)),
+                message=(f"{model.path or '<model>'}: dataset {dataset} states "
+                         f"{', '.join(f'`{c}`' for c in bank.evaluated)} as "
+                         f"an equation, and each was read as rietx's law by "
+                         f"agreeing with it over d = {lo:g} to {hi:g} Å; this "
+                         f"bank's start_X to finish_X reaches d = "
+                         f"{d_ends[0]:.4g} to {d_ends[1]:.4g} Å, outside that "
+                         f"range. A term that is not a power of d (an Exp or "
+                         f"Ln of D_spacing) and matters only outside "
+                         f"{lo:g} to {hi:g} Å would not have been seen"),
+                suggestion=(f"if an equation holds such a term, evaluate it "
+                            f"at d = {d_ends[0]:.4g} and {d_ends[1]:.4g} Å and "
+                            f"compare with the built bank's law there; an "
+                            f"equation that is a sum of powers of D_spacing "
+                            f"reads the same over any range")))
     if bank.background:
         instrument = instrument.model_copy(update={"background": BackgroundChebyshev(
             coefficients=list(bank.background))})

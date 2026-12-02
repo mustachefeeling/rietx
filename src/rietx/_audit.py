@@ -2692,6 +2692,31 @@ ROWS: tuple[Row, ...] = (
         response="info",
         responds=("nothing, where the bank's channels hold counts; if the export had already "
                   "divided by the bin width, declare intensity_basis='density' and refit")),
+    Row("TOF_INCIDENT_SPECTRUM_APPLIED", "code", tier=1, ambiguity=1,
+        evidence=("a record of a declared state: fires exactly when the bank declares an "
+                  "incident spectrum (IncidentSpectrum.itype != 0, from the caller or an "
+                  "ITYP record), and quotes I_i at both ends of the fitted window and the "
+                  "ratio of its largest to smallest value there; the factor is GSAS's "
+                  "I_o = I'_o/(W I_i) (LAUR 86-748, Technical Manual p. 127), applied per "
+                  "channel (report/tof.py _tof_incident_spectrum_diagnostics); it gates "
+                  "nothing"),
+        response="info",
+        responds=("nothing, where the bank still carries the moderator's spectrum; if its "
+                  "reduction already divided by a vanadium run, set "
+                  "instrument.source.incident_spectrum = IncidentSpectrum() and refit")),
+    Row("TOF_INCIDENT_SPECTRUM_EXTRAPOLATED", "code", tier=1, ambiguity=1,
+        evidence=("a domain: fires exactly when the fitted window starts below the "
+                  "spectrum's own IncidentSpectrum.tof_min_us or ends past its tof_max_us, "
+                  "the window its ITYP record says the function was fitted over (GSAS "
+                  "manual p. 223, as read by io/instrument_tof.py); outside it the function "
+                  "is an extrapolation, and the message names how far in us and I_i there; "
+                  "nothing is clipped and it gates nothing "
+                  "(tests/test_tof_intensity_basis.py::test_a_window_past_the_spectrums_own_range_is_a_warning)"),
+        response="warning",
+        responds=("quote no Biso from this fit as the specimen's until the spectrum is "
+                  "checked over the whole window: fit the spectrum's own range "
+                  "(fit(two_theta_limits=(lo, hi)) in us on a bank), or check it against a "
+                  "vanadium run")),
     Row("TOPAS_BLOCK_SKIPPED", "code", tier=1, ambiguity=1,
         evidence=('read the site at topas.py:3814 and :3262: a str block that states no '
                   'phase_name or no space_group is skipped as a phase, recorded on '
@@ -2837,6 +2862,19 @@ ROWS: tuple[Row, ...] = (
         response="warning",
         responds=("quote no width or calibration from a fit of the built bank as the file's "
                   "refinement: the named coefficients were held; free them and refit first")),
+    Row("TOPAS_TOF_LAW_RANGE", "code", tier=1, ambiguity=1,
+        evidence=("a record of where a read was judged: fires exactly when a law the file "
+                  "states as an equation (pk_xo, pv_fwhm/pv_lor, exp_conv_const; "
+                  "TopasTOFBank.evaluated) was read by agreeing with rietx's over "
+                  "_D_SAMPLE_RANGE and the bank's own d range, from start_X/finish_X and "
+                  "the calibration, leaves it; it closes the silent-read side the "
+                  "_D_SAMPLE_RANGE row names (#1548 review round 3, follow-up 2); a "
+                  "macro's law is a sum of powers of d, read the same over any range, and "
+                  "does not fire it; info, gates nothing "
+                  "(tests/test_projects_topas_tof.py::test_a_bank_outside_the_range_an_equation_was_judged_over_is_named)"),
+        response="info",
+        responds=("evaluate an equation holding an Exp or Ln of D_spacing at the d the "
+                  "message names and compare with the built bank's law")),
     Row("VARIABLE_NOT_FREED", "code", tier=1, ambiguity=1,
         response="warning",
         responds=("quote no value the named variable sets, nor the variable itself: it "
@@ -8688,6 +8726,18 @@ ROWS: tuple[Row, ...] = (
                   "the window, applied twice, is a slope a displacement parameter absorbs the "
                   "other way; W equal in every channel is a scale the phase scale absorbs); "
                   "moves nothing")),
+    Row("TOF_INCIDENT_SPECTRUM_APPLIED.suggestion", "suggestion", tier=1, ambiguity=1,
+        value=1,
+        evidence=("arithmetic: names the declaration that removes the factor "
+                  "(IncidentSpectrum(), ITYP 0) for a bank already divided by a vanadium run, "
+                  "and what a doubled one does (its slope in wavelength goes to the "
+                  "displacement parameters, IncidentSpectrum's docstring); moves nothing")),
+    Row("TOF_INCIDENT_SPECTRUM_EXTRAPOLATED.suggestion", "suggestion", tier=1,
+        ambiguity=3, value=1,
+        evidence=("arithmetic: names two ways to stop relying on the extrapolation, a fit "
+                  "window inside the spectrum's range (two_theta_limits, in us on a bank) "
+                  "or a vanadium check over the whole window, and picks neither "
+                  "(report/tof.py _tof_incident_spectrum_diagnostics)")),
     Row("TOPAS_BLOCK_SKIPPED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=('read topas.py:3814: names the missing keywords to add to the block '
                   '(_skipped_wants)')),
@@ -8729,6 +8779,11 @@ ROWS: tuple[Row, ...] = (
                   "refines against the file: a larger space where the coefficients "
                   "outnumber the file's refined names, the same size in other parameters "
                   "otherwise; ranks nothing")),
+    Row("TOPAS_TOF_LAW_RANGE.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+        evidence=("read io/projects/topas_tof.py to_tof_refinement: names the check a "
+                  "reader can run (the file's equation against the built law at the two d "
+                  "the message names) and the case where it is moot (a sum of powers of "
+                  "D_spacing); moves nothing")),
     Row("VARIABLE_NOT_FREED.suggestion", "suggestion", tier=1, ambiguity=3, value=2,
         evidence=("arithmetic: names the stage turn_on that frees the variable, the only "
                   "route a plan has, and picks nothing: holding it may be the caller's "

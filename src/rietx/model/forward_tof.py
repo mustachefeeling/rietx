@@ -116,7 +116,7 @@ from ..crystallography.structure_factor import (
     compile_phase_sites,
     structure_factors_squared,
 )
-from ..crystallography.symmetry import generate_reflections
+from ..crystallography.symmetry import generate_reflections, resolve_group
 from ..schemas.instrument import HUMP_FIELDS, Instrument
 from ..schemas.pattern import (
     IntensityBasis,
@@ -364,6 +364,12 @@ class CompiledTOFModel:
     #: ones, so such a bank is bit-identical to the build before T-3.
     spectrum_itype: int = 0
     spectrum_paths: tuple[str, ...] = ()
+    #: µs.  The flight-time window the declared spectrum was fitted over
+    #: (``IncidentSpectrum.tof_min_us``/``tof_max_us``, either end ``None``
+    #: where the record states none), or ``None`` with no spectrum.  Metadata
+    #: for the report: nothing clips to it
+    #: (``report.tof._tof_incident_spectrum_diagnostics``).
+    spectrum_window: tuple[float | None, float | None] | None = None
 
     #: What one channel of ``y_obs`` **holds** — the pattern's own declaration,
     #: carried onto the compiled model so a consumer reading the model alone
@@ -1384,9 +1390,15 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
     flat_windows: list[tuple[np.ndarray, np.ndarray]] = []
     for ip, phase in enumerate(structure.phases):
         cell = phase.cell.lengths_angles()
-        refl = generate_reflections(phase.space_group, cell, lam_gen,
-                                    two_theta_max=180.0,
-                                    two_theta_min=tt_gen_min)
+        # The phase's own operation list when it carries one, through the one
+        # place the choice is made (``resolve_group``): a child cell whose
+        # bracketed label no symbol generates has its absences and
+        # multiplicities in the list, as ``compile_model`` and the site orbits
+        # (``compile_phase_sites``) already read them.  ``None`` is the label's
+        # group, the same object as before.
+        refl = generate_reflections(
+            resolve_group(phase.space_group, phase.symmetry_operations), cell,
+            lam_gen, two_theta_max=180.0, two_theta_min=tt_gen_min)
         # A time-of-flight bank scatters off the same nuclei a constant-
         # wavelength neutron bank does, so the neutron scattering-length table
         # is the one that resolves — the branch T-1 already widened in
@@ -1585,6 +1597,8 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
         bkg_penalty=penalty, component_paths=component_paths,
         profile_kind=profile_kind,
         spectrum_itype=spectrum_itype, spectrum_paths=spectrum_paths,
+        spectrum_window=(None if spectrum_itype == 0
+                         else (spec.tof_min_us, spec.tof_max_us)),
         absorption_terms=absorption_terms, mu_r_range=mu_r_range,
         sigma_rule=sigma_rule,
         reader_notes=tuple(pattern.diagnostics),

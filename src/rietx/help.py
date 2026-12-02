@@ -4997,6 +4997,29 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "scale, and applying it twice moves only the phase scale."
         ),
     ),
+    "TOF_INCIDENT_SPECTRUM_APPLIED": HelpEntry(
+        title="The incident spectrum was in the model",
+        description=(
+            "The bank declares an incident spectrum (a GSAS `ITYP` other than 0), so "
+            "the calculated Bragg sum was multiplied by the moderator's output channel "
+            "by channel. The message quotes it at both ends of the window and the "
+            "factor between its smallest and largest value. A histogram its reduction "
+            "already divided by a vanadium measurement carries no spectrum. Applied "
+            "to such data the spectrum's slope in wavelength goes to the displacement "
+            "parameters, so set `IncidentSpectrum()` and refit."
+        ),
+    ),
+    "TOF_INCIDENT_SPECTRUM_EXTRAPOLATED": HelpEntry(
+        title="The fit reaches past the spectrum's own range",
+        description=(
+            "The incident spectrum is GSAS's function fitted over the flight-time "
+            "window its `ITYP` record states, and this fit's window reaches past it on "
+            "one side or both. There the spectrum is an extrapolation that nothing "
+            "measured. The message says how far, in µs, and what the spectrum reaches "
+            "there. Fit the spectrum's own range, or check the spectrum against a "
+            "vanadium run, before quoting a displacement parameter."
+        ),
+    ),
     "TOPAS_BLOCK_SKIPPED": HelpEntry(
         title="A TOPAS block is not a phase",
         description=(
@@ -5169,6 +5192,19 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "Freeing the named coefficients is not the file's refinement either: where "
             "one name feeds several coefficients, it frees a larger space than the "
             "file's. Compare a fit with the file's with that in mind."
+        ),
+    ),
+    "TOPAS_TOF_LAW_RANGE": HelpEntry(
+        title="A TOPAS law was judged over a narrower d range than the bank's",
+        description=(
+            "The file states a time-of-flight law as an equation (`pk_xo`, `pv_fwhm`, "
+            "`pv_lor` or `exp_conv_const`), and the reader read it as rietx's law "
+            "because the two agree over d = 0.25 to 8 Å. This bank's `start_X` to "
+            "`finish_X` reaches outside that range. An equation that is a sum of "
+            "powers of `D_spacing` reads the same over any range. A term that is not "
+            "one, an `Exp` or `Ln` of `D_spacing`, could matter only outside 0.25 to "
+            "8 Å and not have been seen. Evaluate such an equation at the d the "
+            "message names and compare it with the built bank's law."
         ),
     ),
     "VARIABLE_NOT_FREED": HelpEntry(
