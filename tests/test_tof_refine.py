@@ -1009,6 +1009,92 @@ def test_the_session_surfaces_survive_a_bank(tmp_path):
     assert ref.suggest(data).n_evaluated > 0
 
 
+def test_a_banks_reflection_table_states_d_and_flight_time_by_hand(tof_fit):
+    """The reflection table after a bank fit: one row per reflection, with d
+    and the flight time T in µs, and no wavelength or 2θ.
+
+    Expected values by hand, not through the model: d = a/√(h²+k²+l²) for the
+    cubic cell, and T = DIFC·d + DIFA·d² + TZERO (Larson & Von Dreele, GSAS
+    Technical Manual p. 141), each at the refined values.  DIFB is asserted
+    zero so the three-term law is the whole map.  |F|² is checked by the
+    diamond structure's own ratios: on Si (8a, one Biso) |F|² e^{2B·s²} is
+    32 b² for h, k, l all odd, 64 b² for h + k + l = 4n and 0 for
+    h + k + l = 4n + 2, so the ratios hold whatever unit b is held in.  The intensity is
+    scale · m · |F|² · d⁴ · sin θ_bank, since this bank declares no spectrum,
+    no absorption and no extinction, and its histogram is a density.
+    """
+    ref, result = tof_fit
+    rows = ref.reflection_table()
+    src = ref.fitted_instrument.source
+    difc, difa, tzero = src.difc.value, src.difa.value, src.tzero.value
+    assert src.difb.value == 0.0
+    a = result.parameter("phases.0.cell.a").value
+    scale = result.parameter("phases.0.scale").value
+    biso = result.parameter("phases.0.atoms.0.biso").value
+
+    # one row per reflection: the same set the tick builder walks
+    hkls = [(r.h, r.k, r.l) for r in rows]
+    assert len(hkls) == len(set(hkls)) == len(result.tick_hkl["Si"])
+    assert set(hkls) == {tuple(h) for h in result.tick_hkl["Si"]}
+
+    corrected = {}
+    for r in rows:
+        n2 = r.h ** 2 + r.k ** 2 + r.l ** 2
+        d = a / math.sqrt(n2)
+        t = difc * d + difa * d * d + tzero
+        assert r.d == pytest.approx(d, rel=1e-9)
+        assert r.tof_us == pytest.approx(t, rel=1e-9)
+        assert r.two_theta is None and r.wavelength is None
+        assert (r.line, r.component, r.satellite_order) == (0, "total", 0)
+        corrected[(r.h, r.k, r.l)] = r.f_squared * math.exp(
+            2.0 * biso / (4.0 * d * d))
+        lorentz = d ** 4 * math.sin(math.radians(45.0))
+        assert r.intensity == pytest.approx(
+            scale * r.multiplicity * r.f_squared * lorentz, rel=1e-9)
+    # all odd → 32 b², h + k + l = 4n → 64 b², h + k + l = 4n + 2 → 0 (the
+    # 8a site's own absence; the space group allows the reflection)
+    ref32 = next(v for (h, _k, _l), v in corrected.items() if h % 2)
+    want = {0: 2.0, 1: 1.0, 2: 0.0, 3: 1.0}
+    classes = {sum(hkl) % 4 for hkl in corrected}
+    assert {0, 2} <= classes and classes & {1, 3}
+    for hkl, v in corrected.items():
+        assert v / ref32 == pytest.approx(want[sum(hkl) % 4], rel=1e-9,
+                                          abs=1e-12)
+
+
+def test_a_banks_refinement_cif_carries_its_reflection_loop(tof_fit, tmp_path):
+    """``write_cif`` on a bank: a file gemmi parses, whose ``_refln`` loop
+    has one row per reflection of the table, d and |F|² as on a scan.  The
+    CSV table writes the flight time and leaves the angular columns empty."""
+    import csv
+
+    import gemmi
+
+    ref, _result = tof_fit
+    rows = ref.reflection_table()
+    path = tmp_path / "bank.cif"
+    ref.write_cif(path)
+    block = gemmi.cif.read(str(path)).sole_block()
+    loop = block.find(["_refln_index_h", "_refln_index_k", "_refln_index_l",
+                       "_refln_d_spacing", "_refln_F_squared_calc"])
+    assert len(loop) == len(rows)
+    by_hkl = {(r.h, r.k, r.l): r for r in rows}
+    for row in loop:
+        r = by_hkl[tuple(int(row[i]) for i in range(3))]
+        assert float(row[3]) == pytest.approx(r.d, rel=1e-6)
+        assert float(row[4]) == pytest.approx(r.f_squared, rel=1e-6)
+    assert "_diffrn_radiation_wavelength" not in path.read_text(encoding="utf-8")
+
+    table = tmp_path / "bank.csv"
+    ref.write_reflection_table(table)
+    with table.open(encoding="utf-8") as fh:
+        written = list(csv.DictReader(fh))
+    assert len(written) == len(rows)
+    for line, r in zip(written, rows, strict=True):
+        assert line["wavelength"] == "" and line["two_theta"] == ""
+        assert float(line["tof_us"]) == pytest.approx(r.tof_us, rel=1e-7)
+
+
 # ----------------------------------------------------------------------
 # 6. the variance floor and the γ check (T-1d)
 # ----------------------------------------------------------------------

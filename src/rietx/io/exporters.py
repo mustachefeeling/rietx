@@ -102,16 +102,26 @@ class ReflectionRow:
     the representative reflection's own |F(h)|² — the two differ in a
     non-centrosymmetric group, and only the average is observable in a powder
     (see ``crystallography.structure_factor``).
+
+    **On a time-of-flight bank** a row's position is its flight time,
+    ``tof_us``, and ``wavelength`` and ``two_theta`` are ``None``: the bank
+    has one fixed angle, no emission line, and a wavelength per reflection
+    rather than per row's line.  There is one row per reflection, ``line``
+    0.  ``intensity`` is scale·multiplicity·|F|²·d⁴·sin θ_bank·absorption·
+    extinction, the integrated intensity before the two factors the bank
+    applies per channel rather than per reflection (the incident spectrum and
+    the channel width, :meth:`rietx.model.forward_tof.CompiledTOFModel.
+    phase_component`).
     """
 
     phase: str
     line: int              # emission-line index (0 = primary)
-    wavelength: float      # Å
+    wavelength: float | None  # Å; None on a time-of-flight bank
     h: int
     k: int
     l: int  # noqa: E741 - the crystallographic Miller index
     d: float               # Å
-    two_theta: float       # deg, apparent position
+    two_theta: float | None  # deg, apparent position; None on a bank
     multiplicity: int
     f_squared: float | None
     intensity: float
@@ -137,13 +147,22 @@ class ReflectionRow:
     #: ``intensity`` is measured; each row's own is its share by multiplicity
     #: (equal F²) and is **not** a measurement.  ``None`` for every other row.
     merged_group: int | None = None
+    #: a time-of-flight bank only: the flight time in µs at which the model
+    #: places the peak, DIFC·d + DIFA·d² + TZERO + DIFB/d at the refined
+    #: calibration, matching the bank's ticks.  ``None`` on every
+    #: constant-wavelength row.
+    tof_us: float | None = None
 
 
+#: The CSV columns of a constant-wavelength table.  A table holding a bank's
+#: rows adds :data:`TOF_COLUMN` after them, and leaves ``wavelength`` and
+#: ``two_theta`` empty (:func:`write_reflection_table`).
 REFLECTION_COLUMNS = (
     "phase", "line", "wavelength", "h", "k", "l", "d",
     "two_theta", "multiplicity", "f_squared", "intensity", "satellite_order",
     "component", "merged_group",
 )
+TOF_COLUMN = "tof_us"
 
 
 def reflection_table(model: CompiledModel, values: dict[str, float],
@@ -165,7 +184,13 @@ def reflection_table(model: CompiledModel, values: dict[str, float],
     component alone wherever the magnetic one is drawn separately.  A
     phase with no second family — every phase before WP-1343 — still gets
     exactly one ``"total"`` row per (line, reflection), unchanged.
+
+    A time-of-flight bank's model (:class:`~rietx.model.forward_tof.
+    CompiledTOFModel`) gives one row per reflection, positioned by its flight
+    time (:attr:`ReflectionRow.tof_us`), with no wavelength and no 2θ.
     """
+    if getattr(model, "axis", "two_theta") == "tof":
+        return _bank_reflection_table(model, values, structure)
     rows: list[ReflectionRow] = []
     for ip, cp in enumerate(model.phases):
         name = structure.phases[ip].name
@@ -221,6 +246,37 @@ def reflection_table(model: CompiledModel, values: dict[str, float],
     return rows
 
 
+def _bank_reflection_table(model, values: dict[str, float],
+                           structure: Structure) -> list[ReflectionRow]:
+    """:func:`reflection_table` on a time-of-flight bank.
+
+    :meth:`~rietx.model.forward_tof.CompiledTOFModel.phase_peaks` returns one
+    six-tuple ``(pos, α, β, σ, γ, intensity)`` for the bank's one "line",
+    ``pos`` in µs, and |F|² comes from the bank's own
+    :meth:`~rietx.model.forward_tof.CompiledTOFModel._nuclear_f2`.  The bank
+    refuses a propagation vector, a moment and every mode but Rietveld, so
+    each row is a ``"total"`` row of order 0 with a computed |F|².
+    """
+    rows: list[ReflectionRow] = []
+    for ip, cp in enumerate(model.phases):
+        cell = _cell(values, ip)
+        hkl = cp.reflections.hkl
+        mult = cp.reflections.multiplicity
+        d = d_spacings(hkl, *cell)
+        f2 = np.asarray(model._nuclear_f2(ip, d, values, cell), dtype=np.float64)
+        (pos, _a, _b, _s, _g_, intensity), = model.phase_peaks(ip, values)
+        pos = np.asarray(pos, dtype=np.float64)
+        intensity = np.asarray(intensity, dtype=np.float64)
+        for j in range(len(hkl)):
+            rows.append(ReflectionRow(
+                phase=structure.phases[ip].name, line=0, wavelength=None,
+                h=int(hkl[j][0]), k=int(hkl[j][1]), l=int(hkl[j][2]),
+                d=float(d[j]), two_theta=None, multiplicity=int(mult[j]),
+                f_squared=float(f2[j]), intensity=float(intensity[j]),
+                phase_index=ip, tof_us=float(pos[j])))
+    return rows
+
+
 def _merged_group_numbers(model: CompiledModel, ip: int, n: int) -> list[int | None]:
     """Each reflection's lattice-merged group number in phase ``ip``, 0-based
     in the order of the groups' first members, or ``None`` (WP-2315)."""
@@ -240,21 +296,32 @@ def _merged_group_numbers(model: CompiledModel, ip: int, n: int) -> list[int | N
 
 def write_reflection_table(rows: list[ReflectionRow], path: str | Path, *,
                            delimiter: str | None = None) -> None:
-    """Write reflection rows to CSV/TSV (delimiter inferred from suffix)."""
+    """Write reflection rows to CSV/TSV (delimiter inferred from suffix).
+
+    A table holding a time-of-flight bank's rows gains a last column,
+    ``tof_us``, and leaves ``wavelength`` and ``two_theta`` empty; a
+    constant-wavelength table is written as it always was."""
     p = Path(path)
     if delimiter is None:
         delimiter = "\t" if p.suffix.lower() in (".tsv", ".tab") else ","
+    tof = any(r.tof_us is not None for r in rows)
     with p.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, delimiter=delimiter)
-        w.writerow(REFLECTION_COLUMNS)
+        w.writerow(REFLECTION_COLUMNS + ((TOF_COLUMN,) if tof else ()))
         for r in rows:
             w.writerow([
-                r.phase, r.line, _g(r.wavelength), r.h, r.k, r.l, _g(r.d),
-                _g(r.two_theta), r.multiplicity,
-                "" if r.f_squared is None else _g(r.f_squared), _g(r.intensity),
+                r.phase, r.line, _blank_or_g(r.wavelength), r.h, r.k, r.l,
+                _g(r.d), _blank_or_g(r.two_theta), r.multiplicity,
+                _blank_or_g(r.f_squared), _g(r.intensity),
                 r.satellite_order, r.component,
                 "" if r.merged_group is None else r.merged_group,
+                *((_blank_or_g(r.tof_us),) if tof else ()),
             ])
+
+
+def _blank_or_g(x: float | None) -> str:
+    """:func:`_g`, or an empty cell for ``None``."""
+    return "" if x is None else _g(x)
 
 
 # ======================================================================

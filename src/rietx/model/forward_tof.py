@@ -876,9 +876,7 @@ class CompiledTOFModel:
         else:
             # ⟨|F|²⟩ **before** the Lorentz factor and before the per-channel
             # spectrum and width factors ``phase_component`` applies.
-            f2 = structure_factors_squared(
-                cp.reflections.hkl, d, cp.sites,
-                *self._site_values(ip, values, cell))
+            f2 = self._nuclear_f2(ip, d, values, cell)
             mult = xp.asarray(cp.reflections.multiplicity, dtype=np.float64)
             intensity = (values[f"phases.{ip}.scale"] * mult * f2
                          * self.lorentz(d))
@@ -900,6 +898,24 @@ class CompiledTOFModel:
                     self.two_theta_bank_deg,
                     values[f"phases.{ip}.extinction"])
         return [(pos, alpha, beta, sigma, gamma, intensity)]
+
+    def _nuclear_f2(self, ip: int, d, values: dict[str, float], cell: tuple):
+        """⟨|F|²⟩ of phase ``ip``'s reflections at the d-spacings ``d``.
+
+        The flight-time twin of
+        :meth:`rietx.model.forward.CompiledModel._nuclear_f2`, with the same
+        signature, and the one place this arm computes |F|²:
+        :meth:`phase_peaks` folds it into the intensity and
+        :func:`rietx.io.exporters.reflection_table` reports it.  It needs
+        neither of the constant-wavelength method's two masks, because a bank
+        refuses both things they mask (a propagation vector and a moment,
+        :func:`compile_tof_model`), nor its held table, because a bank refuses
+        a phase whose intensities are not its structure's.
+        """
+        cp = self.phases[ip]
+        return structure_factors_squared(
+            cp.reflections.hkl, d, cp.sites,
+            *self._site_values(ip, values, cell))
 
     def _site_values(self, ip: int, values: dict[str, float], cell: tuple):
         """(xyz, occ, biso, U^ij, a*) for the structure-factor call.

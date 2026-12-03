@@ -128,6 +128,7 @@ It takes the compiled model, the decoded parameter values and the structure, for
 | `ReflectionRow.component` | `"total"`, or `"nuclear"` and `"magnetic"` where a magnetic peak width is active |
 | `ReflectionRow.phase_index` | the phase's index in the structure, which holds where two phases share a name |
 | `ReflectionRow.merged_group` | after a Pawley fit, the group number of a reflection whose d-spacing equals others' in every cell of its space group, or `None` |
+| `ReflectionRow.tof_us` | on a time-of-flight bank, the flight time in µs the model draws the peak at; `None` on a constant-wavelength row |
 
 `ReflectionRow.two_theta` is the Bragg angle plus the zero shift plus the geometry's own position correction, so it matches `RefinementResult.ticks` rather than the ideal Bragg angle.
 A reflection whose 2θ is non-physical at one line's wavelength (sin θ > 1) is dropped for that line only, so a row missing from one line may be present in another.
@@ -155,6 +156,12 @@ On a `"total"` row of a phase carrying moments, `ReflectionRow.f_squared` is the
 A magnetic-only reflection therefore has `f_squared` 0 beside an intensity that can be among the largest in the pattern.
 MnF₂'s (1 0 0) under magnetic space group 136.499 is one: a nuclear absence the magnetic group allows.
 Read the magnetic share from `ReflectionRow.intensity`.
+
+After a time-of-flight bank fit there is one row per reflection, with `ReflectionRow.line` 0.
+`ReflectionRow.tof_us` is DIFC·d + DIFA·d² + TZERO + DIFB/d at the refined calibration, which matches the bank's ticks, and `ReflectionRow.wavelength` and `ReflectionRow.two_theta` are `None`, since a bank has one fixed angle and no emission line.
+`ReflectionRow.intensity` there is scale × multiplicity × \|F\|² × d⁴ sin θ<sub>bank</sub> × absorption × extinction.
+The incident spectrum and the channel width act on each channel of the histogram rather than on a reflection, so they are not in it.
+The written table adds a `tof_us` column after the others and leaves `wavelength` and `two_theta` empty; a constant-wavelength table has no `tof_us` column.
 
 Anomalous scattering is on by default, and with it `ReflectionRow.f_squared` is the Friedel average ⟨\|F\|²⟩ = ½(\|F(h)\|² + \|F(−h)\|²).
 The two terms differ in a non-centrosymmetric group, both land in the same powder peak, and only the average is observable in a powder.
