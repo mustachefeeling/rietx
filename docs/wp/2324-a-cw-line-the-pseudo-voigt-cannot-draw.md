@@ -362,3 +362,41 @@ the fast suite's counts move by exactly the tests added; every existing golden u
   - **Next:** compiled kernels for the box. The remaining cost is that a live box declines the compiled tier. A
     scratch Rust loop over the same closed form, outside this branch, ran the NAC fit in 2.4 s at 8 threads. It
     needs `erf`, `erfc` and `atan2` held to a stated bound on every wheel, which the crate does not carry yet.
+- **2026-12-04** — compiled kernels for the box, branch `wp2324-box-kernel` (cut from this branch's tip, not
+  pushed). `rietx-kernels` 1.6.0 carries the box twins of the four profile kernels (`kernels/src/boxk.rs`:
+  `omega_sym_box`, `omega_fcj_box`, `bases_sym_box`, `bases_fcj_box`, the bases with ∂Ω/∂b), and the two gates
+  in `model/forward.py` call them through the existing entry points in `model/compiled.py`, so a live box no
+  longer declines the tier. Rows under the small-box switch run in Rust too.
+  - **Transcendentals.** `atan2` and `exp` are the platform's (`f64::atan2`, `f64::exp`); `erf` and `erfc` are
+    the `libm` crate's, a dependency (MIT), since std has neither. Measured against 50-digit arithmetic on
+    darwin/arm64 (34 001 points for `erf`, 93 195 for `erfc` on 0 < z ≤ 27.3): the crate's `erf` 0.79 ulp and
+    `erfc` 2.33; scipy's `erf` 2.40 and `erfc` up to 512.85 (z = 24.15), its error stepping up at each power
+    of two of z² and never past 0.97·z², the same at every point in scipy 1.17.1 and 1.18.1 (it flushes
+    subnormal results). The oracle's `erfc` is the wider side, so the test holds it to 12 + 1.25·z² ulp: at
+    most 0.75 of that used, at z = 23.02.
+  - **The bar.** Every plane, element by element, within a bound built from both sides' stated ulps carried
+    through `box.py`'s arithmetic (`tests/test_compiled_kernels.py`, `_box_bound`), on the one-branch test's
+    mixed rows and on pure-Gaussian and pure-Lorentzian rows (η = 0 and 1, Γ from 1e-3 to 2, b/Γ from 0 to
+    300, the box's edges among the points). The share of the bound used is the grid's: at most 0.15 on the
+    mixed rows and 0.35 on the pure ones (Ω, η = 0, darwin/arm64), so about 3× headroom. The associations are
+    held by the inverted seam: the test puts the kernels' own `erf`/`erfc` (`rietx_kernels.box_erf`) behind
+    `box.py`, and then all five symmetric planes are the builder's bits and the seven FCJ planes its per-node
+    bits summed in the kernel's order. Its positive arm, in the suite: a regrouped Ω (`η·(ΔC_L/b) + …`) in
+    the oracle moves exactly Ω and ∂Ω/∂b off the bits (and the three position planes in a bucket). The
+    bound's arm: a dropped `erfc` branch puts Ω 6e13 times past it. The wheel carries no test seam of its
+    own: nothing switches its `erf` at run time.
+  - **Release order.** Two PRs, as 1.5.0 went (#1557, then #1554): the crate commit first (`kernels.yml` tests
+    it on five platforms), tag `kernels-v1.6.0`, then the commit that calls it and raises the floor to 1.6,
+    which `ci.yml` cannot install before 1.6.0 is on PyPI.
+  - **Timings** (synthetic arrays of 1500 rows × 160 points, darwin/arm64, 1-min load 3.9, one run): the box
+    forward 28.6 ns a point at 1 thread and 8.3 at 8 (numpy 27.2), the bases 36.1 and 10.0 (numpy 42.7); an
+    8-node FCJ bucket 27.1 and 7.6 ns a point and node (numpy 27.8). The plain compiled pseudo-Voigt is 1.2 and
+    1.5 at 8 threads, so the box stays about 7× the plain line per point: one `atan2` and two `erf` a point.
+    The same arrays on this tip's build (load 2.7, one run): 26.5 and 8.2, 32.9 and 9.7, 25.1 and 7.2.
+  - **Linux x86-64**, the reviewed draft before this pass (built with maturin; AVX2, no AVX-512; CPython 3.11
+    with numpy 2.4.6 and scipy 1.17.1, and 3.12 with numpy 2.5.3 and scipy 1.18.1): `test_compiled_kernels.py
+    -m ""` 40 passed, `test_monochromator_box.py` with `test_cross_backend.py -k box` 79 passed and 2 skipped
+    (no torch), with the tier on and off. The bounds held there as a pass or fail; the share of each used was
+    not measured. `kernels.yml`'s agreement pass calls no box kernel (no case draws a box), so its gate now
+    names the five kernels it shadows.
+  - **Not verified:** this tip on any platform but darwin/arm64; Windows and Linux aarch64.
