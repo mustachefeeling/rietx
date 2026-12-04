@@ -209,18 +209,22 @@ today opens under whatever the package is called when you open it.
 
 The compiled kernels ship as a second package, `rietx-kernels`, with its own
 version ({ref}`the-compiled-kernels`). Its major version is the kernel
-interface rietx calls, and rietx pins that major: `rietx-kernels>=1.5,<2`. A
+interface rietx calls, and rietx pins that major: `rietx-kernels>=1.6,<2`. A
 new major is an interface break, and it arrives with a rietx release that moves
 the pin. A new kernel is a minor release, and the rietx release that first calls
 it raises the floor. 1.1 added the structure figure's two kernels, 1.3 the
-dichotomy indexing engine's two, 1.4 the structure-solution engine's three, and
-1.5 the structure figure's depth-cued one.
+dichotomy indexing engine's two, 1.4 the structure-solution engine's three,
+1.5 the structure figure's depth-cued one, and 1.6 the monochromator box's four.
 
 The move from `numba` to the wheel changed no number a fit returns. Up to
 1.1.0 the Rust kernels matched the `numba` ones bit for bit on all five
 platforms the wheel ships for. From 1.2.0, on x86-64, the kernels for
 asymmetric peaks hold `exp` to 1.0 ulp, so a fit there can move within its
-esds. Two other things you could observe did change. `numba` is no longer
+esds. From 1.6.0 the monochromator box's kernels take `erf` and `erfc` from
+the `libm` crate, where the numpy path takes scipy's, and on some platforms
+their `atan2` and `exp` are the C library's where numpy uses its own, so a fit
+with the box on the kernels lands within a stated bound of the numpy path
+rather than on its bits. Two other things you could observe did change. `numba` is no longer
 installed with rietx. An install without the kernels now warns once per
 process, where an install without `numba` ran the numpy path in silence.
 

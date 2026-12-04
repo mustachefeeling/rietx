@@ -149,7 +149,7 @@ def test_the_scatter_declines_an_arity_it_was_not_written_for():
 
 
 # -- the profile kernels ------------------------------------------------------
-def _model(*, axial: bool, hl: float = 0.030):
+def _model(*, axial: bool, hl: float = 0.030, box: tuple | None = None):
     phases = [
         Phase(name="a", space_group="P21/c",
               cell=Cell(a=Parameter(value=5.2), b=Parameter(value=6.4),
@@ -170,6 +170,9 @@ def _model(*, axial: bool, hl: float = 0.030):
     else:
         ins = Instrument.debye_scherrer(wavelength=1.5406)
     ins.profile.w.value = 1e-2
+    if box is not None:
+        ins.profile.box_a = Parameter(value=box[0])
+        ins.profile.box_b = Parameter(value=box[1])
     structure = Structure(phases=phases)
     grid = np.arange(10.0, 90.0, 0.02)
     pattern = PatternData(two_theta=grid.tolist(),
@@ -1016,6 +1019,125 @@ def test_the_box_bound_sees_a_dropped_branch(monkeypatch):
     assert _worst_share(got["d_box"], want["d_box"], bound["d_box"]) > 10.0
 
 
+#: A box law with its focusing zero at 2θ ≈ 53°, inside ``_model``'s grid, so
+#: rows on both sides of the small-box switch reach the kernels.
+BOX_LAW = (0.05, -0.1)
+
+
+def _bound_recorder(monkeypatch, bound: dict, called: set):
+    """Wrap the four box kernels so each call also writes its planes' bounds
+    (:func:`_box_oracle` on the call's own rows) into ``bound``, keyed by the
+    output plane's ``id``.  One call a bucket, so nothing is written from two
+    threads."""
+    wheel = compiled._kernels()
+    monkeypatch.setattr(compiled, "_THREAD_MIN_NS", float("inf"))
+
+    def wrap(name):
+        real = wheel[name]
+        fcj, bases = "fcj" in name, name.startswith("bases")
+
+        def kernel(*args):
+            real(*args)
+            called.add(name)
+            n_out = (7 if fcj else 5) if bases else 1
+            outs, rest = args[:n_out], args[n_out:]
+            if fcj:
+                x, rows, w1, w2, width, bw, phi, om = rest[:8]
+                names = ("dphi", "dom", "dphi_sl", "dom_sl", "dphi_hl", "dom_hl")
+                # the forward has no node derivatives: zeros, whose planes go unread
+                extra = dict(zip(names, rest[8:14] if bases else [np.zeros(0)] * 6,
+                                 strict=True))
+                pos = np.zeros(len(w1))
+            else:
+                x, rows, pos, w1, w2, width, bw = rest[:7]
+                phi = om = None
+                extra = {}
+            lo, hi = args[-2], args[-1]
+            rs = rows[lo:hi]
+            a = dict(x=x[rs], rows=np.arange(len(rs)), pos=pos[rs], w1=w1[rs], w2=w2[rs],
+                     width=width[rs], bw=bw[rs])
+            if fcj:
+                a.update(phi=phi[lo:hi], om=om[lo:hi],
+                         **{k: (v[lo:hi] if v.size else np.zeros_like(phi[lo:hi]))
+                            for k, v in extra.items()})
+            planes = (BOX_PLANES + (("d_sl", "d_hl") if fcj else ())) if bases else ("omega",)
+            _, b = _box_oracle(a, fcj)
+            for out, name_ in zip(outs, planes, strict=True):
+                if not out.size:
+                    continue
+                plane = bound.setdefault(id(out), np.zeros_like(out))
+                for r, j in enumerate(rs):
+                    plane[j, :width[j]] = b[name_][r, :width[j]]
+
+        return kernel
+
+    monkeypatch.setattr(compiled, "_KERNELS",
+                        {**wheel, **{n: wrap(n) for n in BOX_KERNELS}})
+
+
+@pytest.mark.parametrize("axial", [False, True])
+def test_a_live_box_runs_on_the_kernels_within_the_bound(monkeypatch, axial):
+    """The forward gates (``_omega_batch``, ``derivative_bases``) send a live
+    box to its kernels instead of declining the tier, and every plane the
+    model builds, ∂Ω/∂b and the axial pair included, lands within the bound of
+    the numpy builder's.  The box law crosses its focusing zero inside the
+    grid, so rows under the small-box switch take the kernels too.  The
+    forward's Ω and the bases' are one spelling, compiled or not."""
+    model, values = _model(axial=axial, box=BOX_LAW)
+    assert model.box
+    assert any(np.any(cp.batch.fcj > 0) for cp in model.phases) == axial
+    peaks = model.phase_peaks(0, values)
+    b = np.concatenate(model.box_widths(values, peaks))
+    g = np.concatenate([p[1] for p in peaks])
+    from rietx.model.profiles.box import BOX_SERIES_RATIO
+
+    small = b < BOX_SERIES_RATIO * g
+    assert small.any() and not small.all(), "the switch is not crossed here"
+    compiled.set_enabled(False)
+    want = model.derivative_bases(values)
+    want_fwd = [model._phase_component_batched(ip, values) for ip in range(len(model.phases))]
+    compiled.set_enabled(True)
+    bound, called = {}, set()
+    _bound_recorder(monkeypatch, bound, called)
+    got = model.derivative_bases(values)
+    got_fwd = [model._phase_component_batched(ip, values) for ip in range(len(model.phases))]
+    assert {"bases_fcj_box" if axial else "bases_sym_box",
+            "omega_fcj_box" if axial else "omega_sym_box"} <= called
+    shares = {}
+    for gp, wp in zip(got.planes, want.planes, strict=True):
+        inwin = gp.layout.mask > 0
+        for name in (*BOX_PLANES, "d_sl", "d_hl"):
+            a, w = getattr(gp, name), getattr(wp, name)
+            assert (a is None) == (w is None), f"{name} present on one path only"
+            if a is None:
+                continue
+            shares[name] = _worst_share(a[inwin], w[inwin], bound[id(a)][inwin])
+    assert "d_box" in shares
+    assert max(shares.values()) <= 1.0, shares
+    omega_only = model.derivative_bases(values, profile_derivs=False)
+    for gp, op in zip(got.planes, omega_only.planes, strict=True):
+        assert _bits_equal(gp.omega, op.omega), "the box's one spelling split"
+    for g_, w_ in zip(got_fwd, want_fwd, strict=True):
+        assert _rel(g_, w_) < 1e-13
+
+
+def test_the_box_kernels_take_box_pys_constants_at_every_call(monkeypatch):
+    """``profiles/box.py`` is the one authority for the switch ratio and the
+    quadrature, and the numpy path reads them at every call, so the kernels'
+    arguments must too: a value cached at the first call would leave the two
+    paths on different switches once anything patched it.  Asked after a
+    first call, which is what a cache would have kept."""
+    from rietx.model.profiles import box
+
+    first = compiled._box_consts()
+    assert first[0] == box.BOX_SERIES_RATIO
+    monkeypatch.setattr(box, "BOX_SERIES_RATIO", 0.2)
+    monkeypatch.setattr(box, "_GL_W", (0.25, 0.125))
+    ratio, _, _, weights = compiled._box_consts()
+    assert ratio == 0.2
+    assert weights.tolist() == [0.25, 0.125]
+
+
 # -- a whole fit --------------------------------------------------------------
 #: The fit-level guard's two bars (WP-1940 § The relaxed rule, item 3), each a
 #: runaway guard and never a tolerance.  The trigger fit lands 0.42 esd from
@@ -1135,17 +1257,19 @@ def test_the_pool_engages_on_work_never_on_rows():
     assert splits("omega_sym", 2000, 1, 50, 100)
 
 
+@pytest.mark.parametrize("box", [False, True])
 @pytest.mark.parametrize("axial", [False, True])
-def test_a_split_call_lands_on_the_inline_bits(monkeypatch, axial):
+def test_a_split_call_lands_on_the_inline_bits(monkeypatch, axial, box):
     """Rows are disjoint and each is computed whole inside one chunk, so where
     the threshold sits must not move a bit of any plane.  Asserted with every
     call forced through a four-worker pool, since the suite runs one kernel
     thread per xdist worker and would otherwise never split at all.
 
     ``axial=False`` reaches the two symmetric kernels, ``axial=True`` the two
-    FCJ ones with the axial planes built.
+    FCJ ones with the axial planes built; ``box`` their monochromator box
+    twins, ∂Ω/∂b among the planes.
     """
-    model, values = _model(axial=axial)
+    model, values = _model(axial=axial, box=BOX_LAW if box else None)
     compiled.set_enabled(True)
 
     def planes():
@@ -1153,7 +1277,7 @@ def test_a_split_call_lands_on_the_inline_bits(monkeypatch, axial):
                for ip in range(len(model.phases))]
         for p in model.derivative_bases(values).planes:
             out += [a for a in (p.omega, p.d_pos, p.d_gamma, p.d_eta, p.d_sl,
-                                p.d_hl) if a is not None]
+                                p.d_hl, p.d_box) if a is not None]
         return out
 
     monkeypatch.setattr(compiled, "_THREAD_MIN_NS", float("inf"))
@@ -1181,6 +1305,8 @@ def test_a_split_call_lands_on_the_inline_bits(monkeypatch, axial):
     assert submitted, "nothing reached the pool, so nothing was compared"
     reached = ({"omega_fcj", "bases_fcj"} if axial
                else {"omega_sym", "bases_sym"})
+    if box:
+        reached = {f"{k}_box" for k in reached}
     assert reached <= split, f"never split: {sorted(reached - split)}"
     assert len(got) == len(want)
     for g, w in zip(got, want):
@@ -1267,18 +1393,24 @@ def test_a_wheel_lacking_a_kernel_is_declined_by_name(monkeypatch):
 
 
 def test_a_wheel_before_the_floor_is_declined_whole_and_says_so(monkeypatch):
-    """A 1.4.0 wheel lacks the structure figure's ``render_rows_cued``
-    (WP-1548).  Under the 1.5 floor it is declined like any wheel missing a
-    kernel, so the indexer runs its numpy loop beside the model's, and the one
-    warning names the pin that installs it."""
+    """A 1.5.0 wheel lacks the monochromator box's four kernels (WP-2324).
+    Under the 1.6 floor it is declined like any wheel missing a kernel, so a
+    model with no box runs its numpy path too and the indexer its numpy loop,
+    and the one warning names the pin that installs it."""
     monkeypatch.delenv(COMPILED_ENV, raising=False)
-    _fresh_load(monkeypatch, _wheel(__version__="1.4.0", render_rows_cued=None))
+    _fresh_load(monkeypatch, _wheel(__version__="1.5.0", **dict.fromkeys(
+        ("omega_sym_box", "omega_fcj_box", "bases_sym_box", "bases_fcj_box"))))
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         compiled.set_enabled(None)
         assert compiled.dichotomy_kernels() is None
-    assert compiled.KERNEL_FLOOR == "1.5"
-    assert compiled.unavailable() == "rietx_kernels 1.4.0 lacks the kernel render_rows_cued"
+        model, values = _model(axial=True, box=BOX_LAW)
+        assert compiled.omega_fcj(None, None, np.arange(1), None, None, None, None,
+                                  None, 0, np.zeros(1)) is False
+        assert np.isfinite(model.evaluate(values)).all()
+    assert compiled.KERNEL_FLOOR == "1.6"
+    assert compiled.unavailable() == ("rietx_kernels 1.5.0 lacks the kernels omega_sym_box, "
+                                      "omega_fcj_box, bases_sym_box, bases_fcj_box")
     runtime = [str(w.message) for w in seen if issubclass(w.category, RuntimeWarning)]
     assert len(runtime) == 1, runtime
     pin = f"rietx-kernels>={compiled.KERNEL_FLOOR},<{compiled.KERNEL_ABI + 1}"

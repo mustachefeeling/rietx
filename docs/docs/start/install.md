@@ -173,7 +173,7 @@ dichotomy search or `capabilities()` call:
 RuntimeWarning: rietx's compiled kernels did not load, because importing
 rietx_kernels raised ModuleNotFoundError (No module named 'rietx_kernels').
 Fits, structure figures and indexing run the numpy path, which is slower.
-Install the kernels with pip install "rietx-kernels>=1.5,<2", or set
+Install the kernels with pip install "rietx-kernels>=1.6,<2", or set
 RIETX_COMPILED=0 to choose the numpy path and silence this warning.
 ```
 

@@ -35,6 +35,23 @@ siblings, and a declined call runs the engine's own numpy fallback (the numpy
 contact term is ``solve/chemistry.py``'s ``site_clash``).  A wheel without them
 is declined whole, like one lacking any other kernel.
 
+From 1.6.0 it carries the monochromator box's four (WP-2324): ``omega_sym_box``,
+``omega_fcj_box``, ``bases_sym_box`` and ``bases_fcj_box``, the box twins of the
+four profile kernels, the bases with a fifth plane, ∂Ω/∂b.  Their oracle is
+``model/profiles/box.py``, transcribed association for association, and the
+four profile entry points below reach them when a ``box`` is passed, so a
+live box no longer declines the tier.  The box has one spelling of Ω, so
+they take no spell.  ``box.py``'s switch ratio, 2√ln2 and quadrature are
+passed in, not restated (:func:`_box_consts`).  Their bar is rule 3's relaxed
+form, stated in ``tests/test_compiled_kernels.py``: ``erf`` and ``erfc`` come
+from the ``libm`` crate, since Rust's std has none, and numpy's side calls
+scipy's, so every plane is held, element by element, to a bound built from
+both sides' measured ulps carried through ``box.py``'s arithmetic.  The
+associations are held the other way round: the test puts the kernels' own
+``erf`` and ``erfc`` (``rietx_kernels.box_erf``) behind ``box.py``, and then
+every plane lands on the builder's bits on darwin/arm64.  Nothing switches the
+wheel's ``erf`` at run time.
+
 Why a compiled tier at all
 --------------------------
 WP-1112 and WP-1120 removed the two costs a numpy-level loop is usually blamed
@@ -159,21 +176,22 @@ KERNEL_ABI = 1
 
 #: The oldest wheel this rietx calls: the F of ``pyproject``'s
 #: ``rietx-kernels>=F,<N+1`` pin.  It is the minor that added the newest name in
-#: :data:`KERNEL_NAMES`, 1.5 for the structure figure's depth-cued
-#: ``render_rows_cued`` (WP-1548).
-KERNEL_FLOOR = "1.5"
+#: :data:`KERNEL_NAMES`, 1.6 for the monochromator box's four (WP-2324).
+KERNEL_FLOOR = "1.6"
 
 #: The kernels the wheel must export, under the names ``_KERNELS`` keys them
 #: by.  A wheel lacking one is declined like a wrong :data:`KERNEL_ABI`.  The
 #: first five are the model's, the next two the structure figure's (1.1.0),
 #: the next two the dichotomy indexer's (1.3.0, WP-1959), the next three
-#: the structure-solution engine's (1.4.0, WP-1997), and the last the
-#: structure figure's depth-cued twin of ``render_rows`` (1.5.0, WP-1548).
+#: the structure-solution engine's (1.4.0, WP-1997), the next the
+#: structure figure's depth-cued twin of ``render_rows`` (1.5.0, WP-1548), and
+#: the last four the monochromator box's (1.6.0, WP-2324).
 KERNEL_NAMES = ("accum", "omega_sym", "omega_fcj", "bases_sym", "bases_fcj",
                 "render_rows", "id_plane",
                 "dichotomy_box_test", "dichotomy_child_key",
                 "solve_orbit_sums", "solve_orbit_sums_one", "solve_clash",
-                "render_rows_cued")
+                "render_rows_cued",
+                "omega_sym_box", "omega_fcj_box", "bases_sym_box", "bases_fcj_box")
 
 #: Ω spelled as :func:`~rietx.model.profiles.pseudovoigt.pseudo_voigt` — the
 #: forward model's own arithmetic.
@@ -192,8 +210,13 @@ MAX_TERMS = 4
 #: window point of one row for one quadrature node (a symmetric row has one).
 #: Measured on darwin/arm64 inside the trigger, nac and cpd-1a fits (WP-1940);
 #: the bases carry three to five partials beside Ω, hence ~2.4× the forward.
+#: The box's four call ``atan2`` and two ``erf`` a point (five ``exp`` under
+#: the switch): measured at one thread on darwin/arm64 over 1500 rows of 160
+#: points, 8 nodes for FCJ, at a 1-min load of 3.9 (WP-2324).
 _NS_PER_ELEMENT = {"omega_sym": 1.8, "omega_fcj": 2.7,
-                   "bases_sym": 5.5, "bases_fcj": 6.5}
+                   "bases_sym": 5.5, "bases_fcj": 6.5,
+                   "omega_sym_box": 28.0, "omega_fcj_box": 27.0,
+                   "bases_sym_box": 36.0, "bases_fcj_box": 36.0}
 
 #: A call splits across the pool once its estimated serial time reaches this.
 #: Splitting lost under 80 µs and won over it on every kernel (the pool's
@@ -449,6 +472,18 @@ def _spread(fn, n_rows: int, split: bool) -> None:
         f.result()
 
 
+def _box_consts() -> tuple:
+    """``profiles/box.py``'s switch ratio, 2√ln2 and Gauss–Legendre nodes and
+    weights, as the box kernels take them: that module is their one
+    authority, so the wheel restates none of them.  Read at every call, never
+    cached, so a value patched there reaches the kernels and the numpy path
+    alike (a microsecond beside a kernel call's hundreds)."""
+    from .profiles import box
+
+    return (float(box.BOX_SERIES_RATIO), float(box._GAUSS_Z),
+            np.array(box._GL_T, dtype=np.float64), np.array(box._GL_W, dtype=np.float64))
+
+
 def _c(a: np.ndarray, dtype=np.float64) -> np.ndarray:
     """C-contiguous array of the declared dtype, free when it already is one.
 
@@ -497,30 +532,13 @@ def accumulate(n_points: int, parts) -> np.ndarray | None:
 
 def omega_symmetric(out: np.ndarray, x: np.ndarray, rows: np.ndarray,
                     pos: np.ndarray, w1: np.ndarray, w2: np.ndarray,
-                    width: np.ndarray, spell: int) -> bool:
-    """Fill ``out[rows]`` with Ω on the symmetric rows.  ``False`` = declined."""
-    k = _kernels()
-    if k is None:
-        return False
-    if not len(rows):
-        return True
-    rows = _c(rows, np.int64)
-    width = _c(width, np.int64)
-    args = (out, _c(x), rows, _c(pos), _c(w1), _c(w2), width, spell)
-    _spread(lambda lo, hi: k["omega_sym"](*args, lo, hi), len(rows),
-            _splits("omega_sym", rows, width, 1, x.shape[1]))
-    return True
+                    width: np.ndarray, spell: int,
+                    box: np.ndarray | None = None) -> bool:
+    """Fill ``out[rows]`` with Ω on the symmetric rows.  ``False`` = declined.
 
-
-def omega_fcj(out: np.ndarray, x: np.ndarray, rows: np.ndarray,
-              w1: np.ndarray, w2: np.ndarray, width: np.ndarray,
-              phi: np.ndarray, om: np.ndarray, spell: int) -> bool:
-    """Fill ``out[rows]`` with the node-weighted Ω of one FCJ bucket.
-
-    The node sum runs innermost, so the (rows, nodes, window) transient the
-    numpy path materialises never exists — which is the whole of the win here,
-    and also why this agrees with ``_node_mix``'s matmul to rounding rather than
-    to the bit.
+    ``box`` is every row's monochromator box width where that term is live
+    (WP-2324), and then the box's kernel draws Ω in ``profiles/box.py``'s one
+    spelling, whatever ``spell`` says.
     """
     k = _kernels()
     if k is None:
@@ -529,17 +547,29 @@ def omega_fcj(out: np.ndarray, x: np.ndarray, rows: np.ndarray,
         return True
     rows = _c(rows, np.int64)
     width = _c(width, np.int64)
-    args = (out, _c(x), rows, _c(w1), _c(w2), width, _c(phi), _c(om), spell)
-    _spread(lambda lo, hi: k["omega_fcj"](*args, lo, hi), len(rows),
-            _splits("omega_fcj", rows, width, phi.shape[1], x.shape[1]))
+    if box is None:
+        name = "omega_sym"
+        args = (out, _c(x), rows, _c(pos), _c(w1), _c(w2), width, spell)
+    else:
+        name = "omega_sym_box"
+        args = (out, _c(x), rows, _c(pos), _c(w1), _c(w2), width, _c(box),
+                *_box_consts())
+    _spread(lambda lo, hi: k[name](*args, lo, hi), len(rows),
+            _splits(name, rows, width, 1, x.shape[1]))
     return True
 
 
-def bases_symmetric(omega: np.ndarray, d_pos: np.ndarray, d_gamma: np.ndarray,
-                    d_eta: np.ndarray, x: np.ndarray, rows: np.ndarray,
-                    pos: np.ndarray, w1: np.ndarray, w2: np.ndarray,
-                    width: np.ndarray) -> bool:
-    """Ω and its three partials on the symmetric rows, in one pass."""
+def omega_fcj(out: np.ndarray, x: np.ndarray, rows: np.ndarray,
+              w1: np.ndarray, w2: np.ndarray, width: np.ndarray,
+              phi: np.ndarray, om: np.ndarray, spell: int,
+              box: np.ndarray | None = None) -> bool:
+    """Fill ``out[rows]`` with the node-weighted Ω of one FCJ bucket.
+
+    The node sum runs innermost, so the (rows, nodes, window) transient the
+    numpy path materialises never exists — which is the whole of the win here,
+    and also why this agrees with ``_node_mix``'s matmul to rounding rather than
+    to the bit.  ``box`` as :func:`omega_symmetric`'s.
+    """
     k = _kernels()
     if k is None:
         return False
@@ -547,10 +577,45 @@ def bases_symmetric(omega: np.ndarray, d_pos: np.ndarray, d_gamma: np.ndarray,
         return True
     rows = _c(rows, np.int64)
     width = _c(width, np.int64)
-    args = (omega, d_pos, d_gamma, d_eta, _c(x), rows, _c(pos), _c(w1),
-            _c(w2), width)
-    _spread(lambda lo, hi: k["bases_sym"](*args, lo, hi), len(rows),
-            _splits("bases_sym", rows, width, 1, x.shape[1]))
+    if box is None:
+        name = "omega_fcj"
+        args = (out, _c(x), rows, _c(w1), _c(w2), width, _c(phi), _c(om), spell)
+    else:
+        name = "omega_fcj_box"
+        args = (out, _c(x), rows, _c(w1), _c(w2), width, _c(box), _c(phi),
+                _c(om), *_box_consts())
+    _spread(lambda lo, hi: k[name](*args, lo, hi), len(rows),
+            _splits(name, rows, width, phi.shape[1], x.shape[1]))
+    return True
+
+
+def bases_symmetric(omega: np.ndarray, d_pos: np.ndarray, d_gamma: np.ndarray,
+                    d_eta: np.ndarray, x: np.ndarray, rows: np.ndarray,
+                    pos: np.ndarray, w1: np.ndarray, w2: np.ndarray,
+                    width: np.ndarray, box: np.ndarray | None = None,
+                    d_box: np.ndarray | None = None) -> bool:
+    """Ω and its three partials on the symmetric rows, in one pass.
+
+    With ``box`` (each row's box width, WP-2324) the box's kernel draws them
+    and writes ∂Ω/∂b into ``d_box`` as well; one without the other declines.
+    """
+    k = _kernels()
+    if k is None or (box is None) != (d_box is None):
+        return False
+    if not len(rows):
+        return True
+    rows = _c(rows, np.int64)
+    width = _c(width, np.int64)
+    if box is None:
+        name = "bases_sym"
+        args = (omega, d_pos, d_gamma, d_eta, _c(x), rows, _c(pos), _c(w1),
+                _c(w2), width)
+    else:
+        name = "bases_sym_box"
+        args = (omega, d_pos, d_gamma, d_eta, d_box, _c(x), rows, _c(pos),
+                _c(w1), _c(w2), width, _c(box), *_box_consts())
+    _spread(lambda lo, hi: k[name](*args, lo, hi), len(rows),
+            _splits(name, rows, width, 1, x.shape[1]))
     return True
 
 
@@ -559,7 +624,9 @@ def bases_fcj(omega: np.ndarray, d_pos: np.ndarray, d_gamma: np.ndarray,
               d_hl: np.ndarray | None, x: np.ndarray, rows: np.ndarray,
               w1: np.ndarray, w2: np.ndarray, width: np.ndarray,
               phi: np.ndarray, om: np.ndarray, dphi: np.ndarray,
-              dom: np.ndarray, ax: tuple | None) -> bool:
+              dom: np.ndarray, ax: tuple | None,
+              box: np.ndarray | None = None,
+              d_box: np.ndarray | None = None) -> bool:
     """Ω and every partial for one FCJ bucket, in one pass over the nodes.
 
     ``dphi``/``dom`` are the node-FD position derivatives the numpy path builds
@@ -567,10 +634,11 @@ def bases_fcj(omega: np.ndarray, d_pos: np.ndarray, d_gamma: np.ndarray,
     H/L, or ``None`` when the axial columns are not being built.  All of them
     are (rows, nodes) — cheap beside the (rows, nodes, window) planes this
     avoids — and are differenced in numpy before the call, so the kernel sees
-    exactly the numbers the numpy path multiplies.
+    exactly the numbers the numpy path multiplies.  ``box`` and ``d_box`` as
+    :func:`bases_symmetric`'s.
     """
     k = _kernels()
-    if k is None:
+    if k is None or (box is None) != (d_box is None):
         return False
     if not len(rows):
         return True
@@ -583,11 +651,19 @@ def bases_fcj(omega: np.ndarray, d_pos: np.ndarray, d_gamma: np.ndarray,
         dphi_sl = dom_sl = dphi_hl = dom_hl = _EMPTY_2D
         sl_out = hl_out = _EMPTY_2D
     width = _c(width, np.int64)
-    args = (omega, d_pos, d_gamma, d_eta, sl_out, hl_out, _c(x), rows,
-            _c(w1), _c(w2), width, _c(phi), _c(om), _c(dphi),
-            _c(dom), dphi_sl, dom_sl, dphi_hl, dom_hl, has_ax)
-    _spread(lambda lo, hi: k["bases_fcj"](*args, lo, hi), len(rows),
-            _splits("bases_fcj", rows, width, phi.shape[1], x.shape[1]))
+    if box is None:
+        name = "bases_fcj"
+        args = (omega, d_pos, d_gamma, d_eta, sl_out, hl_out, _c(x), rows,
+                _c(w1), _c(w2), width, _c(phi), _c(om), _c(dphi),
+                _c(dom), dphi_sl, dom_sl, dphi_hl, dom_hl, has_ax)
+    else:
+        name = "bases_fcj_box"
+        args = (omega, d_pos, d_gamma, d_eta, d_box, sl_out, hl_out, _c(x),
+                rows, _c(w1), _c(w2), width, _c(box), _c(phi), _c(om),
+                _c(dphi), _c(dom), dphi_sl, dom_sl, dphi_hl, dom_hl, has_ax,
+                *_box_consts())
+    _spread(lambda lo, hi: k[name](*args, lo, hi), len(rows),
+            _splits(name, rows, width, phi.shape[1], x.shape[1]))
     return True
 
 
