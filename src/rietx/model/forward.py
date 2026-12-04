@@ -3854,14 +3854,14 @@ class CompiledModel:
                 return shape_of(xs, a, b, None, tail[(rows,) + (None,) * extra])
             return shape_of(xs, a, b)
 
-        # the compiled kernels are pseudo-Voigt only; a Voigt model, or one
-        # drawing the box or the tail, keeps the numpy expression, which is
-        # the shape dispatch one rank down
-        fast = (self.shape != "voigt" and not self.box
-                and self.inst_tail is None and compiled.enabled())
+        # the compiled kernels are pseudo-Voigt only, with or without the box
+        # (its twins from rietx-kernels 1.6.0, WP-2324); a Voigt model keeps
+        # the numpy expression, which is the shape dispatch one rank down
+        fast = (self.shape != "voigt" and self.inst_tail is None
+                and compiled.enabled())
         srows = lay.buckets.get(0, np.zeros(0, dtype=np.int64))
         if len(srows) and not (fast and compiled.omega_symmetric(
-                omega, lay.x, srows, pos, w1, w2, lay.width, spell)):
+                omega, lay.x, srows, pos, w1, w2, lay.width, spell, box)):
             omega[srows] = basis(lay.x[srows] - pos[srows, None],
                                  w1[srows, None], w2[srows, None], srows, 1)
         for n, rows_b in lay.buckets.items():
@@ -3869,7 +3869,8 @@ class CompiledModel:
                 continue
             phi_all, om_all = fcj_offsets_weights_batch(pos[rows_b], sl, hl, n)
             if fast and compiled.omega_fcj(omega, lay.x, rows_b, w1, w2,
-                                           lay.width, phi_all, om_all, spell):
+                                           lay.width, phi_all, om_all, spell,
+                                           box):
                 continue
             for a in range(0, len(rows_b), _BASES_CHUNK_ROWS):
                 rs = rows_b[a:a + _BASES_CHUNK_ROWS]
@@ -4929,14 +4930,14 @@ class CompiledModel:
             if build_axial and has_fcj:
                 d_sl = np.zeros((n_rows, w_max))
                 d_hl = np.zeros((n_rows, w_max))
-            # pseudo-Voigt only: a Voigt model, or one drawing the box or the
-            # tail, keeps the numpy expressions
-            fast = (self.shape != "voigt" and box is None and tail is None
+            # pseudo-Voigt only, with or without the box (WP-2324): a Voigt
+            # model keeps the numpy expressions
+            fast = (self.shape != "voigt" and tail is None
                     and compiled.enabled())
             srows = lay.buckets.get(0, np.zeros(0, dtype=np.int64))
             if len(srows) and not (fast and compiled.bases_symmetric(
                     omega, d_pos, d_gamma, d_eta, lay.x, srows, pos, w1, w2,
-                    lay.width)):
+                    lay.width, box, d_box)):
                 got = self._profile_derivs(
                     lay.x[srows] - pos[srows, None],
                     w1[srows, None], w2[srows, None],
@@ -4968,7 +4969,7 @@ class CompiledModel:
                         rows_b, w1, w2, lay.width, nodes[0], nodes[1],
                         (shift[0] - nodes[0]) / h_pos,
                         (shift[1] - nodes[1]) / h_pos,
-                        None if axl is None else (*axl, *axh)):
+                        None if axl is None else (*axl, *axh), box, d_box):
                     continue
                 for a in range(0, len(rows_b), _BASES_CHUNK_ROWS):
                     rs = rows_b[a:a + _BASES_CHUNK_ROWS]
