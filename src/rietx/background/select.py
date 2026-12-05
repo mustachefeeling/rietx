@@ -1,8 +1,11 @@
 """Automatic background-complexity selection.
 
-Two knobs need choosing before a refinement: the Chebyshev order (or
-P-spline stiffness λ) of the co-refined background, and the arPLS λ of a
-fixed estimated baseline.  Both use the same two ingredients:
+Two knobs need choosing: the Chebyshev order (or P-spline stiffness λ) of the
+co-refined background, which is the background a fit holds, and the arPLS λ of
+an estimated baseline, which :func:`rietx.background.diagnose` reports as
+``baseline_lambda``.  An estimate is not recommended as a background held in a
+fit: the background-absorption screen cannot see a held curve.  Both use the
+same two ingredients:
 
 * **BIC on peak-masked channels** — background flexibility must be justified
   by the *background* channels only, so Bragg-peak channels (net > 3σ above
@@ -22,7 +25,7 @@ and says so: ``BACKGROUND_ORDER_AT_CAP`` (issue #833).  The arPLS scan's twin
 is ``BACKGROUND_SMOOTHING_AT_FLEXIBLE_END``: no candidate reached its floor,
 and it returned the grid's most flexible end (WP-1931).
 
-A declared fixed curve (a measured blank, an estimated baseline) is passed to
+A declared fixed curve (normally a measured blank) is passed to
 :func:`select_chebyshev_order` as ``fixed``, because the order worth choosing is
 the order of the *remainder*.  :func:`select_arpls_lambda` takes no such
 argument on purpose: it chooses how stiffly to **estimate** a baseline, which is
