@@ -16,9 +16,11 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
-from .common import Base, Parameter, _InheritsDeclaredDefaults
+from ..model.profiles.caglioti import _MIN_GAMMA_G2
+from .common import Base, Parameter, _InheritsDeclaredDefaults, reading_stored_document
+from .peak_equation import PeakEquation, check_level
 
 if TYPE_CHECKING:  # the blank a measured background is built from
     from .pattern import PatternData
@@ -26,7 +28,7 @@ if TYPE_CHECKING:  # the blank a measured background is built from
 #: Å.  Strictly positive floor for a wavelength :class:`Parameter`.  λ reaches
 #: the model only through sin θ = λ/2d, so λ ≤ 0 puts every reflection at
 #: 2θ = 0 (or off the sphere) and the profile derivatives go with it — the
-#: "softplus min=0 where the physics divides" trap of the root ``CLAUDE.md``,
+#: "``min=0`` where the physics divides" trap of the root ``CLAUDE.md``,
 #: one rank over.  1e-3 Å is three orders below any diffraction wavelength, so
 #: the bound is a fence and not a claim about the instrument.
 _WAVELENGTH_MIN_A = 1e-3
@@ -85,8 +87,14 @@ class EmissionLine(_InheritsDeclaredDefaults):
     """
 
     wavelength: Parameter
+    #: Bounded at 0 and nowhere above (WP-2002, the B9 ruling of 2026-10-19):
+    #: an intensity ratio cannot be negative, and how strong a second line is
+    #: relative to the first is the data's to say.  The ceiling of 2 it carried
+    #: before 1.10 had no stated source.  TOPAS's default for an emission line's
+    #: ``la`` is 1e-5 to 2·Val + 0.1, recomputed every iteration, so it limits
+    #: a step and never the answer (Tech Ref Version 9 § 2.17, Table 2-1).
     weight: Parameter = Field(
-        default_factory=lambda: Parameter(value=1.0, min=0.0, max=2.0)
+        default_factory=lambda: Parameter(value=1.0, min=0.0)
     )
 
     @field_validator("wavelength", mode="before")
@@ -102,28 +110,12 @@ class EmissionLine(_InheritsDeclaredDefaults):
         return self
 
 
-#: The harmonic order a bare ``Harmonic()`` declares.  A monochromator set for
-#: λ reflects *every* order its planes admit, but the second is the only one
-#: that normally carries measurable intensity: the higher orders' structure
-#: factors and their Bragg-reflectivity widths both fall away, and the λ/3
-#: component of a Ge or Cu monochromator is typically an order below the λ/2
-#: one.  So this is a **default, not a limit** — :class:`Harmonic` is general
-#: in ``order`` and a beamline that knows it has a third order declares it.
-DEFAULT_HARMONIC_ORDER = 2
-
 #: Seed for a harmonic's relative weight.  Deliberately small and deliberately
 #: *not* any of the numbers the literature reports for a real beamline (see
 #: :class:`Harmonic`): a seed at the expected answer is how a correction comes
 #: back confirming its own prior.  1 % is far enough below every reported value
 #: that the refinement has to travel to reach one.
 HARMONIC_WEIGHT_SEED = 0.01
-
-#: Ceiling on a harmonic's relative weight.  Not a tuning: a component that is
-#: more than half the fundamental is not a contaminant of it, and a refinement
-#: that pushes the weight here is telling you the peaks it is filling are not
-#: harmonic peaks.  The bound is therefore *informative* — ``BOUND_HIT`` on
-#: this path is the finding, not a nuisance.
-HARMONIC_WEIGHT_MAX = 0.5
 
 
 class Harmonic(_InheritsDeclaredDefaults):
@@ -190,17 +182,28 @@ class Harmonic(_InheritsDeclaredDefaults):
 
     #: n in λ/n.  ``ge=2`` because n = 1 *is* the fundamental (declaring it
     #: would be a second copy of line 0, degenerate with the phase scales) and
-    #: n ≤ 0 is not a diffraction order at all.
-    order: int = Field(default=DEFAULT_HARMONIC_ORDER, ge=2)
-    # Every attribute stated, ``unit`` and ``transform`` included: the derived
-    # emission line takes this object by reference (:attr:`NeutronSource.lines`)
-    # so a refined weight writes back here, and a Parameter leaving any
-    # attribute unset is copied on the way into a class that inherits declared
-    # ranges (``_InheritsDeclaredDefaults``), which would cut that link.
+    #: n ≤ 0 is not a diffraction order at all.  No default (WP-2002, the
+    #: eighth round's item 4): which orders pass is a fact about the
+    #: monochromator's crystal (the extinction route above), so a default of 2
+    #: was the package choosing for a Ge(733) or Si(111) beam, which passes no
+    #: λ/2.  Every saved harmonic carries its order, so old files still read.
+    order: int = Field(ge=2)
+    # Every attribute stated, ``unit`` and the infinite ``max`` included: the
+    # derived emission line takes this object by reference
+    # (:attr:`NeutronSource.lines`) so a refined weight writes back here, and a
+    # Parameter leaving any attribute unset is copied on the way into a class
+    # that inherits declared ranges (``_InheritsDeclaredDefaults``), which
+    # would cut that link.
+    #
+    # **No ceiling** (WP-2002, the B9 ruling of 2026-10-19).  The 0.5 it
+    # carried before 1.10 was a chosen limit on a quantity that stays physical:
+    # a weight is an intensity ratio, and only below 0 is it not one.  A large
+    # value is still the finding the old ceiling was meant to make, and
+    # ``HARMONIC_FRACTION`` says so at ``warning`` past
+    # :data:`~rietx.refine.HARMONIC_IMPLAUSIBLE_FRAC`.
     weight: Parameter = Field(
         default_factory=lambda: Parameter(
-            value=HARMONIC_WEIGHT_SEED, min=0.0, max=HARMONIC_WEIGHT_MAX,
-            unit=None, transform="identity")
+            value=HARMONIC_WEIGHT_SEED, min=0.0, max=math.inf, unit=None)
     )
 
     @property
@@ -340,7 +343,7 @@ class NeutronSource(Base):
         degenerate with the phase scales in any case.  A harmonic's weight is
         the *stored* :class:`Parameter` off :attr:`harmonics`, passed by
         reference rather than copied, which is what makes a refined value
-        survive the write-back (``params.vector.ParameterTable.write_back``
+        survive the write-back (``params.vector.ParameterTable.apply_to_models``
         reaches it as ``instrument.source.lines.i.weight``).
 
         Building the list here rather than materialising the extra lines into a
@@ -410,6 +413,421 @@ class NeutronSource(Base):
         return None
 
 
+#: µs/Å.  Floor for :attr:`TOFSource.difc`, and a fence rather than a claim.
+#: DIFC = (m_N/h)·(L₁ + L₂)·2 sin θ is a *geometry*: a positive flight path and
+#: a positive Bragg angle, so it is strictly positive on every instrument that
+#: exists, and d = TOF/DIFC at the leading order divides by it.  1.0 µs/Å is
+#: nearly three orders below the smallest real bank found (GEM bank 1,
+#: DIFC ≈ 740 µs/Å at 2θ = 8.67°).
+_DIFC_MIN = 1.0
+
+#: :class:`TOFSource`'s four calibration constants, in the order the four-term
+#: relation writes them.  One authority for the names, the ``CAPILLARY_OFFSETS``
+#: idiom: the field validator below coerces them and ``params.vector``
+#: registers them as ``instrument.source.<name>`` and writes them back — so a
+#: fifth term (or a rename) is one edit rather than several that can drift.
+TOF_CONSTANTS: tuple[str, ...] = ("difc", "difa", "tzero", "difb")
+
+
+def _as_parameter(v, **defaults):
+    """Coerce a bare number into a :class:`Parameter`, the ``_as_wavelength`` way.
+
+    A calibration constant arrives from an instrument-parameter file as a plain
+    float far more often than as a refinement declaration, and typing
+    ``Parameter(value=..., vary=False)`` four times at every construction site
+    is the kind of ceremony that gets skipped.  Fixed by default, because a
+    DIFC read from a `.iparm` is a *calibration*: it was refined against a
+    standard, and freeing it against an unknown re-opens the flat direction
+    between the constants and the cell.
+    """
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return Parameter(value=float(v), vary=False, **defaults)
+    return v
+
+
+class ProfileTOF(_InheritsDeclaredDefaults):
+    """GSAS **type-3** time-of-flight profile coefficients.
+
+    Two back-to-back exponentials convoluted with a pseudo-Voigt (Von Dreele,
+    Jorgensen & Windsor, 1982, *J. Appl. Cryst.* **15**, 581; the
+    moderator-pulse form is Ikeda & Carpenter, 1985, *Nucl. Instrum. Methods A*
+    **239**, 536), with every coefficient a polynomial in the reflection's
+    **d-spacing** rather than in an angle — which is the whole structural
+    difference from :class:`ProfileTCHZ` and the reason this is a separate
+    container rather than five more fields on that one:
+
+        α(d) = α₀ + α₁/d
+        β(d) = β₀ + β₁/d⁴
+        σ²(d) = σ₀² + σ₁²·d² + σ₂²·d⁴
+        γ(d)  = γ₀ + γ₁·d + γ₂·d²
+
+    The names are GSAS's own (``alp-0``, ``bet-1``, ``sig-2``, …) with the
+    punctuation dropped, so an ``.iparm`` or ``.instprm`` maps onto them without
+    a translation table anyone has to remember.  GSAS-II spells the first term
+    of α as a lone ``alpha`` and adds ``beta-q``/``sig-q`` terms this container
+    does not carry; the readers in :mod:`rietx.io.instrument_tof` record what
+    they dropped rather than dropping it silently.
+
+    **A container, and in this build nothing evaluates it.**  Reading a
+    calibration losslessly is what it is for: ``params.vector`` registers all
+    ten as ``instrument.source.profile_tof.*`` — fixed by default, like the
+    calibration constants beside them — so a bank's table lists them, and no
+    forward model reads them until the time-of-flight profile lands
+    (yue-here/rietx issue #193).  They are the rows a stage freeing a bank's
+    widths will address, which is why the constant-wavelength
+    ``instrument.profile.*`` rows are not registered on a bank at all
+    (:meth:`rietx.params.vector.ParameterTable._collect_instrument`).
+    """
+
+    #: µs⁻¹.  The d-independent part of the rise constant α.  A *rate*, like
+    #: every α and β term here.
+    alpha0: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="1/us"))
+    #: µs⁻¹·Å.  The 1/d term of α — GSAS-II's lone ``alpha``.
+    alpha1: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="A/us"))
+    #: µs⁻¹.  The d-independent part of the decay constant β.
+    beta0: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="1/us"))
+    #: The 1/d⁴ term of β.
+    beta1: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="A^4/us"))
+    #: µs².  Gaussian **variance** terms, in d⁰, d² and d⁴ — variances, not
+    #: FWHMs, which is why they are squares in the law above and why a value
+    #: read from a file is used as written.
+    #:
+    #: **Floored at zero.**  ``sig-*`` are variance coefficients (GSAS
+    #: Technical Manual p. 144), so each is floored at zero rather than only
+    #: their sum at a given d; σ²(d) ≥ 0 is a *cone* coupling all three, which
+    #: a box cannot express, so the whole polynomial is checked where it is
+    #: evaluated.  The floor is each row's lower bound, which the driver holds
+    #: as a box since every parameter is refined in its own units (WP-1938), and
+    #: a free row starting on it is what ``Stage(seed=…)`` lifts.  Zero stays
+    #: the default: it is a physical statement (no Gaussian broadening), and a
+    #: negative value read from a file is refused by name at read.
+    sig0: Parameter = Field(default_factory=lambda: Parameter(
+        value=0.0, min=0.0, unit="us^2"))
+    sig1: Parameter = Field(default_factory=lambda: Parameter(
+        value=0.0, min=0.0, unit="us^2/A^2"))
+    sig2: Parameter = Field(default_factory=lambda: Parameter(
+        value=0.0, min=0.0, unit="us^2/A^4"))
+    #: µs.  Lorentzian FWHM terms, in d⁰, d¹ and d² (GSAS's ``gam-0``…``gam-2``,
+    #: profile function 3).  GSAS-II's ``.instprm`` names Lorentzian terms
+    #: ``X``, ``Y``, ``Z`` for a TOF bank without publishing their d-laws, so
+    #: that reader accepts them only at zero rather than map them here.
+    gam0: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="us"))
+    gam1: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="us/A"))
+    gam2: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="us/A^2"))
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _coerce_coefficients(cls, v, info):
+        """A bare number is a fixed :class:`Parameter`, as on :class:`TOFSource`.
+
+        The same coercion the calibration constants beside these get, and for
+        the same reason one rank up (:func:`_as_parameter`): a profile
+        coefficient arrives from a ``.iparm`` ``PRCF`` block or from a
+        seed table as a plain float far more often than as a refinement
+        declaration, and ``ProfileTOF(alpha1=0.45)`` reading as a validation
+        error is a papercut every harness on this track has hit.
+
+        The **unit and bounds come from the field's own default**
+        rather than from a table retyped here: a second spelling of ten units
+        is a second thing to keep in step, and this way
+        ``ProfileTOF(alpha1=0.45).alpha1.unit`` cannot disagree with
+        ``ProfileTOF().alpha1.unit``.  Carrying the *bounds* is what makes
+        the σ floor above real: a bare
+        ``ProfileTOF(sig1=300.0)`` is how every harness on this track builds
+        one, and coercing it to a plain unbounded parameter would
+        have left the floor reachable only by callers who typed the whole
+        ``Parameter`` out.  A ``Parameter`` passed in explicitly is left
+        exactly as written — including a ``unit`` of ``None`` and bounds of
+        its own — which is what :meth:`TOFSource._coerce_constants` does too:
+        the caller who built one has said what they meant.
+        """
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            return v
+        default = cls.model_fields[info.field_name].get_default(
+            call_default_factory=True)
+        return _as_parameter(v, unit=default.unit, min=default.min,
+                             max=default.max)
+
+
+class IncidentSpectrum(_InheritsDeclaredDefaults):
+    """The moderator spectrum a time-of-flight bank still carries, or none.
+
+    A white beam delivers a different number of neutrons at every flight time,
+    so a histogram that has **not** been divided by a vanadium measurement
+    carries the source's own output as a smooth envelope over its Bragg peaks.
+    GSAS measures that envelope, fits it with one of five functions and writes
+    the choice into an instrument-parameter file's ``ITYP`` record with the
+    coefficients in ``ICOFF``; this container is that record.
+
+    **Whether a file carries one is a fact about the file, not an assumption**,
+    and real TOF ``.iparm`` files disagree: ISIS GEM writes ``ITYP 0`` on all
+    six banks and no ``ICOFF`` at all, while the LANSCE files in the legacy
+    layout (:mod:`rietx.io.legacy`) write ``ITYP 1`` with a full ``ICOFF``
+    block beside it.  The default
+    here is :attr:`itype` 0 — no spectrum, no coefficients, the identity — so a
+    bank constructed by hand, and every reduction that already normalised
+    (GEM, NOMAD, POWGEN), carries the identity.
+
+    Fixed by default, for :func:`_as_parameter`'s reason one class up: these
+    are a *calibration*, refined by GSAS against a vanadium run, and freeing
+    them against an unknown structure re-opens a flat direction — a smooth
+    envelope in λ and an isotropic displacement parameter are degenerate, which
+    is the whole reason the correction has to be right rather than merely
+    flexible.  Freeing them anyway is legitimate on a standard, and is how the
+    transcription gets checked.
+
+    The functions and their millisecond argument are tabulated in
+    :mod:`rietx.model.tof_spectrum`; nothing in this build evaluates them.
+    Larson & Von Dreele (2004), *GSAS — General Structure Analysis System*,
+    LAUR 86-748, GSAS Technical Manual p. 127-129.
+    """
+
+    #: Which of the manual's functions, 0 for none.  Validated against
+    #: :data:`rietx.model.tof_spectrum.SPECTRUM_TYPES`, so an ``ITYP`` the
+    #: manual does not define is refused **by number** at construction rather
+    #: than read as 0 — "a function this build cannot evaluate" and "no
+    #: spectrum at all" differ by two orders of magnitude across a bank.
+    itype: int = 0
+    #: P₁…P_N in the file's order, exactly as many as the type uses (11 for
+    #: types 1-2, 12 for types 3-5, none for type 0).  A count that disagrees
+    #: with the type is refused, not padded.
+    coefficients: list[Parameter] = Field(default_factory=list)
+    #: µs.  The flight-time window the spectrum was fitted over, from the
+    #: ``ITYP`` record's second and third fields — which are in **milli**
+    #: seconds in the file (manual p. 223) and are converted on the way in.
+    #: Metadata: nothing clips to it, because a fit window is the caller's
+    #: choice and a spectrum evaluated a little outside its fitted range is an
+    #: extrapolation the Rwp will report.  Carried so a caller can ask.
+    tof_min_us: float | None = None
+    tof_max_us: float | None = None
+
+    @model_validator(mode="after")
+    def _type_and_count_agree(self) -> "IncidentSpectrum":
+        # imported here rather than at module scope: ``model.tof_spectrum``
+        # imports ``crystallography.neutron``, and the schemas are what the
+        # model layer imports, not the other way round.
+        from ..model.tof_spectrum import (
+            SPECTRUM_TYPES,
+            _coefficient_count,
+            _type_zero_message,
+        )
+
+        want = _coefficient_count(self.itype)
+        if want == 0 and self.coefficients:
+            raise ValueError(_type_zero_message(len(self.coefficients)))
+        if len(self.coefficients) != want:
+            raise ValueError(
+                f"IncidentSpectrum: ITYP {self.itype} "
+                f"({SPECTRUM_TYPES[self.itype]}) uses {want} coefficients "
+                f"and {len(self.coefficients)} were given. GSAS writes ICOFF as "
+                f"three records of four numbers whatever the type, so a file "
+                f"using fewer writes zeros into the rest; a list of the wrong "
+                f"length is refused rather than padded, because which end the "
+                f"missing ones belong to is not stated anywhere.")
+        lo, hi = self.tof_min_us, self.tof_max_us
+        if lo is not None and hi is not None and not lo < hi:
+            raise ValueError(
+                f"IncidentSpectrum: the fitted window is "
+                f"({lo}, {hi}) µs, which is not increasing")
+        for name in ("tof_min_us", "tof_max_us"):
+            v = getattr(self, name)
+            if v is not None and v <= 0.0:
+                raise ValueError(f"{name} is a flight time in microseconds and "
+                                 f"must be positive, got {v}")
+        return self
+
+
+class TOFSource(_InheritsDeclaredDefaults):
+    """Neutron **time-of-flight** bank: a white beam, a fixed detector angle.
+
+    A third arm of the :class:`Instrument` source union, and a separate class
+    for the reason :class:`NeutronSource` is one — almost nothing it would
+    share is meaningful here.  What differs from both constant-wavelength arms:
+
+    * **There is no wavelength.**  The bank sees the whole moderator spectrum
+      and separates reflections by arrival time, so ``λ`` is a property of the
+      *channel*, not of the source.  Every reflection's position comes from its
+      d-spacing through the bank's calibration instead:
+
+          TOF = DIFC·d + DIFA·d² + TZERO + DIFB/d
+
+      (Larson & Von Dreele, 2004, LAUR 86-748, GSAS Technical Manual p. 141,
+      which gives the first three terms and spells the third ``ZERO``; the
+      fourth is the ``difB``/d term GSAS-II's published documentation gives
+      beside them.)  All four are
+      carried, and DIFB defaults to 0 so a project that does not use it is
+      bit-identical to a three-term one — but a project that *does* set it is
+      never silently truncated, which is what a three-term reader would do.
+    * **The scattering angle is a constant of the bank, not a coordinate.**
+      ``two_theta_bank_deg`` is a plain float and deliberately not a
+      :class:`Parameter`: it is the detector's placement, it is already folded
+      into the refined DIFC, and freeing both would be a flat direction.
+    * **The Lorentz factor is d⁴·sin θ**, not 1/(sin²θ·cos θ) (manual p. 140),
+      and the absorption varies *within* one histogram because λ does.
+
+    **This build reads such a bank and refines none.**  The readers
+    (:mod:`rietx.io.instrument_tof`, :mod:`rietx.io.legacy`) return one
+    ``Instrument`` per bank carrying this source, and
+    :class:`rietx.params.vector.ParameterTable` lists its calibration and
+    profile rows; no time-of-flight forward model exists here yet, so
+    :meth:`rietx.Refinement.fit` and every other entry that would compute a
+    pattern refuse a ``neutron_tof`` source by name
+    (:func:`rietx.schemas.pattern.require_two_theta`).  Widening them is
+    tracked on yue-here/rietx issue #193.
+    """
+
+    kind: Literal["neutron_tof"] = "neutron_tof"
+
+    #: µs/Å.  The linear term, and the one every instrument has.  **Fixed by
+    #: default**: it is a calibration refined against a standard (the manual,
+    #: p. 141-142: *"Precise values for constants DIFC, DIFA and ZERO must be
+    #: obtained by fitting to a powder diffraction pattern of a standard
+    #: material"*), and freeing it beside a free cell is the TOF spelling of
+    #: the λ-vs-cell degeneracy :class:`EmissionLine` describes.
+    difc: Parameter
+    #: µs/Å².  The quadratic term, usually small and often negative.  Zero is
+    #: a legitimate value and the common one on a well-behaved bank.
+    difa: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="us/A^2"))
+    #: µs.  The constant offset.  **Three spellings, one quantity**: the GSAS
+    #: manual writes ``ZERO``, GSAS-II writes ``Zero``, Mantid writes
+    #: ``TZERO``.  The field is Mantid's, because it is the only one of the
+    #: three that cannot be confused with :attr:`Instrument.zero_shift` (a 2θ
+    #: offset in degrees, a different quantity in a different unit); the
+    #: readers map all three.
+    tzero: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="us"))
+    #: µs·Å.  GSAS-II's fourth term, ``DIFB/d``.  Neither the GSAS manual nor
+    #: Mantid's documented relation carries it, and it is 0 in most projects —
+    #: it is here because a reader built to the three-term relation would drop
+    #: a non-zero one **silently**, turning a GSAS-II project into a pattern
+    #: whose peaks are in the wrong place with nothing said.
+    difb: Parameter = Field(default_factory=lambda: Parameter(value=0.0, unit="us*A"))
+
+    #: Degrees.  The bank's fixed scattering angle — a float, not a
+    #: :class:`Parameter`: see the class docstring.
+    two_theta_bank_deg: float
+    #: m.  Primary flight path (moderator to sample).  Metadata: DIFC is the
+    #: refined authority on the geometry, and these two are what the file said.
+    l1_m: float | None = None
+    #: m.  Secondary flight path (sample to detector centre).
+    l2_m: float | None = None
+
+    #: The GSAS type-3 coefficients (:class:`ProfileTOF`).  Always present, all
+    #: zero by default — a bank whose profile was never calibrated is a real
+    #: thing, and an empty container says that more plainly than ``None``.
+    profile_tof: ProfileTOF = Field(default_factory=ProfileTOF)
+
+    #: The moderator spectrum this bank's data still carries
+    #: (:class:`IncidentSpectrum`).  Always present, ``ITYP 0`` by default —
+    #: i.e. **no** spectrum, which is what a reduction that already divided by
+    #: a vanadium measurement leaves behind and what ISIS GEM, SNS NOMAD and
+    #: POWGEN all write.  Present rather than ``None`` for ``profile_tof``'s
+    #: reason: "this file says there is none" is an answer, and it is the one
+    #: an ``ITYP 0`` record actually gives.
+    incident_spectrum: IncidentSpectrum = Field(default_factory=IncidentSpectrum)
+
+    #: A white beam is a *continuum*, not a line list.  Read by
+    #: ``capabilities._radiation`` so the arm does not report
+    #: ``max_emission_lines = 1`` — which would be the one wrong statement a
+    #: derived-predicate table could make about this source.
+    continuous_spectrum: ClassVar[bool] = True
+
+    #: No monochromator, so no λ/n order to declare: the harmonic question does
+    #: not arise here rather than being answered "no".
+    harmonics_supported: ClassVar[bool] = False
+
+    @field_validator(*TOF_CONSTANTS, mode="before")
+    @classmethod
+    def _coerce_constants(cls, v, info):
+        units = {"difc": "us/A", "difa": "us/A^2", "tzero": "us", "difb": "us*A"}
+        extra = {"min": _DIFC_MIN} if info.field_name == "difc" else {}
+        return _as_parameter(v, unit=units[info.field_name], **extra)
+
+    @model_validator(mode="after")
+    def _bank_is_a_real_bank(self) -> "TOFSource":
+        if self.difc.value <= 0.0:
+            raise ValueError(
+                f"difc must be positive, got {self.difc.value}: DIFC = "
+                f"(m_N/h)(L1 + L2)·2 sin(theta) is a flight path times an "
+                f"angle, and d = TOF/DIFC divides by it")
+        if not 0.0 < self.two_theta_bank_deg < 180.0:
+            raise ValueError(
+                f"two_theta_bank_deg is the detector bank's fixed scattering "
+                f"angle in degrees and must lie in (0, 180); got "
+                f"{self.two_theta_bank_deg}")
+        for name in ("l1_m", "l2_m"):
+            v = getattr(self, name)
+            if v is not None and v <= 0.0:
+                raise ValueError(f"{name} is a flight path in metres and must "
+                                 f"be positive, got {v}")
+        return self
+
+    @property
+    def polarization(self) -> Parameter:
+        """K = 1, force-fixed — neutrons, exactly as :class:`NeutronSource`."""
+        return Parameter(value=1.0, vary=False, min=1.0, max=1.0)
+
+    @property
+    def dispersion(self) -> None:
+        """Always ``None``; the X-ray path tests this to decide f′/f″."""
+        return None
+
+    def tof_from_d(self, d):
+        """Flight time in µs for a d-spacing in Å — the four-term relation.
+
+        The one place the relation is written, so the readers, the tests and
+        (later) the forward model cannot each carry their own version of it.
+        Accepts a scalar or an array.
+
+        References: Larson, A. C. & Von Dreele, R. B. (2004), *General
+        Structure Analysis System (GSAS)*, Los Alamos National Laboratory
+        Report LAUR 86-748, p. 141 (``DIFC``, ``DIFA`` and the constant term);
+        the ``DIFB``/d term is the ``difB`` key of GSAS-II's instrument
+        parameter file, Toby, B. H. & Von Dreele, R. B. (2013), J. Appl.
+        Cryst. 46, 544-549, whose documentation (not the paper) states it.
+        """
+        import numpy as _np
+
+        dd = _np.asarray(d, dtype=_np.float64)
+        return (self.difc.value * dd + self.difa.value * dd ** 2
+                + self.tzero.value + self.difb.value / dd)
+
+    def d_from_tof(self, tof, *, tol: float = 1e-10, max_iter: int = 50):
+        """d-spacing in Å for a flight time in µs — by successive substitution.
+
+        With DIFA or DIFB non-zero the relation is a cubic in d and has no
+        useful closed form, so it is inverted by fixed-point iteration,
+        d ← (TOF − DIFA·d² − TZERO − DIFB/d)/DIFC from d₀ = TOF/DIFC.  Converged to ``tol`` in Å rather than to a fixed
+        iteration count, and it **raises** rather than returning the last
+        iterate if it has not: a silently unconverged d is a peak in the wrong
+        place.  On real calibrations (a small DIFA against a DIFC of
+        thousands) the iteration contracts by |2·DIFA·d/DIFC| ≪ 1 a step and
+        converges in a handful of iterations.
+
+        The relation inverted is the one of :meth:`tof_from_d` (Larson & Von
+        Dreele, 2004, LAUR 86-748, p. 141; ``DIFB`` term: Toby & Von Dreele,
+        2013, J. Appl. Cryst. 46, 544-549, via GSAS-II's documentation).
+        """
+        import numpy as _np
+
+        t = _np.asarray(tof, dtype=_np.float64)
+        d = (t - self.tzero.value) / self.difc.value
+        if self.difa.value == 0.0 and self.difb.value == 0.0:
+            return d
+        for _ in range(max_iter):
+            nxt = (t - self.difa.value * d ** 2 - self.tzero.value
+                   - self.difb.value / d) / self.difc.value
+            if _np.all(_np.abs(nxt - d) < tol):
+                return nxt
+            d = nxt
+        raise ValueError(
+            f"d_from_tof did not converge in {max_iter} iterations for "
+            f"difc={self.difc.value}, difa={self.difa.value}, "
+            f"tzero={self.tzero.value}, difb={self.difb.value}: the four-term "
+            f"relation is not invertible over this range, which usually means "
+            f"a sign or a unit is wrong in the calibration rather than that "
+            f"the solver needs more iterations")
+
+
 class Dispersion(Base):
     """Anomalous scattering corrections f′, f″ at the source wavelengths.
 
@@ -476,8 +894,8 @@ class Source(_InheritsDeclaredDefaults):
     """
 
     kind: Literal["xray_cw"] = "xray_cw"
-    #: The *declared* lines.  Harmonics are appended by :attr:`spectrum`, not
-    #: stored here — see :attr:`harmonics`.
+    #: The *declared* lines.  Harmonics are refused on this radiation — see
+    #: :attr:`harmonics`.
     lines: list[EmissionLine]
     polarization: Parameter = Field(
         default_factory=lambda: Parameter(value=0.5, min=0.0, max=1.0)
@@ -579,7 +997,7 @@ class RoughnessSuortti(_InheritsDeclaredDefaults):
     peak moves out as sinθ_min grows.  Past b ≈ 3 the correction is effectively
     dead and its gradient is flat, so an optimiser that wanders there stalls.
     Two things guard this: the staged plan seeds ``b`` near the sensitive
-    region rather than at the softplus floor, and the ``ROUGHNESS_UNCONSTRAINED``
+    region rather than at its floor of 0, and the ``ROUGHNESS_UNCONSTRAINED``
     diagnostic fires on *either* dead branch by measuring the modelled
     depression over the fitted window instead of looking at ``b`` itself.
     ``max = 5`` bounds the excursion without pretending the bound is physics.
@@ -603,8 +1021,7 @@ class RoughnessSuortti(_InheritsDeclaredDefaults):
         default_factory=lambda: Parameter(value=0.5, min=0.0, max=1.0)
     )
     b: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, max=5.0,
-                                          transform="softplus")
+        default_factory=lambda: Parameter(value=0.0, min=0.0, max=5.0)
     )
 
 
@@ -648,8 +1065,7 @@ class RoughnessPitschke(_InheritsDeclaredDefaults):
 
     kind: Literal["pitschke"] = "pitschke"
     c: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, max=4.0,
-                                          transform="softplus")
+        default_factory=lambda: Parameter(value=0.0, min=0.0, max=4.0)
     )
     tau: Parameter = Field(
         default_factory=lambda: Parameter(value=0.05, min=0.0, max=0.3)
@@ -657,6 +1073,12 @@ class RoughnessPitschke(_InheritsDeclaredDefaults):
 
 
 SurfaceRoughness = RoughnessSuortti | RoughnessPitschke
+
+#: The fraction of a capillary bore or a flat slab occupied by solid, read only
+#: to estimate µR or µt from the composition: 0.3-0.6 is typical for a tapped
+#: powder and 0.64 is random close packing of spheres.  An assumption about the
+#: caller's specimen; GSAS-II's absorption calculator starts at 0.50.
+PACKING_FRACTION = 0.6
 
 
 class Geometry(_InheritsDeclaredDefaults):
@@ -795,41 +1217,47 @@ class Geometry(_InheritsDeclaredDefaults):
     surface_roughness: SurfaceRoughness | None = None
     #: How far the specimen sits off the goniometer axis (mm).
     #:
-    #: **The ±1 mm is a runaway guard, not a physical limit** (WP-1311,
-    #: measured 2026-09-18), and two things follow that a caller should know.
-    #: It is *loose*: ``help.py`` gives a carefully packed flat plate as
-    #: |s| < 0.05 mm, so the bound sits a factor of 20 above ordinary practice,
-    #: and at the bound itself a line moves 0.19-1.13° depending on the
-    #: goniometer, which is 0.9-14.0× a typical laboratory FWHM.  And its
-    #: *angular* licence is not constant, because eq (3)'s shift goes as s/R:
-    #: one bound in mm spreads 3.0× across ordinary goniometer radii (100 to
-    #: 300 mm).  Scaling it by ``goniometer_radius_mm`` would fix the spread
-    #: and not the magnitude, and that field is optional, so a scaled bound
-    #: would still need this flat one as its fallback.  Kept as it is because
-    #: it has stood since v0.2 and narrowing it is a user-facing break; a
-    #: caller who wants the tighter, instrument-aware limit declares it, and
-    #: an explicit bound always beats a declared one.
+    #: **No position correction carries a default bound; the axial ratios and
+    #: the transparency keep their floor of 0.**  WP-2002's B9 ruling
+    #: (2026-10-19) removed chosen limits on quantities that stay physical.
+    #: The FCJ quadrature is defined for any S/L, H/L ≥ 0 (``fcj._xi_max``
+    #: clips at |tan 2θ|; ``fcj.fcj_live`` reads a negative ratio as the
+    #: aberration off), and a transparency is 1/(2µR) ≥ 0.  The displacement,
+    #: the two capillary offsets and ``Instrument.zero_shift`` lost their
+    #: ±1 mm and ±0.5° on 2026-10-20.  The fit reports the degeneracy with or
+    #: without them: on 11-BM NAC over 2-24° 2θ with zero and both offsets
+    #: free, bounded, the cell lands 1097 ppm from its reference with an esd
+    #: of 2610 ppm; unbounded, the offsets slide to +4.86 and +2.12 mm and
+    #: the cell to 5111 ppm with an esd of 2544 ppm, and both fits carry the
+    #: same two ``FLAT_DIRECTION`` findings naming the cell and an offset
+    #: (``tests/test_capillary_displacement.py``).  The bound acted as a
+    #: prior that the mount is aligned, true on 11-BM and so nearer the
+    #: reference there, without narrowing the esd.  A prior about the mount
+    #: is the caller's: the bounds had one family behind them and a named
+    #: dissenter (a recessed holder), and neither GSAS-II nor FullProf sets
+    #: one.  A caller who knows the mount states a bound; ``BOUND_HIT``
+    #: reports one that carries load.
     sample_displacement: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=-1.0, max=1.0, unit="mm")
+        default_factory=lambda: Parameter(value=0.0, unit="mm")
     )
     sample_transparency: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, max=0.05)
+        default_factory=lambda: Parameter(value=0.0, min=0.0)
     )
     #: capillary displacement along the incident beam (mm, positive
     #: downstream) — the sin 2θ half of eq (4).  ``debye_scherrer`` only.
     capillary_offset_along_beam: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=-1.0, max=1.0, unit="mm")
+        default_factory=lambda: Parameter(value=0.0, unit="mm")
     )
     #: capillary displacement perpendicular to the beam in the diffraction
     #: plane (mm, positive toward increasing 2θ) — the cos 2θ half of eq (4).
     capillary_offset_across_beam: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=-1.0, max=1.0, unit="mm")
+        default_factory=lambda: Parameter(value=0.0, unit="mm")
     )
     axial_sl: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, max=0.2)
+        default_factory=lambda: Parameter(value=0.0, min=0.0)
     )
     axial_hl: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, max=0.2)
+        default_factory=lambda: Parameter(value=0.0, min=0.0)
     )
     #: dimensionless µ·R of the packed specimen; ``None`` → estimate it from the
     #: composition and ``capillary_radius_mm``.  Never a ``Parameter`` — see the
@@ -848,7 +1276,7 @@ class Geometry(_InheritsDeclaredDefaults):
     #: fraction of the bore (or the specimen slab) occupied by solid.  0.3-0.6 is
     #: typical for a tapped powder; 0.64 is random close packing of spheres.
     #: Estimator input only.
-    packing_fraction: float = Field(default=0.6, gt=0.0, le=1.0)
+    packing_fraction: float = Field(default=PACKING_FRACTION, gt=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _bb_needs_radius(self) -> "Geometry":
@@ -950,22 +1378,55 @@ class ProfileTCHZ(_InheritsDeclaredDefaults):
     not a refinable parameter and not per-reflection — and consumes the *same*
     U,V,W,X,Y widths, so switching shapes never touches the parameter table.
 
-    **Every width is bounded, and which box depends on how the instrument was
-    built.**  The X-ray presets take :data:`TCHZ_BOUNDS` (U ≥ −0.05,
-    V ∈ [−0.5, 0.5]); :meth:`Instrument.constant_wavelength_neutron` takes
-    :data:`TCHZ_BOUNDS_COARSE` through :meth:`coarse` (U ≥ −0.5, V ∈ [−4, 4]);
-    an explicit ``Parameter(value, min, max)`` carries the caller's own.  W, X
-    and Y are softplus-transformed with a floor of zero in both boxes, because
-    Γ_G² and Γ_L are a variance and a width.  Some programs hold these
-    coefficients unbounded, so a solution read from another program can sit
-    outside the box: one with W < 0 lies outside both boxes, so a comparison
-    against it starts from W = 0 rather than from its value.
-    """
+    **The widths have a floor, and U, V and Y have none of their own.**  What
+    must stay non-negative is a width: Γ_G² above and Γ_L, each with every
+    phase's own terms added.  A coefficient can be negative while both
+    widths stay positive.  So U and V are bounded at −180² deg² and Y at
+    −180°, the ceilings' mirror images, which no width reaches (the
+    maintainer's ruling of 2026-10-23, WP-2002).  GSAS-II and FullProf bound
+    none of the five.  The default LM driver holds Γ_G² ≥ ε and Γ_L ≥ 0 at
+    every reflection inside the step
+    (:func:`~rietx.optimize.least_squares.gaussian_width_inequalities`,
+    :func:`~rietx.optimize.least_squares.lorentzian_width_inequalities`).
+    ``solver="trf"`` holds no inequality, and ``RESOLUTION_NOT_POSITIVE``
+    reports an instrument width that goes negative in the fitted range.
+    Two floors stay.  W's is the Γ_G² clamp (below).  X's is 0: at θ → 0
+    the tanθ term vanishes, so the instrument's Γ_L is X itself there.
+    Every preset builds this one box (:data:`TCHZ_BOUNDS`), and an explicit
+    ``Parameter(value, min, max)`` carries the caller's own.  The chosen
+    floors went on 2026-10-23: U ≥ −0.05 and V ≥ −0.5 on the X-ray presets,
+    U ≥ −0.5 and V ≥ −4 on the neutron one, Y ≥ 0 on both.  A solution
+    read from another program can still sit under a floor: one with W < 0
+    starts from W's floor rather than from its value.
 
-    #: WP-1312's escape for a coarser instrument, which a ``Parameter`` leaving
-    #: its bounds unset (it inherits :data:`TCHZ_BOUNDS`) is offered too.
-    _declared_escape: ClassVar[str] = (
-        "build ProfileTCHZ.coarse(...), every width in TCHZ_BOUNDS_COARSE")
+    **The ceiling is the width of the 2θ axis** (:data:`TCHZ_CEILING_DEG`),
+    which no peak can reach.  The chosen ceilings (1 for U, W, X and Y, 0.5
+    for V) went on 2026-10-21 (WP-2002, the fifth round's Q5): X ≤ 1° capped
+    the Lorentzian size near 8 nm at Cu Kα, and none of GSAS-II, FullProf,
+    TOPAS, RIETAN-FP, MAUD or EasyDiffraction bounds these coefficients by
+    default (BGMN has none to bound).  A finite ceiling stays because
+    ``solver="trf"`` scales each step by the distance to a finite bound and
+    by 1 for an infinite one, so an infinite ceiling changes TRF's path where
+    no width comes near it.  Without one, TRF stopped the CPD brucite
+    Stephens fit at Rwp 0.17891 with one S_HKL esd collapsing to 66 (t = −203).
+    With these ceilings it stops at 0.17878 with the pre-removal t values, as
+    it did with every ceiling at 10 or at 1000 (the sixth round's Q7).  LM,
+    the default driver, gives the same answer either way.  The floors at
+    −180² and −180 are finite for the same reason.
+
+    **W's floor is the Γ_G² clamp, not zero** (WP-1938 D7).
+    :func:`~rietx.model.profiles.caglioti.gaussian_fwhm` takes
+    Γ_G = √max(Γ_G², ε) with ε = ``_MIN_GAMMA_G2`` = 1e-8 deg², and under the
+    clamp every Gaussian width column is exactly zero.  The LM driver puts a
+    parameter exactly on its bound, so with W bounded at 0 a stage freeing W
+    while U and V sat near 0 put Γ_G² under the clamp at every point and
+    stopped there: on the manual's minimal NAC call, Rwp 0.18028 under LM
+    against TRF's 0.13375 (macOS arm64, ``[dev]``).  A bound at ε keeps W's
+    own column live on its floor.  It does not hold the sum, which a negative
+    U or V can still take under the clamp; ``RESOLUTION_NOT_POSITIVE`` stays
+    the check for that.  A stored or passed ``min`` under ε is raised to it
+    (:meth:`_w_floor_is_reachable`).
+    """
 
     shape: Literal["tchz_pv", "voigt"] = "tchz_pv"
     u: Parameter = Field(default_factory=lambda: _tchz_width("u"))
@@ -977,22 +1438,20 @@ class ProfileTCHZ(_InheritsDeclaredDefaults):
     @model_validator(mode="before")
     @classmethod
     def _refuse_bare_widths(cls, data):
-        """A bare number is refused by name, inside the default box or not.
+        """A bare number is refused by name.
 
         A width is a :class:`Parameter` carrying its own box; a bare number
         never was one, and pydantic's type error said so without saying what
-        to do.  The default box (:data:`TCHZ_BOUNDS`) is sized for a lab or
-        synchrotron X-ray line and stays the default (WP-1312's 2026-09-11
-        ruling: the bound stays, the constructor refuses by name).  So a bare
-        width — a long-wavelength neutron instrument's Caglioti ``U = 1.576``
-        (issue #276), or ``u=0.5`` — is refused naming the width, the value,
-        the box and the two escapes: :meth:`ProfileTCHZ.coarse`, which builds
-        *all five* widths in :data:`TCHZ_BOUNDS_COARSE` from bare values, or
-        an explicit ``Parameter(value, min, max)`` carrying the caller's own
-        bound.  A :class:`Parameter` or a dict passes through untouched *here*;
-        one leaving its bounds unset inherits the default box from
+        to do (WP-1312's 2026-09-11 ruling: the constructor refuses by name).
+        So a bare width, such as a neutron instrument's Caglioti ``U = 1.576``
+        (issue #276), is refused naming the width, the value, the box and the
+        two ways to build it: :meth:`ProfileTCHZ.coarse`, which builds all
+        five widths from bare values, or an explicit
+        ``Parameter(value, min, max)``.  A :class:`Parameter` or a dict passes
+        through untouched *here*; one leaving its bounds unset inherits
+        :data:`TCHZ_BOUNDS` from
         :class:`~rietx.schemas.common._InheritsDeclaredDefaults` (WP-1321), and
-        a value outside it is refused there, naming :meth:`coarse` the same way.
+        a value outside it is refused there.
         """
         if not isinstance(data, dict):
             return data
@@ -1000,27 +1459,47 @@ class ProfileTCHZ(_InheritsDeclaredDefaults):
                 if name in TCHZ_DEFAULTS and isinstance(v, (int, float))
                 and not isinstance(v, bool)}
         if bare:
-            said = ", ".join(f"{n}={float(v)!r} (default box [{TCHZ_BOUNDS[n][0]}, "
+            said = ", ".join(f"{n}={float(v)!r} (box [{TCHZ_BOUNDS[n][0]}, "
                              f"{TCHZ_BOUNDS[n][1]}])"
                              for n, v in bare.items())
             raise ValueError(
                 f"ProfileTCHZ: {said} is a bare number, and a width is a "
-                f"Parameter carrying its box; the default box is sized for an "
-                f"X-ray line and is not widened on your behalf. For a coarser "
-                f"instrument (a CW neutron line) build ProfileTCHZ.coarse(...), "
-                f"every width in TCHZ_BOUNDS_COARSE; or state the width as an "
+                f"Parameter carrying its box. Build all five widths from values "
+                f"with ProfileTCHZ.coarse(...), or state the width as an "
                 f"explicit Parameter(value, min, max) with its own bounds")
         return data
+
+    @model_validator(mode="after")
+    def _w_floor_is_reachable(self) -> "ProfileTCHZ":
+        """Raise a W bound under the Γ_G² clamp to the clamp, and the value with it.
+
+        The ``PreferredOrientation._r_bound_is_reachable`` pattern, and for its
+        reason: the broken bound **outlives the default**.  A project or a
+        history node written before the floor carries ``min: 0.0`` and
+        deserializes straight back into the trap, and no ``default_factory``
+        runs on that path.  So does a caller's own ``Parameter`` stating
+        ``min=0.0``, or a negative one.  A value under the floor is raised with
+        it.  Silent, like the precedent: a schema has no diagnostics channel.
+        Lifting a stored W of 0 widens a line by at most √ε = 1e-4° of FWHM.
+        """
+        w = self.w
+        if w.min < _MIN_GAMMA_G2:
+            # max, then value, then min: ``Base`` validates on assignment, so
+            # each write must leave a legal Parameter behind it
+            w.max = max(w.max, _MIN_GAMMA_G2)
+            w.value = max(w.value, _MIN_GAMMA_G2)
+            w.min = _MIN_GAMMA_G2
+        return self
 
     @classmethod
     def coarse(cls, *, shape: Literal["tchz_pv", "voigt"] = "tchz_pv",
                **widths: float) -> "ProfileTCHZ":
-        """Widths in the coarse-instrument box, :data:`TCHZ_BOUNDS_COARSE`.
+        """The five widths built from bare values, in :data:`TCHZ_BOUNDS`.
 
-        What :meth:`Instrument.constant_wavelength_neutron` builds: a CW
-        neutron diffractometer's lines are 0.2-2.5°, where the default box
-        is sized for a ~0.03° synchrotron line and caps ``w`` at 1 deg².
-        ``widths`` are values (``u=1.576``), each kept in this box.
+        What :meth:`Instrument.constant_wavelength_neutron` builds.  The name
+        survives from WP-1312, when a CW neutron line needed a wider box than
+        the X-ray presets; since 2026-10-23 every preset builds the same box.
+        ``widths`` are values (``u=1.576``), each kept in that box.
         """
         unknown = set(widths) - set(TCHZ_DEFAULTS)
         if unknown:
@@ -1028,7 +1507,7 @@ class ProfileTCHZ(_InheritsDeclaredDefaults):
                             f"{sorted(unknown)}; the widths are "
                             f"{sorted(TCHZ_DEFAULTS)}")
         return cls(shape=shape, **{
-            name: _tchz_width(name, widths.get(name), box="coarse")
+            name: _tchz_width(name, widths.get(name))
             for name in TCHZ_DEFAULTS})
 
 
@@ -1036,33 +1515,38 @@ class ProfileTCHZ(_InheritsDeclaredDefaults):
 TCHZ_DEFAULTS: dict[str, float] = {"u": 0.0, "v": 0.0, "w": 1e-3, "x": 1e-3,
                                    "y": 0.0}
 
-#: The default refinement box per width coefficient, sized for a lab or
-#: synchrotron X-ray line.  Every X-ray preset builds these, so they are the
-#: numbers every X-ray fit's search box has always been.
-TCHZ_BOUNDS: dict[str, tuple[float, float]] = {
-    "u": (-0.05, 1.0), "v": (-0.5, 0.5), "w": (0.0, 1.0), "x": (0.0, 1.0),
-    "y": (0.0, 1.0)}
+#: The ceiling on every TCHZ width: the whole 2θ axis, 180° for X and Y and
+#: 180² deg² for U, V and W.  It bounds nothing a peak can reach and gives
+#: ``solver="trf"`` a finite bound to scale its steps by (:class:`ProfileTCHZ`
+#: says why; WP-2002, the sixth round's Q7).
+TCHZ_CEILING_DEG = 180.0
+_TCHZ_CEILING = {"u": TCHZ_CEILING_DEG ** 2, "v": TCHZ_CEILING_DEG ** 2,
+                 "w": TCHZ_CEILING_DEG ** 2, "x": TCHZ_CEILING_DEG,
+                 "y": TCHZ_CEILING_DEG}
 
-#: The coarse-instrument box: what a constant-wavelength neutron line needs.
-#: Measured on the public APDW Co3O4 set (ILL D1B, λ = 2.52 Å; issue #276):
-#: its FullProf model has U = 1.576, V = -0.501, W = 0.475, outside the
-#: default box on two coefficients, and with these bounds it converges to
-#: U = 1.654 ± 0.051, within 5 % of that model.
-TCHZ_BOUNDS_COARSE: dict[str, tuple[float, float]] = {
-    "u": (-0.5, 8.0), "v": (-4.0, 4.0), "w": (0.0, 8.0), "x": (0.0, 8.0),
-    "y": (0.0, 8.0)}
+#: The refinement box per width coefficient, which every preset builds.  U, V
+#: and Y have no floor of their own: each stops at the ceiling's mirror image,
+#: which no width reaches and which stays finite for ``solver="trf"``'s step
+#: scaling (:class:`ProfileTCHZ`; the maintainer's ruling of 2026-10-23,
+#: WP-2002).  W's floor is the Γ_G² clamp since WP-1938, and X's is 0.  The
+#: chosen ceilings (1 for U, W, X and Y, 0.5 for V) were removed on 2026-10-21
+#: (the fifth round's Q5).  The chosen floors went on 2026-10-23, and with them
+#: the neutron preset's own box, ``TCHZ_BOUNDS_COARSE`` (U ≥ −0.5, V ≥ −4).
+#: That box was measured on the public APDW Co3O4 set (ILL D1B, λ = 2.52 Å;
+#: issue #276), whose FullProf model has V = −0.501, under the X-ray floor.
+TCHZ_BOUNDS: dict[str, tuple[float, float]] = {
+    "u": (-_TCHZ_CEILING["u"], _TCHZ_CEILING["u"]),
+    "v": (-_TCHZ_CEILING["v"], _TCHZ_CEILING["v"]),
+    "w": (_MIN_GAMMA_G2, _TCHZ_CEILING["w"]), "x": (0.0, _TCHZ_CEILING["x"]),
+    "y": (-_TCHZ_CEILING["y"], _TCHZ_CEILING["y"])}
 
 _TCHZ_UNITS = {"u": "deg^2", "v": "deg^2", "w": "deg^2", "x": "deg", "y": "deg"}
-_TCHZ_TRANSFORMS = {"u": "identity", "v": "identity", "w": "softplus",
-                    "x": "softplus", "y": "softplus"}
 
 
-def _tchz_width(name: str, value: float | None = None, *,
-                box: Literal["default", "coarse"] = "default") -> Parameter:
-    lo, hi = (TCHZ_BOUNDS if box == "default" else TCHZ_BOUNDS_COARSE)[name]
+def _tchz_width(name: str, value: float | None = None) -> Parameter:
+    lo, hi = TCHZ_BOUNDS[name]
     return Parameter(value=TCHZ_DEFAULTS[name] if value is None else value,
-                     min=lo, max=hi, unit=_TCHZ_UNITS[name],
-                     transform=_TCHZ_TRANSFORMS[name])
+                     min=lo, max=hi, unit=_TCHZ_UNITS[name])
 
 
 class BackgroundChebyshev(Base):
@@ -1083,8 +1567,15 @@ class BackgroundChebyshev(Base):
         return cls(coefficients=[Parameter(value=0.0, vary=vary) for _ in range(n)])
 
 
+#: The P-spline's default stiffness, in :attr:`BackgroundPSpline.lambda_units`'
+#: dimensionless units: λ = 1 suppresses features narrower than a knot spacing,
+#: and Rwp and Biso stay flat from 0.1 to 100 on IUCr CPD sample 2 and 11-BM
+#: NAC (WP-1454).  ``auto_background`` builds every P-spline at it.
+PSPLINE_LAMBDA_SMOOTH = 1.0
+
+
 class BackgroundPSpline(Base):
-    """Penalized cubic P-spline background, co-refined with the structure.
+    """Penalised cubic P-spline background, co-refined with the structure.
 
     The background is linear in its B-spline coefficients (exact Jacobian
     columns), and a second-difference smoothness penalty on the coefficients
@@ -1108,15 +1599,13 @@ class BackgroundPSpline(Base):
     the vary flags (WP-1208), so a term held at 0 with ``vary=False`` was
     freed on every fit anyway.  Inside the span of a fine spline its column
     was a flat direction, reported once per pair of background columns
-    (WP-1454).  Declare one with ``Parameter(value=1e-3, min=0.0,
-    transform="softplus")``; exactly 0 under softplus is the zero floor,
-    where its column is live but tiny.
+    (WP-1454).  Declare one with ``Parameter(value=1e-3, min=0.0)``.
     """
 
     kind: Literal["pspline"] = "pspline"
     breakpoints: list[float]
     coefficients: list[Parameter]
-    lambda_smooth: float = Field(default=1.0, ge=0.0)
+    lambda_smooth: float = Field(default=PSPLINE_LAMBDA_SMOOTH, ge=0.0)
     #: What ``lambda_smooth`` is measured against.  ``"dimensionless"``: the
     #: rows are √(λ·m)·D₂c/σ̄, with σ̄ the median σ over the fitted channels
     #: and m the fitted channels per coefficient, both frozen at compile
@@ -1144,7 +1633,8 @@ class BackgroundPSpline(Base):
 
     @classmethod
     def for_range(cls, lo: float, hi: float, *, knot_step_deg: float = 5.0,
-                  lambda_smooth: float = 1.0, vary: bool = True) -> "BackgroundPSpline":
+                  lambda_smooth: float = PSPLINE_LAMBDA_SMOOTH,
+                  vary: bool = True) -> "BackgroundPSpline":
         """Uniform knots covering [lo, hi] at ~``knot_step_deg`` spacing."""
         n = max(int(round((hi - lo) / knot_step_deg)) + 1, 2)
         breaks = [lo + (hi - lo) * i / (n - 1) for i in range(n)]
@@ -1156,13 +1646,21 @@ class BackgroundPSpline(Base):
 
 
 class BackgroundFixedPlusChebyshev(_InheritsDeclaredDefaults):
-    """A fixed curve (never subtracted; held additively) plus a small refinable
-    Chebyshev correction on top, and a scale on the curve itself.
+    """A fixed curve held in the model, a small refinable Chebyshev correction
+    on top, and a scale on the curve itself.
 
-    The curve is either an estimate — :func:`rietx.background.estimate`, arPLS
-    or SNIP — or a **measurement**: an empty vanadium can, a blank capillary, a
-    matrix-only scan, an empty furnace.  Holding it inside the model keeps the
-    Poisson weights correct where subtracting it would not.
+    The curve is either an estimate — :func:`rietx.background.snip` or
+    :func:`rietx.background.arpls` — or a **measurement**: an empty vanadium
+    can, a blank capillary, a matrix-only scan, an empty furnace.  Holding it
+    inside the model keeps the Poisson weights correct where subtracting it
+    would not.
+
+    A measurement is what this model is for.  Holding an estimate is possible
+    but not recommended, whichever estimator made it.  SNIP is the measured
+    case: a held SNIP curve takes intensity from the tails of the reflections
+    and biases Biso high (:func:`rietx.background.snip`), and
+    the background-absorption screen cannot see a held curve.  Co-refine a
+    :class:`BackgroundChebyshev` or :class:`BackgroundPSpline` instead.
 
     ``scale`` is the multiplier the measured case needs, and it is TOPAS's
     ``bkg_file("f.xy", @, s)`` against its ``bkg_file("f.xy")`` (Coelho,
@@ -1221,18 +1719,17 @@ class BackgroundFixedPlusChebyshev(_InheritsDeclaredDefaults):
     fixed_source: str | None = None
     #: The multiplier on the stored curve.  Fixed at 1.0 by default, so a model
     #: that declares nothing behaves exactly as it did before this field
-    #: existed.  ``min=0.0`` with a softplus is safe here because zero **is**
-    #: the off state — the model is linear in this parameter and divides by
-    #: nothing (root CLAUDE.md § Invariants, the ``MARCH_R_MIN`` rule read the
-    #: other way).  It keeps the curve from being subtracted by a solver that
-    #: found a negative multiplier cheaper than the physics.  It is **not** a
-    #: bound anything reports: ``params.transforms.internal_bounds`` maps a
-    #: softplus lower limit of 0.0 to −∞, so a scale driven to zero is a
-    #: vanishing gradient rather than a ``BOUND_HIT``.  What makes a
-    #: double-counted curve visible is the refined scale itself, which lands a
-    #: whole unit from where the caller declared it.
+    #: existed.  ``min=0.0`` is safe here because zero **is** the off state —
+    #: the model is linear in this parameter and divides by nothing (root
+    #: CLAUDE.md § Invariants, the ``MARCH_R_MIN`` rule read the other way).
+    #: It keeps the curve from being subtracted by a solver that found a
+    #: negative multiplier cheaper than the physics.  Since WP-1938 it is an
+    #: ordinary bound, so a scale driven to zero can come back as a
+    #: ``FLOOR_HIT`` (WP-1929).  What makes a double-counted curve visible is the refined
+    #: scale itself, which lands a whole unit from where the caller declared
+    #: it.
     scale: Parameter = Field(
-        default_factory=lambda: Parameter(value=1.0, min=0.0, transform="softplus")
+        default_factory=lambda: Parameter(value=1.0, min=0.0)
     )
     chebyshev: BackgroundChebyshev = Field(default_factory=lambda: BackgroundChebyshev())
 
@@ -1258,9 +1755,16 @@ class BackgroundFixedPlusChebyshev(_InheritsDeclaredDefaults):
 
         ``read_pattern`` is therefore the route in, and every format it opens
         is a background format for free.  The blank's own esds are carried when
-        it has them — ``PatternData.sig()`` is not used, because its Poisson
-        fallback would invent statistics for a curve that has none, and that is
-        the difference this field exists to record.
+        it has them, and only then: a blank with no σ column gets
+        ``fixed_sigma = None``, because the Poisson fallback would invent
+        statistics for a curve that has none, and that is the difference this
+        field exists to record.  Where it has a column, ``PatternData.sig()``
+        is read, which is the file's σ wherever it is positive and √max(y, 1)
+        at a σ ≤ 0 the blank was read with ``nonpositive_sigma="poisson"`` to
+        keep (WP-1952).
+
+        A σ ≤ 0 channel under the default ``"exclude"`` leaves the curve as an
+        excluded region's channel does (below).
 
         ``vary_scale`` is the caller's declared act.  It is ``False`` by
         default for the reason the field is: a declared measured background
@@ -1276,12 +1780,13 @@ class BackgroundFixedPlusChebyshev(_InheritsDeclaredDefaults):
         return cls(
             fixed_two_theta=[float(v) for v in blank.tt()[keep]],
             fixed_intensity=[float(v) for v in blank.y()[keep]],
+            # ``sig()`` only where the blank has esds: it is the file's σ
+            # wherever that is positive, and a σ ≤ 0 is either excluded by
+            # ``keep`` or one the caller asked to weight as Poisson (WP-1952)
             fixed_sigma=(None if blank.sigma is None else
-                         [float(v) for v, k in zip(blank.sigma, keep, strict=True)
-                          if k]),
+                         [float(v) for v in blank.sig()[keep]]),
             fixed_source=source,
-            scale=Parameter(value=scale, vary=vary_scale, min=0.0,
-                            transform="softplus"),
+            scale=Parameter(value=scale, vary=vary_scale, min=0.0),
             chebyshev=BackgroundChebyshev.with_terms(n_terms, vary=True),
         )
 
@@ -1299,10 +1804,7 @@ HUMP_FIELDS: tuple[str, ...] = ("position", "height", "fwhm")
 
 #: Lower bound on :attr:`HumpComponent.fwhm`, in °2θ.  The Gaussian divides by
 #: Γ, so this is the :data:`~rietx.schemas.structure.MARCH_R_MIN` situation and
-#: not a `min=0.0` one: ``internal_bounds`` maps any lower bound ≤ 1e-12 to −∞
-#: and ``log(1+e^u)`` underflows to *exactly* 0.0, so a softplus "strictly
-#: positive" width is a promise the transform does not keep and a zero width is
-#: a pole (root CLAUDE.md § Invariants).
+#: not a `min=0.0` one: a zero width is a pole (root CLAUDE.md § Invariants).
 #:
 #: The number comes from the sampling rule the rest of the package already
 #: quotes: :data:`rietx.background.diagnostics.STEPS_PER_FWHM_MIN` = 5 steps
@@ -1335,9 +1837,8 @@ COMPONENT_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 #: Lower bound on :attr:`PeakComponent.fwhm`, in °2θ.  The same pole the
-#: :data:`HUMP_FWHM_MIN` comment describes — the pseudo-Voigt divides by Γ and a
-#: softplus ``min=0.0`` underflows to *exactly* zero — derived by the same rule
-#: at the other end of the instrument range.
+#: :data:`HUMP_FWHM_MIN` comment describes, since the pseudo-Voigt divides by
+#: Γ, derived by the same rule at the other end of the instrument range.
 #:
 #: :data:`rietx.background.diagnostics.STEPS_PER_FWHM_MIN` = 5 channels across a
 #: feature is the minimum anything can be refined from; 0.001 °2θ is the step of
@@ -1372,11 +1873,12 @@ EXTRA_PEAK_FWHM_MIN = 0.005
 #: Tight bounds are the caller's to set and are worth setting.
 EXTRA_PEAK_FWHM_MAX = 0.5
 
-#: Softplus lower bound at or under which `internal_bounds` gives up on the
-#: bound entirely — the same 1e-12 `schemas/structure.py` uses, restated here
-#: rather than imported so `schemas/instrument.py` keeps importing nothing from
-#: its sibling.
-_SOFTPLUS_FLOOR = 1e-12
+#: A lower bound at or under this is a bound at zero to the width repairs
+#: below — the same 1e-12 `schemas/structure.py` uses, restated here rather
+#: than imported so `schemas/instrument.py` keeps importing nothing from its
+#: sibling.  It is the value under which a stored ``min`` meant no bound at
+#: all before schema 0.46, so no stored document repairs differently.
+_ZERO_BOUND = 1e-12
 
 #: What :attr:`Instrument.extra_components` was called in v1.2, kept here as the
 #: one spelling of the legacy name so the field migration and the path migration
@@ -1422,22 +1924,22 @@ class HumpComponent(_InheritsDeclaredDefaults):
     ==============================  ======  ========  ============  ================
     background                       terms  Rwp       Biso(Si)/Å²   HIGH_CORRELATION
     ==============================  ======  ========  ============  ================
-    Chebyshev, 3 terms                   3  0.119977  0.414(65)                    0
-    that **+ one peak**              3 + 3  0.082503  0.421(10)                    0
-    Chebyshev, 6 terms                   6  0.088597  0.422(25)                    0
-    that **+ one peak**              6 + 3  0.077152  0.4235(66)                   0
+    Chebyshev, 3 terms                   3  0.120051  0.413(64)                    0
+    that **+ one peak**              3 + 3  0.082134  0.421(10)                    0
+    Chebyshev, 6 terms                   6  0.088232  0.422(25)                    0
+    that **+ one peak**              6 + 3  0.076711  0.4234(64)                   0
     ==============================  ======  ========  ============  ================
 
     **Three parameters beat three polynomial terms.**  Rows one and two differ by
-    three numbers and so do rows one and three — the peak takes Rwp down 31 %
-    relative, three more Chebyshev coefficients only 26 %.  Biso(Si) barely moves
-    (well inside one esd) but its **esd falls 6.5×**, and so do those of λ, the
+    three numbers and so do rows one and three — the peak takes Rwp down 32 %
+    relative, three more Chebyshev coefficients only 27 %.  Biso(Si) barely moves
+    (well inside one esd) but its **esd falls 6.4×**, and so do those of λ, the
     scale and the zero shift: an undescribed background blurs this fit rather
     than biasing it.
 
     **The feature is identified from outside the fit.**  The refined peak is
-    5.57(22)° wide against an instrumental Gaussian FWHM of 0.00346° at that
-    angle — 1 608×.  11-BM's published blank (run 4736, ``empty Kapton
+    5.61(22)° wide against an instrumental Gaussian FWHM of 0.00347° at that
+    angle — 1 618×.  11-BM's published blank (run 4736, ``empty Kapton
     capillary``, same February 2010 beamtime), fitted independently of this
     package, puts the same feature at 4.2417(111)° with FWHM 6.153(23)°, and the
     beamline's published air-scatter scan shows no localised feature anywhere.
@@ -1445,8 +1947,8 @@ class HumpComponent(_InheritsDeclaredDefaults):
     halo.  That — not the Rwp — is what makes the term quotable.
 
     **A peak needs a low-order background to mean anything.**  Between the
-    3-term and 6-term arms the peak moves 1.07° and narrows from 5.57(22)° to
-    1.94(8)° while Rwp moves by 0.005: the peak and the polynomial describe
+    3-term and 6-term arms the peak moves 1.08° and narrows from 5.61(22)° to
+    1.92(8)° while Rwp moves by 0.005: the peak and the polynomial describe
     overlapping freedom, so the more flexible the polynomial the less the peak's
     own parameters mean.  Declare a peak *instead of* extra polynomial terms,
     never on top of them.
@@ -1456,12 +1958,12 @@ class HumpComponent(_InheritsDeclaredDefaults):
     cannot reach, which pulls the fitted centre to 4.18(9)° below the envelope's
     4.98°; at six terms it relaxes onto the envelope at 5.245(32)°.  Quote the
     envelope for where the halo is and the fit for the model that describes it.
-    ``docs/manual/using/data.md`` carries the long form and
+    ``docs/docs/concepts/parameters.md`` § Humps carries the long form and
     ``tests/data/README.md`` the provenance of every file named here.
 
     Fields, and the reason each bound is the bound it is:
 
-    * ``position`` — °2θ, identity transform, **unbounded by default**.  It is
+    * ``position`` — °2θ, **required**, and **unbounded by default**.  It is
       not a Bragg position, so nothing constrains it but the data; and the
       bound one would want — the fitted range — is not a fact this schema can
       see, since it depends on the pattern and on the excluded regions.  That
@@ -1474,14 +1976,14 @@ class HumpComponent(_InheritsDeclaredDefaults):
       ``ParameterTable.unmeasured_rows`` already names.  A caller who knows the
       range may set ``min``/``max``, and a finite stored bound is the caller's
       claim, as everywhere else.
-    * ``height`` — softplus, ``min=0.0``, default 0.0.  ``min=0.0`` under
-      softplus is safe here for exactly one reason: **zero is the off state.**
-      h = 0 makes the whole term identically zero and the peak contributes
-      nothing anywhere, so the underflow softplus permits lands on the
-      identity, not on a pole (contrast ``PreferredOrientation.r``, whose
-      identity is interior at r = 1 with the pole *at* the bound).
-    * ``fwhm`` — °2θ, softplus, floored at :data:`HUMP_FWHM_MIN`
-      with a reachability validator, because this one *does* divide.
+    * ``height`` — ``min=0.0``, default 0.0.  ``min=0.0`` is safe here for
+      exactly one reason: **zero is the off state.**  h = 0 makes the whole
+      term identically zero and the peak contributes nothing anywhere, so the
+      bound lands on the identity, not on a pole (contrast
+      ``PreferredOrientation.r``, whose identity is interior at r = 1 with
+      the pole *at* zero).
+    * ``fwhm`` — °2θ, floored at :data:`HUMP_FWHM_MIN` with a reachability
+      validator, because this one *does* divide.
     * shape — **Gaussian only, and the fence is deliberate.**  No mixing
       parameter: a broad feature is described by a few tens of channels of
       curvature sitting on a polynomial that can already absorb the difference
@@ -1489,25 +1991,27 @@ class HumpComponent(_InheritsDeclaredDefaults):
       data cannot separate from the terms underneath it.  It is also what the
       practice being matched does — TOPAS's ``gauss_fwhm``.  If a mixing
       parameter is ever added, its identity is interior (η = 0 and η = 1 are
-      both legitimate ends, so the ``PreferredOrientation.r`` trap applies) and
-      it needs a logit transform, not a softplus.
+      both legitimate ends, so the ``PreferredOrientation.r`` trap does not
+      apply) and it needs the box [0, 1], not a floor.
 
     All three default to ``vary=False``: a declared peak is inert until a stage
     frees it, and ``height = 0`` means a declared-but-never-freed peak is
     bit-identical to no peak at all.
     """
 
-    #: apparent position of the hump in °2θ.  Required — there is no default
-    #: place for a background feature, and a defaulted one would be a claim.
+    #: apparent position of the hump in °2θ.  **Required**: a caller who omits
+    #: it is refused (:meth:`_position_is_required`).  The factory is not a
+    #: default a caller can reach.  It declares the unit a caller's own
+    #: ``Parameter`` inherits, and it is the 0.0 placeholder a stored document
+    #: written without the field is read at (WP-2013).
     position: Parameter = Field(
         default_factory=lambda: Parameter(value=0.0, unit="deg"))
     height: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="counts",
-                                          transform="softplus"))
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="counts"))
     fwhm: Parameter = Field(
         default_factory=lambda: Parameter(value=5.0,
                                          min=HUMP_FWHM_MIN,
-                                         unit="deg", transform="softplus"))
+                                         unit="deg"))
     #: Discriminator.  Its one legal value names this member of
     #: :data:`ExtraComponent`; the union dispatches on it, never on shape.
     kind: Literal["hump"] = "hump"
@@ -1516,18 +2020,49 @@ class HumpComponent(_InheritsDeclaredDefaults):
     #: refined values.
     label: str | None = None
 
+    #: Fields a caller must give although each keeps a factory, which declares
+    #: the unit a caller's own ``Parameter`` inherits and the placeholder a
+    #: stored document is read at.  Read by :meth:`_position_is_required` and
+    #: by the API reference generator, which prints no default for them.
+    _required_of_a_caller: ClassVar[tuple[str, ...]] = ("position",)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _position_is_required(cls, data: Any, info: ValidationInfo) -> Any:
+        """Refuse a hump with no position, except in a stored document.
+
+        Until 1.11 the field defaulted to 0.0 °2θ, which sits below any
+        measured range, so a stage that freed an unplaced hump started it
+        there.  The maintainer ruled on 2026-11-02 that a caller must place
+        it.  A document stored before the ruling may still omit it (every
+        writer here has always written it, so such a file was written by
+        hand or by another tool).  Old files open, so a read under
+        :data:`~rietx.schemas.common.STORED_DOCUMENT` falls through to the
+        field's factory and reads at the old 0.0.  An edit re-validates with
+        every field present, so a hump opened that way stays editable.
+        """
+        if (isinstance(data, dict)
+                and not set(cls._required_of_a_caller) <= data.keys()
+                and not reading_stored_document(info)):
+            raise ValueError(
+                "HumpComponent.position is required: give the hump's apparent "
+                "2θ, e.g. position=Parameter(value=5.0, unit='deg'). It is "
+                "unbounded, so seed it where the feature is, from a blank scan "
+                "or from the pattern itself.")
+        return data
+
     @model_validator(mode="after")
     def _fwhm_floor_is_reachable(self) -> "HumpComponent":
-        """Repair a width bound softplus cannot actually enforce.
+        """Repair a width bound at zero, where the Gaussian's pole is.
 
         The ``PreferredOrientation._r_bound_is_reachable`` pattern, and for the
         same reason: the broken bound **outlives the default**.  A JSON project
         or a history node written with ``min: 0.0`` deserializes straight back
         into the pole, and no default_factory ever runs on that path.  Only a
-        bound at or under the softplus floor is touched; any positive bound a
-        caller chose already maps to a finite internal one and is left alone.
+        bound at or under :data:`_ZERO_BOUND` is touched; any positive bound a
+        caller chose is left alone.
         """
-        if self.fwhm.min <= _SOFTPLUS_FLOOR:
+        if self.fwhm.min <= _ZERO_BOUND:
             # value **before** min: ``Base`` validates on assignment, so raising
             # the floor under a value that is still below it would trip
             # ``Parameter._check_bounds`` mid-repair.  Lifting the value first is
@@ -1588,7 +2123,7 @@ class PeakComponent(_InheritsDeclaredDefaults):
 
     Fields, and the reason each bound is the bound it is:
 
-    * ``center`` — °2θ, identity transform, and **finite ``min``/``max`` are
+    * ``center`` — °2θ, and **finite ``min``/``max`` are
       required**.  This is the one place this member disagrees with
       :class:`HumpComponent`, whose ``position`` is deliberately unbounded, and
       the difference is not taste: a hump is evaluated on the whole grid, so its
@@ -1598,21 +2133,21 @@ class PeakComponent(_InheritsDeclaredDefaults):
       it — the frozen-per-stage invariant held by construction instead of by
       plumbing ``free_paths`` into the compile.  With no bound there is no
       window to size, so the refusal is a real one and it suggests a range.
-    * ``area`` — counts·deg, softplus, ``min=0.0``, default 0.0.  ``min=0.0``
-      under softplus is safe for the one reason it is ever safe: **zero is the
-      off state.**  A = 0 makes the term identically zero everywhere, so the
-      underflow softplus permits lands on the identity and not on a pole (root
-      CLAUDE.md § Invariants; contrast ``PreferredOrientation.r``).  A declared
-      peak is therefore bit-identical to no peak until something frees it.
-    * ``fwhm`` — °2θ, softplus, floored at :data:`EXTRA_PEAK_FWHM_MIN` with the
+    * ``area`` — counts·deg, ``min=0.0``, default 0.0.  ``min=0.0`` is safe
+      for the one reason it is ever safe: **zero is the off state.**  A = 0
+      makes the term identically zero everywhere, so the bound lands on the
+      identity and not on a pole (root CLAUDE.md § Invariants; contrast
+      ``PreferredOrientation.r``).  A declared peak is therefore bit-identical
+      to no peak until something frees it.
+    * ``fwhm`` — °2θ, floored at :data:`EXTRA_PEAK_FWHM_MIN` with the
       same reachability repair :class:`HumpComponent` carries, because this one
       divides.  **Finite ``min``/``max`` are required** for the window reason
       above: the half-width is ``k(η)·fwhm.max``, so an unbounded width is an
       unbounded window.
-    * ``eta`` — the Gaussian/Lorentzian mixing, logit-transformed, default 0.5.
-      Both ends are legitimate (η = 0 is a pure Gaussian, η = 1 a pure
-      Lorentzian) and neither is a pole, so unlike a softplus width this needs
-      no floor — but it does need a logit rather than a softplus, which is what
+    * ``eta`` — the Gaussian/Lorentzian mixing, bounded to [0, 1], default
+      0.5.  Both ends are legitimate (η = 0 is a pure Gaussian, η = 1 a pure
+      Lorentzian) and neither is a pole, so unlike a width this needs no floor
+      — but it does need the upper bound, which is what
       :class:`HumpComponent`'s own docstring predicted for the η it declined to
       have.  **η's upper bound sizes the window too**: ``k(η)`` is the
       half-width in FWHM units at which the discarded area of the profile stays
@@ -1635,16 +2170,14 @@ class PeakComponent(_InheritsDeclaredDefaults):
     center: Parameter = Field(
         default_factory=lambda: Parameter(value=0.0, unit="deg"))
     area: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="counts*deg",
-                                          transform="softplus"))
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="counts*deg"))
     fwhm: Parameter = Field(
         default_factory=lambda: Parameter(value=0.1,
                                           min=EXTRA_PEAK_FWHM_MIN,
                                           max=EXTRA_PEAK_FWHM_MAX,
-                                          unit="deg", transform="softplus"))
+                                          unit="deg"))
     eta: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.5, min=0.0, max=1.0,
-                                          transform="logit"))
+        default_factory=lambda: Parameter(value=0.5, min=0.0, max=1.0))
     #: Place an image of this peak at every emission line, weighted by the
     #: line's weight × its Lorentz-polarisation ratio.  ``False`` for something
     #: that does not diffract (fluorescence, a detector artefact).
@@ -1668,7 +2201,7 @@ class PeakComponent(_InheritsDeclaredDefaults):
         caller's pattern that the schema cannot see — the
         :meth:`HumpComponent._fwhm_floor_is_reachable` situation inverted, where
         the repair was possible precisely because the floor was a property of
-        the transform and not of anyone's data.
+        the profile's pole and not of anyone's data.
         """
         for name, hint in (("center", "min=28.0, max=28.8"),
                            ("fwhm", f"min={EXTRA_PEAK_FWHM_MIN}, max=0.5")):
@@ -1684,14 +2217,14 @@ class PeakComponent(_InheritsDeclaredDefaults):
 
     @model_validator(mode="after")
     def _fwhm_floor_is_reachable(self) -> "PeakComponent":
-        """Repair a width bound softplus cannot actually enforce.
+        """Repair a width bound at zero, where the pseudo-Voigt's pole is.
 
         :meth:`HumpComponent._fwhm_floor_is_reachable` byte for byte, at this
         member's floor, and for the reason stated there: the broken bound
         **outlives the default**, so a stored ``min: 0.0`` deserializes straight
         back into the pole and no ``default_factory`` ever runs on that path.
         """
-        if self.fwhm.min <= _SOFTPLUS_FLOOR:
+        if self.fwhm.min <= _ZERO_BOUND:
             # value **before** min, as in the hump: ``Base`` validates on
             # assignment, so raising the floor under a value still below it
             # would trip ``Parameter._check_bounds`` mid-repair.
@@ -1790,6 +2323,19 @@ class PeakComponent(_InheritsDeclaredDefaults):
 #: this seam admits *any* evaluator shape is an intention.
 ExtraComponent = HumpComponent | PeakComponent
 
+#: :meth:`Instrument.debye_scherrer`'s polarisation K, in the GSAS POLA
+#: convention: 0.99, as APS 11-BM's instrument-parameter files state it.  An
+#: assumption about the caller's beam, which a lab capillary does not share.
+DEBYE_SCHERRER_POLARIZATION = 0.99
+#: :meth:`Instrument.bragg_brentano`'s goniometer radius, mm: the radius a lab
+#: diffractometer commonly has, there because the geometry refuses a missing one.
+BRAGG_BRENTANO_RADIUS_MM = 217.5
+#: The Kα2/Kα1 intensity ratio the lab presets seed: 0.5 is the 2j+1 degeneracy
+#: ratio (4:2).  Measured integrated ratios run a few percent above it and a
+#: diffracted-beam monochromator clips it (Hölzer et al. 1997, Phys. Rev. A 56,
+#: 4554); ``lab_bragg_brentano`` refines it and ``mccusker_default`` holds it.
+KA2_RATIO = 0.5
+
 
 class Instrument(_InheritsDeclaredDefaults):
     """Everything about the measurement except the sample.
@@ -1800,12 +2346,18 @@ class Instrument(_InheritsDeclaredDefaults):
     """
 
     #: Discriminated on ``kind``: ``"xray_cw"`` is :class:`Source`,
-    #: ``"neutron_cw"`` is :class:`NeutronSource`.  A union rather than one
-    #: class with inert fields — see :class:`NeutronSource`.
-    source: Source | NeutronSource = Field(discriminator="kind")
+    #: ``"neutron_cw"`` is :class:`NeutronSource`, ``"neutron_tof"`` is
+    #: :class:`TOFSource`.  A union rather than one class with inert fields —
+    #: see :class:`NeutronSource`.  A ``neutron_tof`` source puts a flight time
+    #: on the pattern's abscissa and is **read, never refined**, in this build:
+    #: every entry that would compute a pattern refuses it by name through
+    #: :func:`rietx.schemas.pattern.require_two_theta`.
+    source: Source | NeutronSource | TOFSource = Field(discriminator="kind")
     geometry: Geometry = Field(default_factory=Geometry)
+    #: unbounded with the other position corrections since 2026-10-20: see
+    #: ``Geometry``'s comment above ``sample_displacement`` for why (WP-2002)
     zero_shift: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=-0.5, max=0.5, unit="deg")
+        default_factory=lambda: Parameter(value=0.0, unit="deg")
     )
     profile: ProfileTCHZ = Field(default_factory=ProfileTCHZ)
     background: Background = Field(
@@ -1827,6 +2379,20 @@ class Instrument(_InheritsDeclaredDefaults):
     #: underscore puts the paths outside that glob by construction instead of
     #: by retightening seven presets.
     extra_components: list[ExtraComponent] = Field(default_factory=list)
+    #: Peak equations at the pattern level (WP-2107): a ``shift`` in θ and 2θ
+    #: that moves every phase's peaks, as a 2θ calibration curve does.  The
+    #: list holds at most one equation per target, and the instrument's takes
+    #: ``shift`` alone and reads no reflection (:func:`~rietx.schemas.
+    #: peak_equation.check_level`).  Coefficients are entries at
+    #: ``instrument.peak_equations.<j>.<name>``, a path no preset's glob
+    #: reaches, so only a stage the caller writes frees one.  Empty is exactly
+    #: off, as ``extra_components`` is.
+    peak_equations: list[PeakEquation] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _peak_equations_fit_the_instrument(self) -> "Instrument":
+        check_level(self.peak_equations, "instrument")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -1890,7 +2456,7 @@ class Instrument(_InheritsDeclaredDefaults):
             capillary_radius_mm: float | None = None,
             mu_r: float | None = None,
             fwhm_deg: float | None = None,
-            harmonics: bool | list[int] = False) -> "Instrument":
+            harmonics: list[int] | bool = False) -> "Instrument":
         """Constant-wavelength neutron powder diffractometer.
 
         Debye-Scherrer geometry, because that is what a CW neutron
@@ -1909,21 +2475,14 @@ class Instrument(_InheritsDeclaredDefaults):
         with ``x`` left at its negligible default: the width you observed is
         the width you get.
 
-        The profile is built in the coarse-instrument box
-        (:meth:`ProfileTCHZ.coarse`, :data:`TCHZ_BOUNDS_COARSE`): this is
-        WP-1312's escape, built for you.  The default box is sized for a
-        ~0.03° synchrotron line and caps ``w`` at 1 deg², a 1.0° FWHM, where
-        a long-wavelength CW neutron line is wider (issue #276: 1.10° on D1B
-        at λ = 2.52 Å); the ruling keeps that default and has the constructor
-        refuse past it, so the preset takes the escape on the caller's behalf,
-        all five bounds at once.  The cost, said out loud: a *bare* wide width
-        still refuses — ``ProfileTCHZ(u=1.576)`` raises, naming
+        The profile is built by :meth:`ProfileTCHZ.coarse`, in the box every
+        preset builds (:data:`TCHZ_BOUNDS`).  U and V have no floor of their
+        own, so a long-wavelength CW neutron model fits in it (issue #276:
+        V = −0.501 on D1B at λ = 2.52 Å).  Every width's ceiling is the 2θ
+        axis (:data:`TCHZ_CEILING_DEG`), so any ``fwhm_deg`` up to 180° seeds
+        ``w`` at its square.  A *bare* width still
+        refuses: ``ProfileTCHZ(u=1.576)`` raises, naming
         ``ProfileTCHZ.coarse`` and an explicit ``Parameter`` as the ways out.
-        ``fwhm_deg`` may not exceed the square root of ``w``'s upper bound,
-        √8 ≈ 2.83° in the coarse box: above it raises ``ValueError`` naming
-        the value passed and the bound.  To declare a coarser instrument
-        still, set ``instrument.profile.w``
-        explicitly, with its own bounds, instead of ``fwhm_deg``.
 
         Note the profile itself needs no neutron-specific code: the Caglioti
         law U·tan²θ + V·tanθ + W *is* the neutron resolution function (Caglioti,
@@ -1931,20 +2490,23 @@ class Instrument(_InheritsDeclaredDefaults):
         is the borrower.
 
         ``harmonics`` declares the λ/n components a monochromator that does not
-        filter its own orders lets through (:class:`Harmonic`).  ``True`` is the
-        second order alone, which is the one that normally carries measurable
-        intensity; a list of orders is the general form (``harmonics=[2, 3]``).
-        ``False``, the default, leaves the source with the single line it has
-        always had, so every number measured before this argument existed is
-        reproduced bit for bit.  The declared weights arrive **fixed** — free
+        filter its own orders lets through (:class:`Harmonic`), as the list of
+        orders n it passes: ``[2]`` for Cu(311) or pyrolytic graphite,
+        ``[3]`` for Si(111) or Ge(311), whose second order is extinct,
+        ``[2, 3]`` for both.  ``True`` is refused, since which orders pass
+        depends on the crystal.  ``False``, the default, leaves the source with
+        the single line it has always had, so every number measured before this
+        argument existed is reproduced bit for bit.  The declared weights arrive **fixed** — free
         them with the ``instrument.source.lines.*.weight`` glob once the profile
         and the scale are settled, never in the opening stage.
         """
-        orders: list[int] = []
         if harmonics is True:
-            orders = [DEFAULT_HARMONIC_ORDER]
-        elif harmonics is not False:
-            orders = list(harmonics)
+            raise ValueError(
+                "harmonics=True does not say which orders the monochromator passes, "
+                "and that depends on its crystal: name them, e.g. harmonics=[2] for "
+                "Cu(311) or pyrolytic graphite, harmonics=[3] for Si(111) or Ge(311), "
+                "whose second order is extinct")
+        orders = [] if harmonics is False else list(harmonics)
         inst = cls(source=NeutronSource(
                        wavelength=wavelength,
                        harmonics=[Harmonic(order=n) for n in orders]),
@@ -1967,24 +2529,51 @@ class Instrument(_InheritsDeclaredDefaults):
             # Paoletti & Ricci 1958), so a monotonically climbing seed is not
             # a coarse version of that curve; a flat one is the honest
             # zeroth-order stand-in, and U/V/X/Y refine away from it.
-            w_seed = fwhm_deg ** 2
-            w_bound = inst.profile.w.max
-            if w_seed > w_bound:
-                raise ValueError(
-                    f"fwhm_deg={fwhm_deg} seeds w={w_seed} (fwhm_deg ** 2), "
-                    f"which exceeds w's upper bound of {w_bound}; to declare "
-                    f"a genuinely coarser instrument, set "
-                    f"instrument.profile.w explicitly, with its own bounds, "
-                    f"instead of fwhm_deg."
-                )
-            inst.profile.w.value = w_seed
+            inst.profile.w.value = fwhm_deg ** 2
         return inst
 
     @classmethod
-    def debye_scherrer(cls, wavelength: float, *, polarization: float = 0.99,
+    def tof_neutron_bank(cls, difc: float, *, two_theta_bank_deg: float,
+                         difa: float = 0.0, tzero: float = 0.0,
+                         difb: float = 0.0,
+                         l1_m: float | None = None, l2_m: float | None = None,
+                         capillary_radius_mm: float | None = None,
+                         mu_r: float | None = None,
+                         profile: ProfileTOF | None = None) -> "Instrument":
+        """One detector bank of a neutron time-of-flight diffractometer.
+
+        Beside :meth:`constant_wavelength_neutron`, and the same shape of
+        preset: Debye-Scherrer geometry, because that is what a TOF
+        diffractometer is — a can of powder in a white beam with banks of
+        detectors at fixed angles.  ``difc`` is the only required constant; a
+        bank with no measured DIFA or TZERO is the ordinary starting point and
+        the three-term relation with two zeros is exactly the two-term one.
+
+        **A multi-bank experiment is several instruments, not one.**  DIFC,
+        DIFA, TZERO and the whole profile differ per bank — that is what a bank
+        *is* — so each bank gets its own ``Instrument`` and they meet in a
+        multi-histogram fit once a time-of-flight forward model exists, the
+        way several wavelengths meet today
+        (:class:`rietx.multi.MultiHistogramRefinement`).
+
+        This build builds and reads such a bank and refines none; see
+        :class:`TOFSource`.
+        """
+        source = TOFSource(difc=difc, difa=difa, tzero=tzero, difb=difb,
+                           two_theta_bank_deg=two_theta_bank_deg,
+                           l1_m=l1_m, l2_m=l2_m,
+                           profile_tof=profile or ProfileTOF())
+        return cls(source=source,
+                   geometry=Geometry(kind="debye_scherrer",
+                                     capillary_radius_mm=capillary_radius_mm,
+                                     mu_r=mu_r))
+
+    @classmethod
+    def debye_scherrer(cls, wavelength: float, *,
+                       polarization: float = DEBYE_SCHERRER_POLARIZATION,
                        goniometer_radius_mm: float | None = None,
                        capillary_radius_mm: float | None = None,
-                       packing_fraction: float = 0.6,
+                       packing_fraction: float = PACKING_FRACTION,
                        mu_r: float | None = None) -> "Instrument":
         """Synchrotron/capillary preset with a single wavelength.
 
@@ -2012,9 +2601,9 @@ class Instrument(_InheritsDeclaredDefaults):
 
     @classmethod
     def bragg_brentano(cls, *, radiation: str = "CuKa",
-                       goniometer_radius_mm: float = 217.5,
+                       goniometer_radius_mm: float = BRAGG_BRENTANO_RADIUS_MM,
                        monochromator_two_theta: float | None = None,
-                       ka2_ratio: float = 0.5,
+                       ka2_ratio: float = KA2_RATIO,
                        mu_t: float | None = None,
                        thickness_mm: float | None = None) -> "Instrument":
         """Lab flat-plate diffractometer preset with a Kα1/Kα2 doublet.
@@ -2064,11 +2653,11 @@ class Instrument(_InheritsDeclaredDefaults):
             k = 1.0 / (1.0 + c2)
             kbeta = "monochromator"
         emission = [EmissionLine(wavelength=lines[0],
-                                 weight=Parameter(value=1.0, min=0.0, max=2.0))]
+                                 weight=Parameter(value=1.0, min=0.0))]
         for wl in lines[1:]:
             emission.append(EmissionLine(
                 wavelength=wl,
-                weight=Parameter(value=ka2_ratio, min=0.0, max=1.0)))
+                weight=Parameter(value=ka2_ratio, min=0.0)))
         return cls(
             source=Source(
                 lines=emission,
@@ -2085,8 +2674,8 @@ class Instrument(_InheritsDeclaredDefaults):
     def flat_plate_transmission(cls, *, radiation: str = "CuKa1",
                                 mu_t: float | None = None,
                                 thickness_mm: float | None = None,
-                                packing_fraction: float = 0.6,
-                                ka2_ratio: float = 0.5) -> "Instrument":
+                                packing_fraction: float = PACKING_FRACTION,
+                                ka2_ratio: float = KA2_RATIO) -> "Instrument":
         """Flat-specimen **transmission** preset (WP-0508).
 
         The powder sits between two foils and the beam passes through it —
@@ -2115,10 +2704,10 @@ class Instrument(_InheritsDeclaredDefaults):
                 f"unknown radiation {radiation!r}; available: {sorted(_RADIATIONS)}"
             ) from None
         emission = [EmissionLine(wavelength=lines[0],
-                                 weight=Parameter(value=1.0, min=0.0, max=2.0))]
+                                 weight=Parameter(value=1.0, min=0.0))]
         for wl in lines[1:]:
             emission.append(EmissionLine(
-                wavelength=wl, weight=Parameter(value=ka2_ratio, min=0.0, max=1.0)))
+                wavelength=wl, weight=Parameter(value=ka2_ratio, min=0.0)))
         return cls(
             source=Source(lines=emission,
                           polarization=Parameter(value=0.5, min=0.0, max=1.0)),

@@ -27,7 +27,7 @@ once rather than re-derived by each engine.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import Field, field_validator, model_validator
@@ -36,70 +36,14 @@ from .common import Base, Diagnostic, Parameter, Provenance
 from .structure import Cell
 
 #: Any change a consumer could observe bumps the last component by one, and
-#: the comment says what changed — no classification, no digest (WP-1117).
-#: 1.0 (WP-1018): first release of the peak-list contract.
-#: 1.1 (WP-1038): ``ShiftScreen.source`` gains ``"reflection_pairs"`` and the
-#: screen gains ``allowance_deg`` — a vocabulary member is a contract change even
-#: when every prior value still means what it did.
-#: 1.2 (WP-1039): the lines a search is *driven* by are now the strongest
-#: ``n_search_lines`` rather than the first N in 2θ order
-#: 1.3 (WP-1110 item 14): ``PeakFlag`` gains ``no_intensity`` and
-#: ``PEAK_UNUSABLE_FLAGS`` gains it too — a component that refined onto its zero
-#: intensity bound, which nothing could see before the covariance was
-#: equilibrated
-#: (:func:`rietx.indexing.engines.search_line_order`).  No field changed and no
-#: threshold here moved — this is bumped because ``workflow._spec_notes`` records
-#: this string beside the spec as the stamp a run is reproducible from, and two
-#: runs with identical spec notes now answer differently.  A position-only list is
-#: unaffected: with no measured intensities the rule is exactly the old one.
-#: 1.4 (WP-1442): ``PeakFlag`` gains ``position_unmeasured`` and
-#: ``PEAK_UNUSABLE_FLAGS`` gains it too — a component whose fitted position esd
-#: exceeds :data:`PEAK_POSITION_ESD_MAX_DEG`, i.e. the whole span a 2θ axis can
-#: have.  ``pick_peaks`` answers differently on any pattern carrying one.  The
-#: same WP made the Kβ / W Lα screen ``flag_ghosts`` runs **joint**
-#: (:data:`~rietx.background.diagnostics.GHOST_MIN_PARENTS`), which is the
-#: larger half of the move: 20 flags over the 17 bundled monochromated patterns
-#: became none, so a ``ghost_kbeta`` or ``ghost_tungsten`` flag — and the
-#: ``usable()`` list under it — is not comparable across the two versions.
-#: 1.5 (WP-1449): the ranking moves a candidate the data refute as a supercell
-#: of another reported candidate directly below that parent, and grades it down
-#: with the new refuting caveat ``supercell_refuted``.  The test is
-#: :func:`rietx.indexing.ambiguity.supercell_chance` at
-#: ``SUPERCELL_CHANCE_ALPHA``, and ``CellCandidate.supercell_checks`` records
-#: every pair it asked.  The same search now orders differently wherever such a
-#: pair was reported (brucite's a × 2 supercell, 11-BM NAC's P description of
-#: its I cell).
-#: 1.6 (WP-1518): the dedup χ² reads each candidate's covariance in the reduced
-#: frame its A..F difference is taken in (``reduce.reduction``), so which
-#: candidates are one lattice, their ``found_by`` and the order change wherever a
-#: reduction moved the setting.  ``CELL_EQUALITY_CHI2`` did not move.  Two runs
-#: with identical spec notes now answer differently: bethanechol set Db's truth
-#: went from rank 1 to 2 behind a wrong cell two engines had found in two settings.
-#: 1.7 (WP-1510): ``PeakFlag`` gains ``duplicate_line`` and
-#: ``PEAK_UNUSABLE_FLAGS`` gains it too — a component of one group sitting on
-#: the line a neighbouring group fitted, found where a re-seed pass in the first
-#: window proposed what the second group already owned.  ``pick_peaks`` answers
-#: differently on any pattern carrying one: on the 16 IUCr round-robin lab patterns
-#: 4-35 components of 18-116 are flagged where any are (``cpd-4`` offered 113
-#: usable lines and now offers 78), and none of the lab lists keeps two usable
-#: lines within 0.02° of each other. ``INDEX_IMPURITY_LINES`` counted the copies
-#: as lines no candidate explained.  The same WP raised ``INDEX_PRIOR_USED``
-#: from ``info`` to ``warning`` when a prior lies outside the axis box, and
-#: added the opt-in ``formula=`` check, ``INDEX_Z_NOT_INTEGER`` at
-#: ``Z_INTEGER_TOLERANCE``, which a run without a formula never meets.  And it
-#: added the mirror of 1.5's re-rank: a candidate whose ``SupercellCheck``
-#: reads ``"supported"`` moves directly above that parent, unless another check
-#: refutes it (``consensus.above_supported_parents``).  ``"supported"`` now
-#: counts only the extras seen on lines the parent's own lattice leaves
-#: unexplained (``SupercellCheck.n_seen_unexplained``), at the same p₀ and α;
-#: an extra seen only beside a parent line leaves the pair ``"undecided"``.  No
-#: ``"refuted"`` verdict moved.  Over the 13 acceptance searches one order
-#: changed: SRM 676a's certified cell, found by one engine, rose from eighth to
-#: first above its c/2 subcell (8 of 18 extras seen, all unexplained,
-#: p = 0.0027), in both corundum searches.  Two pseudo-tetragonal LaB6
-#: descriptions went from ``"supported"`` to ``"undecided"`` over the
-#: half-volume rival, their seen extras all on the rival's lines.
-INDEXING_THRESHOLDS_VERSION = "1.7"
+#: its note in ``docs/contracts/indexing-thresholds.md`` says what changed —
+#: no classification, no digest (WP-1117).
+#: The number moves once per release cycle.  The first change after a release
+#: bumps it, and each later change before the next release adds its own line
+#: under that number, so a PR rebased onto a ``main`` already bumped keeps
+#: ``main``'s number.  Decided 2026-10-15, after six concurrent PRs had
+#: renumbered one another after every merge.
+INDEXING_THRESHOLDS_VERSION = "1.12"
 
 #: Position esd, in ° 2θ, past which a fitted line locates nothing and is
 #: flagged ``position_unmeasured``.
@@ -129,6 +73,60 @@ INDEXING_THRESHOLDS_VERSION = "1.7"
 #: :func:`rietx.indexing.pick.peaks_of_group`, which is public and called by the
 #: GUI editor, so it costs a signature rather than a constant.
 PEAK_POSITION_ESD_MAX_DEG = 180.0
+
+#: Fitted intensity, in units of its own esd, under which a component is
+#: **flagged ``no_intensity``**: it is indistinguishable from none.  The
+#: bar is 1σ, not the crystallographer's "unobserved reflection" 2σ(I): at 2σ
+#: the floor also dropped eight real, weak fluorapatite lines (I/σ_I 1.2–1.9)
+#: that the true cell indexes, and two slow indexing-acceptance rows moved.
+#:
+#: Detection's 5σ height test is on the *net* above an envelope
+#: (``peaks._debiased_envelope``) and the group fit's intensity esd is a separate
+#: number, so a flank the envelope under-tracks gives a net that clears 5σ and a
+#: fit whose intensity is a third of its own esd.  Forward-modelled silicon on a
+#: background falling from ~2300 to ~800 counts over 11–22°, with 8 true lines,
+#: kept 3–4 usable "lines" below its first reflection (I/σ_I 0.33–0.38) and
+#: ``index_pattern`` returned no cubic cell; cropped above the flank it returned
+#: the F-centred 5.431 Å cell.  Over the 798 usable lines of the 16 IUCr
+#: round-robin lab patterns the floor drops 6 (0.75 %); the 5th
+#: percentile is 4.9.  Re-measured under 1.12 (WP-1909), after
+#: ``width_capped`` and the merged splits took their share: 3 of 785
+#: (I/σ_I 0.16–0.90), and 1 of 263 on 11-BM NAC (0.15).  The flank's four
+#: components now carry ``width_capped`` as well, so the floor is one of two
+#: flags keeping them out of ``usable()`` there.
+PEAK_NO_INTENSITY_SIGMA = 1.0
+
+#: False-discovery rate a picked list is held to: the expected fraction of the
+#: lines ``pick_peaks`` keeps that are noise.  Applied by Benjamini & Hochberg's
+#: (1995, *J. R. Stat. Soc. B* 57, 289) step-up rule to each fitted component's
+#: one-sided p-value of I/σ_I, over **the pattern's resolution elements**
+#: (``Detection.n_trials``: ∫ d2θ / FWHM(2θ) over the picked range, the number
+#: of places a line could have been), so the bar adapts to the pattern: the more
+#: real lines it holds, the lower the bar each further line must clear, and a
+#: line-free pattern meets the Bonferroni bar q/m.  Astronomy settled on this
+#: for source detection for exactly that reason (Miller et al. 2001, *AJ* 122,
+#: 3492; Hopkins et al. 2002, *AJ* 123, 1086).  A component that fails is
+#: flagged ``weak_line`` (reported, not refused; see ``PeakFlag``), and q × (lines
+#: kept) is reported as the expected number of false lines
+#: (``PEAK_EXPECTED_FALSE_LINES``).
+#:
+#: **The statistic is the fitted I/σ_I, not detection's net/σ**, and that is a
+#: measured choice.  The junk on #728's steep-background silicon and on F2's
+#: clean synthetic (M3) are *maxima* that cleared detection's 5σ on net/σ —
+#: net is genuinely large on a strong line's tail or on a flank the envelope
+#: under-tracks — and that then fitted to I/σ_I = 1.0–2.6, because the group fit
+#: models the neighbour's tail and the local level that net/σ cannot see.  A
+#: threshold on net/σ, FDR or not, passes them all; on I/σ_I every true line of
+#: those patterns sits above 28.  What the rule does **not** reach is model
+#: error: a component that absorbs a shape or background misfit carries real
+#: intensity (I/σ_I 6–10 on the same patterns) and no statistical threshold
+#: removes it.
+#:
+#: 0.01 is the rate F2's design names; at it the bar sits at I/σ_I 3.2 on the
+#: IUCr round-robin ``cpd-4`` (914 resolution elements, 72 lines kept) and 3.5–3.9
+#: on #728's synthetic silicon.  Over the 16 round-robin lab patterns it flags 13
+#: of 789 usable components (``cpd-4`` 4, ``cpd-1b``/``1d`` 2 each).
+PEAK_FDR_Q = 0.01
 
 # ----------------------------------------------------------------------
 # Detection
@@ -171,7 +169,10 @@ PEAK_DETECT_SEPARATION_FWHM_FRAC = 0.25
 #: group is fitted independently, with its own full doublet — comes back as a
 #: real line with real intensity.  Measured on a synthetic Cu Kα pattern: one
 #: spurious line per resolved doublet.  Stripping is not the alternative (see
-#: :mod:`rietx.indexing.peakfit`); recognising the alias is.
+#: :mod:`rietx.indexing.peakfit`); recognising the alias is.  The screen adds
+#: one sampling step on top (``indexing.peaks._alias_tolerance``): both positions
+#: it compares are channel maxima, and on an undersampled profile the step, not
+#: the FWHM, bounds their disagreement.
 PEAK_ALIAS_TOL_FWHM_FRAC = 0.3
 #: Observed height ratio, as multiples of the emission line's own ``weight``,
 #: inside which an alias is accepted as such.  Wide on purpose: the ratio equals
@@ -195,9 +196,12 @@ PEAK_WIDTH_CENSUS_N = 12
 #: A component's position is bounded to ±this fraction of its seed FWHM.  The
 #: analogue of Layer 1's ``VALIDITY_RADIUS_FWHM = 0.4``, and the reasoning is
 #: the same one rank down: a fit that wants to move a component further than
-#: half a FWHM is reporting a *detection* failure, not a small offset, and
-#: should come back at its bound with a flag rather than converge somewhere
-#: unrelated.
+#: half a FWHM is not reporting a small offset, and should come back at its
+#: bound with a flag rather than converge somewhere unrelated.  The cause is
+#: not always detection: on the 16 IUCr round-robin patterns, 8 of the 24
+#: usable components on this bound were shoulders on the low-angle tail of a
+#: 4-23x stronger line, and freeing the bound moved seven of the eight further
+#: from any lattice line (WP-2055).
 PEAK_POSITION_BOUND_FWHM = 0.5
 #: Bounds on each fitted **component** FWHM (Γ_G, Γ_L separately), as multiples
 #: of the group's seed combined Γ.  The lower one is a *positivity floor*, not a
@@ -395,7 +399,11 @@ SMITH_VOLUME_C1, SMITH_VOLUME_C2 = 0.6, 0.0052
 # Consensus and the confidence gate (WP-1024)
 # ----------------------------------------------------------------------
 #: Share of the **whole usable line list** a candidate must index before it can
-#: be called ``"high"`` confidence.  Note the denominator: the search is driven
+#: be called ``"high"`` confidence, read in two roles against the one bar: the
+#: share of the lines' *intensity* gates the refuting ``indexed_fraction_low``
+#: caveat, and the share of their *count* below it caps the grade at
+#: ``"medium"`` through ``indexed_lines_low`` (see the last paragraph).  Note the
+#: denominator: the search is driven
 #: by the first :data:`~rietx.indexing.engines.DEFAULT_SEARCH_LINES` lines and
 #: may leave ``n_unindexed`` of *those* unexplained, so a cell can pass the
 #: search having said nothing at all about lines 21 onwards — the first of the
@@ -408,6 +416,27 @@ SMITH_VOLUME_C1, SMITH_VOLUME_C2 = 0.6, 0.0052
 #: 20-line list it would demand only 90 % anyway.  A fixed fraction lets a couple
 #: of foreign lines through on a long list and still refuses a cell that explains
 #: only the low-angle half.
+#:
+#: **Read on the intensity the cell explains, not the line count** (WP-1969,
+#: issue #933; ``indexed_intensity_fraction``, falling back to
+#: ``indexed_fraction`` only for a panel built without it).  A count charges a
+#: cell for its own impurities twice, once in the search's acceptance and again
+#: here: on SRM 660c with k weak impurity lines (drawn from the weaker half of
+#: the observed intensities) the certified cell indexes exactly its own 25
+#: lines, so the count put it at 25/(25 + k) and refuted it from k = 3, while it
+#: explains 0.93-1.00 of the intensity through k = 6.  The weighted reading also
+#: refutes what the count passes: a cell missing one strong line.  The same six
+#: impurity lines drawn from the *stronger* half take the share to 0.73-0.74,
+#: and the caveat fires.  The bar is unchanged; on a position-only list every
+#: line weighs 1 and the two readings are one number.
+#:
+#: **The count still acts, as a cap** (yue-here's ruling on #1042).  From the
+#: line list alone a superlattice line and an impurity line look the same, and a
+#: sub-cell missing a superstructure explains every strong line, so on intensity
+#: alone it could reach ``"high"`` with nothing else refuting a smaller cell.  A
+#: line count under this bar therefore adds ``indexed_lines_low``, which caps
+#: and does not refute (GSAS-II scores cells by count only, M20 and X20).  The
+#: weak-impurity LaB6 cell grades ``"medium"`` rather than ``"low"``.
 INDEX_MIN_INDEXED_FRACTION = 0.9
 #: Confidence in one candidate cell.  Three levels, and the top one is
 #: **agreement between independent engines** rather than any statistic: the same
@@ -429,10 +458,22 @@ Confidence = Literal["high", "medium", "low"]
 #: supplied at all (``IndexingResult.validated`` is then False) or because the
 #: run's ceiling expired part-way down the shortlist, which
 #: ``INDEX_BUDGET_EXHAUSTED`` counts: the run-level flag and this caveat are
-#: therefore not each other's negation.  ``predicted_but_absent`` — the Le Bail fit found reflections where
-#: the pattern has no intensity, the classic oversized-cell false positive M₂₀
-#: cannot see.  ``indexed_fraction_low`` — below
-#: :data:`INDEX_MIN_INDEXED_FRACTION` of the usable lines.  ``search_incomplete``
+#: therefore not each other's negation.  ``predicted_but_absent`` — the line
+#: screen found reflections this lattice predicts, that no extinction could
+#: remove, inside de Wolff's window (the first twenty lines), where the
+#: pattern has nothing above the picker's background envelope
+#: (``LeBailValidation.predicted_but_absent_uncancellable_in_window``).
+#: **Capping** since thresholds 1.12: a true cell's weak general reflections
+#: below detection read absent too (corundum 5 over the full range, 0 in the
+#: window), so the count keeps ``high`` out of reach and the pairwise
+#: ``supercell_refuted`` is what refutes.  ``indexed_fraction_low`` — below
+#: :data:`INDEX_MIN_INDEXED_FRACTION` of the usable lines' intensity.
+#: ``indexed_lines_low`` — the intensity passes that bar but the cell indexes
+#: fewer than :data:`INDEX_MIN_INDEXED_FRACTION` of the usable lines by count
+#: (both numbers are on the panel as ``indexed_intensity_fraction`` and
+#: ``indexed_fraction``); capping, because from the line list alone a sub-cell
+#: missing a superstructure and a cell beside an impurity look the same.
+#: ``search_incomplete``
 #: — a budget expired, so a *negative* result elsewhere in the domain means
 #: nothing.  ``shift_allowance_assumed`` — the matching window was widened by an
 #: *assumed* systematic (``INDEX_SHIFT_ALLOWANCE``), and a cell found inside a
@@ -461,6 +502,7 @@ IndexCaveat = Literal[
     "validation_failed",
     "predicted_but_absent",
     "indexed_fraction_low",
+    "indexed_lines_low",
     "search_incomplete",
     "shift_allowance_assumed",
     "bravais_ambiguous",
@@ -471,10 +513,10 @@ IndexCaveat = Literal[
 #: positive evidence against the cell, or evidence that the data cannot choose,
 #: so any one of them puts the candidate at ``"low"``.  The others cap it at
 #: ``"medium"``.  The split is the whole content of the gate, so it is one
-#: constant read by :func:`rietx.indexing.consensus.confidence_for` rather than
+#: constant read by :func:`rietx.indexing.consensus.grade` rather than
 #: a chain of conditions.
 INDEX_REFUTING_CAVEATS: frozenset[str] = frozenset({
-    "geometric_ambiguity", "fom_panel_disagrees", "predicted_but_absent",
+    "geometric_ambiguity", "fom_panel_disagrees",
     "indexed_fraction_low", "volume_unphysical", "validation_failed",
     "supercell_refuted"})
 
@@ -494,8 +536,8 @@ PEAK_ASSUMED_ESD_DEG = 0.02
 #: seed, not a measurement.  ``sigma_assumed`` — σ(2θ) was supplied, not fitted.
 #: ``unresolved_shoulder`` — a component kept in a group where it never
 #: separated from its neighbour by half a FWHM.  ``position_at_bound`` — the fit
-#: pushed to :data:`PEAK_POSITION_BOUND_FWHM`, i.e. detection put the seed in
-#: the wrong place.  ``asymmetry_unmodelled`` — see
+#: pushed to :data:`PEAK_POSITION_BOUND_FWHM`: a misplaced seed, or a component
+#: absorbing profile shape the fit does not carry.  ``asymmetry_unmodelled`` — see
 #: :data:`PEAK_ASYMMETRY_MIN_SIGMA`.  ``background_extrapolated`` — the line
 #: stands where the background envelope was extrapolated rather than measured
 #: (WP-1028 §(i)): its prominence is over a level nobody observed, so it is
@@ -504,8 +546,9 @@ PEAK_ASSUMED_ESD_DEG = 0.02
 #: deliberately **not** in :data:`PEAK_UNUSABLE_FLAGS`, and it is a flag of its
 #: own rather than a reuse of ``position_at_bound``, which means something
 #: else and caught only two of the five cases that motivated this.
-#: ``no_intensity`` — the component refined onto its zero intensity bound, so it
-#: contributes nothing to the window and its own position stops being
+#: ``no_intensity`` — the component refined onto its zero intensity bound, or
+#: sits under :data:`PEAK_NO_INTENSITY_SIGMA` of its own esd, so it contributes
+#: nothing the data can tell from zero and its own position stops being
 #: identifiable (a peak reaches the data only through ``intensity × profile``).
 #: It **is** unusable: unlike the report-do-not-refuse flags above, there is no
 #: judgement left for a consumer to make.  It stays in ``peaks`` for the same
@@ -525,6 +568,32 @@ PEAK_ASSUMED_ESD_DEG = 0.02
 #: ``peaks`` because it is what let the first group's window fit its own line,
 #: and is unusable because a list that offers one line twice makes the
 #: second copy a "line no candidate explains".
+#: ``weak_line`` — the component's fitted I/σ_I fails the pattern's
+#: false-discovery threshold (:data:`PEAK_FDR_Q`), so the list cannot tell it
+#: from noise at the rate it promises for the rest.  **Reported, not refused**,
+#: like ``axial_tail``: on the certified lab patterns a component under the bar
+#: is often a real weak line — refusing them took the SRM 676a corundum truth
+#: from 45 indexed lines to 44 and the GSAS-II fluorapatite truth to 115 of 122,
+#: and moved three more indexing-acceptance rows — while on synthetic silicon
+#: the same flag marks the steep-flank and tail junk and no silicon line.  The
+#: consumer that can weigh it decides; the search's driven set is the place
+#: F2 (§ 3, G7) puts that exclusion.  A component a human placed
+#: (``origin="manual"``) is never tested: its position is the caller's claim,
+#: not detection's.
+#: ``unresolved_split`` — a component closer to a comparable group-mate (area
+#: ratio ≥ :data:`PEAK_SATELLITE_MAX_RATIO`) than two lines of the group's
+#: fitted shape can be and still show a dip — Sparrow's resolution limit
+#: (:func:`rietx.indexing.peakfit.unresolved_mates`).  The pair is one line:
+#: the stronger component reports it, its σ(2θ) widened to reach the merged
+#: component, and the merged one stays in ``peaks``, unusable, because it is
+#: part of the shape that let the line fit.
+#: ``width_capped`` — the group's fitted width ran into its upper bound
+#: (:data:`PEAK_WIDTH_BOUND_FACTORS`, 5 × the pattern's own width law at that
+#: angle per component): a hump the fit wanted broader still, not a line of
+#: the phase that set the law.  Unusable.  Raised on 6 components across the 16
+#: IUCr round-robin lab patterns, every one at I/σ_I ≤ 3.9 and three at the
+#: scan's opening degree (5.1–5.3°), and on 129 flank components of #728's
+#: steep-background silicon.
 #: ``unnamed_neighbour`` — only :func:`~rietx.indexing.fit_peaks` can raise it
 #: (WP-1101): detection saw a component inside this window that the caller's
 #: position list did not name, so the fit apportioned that intensity among the
@@ -552,6 +621,9 @@ PeakFlag = Literal[
     "unnamed_neighbour",
     "position_unmeasured",
     "duplicate_line",
+    "weak_line",
+    "unresolved_split",
+    "width_capped",
 ]
 
 #: FWHM multiple within which a weak component may be read as a stronger
@@ -578,7 +650,7 @@ PEAK_AXIAL_TAIL_MAX_FWHM = 3.5
 #:
 #: ``not_separable`` **is** here, and it is the one flag that marks a component
 #: the fitter believes in as a *shape* and disbelieves as a *line* — see
-#: :data:`PEAK_SEPARABLE_MAX_CHI2`.  It stays in ``peaks`` (a report must be able
+#: :func:`rietx.indexing.pick._not_separable`.  It stays in ``peaks`` (a report must be able
 #: to say why a line went, and the component genuinely improves the group's fit,
 #: so removing it from the *model* would bias the position of the line it sits
 #: on) while never being offered as evidence of a lattice.
@@ -588,7 +660,31 @@ PEAK_AXIAL_TAIL_MAX_FWHM = 3.5
 #: stops holding at ±1 961° (WP-1442).
 PEAK_UNUSABLE_FLAGS: frozenset[str] = frozenset(
     {"ghost_kbeta", "ghost_tungsten", "excluded", "fit_failed", "not_separable",
-     "no_intensity", "position_unmeasured", "duplicate_line"})
+     "no_intensity", "position_unmeasured", "duplicate_line",
+     "unresolved_split", "width_capped"})
+
+#: Flags that keep a line in :meth:`PeakList.usable` (scored, reported) and out
+#: of the set a search is **driven** by
+#: (:func:`rietx.indexing.engines.search_line_order`).  The middle ground
+#: between ``usable()`` and the reported list (#934 (c)): a line the list cannot
+#: tell from noise is still evidence a candidate may explain, and cheap to keep
+#: in the scoring, but every driven line is one an accepted cell must index, so
+#: a noise line there is a line the truth is charged for missing.
+#:
+#: ``weak_line`` only.  On #916's flat synthetic silicon (12.1–60°, seed 1)
+#: the usable list carries 6 ``weak_line`` components (7 under the tuned
+#: profile), all off the silicon lines (0.014–0.147° away, I/σ_I 1.3–2.7), and
+#: with fewer than 20 usable lines every one of them was driven.  A cubic search
+#: with a declared count of 2 then returned no cell on the tuned list, and an
+#: all-systems search ranked the truth sixth on the untuned one and lost it on
+#: the tuned one.  Driven by the 11 silicon lines, the cubic search ranks it
+#: first and the all-systems searches fourth and fifth, behind trigonal and
+#: tetragonal descriptions that an 11-line list cannot refute.  No
+#: indexing-acceptance list drives a ``weak_line`` line, so none moves.
+#: ``position_at_bound`` is not here: on the silicon every component carrying
+#: it carries ``weak_line`` too, while on the real acceptance lists 2–10
+#: usable components carry it alone at I/σ_I up to 29.
+PEAK_UNDRIVEN_FLAGS: frozenset[str] = frozenset({"weak_line"})
 
 #: Standard deviations above χ²_red = 1 at which a group's fit is **refuted**, and
 #: therefore above which a ΔBIC verdict on adding one more component to it cannot
@@ -677,6 +773,12 @@ class ObservedPeak(Base):
 
     two_theta: float               # ° 2θ of the **Kα1** (primary-line) component
     two_theta_esd: float           # ° 2θ, carrying the √max(χ²_red,1) inflation
+    #: The fit's own σ(2θ) before a merge widened ``two_theta_esd`` to reach
+    #: unresolved splits of this line (``unresolved_split``, #934); ``None`` on
+    #: a line nothing was merged into, where the two are one number.  Written by
+    #: :func:`rietx.indexing.pick.peaks_of_group`; read by the duplicate-line
+    #: ranking, which must not demote a line for having absorbed a split.
+    two_theta_esd_fit: float | None = None
     intensity: float               # integrated area of the primary line
     intensity_esd: float
     q: float                       # Å⁻², = 1/d²
@@ -720,16 +822,34 @@ class PeakList(Base):
     two_theta_min: float
     two_theta_max: float
     source: Literal["fitted", "positions"] = "fitted"
+    #: The instrument blocks the picker found at their defaults on a
+    #: laboratory source, keyed by block, written by
+    #: :func:`~rietx.indexing.pick_peaks` and :func:`~rietx.indexing.fit_peaks`
+    #: from :func:`~rietx.indexing.diagnostics.picked_undeclared` (WP-2030).
+    #: Empty when the source is a lab tube and nothing was left at default;
+    #: ``None`` when nothing was checked: the source is not a lab tube, no picker
+    #: recorded it (a position list), or the list was picked before 0.60.  It is how ``index_pattern(peaks)`` with no instrument
+    #: can still name the instrument first in ``INDEX_DATA_INSUFFICIENT``.
+    instrument_undeclared: dict[str, str] | None = None
     thresholds_version: str = INDEXING_THRESHOLDS_VERSION
     diagnostics: list[Diagnostic] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _q_matches_two_theta(self) -> "PeakList":
-        """Q is derived, so it cannot be allowed to drift from 2θ.
+        """Q and σ(Q) are derived, so neither may drift from 2θ and σ(2θ).
 
-        Cheap (one vectorised pass) and it makes the derived field
+        Cheap (one vectorised pass) and it makes the derived fields
         self-guarding: a caller that builds a peak by hand and forgets Q gets an
         error here rather than a silently mis-indexed pattern later.
+
+        ``q_esd`` is checked the same way (#1236): the engines weight lines by
+        :meth:`q_esd`, so an edit to ``two_theta_esd`` that left the stored
+        ``q_esd`` behind would never reach the search, and nothing would say
+        so.  The tolerance is relative only: σ(Q) is ~1e-5 Å⁻², so the position
+        check's floor of 1.0 would make it an absolute 1e-9 Å⁻², blind to an
+        edit of a line whose σ(2θ) is below ~1e-7°.  A pair where both
+        numbers are non-finite agrees: an infinite σ(2θ) gives an infinite or
+        undefined σ(Q), and both mean "unmeasured".
         """
         if not self.peaks:
             return self
@@ -744,6 +864,22 @@ class PeakList(Base):
                 f"but 1/d² at λ = {self.wavelength} Å is {float(want[k])!r}; "
                 "build peaks with PeakList.from_positions or "
                 "indexing.pick_peaks rather than setting q by hand")
+        esd = np.array([p.two_theta_esd for p in self.peaks])
+        with np.errstate(invalid="ignore"):
+            want_esd = q_esd_of_two_theta(tt, esd, self.wavelength)
+        got_esd = np.array([p.q_esd for p in self.peaks])
+        agree = (np.isclose(got_esd, want_esd, rtol=1e-9, atol=0.0)
+                 | (~np.isfinite(got_esd) & ~np.isfinite(want_esd)))
+        if not agree.all():
+            k = int(np.flatnonzero(~agree)[0])
+            raise ValueError(
+                f"peak {k} at 2θ = {tt[k]:.4f}° carries q_esd = "
+                f"{float(got_esd[k])!r} but two_theta_esd = {float(esd[k])!r}° gives "
+                f"σ(1/d²) = {float(want_esd[k])!r} at λ = {self.wavelength} Å; "
+                "set both fields together, deriving q_esd with "
+                "rietx.schemas.indexing.q_esd_of_two_theta, or rebuild the "
+                "list with indexing.pick_peaks or PeakList.from_positions "
+                "(which marks every σ assumed)")
         return self
 
     def usable(self) -> list[ObservedPeak]:
@@ -769,6 +905,39 @@ class PeakList(Base):
 
     def intensity(self) -> np.ndarray:
         return np.array([p.intensity for p in self.usable()], dtype=np.float64)
+
+    def __str__(self) -> str:
+        """One row per peak between a count line and every diagnostic (WP-1545).
+
+        The generic tree spent fourteen lines on each peak, so a 105-line list
+        printed 1500 lines.  It reads fields only; ``usable`` is a filter over
+        each peak's flags, as :meth:`IndexingResult.best_or_none` is over the
+        candidates.
+        """
+        return "\n".join(self._text_lines())
+
+    def _text_lines(self, notebook: bool = False) -> list[str]:
+        from .._display import diagnostic_lines
+        head = [f"PeakList: {len(self.peaks)} peaks, {len(self.usable())} usable, "
+                f"{self.two_theta_min:g}–{self.two_theta_max:g}° 2θ, "
+                f"λ = {self.wavelength:g} Å, source {self.source}",
+                f"  {'#':>3}  {'two_theta':>10}  {'two_theta_esd':>13}  {'intensity':>10}  "
+                f"{'fwhm':>6}  {'origin':7}  flags"]
+        rows = [f"  {i:>3}  {p.two_theta:10.4f}  {p.two_theta_esd:13.4f}  "
+                f"{p.intensity:10.1f}  {p.fwhm:6.3f}  {p.origin:7}  {', '.join(p.flags)}".rstrip()
+                for i, p in enumerate(self.peaks)]
+        # ``where`` names lines no row shows, such as the Kα2 aliases dropped
+        # before the list was built, so it prints as IndexingResult's does
+        tail = []
+        for d in self.diagnostics:
+            tail += diagnostic_lines(d, "  ", notebook=notebook)
+        return head + rows + tail
+
+    def _repr_html_(self) -> str:
+        """The notebook form: the text in one ``<pre>``, each diagnostic's
+        explanation under its ``help:`` line (WP-2039)."""
+        from .._display import pre_html
+        return pre_html("\n".join(self._text_lines(notebook=True)))
 
     @classmethod
     def from_positions(cls, two_theta: np.ndarray, wavelength: float, *,
@@ -860,9 +1029,11 @@ class SupercellCheck(Base):
     extras are this lattice's lines that the parent's lattice does not predict,
     counted only where no space-group extinction could remove them
     (:func:`rietx.indexing.ambiguity.uncancellable`), and each is *seen* when it
-    falls inside an observed line's matching window.  ``p0`` is the chance of
-    that for a position no line is at, and ``p_value`` the one-sided binomial
-    chance of at least ``n_seen`` of ``n_extra``.
+    falls inside an observed line's window: the matching window on the
+    sublattice route, the reversed window at the resolution on containment's.
+    ``p0`` is the chance of that for a position no line is at, in the same
+    windows (#1263), and ``p_value`` the one-sided binomial chance of at least
+    ``n_seen`` of ``n_extra``.
 
     ``verdict`` is ``"refuted"`` when the extras are seen no more often than
     chance and the test had the power to say otherwise, and the candidate then
@@ -872,7 +1043,8 @@ class SupercellCheck(Base):
     is a lattice statement the data make, and the candidate then sits directly
     above this parent unless another check refutes it (WP-1510).
     ``"undecided"`` means not even every extra seen could have reached the
-    significance level, which includes a parent whose lines this one only
+    significance level at ``p0_power`` (``p0`` where that is ``None``), which
+    includes a parent whose lines this one only
     repeats, or that the extras are seen beyond chance only on lines the parent
     explains.  An undecided check moves nothing.
     """
@@ -880,8 +1052,16 @@ class SupercellCheck(Base):
     parent_cell: tuple[float, float, float, float, float, float]
     parent_system: str
     parent_centring: str
-    #: how many of the parent's primitive cells one of this lattice's holds
+    #: how many of the parent's primitive cells one of this lattice's holds;
+    #: 0 when the parent is not a sublattice (``relation="containment"``)
     index: int
+    #: ``"sublattice"``: the parent is an index-2-to-4 sublattice of this
+    #: lattice.  ``"containment"`` (thresholds 1.12): every observed line the
+    #: parent indexes, this lattice indexes, and this one's line set is the
+    #: denser — the relation ``indexing.screen.contains`` asks, which reaches
+    #: cubic I √2·a₀ over cubic F a₀ and a trigonal description of a cubic
+    #: truth, neither a sublattice pair
+    relation: Literal["sublattice", "containment"] = "sublattice"
     n_extra: int
     n_seen: int
     p0: float
@@ -891,6 +1071,12 @@ class SupercellCheck(Base):
     #: this many falling below α at the same ``p0``.  ``None`` in a record
     #: written before thresholds version 1.7, which did not count them
     n_seen_unexplained: int | None = None
+    #: the chance rate the power check read, counted in windows floored at the
+    #: assumed shift bound: refuted needs ``p0_power ** n_extra`` below α.
+    #: ``None`` where no floor was declared (the check then reads ``p0``), and
+    #: in a record written before #1263, whose ``p0`` was itself the floored
+    #: rate
+    p0_power: float | None = None
     verdict: Literal["supported", "refuted", "undecided"]
     #: ° 2θ of the extras nothing was seen at, lowest first and at most six:
     #: where to look in the pattern for the lines the larger cell needs
@@ -921,8 +1107,15 @@ class BravaisOpinion(Base):
     reduced_cell: tuple[float, float, float, float, float, float] = (0.0,) * 6
 
 
+#: how a summary line names :attr:`LeBailValidation.mode`
+_MODE_NAMES = {"lebail": "Le Bail", "pawley": "Pawley"}
+
+
 class LeBailValidation(Base):
-    """A candidate cell tested against the **whole pattern** by a Le Bail fit.
+    """A candidate cell tested against the **whole pattern** by a structure-free fit.
+
+    The fit is Pawley since WP-2011 and was Le Bail before it; :attr:`mode`
+    says which, and the class keeps its name.
 
     Why this is mandatory rather than optional: the figure-of-merit panel is
     computed on ≤20 lines and is structurally blind to three things the whole
@@ -937,15 +1130,10 @@ class LeBailValidation(Base):
     deliberately *not* a member of the ranking panel: the panel ranks every
     candidate and this costs a refinement, so it is computed for the shortlist
     only and used to *validate* rather than to order.  Reading it as a rank would
-    also reintroduce the blind spot it exists to close — a bigger cell fits
-    better.
+    also reintroduce the blind spot it exists to close: a converged fit of a
+    bigger cell fits at least as well.
 
-    The fit is **single-phase**, and that is a measured constraint rather than a
-    simplification (WP-1028): ``CompiledModel.lebail_update`` partitions
-    ``max(y_obs − y_bkg, 0)`` per phase with nothing to arbitrate two phases
-    claiming the same channel, so two phases inflate one another without bound
-    (measured Rwp 742–9 281 % against 7.5–24.8 % for one).  A candidate is
-    therefore never validated against a multi-phase hypothesis.
+    The fit is **single-phase**, since a candidate is one lattice.
     """
 
     rwp: float
@@ -955,21 +1143,60 @@ class LeBailValidation(Base):
     #: the reflections whose absence is not yet established.
     space_group: str
     n_reflections: int
-    #: reflections the lattice predicts where the pattern has no intensity, from
-    #: Layer 0's ``unmatched_calc``
+    #: lines the lattice predicts where the pattern has no intensity.  Since
+    #: thresholds 1.12 the line screen's count (``indexing/screen.py``): merged
+    #: predicted lines, testable (resolved from every picked component and
+    #: quiet in the peak-list model) and with nothing above the picker's
+    #: background envelope at the measured width — inputs the candidate
+    #: cannot buy.  With no peak list supplied it is the older count against
+    #: the fit's own background (``absent_source``).
     predicted_but_absent: int = 0
+    #: of those, the lines no space group of this lattice could extinguish
+    #: (``ambiguity.uncancellable``); ``None`` before C3 (thresholds 1.12) or without a screen
+    predicted_but_absent_uncancellable: int | None = None
+    #: of *those*, the lines inside de Wolff's window — positions up to the
+    #: Q of the 20th usable line, where a true cell's lines are strong enough
+    #: to be detected.  The ``predicted_but_absent`` caveat fires on this one.
+    predicted_but_absent_uncancellable_in_window: int | None = None
+    #: which detector produced the count
+    absent_source: Literal["line_screen", "fitted_background"] = "fitted_background"
+    #: the screen's denominator: predicted lines merged at the resolution in
+    #: the peak list's range.  ``n_reflections`` is the fit's and counts every
+    #: reflection, so ``predicted_but_absent`` is a share of *this* number
+    n_lines_screened: int | None = None
+    #: of those, the lines inside de Wolff's window: the denominator of the
+    #: absence density below
+    n_lines_screened_in_window: int | None = None
+    #: ``predicted_but_absent_uncancellable_in_window`` over
+    #: ``n_lines_screened_in_window``: the share of the lines this cell
+    #: asserts inside the window that read absent where no extinction could
+    #: explain it.  The density form of the count, as Smith & Snyder's (1979)
+    #: F_N weighs its lines by N/N_poss.  Reported only; the caveat fires on
+    #: the count
+    predicted_but_absent_density_in_window: float | None = None
+    #: the windowed uncancellable absences above what the lowest density
+    #: among the run's screened candidates implies for this cell's window
+    #: lines, A − N_w·d_min: the density compared across candidates, as
+    #: WRIP20 (Altomare et al. 2009) is read against the best candidate.
+    #: 0 for the cleanest candidate and for a lone one, so it cannot stand in
+    #: for the count.  Written by ``index_pattern``; reported only
+    predicted_but_absent_excess_in_window: float | None = None
     #: observed peaks with no calculated reflection nearby — impurity content, or
     #: a wrong cell.  Layer 0's ``unmatched_obs``
     unmatched_observed: int = 0
     #: ° 2θ of each, so the report is actionable rather than a count
     predicted_but_absent_two_theta: list[float] = Field(default_factory=list)
     unmatched_observed_two_theta: list[float] = Field(default_factory=list)
-    #: the underlying refinement's status; ``"failed"`` when the Le Bail fit
+    #: the underlying refinement's status; ``"failed"`` when the fit
     #: raised, which is itself evidence against the candidate but is reported as
     #: a failure rather than converted into a score
     status: str = "converged"
     n_stages: int = 0
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+    #: the decomposition the fit ran.  ``validate_by_lebail`` writes
+    #: ``"pawley"`` since WP-2011 (schema 0.60).  A record written before then
+    #: carries no key and was a Le Bail fit, which is what the default reads.
+    mode: Literal["lebail", "pawley"] = "lebail"
 
 
 class CellCandidate(Base):
@@ -978,7 +1205,9 @@ class CellCandidate(Base):
     Deliberately *not* named "solution" and deliberately carrying no "is correct"
     field.  ``found_by`` is the engines that produced it — agreement between
     independent engines is the confidence, the same device as the cross-backend
-    Jacobian matrix and ``direction="both"`` — and ``ambiguity`` is populated
+    Jacobian matrix and ``direction="both"`` — plus ``"prior"`` for a checked
+    prior cell, which is not an engine and counts toward no agreement
+    (WP-2082); ``ambiguity`` is populated
     whenever a geometrically indistinguishable partner exists.
 
     ``cell`` is a bare (a, b, c, α, β, γ) tuple in Å and degrees, kept so for
@@ -1000,10 +1229,34 @@ class CellCandidate(Base):
     lattice_group: str = ""
     volume: float = 0.0
     volume_esd: float = 0.0
-    #: (A..F), the quadratic-form parameters actually fitted
+    #: (A..F), the quadratic-form parameters actually fitted, carried into
+    #: the setting :attr:`cell` is reported in
     af: tuple[float, float, float, float, float, float] = (0.0,) * 6
+    #: the cell in the setting the engine arrived at, before
+    #: :attr:`change_of_basis` re-set it to the conventional one (WP-1923).
+    #: Written by :func:`~rietx.indexing.engines.to_cell_candidate` on every
+    #: candidate it builds, equal to :attr:`cell` where nothing was re-set;
+    #: ``None`` only on a candidate built some other way.
+    engine_cell: tuple[float, float, float, float, float, float] | None = None
+    #: M, integer and unimodular, with (reported basis rows) = M · (engine
+    #: basis rows): a monoclinic cell is re-set to b unique, a and c the
+    #: shortest translations normal to b, β obtuse
+    #: (:func:`~rietx.indexing.reduce.conventional_setting`).  The identity
+    #: where nothing was re-set; same writer as :attr:`engine_cell`.
+    change_of_basis: tuple[tuple[int, int, int], tuple[int, int, int],
+                           tuple[int, int, int]] | None = None
     n_indexed: int = 0
     n_lines: int = 0
+    #: driven lines (``engines.search_line_order``) this cell leaves unindexed:
+    #: since the inlier rule the search's acceptance reports this count rather
+    #: than capping it (``engines.INLIER_FRACTION``).  Written by
+    #: :func:`~rietx.indexing.engines.to_cell_candidate` when it is handed the
+    #: driven set; ``None`` = not computed
+    n_search_unindexed: int | None = None
+    #: 2θ (°) of every usable line this cell leaves unindexed, ascending — the
+    #: residue a second-phase pass would index next.  Same writer and the same
+    #: ``None`` as :attr:`n_search_unindexed`
+    unindexed_two_theta: list[float] | None = None
     chi2_red: float = 0.0
     shift_template: str | None = None
     shift_coefficient: float = 0.0
@@ -1028,6 +1281,19 @@ class CellCandidate(Base):
     #: :data:`IndexCaveat` vocabulary
     confidence_caveats: list[IndexCaveat] = Field(default_factory=list)
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+    #: formula units this cell's volume holds by Hofmann's (2002) average atomic
+    #: volumes (WP-2030): :attr:`volume` over one formula unit's volume at the
+    #: run's temperature (``IndexingResult.formula`` and ``.temperature``).
+    #: Written by :func:`rietx.index_pattern` when it is given ``formula=``;
+    #: ``None`` means no formula was given.  A number, judged by no diagnostic.
+    #: On an organic or metal-organic cell the true Z usually lies within a few
+    #: per cent of it (one crystal scatters about 4 %, Hofmann Fig. 1).  An
+    #: ionic or mainly inorganic cell reads low, often far low (his § 3 (iii)):
+    #: the 16 inorganic standards measured read 0.38-0.87 of their Z.  The one
+    #: bound that holds for any formula is the window's ceiling, so the true Z
+    #: is at least this number over 1.25, short of a porous framework whose
+    #: formula leaves its pore contents out.
+    formula_units: float | None = None
 
     @property
     def a(self) -> float:
@@ -1125,8 +1391,8 @@ class ReflectionPairScreen(Base):
 
 
 class ShiftScreen(Base):
-    """Which physical cause a systematic 2θ shift has — or that it has no
-    nameable one over the range measured.
+    """Which physical cause a systematic 2θ shift has, or that it has none
+    that can be named over the range measured.
 
     ``best`` always names the template that fits best; ``separable`` says
     whether that name means anything.  The asymmetry is the point: when the
@@ -1292,18 +1558,28 @@ class SearchSpecSpec(Base):
         "caller's own act. None takes Smith's (1977) per-system envelope from "
         "the data-quality report (which differs by up to 96x across systems), "
         "with the calibration slack the engines apply to a mean line"))
-    n_unindexed: int = Field(2, ge=0, description=(
-        "search lines a cell may leave unindexed and still be accepted. Raising "
-        "it MANUFACTURES cells — every tolerated line is one more coincidence a "
-        "wrong metric is allowed — so 2 is a default and 4 is a statement about "
-        "the specimen"))
+    n_unindexed: Annotated[int, Field(ge=0)] | Literal["inliers"] | None = Field(
+        None, description=(
+            "None (default): a cell may leave 2 search lines unindexed, and a "
+            "run that ends with no lattice two engines agree on is searched "
+            "again under 'inliers' (INDEX_INLIER_RETRY), then, still with no "
+            "agreement, on the lines at or above 5 % of the strongest "
+            "(INDEX_WEAK_LINE_RETRY). 'inliers': accept a "
+            "cell indexing at least 60 % of the search lines (and n_dof + 4) "
+            "including the 5 strongest — a list whose lines carry one "
+            "intensity has no 'strongest' and keeps 2; no retry. An int: that "
+            "absolute count, no retry; raising it MANUFACTURES cells — every tolerated "
+            "line is one more coincidence a wrong metric is allowed — so it is "
+            "a statement about the specimen. Every rule reports what a cell "
+            "left (CellCandidate.n_search_unindexed)"))
     n_search_lines: int = Field(20, ge=2, description=(
         "observed lines the search is DRIVEN by — the strongest N, scored "
         "afterwards against every usable line. Raising it is not free and not "
-        "safe: a cell must index all but n_unindexed of THESE, an absolute "
-        "budget, so every extra foreign line admitted can refute the true cell "
-        "rather than merely rank it lower (measured: a 68-line list loses its "
-        "certified lattice entirely at 32)"))
+        "safe: under a declared n_unindexed a cell must index all but that "
+        "many of THESE, an absolute budget, so every extra foreign line "
+        "admitted can refute the true cell rather than merely rank it lower "
+        "(measured: a 68-line list loses its certified lattice entirely at "
+        "32); the default inlier rule scales with N instead"))
     k_sigma: float = Field(3.0, gt=0.0, description=(
         "matching window in units of each line's own sigma; 3 is a calibrated "
         "99.7 % window, not a knob"))
@@ -1323,10 +1599,12 @@ class SearchSpecSpec(Base):
         "cell is what supplies them"))
     budget_seconds: float = Field(30.0, gt=0.0, description=(
         "wall clock per (engine x crystal system) SLICE of the search, not per "
-        "run: a default two-engine, seven-system call is up to 2x7x30 s of "
+        "run: a default three-engine, seven-system call is up to 3x7x30 s of "
         "search before the probe and validation. An engine stopped by it "
         "reports search_complete[system] = false, and a negative result there "
-        "is not evidence. total_budget_seconds is the whole-run bound"))
+        "is not evidence. total_budget_seconds is the whole-run bound, and "
+        "under it no slice runs longer than the search's time divided by "
+        "the number of engines"))
     total_budget_seconds: float | None = Field(None, gt=0.0, description=(
         "wall-clock ceiling for the WHOLE run — search, probe and validation "
         "together. The run still returns a complete IndexingResult over what "
@@ -1459,6 +1737,13 @@ class IndexingControls(Base):
     same fields, and ``tests/test_search_controls.py`` holds all three to
     ``index_pattern``'s own signature.  ``two_theta_limits`` is deliberately
     absent: the project document already owns it (one authority per fact).
+
+    ``formula`` and ``temperature`` are the specimen's, stored here because
+    they are search settings that sit beside the volume limits (WP-2030, the
+    2026-11-02 ruling).  The GUI's indexing form writes them, and its index run
+    passes them to ``index_pattern``.  A bad pair is refused in the words
+    ``rietx index`` uses (:func:`~rietx.crystallography.atomic_volume.check_formula_input`),
+    on load and on assignment alike.
     """
 
     search: SearchSpecSpec = Field(default_factory=SearchSpecSpec)
@@ -1475,6 +1760,13 @@ class IndexingControls(Base):
         "ambiguity + Le Bail validation); None = the package default plus "
         "every candidate the gate could promote, which never removes a "
         "candidate that might grade high"))
+    formula: str | None = Field(None, description=(
+        "the specimen's chemical formula; each candidate then records the "
+        "formula units its volume holds (formula_units). It never narrows "
+        "the search; None = no formula"))
+    temperature: float | None = Field(None, description=(
+        "the pattern's temperature in K, for the formula's volumes; None = "
+        "298 K. Needs a formula"))
 
     @field_validator("engines")
     @classmethod
@@ -1487,9 +1779,16 @@ class IndexingControls(Base):
                                  f"available: {', '.join(engine_names())}")
         return v
 
+    @model_validator(mode="after")
+    def _readable_formula(self):
+        from ..crystallography.atomic_volume import check_formula_input
+
+        check_formula_input(self.formula, self.temperature)
+        return self
+
 
 class CaveatEvidence(Base):
-    """One caveat, carrying the half the gate never serialized: its **kind**.
+    """One caveat, with the half of it the gate never wrote out: its kind.
 
     ``confidence_caveats`` is a bare name list, and whether a member *refutes*
     the cell or merely *caps* its grade lives in
@@ -1540,7 +1839,7 @@ class CandidateEvidence(Base):
     #: members exist is a property of the peak list, not of the candidate —
     #: ``IndexingEvidence.fom_undefined`` names the absent ones with reasons
     fom: dict[str, float] = Field(default_factory=dict)
-    #: ``True`` when a Le Bail fit ran on *this* candidate — distinct from
+    #: ``True`` when a validation fit ran on *this* candidate — distinct from
     #: ``IndexingResult.validated`` (a pattern was supplied at all): under a
     #: budget the shortlist can be validated only partway down
     validated: bool = False
@@ -1610,8 +1909,13 @@ class IndexingEvidence(Base):
     validated: bool = False
 
 
+def _candidate_label(c: CellCandidate) -> str:
+    """Which candidate a finding is about, as its ``on:`` line says it."""
+    return f"candidate {c.system} {c.centring} V={c.volume:.1f}"
+
+
 class IndexingResult(Base):
-    """What :func:`rietx.index_pattern` returns — and what it *cannot* return.
+    """What :func:`rietx.index_pattern` returns: a list of candidates, with no ``.cell`` or ``.best``.
 
     **The founding rule is enforced by the type.**  There is no ``.cell``, no
     ``.best`` and no ``.solution`` attribute; :attr:`candidates` is always a list,
@@ -1649,8 +1953,9 @@ class IndexingResult(Base):
     #: collide
     engine_stats: dict[str, float] = Field(default_factory=dict)
     #: do the panel's members put different candidates first?  A *result*-level
-    #: fact (it is a statement about the comparison, not about one cell) that caps
-    #: every candidate's confidence
+    #: fact (it is a statement about the comparison, not about one cell) that
+    #: refutes every candidate: ``fom_panel_disagrees`` is a refuting caveat, so
+    #: each grades ``low``
     fom_panel_disagrees: bool = False
     quality: DataQualityReport | None = None
     #: was a pattern supplied, i.e. did Le Bail validation run at all?  ``False``
@@ -1665,8 +1970,96 @@ class IndexingResult(Base):
     #: ``total_budget_seconds`` did, or ``None`` on a result recorded before
     #: presets existed.  The ceiling itself is in ``provenance.notes``.
     preset: str | None = None
+    #: the chemical formula each candidate's
+    #: :attr:`~CellCandidate.formula_units` was read against (WP-2030), written
+    #: verbatim by :func:`rietx.index_pattern` from its ``formula=``.  ``None``
+    #: means no formula was given, so no candidate was read against one; a
+    #: result recorded before 0.60 also reads ``None``.  It never narrowed the
+    #: search.
+    formula: str | None = None
+    #: the temperature in K Hofmann's (2002) volumes were read at,
+    #: written by :func:`rietx.index_pattern` beside :attr:`formula` and
+    #: ``None`` whenever :attr:`formula` is, since without a formula no
+    #: temperature was read.
+    temperature: float | None = None
     thresholds_version: str = INDEXING_THRESHOLDS_VERSION
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _temperature_needs_a_formula(self):
+        if self.formula is None and self.temperature is not None:
+            raise ValueError("IndexingResult.temperature is the temperature "
+                             "the formula's volumes were read at, so it needs a "
+                             "formula")
+        return self
+
+    def __str__(self) -> str:
+        """The candidate table, the verdict and every diagnostic (WP-1544).
+
+        ``rietx index`` prints exactly this, so the CLI, a script's ``print``
+        and a notebook cell are one view. It reads fields only:
+        :meth:`best_or_none` is the one rule it calls, a filter over the
+        candidates.
+        """
+        return "\n".join(self._text_lines())
+
+    def _text_lines(self, notebook: bool = False) -> list[str]:
+        """The run line, the candidate lines, the verdict and every
+        diagnostic; ``notebook`` adds each code's explanation
+        (:func:`rietx._display.diagnostic_lines`)."""
+        from .._display import diagnostic_lines
+        result = self
+        lines: list[str] = []
+        lines.append(f"engines: {', '.join(result.engines_run) or 'none'}   "
+                     f"systems: {', '.join(result.systems_searched) or 'none'}   "
+                     f"lines: {result.n_usable_lines}   "
+                     f"validated: {'yes' if result.validated else 'no'}")
+        incomplete = [s for s, done in result.search_complete.items() if not done]
+        if incomplete:
+            lines.append(f"search INCOMPLETE in: {', '.join(incomplete)} — a negative "
+                         "result there is not evidence")
+        lines.append("")
+        if not result.candidates:
+            lines.append("no candidate cell in the systems searched.")
+        for i, c in enumerate(result.candidates, start=1):
+            a, b, cc, al, be, ga = c.cell
+            lines.append(f"{i:2}. [{c.confidence:^6}] {c.system} {c.centring}"
+                         f"   {a:.5f} {b:.5f} {cc:.5f} Å  {al:.3f} {be:.3f} {ga:.3f}°"
+                         f"   V = {c.volume:.2f} Å³")
+            lines.append(f"      found by {', '.join(c.found_by)};  indexed "
+                         f"{c.n_indexed}/{c.n_lines} lines;  chi2_red {c.chi2_red:.2f}"
+                         + (f";  {_MODE_NAMES[c.lebail.mode]} Rwp {c.lebail.rwp:.4f}, "
+                            f"{c.lebail.predicted_but_absent} of "
+                            + (f"{c.lebail.n_lines_screened} lines absent"
+                               if c.lebail.n_lines_screened is not None else
+                               f"{c.lebail.n_reflections} reflections absent")
+                            if c.lebail is not None else ""))
+            if c.confidence_caveats:
+                lines.append(f"      not higher because: {', '.join(c.confidence_caveats)}")
+        lines += self._verdict_lines()
+        # ``where`` is load-bearing for the run-level codes: it names which
+        # systems INDEX_BUDGET_EXHAUSTED left truncated or unreached, which no
+        # message restates, and ``str(diag)`` prints it as ``at:``
+        for diag in result.diagnostics:
+            lines += diagnostic_lines(diag, "  ", notebook=notebook)
+        for c in result.candidates:
+            for diag in c.diagnostics:
+                lines += diagnostic_lines(diag, "  ", on=_candidate_label(c), notebook=notebook)
+        return lines
+
+    def _verdict_lines(self) -> list[str]:
+        best = self.best_or_none()
+        if best is None:
+            return ["", "NO CELL: the result abstains — see the diagnostics below."]
+        return ["", f"CELL: {best.system} {best.centring} "
+                f"{best.cell[0]:.5f} {best.cell[1]:.5f} {best.cell[2]:.5f} Å "
+                f"{best.cell[3]:.3f} {best.cell[4]:.3f} {best.cell[5]:.3f}°"]
+
+    def _repr_html_(self) -> str:
+        """The notebook form: the text in one ``<pre>``, each diagnostic's
+        explanation under its ``help:`` line (WP-2039)."""
+        from .._display import pre_html
+        return pre_html("\n".join(self._text_lines(notebook=True)))
 
     def best_or_none(self) -> CellCandidate | None:
         """The single candidate, or None.
@@ -1717,6 +2110,106 @@ class IndexingResult(Base):
             validated=self.validated)
 
 
+class ExtinctionPrior(Base):
+    """Declared facts about the specimen that remove space groups from a class.
+
+    A powder pattern cannot separate the members of an extinction class — a
+    centre of symmetry, an enantiomorph or a mirror leaves no absence — so the
+    choice inside a class is chemistry.  This is where the chemistry is
+    *declared* rather than applied by hand afterwards: an enantiopure compound
+    (``sohncke=True``) cannot occupy a group with an inversion centre, a mirror
+    or a glide; a second-harmonic signal says ``centrosymmetric=False``; a
+    pyroelectric response says ``polar=True``.  ``None`` declares nothing.
+
+    **The content per cell** (WP-2033): ``z`` formula units of ``formula``, or
+    a measured ``density`` that fixes Z through the formula weight and the
+    screened cell.  A group whose orbits cannot hold some element's atoms per
+    cell is named in ``count_notes`` and kept; only under ``ordered=True`` is
+    it removed, the count being the test of an ordered model.  A
+    fractional formula count declares a shared site and is not counted,
+    unless ``ordered``: then it belongs to the formula unit (a hemihydrate)
+    and is counted where count × Z is whole
+    (:func:`rietx.indexing.extinction.content_exclusion`).  Where Z is not a
+    whole multiple of a member's general multiplicity (Z′ < 1, as for #935's
+    P 2₁ salt against P 2₁/m) the member is kept and the special positions a
+    formula unit then needs are named, since a molecule's own symmetry is not
+    declared (:func:`rietx.indexing.extinction.special_site_note`).
+
+    **A filter, never evidence.**  It decides which members of each class are
+    admissible and is reported as ``EXTINCTION_PRIOR_APPLIED`` with every group
+    it removed; it never enters a ΔBIC, every class is still fitted, and a class
+    it empties stays in the ranking, so a declaration the data contradict is
+    visible rather than silently obeyed.  A density that does not give the
+    declared ``z`` (or, alone, any whole number) on the screened cell
+    filters nothing and makes the screen abstain; one that fits several whole
+    numbers (above Z ≈ 33) only filters nothing.
+
+    **A count its orbits cannot hold is a statement, not a removal, unless the
+    model is declared ordered.**  A disordered alloy written with whole counts
+    (CuAu, Cu₃Au) puts its atoms on a shared site and its true group fails the
+    count, which a competent refiner would not remove.  So by default the
+    screen keeps the group and names the failure
+    (``ExtinctionCandidate.count_notes``); ``ordered=True`` removes it.
+    """
+
+    #: only Sohncke groups (proper rotations, screws and translations): an
+    #: enantiopure chiral compound.  ``False`` keeps only the others
+    sohncke: bool | None = None
+    #: only groups with (``True``) or without (``False``) an inversion centre
+    centrosymmetric: bool | None = None
+    #: only groups whose point group leaves a direction fixed (``True``: the
+    #: ten polar classes) or none (``False``)
+    polar: bool | None = None
+    #: formula units per cell.  With :attr:`formula` and :attr:`ordered` it
+    #: removes the groups whose orbits cannot hold that content (without
+    #: ``ordered`` it only names the failure); alone it names only what a
+    #: Z′ below one needs
+    z: int | None = Field(default=None, ge=1)
+    #: measured density in g/cm³, which fixes Z through :attr:`formula`'s
+    #: weight and the screened cell's volume
+    density: float | None = Field(default=None, gt=0.0)
+    #: the formula unit as a chemist writes it (``"Cu12Sb4S13"``, brackets and
+    #: ``·`` adducts allowed); a fractional count declares a shared site,
+    #: unless :attr:`ordered`
+    formula: str | None = None
+    #: every site is one element at full occupancy (no mixed or partial
+    #: sites): only then does a group whose orbits cannot hold the declared
+    #: content get **removed**, instead of named in ``count_notes``
+    ordered: bool | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ExtinctionPrior":
+        if self.sohncke is True and self.centrosymmetric is True:
+            raise ValueError("sohncke=True and centrosymmetric=True cannot both "
+                             "hold: a Sohncke group has no inversion centre")
+        if self.polar is True and self.centrosymmetric is True:
+            raise ValueError("polar=True and centrosymmetric=True cannot both "
+                             "hold: an inversion centre reverses every direction")
+        if self.density is not None and self.formula is None:
+            raise ValueError("a density gives Z only through the formula "
+                             "weight: declare the formula with it")
+        if self.formula is not None:
+            if self.z is None and self.density is None:
+                raise ValueError("a formula alone filters nothing: declare "
+                                 "it with a z or a density")
+            from ..crystallography.atomic_volume import formula_counts
+
+            formula_counts(self.formula)       # a symbol that is no element raises
+        if self.ordered and self.formula is None:
+            raise ValueError("ordered=True removes groups by the declared "
+                             "content: declare the formula with a z or a density")
+        return self
+
+    def declared(self) -> dict[str, bool | int | float | str]:
+        """The facts actually declared, by name."""
+        return {k: v for k, v in (("sohncke", self.sohncke),
+                                  ("centrosymmetric", self.centrosymmetric),
+                                  ("polar", self.polar), ("z", self.z),
+                                  ("density", self.density),
+                                  ("formula", self.formula),
+                                  ("ordered", self.ordered)) if v is not None}
+
+
 class ExtinctionCandidate(Base):
     """One **extinction class**: the space groups that share an absence set.
 
@@ -1748,8 +2241,33 @@ class ExtinctionCandidate(Base):
     #: the H-M symbol whose reflections were generated for this class
     representative: str
     #: **every** space group in the class, in IT number order.  A list because
-    #: the data cannot choose between them — see the class docstring.
+    #: the data cannot choose between them — see the class docstring.  With a
+    #: declared :class:`ExtinctionPrior` it holds only the members the
+    #: declaration admits, and may be empty
     space_groups: list[str] = Field(default_factory=list)
+    #: members the declared :class:`ExtinctionPrior` removed (empty without one)
+    excluded_groups: list[str] = Field(default_factory=list)
+    #: for each of :attr:`excluded_groups`, the declared facts it fails
+    #: (``"sohncke=True"``, ``"z=2: S 26 per cell is no sum of its orbits …"``)
+    exclusion_reasons: dict[str, str] = Field(default_factory=dict)
+    #: for each admitted member at which the declared Z is not a whole multiple
+    #: of its general multiplicity (Z′ not whole): the special positions a
+    #: formula unit then sits on.  A statement, never an exclusion — a molecule
+    #: there must carry the site's symmetry, which nothing declared says.
+    #: Filled for the classes the data leave standing, never for a refuted one
+    special_positions: dict[str, str] = Field(default_factory=dict)
+    #: for each admitted member whose orbits cannot hold some element's atoms
+    #: per cell at the declared Z (``"Cu 2 per cell is no sum of its orbits
+    #: …"``): kept, since a disordered model can share a site, and removed only
+    #: under ``ExtinctionPrior.ordered`` (then in :attr:`exclusion_reasons`).
+    #: Filled for the classes the data leave standing
+    count_notes: dict[str, str] = Field(default_factory=dict)
+    #: :attr:`space_groups` grouped by Laue class (gemmi's symbol).  More than
+    #: one key means the members differ in which reflections are *equivalent*
+    #: — the intensity partition inside an overlapped multiplet — and not in any
+    #: position or absence, so a structure solution that follows runs once per
+    #: Laue class (``LAUE_CLASS_NOT_SEPARABLE``)
+    laue_classes: dict[str, list[str]] = Field(default_factory=dict)
     #: derived reflection conditions ("0kl: k = 2n"), for a human to check
     conditions: list[str] = Field(default_factory=list)
     #: False when the derivation left some absences unnamed; the absence set
@@ -1765,7 +2283,9 @@ class ExtinctionCandidate(Base):
     #: forbidden line coinciding with an allowed one never was an independently
     #: determined intensity, so removing it costs no parameter.
     #:
-    #: ``None`` until :attr:`screened`, and that is not bookkeeping.  The third
+    #: ``None`` until this class's own fit has run (and after that fit raised,
+    #: which leaves no pattern to ask), and that is not bookkeeping.  A class
+    #: whose scoring fit raised keeps its count while :attr:`screened` is False.  The third
     #: clause is a question about the class's *fit* — a window filled by a
     #: neighbour's tail measures the profile model rather than the absence
     #: (WP-1077) — so before the fit the count is unknown rather than zero, and
@@ -1778,10 +2298,25 @@ class ExtinctionCandidate(Base):
     #: the refuting reflections, so the refutation can be checked in the pattern
     forbidden_hkl: list[tuple[int, int, int]] = Field(default_factory=list)
     forbidden_two_theta: list[float] = Field(default_factory=list)
-    #: whole-pattern Le Bail fit of this class; ``rwp`` is ``inf`` when the class
-    #: was refuted before it was fitted (:attr:`screened`)
+    #: the :attr:`n_testable` forbidden positions themselves, one reflection
+    #: each, so a reader can see where two classes the screen could not
+    #: separate disagree (``EXTINCTION_SYMBOL_AMBIGUOUS`` names them).  Empty
+    #: until :attr:`screened`
+    tested_hkl: list[tuple[int, int, int]] = Field(default_factory=list)
+    tested_two_theta: list[float] = Field(default_factory=list)
+    #: whole-pattern Pawley fit of this class (WP-2076; Le Bail before it);
+    #: ``inf`` when the class was never fitted (:attr:`screened` False) or its
+    #: fit raised
     rwp: float = float("inf")
     gof: float = float("inf")
+    #: the absolute χ² the ranking reads: a Pawley fit of the lattice less only
+    #: this class's :attr:`n_testable` forbidden lines (WP-2076), so the
+    #: comparison with :attr:`ExtinctionScreen.reference_chi2` is nested and
+    #: charges the class for exactly the absences it is counted for.  It is this
+    #: class's own fit when every forbidden line is testable, and the
+    #: reference's when none is.  Stays ``inf`` when that second fit raised,
+    #: and the class is then unscored (:attr:`screened` False, not refuted)
+    #: with its own fit's :attr:`rwp` and :attr:`n_testable` kept
     chi2: float = float("inf")
     #: BIC(this class) − BIC(the absence-free lattice), from
     #: ``report.layer2.delta_bic``: **negative favours this class**.  Differences
@@ -1792,15 +2327,17 @@ class ExtinctionCandidate(Base):
     #: restoring the forbidden reflections is *justified*, i.e. the class's
     #: absences are contradicted by the fit
     absences_rejected: bool = False
-    #: was the Le Bail screen actually run for this class?  False when direct
-    #: absence evidence already refuted it (no fit can rescue a forbidden
-    #: position that carries intensity) or when ``max_classes`` truncated
+    #: was this class scored?  False when ``max_classes`` truncated the screen,
+    #: ``cancel`` stopped it first, or one of its two fits raised.  A raised fit
+    #: is no evidence about the absences, so the class is left unscored rather
+    #: than refuted, and ``EXTINCTION_SYMBOL_AMBIGUOUS`` names the error.  The
+    #: absence test reads this class's own fit, so it never runs before one
     screened: bool = False
     #: **One-sided by construction.** A class asserts *absences*, so intensity at
     #: a position it forbids contradicts it — while a class claiming too *few*
     #: absences asserts nothing the data can falsify and is outranked rather than
-    #: refuted.  The one other way in is a Le Bail fit that raised, which
-    #: :attr:`refuted_reason` names as such: with no χ² it cannot be the answer.
+    #: refuted.  A fit that raised is not a way in: it leaves the class
+    #: unscored (:attr:`screened`), and the screen abstains.
     refuted: bool = False
     refuted_reason: str | None = None
     diagnostics: list[Diagnostic] = Field(default_factory=list)
@@ -1830,7 +2367,7 @@ class ExtinctionScreen(Base):
     #: fitted 2θ range the classes were enumerated and judged over.  It is part
     #: of the answer: two classes differing only outside it are one class here.
     two_theta_range: tuple[float, float] = (0.0, 0.0)
-    #: classes enumerated / classes whose Le Bail fit was run
+    #: classes enumerated / classes whose screen fit was run
     n_classes: int = 0
     n_screened: int = 0
     #: the absence-free class's own screen fit — the reference model
@@ -1841,34 +2378,107 @@ class ExtinctionScreen(Base):
     #: Rwp of the shared profile fit that produced the frozen instrument every
     #: class is then fitted with
     profile_rwp: float = float("inf")
+    #: the declared facts the members were filtered by (``restrict=``)
+    prior: ExtinctionPrior | None = None
+    #: Rwp of the cell-free ``profile_only`` Le Bail the screen ran first
+    #: (``refine_cell=True``, the default); ``None`` when the cell was held
+    prefit_rwp: float | None = None
+    #: the reference fit's background-subtracted Rwp (Toby 2006): the weighted
+    #: misfit as a fraction of the net signal.  Above
+    #: :data:`~rietx.indexing.extinction.REFERENCE_NET_RWP_MAX` the screen is
+    #: ``"unreliable"``; ``None`` until the reference fit ran
+    reference_rwp_net: float | None = None
+    #: what ``reference_rwp_net`` would read for a fit that left only the
+    #: counting noise: √(N/(N + S)), N the fitted channels and S the weighted
+    #: net Bragg power.  Past the bound too, either the data are too weak for the
+    #: gate (S < N) or the picker's envelope sits inside the lines over this range
+    #: (the pair cannot tell which); below it, the gap to ``reference_rwp_net`` is
+    #: misfit.  ``None``
+    #: until the reference fit ran
+    perfect_fit_rwp_net: float | None = None
+    #: formula units per cell the member filter used: the declared ``z``, or
+    #: the one whole number the declared density gives on :attr:`cell`.
+    #: ``None`` with no Z declared, and when a declared density does not give
+    #: one — then nothing is filtered by Z and :meth:`best_or_none` abstains
+    z: int | None = None
+    #: Z the declared density and formula give on :attr:`cell`, not rounded;
+    #: ``None`` without a declared density
+    z_from_density: float | None = None
+    #: every whole Z within the density's tolerance of :attr:`z_from_density`,
+    #: when no ``z`` is declared; more than one is an ambiguity (a measured
+    #: density at Z ≳ 50), none a contradiction
+    z_candidates: list[int] = Field(default_factory=list)
+    #: ``"converged"``; ``"failed"`` (no reference fit, nothing ranked);
+    #: ``"unreliable"`` (ranked, but the reference fit left more of the net
+    #: signal unexplained than any absence test can be read against, so
+    #: :meth:`best_or_none` abstains); ``"cancelled"``
     status: str = "converged"
     thresholds_version: str = INDEXING_THRESHOLDS_VERSION
     diagnostics: list[Diagnostic] = Field(default_factory=list)
 
+    def density_contradicts_z(self) -> bool:
+        """Did a declared density fail to give the Z on the screened cell?
+
+        True when :attr:`prior` declares a density, one was computed
+        (:attr:`z_from_density`), and it names no Z: it is outside the
+        tolerance of the declared ``z``, or, with none declared, of every
+        whole number.  A density that fits *several* whole numbers is an
+        ambiguity, not a contradiction, and is False; so is a screen that never
+        computed one (cancelled, failed, or no reflections).
+        """
+        return (self.prior is not None and self.prior.density is not None
+                and self.z_from_density is not None and self.z is None
+                and (self.prior.z is not None or not self.z_candidates))
+
     def best_or_none(self) -> ExtinctionCandidate | None:
         """The one extinction class, or None.
 
-        Returns a class only when it was fitted, is not refuted, rests on at
-        least one absence the data could **test** (or is the absence-free class
-        itself, whose claim is that there is nothing to see), is separated from
-        the next surviving class by a decisive ΔBIC margin, and **no unrefuted
-        class was left unfitted** — a ``max_classes`` cap or a cancelled run
-        leaves an unasked question, which must not read as a clean answer.  Every
-        other situation returns None with the reason in :attr:`diagnostics`.
+        Returns a class only when the reference fit passed its gate (``status``
+        is not ``"unreliable"``), the class was fitted, is not refuted, rests on
+        at least one absence the data could **test** (or is the absence-free
+        class itself, whose claim is that there is nothing to see), leads the
+        next surviving class by **more than** max(``DECISIVE_DELTA_BIC``,
+        2·ln N + d) in ΔBIC, d the tested positions where the two differ
+        (WP-2076, ruled 2026-11-13: a position that shows nothing buys ln N
+        alone, so two of them never decide), and **no
+        unrefuted class was left unfitted** — a ``max_classes`` cap or a
+        cancelled run leaves an unasked question, which must not read as a clean
+        answer.  Every other situation returns None with the reason in
+        :attr:`diagnostics`.
 
-        A returned class still lists every space group it contains.  There is no
-        accessor anywhere in this module that yields one space group.
+        With a declared :attr:`prior`, only classes it leaves a member in can be
+        returned and the margin is taken to the next such class — that is the
+        declaration used — but a class it emptied that the data prefer by the
+        decisive margin makes this abstain: the data contradict the declaration.
+        So does a declared density that gives another Z than the one declared,
+        or no whole Z, on the screened cell (:meth:`density_contradicts_z`); a
+        density that fits several whole Z does not.
+
+        A returned class still lists every space group it admits.  There is no
+        accessor anywhere in this module that yields one space group from the
+        data alone.
         """
-        from ..indexing.extinction import DECISIVE_DELTA_BIC
+        from ..indexing.extinction import DECISIVE_DELTA_BIC, _decisive_margin
 
+        if self.status == "unreliable":
+            return None                 # the absence tests read the misfit
         if any(not c.refuted and not c.screened for c in self.candidates):
             return None                 # an unasked question, not a clean answer
+        if self.density_contradicts_z():
+            return None                 # the declaration disagrees with the cell
         alive = [c for c in self.candidates if not c.refuted]
-        if not alive:
+        admissible = [c for c in alive if c.space_groups]
+        if not admissible:
             return None
-        top = alive[0]
+        top = admissible[0]
+        if any(not c.space_groups
+               and top.delta_bic - c.delta_bic >= DECISIVE_DELTA_BIC
+               for c in alive):
+            return None                 # the data contradict the declaration
         if top.n_absent and top.n_testable == 0:
             return None
-        if len(alive) > 1 and alive[1].delta_bic - top.delta_bic < DECISIVE_DELTA_BIC:
-            return None
+        if len(admissible) > 1:
+            need, _d = _decisive_margin(self.n_points, top, admissible[1])
+            if not admissible[1].delta_bic - top.delta_bic > need:
+                return None             # not strictly exceeded: undecided
         return top

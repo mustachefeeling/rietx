@@ -17,7 +17,8 @@ views, in increasing order of how much they actually settle:
 2. **weighted residual (y_obs − y_calc)/σ per variant, overlaid** — same
    vertical scale for every variant, so "smaller is better" is literal.
 3. **cumulative Δχ² against the reference variant** — Σ_{2θ' ≤ 2θ}
-   (δ²_variant − δ²_reference), plotted against 2θ.  A *falling* curve is a
+   (δ²_variant − δ²_reference), plotted against 2θ
+   (:func:`rietx.report.cumulative_delta_chi2` for any two results).  A *falling* curve is a
    variant winning; a rising one is losing; a flat one is a variant doing
    nothing.  The slope localises the improvement to the angles that produced
    it, which is the difference between "this correction helped" and "this
@@ -70,10 +71,11 @@ from ..schemas.structure import (
     Parameter,
     Phase,
     PreferredOrientation,
+    SphericalHarmonicTexture,
     StephensStrain,
     Structure,
 )
-from ..strategy.staged import RefinementPlan, Stage
+from ..strategy.staged import ROUGHNESS_SEED, STRAIN_SEED_PPM, RefinementPlan, Stage
 from .packed import CURVES_CEILING, Packed
 
 
@@ -141,9 +143,9 @@ def _qarr_phase(name, sg, cell, atoms, **kw) -> Phase:
         atoms=[Atom(label=lab, species=sp, x=_p(x), y=_p(y), z=_p(z),
                     biso=_p(biso, min=0.0, max=25.0))
                for lab, sp, x, y, z, biso in atoms],
-        scale=_p(1e-3, min=0.0, transform="softplus"),
-        lor_size=_p(0.02, min=0.0, transform="softplus"),
-        lor_strain=_p(0.0, min=0.0, transform="softplus"),
+        scale=_p(1e-3, min=0.0),
+        lor_size=_p(0.02, min=0.0),
+        lor_strain=_p(0.0, min=0.0),
         **kw)
 
 
@@ -172,15 +174,17 @@ def qpa_plan(*, texture: bool = False) -> RefinementPlan:
         Stage("profile_w", ["instrument.profile.w"]),
         Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                           "instrument.profile.x", "instrument.profile.y"]),
+        Stage("lines_axial", ["instrument.source.lines.*.weight",
+                              "instrument.geometry.axial_sl"]),
         Stage("sample_broadening",
               ["phases.*.lor_size", "phases.*.lor_strain",
                "phases.*.gauss_size", "phases.*.gauss_strain"], seed=1e-4),
-        Stage("lines_axial", ["instrument.source.lines.*.weight",
-                              "instrument.geometry.axial_sl"]),
         Stage("biso", ["phases.*.atoms.*.biso"]),
     ]
     if texture:
-        stages.append(Stage("po", ["phases.*.preferred_orientation.r"]))
+        # either orientation model's block; each glob matches only a declared one
+        stages.append(Stage("po", ["phases.*.preferred_orientation.r",
+                                   "phases.*.texture.*"]))
     return RefinementPlan(stages=stages)
 
 
@@ -262,7 +266,7 @@ def _build_srm660c(data_dir: Path) -> StandardInputs:
             Atom(label="B", species="B", x=_p(0.198), y=_p(0.5), z=_p(0.5),
                  biso=_p(0.276, min=0.0, max=25.0)),
         ],
-        scale=_p(1e-4, min=0.0, transform="softplus"),
+        scale=_p(1e-4, min=0.0),
     )])
     ins = Instrument.bragg_brentano(monochromator_two_theta=26.6)
     ins.source.dispersion = None   # declined, not inherited (see _qarr_instrument)
@@ -278,9 +282,9 @@ def _build_srm660c(data_dir: Path) -> StandardInputs:
         Stage("profile_w", ["instrument.profile.w"]),
         Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                           "instrument.profile.x", "instrument.profile.y"]),
+        # S/L alone, H/L held at its declared 0.025, as the preset (WP-2012).
         Stage("lines_axial", ["instrument.source.lines.*.weight",
-                              "instrument.geometry.axial_sl",
-                              "instrument.geometry.axial_hl"]),
+                              "instrument.geometry.axial_sl"]),
         Stage("biso", ["phases.*.atoms.*.biso"]),
     ])
     return StandardInputs(data=data, structure=structure, instrument=ins, plan=plan)
@@ -313,7 +317,7 @@ def _build_fap(data_dir: Path) -> StandardInputs:
       f′/f″ either.  Adopting another code's protocol means adopting what it
       did not model as much as what it did.
     """
-    from ..io.projects.gsas import read_gsas_exp, to_structure
+    from ..io.projects.gsas import gaussian_fwhm_squared_degrees, read_gsas_exp, to_structure
     from ..io.readers import read_pattern
     from ..schemas.pattern import PatternData
 
@@ -328,7 +332,7 @@ def _build_fap(data_dir: Path) -> StandardInputs:
     data = PatternData(two_theta=raw.two_theta, intensity=raw.intensity,
                        sigma=raw.sigma,
                        excluded_regions=list(hist.excluded_regions),
-                       metadata=raw.metadata)
+                       metadata=raw.metadata, diagnostics=raw.diagnostics)
     structure = to_structure(exp)
     phase = structure.phases[0]
     phase.name = "fluorapatite"
@@ -342,9 +346,9 @@ def _build_fap(data_dir: Path) -> StandardInputs:
     for atom in phase.atoms:
         for name in ("x", "y", "z", "occ", "biso"):
             getattr(atom, name).vary = False
-    phase.scale = _p(1e-3, min=0.0, transform="softplus")
-    phase.lor_size = _p(terms["LX"].degrees, min=0.0, transform="softplus")
-    phase.lor_strain = _p(terms["LY"].degrees, min=0.0, transform="softplus")
+    phase.scale = _p(1e-3, min=0.0)
+    phase.lor_size = _p(terms["LX"].degrees, min=0.0)
+    phase.lor_strain = _p(terms["LY"].degrees, min=0.0)
 
     lam1, lam2 = hist.wavelengths
     ins = Instrument.bragg_brentano()
@@ -355,9 +359,10 @@ def _build_fap(data_dir: Path) -> StandardInputs:
                EmissionLine(wavelength=lam2, weight=_p(0.5, min=0.0, max=1.0))],
         polarization=_p(hist.polarization, min=0.0, max=1.0),
         dispersion=None)
-    ins.profile.u.value = terms["GU"].degrees     # held, as its N flag says
-    ins.profile.v.value = terms["GV"].degrees
-    ins.profile.w.value = terms["GW"].degrees
+    # held, as their N flags say; GU GV GW are a Gaussian variance (#735)
+    ins.profile.u.value = gaussian_fwhm_squared_degrees(terms["GU"])
+    ins.profile.v.value = gaussian_fwhm_squared_degrees(terms["GV"])
+    ins.profile.w.value = gaussian_fwhm_squared_degrees(terms["GW"])
     # S/L and H/L are near-degenerate (see Geometry docstring); refine one
     ins.geometry.axial_sl.value = 0.02
     ins.geometry.axial_hl.value = 0.02
@@ -415,7 +420,7 @@ def _build_nac(data_dir: Path) -> StandardInputs:
             Atom(label="F", species="F1-", x=_p(0.25), y=_p(0.25), z=_p(0.25),
                  biso=_p(0.9, min=0.0, max=25.0)),
         ],
-        scale=_p(1e-7, min=0.0, transform="softplus"),
+        scale=_p(1e-7, min=0.0),
     ))
     ins = Instrument.debye_scherrer(wavelength=0.4139090)
     ins.source.dispersion = None   # declined, not inherited (see _qarr_instrument)
@@ -436,16 +441,16 @@ def _build_lab6_capillary(data_dir: Path) -> StandardInputs:
     numbers in the UI the same numbers the acceptance asserts.
 
     This is the standard the capillary-absorption variant exists for.  Measured
-    at µR = 0.674 over 2-60° 2θ: Rwp 0.0884883 → 0.0884884 and a moves 8e-12 Å,
-    while **both** displacement parameters move by +0.0166542 Å² — exactly
-    ΔB = c(µR)·λ²/2.  Compare that against ``nac``, where one impurity Biso sits
+    at µR = 0.679 over 2-60° 2θ: Rwp 0.0887609 moves 4e-9 and a moves 2e-11 Å,
+    while **both** displacement parameters move by +0.01687 Å² — ΔB =
+    c(µR)·λ²/2 = 0.016875.  Compare that against ``nac``, where one impurity Biso sits
     on its bound and cannot take its share, leaving a spurious 2.5e-5 in Rwp.
     """
     from ..io.readers import read_pattern
 
     data = read_pattern(data_dir / "11BM_LaB6_660a.fxye")
     structure = Structure.from_cif(str(data_dir / "cod_1000055.cif"))
-    structure.phases[0].scale = _p(1e-4, min=0.0, transform="softplus")
+    structure.phases[0].scale = _p(1e-4, min=0.0)
     for atom in structure.phases[0].atoms:
         atom.biso = _p(0.3, min=0.0, max=5.0)
     ins = Instrument.debye_scherrer(wavelength=0.4131280)
@@ -464,7 +469,7 @@ STANDARDS: tuple[Standard, ...] = (
         key="srm660c", title="NIST SRM 660c — LaB₆ (lab CuKα)",
         description=("Certified line-profile standard on the NIST divergent-beam "
                      "diffractometer. The package's **absolute** cell anchor "
-                     "(a = 4.156895(25) Å, +28 ppm). Zero held at 0, displacement "
+                     "(a = 4.156882(21) Å, +24 ppm). Zero held at 0, displacement "
                      "refined — the NIST protocol."),
         files=("nist_srm660c_100a.cif",), pattern="nist_srm660c_100a.cif",
         reader_options=(("block", "_meas"),), build=_build_srm660c,
@@ -619,7 +624,7 @@ def _with_fixed_curve_scale(inputs: StandardInputs) -> None:
         fixed_two_theta=tt.tolist(),
         fixed_intensity=baseline.tolist(),
         fixed_source="arPLS λ=1e7 baseline of this pattern (rietx compare)",
-        scale=Parameter(value=1.0, vary=True, min=0.0, transform="softplus"),
+        scale=Parameter(value=1.0, vary=True, min=0.0),
         chebyshev=BackgroundChebyshev.with_terms(3, vary=True),
     )
 
@@ -650,9 +655,8 @@ def _with_hump(inputs: StandardInputs) -> None:
         label="comparison hump",
         position=Parameter(value=lo + (hi - lo) / 3.0, unit="deg"),
         height=Parameter(value=0.05 * float(np.median(y)), min=0.0,
-                         unit="counts", transform="softplus"),
-        fwhm=Parameter(value=6.0, min=HUMP_FWHM_MIN, unit="deg",
-                       transform="softplus"))]
+                         unit="counts"),
+        fwhm=Parameter(value=6.0, min=HUMP_FWHM_MIN, unit="deg"))]
     inputs.plan.stages.append(
         Stage("extra_components", ["instrument.extra_components.*"]))
 
@@ -660,18 +664,23 @@ def _with_hump(inputs: StandardInputs) -> None:
 def _with_roughness_suortti(inputs: StandardInputs) -> None:
     inputs.instrument.geometry.surface_roughness = RoughnessSuortti()
     inputs.plan.stages.append(
-        Stage("roughness", ["instrument.geometry.surface_roughness.*"], seed=0.3))
+        Stage("roughness", ["instrument.geometry.surface_roughness.*"],
+              seed=ROUGHNESS_SEED))
 
 
 def _with_roughness_pitschke(inputs: StandardInputs) -> None:
     inputs.instrument.geometry.surface_roughness = RoughnessPitschke()
     inputs.plan.stages.append(
-        Stage("roughness", ["instrument.geometry.surface_roughness.*"], seed=0.3))
+        Stage("roughness", ["instrument.geometry.surface_roughness.*"],
+              seed=ROUGHNESS_SEED))
 
 
 def _with_extinction(inputs: StandardInputs) -> None:
+    for phase in inputs.structure.phases:  # opt-in since WP-1944
+        if phase.extinction is None:
+            phase.extinction = 0.0
     inputs.plan.stages.append(
-        Stage("extinction", ["phases.*.extinction"], seed=1e-3))
+        Stage("extinction", ["phases.*.extinction"]))
 
 
 def _with_preferred_orientation(inputs: StandardInputs) -> None:
@@ -681,6 +690,19 @@ def _with_preferred_orientation(inputs: StandardInputs) -> None:
                 axis=_dominant_axis(phase))
     inputs.plan.stages.append(
         Stage("preferred_orientation", ["phases.*.preferred_orientation.r"]))
+
+
+def _with_texture(inputs: StandardInputs) -> None:
+    """The spherical-harmonics texture to order 4 on every phase (WP-1960).
+
+    No axis to guess, unlike March-Dollase, and order 4 is the lowest every
+    Laue class has a term at.  A phase already carrying a March-Dollase block
+    keeps it: the two are one effect, and a phase declares one of them.
+    """
+    for phase in inputs.structure.phases:
+        if phase.preferred_orientation is None and phase.texture is None:
+            phase.texture = SphericalHarmonicTexture(order=4)
+    inputs.plan.stages.append(Stage("texture", ["phases.*.texture.*"]))
 
 
 def _dominant_axis(phase: Phase) -> tuple[int, int, int]:
@@ -713,9 +735,9 @@ def _with_stephens(inputs: StandardInputs) -> None:
     """
     for phase in inputs.structure.phases:
         if phase.microstrain is None:
-            phase.microstrain = StephensStrain.isotropic(1000.0, phase.cell)
+            phase.microstrain = StephensStrain.isotropic(STRAIN_SEED_PPM, phase.cell)
     _extend_broadening_stage(inputs.plan, ["phases.*.microstrain.dof.*"],
-                             strain_seed=1000.0)
+                             strain_seed=STRAIN_SEED_PPM)
 
 
 def _extend_broadening_stage(plan: RefinementPlan, globs: list[str],
@@ -851,11 +873,20 @@ VARIANTS: tuple[Variant, ...] = (
             "trigonal/tetragonal cells, (100) otherwise). r ≡ 1 is the exact "
             "identity, so an untextured specimen simply stays there.",
             _with_preferred_orientation),
+    Variant("texture", "+ spherical-harmonics texture",
+            "Symmetrised harmonics to order 4 on every phase: no axis to guess, "
+            "and 1-14 coefficients by Laue class. Every C = 0 is the exact "
+            "identity. Judge it by result.texture's J and minimum P beside the "
+            "composition, never by Rwp alone; TEXTURE_NOT_POSITIVE rejects the "
+            "coefficients whatever the statistics say.",
+            _with_texture),
     Variant("stephens", "+ Stephens anisotropic strain",
             "hkl-dependent Lorentzian widths, seeded on the isotropic ray. "
-            "Judge with ΔBIC, not Hamilton's R-ratio (useless at 7000 channels) "
-            "— and check STEPHENS_STRAIN_NOT_POSITIVE, which rejects the "
-            "coefficients whatever the statistics say.",
+            "Judge with ΔBIC, not Hamilton's R-ratio (useless at 7000 channels). "
+            "The default LM driver holds the strain cone, and CONSTRAINT_ACTIVE "
+            "says when the cone bound: the coefficients are then admissible, "
+            "not measured. Under solver='trf' check STEPHENS_STRAIN_NOT_POSITIVE, "
+            "which rejects the coefficients whatever the statistics say.",
             _with_stephens),
     Variant("absorption", "+ capillary absorption (µR = 0.5)",
             "Rouse cylinder transmission. It is an exact reparameterisation of "
@@ -927,6 +958,7 @@ class RunRecord:
     #: cumulative Σδ², summed over every fitted channel before any decimation:
     #: the reference-independent half of the Δχ² panel, so the client can
     #: re-reference to any variant without a server round trip
+    #: (:func:`rietx.report.cumulative_chi2`, decimated)
     cumulative_chi2: np.ndarray
     ticks: dict[str, list[float]] = field(default_factory=dict)
     #: which reflection each tick is, index for index (WP-1438); a phase whose
@@ -983,7 +1015,7 @@ _REPORT_PATHS = (
     "instrument.zero_shift", "instrument.geometry.sample_displacement",
     "instrument.geometry.capillary_offset",
     "instrument.geometry.surface_roughness", ".extinction",
-    ".preferred_orientation.r",
+    ".preferred_orientation.r", ".texture.",
 )
 
 
@@ -1013,6 +1045,7 @@ def run(standard_key: str, variant_key: str, *,
     variant keeps the same channels and the page's Δχ² stays a subtraction.
     """
     from ..refine import Refinement
+    from ..report.localisation import cumulative_chi2, weighted_residual
 
     data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
     standard = STANDARD_BY_KEY[standard_key]
@@ -1039,9 +1072,13 @@ def run(standard_key: str, variant_key: str, *,
     y_obs = np.asarray(result.y_obs, dtype=float)
     y_calc = np.asarray(result.y_calc, dtype=float)
     y_bkg = np.asarray(result.y_background, dtype=float)
-    sigma = np.asarray(result.sigma)
-    delta = (y_obs - y_calc) / np.where(sigma > 0.0, sigma, 1.0)
-    cumulative = np.cumsum(delta ** 2)
+    # the package's authority for both, so the page's Δχ² (a subtraction of
+    # two records' cumulatives) is report.cumulative_delta_chi2 (WP-1339).
+    # σ is result.sig(): it puts √max(y, 1) at a σ ≤ 0 (WP-1952) where
+    # this line used to floor at 1.0, so a record differs from its
+    # predecessors only on a pattern with a non-positive σ.
+    delta = weighted_residual(result)
+    cumulative = cumulative_chi2(result)
 
     idx = decimation_index(tt, [y_obs], max_points)
     stats = result.statistics

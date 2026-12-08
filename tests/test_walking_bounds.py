@@ -37,7 +37,7 @@ from rietx.strategy.staged import (
 from tests.test_schemas import make_lab6
 
 #: the configuration from PR #115's review — every value schema-legal
-#: (u ∈ [-0.05, 1], v ∈ [-0.5, 0.5], w ∈ [0, 1]) and the quadratic negative
+#: (u ∈ [-0.05, 1], v ∈ [-0.5, 0.5], w ∈ [1e-8, 1]) and the quadratic negative
 #: across an ordinary scan.
 COLLAPSED = {"u": 0.05, "v": -0.5, "w": 0.001}
 
@@ -111,13 +111,14 @@ def test_a_negative_v_on_a_healthy_instrument_is_silent():
 
 
 def test_zero_is_inside_the_physical_set():
-    """U = V = W = 0 is an instrument with no Gaussian broadening.
+    """U = V = 0 with W on its floor is an instrument with almost no Gaussian
+    broadening.
 
-    Every profile starts there before a resolution stage frees anything, so a
-    two-sided test would fire on every fit's early stages — the
+    W's floor is the clamp itself (WP-1938 D7), so Γ_G² sits exactly on it,
+    and a fit can stop there.  A two-sided test would fire on it — the
     ``STEPHENS_CONE_TOL`` lesson (WP-0601) one seam over.
     """
-    table, model = _state(u=0.0, v=0.0, w=0.0)
+    table, model = _state(u=0.0, v=0.0, w=_MIN_GAMMA_G2)
     assert check_resolution_positive(table, model) == []
 
 
@@ -128,7 +129,7 @@ def test_the_tolerance_is_relative_and_one_sided():
     orders, so the bar has to sit above their disagreement and below anything
     physical.
     """
-    table, model = _state(u=0.0, v=0.0, w=0.0)
+    table, model = _state(u=0.0, v=0.0, w=_MIN_GAMMA_G2)
     tiny = -0.5 * RESOLUTION_CONE_TOL
     table.entries[table._paths["instrument.profile.w"]].value = tiny
     assert check_resolution_positive(table, model) == []
@@ -364,7 +365,7 @@ def test_a_strong_correlation_is_not_a_flat_direction():
 
 
 def test_a_flat_direction_is_reported_beside_its_correlation():
-    """Beside, never instead: the SEQUENTIAL_PERSISTENT_FINDING precedent.
+    """Beside, never instead: the series code-count precedent (WP-1110).
 
     Replacing the row would silence a HIGH_CORRELATION that existing consumers
     count, so the sharper finding rides alongside the one it sharpens.
@@ -397,7 +398,7 @@ def test_the_flat_finding_reaches_the_diagnostics():
     assert len(diags) == 1
     assert diags[0].level == "warning"
     assert diags[0].where == [free[0], free[1]]
-    assert "rank of the data" in diags[0].message
+    assert "ρ=-1.000" in diags[0].message
 
 
 def test_the_two_codes_do_not_evict_each_other_in_the_dedup():
@@ -602,3 +603,71 @@ def test_the_finding_reaches_the_diagnostics_naming_the_remedy():
     # the remedy the paper prescribes, named as the workflow that implements it
     assert "lab_calibrate" in diags[0].suggestion
     assert "load_instrument_profile" in diags[0].suggestion
+
+
+# ----------------------------------------------------------------------
+# WP-2002: the occupancy has no ceiling, and a flag meets a value above 1
+# ----------------------------------------------------------------------
+def _lab6_with_occupancy(occ_true: float):
+    """A synthetic LaB6 pattern whose La site scatters as ``occ_true`` La."""
+    import rietx as rx
+
+    structure = make_lab6()
+    structure.phases[0].scale.value = 3e-4
+    structure.phases[0].atoms[0].occ.value = occ_true
+    ins = Instrument.debye_scherrer(wavelength=WAVELENGTH)
+    ins.source.dispersion = None      # declared, never inherited
+    tt = np.arange(15.0, 110.0, 0.02)
+    blank = PatternData(two_theta=tt.tolist(), intensity=np.zeros_like(tt).tolist())
+    model = compile_model(structure, ins, blank, mode="rietveld")
+    table = ParameterTable(structure, ins)
+    y = model.evaluate(table.decode(table.x0())) + 20.0
+    rng = np.random.default_rng(3)
+    data = PatternData(two_theta=model.tt.tolist(),
+                       intensity=rng.poisson(np.maximum(y, 1.0)).astype(float).tolist())
+    start = make_lab6()
+    start.phases[0].scale.value = 3e-4
+    ins = Instrument.debye_scherrer(wavelength=WAVELENGTH)
+    ins.source.dispersion = None
+    return rx.Refinement(start, ins, history=False), data
+
+
+def test_an_occupancy_above_one_refines_and_is_reported():
+    """The B9 ruling end to end: "Unlimited occupancy is fine.  We can give a
+    warning."  A La site scattering as 2.2 La, the mineralogist's Fe-on-Mg
+    number, refines past the old 1.5 ceiling to its value, and the result says
+    so, naming the path and the value.  Measured 2026-10-20, darwin/arm64
+    ``[dev]``: 2.251 ± 0.055."""
+    import rietx as rx
+
+    ref, data = _lab6_with_occupancy(2.2)
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.*"]),
+        rx.Stage("occ", ["phases.0.atoms.0.occ"])])
+    result = ref.fit(data, plan=plan)
+    occ = result.parameter("phases.0.atoms.0.occ")
+    assert occ.value > 1.5 and occ.at_bound is not True
+    assert occ.value == pytest.approx(2.2, abs=4 * occ.stderr)
+    [flag] = [d for d in result.diagnostics if d.code == "OCCUPANCY_ABOVE_ONE"]
+    # an info record: noise alone puts a free full site above 1 half the time
+    assert (flag.level, flag.where, flag.value) == (
+        "info", ["phases.0.atoms.0.occ"], occ.value)
+    assert "esd above a full site" in flag.message
+    assert "site scattering" in flag.suggestion
+
+
+def test_the_occupancy_flag_is_silent_at_one_and_on_a_held_value():
+    """Strictly above 1, and only an occupancy the fit moved: a held value is
+    the caller's own statement."""
+    from rietx.refine import _occupancy_flag_diagnostics
+
+    structure = make_lab6()
+    path = "phases.0.atoms.0.occ"
+    assert _occupancy_flag_diagnostics({path: 1.0}, {path}, structure) == []
+    assert _occupancy_flag_diagnostics({path: 1.2}, set(), structure) == []
+    [above] = _occupancy_flag_diagnostics({path: 1.2}, {path}, structure,
+                                          {path: 0.05})
+    assert above.value == 1.2 and "4.0 esd above a full site" in above.message
+    # no esd to quote: the plain statement
+    [plain] = _occupancy_flag_diagnostics({path: 1.2}, {path}, structure)
+    assert "more than a full site" in plain.message

@@ -44,7 +44,8 @@ import fnmatch
 import numpy as np
 
 from ..schemas.results import CorrelationPair, ExchangeRow, SoftMode
-from .statistics import block_projection_r2, column_norms
+from . import lapack
+from .statistics import _is_blocked, block_projection_r2, column_norms
 
 #: how many worst-|ρ| pairs the carrier keeps — a size cap, not a judgment
 #: threshold (the report decides where comment starts)
@@ -110,17 +111,22 @@ def top_correlations(correlation: np.ndarray, free_paths: list[str],
                      k: int = TOP_CORRELATIONS_K) -> list[CorrelationPair]:
     """The ``k`` worst |ρ| pairs, worst first, keyed by path.
 
-    ``correlation`` is the solver's final matrix (normalised on the raw
-    diagonal, so every guard threshold means what it says — see
-    ``covariance_estimates``); the values carried here are the same numbers
-    the ``HIGH_CORRELATION`` guard thresholds.
+    ``correlation`` is the matrix the ``HIGH_CORRELATION`` guard thresholds:
+    the solver's final one (normalised on the raw diagonal, so every guard
+    threshold means what it says — see ``covariance_estimates``), with any
+    direction the Jacobian cannot resolve projected out by
+    :func:`~.statistics.resolved_correlation` in a single fit, so its
+    resolved pairs can differ from the solver's.  A ``nan`` pair is one whose ρ
+    the data does not determine (:func:`~.statistics.resolved_correlation`)
+    and is not quoted.
     """
     corr = np.asarray(correlation)
     n = len(free_paths)
     if corr.ndim != 2 or corr.shape[0] != n or n < 2:
         return []
     pairs = sorted(((abs(float(corr[i, j])), i, j)
-                    for i in range(n) for j in range(i + 1, n)),
+                    for i in range(n) for j in range(i + 1, n)
+                    if np.isfinite(corr[i, j])),
                    key=lambda t: -t[0])
     return [CorrelationPair(path_a=free_paths[i], path_b=free_paths[j],
                             rho=float(corr[i, j]))
@@ -139,19 +145,39 @@ def soft_modes(jac: np.ndarray, free_paths: list[str],
     carried as spurious null directions.  The eigenvector sign is
     canonicalised (largest component positive) so serialized loadings are
     stable run to run.
+
+    A joint fit's :class:`~rietx.optimize.blocked.BlockJacobian` (WP-1325) is
+    read block by block, never made dense: its columns are normalised in
+    every block, and the Gram is the blocks' products scattered onto θ's
+    columns, the matrix the dense branch forms (WP-2028, the joint screens).
     """
-    J = np.asarray(jac, dtype=np.float64)
-    if J.ndim != 2 or J.shape[1] != len(free_paths):
-        return []
-    # a tiny column is live, and squaring it would call it zero (WP-1463)
-    norms = column_norms(J)
-    keep = np.nonzero(norms > 0.0)[0]
-    if len(keep) < 2:
-        return []
-    Jn = J[:, keep] / norms[keep]
-    gram = Jn.T @ Jn
+    if _is_blocked(jac):
+        from .blocked import column_norms as blocked_column_norms
+
+        if jac.shape[1] != len(free_paths):
+            return []
+        norms = blocked_column_norms(jac)
+        keep = np.nonzero(norms > 0.0)[0]
+        if len(keep) < 2:
+            return []
+        unit = np.zeros(jac.shape[1], dtype=np.float64)
+        unit[keep] = 1.0 / norms[keep]
+        full, _ = jac.scaled_columns(unit).normal_equations(
+            np.zeros(jac.shape[0], dtype=np.float64))
+        gram = full[np.ix_(keep, keep)]
+    else:
+        J = np.asarray(jac, dtype=np.float64)
+        if J.ndim != 2 or J.shape[1] != len(free_paths):
+            return []
+        # a tiny column is live, and squaring it would call it zero (WP-1463)
+        norms = column_norms(J)
+        keep = np.nonzero(norms > 0.0)[0]
+        if len(keep) < 2:
+            return []
+        Jn = J[:, keep] / norms[keep]
+        gram = Jn.T @ Jn
     gram = 0.5 * (gram + gram.T)
-    eigvals, eigvecs = np.linalg.eigh(gram)
+    eigvals, eigvecs = lapack.eigh(gram)
     out = []
     for m in range(min(k, len(keep))):
         vec = eigvecs[:, m]
@@ -225,7 +251,7 @@ def exchangeability_scan(model, table) -> list[ExchangeRow]:
             if c not in r2:      # zero-norm column: no information either way
                 continue
             jc = J[:, paths.index(c)]
-            beta, *_ = np.linalg.lstsq(Jf, jc, rcond=None)
+            beta, *_ = lapack.lstsq(Jf, jc, rcond=None)
             c_norm = float(column_norms(jc[:, None])[0])
             loading = beta * f_norms / c_norm
             partners = {free_before[i]: float(loading[i])

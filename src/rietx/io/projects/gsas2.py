@@ -86,6 +86,8 @@ from typing import Any
 
 import numpy as np
 
+from ...crystallography.twins import merge_site_twins
+from ...model.profiles.caglioti import GAUSSIAN_VARIANCE_TO_FWHM_SQUARED
 from ...schemas.common import Diagnostic
 from .coverage import Stance
 
@@ -132,9 +134,9 @@ G2VarObj = _standin("G2VarObj")
 
 #: A GSAS-II expression object, as stored by the sequential single-peak fit.  It
 #: carries the expression as **text**; the compiled form is ``None`` on disk, so
-#: reading one compiles nothing.  rietx refuses a parameter expression at
-#: construction (``Parameter.expr``), so this has no landing site by design and
-#: is reported rather than carried.
+#: reading one compiles nothing.  rietx's formulas are joint-fit equations
+#: (``ParametricEquation(basis="expression")``, WP-1964) with no single-fit
+#: landing site yet (WP-2118), so this is reported rather than carried.
 ExpressionObj = _standin("ExpressionObj")
 
 
@@ -367,14 +369,6 @@ def centidegree_factor(name: str) -> float | None:
     return None if power is None else 100.0 ** power
 
 
-#: GSAS-II's ``U``, ``V`` and ``W`` are the coefficients of a Gaussian
-#: *variance* σ² in centidegrees², and rietx's ``profile.u/v/w`` those of the
-#: Gaussian FWHM² Γ_G² in degrees² (``ProfileTCHZ``): Γ² = 8 ln 2 · σ².  Measured
-#: against GSAS-II's own peak list in ``io/recipe.py`` (``GAUSS_CENTIDEG2_TO_DEG2``,
-#: ``tests/data/README.md`` § The convention table).
-GAUSSIAN_VARIANCE_TO_FWHM_SQUARED = 8.0 * math.log(2.0)
-
-
 def instprm_factor(name: str) -> float | None:
     """What a rietx profile coefficient is multiplied by to give GSAS-II's.
 
@@ -382,7 +376,12 @@ def instprm_factor(name: str) -> float | None:
     and writer (multiplies): :func:`centidegree_factor`'s unit change, and for
     the Gaussian terms ``U``, ``V`` and ``W`` also the variance → FWHM² step,
     which is a factor 8 ln 2 smaller than the centidegrees² alone (the writer's
-    ``U`` = ``u`` × 1e4 / 8 ln 2).  ``None``
+    ``U`` = ``u`` × 1e4 / 8 ln 2).  GSAS-II's ``U V W`` are the coefficients of
+    a Gaussian *variance* σ² in centidegrees², and rietx's ``profile.u/v/w``
+    those of the Gaussian FWHM² in degrees²; the factor is
+    :data:`~rietx.model.profiles.caglioti.GAUSSIAN_VARIANCE_TO_FWHM_SQUARED`,
+    measured against GSAS-II's drawn LaB6 peaks
+    (``tests/test_gsas2_instprm.py``).  ``None``
     for a name that is not a width.  :attr:`Gsas2Term.degrees` keeps the
     quantity GSAS-II states (a variance, for ``U V W``), so a ``.gpx`` read is
     unchanged.
@@ -624,6 +623,21 @@ class Gsas2Broadening:
 
 
 @dataclass(frozen=True)
+class Gsas2Texture:
+    """A ``Pref.Ori.`` entry of kind ``SH``: a spherical-harmonics texture.
+
+    ``coefficients`` are keyed by GSAS-II's own names (``C(4,0)``) and hold its
+    numbers, in its normalisation and for its sample angle.
+    :func:`to_structure` converts them.  ``refined`` is the one flag GSAS-II
+    keeps for all of them.  An order below 2 carries no term.
+    """
+
+    order: int
+    coefficients: dict[str, float] = field(default_factory=dict)
+    refined: bool = False
+
+
+@dataclass(frozen=True)
 class Gsas2Hap:
     """What one phase did in one histogram.
 
@@ -637,9 +651,10 @@ class Gsas2Hap:
     size: Gsas2Broadening | None = None
     mustrain: Gsas2Broadening | None = None
     hstrain: tuple[Gsas2Value, ...] = ()
-    #: ``(model, value, refined, axis)`` — ``MD`` is March-Dollase, ``SH`` the
-    #: spherical-harmonic texture this build does not model
+    #: ``(model, value, refined, axis)`` of a March-Dollase entry, whose model
+    #: is ``MD``.  An ``SH`` entry is :attr:`texture` instead, and this is ``None``
     preferred_orientation: tuple[str, float, bool, tuple[int, int, int]] | None = None
+    texture: Gsas2Texture | None = None
     extinction: Gsas2Value | None = None
     #: whether this pair's intensities were extracted rather than calculated
     lebail: bool = False
@@ -1067,12 +1082,25 @@ def _histogram(label: str, payload: Any, children: dict[str, Any]) -> Gsas2Histo
 
 def _hap(phase: str, histogram: str, data: dict) -> Gsas2Hap:
     """One phase-and-histogram entry, from a phase's ``Histograms`` dict."""
+    # [kind, MD ratio, flag, MD axis, SH order, {C(l,n): value}, penalty hkls,
+    # penalty tolerance]; one flag serves either kind (GSASIIstrIO, 5.8.4).
     prefo = data.get("Pref.Ori.")
     preferred = None
+    texture = None
     if isinstance(prefo, (list, tuple)) and len(prefo) >= 4:
-        axis = prefo[3] if isinstance(prefo[3], (list, tuple)) else (0, 0, 1)
-        preferred = (str(prefo[0]), _float(prefo[1]) or 1.0, _flag(prefo[2]),
-                     tuple(int(v) for v in axis))
+        if str(prefo[0]) == "SH":
+            order = prefo[4] if len(prefo) > 4 else 0
+            terms = prefo[5] if len(prefo) > 5 and isinstance(prefo[5], dict) else {}
+            texture = Gsas2Texture(
+                # a numpy integer is no ``int``, so read it as a number
+                order=int(o) if (o := _float(order)) is not None else 0,
+                coefficients={str(k): f for k, v in terms.items()
+                              if (f := _float(v)) is not None},
+                refined=_flag(prefo[2]))
+        else:
+            axis = prefo[3] if isinstance(prefo[3], (list, tuple)) else (0, 0, 1)
+            preferred = (str(prefo[0]), _float(prefo[1]) or 1.0, _flag(prefo[2]),
+                         tuple(int(v) for v in axis))
     hstrain: tuple[Gsas2Value, ...] = ()
     row = data.get("HStrain")
     if isinstance(row, (list, tuple)) and len(row) >= 2:
@@ -1087,6 +1115,7 @@ def _hap(phase: str, histogram: str, data: dict) -> Gsas2Hap:
         mustrain=_broadening(data.get("Mustrain")),
         hstrain=hstrain,
         preferred_orientation=preferred,  # type: ignore[arg-type]
+        texture=texture,
         extinction=_value(data.get("Extinction")),
         lebail=bool(data.get("LeBail", False)),
         used=bool(data.get("Use", True)))
@@ -1228,15 +1257,14 @@ def read_gsas2_gpx(path: str | Path, *,
             if isinstance(payload, dict) and any(
                     bool(v) for v in payload.values() if isinstance(v, dict)):
                 reported.append(
-                    "the project states restraints, which this reader does not "
-                    "carry; rietx has its own restraint model and the file's "
-                    "targets and weights are not translated")
+                    "the project states restraints. This reader does not "
+                    "carry their targets and weights.")
         elif stance is Stance.REPORTED:
-            reported.append(f"{label!r} is {what}, which this reader does not carry")
+            reported.append(f"{label!r} is {what}. This reader does not carry it.")
         elif stance is None:
             reported.append(
-                f"{label!r} is a tree item this reader has no stance on, so "
-                f"nothing of it reached the model")
+                f"{label!r} is a tree item this reader has no stance on. "
+                f"Nothing of it reached the model.")
 
     for phase_name, (hist_label, entry) in hap_source:
         hap[(phase_name, str(hist_label))] = _hap(phase_name, str(hist_label), entry)
@@ -1248,14 +1276,12 @@ def read_gsas2_gpx(path: str | Path, *,
         if named is None:
             reported.append(
                 f"histogram {hist.name!r} states the type {hist.kind!r}, which "
-                f"this reader cannot name, so its coefficients are carried "
-                f"under the file's own keys and nothing is assumed about them")
+                f"this reader cannot name. Its coefficients are on the model "
+                f"under the file's own keys.")
         else:
             reported.append(
-                f"histogram {hist.name!r} is {named} rather than "
-                f"constant-wavelength; its coefficients are on the model under "
-                f"the file's own names, but they are a different profile "
-                f"function from the one this build fits")
+                f"histogram {hist.name!r} is {named} data. Its coefficients "
+                f"are on the model under the file's own names.")
 
     ran_phases = {}
     ran_atoms: dict[int, tuple[str, int]] = {}
@@ -1341,22 +1367,16 @@ def _report_setting(named: str, phase: Gsas2Phase,
         settled = phase.space_group_from_operators
         assumed, _ = setting_alternatives(phase.space_group)
         tail = (f"The bare symbol resolves to {settled!r} too, so the "
-                f"operators confirm that reading rather than overturn it."
+                f"operators confirm that reading."
                 if settled == assumed else
-                f"That is what the phase is built under, rather than the "
-                f"{assumed!r} the bare symbol resolves to.")
+                f"The bare symbol would have resolved to {assumed!r}.")
         diagnostics.append(Diagnostic(
             level="info", code="GSAS2_GPX_SETTING_FROM_OPERATORS",
             where=where,
             message=(
                 f"{named}: phase {phase.name!r} names space group "
-                f"{phase.space_group!r}, which the tables hold in more than one "
-                f"setting, and the project's own operators state "
-                f"{settled!r}. " + tail),
-            suggestion="nothing is needed: GSAS-II stores the operations "
-                       "themselves (`SGData['SGOps']`), so the setting is read "
-                       "from the file rather than assumed. `model.phases[…]"
-                       ".space_group` is still the symbol the file wrote"))
+                f"{phase.space_group!r} and the project's operators state "
+                f"{settled!r}. " + tail)))
         return
     try:
         diagnostics.extend(setting_diagnostics(
@@ -1390,8 +1410,9 @@ def _report(model: Gsas2Model, diagnostics: list[Diagnostic]) -> None:
                    if hist.background.n_debye else "")
                 + (f" and {hist.background.n_peaks} fitted peak(s)"
                    if hist.background.n_peaks else "")
-                + " — the coefficients are on `model.histograms[…].background` "
-                  "and the background to fit with is yours to choose"),
+                + ". The coefficients are on "
+                  "model.histograms[...].background."),
+            suggestion="Choose a background and refine it.",
             where=[f"histograms.{hist.number}.background"]))
     magnetic_phases = [p.name for p in model.phases if p.magnetic]
     histogram_names = {h.name for h in model.histograms}
@@ -1402,13 +1423,12 @@ def _report(model: Gsas2Model, diagnostics: list[Diagnostic]) -> None:
                 level="warning", code="GSAS2_GPX_PHASE_MAGNETIC",
                 message=(
                     f"{named}: phase {phase.name!r} is a magnetic phase "
-                    f"(GSAS-II phase type {phase.kind!r}), and this reader "
-                    f"does not read a `.gpx` magnetic block yet — a magCIF of "
-                    f"the structure is the route that does "
-                    f"(`Structure.from_cif`).  The project's other phases "
-                    f"build, but where they share a histogram with this one "
-                    f"the file's figures include its magnetic scattering, so "
-                    f"a fit of them alone is not comparable with the file's"),
+                    f"(GSAS-II phase type {phase.kind!r}). The project's "
+                    f"other phases build, and the file's figures for any "
+                    f"histogram they share with this one include its "
+                    f"magnetic scattering."),
+                suggestion="Read a magCIF of the structure with "
+                           "Structure.from_cif.",
                 where=[f"phases.{phase.number}"]))
         elif phase.magnetic_partner:
             # Issue #606.  What `magPhases` means is GSAS-II's and is not
@@ -1420,23 +1440,21 @@ def _report(model: Gsas2Model, diagnostics: list[Diagnostic]) -> None:
             # is reported by the arm above, which is where the comparison
             # warning is true.
             names_histogram = phase.magnetic_partner in histogram_names
-            held = (f"holds {len(magnetic_phases)} phase(s) GSAS-II types "
-                    f"`magnetic` ({', '.join(map(repr, magnetic_phases))}), "
-                    f"reported on their own"
+            held = (f"holds {len(magnetic_phases)} phase(s) that GSAS-II "
+                    f"types magnetic ({', '.join(map(repr, magnetic_phases))})"
                     if magnetic_phases else
-                    "holds no phase GSAS-II types `magnetic`, so nothing "
-                    "magnetic is modelled in it")
+                    "holds no phase that GSAS-II types magnetic")
             diagnostics.append(Diagnostic(
                 level="warning" if magnetic_phases else "info",
                 code="GSAS2_GPX_PHASE_MAGNETIC",
                 message=(
                     f"{named}: phase {phase.name!r} is nuclear and carries "
-                    f"GSAS-II's `magPhases` entry "
+                    f"GSAS-II's magPhases entry "
                     f"({phase.magnetic_partner!r}"
                     + (", one of this project's histogram names"
                        if names_histogram else "")
-                    + f").  The project {held}.  The entry is kept verbatim "
-                      f"on `Gsas2Phase.magnetic_partner` and not interpreted"),
+                    + f"). The project {held}. The entry is kept on "
+                      f"Gsas2Phase.magnetic_partner."),
                 where=[f"phases.{phase.number}"]))
     if model.constraints:
         equivalences = sum(1 for c in model.constraints if c.is_equivalence)
@@ -1444,11 +1462,10 @@ def _report(model: Gsas2Model, diagnostics: list[Diagnostic]) -> None:
             level="warning", code="GSAS2_GPX_CONSTRAINT_NOT_CARRIED",
             message=(
                 f"{named}: the refinement carried {len(model.constraints)} "
-                f"constraint(s), of which {equivalences} are equivalences that "
-                f"`Refinement.tie_equal` could restore one call each.  None is "
-                f"applied by `to_structure`, because a tie between parameters "
-                f"this build has not built yet is not a tie — they are on "
-                f"`model.constraints`, each printing as the relation it states"),
+                f"constraint(s), of which {equivalences} are equivalences. "
+                f"None is applied. They are on model.constraints."),
+            suggestion="Restore each equivalence with Refinement.tie_equal "
+                       "and match the other constraints by hand.",
             where=["constraints"]))
 
 
@@ -1496,6 +1513,143 @@ def _isotope_species(phase: Gsas2Phase, atom_type: str, named: str) -> str:
             f"Reading the site as natural abundance instead would change its "
             f"scattering length without saying so") from exc
     return isotope
+
+
+#: The Laue classes without a mirror, where GSAS-II puts one coefficient on
+#: (cos nβ + sin nβ)·√2·P̄_l^n/√(2π).  For n ≠ 0 that function has norm √2 over
+#: the sphere, and this package's are orthonormal (WP-1960 § Pinned by Task 1).
+_GSAS2_ROOT2_LAUE = frozenset({"-1", "2/m", "4/m", "-3", "6/m"})
+
+_GSAS2_TERM = re.compile(r"C\((\d+),(-?\d+)\)")
+
+
+def _gsas2_texture_defect(sg, n: int) -> str | None:
+    """Why GSAS-II 5.8.4's harmonic C(l, n) is not invariant in ``sg``, or ``None``.
+
+    Measured against GSAS-II's own functions over every member of each
+    reflection's orbit, Friedel mates included
+    (``tests/data/gsas2_sh_texture.json``'s ``noninvariant``; WP-1960 § Pinned
+    by Task 1).  Such a function takes two values on one set of equivalent
+    reflections, so GSAS-II's P depends on which representative it was handed,
+    and no invariant basis reproduces it.  These are GSAS-II's defects, not
+    reported upstream.
+    """
+    system = sg.crystal_system_str()
+    if system in ("triclinic", "monoclinic"):
+        return None if n == 0 else (
+            "its azimuth for this class subtracts an index from a cell length, "
+            "so on an oblique cell it is not an angle about the polar axis")
+    if system == "trigonal" and sg.ext == "R":
+        return "it puts the polar axis on c* rather than on [111] on rhombohedral axes"
+    parts = sg.hm.split()
+    if system == "trigonal" and len(parts) == 4 and parts[2] == "1" and n % 6 == 3:
+        return ("it gives -31m the sin 3β function of -3m1, which -31m's "
+                "operators do not leave invariant")
+    return None
+
+
+def _gsas2_texture(model: Gsas2Model, chosen: Gsas2Phase, sg,
+                   named: str) -> tuple[tuple[int, dict[str, float], bool] | None,
+                                        list[Diagnostic]]:
+    """The texture to build ``chosen`` with, converted, and what to report.
+
+    GSAS-II evaluates a ``Bragg-Brentano`` histogram's sample harmonic at
+    ψ = 90° and this package at the plate normal, ψ = 0°.  So for one P,
+    C = C_GSAS·‖K_GSAS‖·P_l(0) under ``bragg_brentano``, the conversion
+    ``test_spherical_harmonics`` measures against GSAS-II's own ``SHPOcal``.
+    GSAS-II's ``Debye-Scherrer`` angle follows θ and the goniometer angles
+    (ψ = θ at its defaults), so no constant converts that one.
+    """
+    from ...crystallography.spherical_harmonics import (
+        lowest_order,
+        term_name,
+        texture_names,
+    )
+    fitted = [(hist, hap.texture) for (owner, hist), hap in model.hap.items()
+              if owner == chosen.name and hap.used and not hap.lebail]
+    entries = [(hist, t) for hist, t in fitted if t is not None and t.order >= 2]
+    if not entries:
+        return None, []
+    texture = entries[0][1]
+    hists = ", ".join(repr(h) for h, _ in entries)
+
+    def note(why: str, level: str = "warning"):
+        return None, [Diagnostic(
+            level=level, code="GSAS2_GPX_TEXTURE_NOT_CARRIED",
+            message=(
+                f"{named}: phase {chosen.name!r} carries a spherical-harmonics "
+                f"texture of order {texture.order} in histogram(s) {hists}. "
+                f"It was not carried because {why}. The file's numbers are "
+                f"on model.hap[...].texture."),
+            suggestion=("Declare a texture yourself and refine it from zero."
+                        if level == "warning" else None),
+            where=["phases.0"])]
+
+    # The one flag is a protocol, not a texture: histograms that agree on the
+    # numbers and differ only in it merge free, as the writers merge a flag.
+    if len(entries) < len(fitted) or any(
+            (t.order, t.coefficients) != (texture.order, texture.coefficients)
+            for _, t in entries[1:]):
+        return note("the histograms state different coefficients (a histogram "
+                    "the phase is fitted in with none states all zero)")
+    by_name = {h.name: h for h in model.histograms}
+    for hist_name, _ in entries:
+        hist = by_name.get(hist_name)
+        if hist is None or "Bragg" not in hist.geometry or not hist.constant_wavelength:
+            return note(
+                f"histogram {hist_name!r} "
+                f"({hist.geometry if hist else 'absent from the file'}) has "
+                f"a sample angle that follows θ and the goniometer angles "
+                f"(ψ = θ at its default ones)")
+    if texture.order % 2:
+        return note(f"order {texture.order} is odd and GSAS-II generates "
+                    f"even orders only")
+    if texture.order < lowest_order(sg):
+        return note(f"a cubic class has no term below order {lowest_order(sg)}, "
+                    f"so GSAS-II's P is 1 at every reflection",
+                    level="info")
+    allowed = set(texture_names(sg, texture.order, chosen.cell))
+    laue = sg.laue_str()
+    values: dict[str, float] = {}
+    root2 = False  # whether any carried term took GSAS-II's √2
+    defects: dict[str, list[str]] = {}
+    unknown: list[str] = []
+    for gname, value in texture.coefficients.items():
+        m = _GSAS2_TERM.fullmatch(gname.replace(" ", ""))
+        if m is not None and int(m[1]) > texture.order:
+            continue  # GSAS-II evaluates only the names its order generates
+        if m is None or term_name(int(m[1]), int(m[2])) not in allowed:
+            if value != 0.0:  # a zero loses nothing, as a defective term's does
+                unknown.append(gname)
+            continue
+        degree, n = int(m[1]), int(m[2])
+        defect = _gsas2_texture_defect(sg, n)
+        if defect:
+            if value != 0.0:
+                defects.setdefault(defect, []).append(gname)
+            continue
+        norm = math.sqrt(2.0) if laue in _GSAS2_ROOT2_LAUE and n != 0 else 1.0
+        root2 = root2 or norm != 1.0
+        p_l0 = float(np.polynomial.legendre.Legendre.basis(degree)(0.0))
+        values[term_name(degree, n)] = value * norm * p_l0
+    if unknown:
+        return note(f"{', '.join(unknown)} name no term Laue class {laue} "
+                    f"allows to order {texture.order}")
+    if defects:
+        return note(
+            "GSAS-II 5.8.4's function for "
+            + "; for ".join(f"{', '.join(terms)}, {why}" for why, terms in defects.items()))
+    notes = [Diagnostic(
+        level="info", code="GSAS2_GPX_TEXTURE_CONVERTED",
+        message=(
+            f"{named}: phase {chosen.name!r}'s spherical-harmonics texture "
+            f"(histogram(s) {hists}, order {texture.order}) was carried with "
+            f"each coefficient multiplied by P_l(0)"
+            + (f" and by √2 on the n ≠ 0 terms (Laue class {laue})"
+               if root2 else "")
+            + ". The file's numbers are on model.hap[...].texture."),
+        where=[f"phases.0.texture.{name}" for name in values])]
+    return (texture.order, values, any(t.refined for _, t in entries)), notes
 
 
 def to_structure(model: Gsas2Model, *, phase: str | int | None = None,
@@ -1612,6 +1766,7 @@ def to_structure(model: Gsas2Model, *, phase: str | int | None = None,
             f"{named}: phase {chosen.name!r} states the space-group symbol "
             f"{chosen.space_group!r}, which is not one this build resolves "
             f"({exc}).  The cell and sites are on `model.phases`") from exc
+    carried, texture_notes = _gsas2_texture(model, chosen, sg, named)
 
     rewrites: dict[str, tuple[str, list[str]]] = {}
     frozen: list[str] = []
@@ -1661,28 +1816,41 @@ def to_structure(model: Gsas2Model, *, phase: str | int | None = None,
                 x=rx.Parameter(value=site["xyz"][0], vary=site["vary_xyz"]),
                 y=rx.Parameter(value=site["xyz"][1], vary=site["vary_xyz"]),
                 z=rx.Parameter(value=site["xyz"][2], vary=site["vary_xyz"]),
-                occ=rx.Parameter(value=site["occupancy"], min=0.0, max=1.5,
+                occ=rx.Parameter(value=site["occupancy"], min=0.0,
                                  vary=site["vary_occupancy"]),
                 biso=rx.Parameter(value=site["biso"], vary=site["vary_biso"]))
                 for site in sites],
-            scale=rx.Parameter(value=1e-3, min=0.0, transform="softplus"))])
+            texture=None if carried is None else rx.SphericalHarmonicTexture(
+                order=carried[0],
+                coefficients={name: rx.Parameter(value=c, vary=carried[2])
+                              for name, c in carried[1].items()}),
+            scale=rx.Parameter(value=1e-3, min=0.0))])
     except ValueError as exc:
         raise Gsas2GpxError(
             f"{named}: phase {chosen.name!r} states values this build's "
             f"schema refuses ({exc}).  The file's own numbers are on "
             f"`model.phases`") from exc
+    from ...crystallography.symmetry import check_phase_cell_ties
+    try:
+        check_phase_cell_ties(structure.phases[0], prefix="phases.0")
+    except ValueError as exc:
+        raise Gsas2GpxError(f"{named}: phase {chosen.name!r}: {exc}") from exc
 
+    # a site whose own images coincide is one atom on its special position
+    # (#1007), said here because this is the channel the schema lacks
+    structure = merge_site_twins(structure, diagnostics=diagnostics,
+                                 source=named)
     if diagnostics is not None:
         for raw, (canonical, wheres) in rewrites.items():
             choice = chosen.isotope.get(raw, _NATURAL)
-            why = (f"the phase's General['Isotope'] chooses isotope {choice} "
-                   f"for that type, which GSAS-II keeps outside the atom type"
+            why = (f"The phase's General['Isotope'] sets isotope {choice} "
+                   f"for that type."
                    if choice != _NATURAL and raw not in ("D", "T") else
-                   "GSAS-II writes an ionic charge sign first; normalised to "
-                   "IUCr spelling")
+                   "The label is now in IUCr spelling.")
             diagnostics.append(Diagnostic(
                 level="info", code="GSAS2_GPX_SPECIES_NORMALISED",
-                message=f"species {raw!r} in {named} read as {canonical!r} — {why}",
+                message=f"Species {raw!r} in {named} was read as "
+                        f"{canonical!r}. {why}",
                 where=wheres))
         if frozen:
             diagnostics.append(Diagnostic(
@@ -1690,23 +1858,20 @@ def to_structure(model: Gsas2Model, *, phase: str | int | None = None,
                 message=(
                     f"{named}: {len(frozen)} site(s) carry GSAS-II's X refine "
                     f"flag but sit on fully fixed special positions "
-                    f"({', '.join(frozen)}), so nothing of them was free in "
-                    f"GSAS-II either — its flag means 'refine as permitted by "
-                    f"symmetry', and symmetry permits none"),
+                    f"({', '.join(frozen)})."),
                 where=[f"phases.0.atoms.{i}.x"
                        for i, a in enumerate(chosen.atoms)
                        if a.label in frozen]))
         diagnostics.append(Diagnostic(
             level="info", code="GSAS2_GPX_SCALE_NOT_COMPARABLE",
             message=(
-                f"{named}: phase {chosen.name!r}'s scale is seeded at 1e-3 and "
-                f"not taken from the file.  GSAS-II's histogram scale and its "
-                f"per-phase scale fold their own normalisation into one "
-                f"number, so neither is a rietx scale — refine it rather than "
-                f"trusting a converted value.  The file's own numbers are on "
-                f"`model.histograms[…].sample['Scale']` and "
-                f"`model.hap[…].scale`"),
+                f"{named}: phase {chosen.name!r}'s scale is seeded at 1e-3. "
+                f"The file's own scales are on "
+                f"model.histograms[...].sample['Scale'] and "
+                f"model.hap[...].scale."),
+            suggestion="Refine the scale before you trust it.",
             where=["phases.0.scale"]))
+        diagnostics.extend(texture_notes)
     return structure
 
 
@@ -1718,11 +1883,13 @@ def from_structure(structure, *,
     imports: this CIF for the phases, and an ``.instprm``
     (:func:`~rietx.io.instrument_profile.write_gsas2_instprm`) for the machine.
     The cell, the sites, their occupancies and their displacement parameters are
-    written by the same :func:`~rietx.crystallography.cif.write_structure_block`
-    every CIF this package writes uses, because GSAS-II's importer reads exactly
-    those tags: ``_atom_site_b_iso_or_equiv`` divided by 8π² into its own Uiso,
-    ``adp_type`` of ``Uani`` to mark an anisotropic site, and the separate
-    ``_atom_site_aniso_*`` loop keyed by label.
+    written by the parts of the structure block (:mod:`rietx.io.cif.blocks`)
+    GSAS-II's importer was measured on: ``_atom_site_b_iso_or_equiv`` divided
+    by 8π² into its own Uiso, ``adp_type`` of ``Uani`` to mark an anisotropic
+    site, and the separate ``_atom_site_aniso_*`` loop keyed by label.  The rest
+    of the structure block (U, the ``_atom_type`` loop, the cell contents, the
+    Hall symbol) is not written here until this file's profile is declared
+    (WP-1933, C-g).
 
     **The setting is written three times, because two readers disagree about
     one string** (WP-1118).  ``F d -3 m`` is two groups, and GSAS-II resolves a
@@ -1739,7 +1906,7 @@ def from_structure(structure, *,
     * ``_space_group_name_H-M_alt`` — the fully resolved ``xhm()``, the current
       dictionary's tag, and the one gemmi prefers when both are present
       (measured).  This is what makes the round trip through
-      :func:`~rietx.structure_from_cif` exact.
+      :func:`~rietx.crystallography.cif.structure_from_cif` exact.
     * ``_space_group_symop_operation_xyz`` — the operations themselves, which is
       the channel that needs no convention at all.  GSAS-II reads them to check
       its own resolution of the symbol, and
@@ -1761,16 +1928,22 @@ def from_structure(structure, *,
     """
     import gemmi
 
-    from ...crystallography.cif import write_structure_block
     from ...crystallography.symmetry import (
         get_spacegroup,
+        refuse_distortion_modes,
         refuse_magnetic_phase,
         refuse_operation_list,
+        refuse_parent_cell,
         refuse_propagation_vector,
+        restate_in_hexagonal_axes,
+        rhombohedral_restated_diagnostic,
         setting_alternatives,
     )
+    from ..cif.blocks import block_name, cell_pairs, site_rows, write_sites
+    from ..cif.numbers import text
 
     doc = gemmi.cif.Document()
+    rhombohedral: list[str] = []
     ambiguous: list[str] = []
     deuterium: list[tuple[str, str]] = []
     taken_names: set[str] = set()
@@ -1783,6 +1956,12 @@ def from_structure(structure, *,
                 "to a magCIF, whose magnetic loops GSAS-II's CIF import drops "
                 "without a warning (measured on GSAS-II 5.6.3)")
         refuse_operation_list(phase, "a GSAS-II phase CIF")
+        refuse_distortion_modes(phase, "a GSAS-II phase CIF")
+        refuse_parent_cell(phase, "a GSAS-II phase CIF")
+        phase, restated = restate_in_hexagonal_axes(
+            phase, "a GSAS-II phase CIF")
+        if restated:
+            rhombohedral.append(f"phases.{index}")
         # The block writer below does write the magCIF loops, but GSAS-II's
         # own CIF import (v5.6.3, scriptable `add_phase`, measured on MnF2)
         # reads that file back as a nuclear phase — no magnetic group, every
@@ -1812,28 +1991,42 @@ def from_structure(structure, *,
             phase = phase.model_copy(update={"atoms": [
                 atom.model_copy(update={"species": sp})
                 for atom, sp in zip(phase.atoms, typed, strict=True)]})
-        block = doc.add_new_block(_block_name(phase.name, index, taken_names))
         sg = get_spacegroup(phase.space_group)
         resolved = sg.xhm()
         bare = resolved.split(":")[0]
-        # Set before the block is built so the two symbols sit together: the
-        # block writer sets the bare tag itself, in place, a few lines on.
-        block.set_pair("_space_group_name_H-M_alt", gemmi.cif.quote(resolved))
-        write_structure_block(block, phase)
-        block.set_pair("_symmetry_space_group_name_H-M", gemmi.cif.quote(bare))
+        # every value formatted before the block exists, so a refusal leaves
+        # no half-written block behind
+        cell = cell_pairs(phase)
+        sites = site_rows(phase, adp="B")
+        block = doc.add_new_block(block_name(phase.name, index, taken_names))
+        block.set_pair("_space_group_name_H-M_alt",
+                       text("_space_group_name_H-M_alt", resolved))
+        for tag, value in cell:
+            block.set_pair(tag, value)
+        block.set_pair("_symmetry_space_group_name_H-M",
+                       text("_symmetry_space_group_name_H-M", bare))
+        write_sites(block, *sites)
         loop = block.init_loop("_space_group_symop_", ["operation_xyz"])
         for op in sg.operations():
-            loop.add_row([gemmi.cif.quote(op.triplet())])
+            loop.add_row([text("_space_group_symop_operation_xyz", op.triplet())])
         # Asked of the **bare** symbol, which is what is being written: the
         # stored one may already name its setting, and that is exactly the
         # phase whose setting the bare tag cannot carry.
         taken, others = setting_alternatives(bare)
+        # An R symbol's two settings are axis choices, and GSAS-II reads the
+        # bare symbol on hexagonal axes as gemmi does (`SpcGroup("R -3 c")`
+        # gives three centring vectors in 5.8.4, black box). A `:R` phase was
+        # restated above, so only an origin choice is read two ways (#716).
+        others = tuple(s for s in others if s.rpartition(":")[2] not in {"H", "R"})
         if others:
             ambiguous.append(f"{phase.name} is {resolved} and {bare} alone "
                              f"reads as {taken} here")
 
     if diagnostics is not None:
         _report_cif(structure, ambiguous, diagnostics, deuterium)
+        if rhombohedral:
+            diagnostics.append(rhombohedral_restated_diagnostic(
+                rhombohedral, code="GSAS2_CIF_RHOMBOHEDRAL_RESTATED", program="GSAS-II"))
         from ...crystallography.scattering import written_neutral_diagnostics
         diagnostics.extend(written_neutral_diagnostics(
             structure, code="GSAS2_CIF_SPECIES_WRITTEN_NEUTRAL",
@@ -1888,29 +2081,10 @@ def gsas2_cif_species(species: str) -> str:
     return written
 
 
-def _block_name(name: str, index: int, taken: set[str]) -> str:
-    """One CIF data-block name, unique within the document.
-
-    A block name is a **key**, and ``\\W+`` collapses distinct phase names onto
-    one — ``"phase 1"`` and ``"phase-1"`` both become ``phase_1``, and a
-    two-phase mixture of one material under one name needs no collapsing at
-    all.  gemmi answers a duplicate with a bare ``RuntimeError``, so the
-    ordinary case never reached a file; the phase's index is what distinguishes
-    them, being the one thing a phase carries that is unique by construction.
-    """
-    stem = re.sub(r"\W+", "_", name) or f"phase_{index}"
-    chosen, suffix = stem, index
-    while chosen in taken:
-        chosen = f"{stem}_{suffix}"
-        suffix += 1
-    taken.add(chosen)
-    return chosen
-
-
 def _refuse_unquotable(phase, index: int) -> None:
     """A site name a CIF loop cannot carry, refused before the loop is built.
 
-    ``write_structure_block`` adds a label and a species as **bare** loop
+    The site loop (:func:`rietx.io.cif.blocks.site_rows`) adds a label and a species as **bare** loop
     values, so whitespace inside either splits one row into two and the block
     comes back "wrong number of values in loop" from any CIF reader, gemmi's
     included.  The ``.inp``, ``.pcr`` and ``.EXP`` writers each refuse the same
@@ -1963,54 +2137,46 @@ def _report_cif(structure, ambiguous: list[str],
         diagnostics.append(Diagnostic(
             level="info", code="GSAS2_CIF_DEUTERIUM_AS_D",
             message=(
-                f"{len(deuterium)} deuterium site(s) are written as D, the one "
-                f"isotope label GSAS-II's CIF import takes"
+                f"{len(deuterium)} deuterium site(s) are written as D"
                 + (f" ({', '.join(respelled)} respelled from 2H)"
                    if respelled else "")
-                + ".  GSAS-II scatters D at its own b = 6.681 fm against the "
-                  "6.671 fm (Sears) rietx uses, so a GSAS-II refinement of "
-                  "this file starts 0.15 % away on those sites"),
+                + ". GSAS-II scatters D at b = 6.681 fm and rietx uses "
+                  "6.671 fm (Sears)."),
             where=[path for path, _ in deuterium]))
     if ambiguous:
         diagnostics.append(Diagnostic(
             level="info", code="GSAS2_CIF_SETTING_IN_OPERATORS",
             message=(
-                f"{'; '.join(ambiguous)}.  The two programs read such a symbol "
-                f"opposite ways — GSAS-II takes a bare two-origin symbol as "
-                f"origin choice 2 and gemmi as choice 1 — so the setting is "
-                f"stated in the symmetry operations, which "
-                f"GSAS-II checks its own reading against, and in "
-                f"_space_group_name_H-M_alt, which this package reads.  "
-                f"_symmetry_space_group_name_H-M carries the bare symbol "
-                f"because GSAS-II's symbol grammar has no suffix and answers "
-                f"one by setting the phase to P 1"),
+                f"{'; '.join(ambiguous)}. The setting is stated in "
+                f"_symmetry_space_group_name_H-M (bare), "
+                f"_space_group_name_H-M_alt (full) and the symmetry "
+                f"operations."),
             where=[f"phases.{i}.space_group"
                    for i in range(len(structure.phases))]))
     clauses = [
-        "the refine flags: a CIF states none, so a GSAS-II project built from "
-        "this file starts from that program's own defaults rather than from "
-        "the protocol this model carries",
-        "the phase scale and the sample broadening, which belong to a phase "
-        "and a histogram together and live in GSAS-II's own HAP tables",
+        "the refine flags",
+        "the phase scale and the sample broadening",
     ]
     extras = {
         "microstrain": "the Stephens anisotropic strain coefficients",
         "preferred_orientation": "the March-Dollase preferred orientation",
+        "texture": "the spherical-harmonics texture",
         "extinction": "the primary-extinction coefficient",
         "restraints": "the soft restraints",
     }
     for name, what in extras.items():
         if any(getattr(p, name, None) for p in structure.phases):
-            clauses.append(what + ", which a phase CIF has no tags for")
+            clauses.append(what)
     diagnostics.append(Diagnostic(
         level="warning", code="GSAS2_CIF_FIELD_NOT_WRITTEN",
-        message="a phase CIF cannot state: " + "; ".join(clauses),
+        message="The phase CIF does not state " + ", ".join(clauses) + ".",
+        suggestion="Set these in GSAS-II before you compare results.",
         where=["phases"]))
 
 
 def write_gsas2_phase_cif(structure, path: str | Path, *,
                           diagnostics: list[Diagnostic] | None = None) -> None:
-    """Write ``structure`` to ``path`` as the phase CIF GSAS-II imports.
+    """Write the phase CIF GSAS-II imports.
 
     One data block per phase, which is what GSAS-II's importer offers a choice
     between.  See :func:`from_structure` for what crosses, and

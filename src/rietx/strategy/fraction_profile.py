@@ -44,13 +44,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from contextlib import contextmanager
 
 import numpy as np
 
 from ..schemas.common import Diagnostic
 from ..schemas.fraction import (
     FRACTION_PROFILE_DCHI2,
-    FRACTION_PROFILE_EXCESS,
+    FRACTION_PROFILE_FWHM_MAX_SPAN,
     FRACTION_PROFILE_FWHM_MIN,
     FRACTION_PROFILE_N_FWHM,
     FractionProfile,
@@ -90,7 +91,7 @@ def width_value(term: str, fwhm: float, theta_deg: float) -> float:
 
 def default_fwhm_grid(span_deg: float) -> list[float]:
     """0, then log-spaced from the grid minimum to half the fitted span."""
-    top = 0.5 * span_deg
+    top = FRACTION_PROFILE_FWHM_MAX_SPAN * span_deg
     if top <= FRACTION_PROFILE_FWHM_MIN:
         raise ValueError(f"a fitted range of {span_deg:g}° leaves no room for a "
                          "width profile")
@@ -101,6 +102,24 @@ def default_fwhm_grid(span_deg: float) -> list[float]:
 def data_chi2(statistics) -> float:
     """Σ w·Δ² over the data rows — ``Statistics.chi2`` is reduced."""
     return statistics.chi2 * max(statistics.n_points - statistics.n_free_parameters, 1)
+
+
+@contextmanager
+def head_restored(refinement):
+    """Put the history's HEAD back where the caller stood, however the block ends.
+
+    A branch shares the caller's tree, and every node it commits advances the
+    tree's HEAD, which a project reopens at as its working state.  Every
+    pinned-refit probe runs inside this (``profile_fraction``, and
+    ``parameter_interval.profile_interval``, WP-1929).
+    """
+    tree = refinement.history
+    head = tree.head if tree is not None else None
+    try:
+        yield
+    finally:
+        if tree is not None and head is not None and tree.head != head:
+            tree.set_head(head)
 
 
 def _phase_index(structure, phase: int | str) -> int:
@@ -145,6 +164,10 @@ def profile_fraction(refinement, data, phase: int | str, *,
         raise ValueError("a fraction needs two phases: one phase is 100 % by "
                          "definition, and a result without QPA has none to profile")
     index = _phase_index(refinement.structure, phase)
+    if result.qpa.phases[index].weight_fraction is None:
+        raise ValueError(f"phase {index} ({result.qpa.phases[index].name}) has no "
+                         "reflection in the fitted range, so it has no weight "
+                         "fraction to profile")
     if axes is None:
         axes = _default_axes(refinement, index)
     else:
@@ -185,13 +208,8 @@ def profile_fraction(refinement, data, phase: int | str, *,
     cut = FRACTION_PROFILE_DCHI2 * stats.chi2 * inflation ** 2
     chi2_fit = data_chi2(stats)
 
-    # a branch shares the caller's tree, and every node it commits advances the
-    # tree's HEAD — which a project reopens at as its working state — so the
-    # head the caller stood on is put back however the scan ends
-    tree = refinement.history
-    head = tree.head if tree is not None else None
     points: list[FractionProfilePoint] = []
-    try:
+    with head_restored(refinement):
         for axis in axes:
             term = axis.rsplit(".", 1)[1]
             trial = refinement._trial()
@@ -201,8 +219,14 @@ def profile_fraction(refinement, data, phase: int | str, *,
                 point = dict(axis=axis, value=value, fwhm=f, admissible=False)
                 try:
                     trial.set_values({axis: value})
+                    # under the plan settings the caller's fit ran with
+                    # (``Refinement._plan_settings``, WP-2002 B1), stopped on
+                    # the solver's 1e-9 as an interval refit is (WP-2317):
+                    # a profile compares χ² between refits
                     r = trial.run_stage(data, Stage(f"profile:{axis}", []),
-                                        telemetry=False)
+                                        telemetry=False,
+                                        **{**trial._plan_settings,
+                                           "shift_over_esd_tol": None})
                 except Exception as exc:  # an unmeasurable point, not a crash
                     points.append(FractionProfilePoint(**point, error=str(exc)))
                     continue
@@ -214,9 +238,6 @@ def profile_fraction(refinement, data, phase: int | str, *,
                     "refit left the scales unable to form fractions",
                     status=r.stages[-1].status if r.stages else r.status,
                     node_id=r.node_id))
-    finally:
-        if tree is not None and head is not None and tree.head != head:
-            tree.set_head(head)
 
     measured = [p for p in points if p.chi2 is not None and p.weight_fraction is not None]
     if not measured:
@@ -250,38 +271,44 @@ def profile_fraction(refinement, data, phase: int | str, *,
 
 
 def fraction_diagnostics(profile: FractionProfile) -> list[Diagnostic]:
-    """``QPA_FRACTION_UNDETERMINED`` when an admissible fraction is far outside the esd.
+    """``QPA_FRACTION_RANGE``: the admissible range and how far it reaches.
 
-    Silent when ``excess`` is ``None``: without an esd the fit made no
-    confident claim for the profile to contradict, and the range on the
-    profile is the whole answer.
+    An ``info`` record on every profile whose fit carries an esd, stating the
+    range and ``excess``, the farthest admissible fraction in the esd's 95 %
+    half-widths.  No threshold decides whether it exists, so it asserts no
+    verdict (WP-2002, B12; ``docs/milestones/generality.md`` § Demotion): an
+    excess under 1 is a profile that confirms the esd, and one far above it is
+    a fraction the esd does not describe.  Until 1.10 this was
+    ``QPA_FRACTION_UNDETERMINED``, a warning past an excess of 2.  That 2 was
+    chosen, not measured: it sat between the synthetic controls (0.79 and
+    under) and the one synthetic trace case (about 75).
+
+    Silent when ``excess`` is ``None``: without an esd there is no statistic
+    to state, and the range on the profile is the whole answer.
     """
-    if profile.excess is None or profile.excess <= FRACTION_PROFILE_EXCESS:
+    if profile.excess is None:
         return []
     widths = sorted({p.fwhm for p in profile.points if p.admissible})
     ends = (f"{widths[0]:.3g}°" if len(widths) == 1
             else f"{widths[0]:.3g}° to {widths[-1]:.3g}°") if widths else "none"
     fit = ("" if profile.fit_admissible else
-           f"; a pinned refit found χ² lower than the fit's by "
+           f" A pinned refit found χ² lower than the fit's by "
            f"{profile.chi2_fit - profile.chi2_best:.3g}, so the fit did not reach "
-           "the lowest basin along this ridge")
+           "the lowest basin along this ridge.")
     return [Diagnostic(
-        level="warning", code="QPA_FRACTION_UNDETERMINED",
+        level="info", code="QPA_FRACTION_RANGE",
         where=[f"phases.{profile.phase_index}.scale", *profile.axes],
         value=profile.excess,
         message=(
-            f"{profile.phase}'s weight fraction "
+            f"{profile.phase}'s weight fraction is "
             f"{100 * profile.weight_fraction:.3g} % ± "
-            f"{100 * profile.weight_fraction_stderr:.2g} % describes one basin: "
-            f"pinning {', '.join(profile.axes)} and refitting admits fractions "
+            f"{100 * profile.weight_fraction_stderr:.2g} %. "
+            f"Pinning {', '.join(profile.axes)} and refitting admits fractions "
             f"from {100 * profile.range_low:.3g} % to "
             f"{100 * profile.range_high:.3g} % within Δχ² "
             f"{profile.delta_chi2_cut:.3g} of the lowest χ² (95 %, scaled by "
-            f"χ²_red and the Bérar-Lelann factor), at FWHM {ends}; the farthest "
-            f"is {profile.excess:.3g} times the esd's 95 % half-width{fit}"),
-        suggestion=(
-            "quote the range and the widths that produced it, never the point. "
-            "Only information the fit lacks separates the basins: a width held "
-            "at a value the specimen justifies, a background able to take the "
-            "hump itself, or more counts on the phase's strongest lines"),
+            f"χ²_red and the Bérar-Lelann factor), at FWHM {ends}. The farthest "
+            f"is {profile.excess:.3g} times the esd's 95 % half-width.{fit}"),
+        suggestion=("Quote the range and the widths that produced it beside "
+                    "the esd."),
     )]

@@ -7,13 +7,17 @@ composition, which swings from 1 to 94 wt % across the set.  That makes them a
 deliberately **hostile** series, and the right one for this WP: it is exactly
 where a naive "carry everything" warm start was expected to hurt.
 
-It does not.  Measured here: 2863 iterations unchained, 904 with the scales
-excluded from the carry and re-seeded per pattern, **838 carrying everything**
-— at identical Rwp (0.1278) and identical weight fractions.  The expectation
+It does not.  Measured here (1.7.0, under WP-1123's intermediate_ftol): 1826
+iterations unchained, 725 with the scales excluded from the carry and
+re-seeded per pattern, **627 carrying everything** — at identical mean Rwp
+(0.1305) and weight fractions within 0.15 wt %.  The expectation
 that a 1 → 94 wt % scale swing needs a narrower carry is refuted, and the
 module keeps both passes so the number stays measured rather than assumed.
-What the series does establish is that chaining is worth 3.2x in iterations
-for the same answer.
+What the series does establish is that chaining is worth 2.5x in iterations
+for the same answer.  In physical units under LM (WP-1938) the three read 1015,
+278 and 260, so chaining is worth 3.7x.  Since WP-1953 the axial stage refines
+S/L with H/L held at 0, and on 1.9.0 they read 1214, 403 and 365 at mean Rwp
+0.1278, so chaining is worth 3.0x.
 
 The protocol is imported wholesale from ``test_acceptance_qpa_roundrobin`` —
 the same phases, instrument, staged plan and weighed truth table — so the
@@ -50,10 +54,13 @@ the block a package default, "off" here is a declaration in the shared
 builder, never an inherited default.
 """
 
+import importlib
+
 import numpy as np
 import pytest
 
 import rietx as rx
+from rietx.schemas.plan import CLOSING_WINDOW_TOL
 from tests.test_acceptance_qpa_roundrobin import (
     DATA,
     MAJOR_TOL,
@@ -116,7 +123,8 @@ def independent(sample1_results):
     These are the *same* eight fits the v0.3 QPA acceptance runs: same phases,
     same instrument, same ``seed_scales``, same ``qpa_plan()`` — including the
     convergence schedule that builder declares (``intermediate_ftol``,
-    WP-1123), inherited deliberately, since a chain is only comparable to the
+    WP-1123, and ``closing_window_tol``, WP-2002), inherited deliberately,
+    since a chain is only comparable to the
     unchained baseline if both stop their stages in the same place.  They are
     therefore shared, from ``tests/conftest.py``, rather than re-derived here
     (which cost eight full refinements per run).  Two deliberate semantics
@@ -148,15 +156,131 @@ def chained():
     return result
 
 
-@pytest.fixture(scope="module")
-def chained_all():
-    """The naive default: carry everything, scales included."""
+def _chained_all(**kw):
     _require_data()
     structure = rx.Structure(phases=_phases())
     ins = qarr_instrument()
     seed_scales(structure, ins, rx.read_pattern(DATA / f"{SAMPLE1[0]}.prn"))
     return rx.SequentialRefinement(structure, ins).fit(
-        _patterns(), labels=list(SAMPLE1), plan=qpa_plan())
+        _patterns(), labels=list(SAMPLE1), plan=qpa_plan(), **kw)
+
+
+@pytest.fixture(scope="module")
+def chained_all():
+    """The naive default: carry everything, scales included."""
+    return _chained_all()
+
+
+class _Runaway(BaseException):
+    """Raised from the closing compile, past every handler a series has."""
+
+
+@pytest.mark.slow
+def test_the_hostile_pairs_warm_stage_stops_short_of_the_runaway(monkeypatch):
+    """WP-2045: cpd-1b's warm stage, carried from cpd-1a's answer, converges.
+
+    Under a 1e-6 tolerance the warm stage stopped "converged" at
+    ``axial_sl`` 555, on a plateau of its frozen windows, which then dropped
+    73 % of the Bragg intensity a fresh compile computes.  The closing compile
+    at that answer held 1 608× the warm stage's point-nodes and ran for tens
+    of minutes.  At the solver's 1e-9 the same stage reaches 0.0139.  A
+    closing compile at an axial ratio above 1 fails the test at once, where
+    the shipped 1.10.0 tree would otherwise run that stage to its budget.
+    """
+    _require_data()
+    refine_mod = importlib.import_module("rietx.refine")
+    real = refine_mod.compile_model
+
+    def guarded(structure, instrument, pattern, **kw):
+        if (kw.get("window_area_tol") == CLOSING_WINDOW_TOL
+                and instrument.geometry.axial_sl.value > 1.0):
+            raise _Runaway(f"a closing compile at axial_sl "
+                           f"{instrument.geometry.axial_sl.value:.4g}")
+        return real(structure, instrument, pattern, **kw)
+
+    monkeypatch.setattr(refine_mod, "compile_model", guarded)
+    structure = rx.Structure(phases=_phases())
+    ins = qarr_instrument()
+    patterns = [rx.read_pattern(DATA / f"{s}.prn") for s in SAMPLE1[:2]]
+    seed_scales(structure, ins, patterns[0])
+    series = rx.SequentialRefinement(structure, ins)
+    try:
+        result = series.fit(patterns, labels=list(SAMPLE1[:2]), plan=qpa_plan())
+    except _Runaway as exc:
+        pytest.fail(f"cpd-1b's warm stage ran away: {exc}")
+    entry = result.entries[1]
+    assert entry.rung == "warm", entry.rungs_tried
+    axial = next(p.value for p in series.results_[1].parameters
+                 if p.path == "instrument.geometry.axial_sl")
+    assert axial < 1.0
+    # and the stage that the collapse rescued ended on windows that hold
+    # its peaks, so the report stays silent (WP-2047)
+    warm = series.results_[1].stages[0]
+    assert warm.window_loss is not None and warm.window_loss < 0.02
+    assert "STAGE_WINDOWS_STALE" not in {d.code for d in series.results_[1].diagnostics}
+
+
+@pytest.mark.slow
+def test_the_hostile_pairs_runaway_reports_its_stale_windows(monkeypatch):
+    """WP-2047: under the tolerance schedule before WP-2045, cpd-1b's warm
+    stage still runs to ``axial_sl`` 558, and its record says so.
+
+    At that answer its frozen windows drop 73 % of the Bragg intensity that
+    windows sized there hold, against the 2 % each may drop.  Since WP-2317
+    (R7) the stage then solves once more on windows sized there, which stays
+    at the runaway: the record carries the 73 % as ``window_refit_loss``, and
+    the second solve's windows hold their peaks.  The closing compile at that
+    answer would run for tens of minutes, so the test reads the warm stage's
+    ``stage_end`` event, which carries both losses as the stage ends, and stops
+    the fit at the closing compile as the test above does.
+    """
+    _require_data()
+    refine_mod = importlib.import_module("rietx.refine")
+    real = refine_mod.compile_model
+
+    def guarded(structure, instrument, pattern, **kw):
+        if (kw.get("window_area_tol") == CLOSING_WINDOW_TOL
+                and instrument.geometry.axial_sl.value > 1.0):
+            raise _Runaway()
+        return real(structure, instrument, pattern, **kw)
+
+    def pre_2045(self):
+        # every stage at intermediate_ftol but the closing one
+        stages = self.run_stages()
+        return [s.ftol if s.ftol is not None
+                else (None if i == len(stages) - 1 else self.intermediate_ftol)
+                for i, s in enumerate(stages)]
+
+    monkeypatch.setattr(refine_mod, "compile_model", guarded)
+    monkeypatch.setattr(rx.RefinementPlan, "stage_ftols", pre_2045)
+    # and the stage order of that time: lines_axial after sample_broadening.
+    # qpa_plan moved it ahead on 2026-11-19 (WP-2017 § Inherited), and cpd-1b's
+    # warm stage then stops at a sane axial ratio, so the runaway needs this.
+    plan = qpa_plan()
+    names = [s.name for s in plan.stages]
+    axial = plan.stages.pop(names.index("lines_axial"))
+    plan.stages.insert(names.index("sample_broadening"), axial)
+    # and that time's stop, the 1e-9 one: under WP-2317's shift test the warm
+    # stage stops before it reaches the runaway this test records
+    plan.shift_over_esd_tol = None
+    structure = rx.Structure(phases=_phases())
+    ins = qarr_instrument()
+    patterns = [rx.read_pattern(DATA / f"{s}.prn") for s in SAMPLE1[:2]]
+    seed_scales(structure, ins, patterns[0])
+    ends = []
+
+    def listen(event):
+        if event["kind"] == "stage_end":
+            ends.append(event["data"])
+
+    with pytest.raises(_Runaway):
+        rx.SequentialRefinement(structure, ins).fit(
+            patterns, labels=list(SAMPLE1[:2]), plan=plan, events=listen)
+    cpd_1a = [e["window_loss"] for e in ends if e["series_index"] == 0]
+    assert all(x < 0.02 for x in cpd_1a), cpd_1a
+    warm = [e for e in ends if e["series_index"] == 1][-1]
+    assert warm["window_refit_loss"] > 0.5, warm
+    assert warm["window_loss"] < 0.02, warm
 
 
 # -- accuracy: a chained fit must be as good as an unchained one ----------
@@ -222,11 +346,18 @@ def test_warm_start_iteration_cost_is_reported(chained, chained_all,
     """The headline warm-start number, reported rather than gated.
 
     Whether a warm start pays on a series whose composition swings by 90 wt %
-    is a measurement, and it does: ~900 iterations against 2863 unchained, for
-    the same fractions.  Which `carry` policy gets there is measured too, and
+    is a measurement, and it does: ~400 iterations against 1214 unchained, for
+    the same fractions (~280 against 1015 on 1.8.0, before WP-1953; ~700
+    against 1826 on 1.7.0, before WP-1938).  Which `carry` policy gets there is measured too, and
     the difference is small in iterations and nil in Rwp — so what is
     *asserted* is only the part that would matter to a user: neither chain
     diverged, and restricting the carry did not make the fit worse.
+
+    It was a strict xfail from WP-2002's width twin hold (restricted-carry Rwp
+    0.1282 against carry=* 0.1256, 2026-10-23) until WP-2045 converged the
+    last declared stage.  Since then both chains read mean Rwp 0.1282 against
+    0.1258 independent, at 408 and 655 iterations against 1255 (macOS arm64,
+    ``[dev]``, 2026-10-25).
     """
     baseline = sum(sum(s.n_iterations for s in r.stages) for r in independent)
     print(f"\niterations over sample 1a-1h: independent={baseline} "
@@ -245,8 +376,8 @@ def test_warm_start_iteration_cost_is_reported(chained, chained_all,
 
 @pytest.mark.slow
 def test_the_hostile_series_exercises_the_reseed_fence(chained_all):
-    """Carrying the scales across a 1 → 94 wt % swing is the failure the fence
-    is for; whether it fires is data-dependent, but every fit it accepts must
+    """Carrying the scales across a 1 → 94 wt % swing is the failure the ladder
+    is for; whether it climbs is data-dependent, but every fit it accepts must
     be the better of the ones it saw, and the ladder's accounting must add up.
 
     The escalation is only ever a *prefix* of the ladder (WP-1051) — a rung is
@@ -272,11 +403,39 @@ def test_the_hostile_series_exercises_the_reseed_fence(chained_all):
                                                    for e in chained_all)
     # every pattern converged, so the quarantine has nothing to hold
     assert codes.count("SEQUENTIAL_UNRECOVERED") == 0
-    # …and every kept rung is inside the Rwp fence it recorded (WP-1469):
-    # the code is counted off the entries, exactly, and on this series is 0
-    assert codes.count("SEQUENTIAL_RWP_OUTLIER") == sum(
-        e.above_fence for e in chained_all) == 0
-    assert all(e.rwp_fence is not None for e in chained_all.entries[1:])
+    # …and every entry after the first records its Rwp over the accepted
+    # median, a ratio with no threshold (WP-2003, C1); the first has no median
+    assert chained_all.entries[0].rwp_over_median is None
+    assert all(e.rwp_over_median is not None for e in chained_all.entries[1:])
+
+
+@pytest.fixture(scope="module")
+def chained_all_bounded():
+    """``chained_all`` with WP-1127's first-rung bound at 3.0, its default
+    until WP-2003 C3 made it the caller's, and the kept fits by index."""
+    results = {}
+    series = _chained_all(first_rung_factor=3.0, on_result=results.__setitem__)
+    return series, results
+
+
+@pytest.mark.slow
+def test_the_first_rung_bound_moves_no_accepted_value(chained_all,
+                                                      chained_all_bounded):
+    """A first-rung bound at 3.0 is answer-invariant on a real chain (WP-2003).
+
+    The thermal ramp's twin in `test_sequential.py`, on the hostile series:
+    every accepted value, esd, rung and code is equal with the bound on and
+    off (the default), and every first rung kept cost less than the budget
+    the bound set there.
+    """
+    from tests.test_sequential import chain_answer, first_rung_ratios
+
+    series, results = chained_all_bounded
+    assert chain_answer(series) == chain_answer(chained_all)
+    ratios = first_rung_ratios(series, results)
+    print(f"\nfirst-rung ratios: {[round(r, 3) for r in ratios]}")
+    assert ratios, "the bound armed on no pattern, so nothing was tested"
+    assert max(ratios) < 3.0
 
 
 @pytest.mark.slow

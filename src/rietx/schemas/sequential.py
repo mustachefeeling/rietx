@@ -19,10 +19,14 @@ of each pattern stays reachable in memory on the
 
 from __future__ import annotations
 
+import math
+import re
+from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from .._nearmiss import check_choice
 from ..report.schemas import MomentEvidence
 from .common import Base, Diagnostic, Mode, Provenance
 from .results import (
@@ -30,9 +34,46 @@ from .results import (
     PhaseAgreement,
     QuantitativePhaseAnalysis,
     RefinedParameter,
+    RefinementResult,
     Statistics,
     _diagnostic_lines,
+    _parametric_lines,
 )
+
+
+def _rejected(fit) -> bool:
+    """Whether ``fit`` is a fit the chain reads no value from (WP-2003, C2 q5).
+
+    ``fit`` is anything with ``status`` and ``diagnostics``: a
+    :class:`~rietx.schemas.results.RefinementResult` while the ladder is asking
+    about its best attempt so far, a :class:`SeriesEntry` everywhere after,
+    whose diagnostics are the kept result's copied whole, so a series reloaded
+    from JSON derives the same answer as the run that wrote it.  ``True`` is
+    two facts, either of them: the solver ``"diverged"``, or a diagnostic
+    carries level ``"error"``.  The second is how the package already reads an
+    error-level code, "do not read the values, for any purpose"
+    (``docs/milestones/generality.md`` § Attention is a cost, clause 2;
+    :attr:`~rietx.schemas.results.RefinementResult.usable` is ``False``
+    there), and warm-starting a successor reads them: on the path guide's
+    jumped ramp (``examples/guides/path.py``) the 800 K pattern kept a
+    ``converged`` warm fit at Rwp 0.917 under ``MODEL_FAR_FROM_DATA`` once the
+    Rwp fence had gone (C1), and seeded the 900 K pattern into the same
+    collapse.
+    Settled by Claude 2026-10-26 and ruled by the maintainer 2026-11-03: the
+    ladder climbs past such an attempt, and one still rejected after its last
+    rung is quarantined, by this one test in both places.  Any ``error``-level
+    code a later change adds becomes a ladder and a quarantine trigger the
+    day it lands.
+
+    An expression over the level, never a list of codes, for ``usable``'s
+    reason: an error-level code written later counts the day it lands.  It is
+    not ``not usable``: ``"max_iter"`` is left out, since an attempt the
+    *plan's* own budget stopped can be the closing stage's last iterations at
+    a good answer (C2 question 3), and a first rung a caller's WP-1127 bound
+    cut short escalates at its own site in ``SequentialRefinement._chain``.
+    """
+    return (fit.status == "diverged"
+            or any(d.level == "error" for d in fit.diagnostics))
 
 
 class SeriesEntry(Base):
@@ -67,8 +108,8 @@ class SeriesEntry(Base):
     #: I(calc) — so a phase whose reflections sit under a stronger phase's peaks
     #: receives the intensity it predicted and scores well for having predicted
     #: it.  The bias is in the definition, not in the fit, and in-repo the
-    #: arithmetic runs the *other* way to intuition: 11-BM NAC's 1.35 wt% CaF₂
-    #: impurity scores R_B 0.385 against the major phase's 0.052, the whole
+    #: arithmetic runs the *other* way to intuition: 11-BM NAC's 1.34 wt% CaF₂
+    #: impurity scores R_B 0.377 against the major phase's 0.048, the whole
     #: misfit sitting in four reflections under strong NAC peaks (WP-1069).  A
     #: *low* R_B on a trace phase is therefore as consistent with a fully
     #: overlapped, self-fulfilling partition as with a real phase, and nothing
@@ -76,10 +117,15 @@ class SeriesEntry(Base):
     #: :func:`~rietx.optimize.statistics.structure_r_factors` holds the
     #: definitions and the warning.
     #:
-    #: The measurement that does answer that question is ``PHASE_UNCONSTRAINED``
-    #: — the phase scale's significance, its value over its esd against
-    #: counting noise (WP-1523), reaching an entry through :attr:`diagnostics`
-    #: and aggregating over the chain as ``SEQUENTIAL_PERSISTENT_FINDING``.
+    #: The nearer measurement is ``PHASE_UNCONSTRAINED`` — the phase scale's
+    #: significance, its value over its esd against counting noise (WP-1523),
+    #: reaching an entry through :attr:`diagnostics` and aggregating over the
+    #: chain on :attr:`SeriesResult.code_counts`.  It answers "is this phase
+    #: real" only while no other phase in the model can produce the same
+    #: intensity: with a parent and its subgroup both refined on a one-phase
+    #: synthetic Cu pattern, it read low on whichever of the two the start
+    #: left weaker, the real parent in two seeds of three, at one Rwp
+    #: (issue #219, re-measured after WP-1523).
     #: R_B belongs beside it and
     #: beside the weight with its esd, never in front of either.
     #:
@@ -114,7 +160,7 @@ class SeriesEntry(Base):
     magnetic: list[MomentEvidence] = Field(default_factory=list)
     diagnostics: list[Diagnostic] = Field(default_factory=list)
 
-    #: Total least-squares iterations over **every attempt** on this pattern,
+    #: Total residual evaluations over **every attempt** on this pattern,
     #: every rung of the escalation ladder included.  The headline warm-start
     #: number: it is what a warm start actually buys, and it is measured rather
     #: than assumed (see WP-0505's acceptance).
@@ -130,7 +176,7 @@ class SeriesEntry(Base):
     #: Rwp the **first** (warm) attempt reached, set whenever the ladder
     #: escalated at all.  With ``reseeded`` it says how the escalation ended:
     #: both set means a cold restart rescued the pattern, ``rwp_warm`` alone
-    #: means the fence fired but a warm attempt was still the best of the
+    #: means the ladder escalated but a warm attempt was still the best of the
     #: ones tried — worth seeing, since it marks a pattern the series found
     #: hard for a reason no restart could fix.  ``None`` when that first
     #: attempt raised rather than returned: it reached no Rwp, and
@@ -164,49 +210,97 @@ class SeriesEntry(Base):
     #: ``SequentialRefinement._chain``; empty — which is true — wherever no
     #: rung raised.
     rungs_raised: dict[str, str] = Field(default_factory=dict)
-    #: The Rwp limit the chain's fence set at this pattern: ``reseed_factor`` ×
-    #: the median Rwp of the patterns accepted before it (WP-1469).  Recorded
-    #: rather than re-derived because the median is the *chain's* state, and
-    #: every fence here is read off the entry so a reloaded
-    #: :class:`SeriesResult` reports what the run did; :attr:`above_fence` is
-    #: the verdict.  Recorded whatever ``reseed`` says, as the quarantine is:
-    #: the limit is a fact about the pattern, not about how hard the chain
-    #: tried.  ``None`` where no median existed — the first pattern walked, or
-    #: every pattern before it quarantined — and in a document written before
-    #: the field: no fence judged it.  Written by
+    #: The kept attempt's Rwp over the median Rwp of the patterns accepted
+    #: before it **in walk order** (WP-2003, batch C1), quarantined patterns
+    #: never joining that median.  A record with no threshold: the package
+    #: escalates on no Rwp comparison by default, and a caller's own
+    #: ``reseed_factor`` is a fence on exactly this ratio.  Two readings keep
+    #: it from being a verdict.  The first patterns walked are compared
+    #: against a median of one or two values, so an early high ratio can be
+    #: its neighbour's low Rwp rather than its own high one.  And Rwp tracks
+    #: Rexp, so a ratio above 1 can be falling counts under a right model;
+    #: :attr:`statistics`' GoF and Rexp against the neighbours' tell them
+    #: apart (WP-1469).  ``None`` for the first pattern walked, while nothing
+    #: had been accepted, and in a document written before the field.
+    #: Written by ``SequentialRefinement._chain``.
+    rwp_over_median: float | None = None
+    #: The series index of the pattern whose fitted state seeded this
+    #: pattern's warm rungs (WP-2003): the last pattern accepted before it in
+    #: the walk.  That is not the pattern walked just before it when that one
+    #: was quarantined (WP-1051) or, under ``on_error="carry"``, raised on
+    #: every rung, and this field is the only place the substitution is
+    #: recorded.  It says where the warm rungs started whichever rung was
+    #: kept; :attr:`rung` and :attr:`reseeded` say whether that start produced
+    #: the values.  ``None`` where no warm start existed — the first pattern
+    #: walked, the first after an ``on_error="skip"`` failure — and in a
+    #: document written before the field.  Written by
     #: ``SequentialRefinement._chain``.
-    rwp_fence: float | None = None
+    seeded_from: int | None = None
+    #: The moment modulus paths floored before **the kept attempt** started
+    #: (WP-1329's hold along the series): a modulus the pattern it was
+    #: warm-started from did not support, scaled to ``MOMENT_FLOOR_MU_B`` with
+    #: its direction kept.  Empty when the kept attempt started cold, since a
+    #: cold rung starts from the initial models and never saw the floor
+    #: (WP-2003, X7), on every chain without a moment, and in a document
+    #: written before the field.  ``SEQUENTIAL_MOMENT_HOLD`` reads it.  Written
+    #: by ``SequentialRefinement._chain``.
+    floored: list[str] = Field(default_factory=list)
+    #: Every path the caller held on this pattern's kept fit
+    #: (``Refinement.hold``, through ``constrain``), with the value it was
+    #: held at, keyed in the series numbering (WP-2081).  A held parameter
+    #: is in no :attr:`parameters` row, so this is where its value along the
+    #: series is read.  Every rung holds the last accepted pattern's value,
+    #: the cold one included (series rule 6), so a value that differs from
+    #: its neighbours' was set for this pattern by a hook, or held here and
+    #: free on the pattern before.  A site DOF is left out, being a step from
+    #: where the fit began.  ``None`` where nothing was held, and in a
+    #: document written before the field.  Written by
+    #: ``SequentialRefinement._chain`` through ``sequential._held_values``.
+    held_values: dict[str, float] | None = None
+    #: This pattern's own dot-path for each path of the entry that the series
+    #: numbering names differently, keyed by the series path (WP-1991).  Every
+    #: path of the entry reads the series numbering
+    #: (:attr:`SeriesResult.phase_names`), which is the pattern's own unless a
+    #: ``prepare`` hook added or removed a phase or an atom ahead of it; this
+    #: is how to find the parameter in that pattern's model.  ``{}`` where the
+    #: two numberings agree.  ``None`` in a document written before the field,
+    #: whose paths are the pattern's own: nothing recorded the names to
+    #: translate them, so such a document opens as written.  Written by
+    #: ``sequential._into_series_numbering``.
+    pattern_paths: dict[str, str] | None = None
 
     #: Where this pattern's own history lives (one tree per pattern — a tree is
     #: pinned to one pattern by its data fingerprint).
     node_id: str | None = None
     tree_id: str | None = None
 
-    @property
-    def above_fence(self) -> bool:
-        """The kept attempt is still above :attr:`rwp_fence` (WP-1469).
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_rwp_fence(cls, data: object) -> object:
+        """Drop the ``rwp_fence`` key an entry written before WP-2003 carries.
 
-        Every rung the chain tried came back above the limit, so the best of
-        them is kept but is not like its neighbours: a specimen change the
-        model lacks, a bad frame, or fewer counts (a blank frame is the last,
-        its Rwp risen with its Rexp).  ``SEQUENTIAL_RWP_OUTLIER`` says so and
-        quotes the GoF and Rexp that tell them apart.  The pattern is not
-        quarantined — it seeds its successor and joins the median, since a
-        lasting change must be able to become the new normal.  False on a
-        ``"diverged"`` entry, which ``SEQUENTIAL_UNRECOVERED`` already covers,
-        and wherever no fence applied.
+        It held ``reseed_factor`` × the accepted median, the limit of a
+        default fence that no longer exists, and the factor that scaled it is
+        not on the entry, so nothing maps onto :attr:`rwp_over_median`: that
+        entry opens with it ``None``, "not recorded", and its old diagnostics
+        stay as written.  Without this the schema's ``extra="forbid"`` refuses
+        every series saved before.
         """
-        return (self.status != "diverged" and self.rwp_fence is not None
-                and self.statistics is not None
-                and self.statistics.rwp > self.rwp_fence)
+        if isinstance(data, dict) and "rwp_fence" in data:
+            data = {k: v for k, v in data.items() if k != "rwp_fence"}
+        return data
 
     def value(self, path: str) -> float | None:
+        """This pattern's value at the parameter dot-path ``path``, or
+        ``None`` where its fit has no such row."""
         for p in self.parameters:
             if p.path == path:
                 return p.value
         return None
 
     def stderr(self, path: str) -> float | None:
+        """This pattern's esd at the parameter dot-path ``path``, or
+        ``None`` where its fit has no such row."""
         for p in self.parameters:
             if p.path == path:
                 return p.stderr
@@ -260,9 +354,34 @@ class Trajectory(Base):
     #: exists to remove.  Positional rather than ``SeriesEntry.index``, since
     #: the row being filled is a position.
     positions: list[int] = Field(default_factory=list)
+    #: The phase and atom ``path`` follows, by name (WP-1991): a trajectory
+    #: is keyed by phase name, atom label and parameter, and ``path`` is that
+    #: key in the series numbering (:attr:`SeriesResult.phase_names`).
+    #: ``None`` where the path is on no phase (or no atom), and in a series
+    #: written before the numbering was recorded.  Filled by
+    #: :meth:`SeriesResult.trajectory`, and ``phase`` by every trajectory of
+    #: one phase (a weight fraction, an agreement index, a moment).
+    phase: str | None = None
+    atom: str | None = None
+    #: Each point's dot-path in its own pattern's model, aligned with
+    #: ``value``: ``path`` itself except where a ``prepare`` hook added or
+    #: removed a phase or an atom ahead of this one (WP-1991).  Filled by
+    #: :meth:`SeriesResult.trajectory` and :meth:`SeriesResult.magnetic_trajectory`;
+    #: empty on the trajectories that are not of a dot-path
+    #: (:meth:`SeriesResult.qpa_trajectory`,
+    #: :meth:`SeriesResult.agreement_trajectory`).
+    pattern_paths: list[str] = Field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.value)
+
+    def __str__(self) -> str:
+        """One row a point: its label, its x and its value with the esd
+        (WP-1545). The generic tree printed the values and the esds as two
+        separate lists, so a reader paired them by counting."""
+        from .._display import table_text, trajectory_sections
+        head, header, rows = trajectory_sections(self)
+        return "\n".join([head, *table_text(header, rows, "  ")])
 
     def arrays(self):
         """``(x, value, stderr)`` as float arrays; missing esds become NaN."""
@@ -272,6 +391,48 @@ class Trajectory(Base):
                 np.asarray(self.value, dtype=float),
                 np.asarray([np.nan if s is None else s for s in self.stderr],
                            dtype=float))
+
+
+class QPATrajectory(Trajectory):
+    """A phase's weight fraction across the series, with each point's basis.
+
+    A :class:`Trajectory`, so it plots and exports through the same code, with
+    the one column a fraction cannot do without: :attr:`unmeasured`, per
+    point.  A pattern quotes no fraction for a phase with no reflection in its
+    fitted range, or whose scale a stage held, and normalises the others over
+    the phases seen (WP-1958).  So when a reflection crosses the range edge
+    part-way through a series, the other phases' fractions change basis there:
+    on a four-phase series whose middle two patterns lose iron's lines,
+    corundum reads 71.55, 72.94, 72.94, 71.55 % with no change in the
+    specimen.  ``PHASE_UNCONSTRAINED`` fires on each such pattern; this says
+    it on the curve as well (#1103).
+    """
+
+    #: per point, the phases that pattern quoted no fraction for
+    #: (``QuantitativePhaseAnalysis.unmeasured_phases``), so the point is a
+    #: fraction of the other phases only.  Empty where every phase was seen.
+    unmeasured: list[list[str]] = Field(default_factory=list)
+
+    @property
+    def basis_changes(self) -> bool:
+        """Whether the points are fractions of different sets of phases."""
+        return len({tuple(u) for u in self.unmeasured}) > 1
+
+    def __str__(self) -> str:
+        text = super().__str__()
+        if not any(self.unmeasured):
+            return text
+        notes = []
+        for k, u in enumerate(self.unmeasured):
+            if u:
+                label = self.labels[k] if k < len(self.labels) else ""
+                notes.append(f"  {label or f'point {k}'}: relative to the phases "
+                             f"seen; {', '.join(u)} not measured")
+        return "\n".join([text, *notes])
+
+
+#: A phase, and an atom of it, at the start of a dot-path.
+_NAMED_PATH = re.compile(r"^phases\.(\d+)(?:\.atoms\.(\d+))?(?=\.|$)")
 
 
 def _unservable(series: "SeriesResult", path: str) -> str:
@@ -309,14 +470,19 @@ def _unservable(series: "SeriesResult", path: str) -> str:
 
 
 class SeriesStep(Base):
-    """One step ``SEQUENTIAL_DISCONTINUITY`` flagged, as fields (WP-1469).
+    """One parameter's change between two consecutive patterns (WP-2003).
 
-    The diagnostic says it in prose and names the parameter in ``where``;
-    this says between *which two patterns* and *how far*, so a caller never
-    parses the message for the pair.  One per diagnostic, in the same order,
-    and ``path`` is that diagnostic's ``where[0]`` — the scan flags at most
-    one step per path, so the path is the key.  The verification pass
-    re-measures exactly this pair, and the trajectory plot shades it.
+    A row of :attr:`SeriesResult.steps`, which holds one for every step of
+    every refined path, written by ``sequential._series_steps``.  It asserts
+    nothing about the step: there is no threshold above which a step is
+    called a jump, because what a jump *is* — a transition, a sample shift, a
+    beam dump, a wrong model — depends on the sample's history, which no
+    pattern records (the help entry of ``SeriesResult.steps`` carries that
+    reading).  Until WP-2003 a row existed only for a step the removed
+    ``SEQUENTIAL_DISCONTINUITY`` scan flagged (WP-1469).
+
+    The pair is named here, so a caller never parses a message for it, and
+    ``fit(verify_steps=k)`` re-measures exactly this pair.
     """
 
     path: str
@@ -324,22 +490,103 @@ class SeriesStep(Base):
     labels: tuple[str, str]
     #: their :attr:`SeriesEntry.index`, earlier first
     indices: tuple[int, int]
-    #: later minus earlier, **signed**: the verification ratio divides by it,
-    #: and two magnitudes divided would call a cold pair that stepped the other
-    #: way a reproduction.  The message keeps the magnitude.
+    #: later minus earlier, **signed**, and modulo a turn on a moment angle
+    #: path: :attr:`cold_ratio` divides by it, and two magnitudes divided
+    #: would call a cold pair that stepped the other way a reproduction.
     step: float
+    #: :attr:`step` over the **later** pattern's esd of the path, signed.
+    #: ``None`` where that esd is ``None`` (a direction the fit did not
+    #: measure) or not positive: a step against no esd has no size in esds,
+    #: and 0 or ∞ would each read as one.  Written by
+    #: ``sequential._series_steps`` on every row; the list sorts ``None``
+    #: after every number.
+    size_esd: float | None = None
+    #: The cold step over :attr:`step`, signed: the same two patterns
+    #: refitted cold and independently, no warm start and no neighbour.  Near
+    #: 1.0 the step is in the data, near 0 the chain made it, and negative is
+    #: a pair that moved the other way, which is neither.  Written only by
+    #: ``SequentialRefinement._verify_steps``, on the ``verify_steps`` largest
+    #: rows; ``None`` everywhere else, and on a verified row whose cold pair
+    #: raised or did not determine the path — "not re-measured", never 0.
+    cold_ratio: float | None = None
+
+
+class DirectionGap(Base):
+    """One path's gap between the forward and backward chains at one pattern
+    (WP-2003, C5).
+
+    A row of :attr:`SeriesResult.direction_gaps`, written by
+    ``sequential._direction_gaps`` under ``direction="both"``.  It asserts
+    nothing about the gap.  The removed ``SEQUENTIAL_PATH_DEPENDENT`` called a
+    path path-dependent above 3 combined esds, a number no measurement set, and
+    a series of n paths and m patterns met that bar by chance.  The help entry
+    of ``SeriesResult.direction_gaps`` carries the reading.
+
+    Each walk's kept rung rides beside the gap.  One pattern can be kept cold
+    in one walk and warm in the other, and the gap then measures the ladder as
+    well as the order.
+    """
+
+    path: str
+    #: the pattern's label, the key both chains share
+    label: str
+    #: its :attr:`SeriesEntry.index`
+    index: int
+    #: the path's value in each chain
+    forward: float
+    backward: float
+    #: forward minus backward, **signed**, and modulo a turn on a moment angle
+    #: path, so a moment either side of the azimuth's cut is no gap
+    gap: float
+    #: :attr:`gap` over the combined esd, √(σ_f² + σ_b²), signed.  ``None``
+    #: where either chain measured no esd at this pattern: a gap against one
+    #: side's esd is a significance the other side never earned.  0 under the
+    #: trajectory's noise floor (``sequential.NOISE_FLOOR_REL``).  The list
+    #: sorts ``None`` after every number.
+    gap_esd: float | None = None
+    #: :attr:`SeriesEntry.rung` of this pattern in each chain
+    forward_rung: Literal["warm", "warm_staged", "cold"]
+    backward_rung: Literal["warm", "warm_staged", "cold"]
+
+
+class SeriesCodeCount(Base):
+    """How many patterns one per-pattern code fired on, at one path (WP-2003).
+
+    A row of :attr:`SeriesResult.code_counts`, written by
+    ``sequential._code_counts``.  It counts and judges nothing.  One
+    ``BOUND_HIT`` is a pattern that hit a bound.  The same code on most of a
+    series is a model whose bound is wrong, and only a count across the
+    patterns shows that (WP-1110: 425 unread ``BOUND_HIT`` findings were one
+    cell edge pinned in 42 of 68 patterns).  Until WP-2003 a row existed only
+    above half the series, as the removed ``SEQUENTIAL_PERSISTENT_FINDING``.
+    """
+
+    #: the per-pattern diagnostic code
+    code: str
+    #: one ``where`` path of it, read into the series numbering
+    #: (:attr:`SeriesResult.phase_names`); ``None`` where the code named no
+    #: path, so a row about the whole fit is never keyed on an empty string
+    path: str | None = None
+    #: the patterns it fired on at this path, each pattern counted once
+    count: int
+    #: the patterns in the series (``len(entries)``), so a row reads alone
+    n_patterns: int
+    #: the worst level any occurrence carried
+    level: Literal["info", "warning", "error"]
 
 
 class SeriesFailure(Base):
-    """One pattern the chain could not fit at all — an uncaught exception out
+    """One pattern the chain could not fit at all.
+
+    The cause is an uncaught exception out
     of :meth:`~rietx.refine.Refinement.fit` on **every** rung of the ladder
     (WP-1333: a rung that raises escalates, so a pattern a later rung rescued
     is an entry with ``rungs_raised`` instead), not a converged-but-bad result
-    (that is ``SeriesEntry.status == "diverged"``, a different thing: a
-    fit that ran to completion and landed somewhere the reseed fence
-    rejected).  This is the fit never finishing — ``LinAlgError: SVD did not
-    converge``, and anything else a solver can raise on a genuinely
-    near-singular Jacobian.
+    (that is an entry :func:`_rejected` holds for — diverged, or carrying
+    an ``error``-level code — a different thing: a fit that ran to
+    completion and landed somewhere the ladder rejected).  This is the fit
+    never finishing — ``LinAlgError: SVD did not converge``, and anything
+    else a solver can raise on a genuinely near-singular Jacobian.
 
     ``index``/``label`` place it in the series exactly as
     :class:`SeriesEntry` does; ``exception`` is ``repr(exc)`` (the type and
@@ -425,14 +672,15 @@ class MagneticOnset(Base):
     #:   ordering transition there is.
     #: * A modulus **climbing out of the floor terminates at once.**  Same
     #:   data, moment seeded *at* the floor against a pattern carrying a real
-    #:   4.5 μ_B: ``max_iter=1`` already reaches a supported modulus above
-    #:   1 μ_B (``test_the_ascent_out_of_the_floor_terminates_at_once``).  So a
+    #:   4.5 μ_B: ``max_iter=3`` already reaches a supported modulus above
+    #:   1 μ_B under the default LM driver, and ``max_iter=1`` under TRF
+    #:   (``test_the_ascent_out_of_the_floor_terminates_at_once``).  So a
     #:   truncated fit cannot
     #:   manufacture "unsupported" the way it can manufacture "supported".
     #: * And the failure this catches is real: with ``max_iter=1`` on every
     #:   stage, the modulus above the transition came back **supported** and
     #:   the onset moved to a confident, wrong bracket — while neither the
-    #:   reseed fence nor the floor carry fired, because Rwp was fine and no
+    #:   ladder nor the floor carry fired, because Rwp was fine and no
     #:   pattern ever came back unsupported
     #:   (``test_a_starved_chain_reports_a_supported_moment_above_the_``
     #:   ``transition_and_is_flagged``).
@@ -484,17 +732,17 @@ class MagneticTrajectory(Trajectory):
     #: the row has no esd to take the ratio against — the modulus was stated
     #: and held, or the pattern did not see the phase and WP-1301 held its
     #: structural paths for the stage, a closed-shutter frame being the plain
-    #: case — and where the fit ``"diverged"`` and was quarantined.  **Not**
-    #: where the kept fit stayed above the chain's Rwp fence
-    #: (:attr:`SeriesEntry.above_fence`): that fence reports and does not
-    #: judge (WP-1469), and on the starved-chain ramp of
-    #: ``tests/test_magnetic_series.py``, fed 20 iterations, it fires on a
+    #: case — and where the fit was quarantined (diverged, or carrying an
+    #: ``error``-level code: :func:`_rejected`, WP-2003 C2 q5).  **Not**
+    #: where the kept fit's Rwp sat high over the chain's accepted median
+    #: (:attr:`SeriesEntry.rwp_over_median`): that ratio is a record and not a
+    #: verdict (WP-1469, WP-2003), and on the starved-chain ramp of
+    #: ``tests/test_magnetic_series.py``, fed 20 iterations, it is high on a
     #: converged, correct pattern — the first above the transition, Rwp 0.0166
-    #: against a limit of 0.0151 set by the one ordered pattern before it.
+    #: against 0.0121 on the one ordered pattern before it, a ratio of 1.37.
     #: Withholding that verdict widened the right bracket, 10 → 70 K, to
     #: 10 → 80 K.  A bad frame that still sees its phase keeps a verdict
-    #: against its own covariance, and ``SEQUENTIAL_RWP_OUTLIER`` names it on
-    #: the same series.  Such a
+    #: against its own covariance.  Such a
     #: point is neither released nor held by the data: it is plotted, its
     #: ``supported`` is False and its esd ``None``, and :func:`locate_onset`
     #: leaves it out.  Counting it as held put a confident bracket one
@@ -643,12 +891,32 @@ def locate_onset(traj: MagneticTrajectory) -> MagneticOnset:
     return onset
 
 
+def _arc_spread(angles: list[float]) -> float:
+    """The shortest arc, in radians, covering every angle in ``angles``.
+
+    A turn less the widest empty gap between neighbours on the circle — the
+    spread :meth:`SeriesResult.moved_paths` takes of an angle path, for the
+    reason ``sequential._angle_difference`` takes a step modulo a turn (#604).
+    """
+    turn = 2.0 * math.pi
+    points = sorted(a % turn for a in angles)
+    gaps = [b - a for a, b in zip(points, points[1:])]
+    gaps.append(points[0] + turn - points[-1])
+    return turn - max(gaps)
+
+
+def _clause(message: str) -> str:
+    """A diagnostic's one-sentence message, as a clause inside another sentence."""
+    return message[:1].lower() + message[1:].rstrip(".")
+
+
 class SeriesResult(Base):
     """The result of a sequential refinement over an ordered set of patterns.
 
     Iterating it yields :class:`SeriesEntry` in series order.  Series-level
-    diagnostics (path dependence, discontinuities, reseeds) sit on
-    :attr:`diagnostics`; per-pattern ones stay on their entry.
+    diagnostics (path dependence, reseeds) sit on :attr:`diagnostics`;
+    per-pattern ones stay on their entry, and every step between consecutive
+    patterns on :attr:`steps`.
     """
 
     mode: Mode = "rietveld"
@@ -657,24 +925,59 @@ class SeriesResult(Base):
     #: ``"forward"``/``"backward"``: the chain direction whose fits are
     #: reported in :attr:`entries`.  ``"both"`` means the series was run twice
     #: and the two trajectories compared — the reported entries are the forward
-    #: ones, and the comparison is in :attr:`diagnostics`.
+    #: ones, and the comparison is in :attr:`direction_gaps`.
     direction: Literal["forward", "backward", "both"] = "forward"
     #: the reverse chain, present iff ``direction == "both"`` (WP-1076).
     #: Its own ``backward`` is always ``None``: it is one extra level, not a
     #: cycle.  Without it a caller of :func:`~rietx.refine_sequential` received
-    #: the ``SEQUENTIAL_PATH_DEPENDENT`` diagnostics and had no way to reach
-    #: the trajectory they are about — the comparison was reachable only from
-    #: ``SequentialRefinement.backward_``, which the one-shot API never
-    #: returns.
+    #: the comparison and had no way to reach the trajectory it is about: that
+    #: trajectory was reachable only from ``SequentialRefinement.backward_``,
+    #: which the one-shot API never returns.
     backward: "SeriesResult | None" = None
     diagnostics: list[Diagnostic] = Field(default_factory=list)
-    #: Every ``SEQUENTIAL_DISCONTINUITY`` in :attr:`diagnostics` as a
-    #: :class:`SeriesStep`, in the same order (WP-1469): the pair the
-    #: diagnostic names in prose.  ``None`` in a document written before the
-    #: field, which may carry the diagnostics without them — "not recorded",
-    #: never "no step".  Written by ``SequentialRefinement.fit``; ``[]`` on a
-    #: series that flagged nothing.
-    discontinuities: list[SeriesStep] | None = None
+    #: Every refined path's change between consecutive patterns, as a
+    #: :class:`SeriesStep`, largest :attr:`SeriesStep.size_esd` in magnitude
+    #: first and the rows with no size last (WP-2003).  No threshold and no
+    #: diagnostic: the help entry carries the reading.  A step into or out of
+    #: a quarantined pattern (:func:`_rejected`) is not a row, and neither is a
+    #: relative path (:attr:`relative_paths`).
+    #: Written by ``SequentialRefinement.fit`` on the reported chain and on
+    #: :attr:`backward`; ``None`` in a document written before the field —
+    #: "not recorded", never "no step"; ``[]`` on a series of one pattern.
+    steps: list[SeriesStep] | None = None
+    #: Every per-pattern code and ``where`` path the series' entries carry,
+    #: with the number of patterns it fired on and its worst level, as a
+    #: :class:`SeriesCodeCount`, largest count first (WP-2003, ruled by the
+    #: maintainer 2026-11-03).  No threshold and no diagnostic: the help entry
+    #: carries the reading.  ``sequential.NOT_A_SERIES_FINDING``'s codes are
+    #: not counted.  Written by ``SequentialRefinement.fit`` on the reported
+    #: chain and on :attr:`backward`; ``None`` in a document written before
+    #: the field, "not recorded", never "nothing recurred"; ``[]`` on a series
+    #: whose entries carry no counted code.
+    code_counts: list[SeriesCodeCount] | None = None
+    #: Under ``direction="both"``, every path's gap between the forward and
+    #: backward chains at every pattern both fitted, in combined esds, as a
+    #: :class:`DirectionGap` with each walk's kept rung, largest
+    #: :attr:`DirectionGap.gap_esd` in magnitude first and the rows with no
+    #: size last (WP-2003, C5).  No threshold and no diagnostic: the help
+    #: entry carries the reading.  A relative path
+    #: (:attr:`relative_paths`) is not a row.  Written by
+    #: ``SequentialRefinement.fit`` when both chains completed; ``None`` when
+    #: the comparison did not run (a one-way chain, a cancel, a backward chain
+    #: that raised) and in a document written before the field.
+    direction_gaps: list[DirectionGap] | None = None
+    #: The paths whose values are **steps, not positions** (WP-1317): a
+    #: coordinate DOF measured from where its fit began, a rigid body's
+    #: rotation DOF (``sequential._relative_paths``, WP-1333).  Nothing in an
+    #: entry says which a path is, and the run knows from its models, so it
+    #: writes them here for every judgement across patterns made outside it
+    #: (:meth:`moved_paths`).  ``None`` in a document written before the field
+    #: — "not recorded", never "none"; ``[]`` on a series that has none.
+    relative_paths: list[str] | None = None
+    #: The moment angle DOFs, whose differences are taken modulo a turn
+    #: (``sequential._angle_paths``, #604).  Written and read as
+    #: :attr:`relative_paths` is.
+    angle_paths: list[str] | None = None
     #: every pattern on which every rung of the ladder raised, so the chain
     #: has no entry for it — see :class:`SeriesFailure`.  Populated under the
     #: default ``on_error="carry"`` and under ``"skip"``; under ``"raise"``
@@ -689,7 +992,33 @@ class SeriesResult(Base):
     #: the same reason ``StageResult.n_degenerate_cell_probes`` sits beside a
     #: guard that could otherwise only be read by counting diagnostics.
     n_failed: int = 0
+    #: The series numbering every path of :attr:`entries` reads (WP-1991,
+    #: Yue's ruling of 2026-11-01): phase ``i`` of a path is
+    #: ``phase_names[i]`` and its atom ``j`` is ``atom_labels[i][j]``.  It is
+    #: the series' own structure's numbering, extended by each phase or atom
+    #: a ``prepare`` hook added, in the order the walk met them, so a
+    #: trajectory follows one atom by name whatever each pattern's model
+    #: numbers it.  ``None`` in a document written before the fields.  Written
+    #: by ``SequentialRefinement.fit``.
+    phase_names: list[str] | None = None
+    atom_labels: list[list[str]] | None = None
     provenance: Provenance | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_discontinuities(cls, data: object) -> object:
+        """Drop the ``discontinuities`` key a document written before WP-2003
+        carries.
+
+        It held the pairs the removed ``SEQUENTIAL_DISCONTINUITY`` scan
+        flagged, a projection of a threshold that no longer exists, so nothing
+        maps onto :attr:`steps`: that document opens with ``steps=None``, "not
+        recorded", and its old diagnostics stay as written.  Without this the
+        schema's ``extra="forbid"`` refuses every series saved before.
+        """
+        if isinstance(data, dict) and "discontinuities" in data:
+            data = {k: v for k, v in data.items() if k != "discontinuities"}
+        return data
 
     def __len__(self) -> int:
         return len(self.entries)
@@ -716,7 +1045,7 @@ class SeriesResult(Base):
 
     @property
     def n_iterations(self) -> int:
-        """Least-squares iterations over the chain this result *reports*.
+        """Residual evaluations over the chain this result *reports*.
 
         That is :attr:`entries`, so under ``direction="both"`` it is the
         forward chain only and **not what the run cost** — the reverse chain is
@@ -731,6 +1060,11 @@ class SeriesResult(Base):
     def trajectory(self, path: str) -> Trajectory:
         """One parameter's trajectory across the series.
 
+        ``path`` is a parameter dot-path read in the series numbering (:attr:`phase_names`), so the
+        trajectory follows one phase and one atom by name, and each point
+        carries the path that pattern's own model gives it
+        (:attr:`Trajectory.pattern_paths`, WP-1991).
+
         Patterns where the path is absent are skipped rather than filled — a
         gap in a trajectory is a real thing (a phase that was not in the model
         yet, a stage that did not run) and inventing a value for it would be
@@ -738,6 +1072,7 @@ class SeriesResult(Base):
         against.
         """
         traj = Trajectory(path=path, x_label=self.x_label)
+        traj.phase, traj.atom = self._names_of(path)
         for i, (e, xv) in enumerate(zip(self.entries, self.x, strict=True)):
             found = next((p for p in e.parameters if p.path == path), None)
             if found is None:
@@ -747,7 +1082,22 @@ class SeriesResult(Base):
             traj.stderr.append(found.stderr)
             traj.labels.append(e.label)
             traj.positions.append(i)
+            traj.pattern_paths.append((e.pattern_paths or {}).get(path, path))
         return traj
+
+    def _names_of(self, path: str) -> tuple[str | None, str | None]:
+        """The phase name and atom label a series path names, where recorded."""
+        m = _NAMED_PATH.match(path)
+        if m is None or self.phase_names is None:
+            return None, None
+        i = int(m.group(1))
+        if i >= len(self.phase_names):
+            return None, None
+        if m.group(2) is None or self.atom_labels is None:
+            return self.phase_names[i], None
+        labels = self.atom_labels[i] if i < len(self.atom_labels) else []
+        j = int(m.group(2))
+        return self.phase_names[i], labels[j] if j < len(labels) else None
 
     def paths(self, *, varied_only: bool = False) -> list[str]:
         """Every parameter path present in the series, in first-seen order.
@@ -769,14 +1119,17 @@ class SeriesResult(Base):
                     out.append(p.path)
         return out
 
-    def qpa_trajectory(self, phase: str) -> Trajectory:
-        """A phase's weight fraction (as a percentage) across the series."""
-        traj = Trajectory(path=f"qpa.{phase}", x_label=self.x_label)
+    def qpa_trajectory(self, phase: str) -> QPATrajectory:
+        """A phase's weight fraction (as a percentage) across the series,
+        with the phases each point leaves out of its basis
+        (:attr:`QPATrajectory.unmeasured`)."""
+        traj = QPATrajectory(path=f"qpa.{phase}", x_label=self.x_label, phase=phase)
         for i, (e, xv) in enumerate(zip(self.entries, self.x, strict=True)):
             if e.qpa is None:
                 continue
             row = next((r for r in e.qpa.phases if r.name == phase), None)
-            if row is None:
+            # no fraction where no reflection of the phase lay in range (WP-1958)
+            if row is None or row.weight_fraction is None:
                 continue
             traj.x.append(xv)
             traj.value.append(100.0 * row.weight_fraction)
@@ -784,6 +1137,7 @@ class SeriesResult(Base):
                                else 100.0 * row.weight_fraction_stderr)
             traj.labels.append(e.label)
             traj.positions.append(i)
+            traj.unmeasured.append(list(e.qpa.unmeasured_phases))
         return traj
 
     def agreement_trajectory(self, phase: str, *,
@@ -809,10 +1163,9 @@ class SeriesResult(Base):
         empty rather than zero.  Patterns missing the phase are skipped, not
         filled, for :meth:`trajectory`'s reason.
         """
-        if metric not in ("r_bragg", "r_f"):
-            raise ValueError(
-                f"metric must be 'r_bragg' or 'r_f', got {metric!r}")
-        traj = Trajectory(path=f"{metric}.{phase}", x_label=self.x_label)
+        check_choice("metric", metric, ("r_bragg", "r_f"))
+        traj = Trajectory(path=f"{metric}.{phase}", x_label=self.x_label,
+                          phase=phase)
         for i, (e, xv) in enumerate(zip(self.entries, self.x, strict=True)):
             row = next((r for r in e.phase_agreement if r.name == phase), None)
             if row is None:
@@ -877,10 +1230,10 @@ class SeriesResult(Base):
             if row is None:
                 continue
             traj.path = row.path or site
-            traj.atom, traj.ion = row.atom, row.ion
+            traj.phase, traj.atom, traj.ion = row.phase, row.atom, row.ion
             traj.x.append(xv)
             traj.value.append(float(row.magnitude))
-            measured = row.supported is not None and e.status != "diverged"
+            measured = row.supported is not None and not _rejected(e)
             traj.stderr.append(row.magnitude_esd
                                if measured and row.supported else None)
             traj.supported.append(bool(row.supported) and measured)
@@ -888,6 +1241,7 @@ class SeriesResult(Base):
             traj.status.append(e.status)
             traj.labels.append(e.label)
             traj.positions.append(i)
+            traj.pattern_paths.append((e.pattern_paths or {}).get(row.path, row.path))
         traj.onset = locate_onset(traj)
         return traj
 
@@ -939,12 +1293,12 @@ class SeriesResult(Base):
         return self.trajectory(path)
 
     def is_derived_path(self, path: str) -> bool:
-        """Whether ``path`` names a *derived* curve rather than a refined
+        """Whether the dot-path ``path`` names a *derived* curve rather than a refined
         parameter — a QPA or one of the McCusker agreement indices.
 
         The one question the two layers outside this class need to put to the
         prefix set: the GUI's forward/backward guard (a derived curve gets no
-        backward chain, since ``_disagreement`` divides by a σ a residual does
+        backward chain, since its gap would divide by a σ a residual does
         not have) and the server test that skips those rows.  They ask this
         rather than reading :attr:`_TRAJECTORY_PREFIXES`, so the tuple stays a
         private detail of the dispatch and this class stays its one authority.
@@ -964,6 +1318,87 @@ class SeriesResult(Base):
                 if row.name not in out:
                     out.append(row.name)
         return out
+
+    def moved_paths(self, n: int = 6, min_sigma: float = 3.0) -> list[str]:
+        """The paths that moved most across the series, against their own esds.
+
+        Returns at most ``n`` display paths, largest movement first, each one a
+        name :meth:`resolve_trajectory` and ``plot_trajectory`` take, so
+        ``series.plot(series.moved_paths())`` answers "what is this series
+        doing" in one line (issue #218).
+
+        **Movement** is a path's peak-to-peak spread over the series divided by
+        the median of its esds, both over the points that are measurements: a
+        point with an esd, on a pattern the chain did not quarantine (a fit
+        that diverged or carries an ``error``-level code, ``_rejected``, named
+        by ``SEQUENTIAL_UNRECOVERED``, is not a measurement).  Measured in its own
+        esd, a cell edge moving 0.002 Å on 1e-4 Å (20σ) ranks above a scale
+        moving 2 % on an esd of 0.2 % (10σ), whatever their units.  A path
+        ranks only if it moved at least ``min_sigma`` esds.
+
+        Candidates are every refined parameter path (:meth:`paths`) and each
+        phase's weight fraction (``qpa.<phase>``, which carries a propagated
+        esd).  Three are never ranked, each for a stated reason rather than a
+        silent zero:
+
+        - a path with **no esd** at any measured point has no scale to be
+          ranked on — an agreement index (``r_bragg.``/``r_f.``, every
+          ``stderr`` ``None`` by construction) is not a candidate at all;
+        - a **step** path (:attr:`relative_paths`) is a fit's displacement from
+          where it began, so its spread is not a movement; the coordinate rows
+          it drives are candidates instead (WP-1333's "chart a coordinate,
+          never its DOF");
+        - a tied path whose measured values and esds repeat an earlier
+          candidate's exactly (a cubic ``cell.b`` beside ``cell.a``) is the
+          same curve, and ``n`` is for different ones.
+
+        An angle path (:attr:`angle_paths`) is spread over the shortest arc
+        that covers its values, so a moment at +3.13 then −3.14 rad moved
+        0.01 rad (#604).  On a document from before those two fields
+        (``None``) no path is treated as a step or an angle.
+        """
+        if n < 1:
+            raise ValueError(f"n must be at least 1, got {n}")
+        if not min_sigma >= 0.0:
+            raise ValueError(f"min_sigma must be ≥ 0, got {min_sigma}")
+        relative = set(self.relative_paths or ())
+        angles = set(self.angle_paths or ())
+        phases: list[str] = []
+        for e in self.entries:
+            for row in (e.qpa.phases if e.qpa is not None else []):
+                if row.name not in phases:
+                    phases.append(row.name)
+        candidates = [p for p in self.paths() if p not in relative]
+        candidates += [f"qpa.{name}" for name in phases]
+
+        ranked: list[tuple[float, str]] = []
+        curves: set[tuple] = set()
+        for path in candidates:
+            traj = self.resolve_trajectory(path)
+            points = [(v, s) for v, s, i in zip(traj.value, traj.stderr,
+                                                 traj.positions, strict=True)
+                      if s is not None and math.isfinite(s) and s > 0.0
+                      and math.isfinite(v)
+                      and not _rejected(self.entries[i])]
+            if not points:
+                continue
+            curve = tuple(points)
+            if curve in curves:
+                continue
+            curves.add(curve)
+            values = [v for v, _ in points]
+            spread = (_arc_spread(values) if path in angles
+                      else max(values) - min(values))
+            esds = sorted(s for _, s in points)
+            mid = len(esds) // 2
+            median = (esds[mid] if len(esds) % 2
+                      else 0.5 * (esds[mid - 1] + esds[mid]))
+            score = spread / median
+            if score >= min_sigma:
+                ranked.append((score, path))
+        # stable: equal movements keep first-seen order
+        ranked.sort(key=lambda row: -row[0])
+        return [path for _, path in ranked[:n]]
 
     # -- tabular export ------------------------------------------------
     def to_table(self, *, paths: list[str] | None = None
@@ -1036,9 +1471,9 @@ class SeriesResult(Base):
             rows.append(row)
         return header, rows
 
-    def write_csv(self, path, *, delimiter: str | None = None,
+    def write_csv(self, path: str | Path, *, delimiter: str | None = None,
                   paths: list[str] | None = None) -> None:
-        """Write :meth:`to_table` to CSV/TSV (delimiter inferred from suffix)."""
+        """Write :meth:`to_table` to the file ``path``, CSV or TSV by its suffix."""
         import csv
         from pathlib import Path as _Path
 
@@ -1052,8 +1487,9 @@ class SeriesResult(Base):
             for row in rows:
                 w.writerow(["" if v is None else v for v in row])
 
-    def plot(self, paths: list[str] | str, *, path=None, **kw):
-        """Plot one or more trajectories against the series axis."""
+    def plot(self, paths: list[str] | str, *, path: str | Path | None = None, **kw):
+        """Plot the trajectories at the parameter dot-paths ``paths`` against
+        the series axis, writing the figure to the file ``path`` when given."""
         from ..viz.plots import plot_trajectory
 
         return plot_trajectory(self, paths, path=path, **kw)
@@ -1062,7 +1498,9 @@ class SeriesResult(Base):
         return self.summary()
 
     def summary(self, *, max_entries: int = 5,
-                deliverable: str | None = None) -> str:
+                deliverable: str | None = None,
+                parametric: RefinementResult | None = None,
+                levels: dict[str, str] | None = None) -> str:
         """The series termination view (WP-1302): the trajectory table, the
         ``SEQUENTIAL_*`` rows, first and last ``max_entries`` with the count.
 
@@ -1076,18 +1514,68 @@ class SeriesResult(Base):
         ``deliverable="series"`` adds §4b's fourth deliverable — a parameter
         as a function of the series variable — as its deciding rows, printed
         **after** the trajectory: the table is the answer, and these are what
-        would have to be wrong for it to be wrong (WP-1305).  The other three
-        purposes are decided on one pattern's own fit and are refused here by
-        name.
+        would have to be wrong for it to be wrong (WP-1305).  Every other
+        purpose in :data:`~rietx.schemas.results.DELIVERABLES` — phase ID, QPA,
+        structure, cell, microstructure, calibration, magnetic — is decided on
+        one pattern's own fit and is refused here by naming
+        ``Refinement.summary``.  The diagnostics print as
+        :func:`~rietx.schemas.results.diagnostic_view` gives them under that
+        deliverable, or without one when none is given (WP-2037).
+
+        ``parametric`` is a joint fit of the same patterns with parametric
+        declarations (``refine_multi(..., coordinates=, parametric=)``,
+        WP-1325): its coefficients print after the trajectory, beside the
+        curve they describe, and the deliverable's functional-form row reads
+        them.  A chain has no coefficients of its own, so without one that
+        row says the form was not measured.
+
+        ``levels`` is the caller's per-code override,
+        ``{code: "allow" | "warn" | "deny"}`` (WP-2037 clause 4,
+        :func:`~rietx.schemas.results.diagnostic_view`).
         """
         n = len(self.entries)
         lines = [f"SeriesResult: {n} pattern(s), {self.mode}, "
                  f"direction={self.direction}"]
         # the same renderer RefinementResult.__str__ calls (schemas/results.py)
         # — one diagnostics-line format for the whole package, never a second
-        # copy that a future change to it would not know to keep in step with
-        lines += _diagnostic_lines(self.diagnostics)
+        # copy that a future change to it would not know to keep in step with.
+        # A series has one deliverable of its own; any other is refused below,
+        # by _deliverable_lines, naming where it is decided
+        lines += _diagnostic_lines(self.diagnostics,
+                                   "series" if deliverable == "series" else None,
+                                   levels=levels)
         lines.append(f"  trajectory ({self.x_label}):")
+        # the steps' one line (WP-2003): read off the field, which is sorted
+        # largest first, so this is its first numbered row and nothing else
+        largest = next((s for s in self.steps or [] if s.size_esd is not None),
+                       None)
+        if largest is not None:
+            lines.append(f"    largest step {largest.path} {largest.size_esd:.1f}σ "
+                         f"at {largest.labels[0]}→{largest.labels[1]} "
+                         f"(series.steps)")
+        # the forward-backward gaps' one line (WP-2003, C5): the largest gap
+        # of each of the three paths that lead the field
+        named: list[DirectionGap] = []
+        for g in self.direction_gaps or []:
+            if g.gap_esd is None or len(named) == 3:
+                break
+            if all(g.path != n.path for n in named):
+                named.append(g)
+        if named:
+            top = ", ".join(f"{g.path} {abs(g.gap_esd):.1f}σ at {g.label} "
+                            f"({g.forward_rung}/{g.backward_rung})"
+                            for g in named)
+            lines.append(f"    largest forward-backward gaps: {top} "
+                         f"(series.direction_gaps)")
+        # and the counts' one line (WP-2003, C6): the three largest, read
+        # off the field, which is sorted largest first
+        if self.code_counts:
+            top = ", ".join(
+                f"{c.code}{'' if c.path is None else ' on ' + c.path} "
+                f"{c.count} of {c.n_patterns}" for c in self.code_counts[:3])
+            lines.append(f"    most frequent per-pattern codes: {top}"
+                         f"{', …' if len(self.code_counts) > 3 else ''} "
+                         f"(series.code_counts)")
         shown = (list(range(n)) if n <= 2 * max_entries else
                 [*range(max_entries), None, *range(n - max_entries, n)])
         for i in shown:
@@ -1098,11 +1586,20 @@ class SeriesResult(Base):
             rwp = f"{e.statistics.rwp:.4f}" if e.statistics else "n/a"
             lines.append(f"    [{i + 1}/{n}] {e.label} x={self.x[i]:g} "
                          f"{e.status} Rwp={rwp}")
+        if parametric is not None:
+            if parametric.parametric is None:
+                raise ValueError(
+                    "parametric= takes a joint fit with parametric declarations "
+                    "(refine_multi(..., coordinates=, parametric=[...])); this "
+                    "result declared none, so it has no coefficients to print")
+            lines += _parametric_lines(parametric.parametric, parametric.parametric_form,
+                                       parametric.parametric_form_joint)
         if deliverable is not None:
-            lines += self._deliverable_lines(deliverable)
+            lines += self._deliverable_lines(deliverable, parametric)
         return "\n".join(lines)
 
-    def _deliverable_lines(self, deliverable: str) -> list[str]:
+    def _deliverable_lines(self, deliverable: str,
+                           parametric: RefinementResult | None = None) -> list[str]:
         """§4b's fourth deliverable: the rows that decide a trajectory.
 
         Four of them are diagnostics this class already carries, read as
@@ -1128,85 +1625,105 @@ class SeriesResult(Base):
             by_code.setdefault(d.code, []).append(d)
         lines = ["  deliverable: series (a parameter against the series axis)"]
 
-        depend = by_code.get("SEQUENTIAL_PATH_DEPENDENT", [])
         # `direction` is what was *asked for*; the comparison exists only when
         # the reverse chain actually completed.  A cancel takes the backward
         # pass out (forward-cancelled: it is never started, so `backward` stays
         # None despite direction="both"; backward-cancelled: the pass is
-        # recorded but `_path_dependence_diagnostics` is not run) — and an
-        # empty `depend` then reads as "checked, nothing disagreed", which is
-        # the confident wrong answer this row exists to avoid.
+        # recorded but `_direction_gaps` is not run), and a row reading
+        # "measured" would then be the confident wrong answer this row exists
+        # to avoid.
         interrupted = any(d.code == "SEQUENTIAL_CANCELLED"
                           for d in self.diagnostics)
         # WP-1333's record of the comparison, which is the authority where it
-        # exists: ``warning`` is "did not run" and says why (a backward pass
-        # that *raised* is not a cancel, and the row must not call it one),
-        # ``info`` is "ran on less than the series".  A series stored before
-        # schema 0.25 carries neither, and the cancel test above still speaks.
+        # exists: SEQUENTIAL_PATH_CHECK_NOT_RUN says why it did not run (a
+        # backward pass that *raised* is not a cancel, and the row must not
+        # call it one), SEQUENTIAL_PATH_CHECK_INCOMPLETE that it ran on less
+        # than the series.  Before WP-2003 split them, one code carried both
+        # at two levels, so a stored series' INCOMPLETE at ``warning`` is a
+        # NOT_RUN.  A series stored before schema 0.25 carries neither, and
+        # the cancel test above still speaks.
         incomplete = by_code.get("SEQUENTIAL_PATH_CHECK_INCOMPLETE", [])
-        not_run = [d for d in incomplete if d.level == "warning"]
+        not_run = by_code.get("SEQUENTIAL_PATH_CHECK_NOT_RUN", []) + [
+            d for d in incomplete if d.level == "warning"]
         partial = [d for d in incomplete if d.level != "warning"]
         if self.direction == "both" and self.backward is not None \
                 and not interrupted and not not_run:
-            paths = ", ".join(p for d in depend for p in d.where) or "none"
-            lines.append(f"    ordering artefact: measured both ways, "
-                         f"{len(depend)} parameter(s) disagree ({paths})")
+            largest = next((g for g in self.direction_gaps or []
+                            if g.gap_esd is not None), None)
+            if self.direction_gaps is None:
+                # a series written before the field: its diagnostics carry
+                # the removed 3σ verdicts, as written
+                depend = by_code.get("SEQUENTIAL_PATH_DEPENDENT", [])
+                lines.append(f"    ordering artefact: measured both ways, "
+                             f"before SeriesResult.direction_gaps; "
+                             f"{len(depend)} parameter(s) past the removed "
+                             f"3σ test")
+            elif largest is None:
+                lines.append("    ordering artefact: measured both ways, and "
+                             "no pattern has an esd in both chains for any "
+                             "path (series.direction_gaps)")
+            else:
+                lines.append(f"    ordering artefact: measured both ways, "
+                             f"largest gap {largest.path} "
+                             f"{abs(largest.gap_esd):.1f}σ at {largest.label} "
+                             f"(series.direction_gaps)")
+            # a message is a sentence of its own (WP-1985): spliced into this
+            # one, it loses its capital and its full stop
             for d in partial:
-                lines.append(f"      but {d.message}")
+                lines.append(f"      but {_clause(d.message)}")
         elif self.direction == "both":
-            why = (not_run[0].message if not_run else
+            why = (_clause(not_run[0].message) if not_run else
                    "direction='both' was asked for but the chain was "
                    "cancelled before the two directions could be compared")
-            lines.append(f"    ordering artefact: NOT measured — {why}, so an "
-                         f"empty disagreement list is silence, not agreement")
+            lines.append(f"    ordering artefact: NOT measured — {why}, so "
+                         f"no gap was measured")
         else:
             lines.append(f"    ordering artefact: NOT measured — this chain ran "
                          f"{self.direction} only, and direction='both' is the "
                          f"one check that separates a trajectory from the order "
                          f"it was refined in")
 
-        persistent = by_code.get("SEQUENTIAL_PERSISTENT_FINDING", [])
-        lines.append(f"    persistent findings: {len(persistent)}")
-        for d in persistent[:5]:
-            lines.append(f"      {d.message}")
-
-        # a width that grew while the fit got worse (WP-1465): the one reading
-        # of a trajectory that says a phase stood in for something missing
-        growth = by_code.get("SEQUENTIAL_WIDTH_GROWTH", [])
-        # a series stamped before thresholds 1.9 never ran the check, and its
-        # zero would read as "checked, none" — the row the ordering artefact
-        # above already refuses to print for a comparison that did not run
-        stamped = (None if self.provenance is None
-                   else self.provenance.report_thresholds_version)
-        try:
-            predates = (stamped is not None and tuple(
-                int(p) for p in stamped.split(".")[:2]) < (1, 9))
-        except ValueError:
-            predates = False
-        if predates and not growth:
-            lines.append(f"    widths grown with a worsening fit: NOT measured "
-                         f"— this series was stamped at thresholds {stamped}, "
-                         f"before SEQUENTIAL_WIDTH_GROWTH existed (1.9)")
+        # the form itself (WP-1325): a chain measures points, and a line drawn
+        # through them afterwards weights each by an esd conditional on its
+        # own pattern; a joint parametric fit measures the coefficients
+        if parametric is not None:
+            names = sorted({c.equation for c in parametric.parametric or []})
+            refused = [t.equation for t in parametric.parametric_form or [] if t.rejected]
+            line = (f"    functional form: measured jointly "
+                    f"({', '.join(names)}; coefficients above)")
+            joint = parametric.parametric_form_joint
+            if refused:
+                line += f"; REJECTED by its data: {', '.join(refused)}"
+            elif joint is not None and joint.rejected:
+                line += "; REJECTED by its data jointly, though no equation alone"
+            lines.append(line)
         else:
-            lines.append(f"    widths grown with a worsening fit: {len(growth)}")
-        for d in growth[:5]:
-            lines.append(f"      {d.message}")
+            lines.append("    functional form: NOT measured — a chain measures "
+                         "points; refine_multi(..., coordinates=, parametric=) "
+                         "refines the coefficients with a joint esd, and "
+                         "summary(parametric=that result) prints them here")
 
-        steps = by_code.get("SEQUENTIAL_DISCONTINUITY", [])
-        lines.append(f"    steps: {len(steps)}")
-        for d in steps:
-            where = ", ".join(d.where)
-            # `value` absent covers two cases and the row must not pick one:
-            # the check was never asked for, and the check ran and the cold
-            # pair did not determine this parameter (the diagnostic's own
-            # message says which).  Naming only the first tells a caller who
-            # already ran it to run it again.
-            verdict = ("not verified — pass fit(verify_discontinuities=True), "
-                       "or, if it was passed, the cold pair did not determine "
-                       "this parameter (the message says which)"
-                       if d.value is None else
-                       f"an independent cold pair reproduces {d.value:.2f}× of it")
-            lines.append(f"      {where}: {verdict}")
+        # the steps (WP-2003): no step is called a jump, so the row says which
+        # were re-measured cold and what each reproduced, read off the field
+        if self.steps is None:
+            lines.append("    steps: NOT recorded — this series was written "
+                         "before SeriesResult.steps")
+        else:
+            verified = [s for s in self.steps if s.cold_ratio is not None]
+            if not verified:
+                # no cold_ratio covers two cases and the row must not pick
+                # one: the check was never asked for, and it ran and the cold
+                # pair did not determine the path.  Naming only the first
+                # tells a caller who already ran it to run it again.
+                lines.append("    steps: none re-measured cold — "
+                             "fit(verify_steps=k) refits the k largest, or "
+                             "their cold pair did not determine the path")
+            else:
+                lines.append(f"    steps: {len(verified)} re-measured cold")
+            for s in verified:
+                lines.append(f"      {s.path} {s.labels[0]}→{s.labels[1]}: an "
+                             f"independent cold pair reproduces "
+                             f"{s.cold_ratio:.2f}× of it")
 
         held = sorted({p for e in self.entries for d in e.diagnostics
                        if d.code == "PHASE_UNCONSTRAINED" for p in d.where})

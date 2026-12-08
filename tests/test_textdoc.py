@@ -27,6 +27,7 @@ import rietx as rx
 from rietx.gui import GuiSession
 from rietx.gui import textdoc as td
 from rietx.schemas.plan import StageSpec
+from rietx.schemas.structure import MARCH_R_MIN, PreferredOrientation
 from tests.test_project import _write_xye
 from tests.test_refine_synthetic import perturbed_models, synthesize
 
@@ -97,7 +98,7 @@ def test_render_parse_diff_is_a_fixed_point(project):
 
 def test_the_fixed_point_holds_over_the_shapes_that_broke_it(tmp_path,
                                                              pattern_file):
-    """Every row kind at once — long paths, ties, locks, bounds, transforms.
+    """Every row kind at once — long paths, ties, locks, bounds.
 
     Two renderer bugs lived here. A fixed 36-column value field emitted
     ``polarization                   0.99min 0`` (the parser then refused
@@ -116,13 +117,108 @@ def test_the_fixed_point_holds_over_the_shapes_that_broke_it(tmp_path,
     assert rows["instrument.polarization"].annotations["min"] == 0.0
     assert rows["phases.0.cell.b"].annotations["tie"].endswith("phases.0.cell.a")
     assert rows["phases.0.cell.alpha"].annotations["locked"] is True
-    assert rows["phases.0.scale"].annotations["softplus"] is True
+    assert rows["phases.0.scale"].annotations["min"] == 0.0
     # lebail force-fixes every atom path, and the row says so rather than
     # looking editable (the Le Bail dummy-atom trap, WP-1004)
     assert rows["phases.0.atoms.0.biso"].annotations["mode-fixed"] is True
 
     delta, errors = td.changes(td.parse(text), project)
     assert (errors, delta.is_empty()) == ([], True)
+
+
+def test_a_peak_equation_renders_as_rows_and_its_text_as_a_comment(tmp_path,
+                                                                    pattern_file):
+    """A peak equation's coefficients are ordinary rows; the equation itself
+    rides on them as a comment, so the grammar and FORMAT_VERSION hold and
+    the fixed point holds with it (WP-2107)."""
+    structure, ins = perturbed_models()
+    structure.phases[0].peak_equations = [rx.PeakEquation(
+        target="lor_fwhm", expression="w*tan(theta)",
+        coefficients={"w": rx.Parameter(value=0.01, min=0.0)})]
+    ins.peak_equations = [rx.PeakEquation(
+        target="shift", expression="sq*(two_theta - 60)^2",
+        coefficients={"sq": rx.Parameter(value=0.0)})]
+    project = rx.Project.create(tmp_path / "peq.rex", pattern=pattern_file,
+                                structure=structure, instrument=ins,
+                                plan="mccusker_default")
+    text = td.render(project)
+    line = next(ln for ln in text.splitlines()
+                if ln.split()[:1] == ["peak_equations.0.w"])
+    assert line.endswith("# lor_fwhm = w*tan(theta)")
+    assert "# shift = sq*(two_theta - 60)^2" in text
+    delta, errors = _changes(text, project)
+    assert (errors, delta.is_empty()) == ([], True)
+    edited = _edit(text, "peak_equations.0.w", "  peak_equations.0.w @ 0.02")
+    delta, errors = _changes(edited, project)
+    assert errors == []
+    assert delta.as_dict()["values"] == {"phases.0.peak_equations.0.w": 0.02}
+    assert delta.as_dict()["vary"] == {"phases.0.peak_equations.0.w": True}
+
+
+def test_a_document_written_with_transform_words_still_reads(project):
+    """An ``.rxt`` rendered before schema 0.46 carries ``softplus``/``logit``
+    beside the bounds (WP-1938).  The renderer no longer writes them; the
+    parser folds each into the row's bounds through the schema's one map, so
+    the old document compares equal to the live rows and applies nothing."""
+    text = td.render(project)
+    assert "softplus" not in text and "logit" not in text
+    line = next(ln for ln in text.splitlines()
+                if ln.strip().startswith("scale ") and "min 0" in ln)
+    old = text.replace(line, f"{line}  softplus", 1)
+    # an old row whose bound was left to the transform alone folds to min 0
+    bare = line.replace("min 0", "").rstrip() + "  softplus"
+    for doc in (old, text.replace(line, bare, 1)):
+        parsed = td.parse(doc)
+        assert parsed.errors == []
+        [row] = [r for r in parsed.rows if r.path == "phases.0.scale"]
+        assert row.annotations["min"] == 0.0 and "softplus" not in row.annotations
+        delta, errors = td.changes(parsed, project)
+        assert (errors, delta.is_empty()) == ([], True)
+
+
+def test_a_document_written_before_a_floor_applies_nothing(tmp_path, pattern_file):
+    """An ``.rxt`` rendered before W's floor says ``min 0`` on W, and a W under
+    it (WP-1938).  Opening that project today raises both to 1e-8, so the
+    document's numbers compare equal through the schema and apply nothing.
+    March r's floor is the same case.  A bound no validator raises is still an
+    edit, refused as before."""
+    structure, ins = perturbed_models()
+    structure.phases[0].preferred_orientation = PreferredOrientation(axis=(0, 0, 1))
+    project = rx.Project.create(tmp_path / "floors.rex", pattern=pattern_file,
+                                structure=structure, instrument=ins,
+                                plan="mccusker_default")
+    project.refinement.set_values({"instrument.profile.w": 1e-8})
+    text = td.render(project)
+    rows = {row.path: row for row in td.parse(text).rows}
+    assert rows["instrument.profile.w"].annotations["min"] == 1e-8
+    assert rows["phases.0.preferred_orientation.r"].annotations["min"] == MARCH_R_MIN
+
+    def written_before(doc, local, lo, value=None):
+        line = next(ln for ln in doc.splitlines() if ln.split()[:1] == [local])
+        old = re.sub(r"min \S+", f"min {lo}", line)
+        if value is not None:
+            old = re.sub(rf"^(\s*{re.escape(local)}\s+(?:@\s*)?)\S+",
+                         rf"\g<1>{value}", old)
+        assert old != line
+        return doc.replace(line, old, 1)
+
+    old = written_before(text, "profile.w", 0, value="1e-12")
+    old = written_before(old, "preferred_orientation.r", 0)
+    delta, errors = _changes(old, project)
+    assert (errors, delta.is_empty()) == ([], True)
+
+    _, errors = _changes(written_before(text, "scale", -1), project)
+    assert [e.where for e in errors] == ["phases.0.scale"]
+    assert "cannot be edited here" in errors[0].message
+
+    # a W the schema raises past the live one sets the raised number, which
+    # apply accepts, rather than the typed one, which it would refuse
+    project.refinement.set_values({"instrument.profile.w": 0.003})
+    delta, errors = _changes(written_before(td.render(project), "profile.w", 0,
+                                            value="0"), project)
+    assert (errors, delta.values) == ([], {"instrument.profile.w": 1e-8})
+    td.apply(project, delta)
+    assert project.refinement.instrument.profile.w.value == 1e-8
 
 
 def test_a_hold_renders_as_an_annotation_and_refuses_the_at_marker(
@@ -401,6 +497,29 @@ def test_the_plan_renders_as_its_preset_name_and_can_be_swapped(project):
     assert _changes(rendered, project)[0].is_empty()
 
 
+@pytest.mark.parametrize("mode_line, expected", [
+    (None, "profile_only"),          # the project is already Le Bail
+    ("mode lebail", "profile_only"),  # the mode changes in the same edit
+])
+def test_a_preset_is_stored_through_the_projects_mode(tmp_path, pattern_file,
+                                                      mode_line, expected):
+    """A project's plan runs verbatim, so a preset name is stored expanded
+    through the mode, as the GUI's preset route stores it (WP-2102).  Looked
+    up by hand, ``mccusker_default`` in a Le Bail project stored a scale stage
+    the mode force-fixes, and ran it."""
+    start = "rietveld" if mode_line else "lebail"
+    project = _project(tmp_path / "mode.rex", pattern_file, mode=start,
+                       plan="profile_only")
+    text = _edit(td.render(project), "plan", "plan mccusker_default")
+    if mode_line:
+        text = _edit(text, "mode", mode_line)
+    delta, errors = _changes(text, project)
+    assert errors == []
+    td.apply(project, delta)
+    assert project.doc.plan.preset_name() == expected
+    assert f"plan {expected}" in td.render(project)
+
+
 def test_changing_the_preset_and_the_stages_at_once_is_refused(project):
     """Precedence would silently discard the lines the user is looking at."""
     text = td.render(project)
@@ -424,6 +543,44 @@ def test_a_stage_line_carries_its_seeds(project):
     stage = delta.plan["plan"]["stages"][0]
     assert (stage["name"], stage["max_iter"]) == ("seeded", 40)
     assert (stage["seed"], stage["strain_seed"]) == (0.0001, 1e-06)
+
+
+def test_a_stage_line_carries_its_fixes(project):
+    """``fix <globs>`` is a stage's ``turn_off`` (WP-2208): parsed after the
+    frees, rendered back the same way, and a stage may fix without freeing."""
+    text = td.render(project)
+    edited = _edit(text, "stage", "stage locked  free phases.*.cell.*, instrument.*   "
+                                  "fix instrument.profile.*, instrument.zero_shift   "
+                                  "max_iter 40", which=0)
+    delta, errors = _changes(edited, project)
+    assert errors == []
+    stage = delta.plan["plan"]["stages"][0]
+    assert stage["turn_on"] == ["phases.*.cell.*", "instrument.*"]
+    assert stage["turn_off"] == ["instrument.profile.*", "instrument.zero_shift"]
+    assert stage["max_iter"] == 40
+    only = _edit(text, "stage", "stage only  free   fix instrument.profile.*", which=0)
+    delta, errors = _changes(only, project)
+    assert errors == []
+    assert delta.plan["plan"]["stages"][0]["turn_on"] == []
+    empty = _edit(text, "stage", "stage none  free   fix", which=0)
+    assert _changes(empty, project)[1]
+    # the clause may follow a `<key> <number>` pair too
+    late = _edit(text, "stage", "stage late  free phases.*.scale   max_iter 40   "
+                                "fix instrument.zero_shift", which=0)
+    delta, errors = _changes(late, project)
+    assert errors == []
+    stage = delta.plan["plan"]["stages"][0]
+    assert stage["turn_off"] == ["instrument.zero_shift"] and stage["max_iter"] == 40
+    # rendered back after the frees, and absent from a stage that fixes nothing
+    from rietx.schemas.plan import PlanSpec, StageSpec
+
+    spec = PlanSpec(stages=[StageSpec(name="a", turn_on=["phases.*.scale"]),
+                            StageSpec(name="b", turn_on=["phases.*.cell.*"],
+                                      turn_off=["instrument.zero_shift"])])
+    lines = td._render_plan(project.doc.model_copy(update={"plan": spec}))
+    stage_lines = [line for line in lines if line.startswith("stage ")]
+    assert "fix" not in stage_lines[0].split()
+    assert stage_lines[1].split()[3:6] == ["phases.*.cell.*", "fix", "instrument.zero_shift"]
 
 
 def test_the_tolerance_line_is_always_shown_and_switches_the_schedule(project):
@@ -487,6 +644,69 @@ def test_the_passes_line_carries_the_le_bail_cap_and_refuses_nonsense(project):
         assert delta.plan is None, bad
 
 
+def test_the_support_line_carries_the_hold_threshold_and_refuses_nonsense(project):
+    """``phase_support_sigma`` (WP-2002, B1) has a line, or a save through the
+    document would reset a caller's threshold, or a hold switched off, to 3σ.
+    Absent at its default, as ``guard`` and ``passes`` are, so every stored
+    document renders byte for byte as before.  ``none`` is a value here, the
+    hold off, as it is for ``tolerance``."""
+    text = td.render(project)
+    assert not any(ln.startswith("support ") for ln in text.splitlines())
+
+    delta, errors = _changes(_edit(text, "tolerance", "tolerance 1e-06\nsupport none"),
+                             project)
+    assert errors == []
+    assert delta.plan["plan"]["phase_support_sigma"] is None
+
+    delta, errors = _changes(_edit(text, "tolerance", "tolerance 1e-06\nsupport 5"),
+                             project)
+    assert errors == []
+    assert delta.plan["plan"]["phase_support_sigma"] == 5.0
+
+    # rendered once away from the default, naming the field, so a save keeps it
+    for value, shown in ((None, "none"), (5.0, "5")):
+        project.doc.plan = project.doc.plan.model_copy(
+            update={"phase_support_sigma": value})
+        line = next(ln for ln in td.render(project).splitlines()
+                    if ln.startswith("support "))
+        assert line.split()[1] == shown and "phase_support_sigma" in line
+
+    for bad in ("support 0", "support -3", "support inf", "support nan",
+                "support many", "support", "support 3 4"):
+        delta, errors = _changes(
+            _edit(text, "tolerance", f"tolerance 1e-06\n{bad}"), project)
+        assert errors and errors[0].where == "support", bad
+        assert delta.plan is None, bad
+
+
+def test_the_shift_line_carries_the_stop_and_refuses_nonsense(project):
+    """``shift_over_esd_tol`` (WP-2317 R6) has a line, on the ``support``
+    line's rule: absent at its default, so every stored document renders byte
+    for byte as before, and ``none`` a value, the stop on the solver's ftol."""
+    text = td.render(project)
+    assert not any(ln.startswith("shift ") for ln in text.splitlines())
+
+    for typed, stored in (("none", None), ("0.05", 0.05)):
+        delta, errors = _changes(
+            _edit(text, "tolerance", f"tolerance 1e-06\nshift {typed}"), project)
+        assert errors == []
+        assert delta.plan["plan"]["shift_over_esd_tol"] == stored
+
+    for value, shown in ((None, "none"), (0.05, "0.05")):
+        project.doc.plan = project.doc.plan.model_copy(
+            update={"shift_over_esd_tol": value})
+        line = next(ln for ln in td.render(project).splitlines()
+                    if ln.startswith("shift "))
+        assert line.split()[1] == shown and "shift_over_esd_tol" in line
+
+    for bad in ("shift 0", "shift -1", "shift inf", "shift nan", "shift many",
+                "shift", "shift 0.1 0.2"):
+        delta, errors = _changes(
+            _edit(text, "tolerance", f"tolerance 1e-06\n{bad}"), project)
+        assert errors and errors[0].where == "shift", bad
+        assert delta.plan is None, bad
+
+
 def test_a_stage_line_round_trips_every_key_stage_spec_has(project):
     """The keys are derived from ``StageSpec``, so this is the whole set at once.
 
@@ -498,8 +718,8 @@ def test_a_stage_line_round_trips_every_key_stage_spec_has(project):
     """
     from rietx.schemas.plan import StageSpec
 
-    assert set(td.STAGE_KEYS) | {"name", "turn_on"} == set(StageSpec.model_fields)
-    non_default = {"max_iter": 40, "ftol": 1e-06, "lebail_cycles": 5,
+    assert set(td.STAGE_KEYS) | {"name", "turn_on", "turn_off"} == set(StageSpec.model_fields)
+    non_default = {"max_iter": 40, "ftol": 1e-06, "lebail_cycles": 5, "lebail_tol": 0.0,
                    "seed": 0.0001, "strain_seed": 1e-06,
                    "restraint_weight_scale": 25.0, "window_slack_deg": 2.5}
     assert set(non_default) == set(td.STAGE_KEYS), "a key has no value to try"
@@ -654,8 +874,9 @@ def test_a_refusal_raised_by_the_verb_still_gets_a_line_number(session, project)
     most likely to hit came back with ``line: 0``.
     """
     doc = session.textdoc()
-    # an occupancy, whose [0, 1.5] the schema declares (B has had none since WP-1534)
-    bad = _edit(doc["text"], "atoms.0.occ", "  atoms.0.occ   @ 999")
+    # an occupancy below the floor of 0 the schema declares (B has had no bound
+    # since WP-1534, and occ no ceiling since WP-2002)
+    bad = _edit(doc["text"], "atoms.0.occ", "  atoms.0.occ   @ -1")
     with pytest.raises(rx.gui.GuiError) as excinfo:
         session.textdoc_put({"text": bad})
     detail = excinfo.value.details[0]
@@ -761,9 +982,12 @@ def test_the_highlighter_quotes_the_parsers_words():
     # (WP-1027); a new PeakFlag member fails here until rxt.ts restates it
     assert set(words("PEAK_FLAGS")) == set(td._PEAK_FLAG_WORDS)
     # a stage line's keys are `StageSpec`'s own fields, minus the two that are
-    # positional (`stage <name>  free <globs>`), plus the `free` that introduces them
-    stage_keys = set(StageSpec.model_fields) - {"name", "turn_on"}
+    # positional (`stage <name>  free <globs>`), plus the `free` that introduces them;
+    # `turn_off` is its own `fix <globs>` clause (WP-2208), pinned beside them
+    stage_keys = set(StageSpec.model_fields) - {"name", "turn_on", "turn_off"}
     assert set(words("STAGE_WORDS")) == stage_keys | {"free"}
+    fix = re.search(r'export const STAGE_FIX_WORD = "([^"]+)";', text)
+    assert fix and fix.group(1) == td.STAGE_FIX_WORD
     # …and the two properties the plan editor's boxes need of each of them
     # (WP-1208): which take an integer, and which admit an empty box.  Same
     # bargain as the vocabulary above — restated there, pinned from here, so a

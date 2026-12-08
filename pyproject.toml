@@ -17,7 +17,7 @@ name = "rietx"
 # shipped.  The value itself is stamped into every RefinementResult's Provenance
 # and every history node, so a stale one mislabels the provenance of real
 # results, and the release workflow refuses a tag that disagrees with it.
-version = "1.7.0.dev0"
+version = "1.13.0"
 description = "Python-API-first analysis and Rietveld refinement of powder diffraction data"
 readme = "README.md"
 license = "MIT"
@@ -50,37 +50,55 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
     "pydantic>=2.6",
-    "gemmi>=0.6.5",
-    "spglib>=2.4",
-    # The compiled kernel tier (WP-1115): ~2x on a four-phase Cu Kα refinement
-    # and ~1.35x on a synchrotron one, measured on the WP-1111 harness.  It is
-    # *required* rather than an extra because the default install is what a
-    # user is judged by, and the two costs — +157 MB (llvmlite is 137 MB of it,
-    # on a ~124 MB runtime baseline) and the `numpy<2.6` ceiling numba carries
-    # — were both accepted deliberately, on the reading that this runs in
-    # per-project virtual environments.
+    # 0.6.6 is the first gemmi whose SmallStructure has `spacegroup`, which
+    # structure_from_cif reads; under 0.6.5 every call raised AttributeError.
+    # Measured 2026-11-16 (WP-1933, #913): the CIF test files pass on 0.6.6.
+    "gemmi>=0.6.6",
+    # 2.8 corrects the time-reversal flags of UNI 282-284, the three magnetic
+    # groups 2.7.0 could not identify from their own operators (WP-1452).
+    "spglib>=2.8",
+    # The compiled kernel tier (WP-1115, in Rust since WP-1940): ~2x on a
+    # four-phase Cu Kα refinement and ~1.35x on a synchrotron one.  It is one
+    # abi3 wheel per platform, built from kernels/ in this repository.  It is
+    # required with no platform markers, and the crate publishes no sdist, so
+    # pip fails loudly where no wheel exists rather than installing a rietx
+    # that is silently slower.
     #
-    # **An extra could not have expressed the opposite choice.**  Extras only
-    # ever add dependencies; there is no `rietx[slow]` that installs fewer, so
-    # "fast by default, numba-free still possible" cannot be a packaging shape
-    # at all.  It is a *code* shape instead, and `model/compiled.py` is where
-    # it lives: the import is soft and every entry point declines rather than
-    # raising, so `--no-deps`, a constraint file or a distro package that omits
-    # numba still yields a working install running the numpy expressions, and
-    # `RIETX_COMPILED=0` (`_about.COMPILED_ENV`) switches the tier off at
-    # runtime with no reinstall.
+    # The import stays soft: `--no-deps` or a distro package without it still
+    # yields a working install running the numpy expressions, and that install
+    # warns once and says why in `capabilities()`.  `RIETX_COMPILED=0`
+    # (`_about.COMPILED_ENV`) switches the tier off at runtime.
     #
-    # The floor is where numba's wheels first cover *every* interpreter the
-    # `requires-python` above admits: cp314 wheels start at 0.63, cp313 at
-    # 0.61.  A lower floor would resolve fine in practice — pip takes the
-    # newest anyway — and strand a 3.14 user who pinned.  Measured on 0.67.0.
-    "numba>=0.63",
+    # The ceiling is `model.compiled.KERNEL_ABI` + 1, the kernel interface
+    # number.  A major release of the wheel is a breaking interface change.
+    # The floor is `model.compiled.KERNEL_FLOOR`.  A new kernel is a minor
+    # release, and raises it: 1.4 added the structure-solution engine's three.
+    # docs/RELEASING.md § The kernel wheel has the procedure.
+    "rietx-kernels>=1.5,<2",
+    # Required since WP-1545, an extra (`viz`) before it.  A figure is how most
+    # people read a fit, and every tutorial and the landing page draw one, so a
+    # base install that could not was the install people were judged by.  The
+    # cost is ~58 MB with its dependencies (pillow, fonttools, contourpy,
+    # kiwisolver, pyparsing, cycler) against ~124 MB for the rest.
+    # `viz.plots._pyplot` still imports it lazily, so `import rietx` pays
+    # nothing for it.
+    #
+    # The floor is two floors.  On cp314 it is where matplotlib's wheels first
+    # cover the interpreter (3.10.5), so a 3.14 user who pins the floor still
+    # gets a wheel.  Below 3.14 it is 3.10.0, because that is what Google
+    # Colab preinstalls (googlecolab/backend-info, 2026-10-09) and Colab
+    # imports matplotlib at startup: a floor above it makes `%pip install
+    # rietx` upgrade an imported module and ask for a runtime restart before
+    # the tutorial's next cell.  Every plotting, tutorial and example test
+    # passed on 3.10.0.
+    "matplotlib>=3.10; python_version<'3.14'",
+    "matplotlib>=3.10.5; python_version>='3.14'",
 ]
 
 [project.optional-dependencies]
-# matplotlib alone since WP-1461: the interactive page `write_html` writes
-# inlines the uPlot committed under src/rietx/viz/static, so it needs nothing.
-viz = ["matplotlib>=3.8"]
+# Empty since WP-1545, which made matplotlib a dependency, and kept so
+# `pip install 'rietx[viz]'` still works, as `gui` below is.
+viz = []
 # Empty since WP-1462, and kept so `pip install 'rietx[gui]'` still works: the
 # built frontend is committed under src/rietx/gui/static with every library it
 # draws with (uPlot, and the structure viewer's own renderer), so the GUI needs
@@ -96,32 +114,52 @@ jax = ["jax>=0.4.30"]
 torch = ["torch>=2.2"]
 docs = [
     "sphinx>=7.4",
+    # Stays a direct pin: myst-nb asks only for myst-parser>=1, and conf.py's
+    # `myst_*` settings are myst-parser's.
     "myst-parser>=3",
+    # The tutorial notebooks as manual pages (WP-1916), with execution off.
+    "myst-nb>=1.1",
     "sphinxcontrib-bibtex>=2.6",
-    # Part 1's diagrams.  >=2.1 because that is where the extension's own
-    # theme detection reads `body[data-theme]` and re-renders on a
-    # MutationObserver — which is exactly how furo signals its light/dark
-    # toggle, so the diagrams follow the toggle with no custom JS here.
+    # The manual's diagrams.  >=2.1 because that is where the extension's own
+    # theme detection reads `data-theme` and re-renders on a MutationObserver,
+    # which is how the theme signals its light/dark toggle, so the diagrams
+    # follow the toggle with no custom JS here.
     "sphinxcontrib-mermaid>=2.1",
-    # Part 1's installation tabs (WP-1126): one chapter, three operating
+    # The install page's tabs (WP-1126): one chapter, three operating
     # systems, two installers.
     "sphinx-design>=0.6",
-    "furo>=2024.1",
+    # The manual's theme (docs/docs/, WP-1978), chosen over furo in the
+    # WP-1975 spike for its six-tab header, version switcher and dev banner.
+    # The floor is the release the spike was measured on.
+    "pydata-sphinx-theme>=0.23",
+    # The translator behind each page's markdown twin (docs/markdown_twin.py,
+    # WP-1980).  The floor is the release it was written against.  The
+    # subclass reaches the translator's private methods and context classes,
+    # so a minor release is a change to check, not an upgrade to take.
+    "sphinx-markdown-builder>=0.6.11,<0.7",
 ]
+# What executes a notebook headless (WP-1544): the display tests run an
+# object through IPython's own formatter, and the tutorials (WP-1545) are
+# built and checked by executing them.  Not needed to *use* a notebook,
+# which brings its own kernel.
+notebooks = ["ipykernel>=6.29", "nbclient>=0.10", "nbformat>=5.10"]
 dev = [
-    # Two user-facing extras ride along rather than being restated here: docs so
-    # tests/test_manual.py builds the theory manual in the standard suite
-    # instead of importorskip-ing out, viz so the renderers' tests have the
-    # matplotlib they render with, at the floor declared above.
-    "rietx[docs,viz]",
-    "pytest>=8",
+    # Two user-facing extras ride along rather than being restated here: docs
+    # so tests/test_manual.py builds the theory manual in the standard suite
+    # instead of importorskip-ing out, and notebooks so the display tests and
+    # the tutorials meet a real kernel.
+    "rietx[docs,notebooks]",
+    # <9.2 until a pytest-xdist release carries the fix for pytest-xdist#1386:
+    # 9.2.0 moved the node id xdist rewrites to group a case, so every
+    # xdist_group mark is ignored (tests/conftest.py, `_refuse_ungrouped`)
+    "pytest>=8,<9.2",
     # `-n auto --dist loadgroup` is how the suite is meant to be run; the
     # expensive shared fixtures are pinned to a worker by xdist_group marks
     # (tests/conftest.py), so this is not an optional accelerator
     "pytest-xdist>=3.6",
     "hypothesis>=6",
     "ruff",
-    # TEST ORACLE ONLY, for crystallography/magnetic/irreps.py: an independent
+    # TEST ORACLE ONLY, for crystallography/representation/irreps.py: an independent
     # implementation of the small irreps of a little group (Neto's subgroup
     # chain, where ours splits the twisted regular representation).  It is
     # deliberately not a runtime dependency and is never imported outside
@@ -133,7 +171,7 @@ dev = [
 
 [project.urls]
 Homepage = "https://github.com/yue-here/rietx"
-Documentation = "https://rietx.org/manual.html"
+Documentation = "https://rietx.org/docs/"
 
 [project.scripts]
 rietx = "rietx.cli:main"
@@ -169,7 +207,9 @@ exclude = ["**/CLAUDE.md"]
 # imported until capabilities() touched gui.textdoc (caught by the fresh-venv
 # smoke test, 2026-08-16).  /gui/index.html still needs naming beside /gui:
 # its own `!` negation (vite's entry module) outranks the directory exclude.
-exclude = ["/tests", "/gui", "/gui/index.html"]
+# kernels/ is a distribution of its own, rietx-kernels, built from its own tag
+# (WP-1940).
+exclude = ["/tests", "/gui", "/gui/index.html", "/kernels"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

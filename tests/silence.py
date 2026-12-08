@@ -1,0 +1,1445 @@
+"""The test of silence: for a warning code, a fixture where it must fire and one
+where it must stay silent (WP-2037).
+
+The mechanical ground of the generality rule asks this of every flag: "a known
+truth (an injected misfit, a weighed impurity), and the flag fires where the
+fault is and stays silent where it is not" (``docs/milestones/generality.md``
+§ The rule).  A warning costs its reader attention each time it prints, so one
+that fires where nothing is wrong spends that attention for nothing, and one
+that stopped firing at all is green everywhere.  ``SILENCE`` is where each
+code's pair lives, and ``tests/test_silence.py`` runs every pair.  Rust's
+``#[expect]`` is the form.
+
+Two halves, and only one of them fails.  A code whose row in
+``rietx._audit.ROWS`` declares ``response="warning"`` must have a pair, so an
+audit (WP-2004 to 2007) that gives a code that response adds its pair in the
+same change.  Every other code some raise site passes ``level="warning"`` is
+*listed*, never failed: ``python -m tests.silence`` prints the ones still
+without a pair, read off ``docs/reference_pages.diagnostic_index``, the walk
+``tests/test_audit_table.py`` holds the response column to.
+
+**Adding a pair.**  Write two functions of no arguments that call the
+*narrowest* function raising the code (a reader, a guard check, a diagnostics
+builder, never a whole fit where a smaller call reaches the same branch) and
+return what it returns: a list of ``Diagnostic`` or ``GuardFinding``, whose
+``.code`` the test reads.  ``fires`` builds the fault; ``silent`` builds the
+nearest state without it, and may return the findings of several such states,
+since silence is asserted on all of them at once.  Take the fixtures from the
+test that already pins the code where one exists, imported inside the function
+so this module stays cheap to import, and name it in ``source``.  Keep a pair
+under about 2 s: the fast tier grows by its tail (``tests/CLAUDE.md`` § Budgets
+in tests).  A guard finding is passed through ``refine._guard_diagnostics``, so
+the code tested is the one the reader sees.
+
+**A pair verifies; it does not validate.**  Each fixture is built from the
+code's own condition, so it shows the branch fires and stays quiet as
+written.  The mechanical ground's families (real data with a known truth)
+are a separate test, and a pair whose fixtures sit far from the threshold
+says nothing about the threshold.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import importlib.util
+import pathlib
+import sys
+import tempfile
+from collections.abc import Callable, Iterable
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+@dataclasses.dataclass(frozen=True)
+class Pair:
+    """One code's two fixtures, and the test or module they were taken from."""
+
+    fires: Callable[[], Iterable]
+    silent: Callable[[], Iterable]
+    source: str
+
+
+def codes(found: Iterable) -> set[str]:
+    """The codes among ``Diagnostic``s or ``GuardFinding``s."""
+    return {f.code for f in found}
+
+
+# --------------------------------------------------------------- the CIF reader
+
+
+def _read_cif(text: str) -> list:
+    """``structure_from_cif``'s diagnostics for a CIF given as text."""
+    from rietx.crystallography.cif import structure_from_cif
+
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "s.cif"
+        path.write_text(text, encoding="utf-8")
+        structure_from_cif(path, diagnostics=found)
+    return found
+
+
+def _snap_fires() -> list:
+    """The 6e oxygen of a corundum-type oxide 2e-4 off its position, with the
+    file's own multiplicity 6 beside it: the reader moves it there and says so
+    (``cif.py``'s ``_snap_to_stated_multiplicity``)."""
+    from tests.test_cif_stated_columns import FE, MULT, O_ROUNDED, _cif
+
+    return _read_cif(_cif([FE, O_ROUNDED], {MULT: ["4", "6"]}))
+
+
+def _snap_silent() -> list:
+    """The same site printed on its position, and the bundled fluorapatite,
+    whose Ca1 at 0.3333333333 is the file's own rounding of 1/3 (WP-2037's
+    snap floor, ``cif.CIF_PRINTED_ROUNDING``)."""
+    from tests.test_cif_stated_columns import FE, MULT, O_EXACT, _cif
+
+    return (_read_cif(_cif([FE, O_EXACT], {MULT: ["4", "6"]}))
+            + _read_cif((ROOT / "tests" / "data" / "fluorapatite.cif")
+                        .read_text(encoding="utf-8")))
+
+
+def _multiplicity_fires() -> list:
+    """A file stating multiplicity 6 for a site nowhere near a 6e position."""
+    from tests.test_cif_stated_columns import FE, MULT, O_FAR, _cif
+
+    return _read_cif(_cif([FE, O_FAR], {MULT: ["4", "6"]}))
+
+
+def _multiplicity_silent() -> list:
+    """The same general site, stated as the 12 it is."""
+    from tests.test_cif_stated_columns import FE, MULT, O_FAR, _cif
+
+    return _read_cif(_cif([FE, O_FAR], {MULT: ["4", "12"]}))
+
+
+def _twins_fires() -> list:
+    """P6₃/mmc's 6h site (x, 2x, ¼) printed 1e-3 off, beyond the snap."""
+    from tests.test_cif_sites_coincide import _HEX
+
+    return _read_cif(_HEX.format(x="0.828", y="0.657"))
+
+
+def _twins_silent() -> list:
+    """0.1 Å off the position: a real general site, left where it is."""
+    from tests.test_cif_sites_coincide import _HEX
+
+    return _read_cif(_HEX.format(x="0.828", y="0.676"))
+
+
+def _listed_twice_fires() -> list:
+    """Rock salt with the Ni orbit listed a second time as an image of the first."""
+    from tests.test_cif_sites_coincide import _ROCKSALT
+
+    return _read_cif(_ROCKSALT.format(extra="Ni2 Ni 0.5 0.5 0.0001 1\n"))
+
+
+def _listed_twice_silent() -> list:
+    """The same two rows as a refined split, occupancies 0.523 + 0.481."""
+    from tests.test_cif_sites_coincide import _ROCKSALT
+
+    return _read_cif(_ROCKSALT.replace("Ni1 Ni 0 0 0 1", "Ni1 Ni 0 0 0 0.523")
+                     .format(extra="Ni2 Ni 0.5 0.5 0.0001 0.481\n"))
+
+
+def _cell_tie_fires() -> list:
+    """A cubic b printed 5.64101 beside a = 5.641: one value within the file's
+    digits, read as a and said (``cif.py``'s ``_correct_cell_ties``)."""
+    from tests.test_cell_ties import CIF, WITHIN_PRINT
+
+    symbol, printed, _, _ = WITHIN_PRINT[0]
+    return _read_cif(CIF.format(symbol=symbol, **printed))
+
+
+def _cell_tie_silent() -> list:
+    """The same cell printed equal; b printed 5.641 beside a = 5.64101, inside
+    b's own rounding; and b = 5.900, past every band, which the reader leaves
+    for the table to refuse."""
+    from tests.test_cell_ties import CIF, PAST_PRINT, WITHIN_PRINT
+
+    symbol, printed, _, _ = WITHIN_PRINT[0]
+    equal = dict(printed, b=printed["a"])
+    own = dict(printed, a="5.64101", b="5.641")
+    return (_read_cif(CIF.format(symbol=symbol, **equal))
+            + _read_cif(CIF.format(symbol=symbol, **own))
+            + _read_cif(CIF.format(symbol=PAST_PRINT[0][0], **PAST_PRINT[0][1])))
+
+
+# ---------------------------------------------------- the FullProf project reader
+
+
+def _pcr_r_phase(cell: str) -> list:
+    """``to_structure``'s diagnostics for a one-site bare ``R -3 c`` phase."""
+    from rietx.io.projects.fullprof import read_fullprof_pcr, to_structure
+    from tests.test_projects_fullprof import (
+        _PHASE_CELL_CODES,
+        _R_PHASE_ORIGIN_SITE,
+        _pcr,
+        _phase,
+    )
+
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = _pcr(pathlib.Path(tmp), "r.pcr",
+                    _phase(nat=1, sg="R -3 c", atoms=_R_PHASE_ORIGIN_SITE,
+                           cell=cell, cell_codes=_PHASE_CELL_CODES))
+        to_structure(read_fullprof_pcr(path), diagnostics=found)
+    return found
+
+
+def _rhombohedral_axes_fires() -> list:
+    """A rhombohedral cell beside the bare symbol, which FullProf reads hexagonal."""
+    from tests.test_projects_fullprof import _R_PHASE_RHOMBOHEDRAL_CELL
+
+    return _pcr_r_phase(_R_PHASE_RHOMBOHEDRAL_CELL)
+
+
+def _rhombohedral_axes_silent() -> list:
+    """The same lattice on hexagonal axes, the reading FullProf and rietx share."""
+    from tests.test_projects_fullprof import _R_PHASE_HEXAGONAL_CELL
+
+    return _pcr_r_phase(_R_PHASE_HEXAGONAL_CELL)
+
+
+# --------------------------------------------------- the instrument-file readers
+
+
+def _read_prm(text: str, **options) -> list:
+    from rietx.io.instrument_profile import read_gsas_prm
+
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "sets.prm"
+        path.write_text(text, encoding="utf-8")
+        read_gsas_prm(path, diagnostics=found, **options)
+    return found
+
+
+def _profile_set_fires() -> list:
+    """A bank offering two type-3 profile sets, read without naming one."""
+    from tests.test_gsas_prm import _SET3, _prcf_set, _prm
+
+    return _read_prm(_prm() + _prcf_set(2, 3, _SET3))
+
+
+def _profile_set_silent() -> list:
+    """The same file with the set the default would pick named by the caller."""
+    from tests.test_gsas_prm import _SET3, _prcf_set, _prm
+
+    return _read_prm(_prm() + _prcf_set(2, 3, _SET3), profile_set=1)
+
+
+def _instprm_geometry_fires() -> list:
+    """The HB2A neutron ``.instprm``, which states no ``Diff-type``."""
+    from rietx.io.instrument_profile import read_gsas2_instprm
+    from tests.test_gsas2_instprm import HB2A
+
+    found: list = []
+    read_gsas2_instprm(HB2A, diagnostics=found)
+    return found
+
+
+def _instprm_geometry_silent() -> list:
+    """A file that states its geometry, ``Diff-type:Bragg-Brentano``."""
+    from rietx.io.instrument_profile import read_gsas2_instprm
+
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "bb.instprm"
+        path.write_text("#GSAS-II instrument parameter file; do not add/delete items!\n"
+                        "Type:PXC\nLam:1.5405\nDiff-type:Bragg-Brentano\n"
+                        "Gonio. radius:217.5\n", encoding="utf-8")
+        read_gsas2_instprm(path, diagnostics=found)
+    return found
+
+
+# ------------------------------------------------------------- the history reader
+
+
+def _load_log(n_trees: int) -> list:
+    """``RefinementTree.load``'s diagnostics for a log of ``n_trees`` headers."""
+    from rietx.history.tree import RefinementTree
+    from rietx.schemas.history import HistoryRecord, TreeHeader
+
+    line = HistoryRecord(record="header", header=TreeHeader(tree_id="t0")).model_dump_json()
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "fit.jsonl"
+        path.write_text((line + "\n") * n_trees, encoding="utf-8")
+        RefinementTree.load(path, diagnostics=found)
+    return found
+
+
+def _earlier_tree_fires() -> list:
+    """A log an older release doubled: two headers, as a rerun appended them."""
+    return _load_log(2)
+
+
+def _earlier_tree_silent() -> list:
+    """The same log holding one tree."""
+    return _load_log(1)
+
+
+# ------------------------------------------------------- the data-support check
+
+
+def _sampled_diagnostics(step: float, w: float) -> list:
+    """``refine._data_support_diagnostics`` on a LaB6 pattern collected at
+    ``step`` with Caglioti W = ``w``, compiled and never fitted: the sampling
+    measure is model-free, read off the observed channels alone."""
+    from rietx.model.forward import compile_model
+    from rietx.refine import _data_support_diagnostics
+    from tests.test_data_support import _lab6, _sampled
+
+    structure, instrument = _lab6()
+    model = compile_model(structure, instrument, _sampled(step, w), mode="rietveld")
+    return _data_support_diagnostics(None, model)
+
+
+def _undersampled_fires() -> list:
+    """3.2 nominal steps per FWHM, under the five McCusker et al. (1999) ask."""
+    return _sampled_diagnostics(0.005, 2.5e-4)
+
+
+def _undersampled_silent() -> list:
+    """7.9 steps, inside the band, and 31.6, above it: the band's upper end
+    costs beam time and is never flagged."""
+    return _sampled_diagnostics(0.002, 2.5e-4) + _sampled_diagnostics(0.002, 4.0e-3)
+
+
+# ------------------------------------------------------------------- the guards
+
+
+def _guard(**fields) -> list:
+    """The diagnostics a ``GuardReport`` holding ``fields`` renders to."""
+    from rietx.refine import _guard_diagnostics
+    from rietx.strategy.staged import GuardReport
+
+    return _guard_diagnostics(GuardReport(**fields))
+
+
+def _floor_findings(theta: float, lo: float, *, cos: float, active: int | None) -> list:
+    """``bound_findings`` for one width, ``instrument.profile.y`` in [lo, 1],
+    solved to ``theta``.  ``active`` is the LM driver's exact active set (−1 the
+    lower limit, 0 none), and ``None`` the conjunction TRF falls back to."""
+    import numpy as np
+
+    from rietx.strategy.staged import bound_findings
+
+    return bound_findings(
+        (np.array([lo]), np.array([1.0])), ["instrument.profile.y"], np.array([theta]),
+        cos=np.array([cos]), esd=np.array([0.07]),
+        active=None if active is None else np.array([active], dtype=np.int8))
+
+
+def _floor_fires() -> list:
+    """A width the default driver holds on its floor of 0 (WP-1929)."""
+    return _guard(at_bounds=_floor_findings(0.0, 0.0, cos=0.03, active=-1))
+
+
+def _floor_silent() -> list:
+    """The same width at 0 that no limit held: the driver's set empty, and
+    under the conjunction a residual pulling it back inside.  And a width the
+    driver holds on a lower limit of 1e-6, which a caller could widen: that
+    is ``BOUND_HIT``, not a floor."""
+    return _guard(at_bounds=(_floor_findings(0.0, 0.0, cos=0.03, active=0)
+                             + _floor_findings(0.0, 0.0, cos=-0.03, active=None)
+                             + _floor_findings(1e-6, 1e-6, cos=0.03, active=-1)))
+
+
+def _resolution_findings(*, x: float, w: float, free: bool) -> list:
+    """``check_resolution_supported`` on a compiled LaB6 model, never fitted,
+    with Lorentzian X = ``x`` and Gaussian W = ``w``, and U, V, W freed in the
+    table where ``free``."""
+    import numpy as np
+
+    from rietx import Instrument, PatternData
+    from rietx.model.forward import compile_model
+    from rietx.params.vector import ParameterTable
+    from rietx.strategy.staged import GAUSSIAN_RESOLUTION_PATHS, check_resolution_supported
+    from tests.test_schemas import make_lab6
+
+    structure = make_lab6()
+    instrument = Instrument.debye_scherrer(wavelength=0.4139)
+    instrument.profile.x.value, instrument.profile.w.value = x, w
+    tt = np.arange(3.0, 24.0, 0.01)
+    blank = PatternData(two_theta=tt.tolist(), intensity=np.zeros_like(tt).tolist())
+    model = compile_model(structure, instrument, blank, mode="rietveld")
+    table = ParameterTable(structure, instrument)
+    if free:
+        table.set_vary(list(GAUSSIAN_RESOLUTION_PATHS), True)
+    return check_resolution_supported(table, model)
+
+
+def _resolution_fires() -> list:
+    """U, V, W freed on a predominantly Lorentzian pattern (Γ_L > Γ_G at every
+    fitted point), McCusker et al. (1999) § Synchrotron's failure."""
+    return _guard(unsupported_resolution=_resolution_findings(x=0.05, w=1e-4, free=True))
+
+
+def _resolution_silent() -> list:
+    """The same pattern with U, V, W held, which is the paper's remedy, and
+    U, V, W freed where the Gaussian dominates."""
+    return _guard(unsupported_resolution=(
+        _resolution_findings(x=0.05, w=1e-4, free=False)
+        + _resolution_findings(x=0.001, w=1e-3, free=True)))
+
+
+# ------------------------------------------------------------ the site-twin merge
+
+
+def _pbso4():
+    from tests.test_site_twins_merged import DATA, read_gsas2_gpx, to_structure
+    return to_structure(read_gsas2_gpx(DATA / "gsas2_pbso4.gpx"))
+
+
+def _s2_moved(dy: float):
+    from tests.test_site_twins_merged import _moved
+    structure = _pbso4()
+    return structure.model_copy(
+        update={"phases": [_moved(structure.phases[0], "S2", y=dy)]})
+
+
+def _merge_findings(structure) -> list:
+    from rietx.crystallography.twins import merge_site_twins
+    found: list = []
+    merge_site_twins(structure, diagnostics=found)
+    return found
+
+
+def _site_merged_fires():
+    return _merge_findings(_s2_moved(6e-5))
+
+
+def _site_merged_silent():
+    # on the mirror as stored, and a split pair far outside the reach
+    return _merge_findings(_pbso4()) + _merge_findings(_s2_moved(2e-2))
+
+
+def _site_kept_fires():
+    from rietx.schemas import Structure
+    from tests.test_site_twins_merged import _OFF, _PNMA, _phase
+    return _merge_findings(Structure(phases=[_phase(*_PNMA, _OFF, occ=0.5)]))
+
+
+def _site_kept_silent():
+    # a full atom the gate merges, and a half atom already on its position
+    from rietx.schemas import Structure
+    from tests.test_site_twins_merged import _OFF, _ON, _PNMA, _phase
+    return (_merge_findings(Structure(phases=[_phase(*_PNMA, _OFF, occ=1.0)]))
+            + _merge_findings(Structure(phases=[_phase(*_PNMA, _ON, occ=0.5)])))
+
+
+def _multiplicity_kept(y_returned: float) -> list:
+    """The #1088 split pair, fitted general at y = 0.27, returned at ``y_returned``."""
+    from rietx.crystallography.structure_factor import phase_orbit_split
+    from rietx.refine import _multiplicity_kept_diagnostics
+    from rietx.schemas import Structure
+    from tests.test_site_multiplicity_kept import _toy
+    split = [phase_orbit_split(_toy(0.27, occ=0.5))]
+    return _multiplicity_kept_diagnostics(
+        Structure(phases=[_toy(y_returned, occ=0.5)]), split)
+
+
+def _renumbered(y: float, *, hold: bool) -> list:
+    """O5 (Pnma 8d) set to ``y`` with y and z held, as ``set_values`` writes it."""
+    import rietx as rx
+    from tests.test_site_twins_merged import INSTRUMENT, _o5
+    structure = _pbso4()
+    j = _o5(structure.phases[0])
+    site = f"phases.0.atoms.{j}"
+    ref = rx.Refinement(structure, INSTRUMENT, history=False)
+    if hold:
+        ref.hold([f"{site}.dof.1", f"{site}.dof.2"])
+    ref.set_values({f"{site}.dof.1": y - structure.phases[0].atoms[j].y.value})
+    return ref._twin_findings
+
+
+def _dofs_renumbered_fires():
+    return _renumbered(0.25004, hold=True)
+
+
+def _dofs_renumbered_silent():
+    # no constraint to carry, and a move that renumbers nothing
+    return _renumbered(0.25004, hold=False) + _renumbered(0.3, hold=True)
+
+
+def _screen_diagnostics(status: str, net: float | None) -> list:
+    """extinction_diagnostics for a screen that ranked no class, at the
+    given status and background-subtracted reference Rwp.  A stub carries only
+    what the builder reads, so no fit runs."""
+    from types import SimpleNamespace
+
+    from rietx.indexing.diagnostics import extinction_diagnostics
+
+    return extinction_diagnostics(SimpleNamespace(
+        status=status, reference_rwp_net=net, perfect_fit_rwp_net=None,
+        prefit_rwp=None, candidates=[],
+        lattice_group="F m -3 m", system="cubic", centring="F",
+        cell=(5.4311, 5.4311, 5.4311, 90.0, 90.0, 90.0), two_theta_range=(12.1, 60.0)))
+
+
+def _screen_unreliable_fires() -> list:
+    """The gate's own status, with the net Rwp past REFERENCE_NET_RWP_MAX."""
+    return _screen_diagnostics("unreliable", 0.9)
+
+
+def _screen_unreliable_silent() -> list:
+    """A converged screen at a reference fit the gate passes, and a cancelled one."""
+    return (_screen_diagnostics("converged", 0.02)
+            + _screen_diagnostics("cancelled", None))
+
+
+def _net_read(offset: float) -> list:
+    """A pdCIF net column read through ``rx.read_pattern``, a 2000-count peak
+    on a baseline of ``offset`` counts that the file calls background-subtracted."""
+    import numpy as np
+
+    import rietx as rx
+    from tests.test_readers import _write_pdcif
+
+    rng = np.random.default_rng(1806)
+    tt = np.round(np.arange(10.0, 12.0, 0.01), 4)
+    peak = 2000.0 * np.exp(-0.5 * ((tt - 11.0) / 0.03) ** 2)
+    sig = np.sqrt(peak + 100.0)
+    y = peak + offset + rng.normal(0.0, 1.0, tt.size) * sig
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_pdcif(pathlib.Path(tmp) / "net.cif", {
+            "_pd_proc_2theta_corrected": tt.tolist(),
+            "_pd_proc_ls_weight": (1.0 / sig ** 2).tolist(),
+            "_pd_proc_intensity_net": y.tolist()})
+        rx.read_pattern(p, diagnostics=found)
+    return found
+
+
+def _net_background_fires() -> list:
+    """A net column riding 300 counts above zero everywhere."""
+    return _net_read(300.0)
+
+
+def _net_background_silent() -> list:
+    """The same column returning to zero between its peaks, as a subtracted
+    pattern does (``test_readers.py``'s T6)."""
+    return _net_read(0.0)
+
+
+def _weight_read(weights: list[float]) -> list:
+    """A pdCIF with a total column and ``weights`` through ``rx.read_pattern``."""
+    import rietx as rx
+    from tests.test_readers import _TT, _Y, _write_pdcif
+
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _write_pdcif(pathlib.Path(tmp) / "w.cif", {
+            "_pd_proc_2theta_corrected": _TT, "_pd_proc_ls_weight": weights,
+            "_pd_proc_intensity_total": _Y})
+        rx.read_pattern(p, diagnostics=found)
+    return found
+
+
+def _weight_unusable_fires() -> list:
+    """A weight column holding one negative entry."""
+    from tests.test_readers import _W
+
+    return _weight_read([-w if i == 2 else w for i, w in enumerate(_W)])
+
+
+def _weight_unusable_silent() -> list:
+    """The same column, all positive: read as 1/σ²."""
+    from tests.test_readers import _W
+
+    return _weight_read(list(_W))
+
+
+# ------------------------------------------------------------ the series and joint fit
+
+
+def _parametric_range(w_slope: float) -> list:
+    """``multi._parametric_range_diagnostics`` on a three-histogram table whose
+    equation sets Caglioti W = 1e-3 + ``w_slope``·u over the ramp, never fitted
+    (``tests/test_parametric_series.py``'s fixture)."""
+    from rietx.multi import _parametric_range_diagnostics
+    from rietx.params.multi import MultiParameterTable
+    from tests.test_parametric_series import (
+        _coords,
+        _equation,
+        _lab6_instruments,
+        perturbed_inputs,
+    )
+
+    s, _ = perturbed_inputs()
+    mt = MultiParameterTable(s, _lab6_instruments(3), coordinates=_coords(300.0, 400.0, 500.0),
+                             parametric=[_equation(name="w", target="instrument.profile.w")])
+    for t in mt.tables:
+        t.entries[t._paths["vars.w_1"]].value = w_slope
+        t.refresh_ties()
+    return _parametric_range_diagnostics(mt)
+
+
+def _parametric_range_fires() -> list:
+    """A slope that drives W negative at the top of the ramp, under its floor."""
+    return _parametric_range(-2e-3)
+
+
+def _parametric_range_silent() -> list:
+    """The declared start, and a slope that keeps W positive over the ramp."""
+    return _parametric_range(0.0) + _parametric_range(-2e-4)
+
+
+def _not_freed(freed: list[str]) -> list:
+    """``VARIABLE_NOT_FREED``'s two builders, after one stage that freed ``freed``.
+
+    The single fit's: ``vars.B`` sets two Biso by a linear tie and a formula, and
+    ``vars.spare`` sets nothing.  The joint fit's: one declaration whose
+    coefficients are ``vars.b_0`` and ``vars.b_1``."""
+    from types import SimpleNamespace
+
+    import rietx as rx
+    from rietx.multi import _parametric_not_freed_diagnostics
+    from rietx.refine import _variable_not_freed_diagnostics
+    from rietx.schemas.parametric import ParametricCoefficient
+    from rietx.schemas.results import StageResult
+    from tests.test_schemas import make_lab6
+
+    ref = rx.Refinement(make_lab6(), rx.Instrument.bragg_brentano(radiation="CuKa"))
+    ref.add_variable("B", 0.5, vary=True)
+    ref.add_variable("spare", 1.0, vary=True)
+    ref.tie("phases.0.atoms.0.biso", "vars.B")
+    ref.tie("phases.0.atoms.1.biso", expression="2 * B")
+    stage = StageResult(name="s", status="converged", n_iterations=1, cost_initial=1.0,
+                        cost_final=1.0, freed=freed)
+    line = SimpleNamespace(name="b", target="phases.0.atoms.0.biso",
+                           equation=SimpleNamespace(basis="polynomial"))
+    rows = [ParametricCoefficient(equation="b", target=line.target, term=term,
+                                  path=f"vars.b_{j}", value=0.4 * (1 - j), esd=None,
+                                  vary=False, unit=None, reference=None)
+            for j, term in enumerate(("1", "T"))]
+    mtable = SimpleNamespace(parametric=[line], expressions=[])
+    return (_variable_not_freed_diagnostics([stage], ref._working_table())
+            + _parametric_not_freed_diagnostics(mtable, rows, [stage]))
+
+
+def _not_freed_fires() -> list:
+    """No stage freed the variable or the coefficients."""
+    return _not_freed([])
+
+
+def _not_freed_silent() -> list:
+    """A stage freed the variable and both coefficients."""
+    return _not_freed(["vars.B", "vars.b_0", "vars.b_1"])
+
+
+def _width_held(*held: dict[str, list[str]]) -> list:
+    """``INSTRUMENT_WIDTH_HELD``'s builder on a two-stage plan whose stages held the
+    instrument widths ``held`` names, the last entry the answer's stage
+    (``tests/test_width_twin_hold.py``)."""
+    from rietx.refine import _instrument_width_held_diagnostics
+    from rietx.schemas.results import StageResult
+
+    stages = [StageResult(name=f"s{k}", status="converged", n_iterations=1,
+                          cost_initial=1.0, cost_final=1.0,
+                          freed=["instrument.profile.y"] if not beside else [],
+                          width_twins_held=beside)
+              for k, beside in enumerate(held)]
+    return _instrument_width_held_diagnostics(stages)
+
+
+def _width_held_fires() -> list:
+    """The last stage held Y against a free Lorentzian strain."""
+    return _width_held({}, {"instrument.profile.y": ["phases.0.lor_strain"]})
+
+
+def _width_held_silent() -> list:
+    """No stage held a width; an earlier stage held one and the last did not;
+    a result stored before the field."""
+    return (_width_held({}, {})
+            + _width_held({"instrument.profile.y": ["phases.0.lor_strain"]}, {})
+            + _width_held({}, None))
+
+
+def _reseed(**escalation) -> list:
+    """``SEQUENTIAL_RESEED``'s builder on one synthetic converged entry,
+    escalated as ``escalation`` says."""
+    from rietx.schemas.results import Statistics
+    from rietx.schemas.sequential import SeriesEntry
+    from rietx.sequential import _reseed_diagnostics
+
+    entry = SeriesEntry(
+        index=3, label="p3", x=3.0, status="converged",
+        statistics=Statistics(rwp=0.10, rp=0.08, rexp=0.09, chi2=1.2, gof=1.1,
+                              n_points=100, n_free_parameters=5), **escalation)
+    return _reseed_diagnostics(entry)
+
+
+def _reseed_fires() -> list:
+    """The warm rungs diverged and the cold rung was kept."""
+    return _reseed(rung="cold", reseeded=True, rwp_warm=0.6,
+                   rungs_tried=["warm", "warm_staged", "cold"])
+
+
+def _reseed_silent() -> list:
+    """Fitted first time, and escalated to a warm rung that was kept: the chain
+    is unbroken in both."""
+    return (_reseed(rung="warm", rungs_tried=["warm"])
+            + _reseed(rung="warm_staged", rwp_warm=0.6,
+                      rungs_tried=["warm", "warm_staged"]))
+
+
+def _path_chains(missing: int | None = None):
+    """Two one-path chains over three patterns, the backward one lacking the
+    pattern ``missing`` when it is given."""
+    from rietx.schemas.results import RefinedParameter
+    from rietx.schemas.sequential import SeriesEntry, SeriesResult
+
+    def chain(skip):
+        return SeriesResult(entries=[
+            SeriesEntry(index=k, label=f"p{k}", parameters=[RefinedParameter(
+                path="phases.0.cell.a", value=4.156 + 1e-4 * k, stderr=1e-5)])
+            for k in range(3) if k != skip])
+
+    return chain(None), chain(missing)
+
+
+def _path_not_run_fires() -> list:
+    """The comparison never ran: the builder ``fit`` calls for each way it
+    cannot (a cancel on either chain, a backward chain that raised)."""
+    from rietx.sequential import _path_check_not_run
+
+    return [_path_check_not_run("the backward chain was cancelled on pattern 2 (p2)")]
+
+
+def _path_not_run_silent() -> list:
+    """The comparison ran, on the whole series and on part of it: what it
+    reports is coverage at ``info``, never the warning."""
+    from rietx.sequential import _direction_gaps
+
+    whole = _direction_gaps(*_path_chains())[1]
+    part = _direction_gaps(*_path_chains(missing=1))[1]
+    return whole + part
+
+
+def _unrecovered(status: str, *codes: str) -> list:
+    """``SEQUENTIAL_UNRECOVERED``'s builder on one synthetic entry kept after
+    every rung, ending ``status`` and carrying each of ``codes`` at the level
+    ``MODEL_FAR_FROM_DATA`` really has (``error``) or, for a ``code`` spelled
+    ``warning:CODE``, at warning."""
+    from rietx.schemas.common import Diagnostic
+    from rietx.schemas.results import Statistics
+    from rietx.schemas.sequential import SeriesEntry
+    from rietx.sequential import _unrecovered_diagnostics
+
+    rows = []
+    for code in codes:
+        level, _, name = code.rpartition(":")
+        rows.append(Diagnostic(level=level or "error", code=name, where=[],
+                               message=""))
+    entry = SeriesEntry(
+        index=3, label="p3", x=3.0, status=status, rung="warm",
+        rungs_tried=["warm", "warm_staged", "cold"], diagnostics=rows,
+        statistics=Statistics(rwp=0.97, rp=0.9, rexp=0.04, chi2=1.2, gof=24.0,
+                              n_points=100, n_free_parameters=5))
+    return _unrecovered_diagnostics(entry)
+
+
+def _unrecovered_fires() -> list:
+    """Kept after every rung: diverged, or converged under an error-level
+    code (WP-2003, C2 q5)."""
+    return (_unrecovered("diverged")
+            + _unrecovered("converged", "MODEL_FAR_FROM_DATA"))
+
+
+def _unrecovered_silent() -> list:
+    """Converged after the ladder with only warnings, and ``max_iter`` with
+    none: neither is a rejected fit."""
+    return (_unrecovered("converged", "warning:FLOOR_HIT")
+            + _unrecovered("max_iter"))
+
+
+def _short_series(*, cancel_after_first: bool) -> list:
+    """Two cheap patterns of ``tests/test_sequential.py``'s ramp, the chain
+    cancelled once the first pattern's fit ends where ``cancel_after_first``,
+    and otherwise carrying a token nobody sets (a recorded fit's shape)."""
+    from rietx.optimize.cancel import CancelToken
+    from rietx.sequential import SequentialRefinement
+    from tests.test_sequential import _CHEAP, A0, RAMP, _simulate, _start_models
+
+    patterns = [_simulate(A0 * (1 + RAMP * i), seed=700 + i) for i in range(2)]
+    structure, ins = _start_models()
+    token = CancelToken()
+
+    def watch(event):
+        if (cancel_after_first and event["kind"] == "fit_end"
+                and event["data"]["series_index"] == 0):
+            token.cancel()
+
+    series = SequentialRefinement(structure, ins).fit(
+        patterns, plan=_CHEAP, events=watch, cancel=token)
+    return series.diagnostics
+
+
+def _cancelled_fires() -> list:
+    """The chain stopped after one of two patterns."""
+    return _short_series(cancel_after_first=True)
+
+
+def _cancelled_silent() -> list:
+    """The same chain run to completion with its token unset."""
+    return _short_series(cancel_after_first=False)
+
+
+def _failed_series(fails) -> list:
+    """Three patterns of ``tests/test_series_error_policy.py``'s chain, its
+    middle pattern raising on the fits ``fails(n)`` selects (``n`` counting that
+    pattern's fits from 1 across rungs), every other fit run for real."""
+    import sys
+    from unittest import mock
+
+    import rietx.refine  # noqa: F401  (registers the module; see that test's fixture)
+    from tests.test_refine_synthetic import TRUE_A
+    from tests.test_series_error_policy import _make_pattern, _series
+
+    patterns = [_make_pattern(TRUE_A + 0.0003 * i, noise_seed=100 + i) for i in range(3)]
+    refine_mod = sys.modules["rietx.refine"]
+    orig_fit = refine_mod.Refinement.fit
+    calls = {"n": 0}
+
+    def patched_fit(self, data, *args, **kwargs):
+        if data is patterns[1]:
+            calls["n"] += 1
+            if fails(calls["n"]):
+                raise ValueError("a stand-in for issue #224's refused enumeration")
+        return orig_fit(self, data, *args, **kwargs)
+
+    with mock.patch.object(refine_mod.Refinement, "fit", patched_fit):
+        return _series().fit(patterns, on_error="carry").diagnostics
+
+
+def _pattern_failed_fires() -> list:
+    """Every rung of the middle pattern raised."""
+    return _failed_series(lambda n: True)
+
+
+def _pattern_failed_silent() -> list:
+    """Its warm rungs raised and the cold rung rescued it: a raise the ladder
+    recovered is ``SEQUENTIAL_RESEED``'s, not a failed pattern."""
+    return _failed_series(lambda n: n <= 2)
+
+
+def _windows_stale(axial_to: float | None) -> list:
+    """The synthetic LaB₆ compiled at ``axial_sl`` 0.03, then measured at
+    ``axial_to`` (``None``: where it compiled), through the record."""
+    from rietx.model.forward import WINDOW_AREA_TOL, compile_model, window_loss
+    from rietx.params.vector import ParameterTable
+    from rietx.refine import _window_loss_diagnostics
+    from rietx.schemas.results import StageResult
+    from tests.test_refine_synthetic import perturbed_models, synthesize
+
+    structure, ins = perturbed_models()
+    ins.geometry.axial_sl.value = ins.geometry.axial_hl.value = 0.03
+    model = compile_model(structure, ins, synthesize(),
+                          window_area_tol=WINDOW_AREA_TOL, moving_paths=set())
+    t = ParameterTable(structure, ins)
+    if axial_to is not None:
+        t.entries[t._paths["instrument.geometry.axial_sl"]].value = axial_to
+        t.refresh_ties()
+    loss = window_loss(model, t.decode(t.x0()))
+    return _window_loss_diagnostics([StageResult(
+        name="s", status="converged", n_iterations=1, cost_initial=1.0,
+        cost_final=1.0, window_loss=loss)])
+
+
+def _lebail_cap(*settled: bool | None) -> list:
+    """``refine._lebail_cap_diagnostics`` on stages whose last partitions read
+    ``settled``, in order."""
+    from rietx.refine import _lebail_cap_diagnostics
+    from rietx.schemas.results import StageResult
+
+    return _lebail_cap_diagnostics([StageResult(
+        name="s", status="converged", n_iterations=1, cost_initial=1.0, cost_final=1.0,
+        lebail_cycles_run=[5, 5], lebail_settled=reading) for reading in settled])
+
+
+def _lebail_settled_or_unasked() -> list:
+    """Every state near the fault: settled, a fixed count, no stage at all, and
+    a cap on an earlier stage, whose intensities the next solve moves."""
+    return [*_lebail_cap(True), *_lebail_cap(None), *_lebail_cap(), *_lebail_cap(False, True)]
+
+
+def _held_moment(plan: str, *, moment: bool = True) -> list:
+    """``refine._held_moment_diagnostics`` on the #1081 synthetic child's
+    start (moment 3.6 against 3.0 μ_B), read off the table before any stage,
+    as ``fit`` reads it; ``moment=False`` drops every moment block."""
+    from rietx import Instrument, Structure
+    from rietx.params.vector import ParameterTable
+    from rietx.refine import _held_moment_diagnostics
+    from rietx.strategy.staged import resolve_plan
+    from tests.test_magnetic_structural_preset import _start
+
+    phase = _start()
+    if not moment:
+        for atom in phase.atoms:
+            atom.moment = None
+        phase.magnetic_symmetry = None
+    structure = Structure(phases=[phase])
+    table = ParameterTable(
+        structure, Instrument.constant_wavelength_neutron(1.54, fwhm_deg=0.35))
+    return _held_moment_diagnostics(resolve_plan(plan, "rietveld"), table,
+                                    structure, "rietveld")
+
+
+def _stale_structure(*, drift: bool):
+    """The carbons of ``tests/test_planarity_restraints.py`` with the bond
+    C1-C2 left out of the pair list, and the phase as the run started.
+    ``drift`` walks C5 from 4.0 to 2.5 A of C3, past r0 from outside the
+    list; without it C5 moves to 3.9 A, still outside, so the search runs and
+    the bond the caller left out is all it could name."""
+    from rietx.schemas.common import Parameter
+    from rietx.schemas.structure import Structure
+    from tests.test_planarity_restraints import _bonded_c
+
+    start = _bonded_c(False).phases[0]
+    ph = start.model_copy(update={"atoms": [
+        *start.atoms[:4],
+        start.atoms[4].model_copy(update={
+            "y": Parameter(value=0.70 + (2.5 if drift else 3.9) / 12)})]})
+    return Structure(phases=[ph]), [start]
+
+
+def _body_unchecked_fires() -> list:
+    """A chain body whose two torsions folded N1 onto O6 (1.50 A under a
+    3.0 A minimum) while the anti-bump list held no row inside the body."""
+    from rietx.refine import _body_contacts_unchecked_diagnostics
+    from tests.test_one_sided_restraints import _chain_run
+
+    return _body_contacts_unchecked_diagnostics(*_chain_run(-120.0, -120.0))
+
+
+def _body_unchecked_silent() -> list:
+    """The same chain with its torsions where they started, and the folded
+    chain in a phase the run did not search (no anti-bump row at its start)."""
+    from rietx.refine import _body_contacts_unchecked_diagnostics
+    from tests.test_one_sided_restraints import _chain_run
+
+    folded, _ = _chain_run(-120.0, -120.0)
+    return (_body_contacts_unchecked_diagnostics(*_chain_run(0.0, 0.0))
+            + _body_contacts_unchecked_diagnostics(folded, [None]))
+
+
+def _stale_fires() -> list:
+    """A contact that was outside r0 at the start and came inside it with no
+    row restraining it."""
+    from rietx.refine import _restraint_pairs_stale_diagnostics
+
+    return _restraint_pairs_stale_diagnostics(*_stale_structure(drift=True))
+
+
+def _stale_silent() -> list:
+    """The same list where C5 moved but stayed outside r0: the bond the caller
+    left out is inside r0 from the start, and is theirs."""
+    from rietx.refine import _restraint_pairs_stale_diagnostics
+
+    return _restraint_pairs_stale_diagnostics(*_stale_structure(drift=False))
+
+
+
+def _read_text_pattern(name: str, text: str) -> list:
+    """``read_pattern``'s diagnostics for a text file, whether or not it is
+    refused: the refusal appends its record before it raises."""
+    from rietx.io.formats import TotalScatteringRefused
+    from rietx.io.readers import read_pattern
+
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / name
+        path.write_text(text, encoding="utf-8")
+        try:
+            read_pattern(path, diagnostics=found)
+        except TotalScatteringRefused:
+            pass
+    return found
+
+
+_TS_ROWS = "".join(f"{10.0 + 0.02 * i:.2f} {500 + i % 7}\n" for i in range(60))
+
+
+def _total_scattering_fires() -> list:
+    """Issue #192's case: one ``#L`` line labelling r against G(r)."""
+    return _read_text_pattern("small.dat", "#L r(A) G(r)\n" + _TS_ROWS)
+
+
+def _total_scattering_silent() -> list:
+    """The same rows labelled 2θ by a SPEC ``#L`` line, and a ``.xy`` whose
+    comment only mentions G(r): both are diffraction scans."""
+    return (_read_text_pattern("spec.dat", "#L 2Theta  Detector\n" + _TS_ROWS)
+            + _read_text_pattern("scan.xy", "# compare with the G(r) later\n" + _TS_ROWS))
+
+
+def _stage_solve(*, nan_column: bool) -> list:
+    """``STAGE_NOT_FINITE`` for one solve of the one-column cell of
+    ``tests/test_issue_283_cell_bounds.py``.  ``nan_column`` makes every
+    Jacobian after the first hold a NaN column, the case the nudged P 1 Le
+    Bail fit reached (``tests/test_non_finite_stage.py``); without it the same
+    solve runs to its end."""
+    import numpy as np
+    import pytest
+
+    import rietx.optimize.least_squares as lsq
+    from rietx.refine import _non_finite_diagnostic
+    from tests.test_issue_283_cell_bounds import (
+        _compile_alpha_only,
+        _rhombohedral_boundary_cell,
+    )
+
+    structure = _rhombohedral_boundary_cell()
+    structure.phases[0].cell.alpha.value = 119.0
+    model, table = _compile_alpha_only(structure)
+    real = lsq._jacobian_for
+
+    def factory(*args, **kwargs):
+        inner = real(*args, **kwargs)
+        calls = [0]
+
+        def jac(theta):
+            j = np.array(inner(theta), dtype=np.float64)
+            calls[0] += 1
+            if calls[0] > 1:
+                j[:, 0] = np.nan
+            return j
+        return jac
+
+    with pytest.MonkeyPatch.context() as mp:
+        if nan_column:
+            mp.setattr(lsq, "_jacobian_for", factory)
+        outcome = lsq.run_least_squares(model, table, max_iter=5)
+    found = _non_finite_diagnostic("cell", outcome)
+    return [] if found is None else [found]
+
+
+def _site_glob(*turn_ons: list[str]) -> list:
+    """``STAGE_PATH_NOT_FREE``'s site arm on LaB6 (``perturbed_models``), one
+    stage per ``turn_on``.  La on 1a has no ``dof`` rows, so its ``dof.*``
+    frees nothing (issue #896); B's ``dof.*`` frees its one row, a wildcard
+    index is WP-1414's healthy miss, and a ``biso`` answers the ``adp.*``
+    beside it."""
+    from rietx.params.vector import ParameterTable
+    from rietx.refine import _site_glob_diagnostics
+    from rietx.strategy.staged import Stage
+    from tests.test_refine_synthetic import perturbed_models
+
+    table = ParameterTable(*perturbed_models())
+    stages = [Stage(f"s{i}", ["phases.*.scale", *turn_on])
+              for i, turn_on in enumerate(turn_ons)]
+    return _site_glob_diagnostics(stages, table, {})
+
+
+def _moduli(*rows: tuple[float, float | None]) -> list:
+    """``moment_unsupported_diagnostics`` over free moduli of (value, esd)."""
+    from rietx.report.magnetic import moment_unsupported_diagnostics
+    from rietx.schemas.results import RefinedParameter
+
+    return moment_unsupported_diagnostics([
+        RefinedParameter(path=f"phases.0.atoms.{i}.moment.dof0", value=value,
+                         stderr=esd, vary=True)
+        for i, (value, esd) in enumerate(rows)])
+
+
+def _unsupported_fires() -> list:
+    """#1075's repro 2 on its dead column, and a moment inside 3 esd (WP-2060)."""
+    return _moduli((-8.5e-8, 1.7e4)) + _moduli((0.5, 0.2))
+
+
+def _unsupported_silent() -> list:
+    """A moment at 35 esd (Cr2WO6 at 4 K's ratio), a held one with no esd, and
+    a non-moment row at 0."""
+    from rietx.report.magnetic import moment_unsupported_diagnostics
+    from rietx.schemas.results import RefinedParameter
+
+    return (_moduli((2.45, 0.07), (3.5, None))
+            + moment_unsupported_diagnostics([RefinedParameter(
+                path="phases.0.gauss_size", value=0.0, stderr=1.0, vary=True)]))
+
+
+# ------------------------------------------------------------ the restraint compile
+
+
+def _restraint_compile(*restraints) -> list:
+    """``RESTRAINT_ON_FIXED_BODY_GEOMETRY`` from ``resolve_phase_restraints``
+    on the bodies of ``tests/test_restraint_body_refusal.py``, one restraint
+    at a time: the warning arrives with the compiled restraints."""
+    from rietx.crystallography.structure_factor import compile_phase_sites
+    from rietx.model.restraints import resolve_phase_restraints
+    from tests.test_restraint_body_refusal import _phase
+
+    found: list = []
+    for r in restraints:
+        phase = _phase([r])
+        resolve_phase_restraints(phase, 0, compile_phase_sites(phase),
+                                 phase.cell.lengths_angles(), found)
+    return found
+
+
+def _fixed_body_fires() -> list:
+    """A bond inside a body with no torsion, and one no declared torsion splits."""
+    from rietx.schemas.structure import BondRestraint
+    from tests.test_restraint_body_refusal import _index
+
+    return _restraint_compile(
+        BondRestraint(atom_i=_index("T0"), atom_j=_index("T1"), target=1.2, sigma=0.01),
+        BondRestraint(atom_i=_index("K0"), atom_j=_index("K1"), target=1.5, sigma=0.01))
+
+
+def _fixed_body_silent() -> list:
+    """A bond a torsion splits, one to a free atom, one across two bodies and
+    one between two copies of the body."""
+    from rietx.schemas.structure import BondRestraint
+    from tests.test_restraint_body_refusal import _index
+
+    return _restraint_compile(
+        BondRestraint(atom_i=_index("K0"), atom_j=_index("K3"), target=3.0, sigma=0.01),
+        BondRestraint(atom_i=_index("Li"), atom_j=_index("K0"), target=3.0, sigma=0.1),
+        BondRestraint(atom_i=_index("K0"), atom_j=_index("T0"), target=3.0, sigma=0.1),
+        BondRestraint(atom_i=_index("K0"), atom_j=_index("K1"), target=8.0, sigma=0.1,
+                      op_index=0, translation=(1, 0, 0)))
+
+
+def _sigma_xye(sigma: list[float], **options) -> list:
+    """Twelve points of an ``.xye`` whose σ column is ``sigma``, read."""
+    from rietx.io.readers import read_pattern
+    from tests.test_readers import write_xy
+
+    tt = [10.0 + 0.02 * i for i in range(12)]
+    y = [500.0 + i % 7 for i in range(12)]
+    found: list = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = write_xy(pathlib.Path(tmp) / "s.xye", tt, y, sigma)
+        read_pattern(path, diagnostics=found, **options)
+    return found
+
+
+_SIGMA_OK = [22.0 + i % 3 for i in range(12)]
+
+
+def _sigma_nonpositive_fires() -> list:
+    """One σ = 0 and one σ = −1 in an otherwise measured column."""
+    return _sigma_xye([0.0 if i == 5 else (-1.0 if i == 7 else v)
+                       for i, v in enumerate(_SIGMA_OK)])
+
+
+def _sigma_nonpositive_silent() -> list:
+    """Every σ positive; and the same σ ≤ 0 points read with the option that
+    keeps them, which the caller asked for by name."""
+    return (_sigma_xye(_SIGMA_OK)
+            + _sigma_xye([0.0 if i == 5 else v for i, v in enumerate(_SIGMA_OK)],
+                         nonpositive_sigma="poisson"))
+
+
+def _pcr_limits(*limits: str) -> list:
+    """The ``.pcr`` flags fixture with the given LINE-47 limits, built."""
+    from rietx.io.projects.fullprof import read_fullprof_pcr, to_structure
+    from tests.test_projects_fullprof import _RANGE
+    from tests.test_projects_fullprof_flags import _file, _limit
+
+    found: list = []
+    for i, limit in enumerate(limits):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _file(pathlib.Path(tmp), f"l{i}.pcr", nre=1, trailing=_limit(*limit) + _RANGE)
+            to_structure(read_fullprof_pcr(path), diagnostics=found)
+    return found
+
+
+def _binding_limit_fires() -> list:
+    """The phase scale is 5.0, on its limit's upper end; a scale never maps."""
+    return _pcr_limits((7, 1.0, 5.0))
+
+
+def _binding_limit_silent() -> list:
+    """The same scale inside its limit (info), and cell a = 5.0 on a limit
+    that maps, so it is applied rather than reported."""
+    return _pcr_limits((7, 1.0, 10.0), (5, 4.9, 5.0))
+
+
+# ------------------------------------------------------------ peak equations
+
+
+def _peak_width(q: float) -> list:
+    """The width guard on brucite whose Gaussian variance equation is
+    ``q/cos(theta)^2`` beside a positive Lorentzian one, through the reader's
+    converter."""
+    from rietx.strategy.staged import check_peak_width_positive
+    from tests.test_peak_equations import _compiled, _eq, _instrument
+    from tests.test_stephens import brucite
+
+    phase = brucite(peak_equations=[
+        _eq("gauss_fwhm_squared", "q/cos(theta)^2", q=q),
+        _eq("lor_fwhm", "y*tan(theta)", y=0.02)])
+    model, table = _compiled([phase], _instrument())
+    return _guard(nonpositive_peak_width=check_peak_width_positive(table, model))
+
+
+def _peak_width_fires() -> list:
+    """A negative variance term larger than the instrument's own Γ_G²."""
+    return _peak_width(-0.01)
+
+
+def _peak_width_silent() -> list:
+    """A negative term the instrument's width still covers, and a positive one."""
+    return _peak_width(-2e-4) + _peak_width(2e-3)
+
+
+def _peak_eq_shared(mo: bool, per_histogram: list,
+                    expression: str = "w*tan(theta)") -> list:
+    """The sharing note for brucite's ``expression`` over a Cu pattern and a
+    second pattern, at Mo Kα or at Cu again."""
+    from rietx.params.multi import SharingMap
+    from tests.test_peak_equations import (
+        _eq,
+        _instrument,
+        _mo,
+        _shared_across_wavelengths,
+    )
+
+    cu = _instrument()
+    other = _mo(cu) if mo else cu.model_copy(deep=True)
+    return _shared_across_wavelengths(
+        [_eq("lor_fwhm", expression, w=0.02)], [cu, other],
+        sharing=SharingMap(per_histogram=per_histogram))
+
+
+def _peak_eq_shared_fires() -> list:
+    """One shared coefficient across Cu and Mo patterns."""
+    return _peak_eq_shared(True, [])
+
+
+def _peak_eq_shared_silent() -> list:
+    """Two Cu patterns sharing it, Cu and Mo patterns each with its own, and
+    Cu and Mo patterns sharing it in an equation that reads ``wavelength``."""
+    return (_peak_eq_shared(False, [])
+            + _peak_eq_shared(True, ["phases.*.peak_equations.*"])
+            + _peak_eq_shared(True, [], "w*wavelength/cos(theta)"))
+
+
+def _qpa_factor(p: float, unmeasured: list) -> list:
+    """The QPA note for brucite carrying ``if(l == 0, 1, p)`` beside rocksalt."""
+    from rietx.refine import _qpa_intensity_factor_diagnostics
+    from rietx.schemas.structure import Structure
+    from tests.test_peak_equations import _compiled, _eq, _instrument, _rocksalt
+    from tests.test_stephens import brucite
+
+    phases = [brucite(peak_equations=[_eq("intensity_factor", "if(l == 0, 1, p)", p=p)]),
+              _rocksalt()]
+    phases[1].scale.value = 1e-3
+    model, table = _compiled(phases, _instrument())
+    values = table.decode(table.x0())
+    return _qpa_intensity_factor_diagnostics(Structure(phases=phases), values, model,
+                                             unmeasured, lambda path: path)
+
+
+def _qpa_factor_fires() -> list:
+    """Two measured phases, one with a factor from 0.7 to 1."""
+    return _qpa_factor(0.7, [])
+
+
+def _qpa_factor_silent() -> list:
+    """The same factor with the other phase unmeasured, whose fraction is 1
+    whatever the factor."""
+    return _qpa_factor(0.7, [1])
+
+
+# ------------------------------------------------------------ a nested comparison
+
+
+def _comparison(status_r: str, status_f: str, cost_r: float, cost_f: float) -> list:
+    """``COMPARISON_UNCONVERGED`` on a nested pair, as ``compare_freed``,
+    ``predict_then_verify`` and ``rigid_body_misfit`` build it: the ordering
+    read off each fit's last ``cost_final``, then the diagnostic.  Stub
+    results stand in for the two fits, which take seconds each in
+    ``tests/test_compare_freed.py``'s #1685 fixture."""
+    from types import SimpleNamespace as NS
+
+    from rietx.report.layer2 import _chi2_ordered, _comparison_unconverged
+
+    def fit(status, cost):
+        return NS(status=status, stages=[NS(cost_final=cost)])
+
+    restricted, full = fit(status_r, cost_r), fit(status_f, cost_f)
+    found = _comparison_unconverged(
+        restricted.status, full.status, cost_r, cost_f,
+        _chi2_ordered(restricted, full), where=["phases.0.atoms.0.biso"])
+    return [] if found is None else [found]
+
+
+def _comparison_fires() -> list:
+    """#1685's budget stop, 4365 above the restricted cost; a converged
+    fuller fit just past the margin of 2; a short restricted fit."""
+    return (_comparison("converged", "max_iter", 5886.2, 10251.4)
+            + _comparison("converged", "converged", 5886.2, 5888.201)
+            + _comparison("max_iter", "converged", 5886.2, 5800.0))
+
+
+def _comparison_silent() -> list:
+    """Both converged: the fuller fit below, level, or just inside the margin."""
+    return (_comparison("converged", "converged", 5886.2, 5622.1)
+            + _comparison("converged", "converged", 5886.2, 5886.2)
+            + _comparison("converged", "converged", 5886.2, 5888.199))
+
+
+SILENCE: dict[str, Pair] = {
+    "CIF_CELL_TIE_CORRECTED": Pair(
+        _cell_tie_fires, _cell_tie_silent, "tests/test_cell_ties.py"),
+    "CIF_SITE_LISTED_TWICE": Pair(
+        _listed_twice_fires, _listed_twice_silent, "tests/test_cif_sites_coincide.py"),
+    "CIF_SITE_MULTIPLICITY_DISAGREES": Pair(
+        _multiplicity_fires, _multiplicity_silent, "tests/test_cif_stated_columns.py"),
+    "CIF_SITE_TWINS_MERGED": Pair(
+        _twins_fires, _twins_silent, "tests/test_cif_sites_coincide.py"),
+    "COMPARISON_UNCONVERGED": Pair(
+        _comparison_fires, _comparison_silent,
+        "tests/test_compare_freed.py (stub fits: the #1685 pair's fits take seconds)"),
+    "EXTINCTION_SCREEN_UNRELIABLE": Pair(
+        _screen_unreliable_fires, _screen_unreliable_silent,
+        "tests/test_extinction_gate.py (stub screens: the gate's fits are 20 s each)"),
+    "FLOOR_HIT": Pair(
+        _floor_fires, _floor_silent, "tests/test_bound_hit_at_convergence.py"),
+    "FULLPROF_RHOMBOHEDRAL_AXES_ASSUMED": Pair(
+        _rhombohedral_axes_fires, _rhombohedral_axes_silent,
+        "tests/test_projects_fullprof.py"),
+    "FULLPROF_BINDING_LIMIT_NOT_APPLIED": Pair(
+        _binding_limit_fires, _binding_limit_silent, "tests/test_projects_fullprof_flags.py"),
+    "GSAS2_INSTPRM_GEOMETRY_ASSUMED": Pair(
+        _instprm_geometry_fires, _instprm_geometry_silent, "tests/test_gsas2_instprm.py"),
+    "GSAS_PRM_PROFILE_SET_DEFAULTED": Pair(
+        _profile_set_fires, _profile_set_silent, "tests/test_gsas_prm.py"),
+    "HISTORY_EARLIER_TREE_SKIPPED": Pair(
+        _earlier_tree_fires, _earlier_tree_silent, "tests/test_history.py"),
+    "LEBAIL_CYCLES_AT_CAP": Pair(
+        functools.partial(_lebail_cap, False), _lebail_settled_or_unasked,
+        "tests/test_lebail_cycles.py"),
+    "MOMENT_UNSUPPORTED": Pair(
+        _unsupported_fires, _unsupported_silent, "tests/test_modulus_interval.py"),
+    "PARAMETRIC_OUT_OF_RANGE": Pair(
+        _parametric_range_fires, _parametric_range_silent, "tests/test_parametric_series.py"),
+    "VARIABLE_NOT_FREED": Pair(
+        _not_freed_fires, _not_freed_silent,
+        "tests/test_tie_expression.py, tests/test_parametric_expression.py"),
+    "INSTRUMENT_WIDTH_HELD": Pair(
+        _width_held_fires, _width_held_silent, "tests/test_width_twin_hold.py"),
+    "PATTERN_NET_HAS_BACKGROUND": Pair(
+        _net_background_fires, _net_background_silent, "tests/test_readers.py"),
+    "PATTERN_SIGMA_NONPOSITIVE": Pair(
+        _sigma_nonpositive_fires, _sigma_nonpositive_silent,
+        "tests/test_readers_robust.py"),
+    "PATTERN_TOTAL_SCATTERING": Pair(
+        _total_scattering_fires, _total_scattering_silent, "tests/test_readers.py"),
+    "PATTERN_UNDERSAMPLED": Pair(
+        _undersampled_fires, _undersampled_silent, "tests/test_data_support.py"),
+    "PEAK_EQUATION_SHARED_ACROSS_WAVELENGTHS": Pair(
+        _peak_eq_shared_fires, _peak_eq_shared_silent, "tests/test_peak_equations.py"),
+    "PEAK_WIDTH_NOT_POSITIVE": Pair(
+        _peak_width_fires, _peak_width_silent, "tests/test_peak_equations.py"),
+    "PLAN_FREES_NO_MOMENT": Pair(
+        functools.partial(_held_moment, "mccusker_structural"),
+        lambda: (_held_moment("magnetic_structural")
+                 + _held_moment("mccusker_structural", moment=False)),
+        "tests/test_magnetic_structural_preset.py"),
+    "PATTERN_WEIGHT_UNUSABLE": Pair(
+        _weight_unusable_fires, _weight_unusable_silent, "tests/test_readers.py"),
+    "QPA_INTENSITY_FACTOR": Pair(
+        _qpa_factor_fires, _qpa_factor_silent, "tests/test_peak_equations.py"),
+    "RESTRAINT_ON_FIXED_BODY_GEOMETRY": Pair(
+        _fixed_body_fires, _fixed_body_silent, "tests/test_restraint_body_refusal.py"),
+    "RESOLUTION_UNCONSTRAINED": Pair(
+        _resolution_fires, _resolution_silent,
+        "strategy.staged.check_resolution_supported (no test pinned it before)"),
+    "SITE_DOFS_RENUMBERED": Pair(
+        _dofs_renumbered_fires, _dofs_renumbered_silent, "tests/test_site_twins_merged.py"),
+    "SEQUENTIAL_CANCELLED": Pair(
+        _cancelled_fires, _cancelled_silent, "tests/test_sequential.py"),
+    "SEQUENTIAL_PATH_CHECK_NOT_RUN": Pair(
+        _path_not_run_fires, _path_not_run_silent,
+        "tests/test_sequential.py, tests/test_series_error_policy.py"),
+    "SEQUENTIAL_RESEED": Pair(
+        _reseed_fires, _reseed_silent, "tests/test_sequential.py"),
+    "SEQUENTIAL_UNRECOVERED": Pair(
+        _unrecovered_fires, _unrecovered_silent, "tests/test_sequential.py"),
+    "SERIES_PATTERN_FAILED": Pair(
+        _pattern_failed_fires, _pattern_failed_silent, "tests/test_series_error_policy.py"),
+    "RESTRAINT_BODY_CONTACTS_UNCHECKED": Pair(
+        _body_unchecked_fires, _body_unchecked_silent, "tests/test_one_sided_restraints.py"),
+    "RESTRAINT_PAIRS_STALE": Pair(
+        _stale_fires, _stale_silent, "tests/test_planarity_restraints.py"),
+    "SITE_MULTIPLICITY_KEPT": Pair(
+        functools.partial(_multiplicity_kept, 0.25 + 1e-6),
+        functools.partial(_multiplicity_kept, 0.2501),
+        "tests/test_site_multiplicity_kept.py"),
+    "SITE_SNAPPED_TO_SPECIAL_POSITION": Pair(
+        _snap_fires, _snap_silent, "tests/test_cif_stated_columns.py"),
+    "SITE_TWINS_KEPT": Pair(
+        _site_kept_fires, _site_kept_silent, "tests/test_site_twins_merged.py"),
+    "SITE_TWINS_MERGED": Pair(
+        _site_merged_fires, _site_merged_silent, "tests/test_site_twins_merged.py"),
+    "STAGE_NOT_FINITE": Pair(
+        functools.partial(_stage_solve, nan_column=True),
+        functools.partial(_stage_solve, nan_column=False),
+        "tests/test_non_finite_stage.py"),
+    "STAGE_PATH_NOT_FREE": Pair(
+        functools.partial(_site_glob, ["phases.0.atoms.0.dof.*"]),
+        functools.partial(_site_glob, ["phases.0.atoms.1.dof.*"],
+                          ["phases.*.atoms.*.dof.*"],
+                          ["phases.0.atoms.0.biso", "phases.0.atoms.0.adp.*"]),
+        "tests/test_params_surface.py"),
+    "STAGE_WINDOWS_STALE": Pair(
+        functools.partial(_windows_stale, 0.3), functools.partial(_windows_stale, None),
+        "tests/test_window_loss.py"),
+}
+
+
+# ------------------------------------------------------------- the listed half
+
+
+@functools.cache
+def _raised() -> dict[str, dict[str, set]]:
+    """Every code's raise sites, ``docs/reference_pages.diagnostic_index``."""
+    spec = importlib.util.spec_from_file_location(
+        "_reference_pages", ROOT / "docs" / "reference_pages.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.diagnostic_index()
+
+
+def declared_warnings() -> list[str]:
+    """The codes whose audit row declares ``response="warning"`` or ``"error"``:
+    each must have a pair, and ``tests/test_silence.py`` fails one that has
+    none.  An error is included because a false one costs more: it turns
+    ``usable`` false, which the package itself reads (``solve/cost.py``)."""
+    from rietx import _audit
+
+    return sorted(row.name for row in _audit.ROWS
+                  if row.kind == "code" and row.response in ("warning", "error"))
+
+
+def warning_codes() -> list[str]:
+    """Every code a raise site passes ``level="warning"``, with the declared
+    ones beside them."""
+    raised = {code for code, sites in _raised().items() if "warning" in sites["levels"]}
+    return sorted(raised | set(declared_warnings()))
+
+
+def missing() -> list[str]:
+    """The warning codes with no pair yet.  Listed, never failed, until an
+    audit gives the code its response."""
+    return sorted(set(warning_codes()) - SILENCE.keys())
+
+
+def main() -> int:
+    gone, total = missing(), len(warning_codes())
+    print(f"{len(gone)} of {total} warning codes have no silence pair in "
+          f"tests/silence.py's SILENCE ({total - len(gone)} have one).")
+    for code in gone:
+        print(f"  {code}  ({', '.join(sorted(_raised().get(code, {}).get('files', ())))})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

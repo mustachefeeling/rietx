@@ -46,6 +46,8 @@ was visible at 7σ).
 
 ## Step 12 — the geometry table's esds
 
+McCusker §11 ranks the geometry with the profile fit and above every R value, so it is read before step 16. The number of rows naming an atom is its coordination number.
+
 `stderr` is propagated through the *whole* covariance, as McCusker §10 requires of any derived quantity. `stderr_diagonal` beside it ignores the correlations. Quote the first; use the pair when
 you need to say how much the correlations mattered (measured on 11-BM NAC,
 dropping them moves an esd by ×0.71 to ×1.15, in *both* directions, so a
@@ -58,29 +60,26 @@ esd of 0 on a symmetry-fixed 90° angle would be a claim about precision rather
 than a statement about constraint.
 
 `write_refinement_cif` writes the whole table as `_geom_bond_*`,
-`_geom_contact_*` and `_geom_angle_*` loops, with the symmetry codes resolvable
-against the `_space_group_symop_operation_xyz` loop it writes beside them.
+`_geom_contact_*`, `_geom_angle_*` and `_geom_torsion_*` loops, with the
+symmetry codes resolvable against the `_space_group_symop_operation_xyz` loop
+it writes beside them.
 
 ## §2 rules 4-5 — the two Le Bail measurements
 
-**Alternate under a cap, and keep the best pass.** On PbSO4 pass 1 ends at Rwp 20.756 % with an unphysical Caglioti **V = +0.0615**; passes 2-4 reach 10.247 % with the curve sane. On Tb2BaCoO5 a later pass rose, 17.3 % → 18.7 %. `plan.lebail_passes` stops at the first pass that does not lower Rwp and keeps the best. `LEBAIL_ALTERNATION_STOPPED` names the stop; `non_monotone` or a cap hit is no fixed point. Rwp % per pass (Measured: 11-BM LaB6+cBN, `profile_only`): exact cells 16.821, 16.907, pass 1 kept; 0.3 % off, a fixed point at 16.967; 2 % off, 230, 207, 175, 195, pass 3 kept.
+**Alternate under a cap, and keep the best pass.** On PbSO4 pass 1 ends at Rwp 20.756 % with an unphysical Caglioti **V = +0.0615**; passes 2-4 reach 10.247 % with the curve sane. On Tb2BaCoO5 a later pass rose, 17.3 % → 18.7 %. `plan.lebail_passes` stops at the first pass that does not lower Rwp and keeps the best. `LEBAIL_ALTERNATION_STOPPED` names the stop; `non_monotone` or a cap hit is no fixed point.
 
 **A known structure is no Le Bail job.** One staged Rietveld calibration took 43.8 s against ~40 min of Le Bail (#210).
 
-**Seed the background first.** `auto_background` chooses the knot spacing or the Chebyshev *order* but starts every coefficient at **0.0**, so the first `lebail_update` runs *before* the background is fitted. It partitions `max(y_obs − 0, 0)` (the whole pedestal) and gives it to the Bragg reflections. Measured on a synthetic pattern whose background is 5× its
-strongest peak: cycle one claims **571×** the true Bragg intensity.
+**Seed the background first.** `auto_background` starts every coefficient at **0.0**, and the first `lebail_update` runs before the background is fitted, so the reflections get the whole pedestal: **571×** their true intensity under a background 5× the strongest peak. `seed=True` starts at a low count percentile.
+
+**Under a broad hump, co-refine the background too**, seeded as above: a Chebyshev or `auto_background`'s P-spline. Each stage partitions against its starting background, so it stops short under the hump and the reflections keep the rest (Measured: WP-1542, background/truth 0.83 there). A held `rx.background.snip` curve rides up into every line's tails, and the absorption screen cannot see it. (Measured: #1569, synthetic LaB₆, SNIP held at 3 FWHMs: La Biso 0.475(14) against a true 0.355, 8.8 esd high; co-refined, 0.379. Same sign on repeats, corundum and FAP.)
 
 **The cell is the weaker half.** Peterson (2005, *Powder Diffr.* **20**, 14)
-fitted triclinic tricalcium silicate at NSLS X7A. The Le Bail fit won on both
-indices reported (χ² 16.46 against 22.81, R_p 2.34 against 3.52 at ambient) and
-its cell parameters wandered over a heating and cooling series, while the
-Rietveld cell from an admittedly imperfect model stayed consistent. The cause is
-reflection density rather than low symmetry alone.
+fitted triclinic tricalcium silicate at NSLS X7A. Le Bail won on χ² (16.46 against 22.81) and R_p (2.34 against
+3.52) while its cell wandered over a heating and cooling series; the Rietveld cell from an imperfect model stayed
+consistent. Reflection density, not low symmetry, is the cause.
 
-**Measured at the other end of that variable**, one range and one instrument
-treatment, three modes: 11-BM LaB₆, 2-40°, 55 reflections, mean FWHM 0.0097°,
-**0.014 reflections per FWHM**. Rietveld a = 4.1568414(45) Å, Le Bail
-4.1568425(44), Pawley 4.1568431(44). They spread 0.4 ppm, two-fifths of one esd, and the esds agree within 3 %. Le Bail also won on Rwp there (0.0861 against 0.0879), so a better Rwp does not show the cell is wrong or right. Where reflections crowd, check the cell against a structural model; where resolved, skip it.
+**At the other end of that variable** (11-BM LaB₆, 2-40°, 55 reflections, **0.014 reflections per FWHM**) the modes agree: Rietveld a = 4.1568414(45) Å, Le Bail 4.1568425(44), Pawley 4.1568431(44), a 0.4 ppm spread. Le Bail won on Rwp there too (0.0861 against 0.0879), so Rwp cannot judge the cell. Where reflections crowd, check the cell against a structural model; where resolved, skip it.
 
 **Multi-phase Le Bail** works since v1.0. The shares sum to 1 across all phases at every channel (measured Σ calculated / Σ observed excess **1.79 → 1.0000** on LaB₆ + CaF₂, single-phase path bit-identical). One caveat is the method's own. The data do not split the intensity of two phases whose reflections *coincide*, so the partition splits it by the current model, a starting value. Treat a high multi-phase Le Bail Rwp as a reason to check the
 seeding above.
@@ -99,9 +98,9 @@ correlation between the two fits, so it is lenient when that is positive.
 
 Fluorapatite's three phosphate oxygens, tied as one displacement parameter: 20 →
 18 free parameters, 287.5 → 319.4 points per parameter (5 750 channels, not independent
-observations; McCusker §9), and B(O) 0.2834(1421) / 0.5288(1497) / 0.4361(1008) Å²
-free against 0.4263(704) Å² tied. The free values differ pairwise by 1.19, 0.88
-and 0.51 combined esds, and the tied esd is tighter than the best of the three. Rwp moved by 0.05 % of itself, so it cannot say whether the constraint helped or hurt.
+observations; McCusker §9), and B(O) 0.3647(1513) / 0.6016(1590) / 0.5377(1078) Å²
+free against 0.5150(754) Å² tied. The free values differ pairwise by 1.08, 0.93
+and 0.33 combined esds, and the tied esd is tighter than the best of the three. Rwp moved by 0.05 % of itself, so it cannot say whether the constraint helped or hurt.
 
 Every tie is recorded as a `set_tie` history node and restored by a checkout, so
 a constrained protocol replays as one. Symmetry outranks a user tie: a
@@ -111,18 +110,20 @@ mode-fixed path is refused too, because the mode already fixes it.
 
 ## Step 13 — why the inflation is not a measurement, and why the trio travels
 
+Scaling variances by GoF² alone is "highly questionable" (Schwarzenbach, 1989), which is why the trio travels instead of a rescaled esd.
+
 The Bérar-Lelann factor has an expected value of √1.269 ≈ 1.13 even for white residuals: chance same-sign neighbours give E[S″]/E[S] = 1.269 under the
 paper's eqs (10)-(12) (`optimize.statistics.berar_lelann_factor`; quadrature,
 checked by simulation). It is one scalar applied to every esd, so it says how
 correlated the residual is, not how wrong any one parameter's esd is.
 
-`report.identifiability` quotes raw χ²_red, the inflation (already in every quoted esd, dividable back out) and Durbin-Watson side by side, plus the δR line (`delta_r_slope` / `delta_r_intercept`: sorted Δ/σ against
+`report.identifiability` quotes raw χ²_red, the inflation (already in every quoted esd; `stderr_uncorrected` omits it) and Durbin-Watson side by side, plus the δR line (`delta_r_slope` / `delta_r_intercept`: sorted Δ/σ against
 normal quantiles; slope ≈ 1 and intercept ≈ 0 on honest σ, slope > 1 when σ is
 underestimated).
 
 The round robins measured why the ingredients matter: the same data refined
 under different protocols spread by up to ×17–25 of the quoted esds on cell
-dimensions (Hill, 1992; Hill & Cranswick, 1994, *J. Appl. Cryst.* **27**, 802),
+dimensions (Hill, 1992, *J. Appl. Cryst.* **25**, 589; Hill & Cranswick, 1994, *J. Appl. Cryst.* **27**, 802),
 explained by §3's first degeneracy row (the cell compensating 2θ-scale errors). Durbin-Watson is in the trio because serial correlation makes the raw esds untrustworthy, and its d stays discriminating where Rwp and
 GoF do not (Hill & Flack, 1987, *J. Appl. Cryst.* **20**, 356).
 
@@ -161,8 +162,10 @@ it. The swap runs each rival **alone**; the ridge runs them **together**.
 
 ## Step 16 — what background-subtracted Rwp separates
 
+Rwp is a relative number. Eighteen refinements of one PbSO₄ dataset returned Rwp 8.2–20.0 % (Hill 1992). It is dominated by the strongest peaks and the background level, so it ranks fits of the same data over the same channels and nothing else.
+
 A sharp LaB₆ fit and one under 0.6° of broadening both report Rwp **0.0137**,
-and background-subtracted they read 0.0490 and 0.0766. Raw Rwp is flattered by
+and background-subtracted they read 0.0490 and 0.0768. Raw Rwp is flattered by
 whatever the background carries (89 % of the observed intensity in both), so
 the number that separates two fits is the subtracted one. The literature says
 the same twice: Toby (2006, Fig. 1) shows identical model discrepancies reading
@@ -175,8 +178,8 @@ included.
 ## Step 17 — a trace phase's R_B
 
 Neither index is weighted, so a reflection the fit barely constrains weighs as much as one that dominates it. The weighted R_WI of Cox & Papoular (1996, *Mater. Sci. Forum* **228–231**, 233) answers this and is not computed here. A minor phase's windows also sit under the major phase's peaks and get the counts the major phase failed to describe. Measured
-on 11-BM NAC with 1.35 wt % CaF₂: 0.052 for the major phase against 0.385 for
-the impurity, all of the latter in four reflections at I(obs)/I(calc) ≈ 2.2,
+on 11-BM NAC with 1.34 wt % CaF₂: 0.048 for the major phase against 0.377 for
+the impurity, all of the latter in four reflections at I(obs)/I(calc) of 2.2 to 2.3,
 each under a strong NAC peak. Read it beside `qpa.phases[].weight_fraction`, and
 treat a trace phase's value as a question rather than a measurement.
 
@@ -220,11 +223,11 @@ c = rx.report.compare_freed(ref, trial)
 [(p.path, p.t_ratio) for p in c.freed], c.delta_bic, c.delta_bic_raw_n
 ```
 
-Read the t-ratios first. A disagreement between the pair is information. A
-block of several parameters can carry a positive joint ΔBIC while no member's
-|t| reaches 2, which says the block moves the fit and no single member is
-measured. A ΔBIC far from t² − ln N_eff for one parameter means f moved between
-the two fits. `predict_then_verify` carries the same record on
+Read `c.diagnostics` first: after `COMPARISON_UNCONVERGED`, quote neither
+number. Then the t-ratios; an `at_bound` row's t is no Wald number. A block can
+carry a positive ΔBIC while no member's |t| reaches 2, so the block moves the
+fit and none is measured. A ΔBIC far from t² − ln N_eff for one parameter means
+f moved between the two fits. `predict_then_verify` carries the same record on
 `VerificationOutcome.comparison`, beside its 1 % χ² rule.
 
 By hand, for a pair `compare_freed` refuses as not nested, remember that
@@ -244,8 +247,8 @@ gave Rwp 16 % and a +390 ppm cell, while mirroring the converged `.EXP` gave
 ## §4b — Phase ID: the unmatched list and the Le Bail-gap read
 
 `report.unmatched`'s `kind="unmatched_obs"` entries are the strong lines your
-phase set does not produce — an unmodelled phase's signature, distinct from
-resolution-limited noise. `report.lebail_gap` is the structural-against-profile
+phase set does not produce. One with `flank.on_flank` may be a profile misfit
+instead (abstention.md). `report.lebail_gap` is the structural-against-profile
 triage: it re-partitions the per-hkl intensities at the frozen converged state
 and reports both Rwp. A `ratio` ≫ 1 means positions and profile alone account for the pattern, so every line is indexed and phase identification is safe **at any absolute Rwp**.
 
@@ -254,9 +257,9 @@ in Rietveld mode. Le Bail and Pawley extraction takes each intensity from
 `max(y_obs − y_bkg, 0)`, so a reflection with nothing under it is assigned
 nothing and most of the residual the detector looks for goes with it. What
 survives is a noise excursion near a tick. Measured on a synthetic LaB₆ pattern
-(WP-1024): 17 of the certified cell's own 28 reflections
-and 94 of a doubled cell's 153, 61 % either way, so it does not separate them. The count that does is `LeBailValidation.predicted_but_absent`, which
-integrates net intensity above the fitted background over each predicted
+(WP-1024): 19 of the certified cell's own 28 reflections
+and 84 of a doubled cell's 153, 68 % against 55 %, so it does not separate them. The count that does is `LeBailValidation.predicted_but_absent`, which
+integrates net intensity above the picker's envelope over each predicted
 position. The blind direction is the one de Wolff's M₂₀ has, and it is why
 Oishi-Tomiyasu (2013, *J. Appl. Cryst.* **46**, 1277) reversed the figure.
 
@@ -281,13 +284,14 @@ phase ID: a large ratio means the intensity model is wrong, and wrong
 intensities **are** wrong fractions.
 
 LaB₆, broad peaks, same data both times. Fitted with a 1°-knot unpenalized
-spline the refinement reports Rwp **0.08852** and GoF 1.022, against **0.08969**
-and 1.025 with a correct Chebyshev-6. The wrong background wins on every agreement index, and its displacement parameters come back 0.958 and 0.000 Å²
-against a truth of 0.5, one of them on its bound, where the correct background
-gives 0.691 and 0.327. `worst_absorption` reads 0.46 against 0.08, either side
+spline the refinement reports Rwp **0.08831** and GoF 1.019, against **0.08942**
+and 1.022 with a correct Chebyshev-6. The wrong background wins on every agreement index, and its displacement parameters come back 0.935 and −0.184 Å²
+against a truth of 0.5, one of them negative, where the correct background
+gives 0.687 and 0.621. `worst_absorption` reads 0.46 against 0.08, either side
 of the 0.25 at which `BACKGROUND_ABSORPTION` fires. No agreement index and no plot distinguishes the two fits (the over-flexible
 residual is white noise inside ±3σ). `BACKGROUND_ABSORPTION` does, and so does
-`BOUND_HIT` on the zero parameter. Numbers measured 2026-08-12.
+the negative B. No default bound stops B at zero since 1.7, so `BOUND_HIT` is
+silent.
 
 The **too-stiff** side has no guard of its own. On round-robin sample 2, a
 1°-knot P-spline with its penalty ten thousand times too stiff moved corundum's
@@ -340,16 +344,15 @@ can hold separate basins, each with ordinary curvature and a tight esd, and the
 fit reports whichever it reached.
 
 `QPA_ESD_UNAVAILABLE` (warning) is a different `None`: every
-`weight_fraction_stderr` is absent because the scale `where` names refined to
-exactly 0.0 and could not be measured there. Do not propagate the scale esds by
-hand. Every fraction divides by Σ S·ZMV, so a propagation without that term
-quotes each fraction as if the phase were known, which an agent did on 16 of 48
-patterns of a real series. The fractions themselves are the fit's. A scale at 0
-usually means the phase is absent: remove it and refit for esds, or run
-`ref.profile_fraction(data, phase)` for a range. `PHASE_UNCONSTRAINED` is silent
-when the scale is the phase's only free parameter, so this code is what names
-it. That scale's row reads `at_bound=None`, since a softplus floor is not a
-limit the solver can test.
+`weight_fraction_stderr` is absent because the scale `where` names has no
+gradient at any value, so the data cannot measure it. Do not propagate the
+scale esds by hand. Every fraction divides by Σ S·ZMV, so a propagation without
+that term quotes each fraction as if the phase were known, which an agent did on
+16 of 48 patterns of a real series. The fractions themselves are the fit's.
+Remove the phase and refit for esds, or run `ref.profile_fraction(data, phase)`
+for a range. A scale that refined to 0.0 keeps its esd, reads `at_bound=True`
+and fires `FLOOR_HIT`, even when `PHASE_UNCONSTRAINED` is silent because the
+scale is the phase's only free parameter. It usually means the phase is absent.
 
 A lab Cu Kα in-situ pattern gave one phase at 1.41 ± 0.65 wt% with no
 diagnostic. Pinning its `lor_strain` on a grid and refitting everything else
@@ -375,7 +378,7 @@ The cut, `profile.delta_chi2_cut`, is the 95 % Δχ² for one parameter (3.84)
 scaled by the same χ²_red and Bérar-Lelann factor every esd already carries,
 so on a single quadratic basin it reproduces W ± 1.96 esd. `excess` is the
 farthest admissible fraction from the fit's in units of that half-width, and
-`QPA_FRACTION_UNDETERMINED` fires past 2. The axis is the width, never the
+`QPA_FRACTION_RANGE` (info) states it. The axis is the width, never the
 scale: at a pinned scale the refit reaches the hump basin only by broadening
 the phase below `PHASE_SUPPORT_SIGMA`, where WP-1301 holds its structure, so the scan stops short.
 The grid stops at half the range because on the full range the frozen peak
@@ -384,10 +387,10 @@ windows no longer cover the profile and `FROZEN_COMPILE_STALE` fires.
 so the fit is not in the lowest basin along the ridge.
 
 A synthetic trace of CaF₂ in LaB₆ (lab Cu Kα, a 10-count amorphous hump under a
-six-term Chebyshev) reproduces the shape. The fit gives 1.19 ± 0.39 wt%. The
-profile admits 0.86 % to 77 % in two basins separated by a barrier the data sees
-(Δχ² 15 against a cut of 5.2), `excess` 99, and fires. Without the hump and with
-five times the CaF₂, one basin at 3.8-3.9 % and `excess` 0.22: silent. By hand
+six-term Chebyshev) reproduces the shape. The fit gives 0.93 ± 0.33 wt%. The
+profile admits 0.93 % to 77.1 % in two basins separated by a barrier the data sees
+(Δχ² 15.8 against a cut of 5.2), `excess` 118, and fires. Without the hump and with
+five times the CaF₂, one basin at 3.29-3.94 % and `excess` 0.47: silent. By hand
 the same scan is `ref.branch()`, `trial.set_vary([axis], False)`, then per value
 `set_values` and `run_stage(data, rx.Stage("width_pin", []))`, with χ² = `chi2 · (n_points − n_free_parameters)`.
 
@@ -396,7 +399,7 @@ A width profile cannot see the ZMV family. A wrong multiplicity or setting (`SIT
 ## §4b — the worked example that stops at GoF 2.97
 
 LaB₆ pore proxy: a guest scatterer at the 1b site in the data only, host model
-refined to convergence. Rietveld Rwp 0.0405, GoF 2.97 — a "bad fit" by GoF. The report suggests no action. Intensity carries 83 % of the misfit, in per-region errors of 9–18 % with **alternating sign**: (100) low, (110) high, (111) low. That is structure-factor interference, which scale, ADP and texture cannot produce; the summary names it un-modelled scattering contents. `lebail_gap.rwp_lebail` reads 0.0170 against 0.0405, a ratio of ×2.4.
+refined to convergence. Rietveld Rwp 0.0405, GoF 2.97 — a "bad fit" by GoF. The report suggests no action. Intensity carries 81 % of the misfit, in per-region errors of 9–18 % with **alternating sign**: (100) low, (110) high, (111) low. That is structure-factor interference, which scale, ADP and texture cannot produce; the summary names it un-modelled scattering contents. `lebail_gap.rwp_lebail` reads 0.0140 against 0.0405, a ratio of ×2.9.
 
 Read by deliverable: phase ID is **done** — stop, at GoF 2.97. A structure
 determination is **not**, and its next move is chemistry (what occupies the pores). Finer profile corrections cannot help.
@@ -409,11 +412,11 @@ is resolution-limited changes numbers it cannot justify.
 ## §4b — the trajectory deliverable, and where its rows come from
 
 Four codes on `SeriesResult.summary(deliverable="series")` carry the chain's
-own rows. `SEQUENTIAL_PATH_DEPENDENT` is an ordering artefact — only a
-`direction="both"` chain can produce one, so a one-way chain has not looked.
-`SEQUENTIAL_PERSISTENT_FINDING` states a persistent count no per-pattern code
-can, measured at **42 of 68** patterns on this ramp (`BOUND_HIT` on one cell, original run). `SEQUENTIAL_DISCONTINUITY`
-flags either the science or a chain failure, and `verify_discontinuities=True`
+own rows. `series.direction_gaps` measures an ordering artefact, and only a
+`direction="both"` chain fills it, so a one-way chain has not looked.
+`series.code_counts` states a count across the chain no per-pattern code
+can, measured at **42 of 68** patterns on this ramp (`BOUND_HIT` on one cell, original run). A large entry in
+`series.steps` is either the science or a chain failure, and `verify_steps=k`
 tells them apart (below). `PHASE_UNCONSTRAINED` says the value is held, so its trajectory is the one you handed in. Apply the QPA background check **at every point** too: an absent phase took **40–96 wt %** at equal Rwp.
 
 The row exists because an agent needed it and wrote it itself. Given 68 patterns
@@ -430,8 +433,8 @@ into those checks. None of them is a fit statistic, and §4b named none of them.
 
 Two are now the package's:
 
-- **The cold-refit check is `verify_discontinuities=True`.** Each flagged step's
-  two patterns are refitted cold and independently, and the diagnostic's `value`
+- **The cold-refit check is `verify_steps=k`.** Each of the *k* largest steps'
+  two patterns are refitted cold and independently, and the step's `cold_ratio`
   becomes the cold step over the chain's (1.0 a real step, 0 the chain's).
   Measured on that ramp, reproducing the run's own protocol: the chain takes
   11.6–12.0 s and the check adds 1–5 % (12.1–12.2 s) for four flagged steps over
@@ -485,7 +488,7 @@ and reports it at histogram 0's wavelength, saying so through
 carries the coefficient it needs; the crystallite behind them is one number.
 
 **`SIZE_UNUSUALLY_SMALL` and `STRAIN_UNUSUALLY_LARGE` flag a coefficient
-outside its usual range, and `BOUND_HIT` on the same path says why it stopped
+outside its usual range, and `BOUND_HIT` or `FLOOR_HIT` on the same path says why it stopped
 there:** a width term pinned to a bound is a held value, not a measurement,
 and reads no differently in the table until you check for it.
 

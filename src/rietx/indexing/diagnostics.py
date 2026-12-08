@@ -23,20 +23,32 @@ address a consumer can act on.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
+from typing import Any, get_args
 
 import numpy as np
 
-from ..crystallography.atomic_volume import VOLUME_SCATTER, formula_unit_volume
+from ..model.profiles.fcj import fcj_live
 from ..schemas.common import Diagnostic
 from ..schemas.indexing import (
+    _MODE_NAMES,
+    INDEX_REFUTING_CAVEATS,
     MAX_RELATIVE_SIGMA_Q,
+    METRIC_DOF,
+    MIN_LINES_PER_DOF,
     PEAK_MIN_USABLE_LINES,
+    PEAK_NO_INTENSITY_SIGMA,
+    PEAK_POSITION_BOUND_FWHM,
+    PEAK_WIDTH_BOUND_FACTORS,
     PEAK_WIDTH_CENSUS_N,
     DataQualityReport,
+    IndexCaveat,
+    ObservedPeak,
     PeakList,
 )
 from ..schemas.instrument import Instrument, ProfileTCHZ
-from .peaks import Detection
+from ..strategy.staged import BOUND_HIT_RTOL
+from .peaks import Detection, PeakGroup, fdr_screen
 
 #: Physical cause of each shift template, for the messages.  The template names
 #: themselves come from ``report/layer2.py``'s ``_POSITION_ACTIONS`` — one
@@ -45,7 +57,7 @@ SHIFT_CAUSE: dict[str, str] = {
     "constant": "a detector zero-point error (instrument.zero_shift)",
     "cos_theta": ("specimen displacement from the focusing circle "
                   "(instrument.geometry.sample_displacement)"),
-    "sin_2theta": ("specimen transparency — the beam penetrating a weakly "
+    "sin_2theta": ("specimen transparency, where the beam penetrates a weakly "
                    "absorbing specimen (instrument.geometry.sample_transparency)"),
 }
 
@@ -59,6 +71,8 @@ WIDTH_MISMATCH_RATIO = 3.0
 
 
 def peak_diagnostics(peaks: PeakList, detection: Detection | None = None,
+                     *,
+                     windows: Sequence[PeakGroup] | Mapping[int, Any] | None = None,
                      ) -> list[Diagnostic]:
     """Translate a peak list's flags and a detection's width census.
 
@@ -66,102 +80,125 @@ def peak_diagnostics(peaks: PeakList, detection: Detection | None = None,
     that arrives from outside — ``PeakList.from_positions``, i.e. the form the
     bethanechol benchmark comes in — needs the same translation without any
     detection to go with it.
+
+    ``windows`` are the fitting windows ``ObservedPeak.group`` indexes, read
+    for the bounds the fit ran into (each a multiple of its window's seed
+    FWHM).  Detection's own groups by default, which is what
+    :func:`~rietx.indexing.pick_peaks` fitted; a caller that fitted other
+    windows passes those (:func:`~rietx.indexing.fit_peaks` does).  A mapping
+    keyed by group number serves a caller whose numbers are not a
+    ``0..n-1`` sequence, each value anything with a ``seed_fwhm`` (the peak
+    editor passes its own ``GroupMeta`` windows).
     """
+    if windows is None and detection is not None:
+        windows = detection.groups
     out: list[Diagnostic] = []
     usable = peaks.usable()
 
     if len(usable) < PEAK_MIN_USABLE_LINES:
         out.append(Diagnostic(
             level="warning", code="PEAK_LIST_TOO_SHORT",
-            message=(f"{len(usable)} usable lines; the classical figures of "
+            message=(f"The list has {len(usable)} usable lines, below the "
+                     f"{PEAK_MIN_USABLE_LINES} that the classical figures of "
                      "merit (M20, F_N) and Smith's volume envelope are scored "
-                     f"on {PEAK_MIN_USABLE_LINES}, so this list can be "
-                     "searched but not scored (WP-1043)"),
+                     "on, so this list can be searched but not scored."),
             where=[f"2θ {peaks.two_theta_min:.2f}-{peaks.two_theta_max:.2f}°"],
-            suggestion=("the search runs over the systems the line count "
-                        "supports (MIN_LINES_PER_DOF per system) and ranks on "
-                        "the reduced panel — coverage in both directions and "
-                        "the reversed figures — with confidence capped by the "
-                        "fom_panel_reduced caveat.  To score against published "
-                        "thresholds, extend the 2θ range, count longer, or "
-                        "lower PEAK_MIN_HEIGHT_SIGMA until twenty lines are "
-                        "usable")))
+            suggestion=("Extend the 2θ range, count for longer or lower "
+                        f"PEAK_MIN_HEIGHT_SIGMA until {PEAK_MIN_USABLE_LINES} "
+                        "lines are usable.")))
 
     if peaks.source == "positions":
         out.append(Diagnostic(
             level="warning", code="PEAK_SIGMA_ASSUMED",
-            message=("every σ(2θ) in this list was assumed, not measured, so "
-                     "any per-line weighting downstream is weighting by a "
-                     "constant"),
+            message=("Every σ(2θ) in this list is an assumed value, so any "
+                     "per-line weighting downstream weights every line equally."),
             where=[f"{len(peaks.peaks)} lines"],
-            suggestion=("if the pattern is available, run "
-                        "rietx.indexing.pick_peaks(data, instrument) instead "
-                        "— the fitted σ is what makes the tolerance model "
-                        "per-line rather than global")))
+            suggestion=("Run rietx.indexing.pick_peaks(data, instrument) on the "
+                        "pattern, if you have it, to replace them with fitted "
+                        "values.")))
 
     shoulders = [p for p in peaks.peaks if "unresolved_shoulder" in p.flags]
     if shoulders:
         out.append(Diagnostic(
             level="info", code="PEAK_UNRESOLVED_SHOULDER",
             message=(f"{len(shoulders)} line(s) never separated from a "
-                     "neighbour by half a FWHM, so their positions are "
-                     "correlated with it and their σ says so"),
+                     "neighbour by half a FWHM."),
             where=[f"{p.two_theta:.4f}°" for p in shoulders],
-            suggestion=("keep them — their σ already carries the penalty — but "
-                        "do not quote one of a pair as an independent line")))
+            suggestion=("Keep them, since their σ already carries the penalty. "
+                        "Quote neither line of a pair as an independent "
+                        "line.")))
 
     repair = [p for p in peaks.peaks if "not_separable" in p.flags]
     if repair:
         out.append(Diagnostic(
             level="warning", code="PEAK_NOT_SEPARABLE",
-            message=(f"{len(repair)} component(s) are profile-shape repair "
-                     "rather than lines: a re-seed pass added each one inside a "
-                     "much stronger neighbour's own profile, in a group whose "
-                     "fit is still refuted — so the ΔBIC gain that bought it "
-                     "cannot be told from the neighbour's shape being wrong"),
+            message=(f"{len(repair)} component(s) were added by a re-seed pass "
+                     "inside a much stronger neighbour's own profile, in a "
+                     "group whose fit is still refuted."),
             where=[f"{p.two_theta:.4f}°" for p in repair],
-            suggestion=("they are kept in peaks and excluded from usable(), "
-                        "because removing one from the *model* displaces the "
-                        "real line it sits on.  If many fire, suspect the "
-                        "declared instrument profile rather than the specimen — "
-                        "undeclared axial divergence reproduces this exactly")))
+            suggestion=("Leave them in the model, because removing one "
+                        "displaces the real line it sits on. If many fire, "
+                        "check the declared instrument profile, since "
+                        "undeclared axial divergence reproduces this.")))
+
+    split = [p for p in peaks.peaks if "unresolved_split" in p.flags]
+    if split:
+        out.append(Diagnostic(
+            level="info", code="PEAK_UNRESOLVED_SPLIT",
+            message=(f"{len(split)} component(s) lie within Sparrow's limit of "
+                     "a comparable group-mate, so each pair is reported as one "
+                     "line whose σ(2θ) reaches both."),
+            where=[f"{p.two_theta:.4f}°" for p in split],
+            suggestion=("Collect with a finer step, or declare the instrument "
+                        "profile, to resolve real close pairs. If many appear, "
+                        "suspect flat-topped or other non-pseudo-Voigt "
+                        "lines.")))
+
+    capped = [p for p in peaks.peaks if "width_capped" in p.flags]
+    if capped:
+        f_hi = PEAK_WIDTH_BOUND_FACTORS[1]
+        out.append(Diagnostic(
+            level="info", code="PEAK_WIDTH_CAPPED",
+            message=(f"{len(capped)} component(s) ran into the width bound of "
+                     f"{f_hi:g} times the pattern's own width law at their "
+                     "angle (PEAK_WIDTH_BOUND_FACTORS), and are excluded from "
+                     "usable()."),
+            where=[_at(p, f"FWHM {p.fwhm:.4f}°"
+                       + (f", Γ_G/Γ_L bound {f_hi * s:.4f}° each"
+                          if (s := _seed_fwhm(p, windows)) else ""))
+                   for p in capped],
+            suggestion=("On a steep or structured background, check whether "
+                        "the background envelope followed it. For a broad "
+                        "second phase, pick it separately at its own "
+                        "width.")))
+
+    out.extend(_bound_diagnostics(peaks, windows))
 
     tails = [p for p in peaks.peaks if "axial_tail" in p.flags]
     if tails:
         out.append(Diagnostic(
             level="info", code="PEAK_AXIAL_TAIL",
             message=(f"{len(tails)} weak component(s) sit on the "
-                     "axial-divergence tail side of a much stronger group-mate "
-                     "— the low-2θ side below 90° and the high-2θ side above "
-                     "it, the one sign flip nothing else in a powder pattern "
-                     "has (WP-1043)"),
+                     "axial-divergence tail side of a much stronger "
+                     "group-mate."),
             where=[f"{p.two_theta:.4f}°" for p in tails],
-            suggestion=("kept usable: the side test is evidence, not proof, "
-                        "and a real weak line can sit there too.  Measured on "
-                        "SRM 660c, five such components carried 125 ppm of "
-                        "certified-cell bias, and excluding exactly the "
-                        "flagged ones (use_for_indexing=False) plus measuring "
-                        "the shift took the gate to high at −2 ppm — so on a "
-                        "well-aligned Bragg-Brentano pattern excluding them "
-                        "is usually right, but look at the group's fit first "
-                        "on a pattern whose answer you do not know")))
+            suggestion=("Check each group's fit, then exclude the flagged "
+                        "components with use_for_indexing=False on a "
+                        "well-aligned Bragg-Brentano pattern. On SRM 660c, "
+                        "five such components carried 125 ppm of cell "
+                        "bias.")))
 
     residuals = [p for p in peaks.peaks if "kalpha2_residual" in p.flags]
     if residuals:
         out.append(Diagnostic(
             level="info", code="PEAK_KALPHA2_RESIDUAL",
             message=(f"{len(residuals)} weak component(s) sit at a strong "
-                     "group-mate's predicted Kα2 maximum at a few per cent of "
-                     "its area — the residual of a *modelled* doublet, "
-                     "re-created by a re-seed pass after detection dropped "
-                     "the alias candidate (WP-1043)"),
+                     "group-mate's predicted Kα2 maximum, at a few per cent of "
+                     "its area."),
             where=[f"{p.two_theta:.4f}°" for p in residuals],
-            suggestion=("kept usable for the same reason as axial_tail — a "
-                        "real line can coincide with an alias position in one "
-                        "pattern.  It is not a lattice line of anything: "
-                        "exclude it before indexing unless the pattern gives "
-                        "you a reason to believe a genuine reflection hides "
-                        "under the doublet")))
+            suggestion=("Exclude them before indexing, unless the pattern "
+                        "gives you a reason to believe a genuine reflection "
+                        "hides under the doublet.")))
 
     ghosts = [p for p in peaks.peaks
               if {"ghost_kbeta", "ghost_tungsten"} & set(p.flags)]
@@ -169,30 +206,179 @@ def peak_diagnostics(peaks: PeakList, detection: Detection | None = None,
         out.append(Diagnostic(
             level="info", code="PEAK_CONTAMINATION_LINE",
             message=(f"{len(ghosts)} line(s) sit at the Kβ or W Lα position of "
-                     "a strong reflection and are excluded from usable(); they "
-                     "are flagged, never subtracted"),
+                     "a strong reflection and are excluded from usable()."),
             where=[f"{p.two_theta:.4f}°" for p in ghosts],
-            suggestion=("fit a monochromator or filter rather than stripping — "
-                        "Rachinger stripping redistributes the counting noise, "
-                        "so what is left has neither the position nor the σ it "
-                        "appears to have")))
+            suggestion=("Install a monochromator or filter on the "
+                        "diffractometer to remove the line at source.")))
 
     asym = [p for p in peaks.peaks if "asymmetry_unmodelled" in p.flags]
     if asym:
         out.append(Diagnostic(
             level="warning", code="PEAK_ASYMMETRY_UNMODELLED",
             message=(f"{len(asym)} line(s) leave a significant odd residual "
-                     "after fitting, i.e. an asymmetry the declared profile "
-                     "does not carry; an unmodelled one-sided aberration biases "
-                     "the centroid in one direction, which σ cannot see"),
+                     "after fitting."),
             where=[f"{p.two_theta:.4f}°" for p in asym],
-            suggestion=("set instrument.geometry.axial_sl and axial_hl to the "
-                        "real aperture ratios and re-pick — the lowest-angle "
-                        "lines are the ones indexing depends on most")))
+            suggestion=("Set instrument.geometry.axial_sl and axial_hl to the "
+                        "real aperture ratios, then re-pick.")))
 
-    if detection is not None:
+    if detection is not None and peaks.source == "fitted":
+        out.append(_false_line_diagnostic(peaks, detection))
+        out.extend(_width_diagnostics(detection))
+    elif detection is not None:
         out.extend(_width_diagnostics(detection))
     return out
+
+
+def _false_line_diagnostic(peaks: PeakList, det: Detection) -> Diagnostic:
+    """``PEAK_EXPECTED_FALSE_LINES``: the threshold the pattern set, how many
+    components it rejected, and how many of the kept lines are expected to be
+    noise (``value``).  Always emitted for a detected list, because a peak list
+    that never states its null is the defect (F2 § 3, G4); a line-free pattern
+    reads 0 here, which is the answer, not an absence."""
+    screen = fdr_screen(peaks.peaks, det)
+    weak = [peaks.peaks[k] for k in screen.weak]
+    message = (f"{screen.n_kept} of {screen.n_tested} fitted component(s) clear "
+               f"the pattern's false-discovery bar (I/σ_I ≥ "
+               f"{screen.z_threshold:.2f}, Benjamini–Hochberg at q = "
+               f"{screen.q:g} over {screen.n_trials:.0f} resolution elements). "
+               f"The expected number of noise lines among those kept is at "
+               f"least {screen.expected_false:.2f}.")
+    if weak:
+        message += (f" {len(weak)} weaker component(s) are flagged "
+                    "weak_line.")
+    return Diagnostic(
+        level="info", code="PEAK_EXPECTED_FALSE_LINES", message=message,
+        where=[_at(p, f"I/σ_I {_significance(p):.2f}, bar "
+                      f"{screen.z_threshold:.2f}") for p in weak],
+        suggestion=("Keep weak_line components unless the list is known to "
+                    "carry flank or tail junk. Count longer to tell weak "
+                    "lines from noise."),
+        value=screen.expected_false)
+
+
+def _at(p: ObservedPeak, detail: str) -> str:
+    """A ``where`` entry: the line's 2θ, then the number the statement is
+    about in brackets, so a reader acting on one line reads its value
+    without re-deriving it from the list."""
+    return f"{p.two_theta:.4f}° ({detail})"
+
+
+def _significance(p: ObservedPeak) -> float:
+    """I/σ_I, or NaN where the esd is not a finite positive number."""
+    esd = float(p.intensity_esd)
+    return (float(p.intensity) / esd if math.isfinite(esd) and esd > 0.0
+            else float("nan"))
+
+
+def _seed_fwhm(p: ObservedPeak,
+               windows: Sequence[PeakGroup] | Mapping[int, Any] | None
+               ) -> float | None:
+    """The seed FWHM of the window ``p`` was fitted in, which every bound of
+    the group's fit is a multiple of (``peakfit._GroupModel.bounds``).
+
+    ``None`` where no windows stand behind the list, or where ``p.group`` is
+    not one of them (the peak editor numbers a window a person opened past
+    detection's): the bound is then named by its rule, without a number.  Not
+    a test of ``p`` lying inside the window: a component on its position
+    bound may have left it.
+    """
+    if windows is None:
+        return None
+    if isinstance(windows, Mapping):
+        window = windows.get(p.group)
+    else:
+        window = windows[p.group] if 0 <= p.group < len(windows) else None
+    if window is None:
+        return None
+    s = float(window.seed_fwhm)
+    return s if math.isfinite(s) and s > 0.0 else None
+
+
+def _bound_diagnostics(peaks: PeakList,
+                       windows: Sequence[PeakGroup] | Mapping[int, Any] | None) -> list[Diagnostic]:
+    """One diagnostic per bound of the picker's group fit that a component
+    ended on, each ``where`` entry naming the bound and the value (#934 (c)).
+
+    The fit has three kinds of bound (``peakfit._GroupModel.bounds``): each
+    position within :data:`~rietx.schemas.indexing.PEAK_POSITION_BOUND_FWHM`
+    of the group's seed FWHM from its seed (``position_at_bound``); each
+    intensity ≥ 0 (``no_intensity``, which also carries the
+    :data:`~rietx.schemas.indexing.PEAK_NO_INTENSITY_SIGMA` floor, so the
+    entry says which of the two put it there); and the two widths between
+    :data:`~rietx.schemas.indexing.PEAK_WIDTH_BOUND_FACTORS` × the seed FWHM,
+    whose upper end is ``width_capped`` (``PEAK_WIDTH_CAPPED``).  The lower
+    end is a positivity floor and gets no flag: one width there is a pure
+    Gaussian or Lorentzian line, which is a shape, not a failure, and both
+    there at once never happened on the public corpus or the reproducers.
+    """
+    out: list[Diagnostic] = []
+    moved = [p for p in peaks.peaks if "position_at_bound" in p.flags]
+    if moved:
+        # the hazard is a line still offered at full weight: one under the
+        # false-discovery bar is already marked as evidence a consumer weighs
+        offered = [p for p in moved
+                   if p.usable and "weak_line" not in p.flags]
+        out.append(Diagnostic(
+            level="info",
+            code="PEAK_POSITION_AT_BOUND",
+            message=(f"{len(moved)} component(s) ended on their position "
+                     f"bound, {PEAK_POSITION_BOUND_FWHM:g} of the group's "
+                     "seed FWHM from where they were seeded "
+                     "(PEAK_POSITION_BOUND_FWHM): the fit stopped on its "
+                     "bound, so the reported 2θ is the bound's; "
+                     f"{len(offered)} of them usable and above the "
+                     "false-discovery bar"),
+            where=[_at(p, (f"bound ±{PEAK_POSITION_BOUND_FWHM * s:.4f}°"
+                           if (s := _seed_fwhm(p, windows)) else "at the bound")
+                       + f", I/σ_I {_significance(p):.1f}")
+                   for p in moved],
+            suggestion=("the reported 2θ is the bound's: the fit stopped on "
+                        "its bound, and its σ(2θ) is the curvature there, "
+                        "which leaves out how far past the bound the fit "
+                        "would have moved"),
+            value=float(len(offered))))
+
+    empty = [p for p in peaks.peaks if "no_intensity" in p.flags]
+    if empty:
+        n_zero = sum(_at_zero(p) for p in empty)
+        # the fit's own cause is the zero bound or the floor; a component the
+        # editor's ``set_flags`` marked by hand on a line the data can tell
+        # from zero is neither, and its entry must not print a comparison
+        # that is false
+        by_hand = [p for p in empty
+                   if not _at_zero(p)
+                   and not _significance(p) < PEAK_NO_INTENSITY_SIGMA
+                   and not math.isnan(_significance(p))]
+        out.append(Diagnostic(
+            level="info", code="PEAK_NO_INTENSITY",
+            message=(f"{len(empty)} component(s) excluded from usable() and "
+                     "kept in peaks so a report can say why: "
+                     f"{n_zero} on the fit's zero-intensity bound, "
+                     f"{len(empty) - n_zero - len(by_hand)} under "
+                     f"PEAK_NO_INTENSITY_SIGMA ({PEAK_NO_INTENSITY_SIGMA:g}) "
+                     f"of their own esd and {len(by_hand)} marked by hand"),
+            where=[_at(p, f"I = {float(p.intensity):.3g}, at the zero bound"
+                       if _at_zero(p) else
+                       f"I/σ_I {_significance(p):.2f}, marked by hand"
+                       if p in by_hand else
+                       f"I/σ_I {_significance(p):.2f} < "
+                       f"{PEAK_NO_INTENSITY_SIGMA:g}")
+                   for p in empty],
+            suggestion=("these components are excluded from usable() and "
+                        "kept in peaks so a report can say why; a component "
+                        "on the zero bound has a 2θ and σ(2θ) that are not "
+                        "measurements, one under its esd has a weak "
+                        "gradient and a large σ(2θ), and one marked by hand "
+                        "was withheld by the caller, whatever its "
+                        "intensity"),
+            value=float(n_zero)))
+    return out
+
+
+def _at_zero(p: ObservedPeak) -> bool:
+    """On the zero-intensity bound, by the refinement's own bound test
+    (``no_intensity``'s first half, ``pick._flags_for``)."""
+    return float(p.intensity) <= BOUND_HIT_RTOL
 
 
 def _width_diagnostics(det: Detection) -> list[Diagnostic]:
@@ -204,37 +390,35 @@ def _width_diagnostics(det: Detection) -> list[Diagnostic]:
     if ratio >= WIDTH_MISMATCH_RATIO or ratio <= 1.0 / WIDTH_MISMATCH_RATIO:
         out.append(Diagnostic(
             level="warning", code="PEAK_WIDTH_LAW_MISMATCH",
-            message=(f"measured FWHM {det.fwhm_measured:.4f}° against "
-                     f"{det.fwhm_predicted:.4f}° from the instrument's U,V,W,"
-                     f"X,Y — a factor of {ratio:.1f}; seeds and windows were "
-                     f"scaled by {det.width_scale:.2f} to match the data"),
+            message=(f"The measured FWHM of {det.fwhm_measured:.4f}° differs "
+                     f"by a factor of {ratio:.1f} from the "
+                     f"{det.fwhm_predicted:.4f}° that the instrument's U, V, "
+                     f"W, X and Y predict. Seeds and windows were scaled by "
+                     f"{det.width_scale:.2f} to match the data."),
             where=[f"median of the {PEAK_WIDTH_CENSUS_N} most prominent lines"],
-            suggestion=("check instrument.profile: the ProfileTCHZ default "
-                        "W = 1e-3 deg² is a synchrotron line (FWHM ≈ 0.03°) "
-                        "and lands near 13 on lab data.  Run lab_calibrate on "
-                        "a standard, or set U,V,W,X,Y from one")))
+            suggestion=("Run lab_calibrate on a standard, or set U, V, W, X "
+                        "and Y from one. A factor near 13 means the "
+                        "ProfileTCHZ default (W = 1e-3 deg²), a synchrotron "
+                        "line, is still in place.")))
     if len(det.alias_two_theta):
         out.append(Diagnostic(
             level="info", code="PEAK_KALPHA2_ALIAS",
-            message=(f"{len(det.alias_two_theta)} candidate(s) dropped as the "
-                     "Kα2 maximum of a stronger line rather than lines of their "
-                     "own; the doublet is fitted as a constrained pair, so each "
-                     "reported position is a Kα1 position"),
+            message=(f"{len(det.alias_two_theta)} candidate(s) were dropped as "
+                     "the Kα2 maximum of a stronger line, so each reported "
+                     "position is a Kα1 position."),
             where=[f"{t:.4f}°" for t in det.alias_two_theta],
-            suggestion=("a genuine line coincident with a stronger line's Kα2 "
-                        "position is indistinguishable from an alias in one "
-                        "pattern — confirm with an incident-side "
-                        "monochromator (Instrument.bragg_brentano with a "
-                        "Kα1-only radiation) if one of these matters")))
+            suggestion=("Confirm with an incident-side monochromator "
+                        "(Instrument.bragg_brentano with Kα1-only radiation) "
+                        "if one of these lines matters.")))
     if det.n_shoulder_seeds:
         out.append(Diagnostic(
             level="info", code="PEAK_SHOULDER_SEEDED",
-            message=(f"{det.n_shoulder_seeds} curvature seed(s) offered for "
-                     "components with no local maximum; survival was decided by "
-                     "ΔBIC, not by detection"),
+            message=(f"{det.n_shoulder_seeds} curvature seed(s) were offered "
+                     "for components with no local maximum, and ΔBIC decided "
+                     "which survived."),
             where=[f"{len(det.groups)} groups"],
-            suggestion=("pass shoulders=False to pick_peaks to see the list "
-                        "without them, if a comparison needs maxima only")))
+            suggestion=("Pass shoulders=False to pick_peaks to see the list "
+                        "without them.")))
     return out
 
 
@@ -288,34 +472,73 @@ def refinement_width_diagnostics(measured: float,
     name, fw = modelled[ip]
     others = "" if len(modelled) == 1 else ", the closest of the model's phases"
     if ratio >= WIDTH_MISMATCH_RATIO:
-        suggestion = ("the data's lines are broader than anything the model "
-                      "can make: either the specimen is broadened (free the "
-                      "phase's lor_size / lor_strain, a finding) or the "
-                      "declared instrument.profile is too narrow for this "
-                      "diffractometer (a setup error: calibrate on a standard "
-                      "and load the profile).  Do not quote intensities, "
-                      "occupancies or ADPs until the widths agree")
+        suggestion = ("Free the phase's lor_size and lor_strain if the "
+                      "specimen is broadened, or calibrate on a standard and "
+                      "load the profile if instrument.profile is too narrow "
+                      "for this diffractometer. Do not quote intensities, "
+                      "occupancies or ADPs until the widths agree.")
     else:
-        suggestion = ("the model's lines are broader than the data's: a "
-                      "width term ran away (read SIZE_UNUSUALLY_SMALL, "
-                      "STRAIN_UNUSUALLY_LARGE and BOUND_HIT) or the declared "
-                      "instrument.profile is broader than this diffractometer "
-                      "— the ProfileTCHZ default W = 1e-3 deg² is a "
-                      "synchrotron line")
+        suggestion = ("Read SIZE_UNUSUALLY_SMALL, STRAIN_UNUSUALLY_LARGE and "
+                      "BOUND_HIT for a width term that ran away, then check "
+                      "that instrument.profile is not broader than this "
+                      "diffractometer.")
     return [Diagnostic(
         level="warning", code="PEAK_WIDTH_LAW_MISMATCH",
-        message=(f"measured FWHM {measured:.4f}° (median of the "
-                 f"{PEAK_WIDTH_CENSUS_N} most prominent lines) against "
-                 f"{fw:.4f}° from the fitted widths of phase {ip} ({name}"
-                 f"{others}: instrument U,V,W,X,Y plus its size and strain "
-                 f"terms) — a factor of {ratio:.1f}"),
+        message=(f"The measured FWHM of {measured:.4f}° (median of the "
+                 f"{PEAK_WIDTH_CENSUS_N} most prominent lines) differs by a "
+                 f"factor of {ratio:.1f} from the {fw:.4f}° that the fitted "
+                 f"widths of phase {ip} ({name}{others}) give."),
         where=[f"phases.{ip}", "instrument.profile"],
         suggestion=suggestion, value=ratio)]
 
 
+#: How far a single line may sit from one of an anode's three declared
+#: wavelengths (:func:`lab_lines`) and still be that anode, Å.  Four decimals
+#: typed by hand (``1.5405``, 9e-5 off) and the weighted mean quoted to four
+#: (``1.5418`` for Cu, 7e-5 off) are within it.  The six anodes' lines are at
+#: least 0.14 Å apart (Fe Kα1 to Co Kα2 is the nearest, 0.143 Å), so it names
+#: one anode at most.
+LAB_LINE_TOLERANCE_ANGSTROM = 5e-4
+
+
+def lab_lines() -> dict[str, tuple[float, float, float]]:
+    """Per anode, the three wavelengths a source may declare as one line: Kα1,
+    Kα2, and the intensity-weighted mean (2λ₁ + λ₂)/3, which is what ``.uxd``
+    files and older exports write (1.5418 for Cu).  The GUI's metadata reader
+    asks the same three of a file's wavelength."""
+    from ..schemas.instrument import _KA_DOUBLETS
+
+    return {name: (a1, a2, (2.0 * a1 + a2) / 3.0)
+            for name, (a1, a2) in _KA_DOUBLETS.items()}
+
+
+def lab_source(instrument: Instrument) -> bool:
+    """Does ``instrument`` declare a laboratory X-ray tube?
+
+    Read off the declared source, never guessed from the pattern (WP-2030): a
+    constant-wavelength X-ray source carrying a Kα doublet, or whose one line is
+    an anode's Kα1, Kα2 or weighted mean (:func:`lab_lines`) to within
+    :data:`LAB_LINE_TOLERANCE_ANGSTROM`, so the value
+    :meth:`~rietx.schemas.instrument.Instrument.bragg_brentano`'s ``radiation=``
+    writes, GSAS-II's six-decimal ``1.540593``, a hand-typed ``1.5406`` and the
+    ``1.5418`` of a vendor header all read alike.  A synchrotron or neutron
+    source is not one, and nor is a single line more than the tolerance from
+    every anode's three: it states none, so this answers ``False`` and nothing
+    is said that the declaration does not support.
+    """
+    source = instrument.source
+    if source.kind != "xray_cw":
+        return False
+    if len(source.lines) >= 2:
+        return True
+    wavelength = source.lines[0].wavelength.value
+    return any(abs(wavelength - line) <= LAB_LINE_TOLERANCE_ANGSTROM
+               for lines in lab_lines().values() for line in lines)
+
+
 def undeclared_instrument(instrument: Instrument) -> dict[str, str]:
     """What the instrument a peak list was picked with still leaves at default,
-    keyed by the block that holds it.
+    keyed by the block that holds it, on a laboratory source (:func:`lab_source`).
 
     The picker holds both and applies them (:func:`~rietx.indexing.pick_peaks`),
     so a default stands in for a measurement.  Axial divergence at S/L = H/L = 0
@@ -324,10 +547,17 @@ def undeclared_instrument(instrument: Instrument) -> dict[str, str]:
     and the separation floor are a lab pattern's several times over.  Measured
     on one lab capillary pattern (WP-1510, ``solution case 1``): declaring both
     took median σ(Q)/Q from 1.05e-3 to 6.9e-4 and the gate passed.
+
+    On any other source it is empty (:func:`picked_undeclared` records ``None``
+    there, "not checked", on the list): a correctly declared synchrotron
+    instrument has zero axial apertures and a narrow profile too, so the same
+    two tests would name a correct declaration as missing (WP-2030).
     """
     out: dict[str, str] = {}
+    if not lab_source(instrument):
+        return out
     geo = instrument.geometry
-    if geo.axial_sl.value == 0.0 and geo.axial_hl.value == 0.0:
+    if not fcj_live(geo.axial_sl.value, geo.axial_hl.value):
         out["instrument.geometry"] = (
             "geometry.axial_sl and geometry.axial_hl are 0, so no axial "
             "divergence is modelled")
@@ -338,6 +568,29 @@ def undeclared_instrument(instrument: Instrument) -> dict[str, str]:
             "instrument.profile is the default ProfileTCHZ, a synchrotron line "
             f"(W = {default.w.value:g} deg²)")
     return out
+
+
+def picked_undeclared(instrument: Instrument) -> dict[str, str] | None:
+    """What a picker records in ``PeakList.instrument_undeclared``:
+    :func:`undeclared_instrument` on a laboratory source, ``None`` on any other,
+    where the check does not apply.  ``{}`` therefore only ever says "checked,
+    and everything was declared"."""
+    return undeclared_instrument(instrument) if lab_source(instrument) else None
+
+
+def _in_system_order(systems) -> list[str]:
+    """``systems`` in the engines' search order, so two messages naming systems
+    side by side list them alike (``DataQualityReport.systems_supported`` is
+    sorted by name)."""
+    from .engines import SYSTEM_ORDER
+    wanted = set(systems)
+    return [s for s in SYSTEM_ORDER if s in wanted]
+
+
+#: the remedies that add usable lines, shared by every message whose fix is a
+#: longer list (``INDEX_DATA_INSUFFICIENT``, ``INDEX_SYSTEMS_NOT_COVERED``)
+_ADD_LINES = ("Extend the 2θ range, count for longer or re-pick with a lower "
+              "PEAK_MIN_HEIGHT_SIGMA")
 
 
 def quality_diagnostics(report: DataQualityReport, peaks: PeakList,
@@ -355,21 +608,25 @@ def quality_diagnostics(report: DataQualityReport, peaks: PeakList,
     where_range = [f"2θ {report.two_theta_min:.2f}-{report.two_theta_max:.2f}°"]
 
     if report.abstained_reason is not None:
-        suggestion = ("abstention is the result here — extend the 2θ range, "
-                      "count longer, or re-pick with a lower "
-                      "PEAK_MIN_HEIGHT_SIGMA.  Running a search anyway "
-                      "returns a rank order with nothing behind it")
+        suggestion = _ADD_LINES + "."
         # the instrument is named first because it is the cheapest of the
         # remedies: a re-pick, where the others are a new measurement
         # only a fitted list was picked with an instrument; a position list
-        # has no picker to re-run
-        missing = ({} if instrument is None or peaks.source != "fitted"
-                   else undeclared_instrument(instrument))
+        # has no picker to re-run.  What the list recorded at its pick is the
+        # instrument it was picked with, so it outranks one handed in beside
+        # it; a list from before the record falls back to that one (WP-2030)
+        if peaks.source != "fitted":
+            missing = {}
+        elif peaks.instrument_undeclared is not None:
+            missing = dict(peaks.instrument_undeclared)
+        else:
+            missing = ({} if instrument is None
+                       else undeclared_instrument(instrument))
         if missing:
-            suggestion = ("declare the instrument before re-picking: "
-                          + "; ".join(missing.values()) + ".  The picker fits every "
-                          "line with these held, so a default widens each "
-                          "position's esd.  Otherwise " + suggestion)
+            suggestion = ("Declare the instrument before re-picking, because "
+                          "a default widens each position's esd: "
+                          + "; ".join(missing.values()) + ". Otherwise "
+                          + suggestion[0].lower() + suggestion[1:])
         out.append(Diagnostic(
             level="error", code="INDEX_DATA_INSUFFICIENT",
             message=report.abstained_reason,
@@ -378,42 +635,42 @@ def quality_diagnostics(report: DataQualityReport, peaks: PeakList,
     elif report.fom_undefined:
         absent = "; ".join(f"{name}: {why}"
                            for name, why in sorted(report.fom_undefined.items()))
+        # a statement about the list, never about a search (WP-2149): this runs
+        # inside assess_peak_list, before any search exists, and a caller may run
+        # it with none.  What a run searched is IndexingResult.systems_searched,
+        # and INDEX_SYSTEMS_NOT_COVERED is its message.
+        # never empty here: an empty support list is an abstention, the branch above
+        supported = _in_system_order(report.systems_supported)
         out.append(Diagnostic(
             level="warning", code="INDEX_PANEL_REDUCED",
-            message=(f"{report.n_usable} usable lines is below the "
-                     f"{PEAK_MIN_USABLE_LINES} the classical figures of merit "
-                     f"are defined on, so the ranking panel is reduced — "
-                     f"absent: {absent}"),
+            message=(f"The list has {report.n_usable} usable lines, below the "
+                     f"{PEAK_MIN_USABLE_LINES} that the classical figures of "
+                     f"merit are defined on, so the ranking panel omits: "
+                     f"{absent}. Only {', '.join(supported)} "
+                     f"{'has' if len(supported) == 1 else 'have'} "
+                     f"at least {MIN_LINES_PER_DOF:g} usable lines per "
+                     "metric degree of freedom, enough to determine a cell."),
             where=where_range,
-            suggestion=("the search still runs, over "
-                        f"{', '.join(report.systems_supported) or 'no system'} "
-                        "(the systems MIN_LINES_PER_DOF supports at this line "
-                        "count), and Borda ranks on the members that remain — "
-                        "the same members for every candidate, so the order "
-                        "means what it always does.  Each absent figure is "
-                        "reported with its reason on quality.fom_undefined "
-                        "rather than computed at a different N, where it would "
-                        "not be the published quantity; confidence is capped "
-                        "by the fom_panel_reduced caveat")))
+            suggestion=("Read quality.fom_undefined for the reason each "
+                        "figure is absent, or add lines to restore the full "
+                        "panel.")))
 
     if np.isfinite(report.relative_sigma_q_median):
         level = ("warning" if report.relative_sigma_q_median
                  > 0.3 * MAX_RELATIVE_SIGMA_Q else "info")
         out.append(Diagnostic(
             level=level, code="PEAK_POSITION_PRECISION",
-            message=(f"median σ(2θ) {report.sigma_two_theta_median:.4f}°, worst "
-                     f"{report.sigma_two_theta_worst:.4f}°; median σ(Q)/Q = "
-                     f"{report.relative_sigma_q_median:.2e} and σ(Q) is "
-                     f"{report.sigma_over_spacing:.3f} of the mean line spacing"
-                     + ("  (σ was ASSUMED, not measured)"
+            message=(f"The median σ(2θ) is {report.sigma_two_theta_median:.4f}° "
+                     f"and the worst is {report.sigma_two_theta_worst:.4f}°. "
+                     f"The median σ(Q)/Q is {report.relative_sigma_q_median:.2e} "
+                     f"and σ(Q) is {report.sigma_over_spacing:.3f} of the mean "
+                     "line spacing."
+                     + (" All σ values were assumed."
                         if report.source == "positions" else "")),
             where=where_range,
-            suggestion=("read this as the resolving power of the list: it is "
-                        "what decides whether two candidate cells can be told "
-                        "apart at all, and it bounds every tolerance downstream"
-                        + (".  Re-pick from the pattern with "
-                           "rietx.pick_peaks to replace the assumed σ with a "
-                           "fitted one" if report.source == "positions" else ""))))
+            suggestion=("Re-pick from the pattern with rietx.pick_peaks to "
+                        "replace the assumed σ with a fitted one."
+                        if report.source == "positions" else None)))
 
     shift = report.shift
     if shift is not None and shift.source == "measured" and shift.best:
@@ -421,38 +678,34 @@ def quality_diagnostics(report: DataQualityReport, peaks: PeakList,
         if shift.separable:
             out.append(Diagnostic(
                 level="warning", code="INDEX_SHIFT_DETECTED",
-                message=(f"a systematic 2θ shift of {best.coefficient:+.4f}° "
+                message=(f"A systematic 2θ shift of {best.coefficient:+.4f}° "
                          f"± {best.stderr:.4f} follows the {shift.best} "
-                         f"template, i.e. {SHIFT_CAUSE.get(shift.best, shift.best)}"
-                         f"; the runner-up leaves "
-                         f"{shift.separability_ratio:.1f}× more unexplained"),
+                         "template, the signature of "
+                         f"{SHIFT_CAUSE.get(shift.best, shift.best)}. "
+                         f"The runner-up leaves "
+                         f"{shift.separability_ratio:.1f}× more unexplained."),
                 where=where_range,
-                suggestion=("carry this template — not a constant zeropoint — "
-                            "into the candidate refinement, and correct the "
-                            "instrument rather than the cell: the three causes "
-                            "differ in angular dependence, so absorbing one "
-                            "into another biases the cell systematically")))
+                suggestion=(f"Carry the {shift.best} template into the "
+                            "candidate refinement and correct the matching "
+                            "instrument parameter.")))
         else:
             out.append(Diagnostic(
                 level="warning", code="INDEX_SHIFT_MODEL_AMBIGUOUS",
-                message=(f"a shift is present ({shift.best} fits at "
-                         f"{best.coefficient:+.4f}°) but the templates are not "
-                         f"separable over this range: the runner-up leaves only "
-                         f"{shift.separability_ratio:.2f}× more unexplained and "
-                         f"the largest template collinearity is "
-                         f"{shift.max_collinearity:.3f}.  The cause is not "
-                         f"claimed; the templates that fit comparably disagree "
-                         f"by up to {shift.prediction_spread_deg:.4f}° over the "
-                         "angles sampled, which is what choosing the wrong one "
-                         "would cost"),
+                message=(f"A shift is present ({shift.best} fits at "
+                         f"{best.coefficient:+.4f}°), but the templates are "
+                         "not separable over this range. The runner-up leaves "
+                         f"only {shift.separability_ratio:.2f}× more "
+                         "unexplained, the largest template collinearity is "
+                         f"{shift.max_collinearity:.3f}, and the templates "
+                         "that fit comparably disagree by up to "
+                         f"{shift.prediction_spread_deg:.4f}° over the angles "
+                         "sampled."),
                 where=where_range,
-                suggestion=("extend the 2θ range: cos θ and sin 2θ separate "
-                            "from a constant only when high-angle lines are "
-                            "measured.  Meanwhile the *cell* is safe to the "
-                            f"{shift.prediction_spread_deg:.4f}° above — carry "
-                            "that as a systematic on every position — but the "
-                            "instrument fault is not identified, so do not "
-                            "correct one from this data")))
+                suggestion=("Extend the 2θ range to high angle, where cos θ "
+                            "and sin 2θ separate from a constant. Carry "
+                            f"{shift.prediction_spread_deg:.4f}° as a "
+                            "systematic on every position, and correct no "
+                            "instrument fault from these data.")))
 
     return out
 
@@ -477,62 +730,37 @@ BRAGG_BRENTANO_CELL_PPM = 85.0
 #: duplicating the text would let the two copies disagree.
 _PER_CANDIDATE_CODES = ("INDEX_GEOMETRIC_AMBIGUITY", "INDEX_BRAVAIS_AMBIGUOUS",
                         "INDEX_PREDICTED_BUT_ABSENT", "INDEX_IMPURITY_LINES",
-                        "INDEX_VOLUME_UNPHYSICAL", "INDEX_SUPERCELL_REFUTED",
-                        "INDEX_Z_NOT_INTEGER")
-
-#: How far a cell may sit from a whole number of formula units, as a fraction of
-#: its volume, before ``INDEX_Z_NOT_INTEGER`` fires (WP-1510).  Twice the 4.00 %
-#: scatter of one crystal about Hofmann's (2002) estimate
-#: (:data:`~rietx.crystallography.atomic_volume.VOLUME_SCATTER`).  That scatter
-#: is the method's uncertainty for one crystal.  The table's mean errors, about
-#: 0.5 % for an organic, describe the average and would flag correct cells.
-#: Three consequences.  Above Z = 6.25 every volume lies within 8 % of some
-#: whole number, so the check is silent there by arithmetic.  Z = 2.8 sits 6.7 %
-#: from 3 and does not fire, while Z = 8/3, a third of a Z = 8 cell, sits 11 %
-#: from 3 and does.  And a correct cell can fire, since only 6049 of the 9112
-#: structures in Hofmann's sample 1 lie within 5 % of his estimate (Table 1).
-#: So the code is a warning that reports the number, and never a caveat.
-Z_INTEGER_TOLERANCE = 2.0 * VOLUME_SCATTER
+                        "INDEX_VOLUME_UNPHYSICAL", "INDEX_SUPERCELL_REFUTED")
 
 
-def candidate_diagnostics(cand, *, formula: str | None = None,
-                          temperature: float = 298.0) -> list[Diagnostic]:
+def candidate_diagnostics(cand) -> list[Diagnostic]:
     """Everything to say about **one** candidate cell.
 
     Attached to the candidate rather than to the result, so a caller reading the
     third-ranked cell sees why it is third — and so a twelve-candidate answer does
     not bury its own abstention under thirty-six messages.
 
-    ``formula`` (with ``temperature`` in K) adds the chemistry's check: the
-    number of formula units the cell's volume implies, reported as
-    ``INDEX_Z_NOT_INTEGER`` when it is far from a whole number
-    (:data:`Z_INTEGER_TOLERANCE`).
+    A formula's check is no longer here (WP-2030): the number of formula units
+    a cell holds is recorded on the candidate
+    (:attr:`~rietx.schemas.indexing.CellCandidate.formula_units`), and no
+    diagnostic judges it, since against Hofmann's (2002) volumes a correct
+    inorganic cell looks like a wrong Z.
     """
     out: list[Diagnostic] = []
     where = [f"{cand.system} {cand.centring}, "
              f"V = {cand.volume:.1f} Å³, cell {_cell_str(cand.cell)}"]
-    if formula is not None:
-        z_check = _z_not_integer(cand, formula, temperature, where)
-        if z_check is not None:
-            out.append(z_check)
-
     if cand.ambiguity:
         tt = [t for p in cand.ambiguity for t in p.discriminating_two_theta]
         out.append(Diagnostic(
             level="warning", code="INDEX_GEOMETRIC_AMBIGUITY",
             message=(f"{len(cand.ambiguity)} distinct lattice(s) explain these "
-                     "line positions as well as this one does, and a powder "
-                     "pattern carries only the length of each reciprocal vector "
-                     "(Mighell & Santoro 1975) — so the information that would "
-                     "separate them is absent from the measurement, not buried "
-                     "in noise"),
+                     "line positions as well as this one does."),
             where=where,
-            suggestion=("this is reported, never resolved: collect to the 2θ in "
-                        "each partner's discriminating_two_theta and look for the "
-                        "reflections it names"
+            suggestion=("Collect to the 2θ in each partner's "
+                        "discriminating_two_theta and look for the reflections "
+                        "it names"
                         + (f" (nearest: {min(tt):.2f}°)" if tt else "")
-                        + ".  Quoting either cell before that is a coin toss with "
-                        "a confidence attached")))
+                        + ".")))
 
     if cand.bravais is not None and (cand.bravais.ambiguous
                                      or cand.bravais.methods_disagree):
@@ -546,33 +774,58 @@ def candidate_diagnostics(cand, *, formula: str | None = None,
                           f"{b.system_spglib} at their tightest tolerances")
         out.append(Diagnostic(
             level="warning", code="INDEX_BRAVAIS_AMBIGUOUS",
-            message="the lattice symmetry is not settled: " + "; ".join(detail),
+            message="The lattice symmetry is not settled: " + "; ".join(detail) + ".",
             where=where,
-            suggestion=("the reported system is the conservative one.  A "
-                        "disagreement between the two methods is information "
-                        "rather than a bug — their tolerances are different kinds "
-                        "of number (a Le Page obliquity in degrees against a "
-                        "symprec in Å) — and it is what genuine pseudosymmetry "
-                        "looks like.  Refine in the lower symmetry and test the "
-                        "higher one, never the reverse")))
+            suggestion=("Refine in the lower symmetry and test the higher "
+                        "one.")))
 
+    # keyed on the validation's own counts, not on the caveat (#941 round 1):
+    # the code then reads the same on a candidate validated directly, before
+    # the gate has run, and on a validation the gate reads as failed; and a
+    # count outside de Wolff's window is said, at ``info``, rather than lost
     lebail = cand.lebail
-    if lebail is not None and lebail.predicted_but_absent:
+    in_window = outside = 0
+    # a diverged fit is as unread as a failed one: consensus.caveats_for
+    # reports both as validation_failed, and this block must not say otherwise
+    if lebail is not None and lebail.status not in ("failed", "diverged"):
+        if lebail.absent_source == "line_screen":
+            in_window = lebail.predicted_but_absent_uncancellable_in_window or 0
+            outside = (lebail.predicted_but_absent_uncancellable or 0) - in_window
+        else:
+            in_window = lebail.predicted_but_absent
+    if in_window > 0 or outside > 0:
         tt = lebail.predicted_but_absent_two_theta
+        if lebail.absent_source == "line_screen":
+            message = (
+                f"{in_window} of the "
+                "lines this lattice predicts inside the first twenty observed "
+                "lines, that no extinction could remove, have nothing above the "
+                "picker's background envelope at the measured width "
+                f"({lebail.predicted_but_absent} absent over the whole range, "
+                f"{lebail.predicted_but_absent_uncancellable} uncancellable)."
+                + ("" if in_window else " None of them is in the window, so "
+                   "the count caps nothing: above it a correct cell's weak "
+                   "general reflections go undetected too."))
+        else:
+            message = (
+                f"{lebail.predicted_but_absent} of {lebail.n_reflections} "
+                "reflections this lattice predicts have no net intensity "
+                "above the fitted background.")
         out.append(Diagnostic(
-            level="warning", code="INDEX_PREDICTED_BUT_ABSENT",
-            message=(f"{lebail.predicted_but_absent} of {lebail.n_reflections} "
-                     "reflections this lattice predicts have no net intensity "
-                     "above the fitted background — the oversized-cell "
-                     "signature, and the one M20 cannot see (its N_poss "
-                     "denominator penalises it only weakly, Oishi-Tomiyasu 2013)"),
+            level="warning" if in_window else "info",
+            code="INDEX_PREDICTED_BUT_ABSENT",
+            message=message,
             where=where + ([f"first at {tt[0]:.3f}°"] if tt else []),
-            suggestion=("prefer the smaller cell that indexes the same lines: a "
-                        "cell whose extra reflections are systematically absent "
-                        "has a translation it is not using, so the lattice is the "
-                        "sublattice.  Read this beside lebail.rwp — Rwp is nearly "
-                        "silent on an oversized cell (measured 0.389 against a "
-                        "correct 0.200) and this count is what sees it")))
+            suggestion=("Compare the smaller cell that indexes the same lines: "
+                        "the pairwise supercell check against it is what "
+                        "refutes, this count only caps. lebail.rwp cannot "
+                        "separate them: a converged fit of a cell that "
+                        "predicts every reflection of another fits at least "
+                        "as well (0.164 against 0.164 for a doubled cell on "
+                        "rietx's synthetic LaB6 pattern)."
+                        if in_window else
+                        "Look at the pattern at these positions if the cell "
+                        "is in doubt; the grade does not read them.")))
 
     refuting = [c for c in cand.supercell_checks or [] if c.verdict == "refuted"]
     if refuting:
@@ -580,86 +833,55 @@ def candidate_diagnostics(cand, *, formula: str | None = None,
         # below the lowest-ranked parent that refutes it, which is the last
         check = refuting[-1]
         chance = check.p0 * check.n_extra
-        others = (f"  {len(refuting) - 1} other candidate(s) refute it the same "
-                  "way" if len(refuting) > 1 else "")
+        others = (f" {len(refuting) - 1} other candidate(s) refute it the same "
+                  "way." if len(refuting) > 1 else "")
         out.append(Diagnostic(
             level="warning", code="INDEX_SUPERCELL_REFUTED",
-            message=(f"this lattice is an index-{check.index} superlattice of the "
-                     f"{check.parent_system} {check.parent_centring} candidate "
-                     f"{_cell_str(check.parent_cell)}, and of the "
-                     f"{check.n_extra} extra line(s) it predicts that no "
-                     f"extinction could remove, {check.n_seen} sit on an "
-                     f"observed line, where chance alone puts {chance:.1f} "
-                     f"(p = {check.p_value:.2g}).  So it is ranked below that "
-                     "candidate." + others),
+            message=(f"This lattice is an index-{check.index} superlattice of "
+                     f"the {check.parent_system} {check.parent_centring} "
+                     f"candidate {_cell_str(check.parent_cell)} and ranks "
+                     f"below it. Of the {check.n_extra} extra line(s) it "
+                     f"predicts that no extinction could remove, "
+                     f"{check.n_seen} sit on an observed line, against "
+                     f"{chance:.1f} expected by chance (p = "
+                     f"{check.p_value:.2g})." + others),
             where=where + ([f"first missing extra at {check.absent_two_theta[0]:.3f}°"]
                            if check.absent_two_theta else []),
-            suggestion=("read the smaller cell as the lattice: this one repeats "
-                        "its lines and adds ones the pattern does not show.  A "
-                        "real superstructure whose extra lines are too weak to "
-                        "pick is the case this cannot see — look at the pattern "
-                        "at absent_two_theta before discarding it")))
+            suggestion=("Read the smaller cell as the lattice. If the "
+                        "chemistry suggests a superstructure, look at the "
+                        "pattern at absent_two_theta before you discard "
+                        "this cell.")))
 
     if lebail is not None and lebail.unmatched_observed:
         tt = lebail.unmatched_observed_two_theta
         out.append(Diagnostic(
             level="warning", code="INDEX_IMPURITY_LINES",
             message=(f"{lebail.unmatched_observed} observed peak(s) have no "
-                     "calculated reflection nearby after a whole-pattern Le Bail "
-                     "fit of this cell"),
+                     "calculated reflection nearby after a whole-pattern "
+                     f"{_MODE_NAMES[lebail.mode]} "
+                     "fit of this cell."),
             where=where + ([f"strongest region near {tt[0]:.3f}°" ] if tt else []),
-            suggestion=("two readings, and they are not the same action: a second "
-                        "phase (index the residual — but note that this package "
-                        "does not index multi-phase patterns, so subtract the "
-                        "solved phase first), or a wrong cell.  A handful of "
-                        "lines is an impurity; most of the pattern is a wrong "
-                        "metric — measured, 87 of a 17-reflection cell's list "
-                        "when the metric was 1 % off")))
+            suggestion=("If a handful of lines remain, subtract the solved "
+                        "phase and index the remainder. If most of the "
+                        "pattern is unmatched, treat the cell as wrong.")))
 
     if "volume_unphysical" in cand.confidence_caveats:
         out.append(Diagnostic(
             level="warning", code="INDEX_VOLUME_UNPHYSICAL",
-            message=(f"the cell volume {cand.volume:.1f} Å³ is outside what these "
-                     "data can support — either below a single atom's exclusion "
-                     "volume (a numerical artefact of the metric cone rather than "
-                     "a lattice) or clear of Smith's (1977) envelope for the "
-                     "number of lines observed"),
+            message=(f"The cell volume {cand.volume:.1f} Å³ is below a single "
+                     "atom's exclusion volume or clear of Smith's (1977) "
+                     "envelope for the number of lines observed."),
             where=where,
-            suggestion=("a search only reaches here if max_volume was widened "
-                        "past the envelope assess_peak_list supplied; narrow it, "
-                        "or measure more lines — the envelope is a statement "
-                        "about how many lines a cell of that size would show")))
+            suggestion=("Narrow max_volume to the envelope assess_peak_list "
+                        "supplied, or measure more lines.")))
     return out
 
 
-def _z_not_integer(cand, formula: str, temperature: float,
-                   where: list[str]) -> Diagnostic | None:
-    """``INDEX_Z_NOT_INTEGER``: the cell holds a fractional number of formula
-    units, by Hofmann's (2002) volumes.  ``value`` is the implied Z."""
-    v_fu, _ = formula_unit_volume(formula, temperature)
-    z = cand.volume / v_fu
-    below = max(1, math.floor(z))
-    # the whole number nearest in *ratio*, since the tolerance is a fraction of
-    # the volume
-    n = min((below, below + 1), key=lambda k: abs(z / k - 1.0))
-    off = z / n - 1.0
-    if abs(off) <= Z_INTEGER_TOLERANCE:
-        return None
-    return Diagnostic(
-        level="warning", code="INDEX_Z_NOT_INTEGER", value=z,
-        message=(f"this cell holds {z:.2f} formula units of {formula} "
-                 f"({cand.volume:.1f} Å³ over {v_fu:.1f} Å³ per unit at "
-                 f"{temperature:g} K, Hofmann 2002).  The nearest whole number, "
-                 f"{n}, needs a formula unit {abs(off) * 100:.0f} % "
-                 f"{'larger' if off > 0 else 'smaller'} than the estimate, "
-                 f"past the {Z_INTEGER_TOLERANCE * 100:.0f} % that twice one "
-                 "crystal's scatter allows"),
-        where=where + [f"formula {formula}"],
-        suggestion=("weigh it beside the figures of merit, never as a refusal.  "
-                    "A fractional Z means a sub- or supercell of the truth, or a "
-                    "formula that misses something (solvent, a counter-ion), or "
-                    "an ionic specimen, where the volumes run large.  Check the "
-                    "formula first"))
+def _refuting_caveat_names() -> str:
+    """The refuting caveats, read off :data:`INDEX_REFUTING_CAVEATS` in the
+    vocabulary's own order, so the text cannot name a set the gate no longer
+    uses."""
+    return ", ".join(c for c in get_args(IndexCaveat) if c in INDEX_REFUTING_CAVEATS)
 
 
 def index_diagnostics(result, instrument=None) -> list[Diagnostic]:
@@ -683,16 +905,14 @@ def index_diagnostics(result, instrument=None) -> list[Diagnostic]:
         out.append(Diagnostic(
             level="warning", code="INDEX_MULTIPLE_SOLUTIONS",
             message=(f"{len(high)} candidate lattices each satisfy the whole "
-                     "confidence gate, so the evidence does not choose between "
-                     "them"),
+                     "confidence gate, so best_or_none() returns None."),
             where=[f"{c.system} {c.centring}, V = {c.volume:.1f} Å³"
                    for c in high],
-            suggestion=("best_or_none() returns None by construction here — a "
-                        "singleton would be the confident wrong answer this API "
-                        "exists to prevent.  Compare their figure-of-merit panels "
-                        "and their lebail.rwp, and extend the 2θ range: two cells "
-                        "that both explain a range this wide are usually "
-                        "separated by one high-angle reflection")))
+            suggestion=("Compare their figure-of-merit panels, and their "
+                        "lebail.rwp where neither cell predicts every "
+                        "reflection of the other (supercell_checks says), "
+                        "and extend the 2θ range to reach a high-angle "
+                        "reflection that separates them.")))
 
     if result.best_or_none() is None:
         top = result.candidates[0] if result.candidates else None
@@ -700,57 +920,89 @@ def index_diagnostics(result, instrument=None) -> list[Diagnostic]:
         out.append(Diagnostic(
             level="warning" if result.candidates else "error",
             code="INDEX_ABSTAINED",
-            message=(("no cell reached the confidence gate; the best candidate "
-                      f"({top.system} {top.centring}, V = {top.volume:.1f} Å³) is "
-                      f"{top.confidence} because of: {caveats}")
+            message=(("No cell reached the confidence gate. The best candidate "
+                      f"({top.system} {top.centring}, V = {top.volume:.1f} Å³) "
+                      f"has {top.confidence} confidence because of: {caveats}.")
                      if top else
-                     ("no candidate cell was found in the systems searched — "
-                      "which is not the same statement as none existing, see "
-                      "search_complete")),
+                     "No candidate cell was found in the systems searched."),
             where=[f"searched: {', '.join(result.systems_searched) or 'nothing'}"],
-            suggestion=("abstention is the result.  Read each candidate's "
-                        "confidence_caveats and act on the refuting ones first "
-                        "(geometric_ambiguity, predicted_but_absent, "
-                        "fom_panel_disagrees, indexed_fraction_low, "
-                        "volume_unphysical, validation_failed, "
-                        "supercell_refuted) — the others cap confidence rather "
-                        "than arguing against the cell, and most of them are "
-                        "closed by better data rather than by a different search")))
+            suggestion=(("Read each candidate's confidence_caveats and act on "
+                         "the refuting ones first "
+                         f"({_refuting_caveat_names()}). The others cap "
+                         "confidence, and better data closes most of them.")
+                        if top else
+                        "Read search_complete before you treat the absence as "
+                        "evidence.")))
 
     if not result.validated:
         out.append(Diagnostic(
             level="warning", code="INDEX_NOT_VALIDATED",
-            message=("no pattern was supplied, so no candidate was tested against "
-                     "the whole profile; the figure-of-merit panel is computed on "
-                     "at most 20 lines and is blind to lines beyond them, to "
-                     "impurity content, and to reflections predicted where there "
-                     "is no intensity"),
+            message=("No pattern was supplied, so no candidate was tested "
+                     "against the whole profile."),
             where=[f"{len(result.candidates)} candidate(s) from a peak list only"],
-            suggestion=("pass data= (and instrument=) to index_pattern.  Every "
-                        "candidate caps at medium without it — the result "
-                        "abstains rather than one field being quietly "
-                        "downgraded")))
+            suggestion="Pass data= and instrument= to index_pattern."))
 
     missing = [s for s in SYSTEM_ORDER if s not in result.systems_searched]
     if missing:
+        message, suggestion = _not_covered_text(missing, result.quality)
         out.append(Diagnostic(
             level="info", code="INDEX_SYSTEMS_NOT_COVERED",
-            message=(f"{len(missing)} crystal system(s) were not searched, so "
-                     "this result says nothing about them"),
-            where=missing,
-            suggestion=("read a failure as 'no cell found in the systems "
-                        "searched', never as a statement about the specimen — and "
-                        "in particular never as 'this pattern is multiphase'.  "
-                        "Measured on this repo's own data, a restricted engine's "
-                        "coverage bands overlap between single-phase "
-                        "low-symmetry patterns (47-60 %) and a genuine mixture "
-                        "(69 %), and a multiphase claim built on that ambiguity "
-                        "was withdrawn")))
+            message=message, where=missing, suggestion=suggestion))
 
     systematic = _cell_systematic(instrument, bool(result.candidates))
     if systematic is not None:
         out.append(systematic)
     return out
+
+
+def _not_covered_text(missing: list[str], quality) -> tuple[str, str]:
+    """``INDEX_SYSTEMS_NOT_COVERED``'s message and suggestion (WP-2149).
+
+    A missing system is one of two kinds, and only one of them a search can
+    fix.  Where the list has :data:`MIN_LINES_PER_DOF` usable lines per metric
+    degree of freedom, searching it is the remedy, whatever kept it out (not
+    requested, or a budget that never reached it: ``INDEX_BUDGET_EXHAUSTED``
+    names those).  Where it has fewer, the list cannot determine a cell there
+    (the definition ``systems_supported`` carries), so the remedy is more lines.
+    Below the scoring bar it is also the only remedy, since
+    ``workflow._restrict_to_supported`` drops such a system from the request
+    again on a re-run.  At or above the bar a re-run would search it, and the
+    suggestion still names the line count, because a cell found there is not
+    over-determined.
+
+    Both kinds are read off ``quality.systems_supported``, the authority the
+    restriction itself reads, so no second record of what was dropped is kept.
+    The split never says "not requested": the result does not record the
+    request, and a system the budget left unreached was requested.
+    """
+    head = f"{len(missing)} crystal system(s) were not searched"
+    if quality is None:
+        return (head + ".", "Search the missing systems before you conclude "
+                "anything about the specimen.")
+    if not quality.supports_indexing:
+        return (head + ", because the list does not support a search.",
+                "Act on INDEX_DATA_INSUFFICIENT, which says why.")
+    supported = set(quality.systems_supported)
+    short = [s for s in missing if s not in supported]
+    searchable = [s for s in missing if s in supported]
+    message = head + "."
+    if short:
+        message += (f" The list has fewer than {MIN_LINES_PER_DOF:g} usable "
+                    "lines per metric degree of freedom in "
+                    f"{', '.join(short)}, too few to determine a cell there.")
+    parts = []
+    if searchable:
+        parts.append(f"Search {', '.join(searchable)} before you conclude "
+                     "anything about the specimen.")
+    if short:
+        needs = [(s, math.ceil(MIN_LINES_PER_DOF * METRIC_DOF[s]))
+                 for s in short]
+        (system, n), rest = needs[0], needs[1:]
+        parts.append(f"A cell in {system} needs {n} usable lines"
+                     + "".join(f", in {s} {k}" for s, k in rest)
+                     + f", and the list has {quality.n_usable}. "
+                     + _ADD_LINES + " to add lines.")
+    return message, " ".join(parts)
 
 
 def _cell_systematic(instrument, have_candidates: bool) -> Diagnostic | None:
@@ -769,30 +1021,28 @@ def _cell_systematic(instrument, have_candidates: bool) -> Diagnostic | None:
     if instrument is None:
         return Diagnostic(
             level="info", code="INDEX_CELL_SYSTEMATIC_UNQUANTIFIED",
-            message=("no instrument was supplied, so the geometry that would "
-                     "determine the cell's systematic error is unknown; the "
-                     "reported cell_esd is a *precision* from the line positions "
-                     "and says nothing about accuracy"),
+            message=("No instrument was supplied, so the geometry that sets "
+                     "the cell's systematic error is unknown. The reported "
+                     "cell_esd is a precision from the line positions and says "
+                     "nothing about accuracy."),
             where=["geometry unknown"],
-            suggestion=("pass instrument= — on a Bragg-Brentano diffractometer "
-                        f"the goniometer radius alone carries ≈ ±"
-                        f"{BRAGG_BRENTANO_CELL_PPM:.0f} ppm onto the cell"))
+            suggestion=("Pass instrument= to index_pattern. On a "
+                        "Bragg-Brentano diffractometer the goniometer radius "
+                        f"alone carries about ±{BRAGG_BRENTANO_CELL_PPM:.0f} "
+                        "ppm onto the cell."))
     if instrument.geometry.kind != "bragg_brentano":
         return None
     return Diagnostic(
         level="info", code="INDEX_CELL_SYSTEMATIC_UNQUANTIFIED",
-        message=(f"a Bragg-Brentano cell carries ≈ ±{BRAGG_BRENTANO_CELL_PPM:.0f} "
-                 "ppm that no esd reports: sweeping the goniometer radius over "
-                 "180-320 mm moves Rwp by only 0.029 points, so the data cannot "
-                 "identify it, while specimen displacement absorbs the change 4.6× "
-                 "and the rest lands on the lattice parameters"),
+        message=(f"A Bragg-Brentano cell carries about ±{BRAGG_BRENTANO_CELL_PPM:.0f} "
+                 "ppm that no esd reports. Sweeping the goniometer radius over "
+                 "180-320 mm moves Rwp by only 0.029 points, and specimen "
+                 "displacement absorbs the change 4.6×."),
         where=[f"R = {instrument.geometry.goniometer_radius_mm:g} mm (declared, "
                "not measured by the fit)"],
-        suggestion=("quote the cell to no better than this, or calibrate against "
-                    "a certified standard (lab_calibrate with the certified cell "
-                    "held fixed) and carry the correction.  It bites hardest here "
-                    "of anywhere in the package, because indexing produces a cell "
-                    "with nothing to compare it against"))
+        suggestion=("Quote the cell to no better than this level, or calibrate "
+                    "against a certified standard (lab_calibrate with the "
+                    "certified cell held fixed) and carry the correction."))
 
 
 # ----------------------------------------------------------------------
@@ -815,47 +1065,40 @@ def extinction_class_diagnostics(cand) -> list[Diagnostic]:
             level="warning", code="EXTINCTION_FORBIDDEN_INTENSITY",
             message=(f"{cand.n_present} of the {cand.n_testable} forbidden "
                      "position(s) this class could be tested at carry intensity "
-                     "its own Le Bail fit cannot account for — the absences it "
-                     "claims are not in the pattern"),
+                     "its own Pawley fit cannot account for."),
             where=where + [pairs],
-            suggestion=("look at those 2θ in the pattern: the test is a 3σ "
-                        "integral over ±½ FWHM of the fit residual, so it sees "
-                        "what the class's allowed reflections and the background "
-                        "leave over.  A single flagged position can also be an "
-                        "impurity line — check it against "
-                        "IndexingResult's unmatched_observed before dropping the "
-                        "class")))
+            suggestion=("Check those 2θ positions against IndexingResult's "
+                        "unmatched_observed for an impurity line before you "
+                        "drop the class. Declare an excess about a degree wide "
+                        "as a HumpComponent in the Le Bail pre-fit.")))
     if cand.n_absent and cand.n_testable == 0:
         out.append(Diagnostic(
             level="info", code="EXTINCTION_SYMBOL_AMBIGUOUS",
-            message=(f"none of the {cand.n_absent} line(s) this class forbids "
-                     "can be tested by these data: each is outside the fitted "
-                     "range, coincides with a line the class still allows, or "
-                     "sits where this class's own fit already puts a "
-                     "neighbour's tail"),
+            message=(f"None of the {cand.n_absent} line(s) this class forbids "
+                     "can be tested by these data: each lies outside the "
+                     "fitted range, coincides with a line the class still "
+                     "allows, or sits in a neighbour's tail."),
             where=where,
-            suggestion=("this class is indistinguishable from a less restrictive "
-                        "one here, and it is *not* preferred on parsimony — the "
-                        "nested comparison counts only testable lines, so an "
-                        "absence nobody could see earns nothing.  Extending the "
-                        "range or resolving the overlap is what would separate "
-                        "them")))
+            suggestion=("Extend the range or resolve the overlap to separate "
+                        "this class from a less restrictive one. The nested "
+                        "comparison counts only testable lines, so an absence "
+                        "nobody could see earns this class no preference.")))
     if not cand.conditions_complete:
         out.append(Diagnostic(
             level="info", code="EXTINCTION_CONDITIONS_PARTIAL",
-            message=("the reflection conditions printed for this class do not "
-                     "name every absence in it — the screen used the absence set "
-                     "itself, which is unaffected, but the human-readable list is "
-                     "incomplete"),
+            message=("The reflection conditions printed for this class do not "
+                     "name every absence in it."),
             where=where + [f"conditions: {'; '.join(cand.conditions) or 'none'}"],
-            suggestion=("read space_groups rather than conditions here; the "
-                        "derivation covers 549 of gemmi's 550 settings and says "
-                        "so rather than guessing")))
+            suggestion="Use space_groups as the reliable statement."))
     return out
 
 
-def extinction_diagnostics(screen) -> list[Diagnostic]:
+def extinction_diagnostics(screen, fit_errors=None) -> list[Diagnostic]:
     """Screen-level messages: what the answer is, and why it may not be one.
+
+    ``fit_errors`` maps a class's symbol to the error one of its fits raised.
+    Such a class is unscored rather than refuted, and the abstention names the
+    error, since a solver failure is no evidence about the absences.
 
     ``EXTINCTION_GROUPS_NOT_SEPARABLE`` fires whenever the leading class holds
     more than one space group — **always**, not only when the data are weak.
@@ -865,67 +1108,317 @@ def extinction_diagnostics(screen) -> list[Diagnostic]:
     these data.
     """
     from ..schemas.indexing import ExtinctionScreen  # noqa: F401  (documented)
-    from .extinction import DECISIVE_DELTA_BIC
+    from .extinction import DECISIVE_DELTA_BIC, _decisive_margin
 
     out: list[Diagnostic] = []
+    if screen.status == "unreliable":
+        from .extinction import REFERENCE_NET_RWP_MAX
+
+        net = screen.reference_rwp_net
+        perfect = screen.perfect_fit_rwp_net
+        prefit = ("" if screen.prefit_rwp is None else
+                  f" (after a cell-free Le Bail prefit at Rwp "
+                  f"{screen.prefit_rwp:.3f})")
+        # which of the two failed, by arithmetic on the screen's own numbers:
+        # a fit leaving only the noise reads √(N/(N+S)), past the bound when
+        # S < N, so no model of these data could pass it
+        if net is None or perfect is None:
+            which = ""
+        elif perfect > REFERENCE_NET_RWP_MAX:
+            which = (f". A fit that left only the counting noise would read "
+                     f"{perfect:.3f} (√(N/(N+S)), N channels, S the weighted net "
+                     "Bragg power), past the bound too, so no cell or model passes it. "
+                     "Two causes give that, and these numbers cannot tell them "
+                     "apart: the data are weak (S < N), or the peak picker's "
+                     "envelope sits inside the lines over this range (a "
+                     "continuum, as at high angle in a low-symmetry pattern), "
+                     "which raises both readings with strong data")
+        else:
+            which = (f". A fit that left only the counting noise would read "
+                     f"{perfect:.3f} (√(N/(N+S)), N channels, S the weighted net "
+                     "Bragg power), so the data could pass and the reference "
+                     f"misfits them, by {net / perfect:.1f}× that (√(χ²/N))")
+        out.append(Diagnostic(
+            level="warning", code="EXTINCTION_SCREEN_UNRELIABLE",
+            message=(f"the reference fit of the lattice group "
+                     f"{screen.lattice_group}{prefit} leaves "
+                     + ("its net signal unmeasured" if net is None else
+                        f"a background-subtracted Rwp of {net:.3f}, above the "
+                        f"{REFERENCE_NET_RWP_MAX:g} at which the allowed lines "
+                        "are modelled well enough to read an absence against")
+                     + ", so every refutation and ΔBIC below may measure that "
+                     "misfit; the classes are ranked but best_or_none() "
+                     "abstains" + which),
+            where=[f"{screen.system} {screen.centring}, cell "
+                   f"{_cell_str(screen.cell)}"],
+            suggestion=("any of these, in no order: the cell (a few tenths of a "
+                        "per cent off at synchrotron resolution is outside the "
+                        "basin a Le Bail can refine it from; re-index it from a "
+                        "better start), a phase the reference does not model, "
+                        "weak data (counting longer helps; re-indexing does "
+                        "not), the range, the wavelength, the width law")))
     alive = [c for c in screen.candidates if not c.refuted and c.screened]
+    # the classes a declared prior leaves a member in; every class without one
+    admissible = [c for c in alive if c.space_groups]
     unscreened = [c for c in screen.candidates if not c.refuted and not c.screened]
-    if not screen.candidates:
-        return [Diagnostic(
+    if not screen.candidates and screen.status == "cancelled":
+        return out + [Diagnostic(
             level="warning", code="EXTINCTION_SYMBOL_AMBIGUOUS",
-            message=("no extinction class could be screened: the lattice "
+            message=("the screen was stopped before any extinction class was "
+                     f"screened (lattice {screen.lattice_group}); nothing here "
+                     "says anything about the cell"),
+            where=[f"{screen.system} {screen.centring}"],
+            suggestion="run the screen again to completion")]
+    if not screen.candidates:
+        return out + [Diagnostic(
+            level="warning", code="EXTINCTION_SYMBOL_AMBIGUOUS",
+            message=("No extinction class could be screened: the lattice "
                      f"{screen.lattice_group} produced no fittable reflections in "
                      f"{screen.two_theta_range[0]:.1f}-"
-                     f"{screen.two_theta_range[1]:.1f}° 2θ"),
+                     f"{screen.two_theta_range[1]:.1f}° 2θ."),
             where=[f"{screen.system} {screen.centring}"],
-            suggestion="check the cell and the wavelength before reading further")]
+            suggestion="Check the cell and the wavelength.")]
 
-    top = alive[0] if alive else screen.candidates[0]
+    top = (admissible[0] if admissible
+           else alive[0] if alive else screen.candidates[0])
+    if screen.prior is not None:
+        out.append(_prior_diagnostic(screen, alive, top))
+    if len(top.laue_classes) > 1:
+        out.append(Diagnostic(
+            level="info", code="LAUE_CLASS_NOT_SEPARABLE",
+            message=(f"the groups {top.symbol} admits fall in "
+                     f"{len(top.laue_classes)} Laue classes, which share every "
+                     "position and absence and differ only in which reflections "
+                     "are equivalent — the intensity partition inside overlapped "
+                     "multiplets, which a powder pattern does not expose"),
+            where=[f"{laue}: {', '.join(groups)}"
+                   for laue, groups in top.laue_classes.items()],
+            suggestion=("carry one structure solution per Laue class, not one "
+                        "per group: the members of one Laue class differ only "
+                        "in elements a solution can try cheaply, the Laue "
+                        "classes in which intensities are equivalent")))
     if len(top.space_groups) > 1:
         out.append(Diagnostic(
             level="info", code="EXTINCTION_GROUPS_NOT_SEPARABLE",
-            message=(f"extinction symbol {top.symbol} is compatible with "
-                     f"{len(top.space_groups)} space groups, and a powder pattern "
-                     "cannot separate them: they differ only by symmetry elements "
-                     "that produce no systematic absences (centre of symmetry, "
-                     "enantiomorph, a mirror), so the patterns are identical by "
-                     "construction rather than for want of counting time"),
+            message=(f"Extinction symbol {top.symbol} is compatible with "
+                     f"{len(top.space_groups)} space groups."),
             where=[", ".join(top.space_groups)],
-            suggestion=("choose between them with chemistry, not with these data "
-                        "— an optically active or polar compound cannot be "
-                        "centrosymmetric, |E²−1| statistics are indicative at "
-                        "best, and a structure solution that works in one is the "
-                        "usual arbiter.  Any of them can be handed to "
-                        "structure_from_candidate for the next fit")))
+            suggestion=("Choose between them with chemistry (an optically "
+                        "active or polar compound cannot be centrosymmetric) "
+                        "or a structure solution. Pass any of them to "
+                        "structure_from_candidate for the next fit.")))
 
     reasons = []
-    if len(alive) > 1 and alive[1].delta_bic - top.delta_bic < DECISIVE_DELTA_BIC:
-        reasons.append(f"{alive[1].symbol} is within ΔBIC "
-                       f"{alive[1].delta_bic - top.delta_bic:.1f} of it "
-                       f"(decisive is {DECISIVE_DELTA_BIC:g})")
+    rivals = admissible if admissible else alive
+    contradicting = [c for c in alive if not c.space_groups
+                     and top.delta_bic - c.delta_bic >= DECISIVE_DELTA_BIC]
+    need, d = (_decisive_margin(screen.n_points, top, rivals[1])
+               if len(rivals) > 1 else (DECISIVE_DELTA_BIC, 0))
+    if len(rivals) > 1 and not rivals[1].delta_bic - top.delta_bic > need:
+        undecided = _undecided_positions(top, rivals[1])
+        bar = (f"decisive is {need:.1f}, 2·ln N + d with "
+               f"N = {screen.n_points} points and d = {d}"
+               if need > DECISIVE_DELTA_BIC else f"decisive is {need:g}")
+        reasons.append(f"{rivals[1].symbol} is within ΔBIC "
+                       f"{rivals[1].delta_bic - top.delta_bic:.1f} of it "
+                       f"({bar})"
+                       + (f", and the two differ at the tested position(s) "
+                          f"{undecided}" if undecided else ""))
+    if contradicting:
+        reasons.append(f"the data prefer {contradicting[0].symbol}, which the "
+                       "declared prior excludes, by ΔBIC "
+                       f"{top.delta_bic - contradicting[0].delta_bic:.1f}")
+    if alive and not admissible:
+        reasons.append("the declared prior leaves no member in any surviving "
+                       "class")
+    if screen.density_contradicts_z():
+        reasons.append("the declared density does not give "
+                       + (f"the declared Z = {screen.prior.z}"
+                          if screen.prior.z is not None else "a whole Z")
+                       + " on this cell")
     if top.n_absent and top.n_testable == 0:
         reasons.append("none of its absences is testable in this range")
-    if unscreened:
-        reasons.append(f"{len(unscreened)} class(es) were never fitted, so their "
+    errors = fit_errors or {}
+    unasked = [c for c in unscreened if c.symbol not in errors]
+    if unasked:
+        reasons.append(f"{len(unasked)} class(es) were never fitted, so their "
                        "standing is unknown")
-    if not alive:
+    failed = [c for c in unscreened if c.symbol in errors]
+    if failed:
+        reasons.append(f"{len(failed)} class(es) could not be scored, so their "
+                       f"standing is unknown: {errors[failed[0].symbol]}"
+                       + (f" (and {len(failed) - 1} more)" if len(failed) > 1
+                          else ""))
+    if not alive and not unscreened:
         reasons.append("every class was refuted, including the absence-free "
-                       "lattice — which means the fit itself failed, not the "
-                       "symmetry")
+                       "lattice, so the fit itself failed")
     if reasons:
         out.append(Diagnostic(
             level="warning", code="EXTINCTION_SYMBOL_AMBIGUOUS",
-            message=("the extinction symbol is not settled by these data: "
-                     + "; ".join(reasons)),
+            message=("The extinction symbol is not settled by these data: "
+                     + "; ".join(reasons) + "."),
             where=[f"leading: {top.symbol}"]
-            + [f"then: {c.symbol} (ΔBIC {c.delta_bic:+.1f})" for c in alive[1:3]],
-            suggestion=("best_or_none() returns None for exactly this reason.  "
-                        "The discriminating evidence is the forbidden positions "
-                        "the leading classes disagree about — count longer at "
-                        "those 2θ, or extend the range, rather than picking the "
-                        "better Rwp, which always favours the class with more "
-                        "reflections")))
+            + [f"then: {c.symbol} (ΔBIC {c.delta_bic:+.1f})"
+               for c in rivals[1:3]]
+            + [f"excluded by the prior: {c.symbol} (ΔBIC {c.delta_bic:+.1f})"
+               for c in contradicting[:2]],
+            suggestion=(("Count longer at the forbidden positions where the "
+                         "leading classes disagree, or extend the 2θ range.")
+                        if not failed or len(reasons) > 1 else
+                        ("Run the screen again. If the same fit raises, check "
+                         "the cell and 2θ range it ran at."))))
     return out
+
+
+def _undecided_positions(a, b, limit: int = 4) -> str:
+    """The tested forbidden positions one of two classes has and the other lacks.
+
+    These are the positions the margin between them rests on (WP-2076), so
+    they are where counting longer would separate the two, and their count is
+    the margin's d (:func:`~rietx.indexing.extinction._differing_positions`).
+    """
+    from .extinction import _differing_positions
+
+    pairs = _differing_positions(a, b)
+    text = ", ".join(f"{h} at {t:.3f}°" for t, h in pairs[:limit])
+    return text + (f" and {len(pairs) - limit} more" if len(pairs) > limit else "")
+
+
+def _prior_diagnostic(screen, alive, top) -> Diagnostic:
+    """``EXTINCTION_PRIOR_APPLIED``: what the declared facts removed, by class.
+
+    ``info`` when the declaration only narrowed the classes the data rank;
+    ``warning`` when it emptied the class the data rank first, since that is
+    either the declaration doing work the data could not, or the data
+    contradicting it — and the reader must see which before acting.  Also a
+    ``warning`` when a declared density does not give the Z on this cell.
+    Each removed group is named with the facts it fails, each member of the
+    answer's class kept at a Z′ that is not whole with the special positions it
+    needs, and each kept member whose orbits cannot hold the declared count with
+    that statement.  A density that fits several whole Z is said to, and only
+    declares nothing; a ``z`` with no formula says it filters nothing and why,
+    rather than counting the groups it removed, none.
+    """
+    prior = screen.prior
+    declared = ", ".join(f"{k}={v}" for k, v in prior.declared().items())
+    removed = [c for c in screen.candidates if c.excluded_groups]
+    emptied = [c.symbol for c in removed if not c.space_groups]
+    first_emptied = bool(alive) and not alive[0].space_groups
+    contradicted = screen.density_contradicts_z()
+    n_removed = sum(len(c.excluded_groups) for c in removed)
+    message = (f"the declared prior ({declared}) removed {n_removed} space "
+               f"group(s) from {len(removed)} class(es)")
+    if prior.z is not None and prior.formula is None:
+        # a z alone has no atoms per cell to count against a member's orbits
+        why = ("with no formula there are no atoms per cell to count against "
+               "a member's orbits, so it names only the special positions a "
+               "Z′ that is not whole needs (declare the formula to count them)")
+        message = (f"the declared z={prior.z} filters no group: {why}"
+                   if set(prior.declared()) == {"z"}
+                   else f"{message}; z={prior.z} filtered none of them: {why}")
+    if contradicted:
+        message = (f"the declared density and formula put "
+                   f"{screen.z_from_density:.2f} formula units in this cell, "
+                   + (f"not the declared z = {prior.z}"
+                      if prior.z is not None else "not one whole number")
+                   + ", so no group was filtered by Z and best_or_none() "
+                     "abstains; " + message)
+    elif prior.density is not None and screen.z is None and screen.z_candidates:
+        message = (f"the declared density and formula put "
+                   f"{screen.z_from_density:.2f} formula units in this cell, "
+                   f"which fits Z = {', '.join(map(str, screen.z_candidates))} "
+                   "within the density's tolerance, so no group was filtered "
+                   "by Z (declare z to filter); " + message)
+    if emptied:
+        message += f", emptying {', '.join(emptied)}"
+    if first_emptied and top.space_groups:
+        message += (f"; the data's leading class {alive[0].symbol} is among "
+                    f"them, so the answer is read from {top.symbol}, the "
+                    "first class the declaration admits")
+    elif first_emptied:
+        message += (f"; the data's leading class {alive[0].symbol} is among "
+                    "them and the declaration admits no member of any "
+                    "surviving class, so there is no admissible answer")
+
+    def _named(c) -> str:
+        return ", ".join(f"{g} ({c.exclusion_reasons[g]})"
+                         if g in c.exclusion_reasons else g
+                         for g in c.excluded_groups)
+
+    return Diagnostic(
+        level="warning" if (first_emptied or contradicted) else "info",
+        code="EXTINCTION_PRIOR_APPLIED",
+        message=message + ".  A filter on the members, never evidence: no ΔBIC "
+                          "moved and every class was fitted",
+        where=[f"{c.symbol}: excluded {_named(c)}" for c in removed]
+        + _special_lines(top, screen.z) + _count_lines(top)
+        + _uncounted_lines(prior, screen.z),
+        suggestion=("check the declaration before the answer: a class it "
+                    "emptied that leads on the data is either chemistry doing "
+                    "what a powder cannot, or a wrong declaration (a racemate "
+                    "declared enantiopure, a polar sample measured as a "
+                    "centrosymmetric twin, a Z read off the wrong cell).  "
+                    "best_or_none() abstains when the data prefer an excluded "
+                    "class by the decisive margin"))
+
+
+def _special_lines(top, z) -> list[str]:
+    """The Z′ statements of the answer's class, one per member — or, when
+    every member carries one, one line per kind of note, as an ionic solid's
+    all need special positions, since the statement then tells no member of
+    that kind from another.  The two kinds say different things: a member
+    holds Z with formula units on special positions, or Z is no sum of its
+    orbit multiplicities and no member of the formula unit sits whole
+    (:func:`~rietx.indexing.extinction.special_site_note`).  A kind held by one
+    member keeps that member's own note."""
+    from .extinction import _places_no_whole_unit
+
+    notes = top.special_positions
+    if not notes:
+        return []
+    if len(top.space_groups) < 2 or len(notes) != len(top.space_groups):
+        return [f"{top.symbol}: {note}" for note in notes.values()]
+    no_sum = [g for g, note in notes.items() if _places_no_whole_unit(note)]
+    special = [g for g in notes if g not in no_sum]
+    every = not no_sum or not special
+    out = []
+    if len(special) > 1:
+        who = ("every member holds" if every
+               else f"{', '.join(special)} hold")
+        out.append(f"{top.symbol}: {who} Z = {z} only with formula units on "
+                   "special positions (special_positions names them)")
+    elif special:
+        out.append(f"{top.symbol}: {notes[special[0]]}")
+    if len(no_sum) > 1:
+        who = ("no member" if every else f"none of {', '.join(no_sum)}")
+        out.append(f"{top.symbol}: {who} holds Z = {z} as whole formula units, "
+                   "Z being no sum of its orbit multiplicities, so the formula "
+                   "unit is not one molecule (special_positions gives them)")
+    elif no_sum:
+        out.append(f"{top.symbol}: {notes[no_sum[0]]}")
+    return out
+
+
+def _count_lines(top) -> list[str]:
+    """What the declared Z says of the answer's class members whose orbits
+    cannot hold some element's count: kept, a disordered model may share a site."""
+    return [f"{top.symbol}: {g} kept though {why} (a disordered model shares "
+            "a site; ExtinctionPrior(ordered=True) removes it)"
+            for g, why in top.count_notes.items()]
+
+
+def _uncounted_lines(prior, z) -> list[str]:
+    """The elements an ordered count could not test: their atoms per cell are
+    not whole, so no group was removed for them and none was counted."""
+    if not (prior.ordered and prior.formula and z is not None):
+        return []
+    from ..crystallography.atomic_volume import _exact_formula_counts
+    from .extinction import uncounted_elements
+
+    skipped = uncounted_elements(z, _exact_formula_counts(prior.formula))
+    return [f"ordered: {el} not counted, {per_cell:g} atoms per cell at z={z} "
+            "is not whole, so no ordered model holds it (the other elements "
+            "were counted)" for el, per_cell in skipped.items()]
 
 
 def _cell_str(cell) -> str:
@@ -944,6 +1437,6 @@ def significant(values: np.ndarray, threshold: float) -> np.ndarray:
 
 
 __all__ = ["BRAGG_BRENTANO_CELL_PPM", "SHIFT_CAUSE", "WIDTH_MISMATCH_RATIO",
-           "Z_INTEGER_TOLERANCE", "candidate_diagnostics", "extinction_class_diagnostics",
+           "candidate_diagnostics", "extinction_class_diagnostics",
            "extinction_diagnostics", "index_diagnostics", "peak_diagnostics",
            "quality_diagnostics", "significant"]

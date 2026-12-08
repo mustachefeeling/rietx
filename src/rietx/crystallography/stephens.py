@@ -37,10 +37,11 @@ Conventions (documented by physics, per the CLAUDE.md rule — codes differ)
 * S_HKL are carried **in units of 10⁻¹² Å⁻⁴** — the 10⁻¹² of (1) and the 10⁻⁶
   of (2) are one convention seen twice.  It makes the isotropic limit read
   directly in ppm (:func:`isotropic_coefficients`) and it is *load-bearing
-  numerically*: the shared finite-difference step in
-  ``optimize/least_squares._peak_chain_column`` is ``1e-6·max(1, |θ|)``, i.e.
-  absolute below 1, so a coefficient at its physical ~10⁻⁸ Å⁻⁴ magnitude would
-  be differenced with a step 100× its own value.  Do not "tidy" these to
+  numerically*: the shared finite-difference step
+  (``optimize/least_squares.fd_step``) is ``1e-6·max(1, |θ|)`` for a row
+  whose unit has no typical size, i.e. absolute below 1, so a coefficient at
+  its physical ~10⁻⁸ Å⁻⁴ magnitude would be differenced with a step 100× its
+  own value.  Do not "tidy" these to
   physical Å⁻⁴.
 * S_HKL multiply the **literal monomials** of (1).  Other codes fold symmetry
   multiplicities into their templates (writing the cubic S220 term as
@@ -139,17 +140,35 @@ def strain_basis(rotations) -> np.ndarray:
     Rᵀ is taken here, matching ``symmetry.reflection_orbits``.  Rows are
     smallest-integer and RREF-deterministic, so tests may compare them exactly:
     S(θ) = Σₖ θₖ·row_k.
+
+    The basis is a function of the distinct rotations alone, in the order
+    met, so it is computed once per such list and a copy handed out.  The
+    exact-rational elimination costs 0.12-0.26 s on a cubic group (one loaded
+    Mac, 2026-11-02), and a report
+    asks for it once per phase per stage (WP-1335).
     """
-    rows: list[list[Fraction]] = []
+    keys: list[tuple[int, ...]] = []
     seen: set[tuple[int, ...]] = set()
     for r in np.asarray(rotations, dtype=np.float64):
-        rot_t = np.rint(r.T).astype(np.int64)
-        key = tuple(rot_t.ravel().tolist())
+        key = tuple(np.rint(r.T).astype(np.int64).ravel().tolist())
         if key in seen:  # centring translations repeat the rotation parts
             continue
         seen.add(key)
-        rows.extend(_invariance_rows(rot_t))
-    return _nullspace_int(rows, len(S_EXPONENTS))
+        keys.append(key)
+    basis = _BASIS_CACHE.get(tuple(keys))
+    if basis is None:
+        rows: list[list[Fraction]] = []
+        for key in keys:
+            rows.extend(_invariance_rows(np.array(key, dtype=np.int64).reshape(3, 3)))
+        basis = _nullspace_int(rows, len(S_EXPONENTS))
+        basis.flags.writeable = False
+        _BASIS_CACHE[tuple(keys)] = basis
+    return basis.copy()
+
+
+#: :func:`strain_basis` per distinct rotation list.  At most one entry per
+#: space-group setting a process meets, so it is never evicted.
+_BASIS_CACHE: dict[tuple[tuple[int, ...], ...], np.ndarray] = {}
 
 
 def stephens_basis(space_group) -> np.ndarray:
@@ -195,8 +214,10 @@ def strain_width_deg(monomials: np.ndarray, s: np.ndarray, d: np.ndarray) -> np.
     ``d`` moves with the cell, so this is evaluated per residual call rather
     than cached; ``monomials`` is the frozen compile-time matrix.
 
-    σ² ≤ 0 is outside the physical cone (``STEPHENS_STRAIN_NOT_POSITIVE``
-    reports it) and would make the √ complex, so it is masked to zero width —
+    σ² < 0 is outside the physical cone.  The default LM driver holds the
+    cone, in a joint fit too, and ``STEPHENS_STRAIN_NOT_POSITIVE`` reports a
+    fit that left it under ``solver="trf"``.  A negative σ² would make the √
+    complex, so it is masked to zero width —
     with the *double* ``where`` that keeps an autodiff backend away from the
     ``sqrt`` at the origin, whose derivative is infinite.  The mask is on a
     θ-dependent quantity, so it is a ``where``, never a python branch (residual

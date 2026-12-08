@@ -198,22 +198,21 @@ def rigaku_attenuator(two_theta: np.ndarray, factors: np.ndarray | None, *,
     """
     if factors is None or diagnostics is None:
         return
-    off = factors != 1.0
+    # a row with no finite value is ``ascending``'s to drop and report (WP-2079)
+    off = (factors != 1.0) & np.isfinite(factors) & np.isfinite(two_theta)
     if not off.any():
         return
     affected = two_theta[off]
     diagnostics.append(Diagnostic(
         level="warning", code="RAS_ATTENUATOR_PRESENT",
         message=(f"{path.name} carries an attenuator factor that is not 1 over "
-                 f"{int(off.sum())} point(s), 2θ = {affected.min():.4g}–"
-                 f"{affected.max():.4g}°, taking {len(np.unique(factors[off]))} "
-                 "distinct value(s). It was **not** applied: no specification "
-                 "states whether the intensity column is already corrected for "
-                 "it, and applying it twice or not at all are both wrong. σ is "
-                 "affected too — √counts·attn is not √y"),
+                 f"{int(off.sum())} point(s) at 2θ = {affected.min():.4g}–"
+                 f"{affected.max():.4g}°, taking "
+                 f"{len(np.unique(factors[off]))} distinct value(s). The "
+                 "factor was not applied."),
         where=["intensity", "sigma"],
-        suggestion=("check the export against the instrument software before "
-                    "trusting the relative intensities of the points named")))
+        suggestion=("Check the export against the instrument software before "
+                    "you trust the relative intensities of these points.")))
 
 
 def _axis(header: dict[str, str], *, path: Path,
@@ -278,7 +277,7 @@ def read_ras(path: str | Path, *, scan: int | None = None,
 def list_ras_scans(path: str | Path) -> list[ScanInfo]:
     p = Path(path)
     return [ScanInfo(index=i, label=_label(h, i, d), n_points=len(d),
-                     two_theta_range=((float(d[:, 0].min()), float(d[:, 0].max()))
+                     two_theta_range=((float(np.nanmin(d[:, 0])), float(np.nanmax(d[:, 0])))
                                       if d.size else (0.0, 0.0)))
             for i, (h, d) in enumerate(_blocks(p))]
 

@@ -15,6 +15,8 @@ has lines three times as wide as a 1000 px one and the same proportions.
 
 from __future__ import annotations
 
+import copy
+import functools
 import struct
 import zlib
 from collections.abc import Mapping
@@ -24,7 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from ..theme import TOKENS
-from . import cut, glyphs, raster, views
+from . import cut, glyphs, raster, rings, vector, views
 from . import report as rp
 from . import scene as sc
 from .report import FigureReport
@@ -37,7 +39,9 @@ from .report import FigureReport
 #: that window.  The canvas follows the window, so this is a choice of window.
 CANVAS_CSS_PX = 507.0
 #: The fitted content leaves this fraction of the frame's width and height on
-#: each side, ChimeraX ``view``'s default ``pad``.
+#: each side, ChimeraX ``view``'s default ``pad``: ``render_structure``'s
+#: default ``pad``.  ``pad=0`` leaves only the room a line's half-width and a
+#: letter need, 3 to 15 px at 1000 px (WP-1468).
 FIT_PAD = 0.05
 #: The GUI's a, b, c: ``--text-sm``, in CSS px.
 LETTER_EM_CSS = 11.5
@@ -46,7 +50,18 @@ OUTLINE_CSS = 1.0
 #: The default long side: an agent looking at its own picture.
 DEFAULT_SIZE = 1000
 MAX_SUPERSAMPLE = 4
+#: The palette a figure shown in a notebook is quantised to: the fit figure's
+#: ``viz.plots._NOTEBOOK_COLOURS``, restated rather than imported because this
+#: package's imports are the boundary WP-1505's split moves
+#: (``tests/test_figure_boundary.py``); ``tests/test_display.py`` holds them equal.
+NOTEBOOK_COLOURS = 256
+#: The ground a notebook's dark copy is drawn on (WP-1970): the fit figure's
+#: ``viz.plots.PALETTES["dark"]["ground"]``, restated for the same reason and
+#: held equal by the same test.
+NOTEBOOK_DARK_GROUND = "#1d1813"
 MODES = ("ball", "ellipsoid")
+#: What ``path=`` writes, by its suffix (WP-1536 D1); the raster runs either way.
+WRITERS = (".png", ".svg")
 #: The places tried for a site label, in order, as (right, up) signs: up and
 #: to the right first, which is where every label went before #666.
 LABEL_ANCHORS = ((1, 1), (1, 0), (0, 1), (-1, 1), (-1, 0), (1, -1), (0, -1), (-1, -1))
@@ -75,6 +90,10 @@ class StructureFigure:
     ``#rrggbb`` before any dimming of the images outside the cell, for a legend
     drawn beside the figure.  A site recoloured in part
     (:func:`~rietx.viz.recolour`) appears again as ``"<label> (recoloured)"``.
+    ``polyhedron_palette`` is the same for each polyhedron formula drawn
+    (``"SiO₄"``): its centre's colour before any dimming, which its faces are
+    drawn in at :data:`.scene.POLY_ALPHA` opacity and its edges darker.  A formula drawn
+    in two colours appears again as ``"<formula> (recoloured)"``.
 
     ``report`` is the numbers a look would give (:class:`~.report.FigureReport`).
     ``candidates`` is empty unless ``view="auto"``, and then the best few views
@@ -95,15 +114,84 @@ class StructureFigure:
     letters: list[dict]
     path: str | None = None
     palette: dict[str, str] = field(default_factory=dict)
+    polyhedron_palette: dict[str, str] = field(default_factory=dict)
     report: FigureReport | None = None
     candidates: list[dict] = field(default_factory=list)
     recipe: dict = field(default_factory=dict)
+    #: A copy of the first argument, taken at the call, which the notebook's
+    #: dark copy is drawn from (WP-1970).  A copy, so a structure edited after
+    #: the call cannot make the two pictures differ.
+    _drawn_from: object = field(default=None, repr=False, compare=False)
 
     def __array__(self, dtype=None, copy=None):
         image = self.image if dtype is None else self.image.astype(dtype, copy=False)
         # numpy 2 trusts copy=True to have copied, so np.array(figure) must
         # not hand out the figure's own buffer
         return image.copy() if copy else image
+
+    def __repr__(self) -> str:
+        """Size, atom count and path, not the pixels: a notebook stores this
+        beside the picture (WP-1544)."""
+        h, w = self.image.shape[:2]
+        return (f"StructureFigure({w}×{h} px, {len(self.atoms)} atoms drawn, "
+                f"path={self.path!r})")
+
+    def _repr_png_(self) -> tuple[bytes, dict]:
+        """The picture, so a notebook cell holding a figure shows it (WP-1544).
+
+        Drawn at half its pixel width, as a fit figure is, so the default
+        1000 px raster is a sharp 500 CSS px on a HiDPI screen.  The width
+        alone, so a narrow output column scales it whole (WP-1957).
+
+        An opaque picture is palette-quantised as a fit figure is
+        (:data:`NOTEBOOK_COLOURS`): the FAP view down c is 185 kB in
+        full colour and 74 kB at 256 colours, with no banding on the shaded
+        balls that 64 colours shows.  A transparent one stays in full colour,
+        since a palette would cut its antialiased edge.  ``path=`` writes
+        full colour either way.  Without pillow (an install made with
+        ``--no-deps``) the picture is shown in full colour too, as this
+        module's own encoder needs nothing."""
+        width = {"width": self.image.shape[1] // 2}
+        if self.image[..., 3].min() < 255:
+            return _png_bytes(self.image, None), width
+        import io
+
+        try:
+            from PIL import Image
+        except ImportError:
+            return _png_bytes(self.image, None), width
+
+        palette = Image.fromarray(self.image[..., :3]).quantize(
+            colors=NOTEBOOK_COLOURS, method=Image.Quantize.MEDIANCUT,
+            dither=Image.Dither.NONE)
+        out = io.BytesIO()
+        palette.save(out, format="PNG", optimize=True)
+        return out.getvalue(), width
+
+    def _repr_mimebundle_(self, include=None, exclude=None):
+        """The picture, and on the default white ground a dark copy beside it
+        as HTML, of which the frontend's theme shows one (WP-1970).
+
+        The copy is drawn again from :attr:`recipe` on the dark page's
+        ground, which picks the dark cell and letters.  A raster cannot be
+        recoloured, as a fit figure is, because its antialiased edges blend
+        each ink into the ground.  A figure on any other ground is the
+        caller's choice, and shows alone."""
+        from .._notebook import no_dark_copy, pair_html, wants_html
+
+        png, meta = self._repr_png_()
+        data, metadata = {"image/png": png}, {"image/png": meta}
+        if (self._drawn_from is None or not wants_html(include, exclude)
+                or _colour(self.recipe.get("background")) != _colour("white")):
+            return data, metadata
+        try:
+            dark = render_structure(self._drawn_from, **{
+                **self.recipe, "background": NOTEBOOK_DARK_GROUND})
+        except Exception as exc:  # noqa: BLE001 - the light figure still shows
+            no_dark_copy(exc)
+            return data, metadata
+        data["text/html"] = pair_html(png, dark._repr_png_()[0], meta["width"])
+        return data, metadata
 
     def to_px(self, points) -> np.ndarray:
         """Where Cartesian points land in ``image``, in pixels.
@@ -181,18 +269,47 @@ def _site_colours(geometry: Mapping) -> Mapping:
                                   for s, c in zip(geometry["sites"], colours)]}
 
 
-def _palette(geometry: Mapping, scene: dict) -> dict[str, str]:
-    drawn = {geometry["atoms"][a["index"]]["site"] for a in scene["atoms"]}
+def _named(pairs) -> dict[str, str]:
+    """``(name, colour)`` pairs as a legend: a name met again in another
+    colour is kept as ``"<name> (recoloured)"``, then ``(recoloured 2)``."""
     out: dict[str, str] = {}
-    for k in sorted(drawn):
-        site = geometry["sites"][k]
-        name = base = site["label"]
-        n = 1
-        while name in out and out[name] != site["color"]:
+    for base, colour in pairs:
+        name, n = base, 1
+        while name in out and out[name] != colour:
             n += 1
             name = f"{base} (recoloured)" if n == 2 else f"{base} (recoloured {n - 1})"
-        out.setdefault(name, site["color"])
+        out.setdefault(name, colour)
     return out
+
+
+def _on_dark_ground(geometry: Mapping) -> Mapping:
+    """The geometry in its dark-ground colours
+    (``structure3d.dark_ground_colours``), asked of the dict as handed in, so
+    a colour edited after ``build`` is judged as it now stands."""
+    from ...gui import structure3d as s3
+
+    swap = s3.dark_ground_colours(geometry["sites"])
+    if not swap:
+        return geometry
+    return {**geometry, "sites": [{**s, "color": swap[k]} if k in swap else s
+                                  for k, s in enumerate(geometry["sites"])]}
+
+
+def _palette(geometry: Mapping, scene: dict) -> dict[str, str]:
+    drawn = {geometry["atoms"][a["index"]]["site"] for a in scene["atoms"]}
+    sites = geometry["sites"]
+    return _named((sites[k]["label"], sites[k]["color"]) for k in sorted(drawn))
+
+
+def _polyhedron_palette(geometry: Mapping, scene: dict) -> dict[str, str]:
+    """Each polyhedron formula drawn and its centre's colour, ordered by the
+    centre's site as :func:`_palette` is.  Read off the faces the scene drew,
+    so a polyhedron switched off, hidden or cut is not in it."""
+    polys, sites = geometry["polyhedra"], geometry["sites"]
+    drawn = sorted({f["index"] for f in scene["faces"] if f["kind"] == "polyhedron"},
+                   key=lambda i: (polys[i]["site"], i))
+    return _named((sc.polyhedron_formula(geometry, polys[i]), sites[polys[i]["site"]]["color"])
+                  for i in drawn)
 
 
 def _formulas(geometry: Mapping, polyhedra: Mapping) -> dict:
@@ -264,17 +381,17 @@ def _extent(scene: dict, R: np.ndarray, with_labels: bool, extra=()):
     return min(xs), max(xs), min(ys), max(ys)
 
 
-def _fit(extent, size, margin_css: float) -> raster.Frame:
+def _fit(extent, size, margin_css: float, pad: float = FIT_PAD) -> raster.Frame:
     """Scale and place the content box in the frame (D12, D13).
 
     ``size`` is the long side, the other following the content, or
     ``(width, height)`` with the content fitted inside.  ``margin_css`` is
     what pixel-sized things (a line's half-width, a letter) add beyond the
-    box, in CSS px.
+    box, in CSS px.  ``pad`` is the share of each side left empty.
     """
     x0, x1, y0, y1 = extent
     bw, bh = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
-    keep = 1.0 - 2.0 * FIT_PAD
+    keep = 1.0 - 2.0 * pad
     if isinstance(size, (tuple, list)):
         if len(size) != 2:
             raise ValueError(f"size {size!r}: the long side, or (width, height)")
@@ -294,7 +411,7 @@ def _fit(extent, size, margin_css: float) -> raster.Frame:
         other = max(1, round((min(bw, bh) * ppa + 2 * m) / keep))
         width, height = (long, other) if bw >= bh else (other, long)
     if not ppa > 0:
-        raise ValueError(f"size {size!r} leaves no room for the structure")
+        raise ValueError(f"size {size!r} at pad {pad!r} leaves no room for the structure")
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     return raster.Frame(width=width, height=height, x0=cx - width / (2 * ppa),
                         y0=cy + height / (2 * ppa), ppa=ppa, px_scale=scale)
@@ -579,6 +696,11 @@ def _empty(image: np.ndarray, bg) -> float:
 def _png(path: Path, image: np.ndarray, dpi: float | None) -> None:
     """RGBA, 8 bits, straight alpha as the PNG standard has it, with an
     ``sRGB`` chunk and, when ``dpi`` is given, a ``pHYs`` chunk (D7, D13)."""
+    path.write_bytes(_png_bytes(image, dpi))
+
+
+def _png_bytes(image: np.ndarray, dpi: float | None) -> bytes:
+    """The PNG :func:`_png` writes, as bytes."""
     height, width, _ = image.shape
 
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -593,7 +715,7 @@ def _png(path: Path, image: np.ndarray, dpi: float | None) -> None:
         per_metre = round(float(dpi) / 0.0254)
         parts.append(chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1)))
     parts += [chunk(b"IDAT", zlib.compress(raw, 6)), chunk(b"IEND", b"")]
-    path.write_bytes(b"".join(parts))
+    return b"".join(parts)
 
 
 def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="opening",
@@ -603,8 +725,9 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
                      exaggeration: float = 1.0, stick: float = 1.0,
                      hidden=(), boundary: bool = True, cell: bool = True, polyhedra=None,
                      axis_labels: bool = True, atom_labels: bool = False,
-                     outline: bool = False, background="white", path=None,
-                     dpi: float | None = None) -> StructureFigure:
+                     outline: bool = False, depth_cue: bool = False,
+                     planar_rings=False, faces=(), background="white", pad: float = FIT_PAD,
+                     path=None, dpi: float | None = None) -> StructureFigure:
     """Draw one phase of a structure as the GUI's structure viewer draws it.
 
     ``structure`` is a :class:`~rietx.Structure`, or the dict
@@ -622,7 +745,8 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
 
     ``mode`` is ``"ball"`` or ``"ellipsoid"``; ``probability`` the ellipsoids'
     level (default 50 %) and ``exaggeration`` a drawing scale on top of it,
-    which is not a probability.  ``stick`` multiplies the mode's stick radius.
+    which is not a probability.  A site with no U_ij is a sphere in this mode,
+    and ``report.warnings`` counts them.  ``stick`` multiplies the mode's stick radius.
     That radius is 0.08 Å in ball mode.  In ellipsoid mode it is half the
     smallest drawn semi-axis, from 0.02 Å to 0.08 Å, and the 0.02 Å floor does
     not scale.  At ``stick ≤ 1`` every ball stays wider than its stick.  Every
@@ -652,25 +776,72 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
     what is still hidden, for ``turn=`` to work on.
 
     ``size`` is the long side in pixels, or ``(width, height)``;
-    ``supersample`` the antialiasing, 1 to 4 samples a side.  ``background``
+    ``supersample`` the antialiasing, 1 to 4 samples a side.  ``pad`` is the
+    share of the frame's width and height left empty on each side, 0.05 as in
+    ChimeraX's ``view``; ``pad=0`` crops the picture to its ink, keeping only
+    the room a line's half-width, the a, b, c and any atom labels need.  ``background``
     is ``"white"``, ``"black"``, ``"#rrggbb"``, three channels in 0..1, or
     ``None`` for transparent.  ``outline=True`` inks silhouettes, off by
-    default because the GUI draws none.  ``atom_labels=True`` writes each site
+    default because the GUI draws none.  ``depth_cue=True`` fades each surface
+    toward the background with its depth, linearly from half-way back through
+    the drawn atoms to the rearmost, where it is ``scene.LOOK["fog_max"]`` of
+    the way there, as the GUI's toggle does (WP-1548).  It needs an opaque
+    ``background``, there being no colour to fade toward over a transparent
+    one.  ``planar_rings=True`` fills each ring of five or six bonded atoms
+    lying within ``rings.PLANAR_RING_TOLERANCE`` (0.1 Å) of one plane as a
+    translucent face, grey (``scene.FILL_COLOR``) or in the colour given
+    instead of ``True``.  Flat is all it claims: from coordinates the package
+    cannot tell an aromatic ring from any other flat one.  A ring a cell edge
+    cuts closes only in a block (``structure3d.build(extent=...)``), and an
+    atom of more than four drawn bonds joins none (``rings.MAX_RING_DEGREE``).
+    ``faces`` fills sets of atoms you name, each a boolean mask over the
+    geometry's atoms from :mod:`rietx.viz.figure3d.cut` (``select``,
+    ``plane``, ``sphere``, ``component``) or a ``(mask, colour)`` pair: a set
+    within 0.1 Å of a plane is drawn as the convex polygon round it, any
+    other as its convex hull (``rings.face_fill``).  ``atom_labels=True`` writes each site
     label beside its atom, in the first of eight places around it clear of
     atoms, bonds and the labels before it.  The report counts what each label
-    still meets.  ``path`` writes a PNG, with ``dpi`` only in its ``pHYs``
-    chunk.
+    still meets.  ``path`` writes the picture, its suffix picking the format:
+    ``.png`` the array, with ``dpi`` only in its ``pHYs`` chunk, and ``.svg``
+    the same picture as vector shapes (:mod:`.vector`, WP-1536), one element
+    per atom, stick piece, face and letter, each classed by its site, in user
+    units that are the PNG's pixels and with ``dpi`` setting its physical
+    size.  The array, ``atoms``, ``letters`` and ``report`` are the PNG's
+    either way.
     """
     from ...gui import structure3d as s3
 
+    # taken before anything reads it, for the notebook's dark copy (WP-1970)
+    drawn_from = (structure.model_copy(deep=True) if hasattr(structure, "model_copy")
+                  else copy.deepcopy(structure))
     if mode not in MODES:
         raise ValueError(f"mode {mode!r}: give one of {MODES}")
     s = int(supersample)
     if not 1 <= s <= MAX_SUPERSAMPLE:
         raise ValueError(f"supersample {supersample!r}: 1 to {MAX_SUPERSAMPLE}")
-    if path is not None and Path(path).suffix.lower() != ".png":
-        raise ValueError("render_structure writes PNG only: JPEG's block artifacts "
-                         "smear the thin rings and lines a structure figure is read by")
+    if path is not None and Path(path).suffix.lower() not in WRITERS:
+        raise ValueError(f"path {str(path)!r}: render_structure writes "
+                         f"{' or '.join(WRITERS)}, picked by the suffix; JPEG's block "
+                         "artifacts smear the thin rings and lines a structure figure "
+                         "is read by")
+    if (isinstance(pad, bool) or not isinstance(pad, (int, float, np.integer, np.floating))
+            or not 0 <= pad < 0.5):
+        raise ValueError(f"pad {pad!r}: the share of each side left empty, from 0 "
+                         "(cropped to the ink) up to but not including 0.5")
+    if not isinstance(depth_cue, bool):
+        raise ValueError(f"depth_cue {depth_cue!r}: True or False")
+    if depth_cue and background is None:
+        raise ValueError("depth_cue=True fades toward the background, and "
+                         "background=None has no colour to fade toward; "
+                         "give an opaque background")
+    if not isinstance(planar_rings, (bool, str)):
+        raise ValueError(f"planar_rings {planar_rings!r}: True, False or a colour "
+                         "'#rrggbb'")
+    ring_colour = (cut.site_colour(planar_rings) if isinstance(planar_rings, str)
+                   else None)
+    if isinstance(faces, np.ndarray):
+        raise ValueError("faces: a list of masks, or of (mask, colour) pairs; one mask "
+                         "is faces=[mask]")
     if dpi is not None and not 0 < float(dpi) < 1e6:
         raise ValueError(f"dpi {dpi!r}: a positive resolution, in dots per inch")
     if (isinstance(stick, bool) or not isinstance(stick, (int, float, np.integer, np.floating))
@@ -708,6 +879,8 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
     bg = _colour(background)
     dark = bg is not None and sum(w * v for w, v in zip(sc.LOOK["luma"], bg)) < 0.5
     tokens = TOKENS["dark" if dark else "light"]
+    if dark:
+        geometry = _on_dark_ground(geometry)
     hidden_asked = [hidden] if isinstance(hidden, str) else list(hidden)
     hidden = _species(geometry, hidden_asked)
     if polyhedra is None:
@@ -719,15 +892,50 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
     shown = sc.shown_polyhedra(geometry, on, formulas, hidden, boundary)
     # the frame is the payload's ``edges``; the fit reads what the scene
     # draws, so a frame left out stops holding the view open (WP-1533)
-    scene = sc.build_scene(geometry if cell else {**geometry, "edges": []}, mode,
-                           hidden=hidden, show_boundary=boundary,
-                           exaggeration=exaggeration, polyhedra=shown,
-                           cell=tokens["--accent"], stick=float(stick))
+    framed = geometry if cell else {**geometry, "edges": []}
+    drawing = dict(hidden=hidden, show_boundary=boundary, exaggeration=exaggeration,
+                   polyhedra=shown, cell=tokens["--accent"], stick=float(stick))
+    scene = sc.build_scene(framed, mode, **drawing)
+    fills = (rings.ring_fills(geometry, color=ring_colour)
+             if planar_rings is not False else [])
+    fill_warnings = []
+    drawn_atoms = {a["index"] for a in scene["atoms"]}
+    for k, named in enumerate(faces):
+        # a pair is (mask, colour); the recipe's JSON-plain copy is a list
+        paired = (isinstance(named, (tuple, list)) and len(named) == 2
+                  and isinstance(named[1], str))
+        mask, colour = named if paired else (named, None)
+        mask = cut._mask(geometry, mask, f"faces[{k}]")
+        colour = None if colour is None else cut.site_colour(colour)
+        # a face spans the atoms drawn: one a switch hides (a species, the
+        # images, a polyhedron's own vertex) leaves it, and the report says so
+        named_atoms = [int(i) for i in np.flatnonzero(mask)]
+        kept = [i for i in named_atoms if i in drawn_atoms]
+        if len(kept) == len(named_atoms):
+            fills.append(rings.face_fill(geometry, named_atoms, color=colour))
+            continue
+        # the set as named is the caller's and raises whatever is drawn; what
+        # the hiding leaves of it, too few atoms or a line, is said and skipped
+        rings.face_fill(geometry, named_atoms)
+        fill, reason = None, ", leaving too few to fill, so it is not drawn"
+        if len(kept) >= 3:
+            try:
+                fill = rings.face_fill(geometry, kept, color=colour)
+            except ValueError:
+                reason = ", leaving them on one line, so it is not drawn"
+        if fill is not None:
+            fills.append(fill)
+        fill_warnings.append(
+            f"faces[{k}]: {len(named_atoms) - len(kept)} of its {len(named_atoms)} "
+            "atoms are not drawn" + (reason if fill is None else " and are left out of it"))
+    if fills:
+        scene = sc.build_scene(framed, mode, fills=fills, **drawing)
     asked_axis_labels, axis_labels = axis_labels, bool(axis_labels) and bool(cell)
     margin = max([0.5 * line["width"] for line in scene["lines"]] + [0.0])
     if axis_labels:
         margin = max(margin, 0.6 * LETTER_EM_CSS)
-    probe = rp.probe(scene, geometry, size, margin + 1.0, _fit, axis_labels)
+    probe = rp.probe(scene, geometry, size, margin + 1.0,
+                     functools.partial(_fit, pad=float(pad)), axis_labels)
     candidates: list[dict] = []
     if isinstance(view, str) and view == "auto":
         view, candidates = rp.choose_view(geometry, probe, up, turn)
@@ -736,7 +944,7 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
     if atom_labels:
         extra, reach = _label_reach(scene, geometry, R)
         margin = max(margin, reach, 0.6 * LETTER_EM_CSS)
-    frame = _fit(_extent(scene, R, axis_labels, extra), size, margin + 1.0)
+    frame = _fit(_extent(scene, R, axis_labels, extra), size, margin + 1.0, float(pad))
     labels = _labels(scene, geometry, R, frame, probe.arrays, axis_labels=axis_labels,
                      atom_labels=atom_labels)
     strokes, letters = text_strokes(labels, frame, accent=tokens["--accent"],
@@ -745,8 +953,14 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
     if outline:
         step = sc.stick_radius(geometry, mode, exaggeration, float(stick))
         ol = (OUTLINE_CSS * frame.px_scale, step, sc.rgb(tokens["--fg"]))
+    fog = None
+    if depth_cue:            # an opaque background, refused above otherwise
+        span = sc.fog_span(scene, [float(v) for v in np.asarray(R).reshape(-1)])
+        if span is not None:
+            shift = float(R[2] @ np.asarray(scene["center"], dtype=np.float64))
+            fog = (span[0] + shift, span[1] + shift, sc.LOOK["fog_max"], bg)
     image = raster.draw(scene, R, frame, supersample=s, background=bg, text=strokes,
-                        outline=ol)
+                        outline=ol, fog=fog)
     atoms = []
     for a in scene["atoms"]:
         c = R @ np.asarray(a["pos"], dtype=np.float64)
@@ -759,14 +973,29 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
     written = None
     if path is not None:
         target = Path(path)
-        _png(target, image, dpi)
+        if target.suffix.lower() == ".svg":
+            items = vector.display_list(
+                scene, geometry, R, frame, labels=labels, em=LETTER_EM_CSS * frame.px_scale,
+                accent=sc.rgb(tokens["--accent"]), ink=sc.rgb(tokens["--fg"]), fog=fog)
+            target.write_text(vector.svg(items, frame, background=bg, dpi=dpi, outline=ol),
+                              encoding="utf-8")
+        else:
+            _png(target, image, dpi)
         written = str(target)
     seen = rp.look(probe, R)
-    warnings = []
+    warnings = list(fill_warnings)
     if mode == "ellipsoid":
-        flat = sorted({geometry["sites"][geometry["atoms"][a["index"]]["site"]]["label"]
-                       for a in scene["atoms"]
-                       if geometry["sites"][geometry["atoms"][a["index"]]["site"]]["npd"]})
+        drawn_sites = {geometry["atoms"][a["index"]]["site"] for a in scene["atoms"]}
+        flat = sorted({geometry["sites"][k]["label"] for k in drawn_sites
+                       if geometry["sites"][k]["npd"]})
+        # a site without U_ij is a sphere in this mode too; a count, since a
+        # file's hydrogens are isotropic and say so legitimately (#1056)
+        spheres = sum(1 for k in drawn_sites if not geometry["sites"][k]["aniso"])
+        if spheres:
+            warnings.append(
+                f"Drawn as spheres for want of an anisotropic displacement: {spheres} of "
+                f"{len(drawn_sites)} sites (a CIF's U_ij is kept only by "
+                "Structure.from_cif(..., aniso=True))")
         warnings += [f"{label}: its displacement tensor is not positive definite, so its "
                      "ellipsoid is drawn flat" for label in flat]
     if seen.unjudged:
@@ -802,9 +1031,14 @@ def render_structure(structure, phase: int = 0, *, mode: str = "ball", view="ope
         "max_atoms": max_atoms, "exaggeration": exaggeration, "stick": stick,
         "hidden": hidden_asked, "boundary": boundary, "cell": cell, "polyhedra": polyhedra,
         "axis_labels": asked_axis_labels, "atom_labels": atom_labels, "outline": outline,
-        "background": background, "dpi": dpi}.items()}
+        "depth_cue": depth_cue, "planar_rings": planar_rings,
+        "faces": faces,
+        "background": background, "pad": pad, "dpi": dpi}.items()}
     return StructureFigure(image=image, rotation=views.as_list(R),
                            pixels_per_angstrom=frame.ppa, origin=[float(frame.x0), float(frame.y0)],
                            atoms=atoms, letters=letters,
-                           path=written, palette=_palette(geometry, scene), report=report,
-                           candidates=candidates, recipe=recipe)
+                           path=written, palette=_palette(geometry, scene),
+                           polyhedron_palette=_polyhedron_palette(geometry, scene),
+                           report=report,
+                           candidates=candidates, recipe=recipe,
+                           _drawn_from=drawn_from)

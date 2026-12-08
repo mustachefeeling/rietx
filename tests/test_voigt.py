@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 import rietx as rx
-from rietx.model.forward import compile_model
+from rietx.model.forward import WINDOW_AREA_TOL, compile_model
 from rietx.model.profiles.faddeeva import WEIDEMAN_N, faddeeva_w
 from rietx.model.profiles.pseudovoigt import pseudo_voigt
 from rietx.model.profiles.voigt import (
@@ -25,6 +25,7 @@ from rietx.model.profiles.voigt import (
     fwhm_to_voigt_params,
     voigt,
     voigt_derivs,
+    voigt_fwhm,
 )
 from rietx.optimize.least_squares import _make_jacobian, _make_residual
 from rietx.params.vector import ParameterTable
@@ -227,8 +228,10 @@ def test_voigt_cross_backend_forward_residual():
     table.set_vary(["*"], False)
     for path in ANALYTIC_FAMILIES:
         table.set_vary([path], True)
+    # the cross-backend matrix's windows, declared as tests/test_cross_backend.py says
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     theta = table.x0()
     r_np = _make_residual(model, table)(theta)
     set_backend("jax")
@@ -280,9 +283,9 @@ def test_voigt_end_to_end_refines_and_plots():
     OUT.mkdir(exist_ok=True)
     plot_result(result, path=str(OUT / "voigt_lab6_fit.png"))
     plot_result(result, path=str(OUT / "voigt_lab6_fit_lowangle.png"),
-                two_theta_range=(20.6, 22.2))
+                two_theta_limits=(20.6, 22.2))
     plot_result(result, path=str(OUT / "voigt_lab6_fit_highangle.png"),
-                two_theta_range=(115.0, 125.0))
+                two_theta_limits=(115.0, 125.0))
 
 
 # -- the basis-only twins (WP-1109) ---------------------------------------
@@ -332,7 +335,7 @@ def test_basis_is_not_the_plain_profile_and_that_is_the_point():
 
 # -- what the pseudo-Voigt approximation costs (WP-1408) -------------------
 
-#: The bounds `docs/manual/profiles.md` quotes for the TCH approximation, as
+#: The bounds `docs/docs/theory/profiles.md` quotes for the TCH approximation, as
 #: percentages. They are in the manual because a reader deciding between
 #: `"tchz_pv"` and `"voigt"` needs them; they are asserted here because a
 #: number in print with nothing measuring it is the class of defect that
@@ -340,6 +343,9 @@ def test_basis_is_not_the_plain_profile_and_that_is_the_point():
 MANUAL_FWHM_ERROR_PCT = 0.43
 MANUAL_SHAPE_ERROR_PCT = 1.3
 MANUAL_CENTRE_ERROR_PCT = 0.25
+#: The bound `docs/docs/theory/profiles.md` quotes for Olivero & Longbothum's
+#: width, the reported FWHM under `"voigt"` (WP-1926).
+MANUAL_OLIVERO_FWHM_ERROR_PCT = 0.024
 
 
 def _voigt_fwhm(gamma_g: float, gamma_l: float) -> float:
@@ -376,16 +382,77 @@ def test_tch_reproduces_the_voigt_fwhm_to_the_bound_the_manual_quotes():
         worst = max(worst, abs(tch - true) / true)
     assert worst * 100.0 <= MANUAL_FWHM_ERROR_PCT, (
         f"TCH FWHM error {worst:.3%} exceeds the {MANUAL_FWHM_ERROR_PCT} % "
-        "docs/manual/profiles.md quotes")
+        "docs/docs/theory/profiles.md quotes")
     # ...and the bound is not slack by an order of magnitude, or the manual is
     # telling the reader something looser than the truth.
     assert worst * 100.0 > MANUAL_FWHM_ERROR_PCT / 2.0
 
 
+def test_olivero_reproduces_the_voigt_fwhm_to_the_bound_the_manual_quotes():
+    """Olivero & Longbothum's width against the bisected Faddeeva FWHM (WP-1926).
+
+    A denser sweep than the TCH test's, because the bound is eighteen times
+    tighter and the worst case (Γ_L ≈ 0.28 Γ_G) sits between that test's
+    points. Both pure limits are checked by value: the Gaussian is exact by
+    construction, the Lorentzian 0.5346 + √0.2166 above one by 3.1e-6.
+    """
+    worst, worst_at = 0.0, 0.0
+    for ratio in np.concatenate([[1e-12], np.geomspace(1e-3, 1e3, 121)]):
+        true = _voigt_fwhm(1.0, ratio)
+        got = float(voigt_fwhm(1.0, ratio))
+        if abs(got - true) / true > worst:
+            worst, worst_at = abs(got - true) / true, float(ratio)
+    assert worst * 100.0 <= MANUAL_OLIVERO_FWHM_ERROR_PCT, (
+        f"Olivero-Longbothum FWHM error {worst:.4%} at Γ_L/Γ_G = {worst_at:.3g} "
+        f"exceeds the {MANUAL_OLIVERO_FWHM_ERROR_PCT} % docs/docs/theory/profiles.md quotes")
+    assert worst * 100.0 > MANUAL_OLIVERO_FWHM_ERROR_PCT / 2.0
+    assert 0.2 < worst_at < 0.4
+    assert float(voigt_fwhm(1.0, 0.0)) == 1.0
+    assert float(voigt_fwhm(0.0, 1.0)) == pytest.approx(1.0, abs=4e-6)
+
+
+def test_peak_fwhm_under_voigt_is_olivero_and_window_sizing_keeps_the_quintic():
+    """The reported width is the evaluated shape's; the frozen sizing is not moved.
+
+    Under ``"voigt"`` :meth:`CompiledModel.peak_fwhm` matches the bisected
+    Faddeeva FWHM of each reflection's own (σ, γ) to the Olivero bound, while
+    :meth:`peak_gamma_eta` — what ``rewindow`` and the FCJ node counts read —
+    still returns the TCH quintic bit for bit. Under the default shape the two
+    readers agree exactly, so nothing moves for a TCHZ fit.
+    """
+    from rietx.model.profiles.pseudovoigt import tch_gamma_eta
+    from tests.test_lab_instrument import _lab6_phase, _lab_instrument
+
+    structure = rx.Structure(phases=[_lab6_phase()])
+    tt = np.arange(18.0, 130.0, 0.05)
+    pattern = rx.PatternData(two_theta=tt.tolist(), intensity=[50.0] * len(tt))
+    ins = _lab_instrument()
+    table = ParameterTable(structure, ins)
+    values = table.decode(table.x0())
+
+    tch_model = compile_model(structure, ins, pattern)
+    _, w1, w2, _ = tch_model.phase_peaks(0, values)[0]
+    assert np.array_equal(tch_model.peak_fwhm(w1, w2), tch_model.peak_gamma_eta(w1, w2)[0])
+
+    ins.profile.shape = "voigt"
+    model = compile_model(structure, ins, pattern)
+    _, sigma, gamma, _ = model.phase_peaks(0, values)[0]
+    sigma, gamma = np.asarray(sigma, dtype=np.float64), np.asarray(gamma, dtype=np.float64)
+    gam_g, gam_l = sigma * GAUSS_FWHM_TO_SIGMA, 2.0 * gamma
+    assert len(sigma) > 5 and np.all(gam_l > 0.0) and np.all(gam_g > 0.0)
+
+    reported = np.asarray(model.peak_fwhm(sigma, gamma), dtype=np.float64)
+    true = np.array([_voigt_fwhm(float(g), float(lo)) for g, lo in zip(gam_g, gam_l, strict=True)])
+    assert np.max(np.abs(reported - true) / true) * 100.0 <= MANUAL_OLIVERO_FWHM_ERROR_PCT
+
+    sizing = np.asarray(model.peak_gamma_eta(sigma, gamma)[0], dtype=np.float64)
+    assert np.array_equal(sizing, np.asarray(tch_gamma_eta(gam_g, gam_l)[0], dtype=np.float64))
+
+
 def test_pseudo_voigt_shape_error_is_on_the_flanks_at_the_quoted_size():
     """The pseudo-Voigt's departure from the exact Voigt, where it lives.
 
-    Two claims in `docs/manual/profiles.md`, and the second is the one that
+    Two claims in `docs/docs/theory/profiles.md`, and the second is the one that
     matters: the error is not a peak-height error. The centre departure stays
     under 0.25 % across the range, while the worst, five times that, sits at
     x ≈ ±0.28 Γ — the steepest part of the flank, which is where a position or
@@ -407,8 +474,8 @@ def test_pseudo_voigt_shape_error_is_on_the_flanks_at_the_quoted_size():
         centre = float(err[len(x) // 2])
         assert centre < MANUAL_CENTRE_ERROR_PCT / 100.0, (
             f"centre error {centre:.3%} at Γ_L/Γ_G = {ratio} exceeds the "
-            f"{MANUAL_CENTRE_ERROR_PCT} % docs/manual/profiles.md quotes")
+            f"{MANUAL_CENTRE_ERROR_PCT} % docs/docs/theory/profiles.md quotes")
     assert worst * 100.0 <= MANUAL_SHAPE_ERROR_PCT, (
         f"pseudo-Voigt shape error {worst:.3%} exceeds the "
-        f"{MANUAL_SHAPE_ERROR_PCT} % docs/manual/profiles.md quotes")
+        f"{MANUAL_SHAPE_ERROR_PCT} % docs/docs/theory/profiles.md quotes")
     assert 0.2 < worst_at < 0.4, f"worst departure at x/Γ = {worst_at:.3f}, not the flank"

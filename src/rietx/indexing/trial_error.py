@@ -58,6 +58,7 @@ from .engines import (
     reflection_ceiling_ok,
     register_engine,
     row_local_product,
+    search_acceptance,
     search_line_order,
     search_volume_ceiling,
     shift_allowance_diagnostic,
@@ -75,7 +76,7 @@ from .qspace import (
 #: Largest |h|, |k| or |l| a **base line** may be given.  Two, and the bound is a
 #: statement rather than a limit: the base lines are the lowest-Q ones, and a
 #: low-angle line needing an index of 3 or more is a dominant-zone case, which this
-#: engine *reports* (see :data:`DOMINANT_ZONE_PROBE_STEP`) rather than
+#: engine *reports* (see :data:`DOMINANT_ZONE_PROBE_LADDER`) rather than
 #: brute-forcing.  The enumeration goes as (table size)ⁿ, so raising this by one is
 #: not a small change.
 BASE_INDEX_MAX = 2
@@ -278,7 +279,7 @@ def search_trial_error(peaks: PeakList, *, spec: SearchSpec | None = None,
     spec = spec or SearchSpec()
     q_all = peaks.q()
     tt_all = peaks.two_theta()
-    allowance, assumed = effective_shift_allowance(spec, quality)
+    allowance, assumed = effective_shift_allowance(spec, quality, peaks)
     sigma = sigma_effective(peaks.q_esd(), tt_all, peaks.wavelength, allowance)
     tt_max = float(peaks.two_theta_max)
 
@@ -287,9 +288,10 @@ def search_trial_error(peaks: PeakList, *, spec: SearchSpec | None = None,
     if len(q_all) < 2:
         result.diagnostics.append(Diagnostic(
             level="error", code="INDEX_DATA_INSUFFICIENT",
-            message="a lattice cannot be constrained by fewer than two lines",
+            message=(f"Only {len(q_all)} usable line(s) are available, and a "
+                     "lattice needs at least two."),
             where=[f"{len(q_all)} usable lines"],
-            suggestion="run assess_peak_list before searching"))
+            suggestion="Run assess_peak_list before searching."))
         return result
 
     raw: list[EngineCandidate] = []
@@ -336,9 +338,11 @@ def search_trial_error(peaks: PeakList, *, spec: SearchSpec | None = None,
 
     # the hand-off pool, not the reported cap — see ``SearchSpec.engine_pool``
     result.candidates = rank_candidates(raw, peaks, k_sigma=spec.k_sigma,
-                                        n_unindexed=spec.n_unindexed,
+                                        n_unindexed=search_acceptance(
+                                            peaks, search_line_order(peaks, spec),
+                                            spec)[0],
                                         max_candidates=spec.engine_pool(),
-                                        q_match=sigma)
+                                        q_match=sigma, cancel=cancel)
     result.stats["candidates.raw"] = float(len(raw))
     if len(result.candidates) >= spec.engine_pool():
         for system in result.systems_searched:
@@ -375,6 +379,7 @@ def _search_system(peaks: PeakList, system: str, basis: np.ndarray,
                    ) -> tuple[list[EngineCandidate], dict[str, float], bool]:
     n_dof = basis.shape[0]
     search_lines = search_line_order(peaks, spec)
+    accept = search_acceptance(peaks, search_lines, spec, system)
     # The base-line pool is a *prefix of the search lines*, not of the whole list.
     # It has to be: the exact solve assumes small indices, so the pool must be the
     # lowest-Q lines **the search was given** rather than the lowest-Q lines full
@@ -427,11 +432,20 @@ def _search_system(peaks: PeakList, system: str, basis: np.ndarray,
                 key = solution_key(af, centring)
                 if key in seen:
                     continue
+                # **read per solution, not only per base** (WP-1924): one base's
+                # scoring is the long step (one synthetic triclinic base scored
+                # for 42 s, its batch solve took 1.3 s), and an outside pattern
+                # ran one unit 282 s on a 60 s budget.  The read changes no
+                # arithmetic, so a finished search is the same bits
+                if budget.expired():
+                    return found, {"solves": float(n_solved),
+                                   "seconds": round(budget.elapsed, 3)}, False
                 seen.add(key)
                 cand = _score(basis, system, centring, spec, af, hkl_full,
                               dm_full, index_full, q_all, sigma,
                               peaks.wavelength, tt_max,
-                              vol_max, hkl_tab[combo], search_lines, tt_all)
+                              vol_max, hkl_tab[combo], search_lines, tt_all,
+                              accept)
                 if cand is not None:
                     found.append(cand)
             if len(found) > 2000:
@@ -455,8 +469,13 @@ def _score(basis: np.ndarray, system: str, centring: str, spec: SearchSpec,
            index: TrialIndex | None, q_all: np.ndarray,
            sigma: np.ndarray, wavelength: float, tt_max: float, vol_max: float,
            base_hkl: np.ndarray, search_lines: np.ndarray,
-           two_theta: np.ndarray) -> EngineCandidate | None:
+           two_theta: np.ndarray,
+           accept: tuple[int, np.ndarray] | None = None,
+           ) -> EngineCandidate | None:
     """Check one exact solution against **every** usable line, then refine.
+
+    ``accept`` is (miss budget, anchor lines) — ``SearchSpec.miss_budget`` and
+    ``engines.search_anchors`` for this system, computed once by the caller.
 
     The exact solve used n lines and no tolerance; this is where the tolerance is
     spent, and it is the step that makes a poisoned base set harmless — a metric
@@ -490,7 +509,9 @@ def _score(basis: np.ndarray, system: str, centring: str, spec: SearchSpec,
         af, cell = fit.af, fit.cell
     if fit is None or fit.chi2_red > spec.k_sigma ** 2:
         return None
-    if not indexes_the_search_lines(line_index, search_lines, spec.n_unindexed):
+    n_miss, anchors = accept if accept is not None else (
+        spec.miss_budget(len(search_lines), system, anchored=False), None)
+    if not indexes_the_search_lines(line_index, search_lines, n_miss, anchors):
         return None
     fit = refine_with_shift(fit, spec, system, q_all, sigma, two_theta,
                             wavelength, line_index, assigned)
@@ -545,20 +566,14 @@ def _dominant_zone_probe(peaks: PeakList, spec: SearchSpec, q_all: np.ndarray,
             if found:
                 hit = Diagnostic(
                     level="warning", code="INDEX_DOMINANT_ZONE",
-                    message=(f"no cell was found with base-line indices up to "
+                    message=(f"No cell was found with base-line indices up to "
                              f"{BASE_INDEX_MAX}, but {len(found)} appeared at "
-                             f"indices up to {wider} in {system}: the lowest "
-                             "observed lines carry large indices along one axis, "
-                             "which is a dominant zone (one short real axis) or a "
-                             "dominant row (one long one)"),
+                             f"indices up to {wider} in {system}."),
                     where=[f"{system}, lowest line {lowest:.2f}° 2θ"],
                     suggestion=(
-                        "the lines that would pin the short direction are below "
-                        "the measured range or too weak to detect — extend it "
-                        "downward if you can.  Otherwise use the dichotomy "
-                        "engine, which bounds the metric instead of assuming "
-                        "indices and so is indifferent to how large they are, or "
-                        f"raise BASE_INDEX_MAX past {wider} for this pattern"))
+                        "Extend the measured range to lower angle if you can. "
+                        "Otherwise use the dichotomy engine, or raise "
+                        f"BASE_INDEX_MAX past {wider} for this pattern."))
                 break
         if progress is not None:
             progress.end(f"probe:{system}", engine="trial_error",
@@ -583,7 +598,7 @@ def dominant_zone_probe(peaks: PeakList, *, systems: list[str] | tuple[str, ...]
     spec = spec or SearchSpec()
     q_all = peaks.q()
     tt_all = peaks.two_theta()
-    allowance, _assumed = effective_shift_allowance(spec, quality)
+    allowance, _assumed = effective_shift_allowance(spec, quality, peaks)
     sigma = sigma_effective(peaks.q_esd(), tt_all, peaks.wavelength, allowance)
     return _dominant_zone_probe(peaks, spec, q_all, sigma, tt_all,
                                 float(peaks.two_theta_max), list(systems),

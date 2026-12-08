@@ -108,7 +108,7 @@ def test_cap_leaves_every_other_code_untouched():
 def test_the_cap_is_never_applied_to_a_stored_diagnostics_list():
     """The cap is display-only (WP-1302, moved after code review): a pair
     ranked outside the top ten in every pattern of a series must still be
-    countable by ``sequential._persistent_diagnostics`` as "N of M" — which
+    countable by ``sequential._code_counts`` as "N of M" — which
     reads straight off ``RefinementResult.diagnostics``/``SeriesEntry.diagnostics``,
     never a rendered view. Only ``_diagnostic_lines`` (schemas/results.py,
     what ``str(result)`` calls) applies :func:`_cap_high_correlation`.
@@ -126,14 +126,18 @@ def test_the_cap_is_never_applied_to_a_stored_diagnostics_list():
     # the stored list carries all 15 — nothing was dropped from the data
     assert sum(1 for d in result.diagnostics if d.code == "HIGH_CORRELATION") == 15
 
-    # only the rendered view is bounded
+    # only the rendered view is bounded; the header counts the stored list
+    # (WP-2037: no deliverable, so each warning prints as one line)
     text = str(result)
-    assert text.count("HIGH_CORRELATION:") == HIGH_CORRELATION_MAX
+    assert text.count("    HIGH_CORRELATION at ") == HIGH_CORRELATION_MAX
     assert "HIGH_CORRELATION_OMITTED" in text
-    assert "diagnostics: 15 unresolved" in text
+    assert "diagnostics: 15 rows, 0 errors;" in text
 
-    lines = _diagnostic_lines(result.diagnostics)
-    assert sum(1 for ln in lines if "HIGH_CORRELATION:" in ln) == HIGH_CORRELATION_MAX
+    # under a deliverable each prints in full, and the count is still the stored one
+    lines = _diagnostic_lines(result.diagnostics, "structure")
+    assert lines[0] == "  diagnostics under structure: 15 warnings, 0 errors, 0 info"
+    assert sum(1 for ln in lines if "[HIGH_CORRELATION]:" in ln) == HIGH_CORRELATION_MAX
+    assert "    info[HIGH_CORRELATION_OMITTED]: 5 more correlated pair(s)" in "\n".join(lines)
 
 
 # --- the routing (WP-1310) -----------------------------------------------
@@ -147,7 +151,12 @@ def test_the_cap_is_never_applied_to_a_stored_diagnostics_list():
 
 
 def _lab6_pattern():
-    """LaB6 over a range wide enough for the axial pair to be measurable."""
+    """LaB6 over a range wide enough for the axial pair to be measurable.
+
+    The pattern carries S/L = H/L = 0.02, so the pair's minimum is inside its
+    box.  Simulated at the default 0, the LM driver puts H/L exactly on its
+    floor, where S/L's column is zero, and the last stage no longer measures
+    the pair (WP-1938)."""
     import numpy as np
 
     from rietx.model.forward import compile_model
@@ -158,6 +167,7 @@ def _lab6_pattern():
 
     structure = make_lab6()
     ins = Instrument.debye_scherrer(wavelength=1.5406)
+    ins.geometry.axial_sl.value = ins.geometry.axial_hl.value = 0.02
     tt = np.arange(15.0, 110.0, 0.02)
     empty = PatternData(two_theta=tt.tolist(),
                         intensity=np.zeros_like(tt).tolist())
@@ -214,6 +224,6 @@ def test_a_real_plan_reports_a_persistent_pair_once_naming_every_stage():
     assert len(axial) == 1
     # the four stages that re-measured it are named, which is what makes one
     # entry as informative as the four it replaces
-    assert "flagged in stages:" in axial[0].message
+    assert "Flagged in stages:" in axial[0].message
     for stage in ("axial", "cell", "profile", "biso"):
         assert stage in axial[0].message

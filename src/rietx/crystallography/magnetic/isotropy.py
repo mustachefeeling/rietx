@@ -1,9 +1,10 @@
 """Isotropy subgroups, candidate magnetic models, and what a powder cannot separate.
 
-:mod:`.irreps` gives the small irreps of the little group of **k**, and
-:mod:`.modes` decomposes a site orbit's magnetic representation and projects
-its basis vectors.  A magnetic *structure* is a point in one irrep's
-order-parameter space; the symmetry of that point is the **isotropy subgroup**
+:mod:`~rietx.crystallography.representation.irreps` gives the small irreps of the little group of **k**,
+:mod:`~rietx.crystallography.representation.modes` decomposes a site orbit's magnetic representation and
+projects its basis vectors, and :mod:`~rietx.crystallography.representation.order_parameter`
+builds one irrep's real order-parameter space and its isotropy directions.  A
+magnetic *structure* is a point in one irrep's order-parameter space; the symmetry of that point is the **isotropy subgroup**
 of its direction, and with time reversal in the group that subgroup is a
 magnetic space group — the operator list WP-1327 refines under (magnetic-track
 decision D-4: the MSG operator list is the refinable object, representation
@@ -29,9 +30,8 @@ asserting it.
 ::
 
     magnetic_cell(space_group, k)                     -> MagneticCell
-    order_parameter_space(basis, *, kind="magnetic")  -> OrderParameterSpace
-    isotropy_directions(space)                        -> tuple[OrderParameterDirection, ...]
     candidates(space_group, site_xyz, k, ...)         -> CandidateSet
+    distortion_candidates(parent, k, sites=None)      -> tuple[DistortionCandidate, ...]
 
     compatible_cell(space_group)                      -> (3, 3) row-vector lattice, A
     reflections(lattice, d_min)                       -> ReflectionSet
@@ -49,7 +49,7 @@ Scope: **k = 0 and 2k a reciprocal lattice vector**
 The stabiliser of an order-parameter direction is a subgroup of the *grey*
 little group G_k1'.  Turning it into a space group needs the lattice
 translations, and a translation t acts on the order parameter (the
-amplitudes of :mod:`.modes`' basis vectors, which are the coefficients of
+amplitudes of :mod:`~rietx.crystallography.representation.modes`' basis vectors, which are the coefficients of
 exp(+2πi k·R)) as D({E|t}) = exp(−2πi k·t) — which is ±1, hence a
 time-reversal sign, only when 2k is a reciprocal lattice vector.  For any other k (a denominator of 3 or more, or a
 centred case like I4₁32 at (½,½,½) where (1,1,1) is not a reciprocal lattice
@@ -57,27 +57,18 @@ vector of the body-centred lattice) the order parameter is genuinely complex,
 the −k arm of the star is coupled to the +k one, and the isotropy subgroup is
 not a subgroup of the grey little group at all.  Those k are **refused by
 name** by :func:`candidates`, pointing at the star/multi-k rung.  What already
-works for them: :mod:`.irreps` builds the star and the small irreps at every
-k it accepts, and :mod:`.modes` builds the basis vectors and counts the real
+works for them: :mod:`~rietx.crystallography.representation.irreps` builds the star and the small irreps at every
+k it accepts, and :mod:`~rietx.crystallography.representation.modes` builds the basis vectors and counts the real
 amplitudes including the k/−k pairing — everything except the translation
 subgroup of the candidate and therefore everything downstream of it.
 
 Conventions a caller can get wrong silently
 -------------------------------------------
-1. **The order-parameter space is real.**  For an irrep with a real gauge (the
-   one :func:`~.modes.basis_vectors` already found) it is ℝ^{d_ν}; otherwise
-   it is the *realification* ℝ^{2d_ν}, with matrices [[Re D, −Im D], [Im D,
-   Re D]], which is the physically irreducible representation and is what makes
-   the amplitude count agree with :attr:`~.modes.IrrepBasis.free_real_amplitudes`.
-   For a **pseudoreal** irrep (Frobenius–Schur −1) the n_ν realified copies are
-   not independent: the real irrep complexifies to D ⊕ D, so they pair up and
-   n_ν/2 of them span the real isotypic block of n_ν·d_ν dimensions; only those
-   are kept (Bradley & Cracknell, 1972, Def. 1.3.7 p. 20).
-   The realification is only a representation of the same group because Γ_mag
-   is real, which is exactly what 2k ∈ L* buys — the same fact the scope fence
-   above rests on.
+The order-parameter space's own conventions (it is real, realified where the
+irrep has no real gauge; the direction label is gauge-dependent) are in
+:mod:`~rietx.crystallography.representation.order_parameter`.
 
-2. **Time reversal acts as −1 on a magnetic order parameter and +1 on a
+1. **Time reversal acts as −1 on a magnetic order parameter and +1 on a
    displacive one** (``kind``).  A displacement does not care about 1', so every
    displacive stabiliser contains both time-reversal signs of each operation
    and every displacive candidate is a grey group, which forbids every ordered
@@ -89,20 +80,12 @@ Conventions a caller can get wrong silently
    candidate is the *sub*lattice of the parent's that ε(Δ) = +1 selects, exactly
    as for a moment.
 
-3. **A stabiliser is a set of group elements, not of matrices.**  Two grey
+2. **A stabiliser is a set of group elements, not of matrices.**  Two grey
    elements can share a matrix (when −1 is already in the image), and it is the
    *element* that carries the time-reversal sign the operator list needs.
 
-4. **The direction label is gauge-dependent; the subgroup is not.**  The irrep
-   matrices are canonical only up to a unitary intertwiner (:mod:`.irreps`), so
-   which vector of the order-parameter space is called (a, a, 0) depends on the
-   gauge :func:`~.modes.basis_vectors` chose.  The set of stabiliser subgroups,
-   the operator lists, the identified BNS numbers and the moment families do
-   **not**: conjugating the gauge conjugates the fixed subspaces and leaves the
-   stabilisers alone.  So the labels here are this package's, not ISODISTORT's,
-   and a comparison with a published table must be made on the subgroup.
 
-5. **Moment components are contravariant fractional components** of the cell
+3. **Moment components are contravariant fractional components** of the cell
    they are stated in — m = m_x·**a** + m_y·**b** + m_z·**c** with a, b, c the
    *cell vectors*, not the unit vectors of magCIF's ``crystalaxis``.  The two
    differ by diag(a, b, c), which matters here and only here in the magnetic
@@ -112,7 +95,8 @@ Conventions a caller can get wrong silently
    ĥ in — never :func:`~.operators.moment_to_cartesian`'s, which rebuilds the
    cell from its six parameters in a standard orientation.  The two frames
    agree only for an axis-aligned cell, and a k ≠ 0 child cell is usually
-   rotated or left-handed; M⊥ needs both vectors in one frame (issue #534).
+   rotated (and was left-handed too until #1197); M⊥ needs both vectors in
+   one frame (issue #534).
 
 What a powder measures, and the domains
 ---------------------------------------
@@ -161,6 +145,15 @@ axial transformation law** M(R**r** + **t**) = θ·det(R)·R·M(**r**) this modu
 domain action uses.
 Rodríguez-Carvajal, J. (1993). *Physica B* **192**, 55, eq. (1) — the sign
 convention for M⊥ written above.
+Vandenberghe, L. & Boyd, S. (1996). *SIAM Rev.* **38**, 49 — weak duality
+for semidefinite programs, the Farkas certificate of :class:`Witness`.
+Boyd, S. & Vandenberghe, L. (2004). *Convex Optimization*. Cambridge
+University Press, §§ 3.1.5 and 8.1 — concavity of λ_min, and the distance to
+a convex cone as a dual norm problem.
+Householder, A. S. (1958). *J. ACM* **5**, 339 — the reflector behind the
+basis of t̂⊥.
+Peyrl, H. & Parrilo, P. A. (2008). *Theor. Comput. Sci.* **409**, 269 —
+exact rational checks of semidefinite certificates.
 Stokes, H. T. & Hatch, D. M. (1988). *Isotropy Subgroups of the 230
 Crystallographic Space Groups*. Singapore: World Scientific.
 Campbell, B. J., Stokes, H. T., Tanner, D. E. & Hatch, D. M. (2006).
@@ -179,12 +172,22 @@ from fractions import Fraction
 
 import numpy as np
 
+from ..representation import irreps as _irreps
+from ..representation import modes as _modes
+from ..representation.irreps import KVector, LittleGroup, SmallIrrep, as_kvector
+from ..representation.modes import PermutationRepresentation, SiteRepresentation
+from ..representation.order_parameter import (
+    ISOTROPY_ATOL,
+    ORDER_PARAMETER_KINDS,
+    GreyElement,
+    OrderParameterDirection,
+    OrderParameterSpace,
+    _rref,
+    isotropy_directions,
+    order_parameter_space,
+)
 from ..wyckoff import _compatible_lattice
-from . import irreps as _irreps
-from . import modes as _modes
 from . import operators as _operators
-from .irreps import KVector, LittleGroup, SmallIrrep, as_kvector
-from .modes import IrrepBasis, PermutationRepresentation, SiteRepresentation
 from .operators import (
     IDENTITY,
     MagneticGroup,
@@ -214,18 +217,6 @@ try:  # pragma: no cover - present in every spglib this package supports
 except ImportError:  # pragma: no cover - a spglib without the error module
     pass
 
-#: Order-parameter kinds.  ``"magnetic"`` gives time reversal the −1 a moment
-#: carries; ``"displacive"`` gives it the +1 a displacement carries (the
-#: coset character ε(Δ) acts on both kinds alike)
-ORDER_PARAMETER_KINDS = ("magnetic", "displacive")
-
-#: Tolerance on the numerical linear algebra of the order-parameter space —
-#: subspace comparisons, fixed-subspace ranks, "this matrix is real".  The
-#: irrep matrices come out of an eigendecomposition (:mod:`.irreps`), so this
-#: cannot be exact; it is deliberately far above the residuals :mod:`.modes`
-#: verifies (1e-14) and far below any real degeneracy.
-ISOTROPY_ATOL = 1e-8
-
 #: Relative tolerance on |M⊥|² below which a reflection counts as absent, and
 #: on a singular value below which an amplitude counts as undeterminable.
 INTENSITY_RTOL = 1e-9
@@ -238,19 +229,97 @@ INTENSITY_RTOL = 1e-9
 #: the known answer rather than two.  The 3 within an irrep is not measured
 #: the same way: the 8 % was counted on cross-irrep pairs only, and the
 #: reason the issue gives for 3 — two directions of one irrep are isometric
-#: copies — is the isometry certificate of issue #565's part 3, not yet in
-#: this module.  It also applies to two different directions of one irrep,
-#: which are not copies; 12 there would cost about 4 min more on the known
-#: answer (an estimate, not a measurement).
+#: copies — is now the isometry certificate (:class:`Isometry`), which
+#: settles the rank-1 copies of one irrep without a draw.  The 3 therefore
+#: applies only to two *different* directions of one irrep, which are not
+#: copies (a rank-1 direction against the (a,b) plane); 12 there would cost
+#: about 4 min more on the known answer (an estimate, not a measurement).
 CROSS_IRREP_DRAWS = 12
 WITHIN_IRREP_DRAWS = 3
+
+#: The accept bound of both Gram-congruence certificates, one threshold for
+#: two uses.  **Isometry** (issue #565, part 3; :class:`Isometry`): the
+#: relative congruence residual max_s ‖QᵀG^B_sQ − G^A_s‖_max / max|G^A| and
+#: the orthogonality deviation ‖QᵀQ − I‖₂ of the quoted Q must both be at
+#: most this.  **Span containment** (part 4; :class:`Containment`,
+#: :func:`_containment`): the relative residual
+#: max_s ‖G^A_s − c·EᵀG^B_sE‖_max / max|G^A| of the quoted E must be at most
+#: this.  Every residual is printed with its verdict, since an equality or
+#: containment certificate is the direction a false answer silently drops a
+#: distinguishable model in.  Measured, isometry (macOS arm64 and Linux
+#: x86-64, d_min 1.5 Å): the rank-1 copies of each irrep of the cubic
+#: ``P n -3 m:1`` and ``P m -3 m`` at (0, 0, ½) certify at residuals ≤ 3e-14
+#: (the 2026-09-30 spike: 163 certificates over six cubic sets at 9.8e-16 to
+#: 2.9e-14), while a pair that is not isometric has no intertwiner at all
+#: (an empty nullspace, the smallest relative singular value ≥ 7e-2).
+#: Measured, span (macOS arm64): the 38 containments among 17 families of
+#: the ``F -4 3 m`` Γ general-site set at residuals 1.8e-15 to 1.4e-14, 23
+#: with the patterns in span (pattern residual ≤ 1e-15) and 15 through a
+#: least-squares E that reproduces the stack and not the patterns; 16 on the
+#: known answer at ≤ 4.7e-15; no congruence across two irreps on either
+#: set.  In both uses the bound separates nothing measured and only fences
+#: round-off.
+ISOMETRY_RESIDUAL = 1e-12
+
+#: The full-stack guard of a Farkas certificate (issue #565, part 3, the
+#: promise made on #772).  The exact check certifies the *projected* stack;
+#: on the full float stack the kernel block of M(y) is not sign-definite, so
+#: no bound on the kernel residual alone makes M(y) PSD.  What follows
+#: instead, for an amplitude b = Pu + Kv (live and kernel components), is
+#: bᵀM(y)b ≥ ratio·Λ‖u‖² − r_K·Y·(2‖u‖‖v‖ + ‖v‖²) with ratio the quoted
+#: margin, Λ = ‖PᵀM(y)P‖₂, Y = Σ_s |y_s|‖G_s‖₂ and r_K the kernel residual:
+#: positive, hence a refutation of I(b) = t, for every b whose kernel
+#: component is at most ρ_max = −1 + √(1 + ratio·Λ/(r_K·Y)) times its live
+#: one (:func:`_kernel_amplitude_ratio`).  A certificate is issued only when
+#: ρ_max is at least this, i.e. the kernel may carry as much amplitude as the
+#: live directions do; at the quoted 1e-10 and the measured κ_y = Y/Λ ≤ 14
+#: that is r_K ≤ 2.4e-12, 2.6 decades under :data:`INTENSITY_RTOL`.
+#: Measured on the 20 kernel certificates of ``P m -3 m`` at (0, 0, ½)
+#: (macOS arm64, restarts 4): ρ_max 14.9 to 143, r_K ≤ 1.5e-13.
+KERNEL_AMPLITUDE_RATIO = 1.0
+
+#: The Farkas certificate's accept floor (issue #565, decision 2): a draw is
+#: certified only when the projected dual's optimum, λ_min/|λ|_max of
+#: Σ_s y_s G_s on the kernel-projected stack, is at least this.  Below it no
+#: certificate is issued for that draw and the restarts decide it.
+#: Measured on this module's own streams at seed 20260906, d_min 1.5 Å,
+#: Linux x86-64: the 49 accepted draws of the known answer (17) and of
+#: ``P m -3 m`` at (0, 0, ½) (32) have optima 6.4e-10 to 2.0e-5, and the six
+#: draws that ended ``sampled-not`` have −3.0e-6 and below, so the floor
+#: sits 2.8 decades under the smallest accepted optimum.
+FARKAS_FLOOR = 1e-12
+
+#: The projected ratio the quoted certificate is moved inside to: the
+#: min-norm point sits on the PSD boundary to rounding (ratios −4e-16 to
+#: 2e-16 on the 49 draws above), where an exact check can go either way
+#: between machines, so the certificate stored and checked is the nearest
+#: point toward the interior with at least this ratio (or half the interior
+#: anchor's, when that is lower).  Two decades above :data:`FARKAS_FLOOR`;
+#: the per-certificate rounding bound (≤ 3.4e-14 measured) is more than
+#: three decades below it.
+FARKAS_QUOTE = 1e-10
+
+#: A fit transfer (issue #565, item 6) whose margin μ = λ′/Γ on the target's
+#: projected live stack is below this is printed as "proved on the float
+#: Gram stack": the cone bound cos(ŷ, I) ≥ μ then sits within a few decades
+#: of the rounding allowance ρ, and the step from the float G_s to the exact
+#: ones (which no certificate here covers) can be a real share of it.  A
+#: label, not a gate: the verdict rests on cos < μ − ρ either way.  Measured
+#: on the 246 fit transfers of the six cubic sets (2026-09-30, both
+#: machines): μ 1.7e-9 to 3.5e-4, 14 below this, the largest ρ/μ 0.22.
+TRANSFER_FLOAT_STACK = 1e-8
+
+#: The restart after which a failed fit is handed to the Farkas dual.  The
+#: dual and the minimum-norm solve cost 0.16-0.45 s (medians) per certified
+#: draw at 8-36 amplitudes, Linux x86-64; on a draw a later restart
+#: reproduces the dual is wasted, and on a certified one it saves every
+#: remaining restart.
+DUAL_AFTER_RESTART = 1
 
 #: Shortest axis of the default compatible cell, Å.  Only ratios of intensities
 #: are ever compared, so the scale sets nothing but which reflections fall
 #: inside a given d_min.
 DEFAULT_CELL_SCALE = 5.0
-
-_LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
 
 # --------------------------------------------------------------------------
@@ -367,6 +436,10 @@ def _reduce_basis(rows, lattice, *, span: int = 2) -> list[tuple[Fraction, ...]]
     [−``span``, ``span``], measured in the group's own compatible metric, and
     the replacement is required to be **unimodular** against the original, which
     is what makes it the same lattice rather than a sublattice of it.
+
+    The basis returned is **right-handed** in the coordinates ``rows`` are
+    written in (:func:`_right_handed`), so a group carried into it keeps its
+    handedness and every label read there is the one it had (#1197).
     """
     metric = np.asarray(lattice, dtype=np.float64) @ np.asarray(
         lattice, dtype=np.float64).T
@@ -395,8 +468,25 @@ def _reduce_basis(rows, lattice, *, span: int = 2) -> list[tuple[Fraction, ...]]
         chosen.append(coeffs)
         vectors.append(vector)
         if len(chosen) == 3:
-            return vectors
-    return [tuple(row) for row in base]  # pragma: no cover - span 2 always suffices
+            return _right_handed(vectors)
+    return _right_handed([tuple(row) for row in base])  # pragma: no cover - span 2 suffices
+
+
+def _right_handed(vectors: list[tuple[Fraction, ...]]) -> list[tuple[Fraction, ...]]:
+    """The same three basis vectors, the first two swapped when their determinant is negative.
+
+    spglib reads fractional operators on right-handed axes, and an
+    enantiomorphic pair is two space-group types related only by an
+    orientation-reversing affine map (Souvignier, B. (2016), *International
+    Tables for Crystallography* A, ch. 1.3), so a group written in a basis with
+    det < 0 is identified as the mirror type.  The reduced cell of P 4₂ c m at
+    k = (0, 0, ½) was (b, a, 2c) and printed BNS 78.22 (a 4₃) for operators
+    that are 76.10 (a 4₁), issue #1197.  Swapping the two shortest vectors
+    flips the sign and keeps the lattice and every length.
+    """
+    if _operators._rational_determinant(vectors) < 0:
+        return [vectors[1], vectors[0], vectors[2]]
+    return vectors
 
 
 def magnetic_cell(space_group, k) -> MagneticCell:
@@ -405,7 +495,7 @@ def magnetic_cell(space_group, k) -> MagneticCell:
     For k ≡ 0 this is the parent's own conventional cell.  Otherwise it is the
     cell of the sublattice {t : k·t ∈ ℤ}, which has index 2 in the parent
     lattice when 2k is a reciprocal lattice vector — the magnetic supercell.  A
-    basis for it is built from :func:`~.irreps.primitive_basis` (never from the
+    basis for it is built from :func:`~rietx.crystallography.representation.irreps.primitive_basis` (never from the
     conventional axes, or a centred lattice would lose its centring vectors),
     so for a primitive parent the answer is the obvious doubling of one axis and
     for a centred one it is a primitive cell of the magnetic lattice.
@@ -454,7 +544,7 @@ def magnetic_cell(space_group, k) -> MagneticCell:
 def compatible_cell(space_group, *, scale: float = DEFAULT_CELL_SCALE) -> np.ndarray:
     """A cell of the group's own setting, as a ``(3, 3)`` row-vector lattice in Å.
 
-    The Reynolds average :func:`~.modes.crystal_metric` is built from — the same
+    The Reynolds average :func:`~rietx.crystallography.representation.modes.crystal_metric` is built from — the same
     ``wyckoff._compatible_lattice`` the nuclear side probes spglib with — scaled
     so the shortest axis is ``scale`` Å.  It follows the *setting*, not the
     crystal system, so a non-standard monoclinic unique axis or a rhombohedral
@@ -482,7 +572,7 @@ def moment_cartesian(moments, lattice) -> np.ndarray:
     """Contravariant fractional moment components → Cartesian, in **the lattice's own frame**.
 
     m = Σᵢ mᵢ·**a**ᵢ = Aᵀ·m with A the row-vector ``lattice`` (module docstring,
-    convention 5), so a row of components times the lattice.  The frame is the
+    convention 3), so a row of components times the lattice.  The frame is the
     one :func:`reflections` puts q = A⁻¹·h in, and M⊥ = M − (M·ĥ)ĥ takes an
     angle between the two, which needs one frame.
 
@@ -504,387 +594,6 @@ def moment_cartesian(moments, lattice) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------
-# the order-parameter space
-# --------------------------------------------------------------------------
-
-#: One element of the grey little group as the order parameter sees it:
-#: ``(index into LittleGroup, time-reversal sign)``.
-GreyElement = tuple[int, int]
-
-
-@dataclass(frozen=True, eq=False)
-class OrderParameterSpace:
-    """The real order-parameter space of one irrep under the grey little group.
-
-    ``matrices[e]`` is the real matrix by which the element ``elements[e]`` acts.
-    ``configurations[c, p]`` is the ``(N, 3)`` moment pattern of order-parameter
-    coordinate ``p`` in copy ``c``, in the parent's own cell and in contravariant
-    fractional components, so a point (amplitudes A) of the family is
-    Σ_{c,p} A[c, p]·configurations[c, p].
-
-    ``doubled`` says the irrep had no real gauge and the space is the
-    realification, of dimension 2d_ν; :attr:`dimension` is d_ν otherwise.
-    """
-
-    irrep: SmallIrrep
-    basis: IrrepBasis
-    kind: str
-    elements: tuple[GreyElement, ...]
-    matrices: np.ndarray            # (2n, dim, dim) float
-    configurations: np.ndarray      # (n_copies, dim, N, 3) float
-    doubled: bool
-
-    @property
-    def dimension(self) -> int:
-        """Dimension of the real order-parameter space, d_ν or 2·d_ν."""
-        return int(self.matrices.shape[1])
-
-    @property
-    def copies(self) -> int:
-        """The independent copies: n_ν, or n_ν/2 for a pseudoreal irrep (convention 1)."""
-        return int(self.configurations.shape[0])
-
-    @property
-    def little(self) -> LittleGroup:
-        return self.irrep.little
-
-
-def order_parameter_space(basis: IrrepBasis, *, kind: str = "magnetic"
-                          ) -> OrderParameterSpace:
-    """The real order-parameter space of one irrep, with time reversal in the group.
-
-    The grey little group is G_k1' = G_k ∪ G_k·1'.  A **magnetic** order
-    parameter changes sign under 1' and a **displacive** one does not.  The
-    element (g, ε) acts by ε·D_ν(g) for **both** kinds: ε is the character of
-    the coset (the anti-translation of a k ≠ 0 star carries −1 on the order
-    parameter, whatever the order parameter is) and for a moment it also
-    absorbs the time-reversal sign.  What ``kind`` changes is which group
-    :func:`candidates` builds from the stabiliser: a displacive element
-    {R | v + Δ} stabilises the field when ε(Δ) = η, with either time-reversal
-    sign, since a displacement ignores 1' (Howard & Stokes 1998, *Acta Cryst.*
-    B54, 782).  D_ν is taken in the gauge
-    :func:`~.modes.basis_vectors` used for the vectors, so the order-parameter
-    coordinates and the moment patterns are in step; where that gauge is not
-    real the space is the realification (module docstring, convention 1).
-
-    The construction is Stokes & Hatch (1988): an isotropy subgroup is the
-    stabiliser of a point of this space, and turning it into a magnetic space
-    group is what :func:`candidates` then does.
-    """
-    if kind not in ORDER_PARAMETER_KINDS:
-        raise ValueError(f"kind must be one of {ORDER_PARAMETER_KINDS}, got {kind!r}")
-    if basis.multiplicity == 0:
-        raise ValueError(
-            f"irrep {basis.irrep.label!r} does not occur in this site representation "
-            f"(multiplicity 0), so it has no order-parameter space here")
-    matrices = np.asarray(basis.irrep_matrices)
-    vectors = np.asarray(basis.vectors)
-    real_gauge = float(np.max(np.abs(matrices.imag))) <= ISOTROPY_ATOL
-    if real_gauge != bool(basis.real):
-        raise RuntimeError(
-            f"irrep {basis.irrep.label!r} has real matrices = {real_gauge} but real "
-            f"basis vectors = {basis.real}; with a real representation the two are the "
-            f"same statement and this module's amplitude count depends on it")
-    if not real_gauge and basis.irrep.frobenius_schur == 1:
-        raise RuntimeError(
-            f"irrep {basis.irrep.label!r} is real (Frobenius-Schur +1) but came without a "
-            f"real gauge; its realification is reducible, so the order-parameter space and "
-            f"the amplitude count would both be wrong. modes._maybe_real_gauge should have "
-            f"found one; this is a bug, not a tolerance")
-    n_ops = matrices.shape[0]
-    if real_gauge:
-        small = matrices.real
-        configs = vectors.real
-    else:
-        small = np.array([np.block([[m.real, -m.imag], [m.imag, m.real]])
-                          for m in matrices])
-        # m = Σ C ψ + c.c. with C = A + iB gives m = Σ (A·2Reψ − B·2Imψ)
-        configs = _independent_copies(
-            np.concatenate([2.0 * vectors.real, -2.0 * vectors.imag], axis=1))
-    elements: list[GreyElement] = []
-    stack: list[np.ndarray] = []
-    for i in range(n_ops):
-        for eps in (1, -1):
-            elements.append((i, eps))
-            stack.append(eps * small[i])
-    space = OrderParameterSpace(
-        irrep=basis.irrep, basis=basis, kind=kind, elements=tuple(elements),
-        matrices=np.array(stack, dtype=np.float64), configurations=configs,
-        doubled=not real_gauge)
-    expected = basis.free_real_amplitudes
-    if space.copies * space.dimension != expected:
-        raise RuntimeError(
-            f"{basis.irrep.label!r} gives {space.copies}·{space.dimension} real "
-            f"order-parameter coordinates against {expected} free real amplitudes "
-            f"from modes.basis_vectors; the realification and the amplitude count "
-            f"must agree or every parameter count downstream is wrong")
-    return space
-
-
-def _independent_copies(configs: np.ndarray) -> np.ndarray:
-    """The realified copies whose moment patterns are independent, in order.
-
-    Each realified copy spans a subspace of moment space carrying the same real
-    representation, irreducible for FS = 0 and FS = −1, so a copy either adds
-    its whole dimension to the span of those kept or adds nothing.  For FS = 0
-    every copy adds; for a pseudoreal irrep half of them do, because the real
-    irrep complexifies to D ⊕ D and the n_ν complex copies pair up.  A partial
-    increment means the realified copy is reducible, and is refused.
-    """
-    kept: list[np.ndarray] = []
-    rank = 0
-    for copy in configs:
-        flat = np.concatenate(kept + [copy]).reshape(-1, copy[0].size)
-        s = np.linalg.svd(flat, compute_uv=False)
-        new_rank = int(np.sum(s > ISOTROPY_ATOL * max(1.0, float(s.max()))))
-        if new_rank == rank:
-            continue
-        if new_rank != rank + copy.shape[0]:
-            raise RuntimeError(
-                f"a realified copy adds {new_rank - rank} of its {copy.shape[0]} "
-                f"dimensions to the span of the others; it is reducible, so the "
-                f"order-parameter space would be wrong. This is a bug, not a tolerance")
-        kept.append(copy)
-        rank = new_rank
-    return np.array(kept, dtype=np.float64)
-
-
-# --------------------------------------------------------------------------
-# the lattice of fixed subspaces
-# --------------------------------------------------------------------------
-
-def _nullspace(matrix: np.ndarray, atol: float = ISOTROPY_ATOL) -> np.ndarray:
-    """Orthonormal rows spanning ker(matrix)."""
-    m = np.atleast_2d(np.asarray(matrix, dtype=np.float64))
-    _, s, vt = np.linalg.svd(m)
-    scale = max(1.0, float(s.max())) if s.size else 1.0
-    rank = int(np.sum(s > atol * scale))
-    return vt[rank:]
-
-
-def _projector(rows: np.ndarray, dim: int) -> np.ndarray:
-    if rows.shape[0] == 0:
-        return np.zeros((dim, dim))
-    q, _ = np.linalg.qr(np.asarray(rows, dtype=np.float64).T)
-    return q @ q.T
-
-
-def _intersect(p: np.ndarray, q: np.ndarray) -> np.ndarray:
-    """Projector onto the intersection of two subspaces given by projectors."""
-    dim = p.shape[0]
-    eye = np.eye(dim)
-    return _projector(_nullspace(np.vstack([eye - p, eye - q])), dim)
-
-
-@dataclass(frozen=True, eq=False)
-class OrderParameterDirection:
-    """One order-parameter direction, as the subspace its stabiliser fixes pointwise.
-
-    ``subspace`` has orthonormal rows spanning the largest set of
-    order-parameter values every element of ``stabilizer`` leaves alone; the
-    ISOTROPY-style ``label`` — ``(a, 0, 0)``, ``(a, a, 0)``, ``(a, b, 0)`` — is
-    that subspace written as a general vector, and is **gauge-dependent**
-    (module docstring, convention 4).  ``stabilizer`` is the isotropy subgroup
-    as grey-little-group *elements*.
-    """
-
-    label: str
-    subspace: np.ndarray            # (r, dim) orthonormal rows
-    stabilizer: tuple[GreyElement, ...]
-    conjugates: int = 1
-
-    @property
-    def rank(self) -> int:
-        """Number of independent order-parameter components the direction leaves free."""
-        return int(self.subspace.shape[0])
-
-
-def _rref(rows: np.ndarray) -> np.ndarray:
-    """Reduced row echelon form of a float row space, pivots normalised to 1."""
-    m = np.array(rows, dtype=np.float64, copy=True)
-    n_rows, n_cols = m.shape
-    pivot = 0
-    for col in range(n_cols):
-        if pivot >= n_rows:
-            break
-        target = pivot + int(np.argmax(np.abs(m[pivot:, col])))
-        if abs(m[target, col]) <= 1e-9:
-            continue
-        m[[pivot, target]] = m[[target, pivot]]
-        m[pivot] = m[pivot] / m[pivot, col]
-        for r in range(n_rows):
-            if r != pivot and abs(m[r, col]) > 0:
-                m[r] = m[r] - m[r, col] * m[pivot]
-        pivot += 1
-    return m[:pivot]
-
-
-_SIMPLE = [Fraction(n, d) for d in (1, 2, 3, 4, 6) for n in range(-4 * d, 4 * d + 1)]
-
-
-def _as_simple(value: float) -> Fraction | None:
-    for f in _SIMPLE:
-        if abs(float(f) - value) < 1e-6:
-            return f
-    return None
-
-
-def _direction_label(subspace: np.ndarray) -> str:
-    """``(a, a, 0)``-style label for a subspace, or a positional one if it will not fit."""
-    rows = _rref(subspace)
-    entries: list[list[Fraction]] = []
-    for col in range(subspace.shape[1]):
-        column = []
-        for r in range(rows.shape[0]):
-            simple = _as_simple(float(rows[r, col]))
-            if simple is None:
-                return ""
-            column.append(simple)
-        entries.append(column)
-    parts = []
-    for column in entries:
-        terms = []
-        for q, coeff in enumerate(column):
-            if coeff == 0:
-                continue
-            letter = _LETTERS[q]
-            if coeff == 1:
-                terms.append(f"+{letter}")
-            elif coeff == -1:
-                terms.append(f"-{letter}")
-            else:
-                terms.append(f"{coeff:+}{letter}")
-        text = "".join(terms).lstrip("+") if terms else "0"
-        parts.append(text)
-    return "(" + ",".join(parts) + ")"
-
-
-def isotropy_directions(space: OrderParameterSpace, *, limit: int = 512,
-                        conjugacy: bool = True) -> tuple[OrderParameterDirection, ...]:
-    """Every order-parameter direction with a distinct stabiliser, one per stabiliser.
-
-    The fixed subspace of each element of the image is computed, the lattice of
-    their intersections is closed, and each non-zero subspace V is replaced by
-    the largest subspace with the same pointwise stabiliser S(V) = {h : h·v = v
-    ∀ v ∈ V} — so the representatives and the isotropy subgroups are in
-    bijection.  The whole space (the kernel of the representation, ISOTROPY's
-    "general direction") is always among them.  This is the enumeration Stokes &
-    Hatch (1988) tabulate and Campbell et al. (2006) drive ISODISPLACE from,
-    for moments and — since the coset character ε(Δ) enters both kinds alike —
-    for displacements (Howard & Stokes 1998), which a ``+D``-only
-    enumeration lacked: it missed every direction whose stabiliser needs an
-    element acting as −D.
-
-    With ``conjugacy`` (the default) directions related by an element of the
-    grey little group are collapsed to one, and :attr:`OrderParameterDirection.
-    conjugates` counts how many were: conjugate stabilisers are the same
-    structure in a different **domain**, so listing all of [100], [010] and
-    [001] as candidates would put three copies of one model in the table and
-    then discover that a powder cannot tell them apart.  Setting it False gives
-    every distinct stabiliser, which is what a domain census wants.
-
-    For a one-dimensional irrep there is exactly one direction, whatever the
-    group.  ``limit`` guards the intersection closure, which is finite but has
-    no useful *a priori* bound.
-    """
-    dim = space.dimension
-    eye = np.eye(dim)
-    fixed = [(_projector(_nullspace(m - eye), dim), m) for m in space.matrices]
-    lattice = [eye]
-    frontier = [eye]
-    while frontier:
-        current = frontier.pop()
-        for p, _ in fixed:
-            candidate = _intersect(current, p)
-            if float(np.trace(candidate)) < 0.5:
-                continue
-            if any(np.allclose(candidate, seen, atol=1e-7) for seen in lattice):
-                continue
-            lattice.append(candidate)
-            frontier.append(candidate)
-            if len(lattice) > limit:
-                raise RuntimeError(
-                    f"the lattice of fixed subspaces of {space.irrep.label!r} passed "
-                    f"{limit} members in dimension {dim}; this is a guard, not a "
-                    f"tolerance — raise `limit` deliberately if a real case needs it")
-    by_stabilizer: dict[tuple[GreyElement, ...], np.ndarray] = {}
-    for p in lattice:
-        stabilizer = tuple(
-            element for element, (_, m) in zip(space.elements, fixed)
-            if np.max(np.abs((m - eye) @ p)) <= 1e-7)
-        maximal = eye
-        for element, (q, _) in zip(space.elements, fixed):
-            if element in stabilizer:
-                maximal = _intersect(maximal, q)
-        if stabilizer not in by_stabilizer:
-            by_stabilizer[stabilizer] = maximal
-    items = [(stabilizer, _projector_rows(projector))
-             for stabilizer, projector in by_stabilizer.items()]
-    groups: list[list[int]] = []
-    if conjugacy:
-        projectors = [_projector(rows, dim) for _, rows in items]
-        assigned: dict[int, int] = {}
-        for i in range(len(items)):
-            if i in assigned:
-                continue
-            members = [i]
-            assigned[i] = len(groups)
-            for h in space.matrices:
-                moved = _projector(items[i][1] @ h.T, dim)
-                for j in range(len(items)):
-                    if j in assigned:
-                        continue
-                    if np.allclose(moved, projectors[j], atol=1e-7):
-                        assigned[j] = len(groups)
-                        members.append(j)
-            groups.append(members)
-    else:
-        groups = [[i] for i in range(len(items))]
-    out: list[OrderParameterDirection] = []
-    for members in groups:
-        stabilizer, rows = items[members[0]]
-        out.append(OrderParameterDirection(
-            label=_direction_label(rows) or f"(rank {rows.shape[0]})",
-            subspace=rows, stabilizer=stabilizer, conjugates=len(members)))
-    out.sort(key=lambda d: (d.rank, -len(d.stabilizer), d.label))
-    # a gauge that is not axis-aligned gives several directions the same
-    # fallback label; number them so a table row still names one candidate
-    seen: dict[str, int] = {}
-    for i, direction in enumerate(out):
-        seen[direction.label] = seen.get(direction.label, 0) + 1
-    running: dict[str, int] = {}
-    numbered = []
-    for direction in out:
-        if seen[direction.label] == 1:
-            numbered.append(direction)
-            continue
-        running[direction.label] = running.get(direction.label, 0) + 1
-        numbered.append(OrderParameterDirection(
-            label=f"{direction.label}#{running[direction.label]}",
-            subspace=direction.subspace, stabilizer=direction.stabilizer,
-            conjugates=direction.conjugates))
-    return tuple(numbered)
-
-
-def _projector_rows(projector: np.ndarray) -> np.ndarray:
-    """Orthonormal rows spanning the image of a projector, in a stable orientation."""
-    dim = projector.shape[0]
-    rank = int(round(float(np.trace(projector))))
-    if rank == 0:
-        return np.zeros((0, dim))
-    values, vectors = np.linalg.eigh(projector)
-    rows = vectors[:, -rank:].T
-    rows = _rref(rows)
-    # normalise each row so the comparison and the label are deterministic
-    for i in range(rows.shape[0]):
-        pivot = rows[i][np.argmax(np.abs(rows[i]) > 1e-9)]
-        if pivot < 0:
-            rows[i] = -rows[i]
-    q, _ = np.linalg.qr(rows.T)
-    return q.T if rank > 1 else rows / np.linalg.norm(rows, axis=1, keepdims=True)
-
-
-# --------------------------------------------------------------------------
 # the candidates
 # --------------------------------------------------------------------------
 
@@ -898,9 +607,9 @@ class MagneticCandidate:
     ``configurations[p]`` is the ``(N, 3)`` moment pattern of free amplitude p,
     in the same cell and in contravariant fractional components.
     ``permutation``/``parent_atoms`` (Q22) are what :meth:`in_allowed_span`
-    needs for each atom's own return-vector phase: :mod:`.modes`'s own
+    needs for each atom's own return-vector phase: :mod:`~rietx.crystallography.representation.modes`'s own
     little-group permutation-and-phase table (built once, independently
-    verified — :attr:`~.modes.PermutationRepresentation.permutations`/
+    verified — :attr:`~rietx.crystallography.representation.modes.PermutationRepresentation.permutations`/
     ``phases`` already handle a centred parent lattice correctly, which a
     from-scratch recomputation in the magnetic cell cannot, see the method),
     and which **parent**-orbit atom (an index into that table, not
@@ -909,8 +618,10 @@ class MagneticCandidate:
     ``verified`` is the outcome of :meth:`in_allowed_span` when
     :func:`candidates` was called with ``verify=True`` — ``None`` when it
     was not run (``verify=False``), ``True`` when this *one* candidate's own
-    family passed, ``False`` when it did not.  A failing candidate still
-    appears in the returned :class:`CandidateSet`, with ``verification_reason``
+    family is fixed by every operation of ``group`` and lies in what its
+    stabiliser allows, ``False`` when it is not (issue #607:
+    :meth:`verification_failure` says which check failed).  A failing
+    candidate still appears in the returned :class:`CandidateSet`, with ``verification_reason``
     stating why (Q-21): one bad candidate no longer hides the rest of its
     site's passing ones, which is what raising on the first failure used to
     do.  A caller that wants only verified candidates filters on this field;
@@ -923,7 +634,7 @@ class MagneticCandidate:
     :func:`~rietx.crystallography.symmetry.resolve_group` builds for an
     unnamed parent) rather than its bare label — stage3 D2: every consumer
     that reads this field hands it straight back to
-    :func:`~.irreps.little_group`/``_irreps._resolve``, which already accepts
+    :func:`~rietx.crystallography.representation.irreps.little_group`/``_irreps._resolve``, which already accepts
     either, and the label alone would have lost the operator list an unnamed
     group needs to be resolved again at all.
     """
@@ -971,24 +682,52 @@ class MagneticCandidate:
         return np.tensordot(a, self.configurations, axes=(0, 0))
 
     def in_allowed_span(self, *, atol: float = 1e-6) -> bool:
-        """Whether every pattern this family can carry is allowed by its own MSG.
+        """Whether every pattern this family can carry is fixed by its own MSG.
 
-        The two halves of the engine agreeing: :mod:`.modes` builds the pattern
-        from the irrep, this module derives the operator list from the
-        stabiliser, and the allowed-span helper derives the allowed subspace
-        back from that operator list.  A wrong vector action, a wrong
-        return-vector phase or a missing anti-translation each break it, and
-        none of them changes any dimension count.
+        True when :meth:`verification_failure` finds nothing; see there for
+        the two checks.
+        """
+        return self.verification_failure(atol=atol) is None
 
-        Which helper depends on ``kind``, because a moment and a displacement
-        are different kinds of vector: ``kind="magnetic"`` checks against
+    def verification_failure(self, *, atol: float = 1e-6) -> str | None:
+        """Why this family and its operator list disagree, or ``None`` if they do not.
+
+        The two halves of the engine checked against each other, twice.
+
+        1. **The operator list** (issue #607): every operation of
+           ``self.group`` — the object that is identified, labelled and handed
+           to the supercell builder — with its rotation, translation and
+           time-reversal sign, applied to every configuration
+           (:func:`_apply_domain`: positions permuted, a moment carried by
+           ε·det(R)·R, a displacement by R), must return that configuration
+           unchanged.  This is where a missing anti-translation, a wrong
+           time-reversal sign on an operator or a wrong relative sign between
+           two atoms shows: before #607 nothing read ``self.group`` here, and
+           dropping the anti-translation sign in :func:`_candidate_group`
+           relabelled all four MnO candidates (167.108 → 166.101, 12.63 →
+           12.58, 15.90 → 12.62, 2.7 → 2.4) with every one still verified.
+           It tests that the group fixes the family (H ⊆ stabiliser of the
+           family), not that the group is the *whole* stabiliser; the
+           field-stabiliser oracle in ``tests/test_magnetic_isotropy.py`` is
+           the test of equality.
+        2. **The stabiliser, atom by atom** (Q22): each atom's moment lies in
+           the subspace its own grey stabiliser elements allow, with the
+           return-vector phase of :mod:`~rietx.crystallography.representation.modes`.  It reads
+           ``self.direction.stabilizer`` and not ``self.group``, so it checks
+           the configurations against the isotropy subgroup the direction was
+           chosen for; check 1 checks them against the operator list built
+           from it.  A wrong vector action or a wrong return-vector phase
+           breaks it, and none of them changes any dimension count.
+
+        Which helper check 2 uses depends on ``kind``, because a moment and a
+        displacement are different kinds of vector: ``kind="magnetic"`` checks against
         :func:`~.operators.allowed_moment_basis`, the **axial** action
         ε·det(R)·R.  ``kind="displacive"`` checks against
         :func:`~.operators.allowed_displacement_basis`, the **polar** action
         R alone — a displacement is a real-space vector that time reversal
         does not touch and that an improper rotation does not flip the sign
         of.  Using the axial basis on a displacive candidate is exactly the
-        physics error the module docstring's convention 2 warns about, and a
+        physics error the module docstring's convention 1 warns about, and a
         dimension count cannot catch it.
 
         **The rule (Q22).** A stabiliser element is a **grey element**
@@ -1011,7 +750,7 @@ class MagneticCandidate:
         atom-specific phase: the little-group element {R_i|v_i} can return
         this atom to itself only via a lattice vector Δ, and the order
         parameter carries an *extra* exp(−2πi k·Δ) for that Δ — the same
-        return-vector phase :mod:`.modes` computes independently, atom by
+        return-vector phase :mod:`~rietx.crystallography.representation.modes` computes independently, atom by
         atom and little-group element by little-group element, as
         ``SiteRepresentation.permutation.phases`` (:attr:`permutation`,
         already correct for a centred parent lattice via its own centring
@@ -1032,6 +771,22 @@ class MagneticCandidate:
         which never depended on time reversal — ``phase(i, j)`` is not one,
         it is a spatial return-vector fact both kinds need).
         """
+        vector = "moment" if self.kind == "magnetic" else "displacement"
+        for operation in self.group.all_operations():
+            try:
+                moved = _apply_domain(operation, self.positions, self.configurations,
+                                      kind=self.kind)
+            except RuntimeError as exc:
+                return (f"the operation {operation.xyz()!r} of {self.label}'s own "
+                        f"operator list ({self.bns_number}) does not map the site's "
+                        f"atoms onto themselves: {exc}")
+            worst = float(np.max(np.abs(moved - self.configurations))) \
+                if self.configurations.size else 0.0
+            if worst > atol:
+                return (f"the operation {operation.xyz()!r} of {self.label}'s own "
+                        f"operator list ({self.bns_number}) does not leave its {vector} "
+                        f"family invariant (largest change {worst:.3g}); the operator "
+                        f"list and the configurations disagree")
         basis_fn = (allowed_moment_basis if self.kind == "magnetic"
                     else allowed_displacement_basis)
         inverse = _exact_inverse(self.cell.basis)
@@ -1061,8 +816,12 @@ class MagneticCandidate:
             basis = basis_fn(tuple(ops), phases=tuple(phases))
             for pattern in self.configurations:
                 if not in_span(basis, pattern[atom], atol=atol):
-                    return False
-        return True
+                    return (f"the {vector} of atom {atom} in {self.label} leaves the "
+                            f"subspace its own stabiliser elements allow (the "
+                            f"direction's isotropy subgroup with the return-vector "
+                            f"phase); the isotropy subgroup and the basis vectors "
+                            f"disagree")
+        return None
 
 
 def _rotation_in_cell(rotation, inverse, forward, *, label=None
@@ -1178,9 +937,9 @@ def _candidate_group(little: LittleGroup, cell: MagneticCell,
     structure).  The earlier text of this paragraph argued that a displacive
     stabiliser is "always grey" and therefore right with the parent lattice;
     grey is right, the parent lattice is not.  The groups are checked against
-    the stabiliser of the candidate's own field (``tests/
-    test_magnetic_isotropy.py::test_every_candidates_declared_group_is_the_
-    stabiliser_of_its_own_field``).
+    the stabiliser of the candidate's own field
+    (``tests/test_magnetic_isotropy.py``,
+    ``test_every_candidates_declared_group_is_the_stabiliser_of_its_own_field``).
 
     **The Q23 correction, kind-independent.** The seed set built from
     ``stabilizer`` times ``cell.translations`` is not always already closed
@@ -1309,14 +1068,261 @@ RELATION_STATUSES = ("proved-contained", "proved-not", "sampled-contained",
                      "sampled-not", "unresolved")
 
 #: The certificates a ``proved-*`` :class:`PairVerdict` can rest on in this
-#: release.
-RELATION_CERTIFICATES = ("absence", "subspace")
+#: release: ``absence``, ``subspace``, ``isometry`` and ``span`` hold for a
+#: whole family, ``farkas`` for one stored draw (its :class:`Witness`),
+#: ``propagated`` carries any of them from an isometric copy (``via``),
+#: ``containment`` carries a witness along a proved containment, and
+#: ``transfer`` is the sign-free fit transfer of a witness to a third family
+#: that reproduces it (:class:`Transfer`).
+RELATION_CERTIFICATES = ("absence", "subspace", "isometry", "farkas", "propagated",
+                         "span", "containment", "transfer")
 
 #: Why an ``unresolved`` :class:`PairVerdict` was not decided: ``settled``,
 #: its pair was already decided distinct by the other direction; ``joined``,
 #: its two candidates were already in one class through other pairs, so no
-#: draw was spent on it (the certificates still ran, and none applied).
+#: draw was spent on it (the certificates still ran, and none applied), and
+#: that join still stands at the end: a skipped pair whose join the
+#: transfers refuted is drawn by the consistency rule (:func:`_rejoin`).
 UNRESOLVED_REASONS = ("settled", "joined")
+
+
+@dataclass(frozen=True)
+class Witness:
+    """A Farkas certificate that one draw of ``a`` is out of ``b``'s reach, stored so it can be re-checked without the generator.
+
+    I_s(x) = xᵀ G_s x = tr(G_s xxᵀ), so every intensity vector ``b`` can
+    produce is (tr G_s X)_s for some X ⪰ 0.  A vector y with
+    M(y) = Σ_s y_s G_s ⪰ 0 and y·t < 0 then proves that no X ⪰ 0, hence no
+    amplitude vector of ``b``, gives t, since y·(tr G_s X)_s = tr(M(y) X) ≥ 0
+    (weak duality; Vandenberghe & Boyd 1996, *SIAM Rev.* **38**, 49).
+    Everything is on ``b``'s live shells, with the common kernel of ``b``'s
+    stack projected out first (:func:`_live_projection`).
+
+    * ``draw`` — 1-based index of the draw in its direction's stream.
+    * ``t`` — the draw's intensity vector on every shell of the reflection
+      set, as drawn (unit total moment).
+    * ``live`` — the shells y is on: those ``b`` can light and the fit kept.
+    * ``y`` — the quoted certificate on ``live``, normalised to y·t̂ = −1
+      with t̂ the unit (weighted) target on ``live``.
+    * ``weights`` — the per-shell weights the certificate was solved with,
+      on every shell, or None.
+    * ``kernel_dim``, ``kernel_residual`` — the common kernel's dimension
+      and r_K = max_s ‖G_s K‖₂/‖G_s‖₂ on it (≤ :data:`INTENSITY_RTOL`).  The
+      exact check is a proof on the *projected* stack, with the kernel taken
+      as structural (every G_s annihilating it); ``kernel_residual`` records
+      how far the float stack departs from that, and
+      ``kernel_amplitude_ratio`` is what that departure still leaves proved
+      on the full stack.
+    * ``kernel_amplitude_ratio`` — ρ_max (:data:`KERNEL_AMPLITUDE_RATIO`,
+      :func:`_kernel_amplitude_ratio`): on the full float stack of the live
+      shells, no amplitude vector of ``b`` whose component along the kernel
+      is at most ρ_max times its component along the live directions
+      reproduces ``t``.  Infinite when there is no kernel or r_K = 0, where
+      the full-stack claim is unconditional; at least
+      :data:`KERNEL_AMPLITUDE_RATIO` on every stored witness, since a smaller
+      one issues none.  On the exact stack (r_K = 0) the claim covers every
+      amplitude vector; the kernel block of M(y) is not sign-definite, so no
+      guard makes M(y) itself PSD on the full stack, and this is the claim
+      that *does* follow.
+    * ``ratio`` — λ_min/|λ|_max of M_P(y) on the projected stack, at least
+      :data:`FARKAS_QUOTE` or half the interior anchor's.
+    * ``rounding_bound`` — n ε + S ε κ_y with κ_y = Σ_s |y_s|‖G_s‖₂/‖M(y)‖₂:
+      how far rounding in forming M(y) can move ``ratio``.  At most 3.4e-14
+      on every measured case, more than three decades below
+      :data:`FARKAS_QUOTE`.
+    * ``exact`` — the exact LDLᵀ of M_P(y), built in rationals from the
+      float y and the float projected stack (:func:`_exact_psd`): exact for
+      the projected stack; the full stack is covered by
+      ``kernel_amplitude_ratio`` to the amplitude bound it states.  A stored
+      witness always has True: a False issues none.
+    * ``d`` — (lower, upper) on the relative L2 distance from t̂ to ``b``'s
+      image.  Lower: 1/‖y‖, since for every point k of the relaxed cone
+      ‖t̂ − k‖·‖y‖ ≥ y·(k − t̂) ≥ 1, with equality at the minimum-norm y
+      (Boyd & Vandenberghe 2004, *Convex Optimization*, § 8.1).  Upper: the
+      smallest relative L2 residual ‖I(x) − t‖₂/‖t‖₂ on ``live`` among the
+      restarts actually made, which is one on a certified draw, so the
+      bracket is loose there.  With ``weights``, both are of the weighted
+      vectors.
+    * ``interior`` — the unit direction ŷ of the projected dual's maximiser
+      (:func:`_farkas_dual`), the vector the fit transfer reads
+      (:func:`_fit_transfer`, issue #565 item 6).  For any ŷ with
+      M(ŷ) = Σ_s ŷ_s G_s ≻ 0 on the projected live stack, every intensity
+      vector I in ``b``'s image, and in its relaxation, has
+      ŷ·I = xᵀM(ŷ)x ≥ λ_min‖x‖² and ‖I‖ ≤ Γ‖x‖², Γ = (Σ_s‖G_s‖₂²)^½, hence
+      cos(ŷ, I) ≥ λ_min/Γ: the whole of ``b``'s image lies inside one
+      cone round ŷ.  The maximiser is kept rather than the quoted ``y``
+      because the margin is scale-free in y (the drift of the unbounded
+      dual is harmless) and the quoted point sits a step inside the PSD
+      boundary by construction, where λ_min, and with it the margin, is
+      four decades smaller (measured on the ``F -4 3 m`` Γ witness: 8.4e-7
+      against 2.2e-10).
+    * ``margin`` — μ = λ′/Γ for ``interior`` on the stack it was issued on,
+      λ′ = λ_min(M(ŷ)) − n ε |λ|_max (Anderson et al. 1999, *LAPACK Users'
+      Guide*, 3rd ed., SIAM, § 4.7; :func:`_cone_margin`): the cone's cosine
+      bound, recomputed from the stack wherever it is read, and re-checked
+      against that recomputation by :func:`_verify_witness`.
+    """
+
+    draw: int
+    t: tuple[float, ...]
+    live: tuple[int, ...]
+    y: tuple[float, ...]
+    weights: tuple[float, ...] | None
+    kernel_dim: int
+    kernel_residual: float
+    kernel_amplitude_ratio: float
+    ratio: float
+    rounding_bound: float
+    exact: bool
+    d: tuple[float, float]
+    interior: tuple[float, ...]
+    margin: float
+
+
+@dataclass(frozen=True)
+class Isometry:
+    """An orthogonal Q with QᵀG^B_sQ = G^A_s on every shell: ``a`` and ``b`` have the same powder image, proved.
+
+    I_A(x) = xᵀG^A_sx = (Qx)ᵀG^B_s(Qx) = I_B(Qx) for every amplitude vector
+    x, and Q is invertible, so every pattern of either family is a pattern
+    of the other: the two are powder-equivalent to this d limit, for every
+    model and with no draw.  Because Qᵀ = Q⁻¹ the congruence is the linear
+    condition G^B_sQ = QG^A_s, so Q is found in the nullspace of the
+    (S·n², n²) intertwiner operator by one SVD (:func:`_intertwiners`) and
+    then checked; the proof is the two residuals below, not the nullspace
+    cut (:data:`ISOMETRY_RESIDUAL`).  Orthogonality is not decoration: the
+    congruence alone gives image(A) ⊆ image(B), the reverse needs Q
+    invertible, and a *singular* intertwiner exists exactly when B's image
+    is the larger one.  Stored so that :func:`_verify_isometry` can re-check
+    the certificate against both stacks without the SVD; the stacks are in
+    the canonical amplitude bases (:func:`_canonical_basis`).
+
+    * ``q`` — Q, row by row, acting on ``a``'s amplitudes.
+    * ``residual`` — max_s ‖QᵀG^B_sQ − G^A_s‖_max / max_s‖G^A_s‖_max, so
+      |I_A(x) − I_B(Qx)| ≤ n_a · residual · max|G^A| · ‖x‖² on every shell
+      (|xᵀΔx| ≤ n_a‖Δ‖_max‖x‖² for a max-entry norm, n_a the amplitudes of
+      ``a``).
+    * ``orthogonality`` — ‖QᵀQ − I‖₂.
+    * ``dimension`` — the intertwiner space's dimension; 1 for the rank-1
+      copies of one irrep, where Q is unique up to sign.
+    * ``driver`` — the LAPACK driver that gave the nullspace: ``"gesdd"``,
+      or ``"gesvd"`` where gesdd did not converge (:func:`_svd_rows`).
+    """
+
+    q: tuple[tuple[float, ...], ...]
+    residual: float
+    orthogonality: float
+    dimension: int
+    driver: str
+
+
+@dataclass(frozen=True)
+class Containment:
+    """A matrix E with G^A_s = c·EᵀG^B_sE on every shell: every pattern of ``a`` is a pattern of ``b`` up to one scale, proved.
+
+    I_A(x) = xᵀG^A_sx = c·(Ex)ᵀG^B_s(Ex) = c·I_B(Ex) for every amplitude
+    vector x of ``a``, so ``b``'s model Ex (times √c, which the fit's free
+    scale absorbs) reproduces every powder pattern of ``a``: image(A) lies
+    inside the cone of image(B), and ``a`` → ``b`` is ``proved-contained``
+    (certificate ``span``, issue #565 part 4).  E is *found* from the moment
+    patterns (``a``'s configurations written in ``b``'s, by least squares,
+    against each domain image of ``b``'s patterns in turn, because
+    conjugate directions are collapsed to one candidate and a rank-1
+    direction can sit inside a conjugate of the rank-2 one) and *proved* by
+    the Gram congruence residual alone, at :data:`ISOMETRY_RESIDUAL`: a
+    least-squares E that does not reproduce the patterns can still satisfy
+    the congruence (the domain average makes the Gram stack blind to how
+    the patterns sit in moment space), and then the statement
+    I_A(x) = c·I_B(Ex) holds just the same.  The isometry
+    (:class:`Isometry`) is the case E orthogonal, c = 1 after trace
+    scaling, proved both ways; it runs first and is not re-labelled.  A
+    containment is an equality-type certificate, the direction a false
+    answer silently drops a distinguishable model in, so the residual is
+    printed with every such verdict and :func:`_verify_containment`
+    re-checks the record against both stacks.
+
+    * ``e`` — E, row by row, ``(n_b, n_a)``: x_b = E·x_a in the canonical
+      amplitude bases (:func:`_canonical_basis`).
+    * ``scale`` — c = tr Σ_s G^A_s / tr Σ_s EᵀG^B_sE.
+    * ``residual`` — max_s ‖G^A_s − c·EᵀG^B_sE‖_max / max_s ‖G^A_s‖_max, so
+      |I_A(x) − c·I_B(Ex)| ≤ n_a · residual · max|G^A| · ‖x‖² on every shell
+      (|xᵀΔx| ≤ n_a‖Δ‖_max‖x‖² for a max-entry norm, n_a the amplitudes of
+      ``a``).
+    * ``pattern_residual`` — ‖C_A − EᵀC_B‖/‖C_A‖ of the moment patterns E
+      was fitted on (zero when ``a``'s patterns lie in ``b``'s span, as a
+      rank-1 direction's do in its (a,b) plane's); diagnostic only.
+    * ``domain`` — the index, in :func:`_domain_operations` order, of the
+      domain operation of ``b`` whose image of ``b``'s patterns E was fitted
+      against; 0 is the identity.
+    """
+
+    e: tuple[tuple[float, ...], ...]
+    scale: float
+    residual: float
+    pattern_residual: float
+    domain: int
+
+
+@dataclass(frozen=True)
+class Transfer:
+    """The sign-free fit transfer of a :class:`Witness` to a third family ``c`` (issue #565, item 6): c ⊄ b, proved.
+
+    With ŷ the witness's ``interior`` on ``b``'s projected live stack,
+    every point of ``b``'s image and relaxation has cos(ŷ, I) ≥ λ′/Γ = μ
+    (:class:`Witness`).  ``c`` was fitted to the witness draw t and reached
+    it; its fitted amplitudes, kernel-projected first (x_c⊥ = PPᵀx_c on
+    ``c``'s own common kernel, :func:`_common_kernel`), give the *exact*
+    image point I_c = I_C(x_c⊥) of ``c``, whatever the fit's residual, and
+    if cos(ŷ, Î_c) < μ − ρ that point is outside ``b``'s cone, so c ⊄ b.
+    ρ = 4Sε + S√n_b ε + 2(n_c + 1) ε κ_c covers the rounding of the cosine
+    (S live shells), of the summation of M(ŷ), and of the float evaluation
+    of I_c, κ_c = Γ_c‖x_c⊥‖²/‖I_c‖ being its conditioning; the kernel
+    projection is what keeps κ_c small — the least-squares fit leaves the
+    start's component along ``c``'s kernel untouched, which changes I_c not
+    at all and ‖x_c‖² by up to 1e5 (measured on the ``F m -3 m`` Γ refits,
+    2026-09-30), and on the ``F -4 3 m`` Γ witness a kernel component of
+    1e3 takes ρ to 8.8 μ and nothing fires.  **The sign of ŷ·I_c is never
+    read**: at ‖y‖ ≥ 1e12 it is rounding (1/‖y‖ below ε), and it flipped
+    between two machines on one pair; here it is +9e-16 on one machine and
+    the transfer fires on the margin.  A transfer that does not fire is
+    undecided, never "equal".  Every number is recomputed from the stacks
+    by :func:`_fit_transfer`, which :func:`_verify_transfer` calls on the
+    stored ``x``.
+
+    * ``x`` — x_c⊥, ``c``'s kernel-projected fitted amplitudes, canonical basis.
+    * ``cos`` — cos(ŷ, Î_c) on ``b``'s live shells (weighted as the witness was).
+    * ``mu`` — μ = λ′/Γ, recomputed on ``b``'s projected live stack.
+    * ``rho`` — the rounding allowance above.
+    * ``lambda_prime``, ``gamma`` — λ′ and Γ on that stack, scaled to max 1.
+    * ``kappa`` — κ_c.
+    * ``n_b``, ``n_c`` — amplitudes of the projected stack of ``b`` and of ``c``.
+    * ``shells`` — S, the live shells.
+    * ``fit`` — ‖Î_c − t̂‖₂, how closely ``c`` reached the draw (relative).
+    * ``float_stack`` — μ < :data:`TRANSFER_FLOAT_STACK`, printed as
+      "proved on the float Gram stack".
+    * ``kernel_dim``, ``kernel_residual`` — the dimension of ``b``'s common
+      kernel and its r_K.  Where r_K > 0, ``lambda_prime``, ``gamma`` and
+      ``mu`` are those of :func:`_transfer_margin`: the cone then covers
+      ``b``'s amplitudes with a kernel component up to
+      :data:`KERNEL_AMPLITUDE_RATIO` times the live one, not only the live
+      directions (a kernel-free stack, or r_K = 0, is unconditional and
+      unchanged).
+    """
+
+    x: tuple[float, ...]
+    cos: float
+    mu: float
+    rho: float
+    lambda_prime: float
+    gamma: float
+    kappa: float
+    n_b: int
+    n_c: int
+    shells: int
+    fit: float
+    float_stack: bool
+    kernel_dim: int
+    kernel_residual: float
 
 
 @dataclass(frozen=True)
@@ -1332,25 +1338,41 @@ class PairVerdict:
 
     * ``proved-contained`` — ``a`` has no powder pattern to this d limit
       (every shell is a systematic absence), so ``b``'s zero model
-      reproduces all of it.  ``certificate`` is ``"absence"``.
+      reproduces all of it (``certificate`` ``"absence"``); or ``a`` and
+      ``b`` have the same image, by an orthogonal congruence of their Gram
+      stacks (``"isometry"``, both directions at once, no draw made); or
+      every pattern of ``a`` is a pattern of ``b`` up to one scale, by an
+      injection congruence (``"span"``, this direction only, not drawn);
+      or the verdict is carried from an isometric copy (``"propagated"``).
     * ``proved-not`` — no model of ``b`` reproduces almost any model of
-      ``a``, for a reason that holds for the whole family (``certificate``,
-      below).  No draw is made.
+      ``a``, for a reason that holds for the whole family, and no draw is
+      made; or (``farkas``) no model of ``b`` reproduces one drawn model of
+      ``a`` to ``rtol``, and ``draws`` is that draw's index
+      (``certificate``, below); or carried from an isometric copy
+      (``propagated``, ``draws`` 0 unless it was drawn first); or carried
+      along a proved containment (``containment``) or transferred to a
+      third family by the sign-free bound (``transfer``), either of which
+      keeps the draws the direction had consumed.
     * ``sampled-contained`` — every one of ``draws`` random models of ``a``
       was reproduced by a fit of ``b`` to ``rtol``.  A statement about those
       draws, not about the family (:func:`powder_equivalent`, mechanism B).
-    * ``sampled-not`` — a draw was not reproduced by any restart of the fit.
-      ``draws`` counts the draws made, that last one included, and
-      ``undecided_draws`` is 1: a fit's failure is not a proof (mechanism A).
+    * ``sampled-not`` — a draw was not reproduced by any restart of the fit,
+      and no Farkas certificate cleared the gate for it.  ``draws`` counts
+      the draws made, that last one included, and ``undecided_draws`` is 1:
+      a fit's failure is not a proof (mechanism A).  ``dual`` is the
+      projected dual's optimum on that draw: negative means no certificate
+      exists for it (the relaxation is feasible: a rank gap or a fit that
+      failed).
     * ``unresolved`` — nothing decided this direction: no certificate
       applied and no draw was made, for the ``reason``
       :data:`UNRESOLVED_REASONS` names (``draws`` is 0).
 
     **"Proved" means proved on the Gram stack built in floating point, to
     this module's tolerances, for almost every model of** ``a`` — not of
-    the exact stack, and not of every model.  The two thresholds each
-    certificate reads are stated with it below, with the gap measured
-    around each.
+    the exact stack, and not of every model — **or, for** ``farkas``, **for
+    the one stored model of** ``a`` **its** :class:`Witness` **holds**.
+    The thresholds each certificate reads are stated with it below, with
+    the gap measured around each.
 
     ``certificate`` is one of :data:`RELATION_CERTIFICATES`, or ``None`` for
     a status that is not proved:
@@ -1376,42 +1398,178 @@ class PairVerdict:
       stack with a singular value inside (1e-12, 1e-6) of its largest has
       no gap to cut at and gives no subspace certificate
       (:func:`_intensity_span`).
+    * ``farkas`` — one draw t of ``a`` is out of ``b``'s reach, by a
+      vector y with Σ_s y_s G_s ⪰ 0 and y·t < 0 on ``b``'s live shells
+      (:class:`Witness`, which is stored as ``witness`` and states the
+      argument).  A statement about that draw, and so about ``a``'s family
+      only in that it contains it: ``a`` ⊄ ``b``.  Tried on a draw whose
+      first fit failed (:data:`DUAL_AFTER_RESTART`).  Thresholds: the
+      common-kernel cut at :data:`INTENSITY_RTOL` of the largest eigenvalue
+      of Σ_s G_s, with the kernel residual pre-screened at the same value
+      (nothing is solved above it); the accept floor :data:`FARKAS_FLOOR`
+      on the projected dual; the quoted point at :data:`FARKAS_QUOTE`; the
+      exact LDLᵀ of the quoted point as arbiter (:func:`_exact_psd`, which
+      at that margin cannot disagree with the float eigenvalue, and which
+      certifies the *projected* stack, the kernel being taken as
+      structural); the full-stack guard :data:`KERNEL_AMPLITUDE_RATIO`,
+      tied to the quoted margin, under which the certificate holds on the
+      full float stack for every amplitude of ``b`` whose kernel component
+      is at most ``kernel_amplitude_ratio`` times its live one (and for
+      every amplitude on the exact stack); and the ``rtol`` gate below.
+      Measured at d_min 1.5 Å, general site, Linux x86-64: over 145
+      families of six cubic sets, kept kernel eigenvalues ≥ 2.8e-7 of the
+      largest, dropped ones ≤ 8.2e-16 and kernel residuals ≤ 2.7e-13; on
+      the known answer and ``P m -3 m`` at (0, 0, ½), accepted dual optima
+      6.4e-10 to 2.0e-5, refused ones on the draws that ended
+      ``sampled-not`` ≤ −3.0e-6, rounding bounds ≤ 3.4e-14, and ρ_max 14.9
+      to 143 on the 20 certificates against a family with a kernel.  ``d``
+      is the witness's bracket on the relative L2 distance from the draw to
+      ``b``'s image.
+    * ``isometry`` — ``a`` and ``b`` have the same number of amplitudes and
+      an orthogonal Q with QᵀG^B_sQ = G^A_s on every shell, so
+      I_A(x) = I_B(Qx) and the two images coincide (:class:`Isometry`,
+      stored as ``isometry`` with its residuals; both directions are
+      ``proved-contained`` at once).  Thresholds: the nullspace cut at
+      :data:`INTENSITY_RTOL`, which the proof does not rest on, and
+      :data:`ISOMETRY_RESIDUAL` on the congruence and orthogonality
+      residuals, which it does.  The rank-1 copies of one irrep are the
+      measured case (residuals ≤ 3e-14); two irreps' copies have an empty
+      intertwiner space and get no certificate.  Equality is the direction
+      a false certificate silently drops a distinguishable model in, so the
+      residual is printed with every such verdict.
+    * ``propagated`` — ``a`` ≅ ``a′`` and ``b`` ≅ ``b′`` by isometry, and
+      the direction ``a′`` → ``b′`` was proved; ``via`` names that pair and
+      ``status``, ``d``, ``witness`` and ``dual`` are its.  Exact: the two
+      images are the same sets, so every statement about one holds of the
+      other, and a stored witness re-verifies against ``b``'s own stack
+      (a congruence preserves M(y) ⪰ 0 and y·t).  Only a proved verdict is
+      carried; a sampled one stays where it was drawn, and a direction
+      with a propagated verdict is not drawn once the proof arrives
+      (``draws`` 0), keeping the draws it had consumed if it was drawn first.
+    * ``span`` — an (n_b × n_a) matrix E with G^A_s = c·EᵀG^B_sE on every
+      shell, so I_A(x) = c·I_B(Ex) and every pattern of ``a`` is one of
+      ``b`` with the amplitudes mapped and the scale absorbed
+      (:class:`Containment`, stored as ``containment`` with its residual;
+      a rank-1 direction inside its irrep's (a,b) plane is the measured
+      case, E the embedding of the line in the plane and c = ½).  Found
+      from the moment patterns, against each domain image of ``b``'s, and
+      proved by the congruence residual at :data:`ISOMETRY_RESIDUAL`
+      (measured ≤ 1.4e-14 on 54 containments of two cubic sets, none
+      across two irreps).  The other direction is drawn as usual; a pair
+      contained both ways by ``span`` is equal in image, which the isometry
+      may not prove (images can coincide without an orthogonal
+      congruence), and is joined by the two verdicts.
+    * ``containment`` — carried along a proved containment, exact, issue
+      #565 item 5: a verdict a → b that rests on a point of ``a``'s image
+      outside ``b``'s cone (a ``farkas`` witness, or a ``transfer``'s I_c)
+      gives a′ ⊄ b for every a ⊆ a′ (the point is a′'s too; ``witness``,
+      ``d`` and ``dual`` carry whole and re-verify against ``b``), and
+      a ⊄ c for every c ⊆ b (the point is outside the smaller cone; the
+      witness is carried as evidence on ``b``'s stack, ``via`` naming it —
+      it verifies against the b of ``via``, the stack it was issued on, not
+      against the verdict's own b — and ``d`` is (lower, 1), the zero model
+      bounding the distance).  ⊆ is
+      read from ``proved-contained`` verdicts only, never from a sampled
+      one.
+    * ``transfer`` — the sign-free fit transfer, issue #565 item 6: a
+      family ``c`` reproduces a witness draw of ``a`` → ``b``, and its
+      exact image point I_c, formed from the kernel-projected fitted
+      amplitudes, has cos(ŷ, Î_c) < μ − ρ for the witness's interior ŷ on
+      ``b``'s projected live stack, so c ⊄ b (:class:`Transfer`, stored as
+      ``transfer`` with every number; ``via`` names the witness's pair,
+      ``witness`` is that witness, ``d`` the draw's bracket moved by the
+      fit residual).  Thresholds: none beyond the stack's own
+      (λ′ > 0 is the dual's floor), and the label
+      :data:`TRANSFER_FLOAT_STACK` on μ.  The sign of ŷ·I_c is never read.
+      Tried only where the draws said ``c`` reproduces ``a``
+      (``sampled-contained`` or ``unresolved`` a → c) and c → b is not yet
+      proved; what does not fire is undecided.  Measured on the
+      ``F -4 3 m`` Γ seed-2 witness against S4(rank 1)#1 (macOS arm64):
+      cos −4.4e-14 against μ − ρ = 8.4e-7, ρ/μ 9e-6; the same point with a
+      kernel component of 1e3 added before the projection, ρ/μ 8.8 and no
+      transfer; S5(rank 2)#1's own draws and those of its sub-families at
+      cos ≥ 2e5 μ.
 
     **The two directions of proof are not equally safe.**  A false
     separation costs one extra refinement; a false containment silently
     drops a distinguishable model.  So a containment certificate needs an
     exact arbiter or a printed relative residual, and a separation
     certificate needs a measured gap between its threshold and the values
-    it cuts.  The only containment in this release, the silent family, is
-    exact; any later one that is gated on a tolerance must print its
-    residual relative to the stack it was measured on.
+    it cuts.  The two containments in this release: the silent family,
+    which is exact, and the isometry, which is gated on a tolerance and
+    therefore prints its residual relative to the stack it was measured on
+    (:class:`Isometry`).
 
-    Neither certificate says by how much two patterns differ, only that they
-    differ; the distance comes with the certificates that measure it
-    (issue #565).
+    The absence and subspace certificates do not say by how much two
+    patterns differ, only that they differ.  The Farkas certificate does:
+    ``d`` = (lower, upper) brackets the relative L2 distance from its draw
+    to ``b``'s image, lower = 1/‖y‖, upper = the best relative residual of
+    the restarts made (one, on a certified draw, so the upper end is loose).
 
-    **A certificate does not read** ``rtol``.  The draws call a model of
-    ``a`` reproduced when the fit of ``b`` agrees to ``rtol`` (default
-    1e-4); the certificates' cuts are fixed.  A certificate and the draws
-    can therefore disagree on a pair whose ``a`` is above the cut and below
-    ``rtol``: for absence, ``a``'s largest relative Gram block on the
-    shells ``b`` is dark at; for subspace, the leak sine.  Measured over
-    every ``proved-not`` pair of five sets (``P m -3 m`` at four sites and
-    ``P n m a`` at one, d_min 1.5 Å), the smallest such margin was 4.1e-2,
-    so at the default nothing moves.  A caller passing an ``rtol`` above
-    about 4e-2 gets certificates that split pairs the draws would have
-    joined.  That is the cheap direction (one extra refinement), and the
-    margin is not checked against ``rtol``.
+    **A family-level certificate does not read** ``rtol``.  The draws call
+    a model of ``a`` reproduced when the fit of ``b`` agrees to ``rtol``
+    (default 1e-4); the absence and subspace cuts are fixed.  Such a
+    certificate and the draws can therefore disagree on a pair whose ``a``
+    is above the cut and below ``rtol``: for absence, ``a``'s largest
+    relative Gram block on the shells ``b`` is dark at; for subspace, the
+    leak sine.  Measured over every ``proved-not`` pair of five sets
+    (``P m -3 m`` at four sites and ``P n m a`` at one, d_min 1.5 Å), the
+    smallest such margin was 4.1e-2, so at the default nothing moves.  A
+    caller passing an ``rtol`` above about 4e-2 gets certificates that split
+    pairs the draws would have joined.  That is the cheap direction (one
+    extra refinement), and the margin is not checked against ``rtol``.
 
-    **The plan for the later parts of issue #565**, fixed here so that the
-    names do not move: a verdict carried from another pair by a proved
-    containment (a transfer, part 4, and the consistency rule of part 5
-    that uses it to refute a sampled join) is a **certificate** value
-    (``"transfer"``), not a status.  Its status is ``proved-not`` or
-    ``proved-contained`` like any other proof, since a status says how
-    strongly a direction is known and a transfer is as strong as its
-    sources; the certificate names the argument, and a ``via`` field naming
-    the source pair arrives with it.
+    **The Farkas certificate is the exception: it is gated on** ``rtol``.
+    Over the S_live shells it is on, every model I of ``b`` has
+    max_s |I_s − t_s|/max|t| ≥ ‖I_live − t_live‖₂/(√S_live·max|t|)
+    ≥ d_lo·‖t_live‖₂/(√S_live·max|t|), so a certificate with
+    **d_lo ≥ rtol·√S_live·max|t|/‖t_live‖₂** proves that no restart could
+    reproduce the draw to ``rtol``: ``proved-not`` is then the module's own
+    definition at the caller's ``rtol``, and a draw a later restart would
+    reproduce can never be certified.  Below the gate the certificate is
+    still a proof that the draw is out of ``b``'s exact reach; it is stored
+    as ``witness`` with its ``d``, and the restarts decide the status.  With
+    ``weights`` the gate reads the unweighted bound derived from the same
+    certificate (:func:`_certify_draw`).
+
+    **The consistency rule (issue #565, item 7).**  A class that union-find
+    joined and that holds a ``proved-not`` pair rests on a false sampled
+    edge or on a partial containment (``a`` ⊊ ``b`` in image: every draw
+    of ``b`` reproduced by ``a``, a draw of ``a`` proved out of ``b``'s
+    reach).  Inside such a class every ``sampled-contained`` direction
+    between the two irreps holding the proof is drawn once more with the
+    pair's own budget, on its own generator (``draws`` then counts both
+    rounds); a certified draw proves the direction, an unreproduced one
+    ends it ``sampled-not``, and either removes the edge on its own
+    evidence.  What is still joined after that is split: every edge with a
+    sampled half between two irreps that hold a proved separation inside
+    the class is dropped, and ``refuted_by`` on its sampled direction(s)
+    names the proved-not verdict (the one between those two irreps with
+    the smallest pair) that refuted it.  The status stays
+    ``sampled-contained``: the draws were reproduced, and nothing sampled
+    is upgraded or downgraded by a proof about other families; the edge is
+    not used for :attr:`CandidateSet.classes` and is for
+    :attr:`CandidateSet.merged_classes`.  A proved edge (``isometry``, or
+    ``span`` both ways) is never dropped, so a class can still hold a
+    proved separation after the split: one inside a single irrep, or one
+    between two irreps joined only through a third that no proof reaches;
+    the printed table names such classes.
+
+    ``d``, ``witness`` and ``dual`` are set only by the draws, or carried:
+    ``proved-not``/``farkas`` carries all three, and so do a
+    ``propagated``, ``containment`` or ``transfer`` verdict whose source
+    does; ``sampled-not`` carries ``dual`` when the dual ran on its last
+    draw, and a witness below the gate when one was found;
+    ``sampled-contained`` carries a witness only when a draw was certified
+    below the gate and then reproduced to ``rtol``.  ``isometry`` is set
+    on an ``isometry`` verdict, ``containment`` on a ``span`` one and
+    ``transfer`` on a ``transfer`` one, and on a ``propagated`` or
+    ``containment`` one whose source has it (the record is the source's: its
+    ``x`` is in the amplitude basis of the source's c, ``via[0]`` of a
+    propagated verdict, and verifies against that family's stack, not the
+    copy's); ``via`` on a ``propagated``, ``containment`` or ``transfer`` one;
+    ``refuted_by`` on a ``sampled-contained`` one the split dropped.  Everything is a
+    tuple, so the record stays hashable.
     """
 
     a: int
@@ -1421,6 +1579,14 @@ class PairVerdict:
     draws: int = 0
     undecided_draws: int = 0
     reason: str | None = None
+    d: tuple[float, float] | None = None
+    witness: Witness | None = None
+    dual: float | None = None
+    isometry: Isometry | None = None
+    via: tuple[int, int] | None = None
+    containment: Containment | None = None
+    transfer: Transfer | None = None
+    refuted_by: tuple[int, int] | None = None
 
     @property
     def proved(self) -> bool:
@@ -1439,15 +1605,27 @@ class PairVerdict:
 class CandidateSet:
     """Every candidate magnetic model for one (parent, site, k), and their classes.
 
-    ``__str__`` prints the classic table: irrep, direction, BNS number, magnetic
-    cell, free amplitudes, the amplitudes a powder can determine, absences and
-    the powder-equivalence class, marked **P** when every relation that
+    ``__str__`` prints the classic table: irrep, direction, BNS number, MSG
+    type, the domain counts of :meth:`domain_counts` (within one arm of the
+    star, and over all of them), free amplitudes, the amplitudes a powder can
+    determine, absences and the powder-equivalence class, marked **P** when every relation that
     bounds the class is proved and **S** when one of them is sampled, followed
     by every sampled pair with its draw counts.
 
     ``relations`` holds one :class:`PairVerdict` per ordered pair of
-    candidates, as :func:`analyse` measured it; ``classes`` are the
-    connected components of its equivalent pairs.
+    candidates, as :func:`analyse` measured it.  ``merged_classes`` are the
+    connected components of its equivalent pairs, every pair contained
+    both ways, by a proof or by draws: the union-find partition, which one
+    false sampled edge joins across.  ``classes`` is that partition split
+    by the consistency rule (issue #565, item 7, decision 1): inside a
+    merged class that holds a proved separation, every edge with a sampled
+    half between two irreps holding one is dropped (``refuted_by`` on the
+    verdict), and the components of what is left are the classes.  The two
+    agree exactly when no edge was dropped; where they differ the split
+    rests on sampled "⊆" halves, and the table says so.  A refinement
+    tries one representative per class of ``classes``: a wrong split costs
+    one extra trial, a wrong merge silently drops a distinguishable model.
+    Both are functions of ``relations`` alone (:func:`_partitions`).
 
     ``space_group`` is :func:`candidates`'s own resolved group object, exactly
     as :attr:`MagneticCandidate.space_group` — see that field's docstring
@@ -1466,6 +1644,7 @@ class CandidateSet:
     determinable: tuple[int, ...] = ()
     absences: tuple[int, ...] = ()
     relations: tuple[PairVerdict, ...] = ()
+    merged_classes: tuple[tuple[int, ...], ...] = ()
 
     def __len__(self) -> int:
         return len(self.candidates)
@@ -1475,6 +1654,42 @@ class CandidateSet:
 
     def __getitem__(self, index):
         return self.candidates[index]
+
+    def domain_counts(self) -> tuple[tuple[int, int], ...]:
+        """Per candidate, the number of domains within one arm and over the whole star.
+
+        A domain is an image of the model under a parent operation its own group
+        H does not contain, time reversal included, so the domains within one
+        arm of the star of k are the cosets of H in the grey little group,
+        [G_k1′ : H] — the same cosets :func:`_domain_operations` builds for the
+        powder sums, counted here as an order ratio — and over the whole star
+        there are [G1′ : H] = [G1′ : G_k1′]·[G_k1′ : H], the first factor being
+        the number of arms (Izyumov, Naish & Ozerov, 1991).  Both are exact
+        integers.  Neither enters an intensity: a powder averages over the
+        domains already.
+
+        This is not :attr:`OrderParameterDirection.conjugates`, which counts
+        conjugate *directions* and leaves out the 180° (time-reversed) domain
+        (issue #608): for MnF₂ 136.499 it is 1 against 2 domains, for MnO 15.90
+        3 against 6 within one arm and 24 over the four arms.
+        """
+        if not self.candidates:
+            return ()
+        little = self.candidates[0].permutation.little
+        grey = _candidate_group(little, self.cell,
+                                tuple((i, eps) for i in range(little.order)
+                                      for eps in (1, -1)),
+                                ).order
+        arms = len(_irreps.star(self.space_group, self.k))
+        out = []
+        for candidate in self.candidates:
+            order = candidate.group.order
+            if grey % order:
+                raise RuntimeError(  # pragma: no cover - a subgroup always divides
+                    f"{candidate.label} has order {order}, which does not divide the "
+                    f"grey little group's {grey}; it is not a subgroup of it")
+            out.append((grey // order, grey // order * arms))
+        return tuple(out)
 
     def class_of(self, index: int) -> int | None:
         """Which powder-equivalence class a candidate is in, or None if not computed."""
@@ -1490,7 +1705,7 @@ class CandidateSet:
         direction lookup by label — filters here rather than re-deriving the
         same test.  A candidate with ``verified is None`` (``verify=False``
         was used to build this set) is kept: nothing has said it fails.
-        ``classes``/``determinable``/``absences``/``relations`` are dropped
+        ``classes``/``merged_classes``/``determinable``/``absences``/``relations`` are dropped
         rather than reindexed, since they are computed by :func:`analyse`
         against the *positions* of ``self.candidates`` and would silently
         point at the wrong row once any candidate is removed; call
@@ -1498,17 +1713,18 @@ class CandidateSet:
         """
         kept = tuple(c for c in self.candidates if c.verified is not False)
         return replace(self, candidates=kept, classes=(), determinable=(), absences=(),
-                       relations=())
+                       relations=(), merged_classes=())
 
     def _class_proved(self, index: int) -> bool | None:
         """Whether a class's boundary is proved, or None if :func:`analyse` has not run.
 
-        True when every pair inside class ``index`` is proved contained both
-        ways and every pair between it and another class has a direction
-        proved not contained; one sampled or unresolved relation on either
-        side makes it False.  Issue #565's part 5 changes what ``classes``
-        means, and this rule, the ``__str__`` legend and the ``classes``
-        docstring are to be rewritten there together.
+        True when every pair inside class ``index`` of ``classes`` (the
+        split partition) is proved contained both ways and every pair
+        between it and another class has a direction proved not contained;
+        one sampled or unresolved relation on either side makes it False.
+        A class the split cut from a merged one is therefore S: the edges
+        it dropped were sampled, and so is at least one direction of the
+        partial containment it rests on.
         """
         if not self.relations:
             return None
@@ -1540,9 +1756,10 @@ class CandidateSet:
                  f"  ({self.cell.index} parent lattice coset(s), "
                  f"{'anti-translation' if self.cell.doubled else 'no anti-translation'})",
                  ""]
-        cols = ("irrep", "direction", "BNS", "type", "domains", "free",
-                "determinable", "absences", "class")
-        widths = [7, 14, 10, 5, 8, 5, 13, 9, 6]
+        cols = ("irrep", "direction", "BNS", "type", "domains/arm", "domains",
+                "free", "determinable", "absences", "class")
+        widths = [7, 14, 10, 5, 11, 8, 5, 13, 9, 6]
+        domains = self.domain_counts()
         lines.append("  ".join(name.ljust(w) for name, w in zip(cols, widths)))
         marks = [self._class_proved(c) for c in range(len(self.classes))]
         for i, candidate in enumerate(self.candidates):
@@ -1553,15 +1770,92 @@ class CandidateSet:
                    candidate.direction.label,
                    candidate.bns_number,
                    str(candidate.msg_type or "-"),
-                   str(candidate.direction.conjugates),
+                   str(domains[i][0]),
+                   str(domains[i][1]),
                    str(candidate.free_amplitudes),
                    "-" if not self.determinable else str(self.determinable[i]),
                    "-" if not self.absences else str(self.absences[i]),
                    "-" if klass is None else f"{klass}{mark}")
             lines.append("  ".join(str(v).ljust(w) for v, w in zip(row, widths)))
+        arms = len(_irreps.star(self.space_group, self.k))
+        lines.append(f"domains/arm: [G_k1' : H], the domains within one arm of the star "
+                     f"of k; domains: over all {arms} arm(s)")
         if self.relations:
             lines.extend(self._relation_lines())
         return "\n".join(lines)
+
+    def _separation_lines(self) -> list[str]:
+        """Every isometry and containment with its residual, every Farkas certificate with its d bracket and what it was carried or transferred to, then the classes that hold a proved separation."""
+        label = [c.label for c in self.candidates]
+        isometric = [v for v in self.relations if v.certificate == "isometry" and v.a < v.b]
+        spans = [v for v in self.relations if v.certificate == "span"]
+        proved = [v for v in self.relations if v.certificate == "farkas"]
+        carried = [v for v in self.relations
+                   if v.certificate == "propagated" and v.status == "proved-not"]
+        contained = [v for v in self.relations if v.certificate == "containment"]
+        transferred = [v for v in self.relations if v.certificate == "transfer"]
+        below = [v for v in self.relations if v.certificate is None and v.witness is not None]
+        lines = []
+        if isometric:
+            lines.append("proved equal (isometry), congruence residual:")
+            lines += [f"  {label[v.a]} ≅ {label[v.b]}  residual {v.isometry.residual:.1e}"
+                      for v in isometric]
+        if spans:
+            lines.append("proved contained (span), every pattern of the first is one of the "
+                         "second up to a scale, congruence residual:")
+            lines += [f"  {label[v.a]} ⊆ {label[v.b]}  residual {v.containment.residual:.1e}"
+                      for v in spans]
+        if proved:
+            lines.append("proved separations (farkas), d ∈ [1/‖y‖, best fit residual]:")
+            lines += [f"  {label[v.a]} ⊄ {label[v.b]}  d ∈ [{v.d[0]:.2g}, {v.d[1]:.2g}]"
+                      f"  draw {v.draws}" for v in proved]
+        if carried:
+            lines.append("proved separations carried by isometry (propagated):")
+            lines += [f"  {label[v.a]} ⊄ {label[v.b]}  via {label[v.via[0]]} ⊄ {label[v.via[1]]}"
+                      + (f"  d ∈ [{v.d[0]:.2g}, {v.d[1]:.2g}]" if v.d is not None else "")
+                      for v in carried]
+        if contained:
+            lines.append("proved separations carried by containment (containment):")
+            lines += [f"  {label[v.a]} ⊄ {label[v.b]}  via {label[v.via[0]]} ⊄ {label[v.via[1]]}"
+                      + (f"  d ∈ [{v.d[0]:.2g}, {v.d[1]:.2g}]" if v.d is not None else "")
+                      for v in contained]
+        if transferred:
+            lines.append("proved separations by fit transfer (transfer), cos(ŷ, I_c) < μ − ρ:")
+            lines += [f"  {label[v.a]} ⊄ {label[v.b]}  via {label[v.via[0]]} ⊄ {label[v.via[1]]}"
+                      f"  cos {v.transfer.cos:+.1e} < {v.transfer.mu - v.transfer.rho:.1e}"
+                      + (f"  d ∈ [{v.d[0]:.2g}, {v.d[1]:.2g}]" if v.d is not None else "")
+                      + ("  proved on the float Gram stack" if v.transfer.float_stack else "")
+                      for v in transferred]
+        if below:
+            lines.append("certificates below the rtol gate (the draws decide), d ∈ [1/‖y‖, best fit residual]:")
+            lines += [f"  {label[v.a]} ⊄ {label[v.b]}  d ∈ [{v.d[0]:.2g}, {v.d[1]:.2g}]"
+                      f"  {v.status}" for v in below]
+        verdicts = {(v.a, v.b): v for v in self.relations}
+        dropped = sorted({(min(v.a, v.b), max(v.a, v.b)) for v in self.relations
+                          if v.refuted_by is not None})
+        if dropped:
+            lines.append("sampled edges refuted by a proof (dropped from the split, which rests "
+                         "on their sampled ⊆ halves), n = draws a → b, b → a:")
+            for i, j in dropped:
+                there, back = verdicts[(i, j)], verdicts[(j, i)]
+                proof = verdicts[there.refuted_by or back.refuted_by]
+                lines.append(f"  {label[i]} ~ {label[j]}  n = {there.draws}, {back.draws}"
+                             f"  by {label[proof.a]} ⊄ {label[proof.b]} ({proof.certificate})")
+        if self.merged_classes and self.merged_classes != self.classes:
+            split_of = {m: c for c, members in enumerate(self.classes) for m in members}
+            parts = [f"{k} = " + " ∪ ".join(str(c) for c in sorted({split_of[m] for m in members}))
+                     for k, members in enumerate(self.merged_classes)
+                     if len({split_of[m] for m in members}) > 1]
+            lines.append("merged classes (union-find over every equivalence edge, the refuted "
+                         "ones included), as unions of the classes above: " + "; ".join(parts))
+        holding = [c for c, members in enumerate(self.classes)
+                   if any(v.status == "proved-not" and v.a in members and v.b in members
+                          for v in self.relations)]
+        if holding:
+            lines.append("classes still holding a proved separation after the split (inside one "
+                         "irrep, or joined through a third irrep no proof reaches): "
+                         + ", ".join(str(c) for c in holding))
+        return lines
 
     def _relation_lines(self) -> list[str]:
         """The pair counts by provenance, then every sampled pair with its draws."""
@@ -1583,6 +1877,7 @@ class CandidateSet:
                  + f"); sampled {len(sampled)}; joined, not drawn {untested}"]
         lines.append("class P: every relation bounding the class is proved; "
                      "S: one rests on draws or on nothing")
+        lines.extend(self._separation_lines())
         if sampled:
             lines.append("sampled pairs, n = draws a → b, b → a:")
         for there, back in sampled:
@@ -1591,6 +1886,7 @@ class CandidateSet:
                 "-" if v.status == "unresolved" else
                 f"{v.draws}" + (f" ({v.undecided_draws} not reproduced)"
                                 if v.undecided_draws else "")
+                + (f" ({v.certificate})" if v.proved else "")
                 for v in (there, back))
             lines.append(f"  {self.candidates[there.a].label} {'~' if equal else '|'} "
                          f"{self.candidates[there.b].label}  "
@@ -1680,9 +1976,9 @@ def candidates(space_group, site_xyz, k, *, kind: str = "magnetic", cell=None,
                 space, direction, inverse, sign_array, parent_index)
             # ``identification`` is the *non-raising* authority (Q-17): an
             # isotropy subgroup spglib will not name is still a group, still
-            # the refinable object, and still buildable — 29 (group, k) cases
-            # of the all-group sweep reach one, every one a c- or n-glide group
-            # doubled along the glide's own translation.  The reduced-cell
+            # the refinable object, and still buildable.  29 (group, k) cases
+            # of the all-group sweep reached one on spglib 2.7.0, and none
+            # does on 2.8.0 (``MagneticIdentification``).  The reduced-cell
             # retry stays: it is a *setting* remedy and often turns an unnamed
             # answer into a named one.
             found = None
@@ -1701,23 +1997,22 @@ def candidates(space_group, site_xyz, k, *, kind: str = "magnetic", cell=None,
                 positions=site_positions, configurations=configurations,
                 permutation=representation.permutation, parent_atoms=parent_index)
             if verify:
-                ok = candidate.in_allowed_span()
-                reason = None if ok else (
-                    f"the moment family of {candidate.label} in {sg.xhm()!r} at "
-                    f"k = {tuple(str(c) for c in kk)} leaves the allowed subspace of its "
-                    f"own magnetic space group ({candidate.bns_number}). The isotropy "
-                    f"subgroup and the basis vectors disagree; this is a bug, not a "
+                failure = candidate.verification_failure()
+                reason = None if failure is None else (
+                    f"{candidate.label} in {sg.xhm()!r} at k = "
+                    f"{tuple(str(c) for c in kk)}: {failure}. This is a bug, not a "
                     f"tolerance")
-                candidate = replace(candidate, verified=ok, verification_reason=reason)
+                candidate = replace(candidate, verified=failure is None,
+                                    verification_reason=reason)
             out.append(candidate)
     if verify and out and all(c.verified is False for c in out):
         names = ", ".join(c.label for c in out)
         raise RuntimeError(
             f"every candidate of the site {tuple(float(v) for v in site_xyz)} in "
-            f"{sg.xhm()!r} at k = {tuple(str(c) for c in kk)} ({names}) leaves the "
-            f"allowed subspace of its own magnetic space group; the isotropy "
-            f"subgroup and the basis vectors disagree for all of them, with "
-            f"nothing left to fall back on. This is a bug, not a tolerance")
+            f"{sg.xhm()!r} at k = {tuple(str(c) for c in kk)} ({names}) fails "
+            f"verification — its family is not fixed by its own operator list, or "
+            f"leaves what its stabiliser allows — with nothing left to fall back on "
+            f"(first: {out[0].verification_reason}). This is a bug, not a tolerance")
     return CandidateSet(space_group=sg,
                         site=tuple(float(v) for v in site_xyz), k=kk, kind=kind,
                         cell=mcell, lattice=lattice, representation=representation,
@@ -1762,6 +2057,509 @@ def _expand_configurations(space: OrderParameterSpace,
             expanded = signs[:, None] * pattern[parent_index]
             out.append(expanded @ inverse.T)
     return np.array(out, dtype=np.float64)
+
+
+# --------------------------------------------------------------------------
+# the displacive candidates with their mode bases in Å (WP-1419)
+# --------------------------------------------------------------------------
+
+#: The scale (Å, rms over the cell) of the generic H-invariant displacement
+#: whose symmetry spglib reads to state a displacive candidate in a standard
+#: setting, and spglib's tolerance on it: the field is 50× the tolerance, so
+#: every operation of H survives it.  An accidental one survives a draw by
+#: chance, when the field's component breaking it is under the tolerance at
+#: every atom it moves: on the cubic perovskite at Γ, X, M and R, 3 calls in
+#: 320 at 50× (seeds 0-79) and 7 in 120 at 10× (seeds 0-29).  So a child is
+#: refused only when every one of ``_PROBE_DRAWS`` independent draws disagrees
+#: with H; the first draw is the one an answered call has always used.
+_PROBE_RMS = 0.05
+_PROBE_SYMPREC = 1e-3
+_PROBE_SEED = 1419
+_PROBE_DRAWS = 3
+
+
+@dataclass(frozen=True)
+class DistortionRefusal:
+    """Why a displacive candidate has no child: the code, the message and every draw.
+
+    ``draws`` holds one entry per draw of the probe, in order: the number of
+    operations spglib found in the magnetic cell for the parent's atoms moved
+    along a generic displacement the isotropy group keeps, or ``None`` where
+    spglib named no space group.  ``operations`` is the isotropy group's own
+    count there.  A child is refused only when every draw disagrees with it,
+    and ``code`` is one of three, chosen from all the draws, never from the
+    last alone.  They are refusal prefixes, not ``Diagnostic`` codes:
+
+    * ``DISTORTION_CHILD_SMALLER`` — at least one draw spglib identified kept
+      **fewer** operations than the isotropy group.  The displacement is
+      invariant under the whole group by construction, so a draw that loses one
+      is a miss of the probe's tolerance (``_PROBE_SYMPREC``), not a property of
+      the atoms; and while the probe misses, no draw can be read as evidence
+      about the atoms, so this code wins over the other two.
+    * ``DISTORTION_CHILD_LARGER`` — every draw spglib identified kept **more**
+      operations than the isotropy group.  An accidental extra operation
+      survives a draw by chance, but a genuine one, which these atoms cannot
+      break, survives every draw: the atoms cannot realise the direction's
+      group, so its child is not this candidate's.
+    * ``DISTORTION_CHILD_UNIDENTIFIED`` — spglib named no space group on any
+      draw, so no standard setting can be stated.
+
+    ``message`` names the candidate, the code and each draw's outcome.
+    """
+
+    code: str
+    message: str
+    draws: tuple[int | None, ...]
+    operations: int
+
+
+class _ChildRefused(ValueError):
+    """:func:`_standard_child`'s refusal, carrying its :class:`DistortionRefusal`."""
+
+    def __init__(self, refusal: DistortionRefusal):
+        super().__init__(refusal.message)
+        self.refusal = refusal
+
+
+def _draw_text(n: int | None) -> str:
+    return "spglib named no group" if n is None else f"{n} operations"
+
+
+def _refusal(candidate: MagneticCandidate, draws: list[int | None],
+             operations: int) -> DistortionRefusal:
+    """The refusal of a child every draw disagreed with, its code chosen from all the draws."""
+    seen = ", ".join(f"draw {i} {_draw_text(n)}" for i, n in enumerate(draws, start=1))
+    seen = f"({seen}; the isotropy group has {operations})"
+    named = [n for n in draws if n is not None]
+    k = tuple(str(c) for c in candidate.k)
+    if any(n < operations for n in named):
+        code = "DISTORTION_CHILD_SMALLER"
+        text = (f"a generic displacement of the parent's atoms along {candidate.label} at "
+                f"k = {k} keeps fewer operations in the magnetic cell than the isotropy group "
+                f"on at least one of {len(draws)} draws {seen}: the displacement keeps every "
+                f"operation of the group by construction, so spglib's tolerance "
+                f"({_PROBE_SYMPREC:g}) missed some, which says nothing about the atoms")
+    elif named:
+        code = "DISTORTION_CHILD_LARGER"
+        text = (f"a generic displacement of the parent's atoms along {candidate.label} at "
+                f"k = {k} keeps more operations in the magnetic cell than the isotropy group "
+                f"on every draw spglib identified {seen}: these atoms cannot realise the "
+                "direction's group, so its child is not this candidate's")
+    else:
+        code = "DISTORTION_CHILD_UNIDENTIFIED"
+        text = (f"spglib names no space group for a generic displacement along "
+                f"{candidate.label} at k = {k} on any draw {seen}, so no standard "
+                "setting can be stated")
+    return DistortionRefusal(code=code, message=f"{code}: {text}", draws=tuple(draws),
+                             operations=operations)
+
+
+@dataclass(frozen=True, eq=False)
+class DistortionCandidate:
+    """One displacive candidate of a parent: its child, (P, p) and its modes in Å.
+
+    ``candidate`` is :func:`candidates`' own (``kind="displacive"``), unchanged:
+    the irrep, the order-parameter direction and the grey isotropy group in
+    :attr:`MagneticCandidate.cell`.  ``child`` is that group's colourless part
+    stated as a phase in a **standard setting** of its space-group type, with
+    the parent's atoms at their undistorted positions, one atom per child
+    orbit; ``transform`` is (P, p) with r_parent = P·r_child + p, the
+    convention of :mod:`~rietx.crystallography.representation.distortion`.
+    ``basis`` is that module's :func:`distortion_basis` of the child: every
+    irrep with a non-zero subduction frequency under the child group, each
+    orbit's modes normalised over the child's primitive cell in Å, so Σ n_modes
+    is the child's number of free coordinates.  :attr:`driving` is the
+    component of the irrep the candidate was built from and :attr:`rest` the
+    others.
+
+    ``sites`` names the parent atoms whose displacement representation holds
+    the irrep (the sites :func:`candidates` was asked about that produced this
+    direction); the basis covers every parent atom regardless.
+
+    ``refusal`` is ``None`` for a stated child.  A candidate whose child the
+    probe refuses (:class:`DistortionRefusal`: its code, message and every
+    draw) is still returned, with ``child``, ``transform`` and ``basis`` set to
+    ``None``, so one refusal does not cost the call its other candidates;
+    :attr:`child_group` is then ``None``, and :attr:`driving` and :attr:`rest`
+    raise the refusal's message.
+    """
+
+    candidate: MagneticCandidate
+    child: object  # rietx.schemas.structure.Phase, None when refused
+    transform: tuple[np.ndarray, np.ndarray] | None
+    basis: object  # rietx.crystallography.representation.distortion.ModeBasis, None when refused
+    sites: tuple[str, ...]
+    refusal: DistortionRefusal | None = None
+
+    @property
+    def k(self) -> KVector:
+        return self.candidate.k
+
+    @property
+    def irrep(self) -> str:
+        return self.candidate.irrep_label
+
+    @property
+    def direction(self) -> str:
+        return self.candidate.direction.label
+
+    @property
+    def label(self) -> str:
+        return self.candidate.label
+
+    @property
+    def child_group(self) -> str | None:
+        """The child's space-group symbol, or ``None`` when the child is refused."""
+        return None if self.child is None else str(self.child.space_group)
+
+    def _stated(self) -> None:
+        if self.refusal is not None:
+            raise ValueError(self.refusal.message)
+
+    @property
+    def driving(self):
+        """The basis component of the irrep this candidate was built from (an ``IrrepModes``).
+
+        Not ``IrrepModes.primary``, which asks whether a component's own isotropy
+        group is the child's: the two can disagree (a secondary irrep whose group
+        is the child's reads ``primary=True`` there and is in :attr:`rest` here).
+        """
+        self._stated()
+        return self.basis.components[self._driving_index]
+
+    @property
+    def rest(self) -> tuple:
+        """Every other component: the further irreps the child also admits."""
+        self._stated()
+        return tuple(c for i, c in enumerate(self.basis.components)
+                     if i != self._driving_index)
+
+    @property
+    def _driving_index(self) -> int:
+        return _driving_component(self.basis, self.candidate)
+
+
+def _driving_component(basis, candidate: MagneticCandidate) -> int:
+    """The index of the component that carries the candidate's irrep at its k."""
+    k = tuple(str(c) for c in candidate.k)
+    # the basis names its arms through ``canonical_kvector``, the candidate keeps k
+    # as the caller spelled it: compare modulo the reciprocal lattice
+    hits = [i for i, c in enumerate(basis.components)
+            if c.irrep == candidate.irrep_label and any(
+                _irreps.equivalent_kvectors(candidate.space_group, arm, candidate.k)
+                for arm in c.arms)]
+    if len(hits) != 1:
+        raise RuntimeError(
+            f"the child of {candidate.label} at k = {k} has {len(hits)} mode components "
+            f"labelled {candidate.irrep_label!r} on that arm, not one; this is a bug")
+    return hits[0]
+
+
+def _group_signature(candidate: MagneticCandidate) -> frozenset:
+    """The candidate's colourless operations in its cell, as a comparable set."""
+    return frozenset((rot.tobytes(), tuple(np.round(tran, 9)))
+                     for rot, tran in _colourless_operations(candidate.group))
+
+
+def _colourless_operations(group: MagneticGroup) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The group's spatial operations, each once, translations reduced mod 1."""
+    seen: dict = {}
+    for op in group.all_operations():
+        rot = np.array(op.rotation, dtype=np.int64)
+        tran = np.array([float(v) % 1.0 for v in op.translation])
+        tran[np.abs(tran - 1.0) < 1e-9] = 0.0
+        seen.setdefault((rot.tobytes(), tuple(np.round(tran, 9))), (rot, tran))
+    return list(seen.values())
+
+
+def _parent_metric_symmetric(parent, rotations) -> np.ndarray:
+    """The parent cell's metric, Reynolds-averaged over the parent point group."""
+    a, b, c, al, be, ga = parent.cell.lengths_angles()
+    ca, cb, cg = (np.cos(np.radians(v)) for v in (al, be, ga))
+    metric = np.array([[a * a, a * b * cg, a * c * cb],
+                       [a * b * cg, b * b, b * c * ca],
+                       [a * c * cb, b * c * ca, c * c]])
+    return sum(r.T @ metric @ r for r in rotations) / len(rotations)
+
+
+def _cell_from_metric(metric):
+    from ...schemas.common import Parameter
+    from ...schemas.structure import Cell
+
+    lengths = np.sqrt(np.diag(metric))
+    angles = [np.degrees(np.arccos(np.clip(metric[i, j] / (lengths[i] * lengths[j]), -1, 1)))
+              for i, j in ((1, 2), (0, 2), (0, 1))]
+    values = [float(v) for v in (*lengths, *angles)]
+    values = [round(v, 12) for v in values]
+    return Cell(**{n: Parameter(value=v) for n, v in
+                   zip(("a", "b", "c", "alpha", "beta", "gamma"), values)})
+
+
+def _standard_child(parent, parent_group, candidate: MagneticCandidate):
+    """The candidate's colourless group in a standard setting: (symbol, P, p).
+
+    The group is :func:`candidates`' operator list in the magnetic cell.  A
+    generic displacement of the parent's atoms, symmetrised over that list, is
+    handed to spglib, whose standardisation gives the setting.  The setting is
+    then read by the one standardiser the package has, that of
+    :func:`~rietx.crystallography.representation.subgroups.maximal`: spglib's
+    matrix and origin are snapped to rationals and P⁻¹HP is checked to be the
+    symbol's operations exactly, in ``Fraction`` arithmetic, so a wrong (P, p)
+    cannot pass silently.
+    """
+    import spglib
+
+    from ..representation import subgroups as _subgroups
+    from ..symmetry import _group_arrays, group_key, site_orbit
+    from ..wyckoff import SPGLIB_REFUSALS
+
+    p_m = np.array([[float(v) for v in row] for row in candidate.cell.basis])
+    p_m_inv = np.linalg.inv(p_m)
+    _, rot_g, _ = _group_arrays(group_key(parent_group))
+    rot_g = np.rint(rot_g).astype(np.int64)
+    ops = _colourless_operations(candidate.group)
+
+    # the parent's atoms in the magnetic cell
+    shifts = [np.array([float(c) for c in shift]) for shift, _ in candidate.cell.translations]
+    positions, types = [], []
+    for index, atom in enumerate(parent.atoms):
+        xyz = np.array([float(atom.x.value), float(atom.y.value), float(atom.z.value)])
+        for image in site_orbit(parent_group, xyz).images:
+            for shift in shifts:
+                positions.append((p_m_inv @ (np.asarray(image, float) + shift)) % 1.0)
+                types.append(index + 1)
+    positions = np.array(positions)
+    positions[np.abs(positions - 1.0) < 1e-9] = 0.0
+    # a centred parent's centrings arrive twice, in site_orbit's images and in
+    # the cell's translations (at k = 0 they are the same vectors), and a
+    # magnetic cell smaller than the conventional one folds images together:
+    # keep each atom once modulo the magnetic cell, by image_of's own test
+    keep: list[int] = []
+    for n, x in enumerate(positions):
+        d = x[None, :] - positions[keep]
+        d -= np.rint(d)
+        same = np.all(np.abs(d) < 1e-6, axis=1)
+        if not any(types[m] == types[n] for m, hit in zip(keep, same) if hit):
+            keep.append(n)
+    positions = positions[keep]
+    types = [types[n] for n in keep]
+
+    def image_of(rot, tran):
+        moved = (positions @ rot.T + tran) % 1.0
+        perm = np.empty(len(positions), dtype=np.int64)
+        for i, x in enumerate(moved):
+            d = x[None, :] - positions
+            d -= np.rint(d)
+            hit = np.flatnonzero(np.all(np.abs(d) < 1e-6, axis=1))
+            if len(hit) != 1:
+                raise RuntimeError("a candidate operation does not map the parent's atoms "
+                                   "onto themselves in the magnetic cell; this is a bug")
+            perm[i] = hit[0]
+        return perm
+
+    perms = [image_of(rot, tran) for rot, tran in ops]
+    metric_p = _parent_metric_symmetric(parent, rot_g)
+    metric_m = p_m.T @ metric_p @ p_m
+    lattice = np.linalg.cholesky(metric_m)
+    rng = np.random.default_rng(_PROBE_SEED)
+    draws: list[int | None] = []  # each draw's operation count, None where spglib named none
+    for _ in range(_PROBE_DRAWS):  # a refusal needs every draw to disagree with H
+        raw = rng.standard_normal(positions.shape)
+        field = np.zeros_like(raw)
+        for (rot, _tran), perm in zip(ops, perms):
+            field[perm] += raw @ rot.T.astype(float)
+        field /= len(ops)
+        rms = np.sqrt(np.einsum("ni,ij,nj->", field, metric_m, field) / len(field))
+        if rms < 1e-9:
+            raise RuntimeError(f"{candidate.label}: no displacement of the parent's atoms is "
+                               "invariant under its isotropy group; this is a bug")
+        field *= _PROBE_RMS / rms
+        try:
+            data = spglib.get_symmetry_dataset((lattice, (positions + field) % 1.0, types),
+                                               symprec=_PROBE_SYMPREC)
+        except SPGLIB_REFUSALS:
+            data = None
+        draws.append(None if data is None else len(data.rotations))
+        if draws[-1] == len(ops):
+            break
+    else:
+        raise _ChildRefused(_refusal(candidate, draws, len(ops)))
+
+    # the setting is read exactly, by the standardiser of ``subgroups.maximal``:
+    # H, the candidate's colourless group in the magnetic cell, must be
+    # spglib's standard setting of the type under (P, p), operation for
+    # operation and lattice for lattice, in Fraction arithmetic
+    group = _subgroups._from_pairs((op.rotation, op.translation)
+                                   for op in candidate.group.all_operations())
+    index = round(len(rot_g) * abs(_operators._rational_determinant(candidate.cell.basis))
+                  / len(ops))
+    bound = max(_subgroups._PROBE_DENOMINATOR_FLOOR,
+                _subgroups._PROBE_DENOMINATOR_PER_INDEX * index)
+    basis = _fraction_matrix(candidate.cell.basis)
+    inverse = _fraction_matrix(_exact_inverse(candidate.cell.basis))
+
+    def in_the_parent_cell(p):  # the child's origin, its parent fractions reduced mod 1
+        p = [x - (x.numerator // x.denominator)
+             for x in (sum(basis[i][j] * p[j] for j in range(3)) for i in range(3))]
+        return tuple(sum(inverse[i][j] * p[j] for j in range(3)) for i in range(3))
+
+    try:
+        _, symbol, (big_m, small_m) = _subgroups._exact_setting(
+            group, data, _subgroups._I3, bound, in_the_parent_cell)
+    except RuntimeError as error:
+        raise RuntimeError(f"{candidate.label}: {error}") from None
+    big = np.array([[float(sum(basis[i][m] * big_m[m][j] for m in range(3)))
+                     for j in range(3)] for i in range(3)])
+    small = np.array([float(sum(basis[i][m] * small_m[m] for m in range(3))) for i in range(3)])
+    return symbol, big, small, metric_p
+
+
+def _child_phase(parent, symbol: str, big, metric_p, basis):
+    """The child phase: the parent's atoms, undistorted, one per child orbit."""
+    from ...schemas.common import Parameter
+    from ...schemas.structure import Atom, Phase
+    from ..symmetry import get_spacegroup, site_orbit
+
+    group = get_spacegroup(symbol)
+    taken = np.zeros(len(basis.positions), dtype=bool)
+    counts: dict[int, int] = {}
+    atoms = []
+    for n, x in enumerate(basis.positions):
+        if taken[n]:
+            continue
+        orbit = site_orbit(group, x)
+        for image in orbit.images:
+            d = np.asarray(image, float)[None, :] - basis.positions
+            d -= np.rint(d)
+            hit = np.flatnonzero(np.all(np.abs(d) < 1e-6, axis=1))
+            if len(hit) != 1 or basis.parent_atoms[hit[0]] != basis.parent_atoms[n]:
+                raise RuntimeError("a child orbit does not match the parent's atoms in the "
+                                   "child cell; this is a bug")
+            taken[hit[0]] = True
+        j = int(basis.parent_atoms[n])
+        counts[j] = counts.get(j, 0) + 1
+        source = parent.atoms[j]
+        atoms.append((j, counts[j], source, orbit.position))
+    total = {j: c for j, c in counts.items()}
+    out = []
+    for j, m, source, xyz in atoms:
+        label = source.label if total[j] == 1 else f"{source.label}_{m}"
+        out.append(Atom(label=label, species=source.species,
+                        x=Parameter(value=float(xyz[0])), y=Parameter(value=float(xyz[1])),
+                        z=Parameter(value=float(xyz[2])),
+                        occ=Parameter(value=source.occ.value),
+                        biso=Parameter(value=source.biso.value)))
+    return Phase(name=f"{parent.name} child {symbol}", space_group=symbol,
+                 cell=_cell_from_metric(big.T @ metric_p @ big), atoms=out)
+
+
+def distortion_candidates(parent, k, sites=None) -> tuple[DistortionCandidate, ...]:
+    """Every displacive candidate of ``parent`` at ``k``, with its child and modes in Å.
+
+    For each parent site (``sites``: atom labels, default every atom) this
+    calls :func:`candidates` with ``kind="displacive"`` and keeps each
+    (irrep, order-parameter direction) once, with the sites that carry it.
+    Each is then stated as a child: the candidate's isotropy group, colourless,
+    in a standard setting of its type with (P, p) to the parent, and the
+    parent's atoms at their undistorted positions.  Its mode basis is
+    :func:`~rietx.crystallography.representation.distortion.distortion_basis`
+    of that child: per irrep and orbit, in Å over the child's primitive cell in
+    the reference metric, for every irrep the child admits, so
+    Σ n_modes is the child's number of free coordinates.
+
+    This is the parent + irrep + direction → child workflow of Campbell,
+    Stokes, Tanner & Hatch (2006), *J. Appl. Cryst.* **39**, 607 (§ 4, the
+    complete mode set of a subgroup, p. 611), on the isotropy subgroups of
+    Stokes & Hatch (1988) and the AMPLIMODES normalisation of Perez-Mato,
+    Orobengoa & Aroyo (2010), *Acta Cryst.* A**66**, 558, eqs. (3)–(4).  The
+    perovskite cases are Howard & Stokes (1998), *Acta Cryst.* B**54**, 782:
+    R4+ (a,0,0) → I4/mcm, (a,a,0) → Imma, (a,a,a) → R-3c.
+
+    The candidate list is :func:`candidates`' (one direction per conjugacy
+    class, the k fence of 2k in the reciprocal lattice, the verification), and
+    so is the group; this function adds the setting and the basis.  A child
+    whose group a generic displacement of these atoms does not keep exactly is
+    refused, after ``_PROBE_DRAWS`` independent draws of the displacement have
+    each failed, since one can by chance.  The refusal is returned in its place
+    rather than raised, so the other candidates still come back: the candidate
+    carries a :class:`DistortionRefusal` and no child.  Its code is chosen from
+    every draw: ``DISTORTION_CHILD_SMALLER`` when a draw kept fewer operations
+    than the group (a miss of the probe's tolerance, not of the atoms),
+    ``DISTORTION_CHILD_LARGER`` when every draw spglib identified kept more
+    (the atoms cannot realise the group), and
+    ``DISTORTION_CHILD_UNIDENTIFIED`` when spglib named no group on any draw.
+    """
+    from ..representation.distortion import _refuse_shared_sites, distortion_basis
+    from ..symmetry import resolve_group
+
+    _refuse_shared_sites(parent)  # before any group is built from atoms that share a site
+    parent_group = resolve_group(parent.space_group, parent.symmetry_operations)
+    labels = [a.label for a in parent.atoms]
+    if sites is None:
+        chosen = list(range(len(parent.atoms)))
+    else:
+        wanted = [sites] if isinstance(sites, str) else list(sites)
+        missing = [s for s in wanted if s not in labels]
+        if missing:
+            raise ValueError(f"sites {missing} are not atoms of {parent.name!r} ({labels})")
+        chosen = [labels.index(s) for s in wanted]
+
+    found: dict[tuple[str, str], tuple[MagneticCandidate, list[str]]] = {}
+    for index in chosen:
+        atom = parent.atoms[index]
+        xyz = (float(atom.x.value), float(atom.y.value), float(atom.z.value))
+        for cand in candidates(parent_group, xyz, k, kind="displacive"):
+            key = (cand.irrep_label, cand.direction.label)
+            if key in found:
+                # the direction label is gauge-dependent (order_parameter.py), and it
+                # is the same label across sites only because the gauge comes from the
+                # irrep's own matrices, which the 2k fence makes real: so say it
+                # rather than assume it
+                if _group_signature(cand) != _group_signature(found[key][0]):
+                    raise RuntimeError(
+                        f"{cand.label} on {atom.label!r} and on {found[key][1][0]!r} carry "
+                        "one direction label but different isotropy groups; this is a bug")
+                found[key][1].append(atom.label)
+            else:
+                found[key] = (cand, [atom.label])
+
+    out = []
+    for cand, on in found.values():
+        try:
+            symbol, big, small, metric_p = _standard_child(parent, parent_group, cand)
+        except _ChildRefused as refused:
+            out.append(DistortionCandidate(candidate=cand, child=None, transform=None,
+                                           basis=None, sites=tuple(on),
+                                           refusal=refused.refusal))
+            continue
+        bare = _child_phase_bare(parent, symbol, big, small, metric_p)
+        basis = distortion_basis(parent, bare, (big, small))
+        child = _child_phase(parent, symbol, big, metric_p, basis)
+        result = DistortionCandidate(candidate=cand, child=child, transform=(big, small),
+                                     basis=basis, sites=tuple(on))
+        result._driving_index  # noqa: B018 - the candidate's own irrep must be in the basis
+        out.append(result)
+    return tuple(out)
+
+
+def _child_phase_bare(parent, symbol: str, big, small, metric_p):
+    """The child's group and cell, which is all ``distortion_basis`` reads of it.
+
+    A phase must hold an atom, so it holds the parent's first one at its image
+    in the child cell; the atoms of the returned candidate are built after the
+    basis, from its positions.
+    """
+    from ...schemas.common import Parameter
+    from ...schemas.structure import Atom, Phase
+
+    source = parent.atoms[0]
+    xyz = np.array([float(source.x.value), float(source.y.value), float(source.z.value)])
+    x = (np.linalg.inv(big) @ (xyz - small)) % 1.0
+    atom = Atom(label=source.label, species=source.species,
+                x=Parameter(value=float(x[0])), y=Parameter(value=float(x[1])),
+                z=Parameter(value=float(x[2])))
+    return Phase(name=f"{parent.name} child {symbol}", space_group=symbol,
+                 cell=_cell_from_metric(big.T @ metric_p @ big), atoms=[atom])
 
 
 # --------------------------------------------------------------------------
@@ -2085,25 +2883,13 @@ def group_absences(group: MagneticGroup, refl: ReflectionSet) -> np.ndarray:
     different routes — a group here, a configuration there — and one containing
     the other is the check.
 
+    The decision is exact: :func:`~rietx.crystallography.magnetic.operators.magnetically_allowed`
+    reduces the stabiliser's character sum modulo a cyclotomic polynomial in
+    integers, so no floating-point value and no threshold decides a row.
+
     Returns a boolean mask over ``refl.hkl``.
     """
-    ops = group.all_operations()
-    rotations = np.array([op.rotation for op in ops], dtype=np.int64)
-    signs = np.array([op.time_reversal * op.determinant for op in ops], dtype=np.float64)
-    shifts = np.array([[float(v) for v in op.translation] for op in ops])
-    mask = np.zeros(len(refl), dtype=bool)
-    for i, h in enumerate(refl.hkl):
-        rows: list[np.ndarray] = []
-        for g in range(len(ops)):
-            if not np.array_equal(rotations[g].T @ h, h):
-                continue
-            phase = np.exp(2j * np.pi * float(h @ shifts[g]))
-            rows.append(signs[g] * phase * rotations[g].astype(np.float64) - np.eye(3))
-        if not rows:
-            continue
-        _, s, _ = np.linalg.svd(np.vstack(rows))
-        mask[i] = bool(np.all(s > 1e-9))
-    return mask
+    return ~_operators.magnetically_allowed(group, refl.hkl)
 
 
 def determinable_amplitudes(candidate: MagneticCandidate, refl: ReflectionSet, *,
@@ -2277,6 +3063,264 @@ def _certify(a: int, b: int, dark: list[np.ndarray], spans: list[np.ndarray],
     return None
 
 
+# --------------------------------------------------------------------------
+# the isometry certificate (issue #565, part 3)
+
+def _svd_rows(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, str]:
+    """Singular values and right singular vectors of ``rows``, (s, vt, driver): gesdd, and gesvd where gesdd does not converge.
+
+    numpy's divide-and-conquer driver (gesdd) failed to converge on the
+    7290 × 729 intertwiner operator of two ``F m -3 m`` Γ families in the
+    2026-09-30 sweep; LAPACK's QR-iteration driver (gesvd), the same
+    decomposition by another route, did not.  The driver that answered is
+    recorded on the certificate (:attr:`Isometry.driver`).
+    """
+    try:
+        _, s, vt = np.linalg.svd(rows, full_matrices=False)
+        return s, vt, "gesdd"
+    except np.linalg.LinAlgError:
+        from scipy.linalg import svd
+
+        _, s, vt = svd(rows, full_matrices=False, lapack_driver="gesvd")
+        return s, vt, "gesvd"
+
+
+def _spectra_agree(ga: np.ndarray, gb: np.ndarray) -> bool:
+    """Whether every shell's eigenvalues agree to :data:`INTENSITY_RTOL` of max|G^A|: necessary for a congruence, and cheap.
+
+    An orthogonal congruence is a similarity, so it preserves each shell's
+    spectrum; by Weyl's inequality a congruence with residual r moves no
+    eigenvalue by more than n·r·max|G^A|, which at :data:`ISOMETRY_RESIDUAL`
+    is three decades under this cut for any n this module meets.  A pair
+    that fails here gets no SVD; one that passes is not yet proved.
+    """
+    scale = max(float(np.max(np.abs(ga))), 1e-300)
+    for a, b in zip(ga, gb):
+        if float(np.max(np.abs(np.linalg.eigvalsh(a) - np.linalg.eigvalsh(b)))) > INTENSITY_RTOL * scale:
+            return False
+    return True
+
+
+def _intertwiners(ga: np.ndarray, gb: np.ndarray) -> tuple[np.ndarray, str]:
+    """An orthonormal basis of {Q : G^B_sQ = QG^A_s for every s}, as (d, n, n), and the SVD driver that gave it.
+
+    In column-major vec, vec(G^B_sQ − QG^A_s) = (I ⊗ G^B_s − G^A_sᵀ ⊗ I)·vec(Q),
+    so the intertwiner space is the nullspace of that (S·n², n²) operator,
+    cut at :data:`INTENSITY_RTOL` of its largest singular value.  The
+    stacks arrive scaled by :func:`_isometry`, so the cut is scale-free;
+    the proof never rests on it (:class:`Isometry`).  The operator holds
+    S·n⁴ doubles (282 MB at S = 21, n = 36), the largest array this module
+    builds.
+    """
+    n = ga.shape[1]
+    eye = np.eye(n)
+    rows = np.concatenate([np.kron(eye, gb[s]) - np.kron(ga[s].T, eye) for s in range(ga.shape[0])])
+    s, vt, driver = _svd_rows(rows)
+    rank = int(np.sum(s > INTENSITY_RTOL * max(float(s[0]), 1e-300)))
+    null = vt[rank:]
+    if null.shape[0] == 0:
+        return np.zeros((0, n, n)), driver
+    return np.stack([v.reshape(n, n, order="F") for v in null]), driver
+
+
+def _orthogonal_in_span(basis: np.ndarray) -> tuple[np.ndarray | None, float]:
+    """An orthogonal matrix in span(basis), as (Q, ‖QᵀQ − I‖₂), or (None, inf) for an empty span.
+
+    One dimension: Q₀ is unique up to scale, and the only candidate is
+    Q₀/√c with c = tr(Q₀ᵀQ₀)/n; its orthogonality deviation says whether
+    Q₀ᵀQ₀ was cI at all.  More: alternating projection between the span
+    and the orthogonal group (the polar factor UVᵀ is the nearest
+    orthogonal matrix), from 20 seeded starts, up to 500 steps each,
+    keeping the polar factor whose distance to the span is smallest.  That
+    factor is orthogonal to rounding, and whether it is an intertwiner is
+    what :func:`_congruence_residual` then measures.  Any orthogonal
+    element of the span proves the same statement, so which one a platform
+    lands on changes nothing.
+    """
+    if basis.shape[0] == 0:
+        return None, np.inf
+    n = basis.shape[1]
+    eye = np.eye(n)
+    if basis.shape[0] == 1:
+        q0 = basis[0]
+        c = float(np.trace(q0.T @ q0)) / n
+        if c <= 0.0:
+            return None, np.inf
+        q = q0 / np.sqrt(c)
+        return q, float(np.linalg.norm(q.T @ q - eye, 2))
+    flat = basis.reshape(basis.shape[0], -1).T              # (n², d), orthonormal columns
+    rng = np.random.default_rng(0)
+    best, best_gap = None, np.inf
+    for _ in range(20):
+        q = (flat @ rng.normal(size=flat.shape[1])).reshape(n, n)
+        for _ in range(500):
+            u, _, vt = np.linalg.svd(q)
+            polar = u @ vt
+            step = (flat @ (flat.T @ polar.ravel())).reshape(n, n)
+            moved = float(np.linalg.norm(step - q, 2))
+            q = step
+            if moved <= 1e-15:
+                break
+        u, _, vt = np.linalg.svd(q)
+        polar = u @ vt
+        gap = float(np.linalg.norm(q - polar, 2))
+        if gap < best_gap:
+            best, best_gap = polar, gap
+    return best, float(np.linalg.norm(best.T @ best - eye, 2))
+
+
+def _congruence_residual(ga: np.ndarray, gb: np.ndarray, q: np.ndarray) -> float:
+    """max_s ‖QᵀG^B_sQ − G^A_s‖_max relative to max|G^A|: the certificate's own check."""
+    image = np.einsum("ki,skl,lj->sij", q, gb, q)
+    return float(np.max(np.abs(image - ga))) / max(float(np.max(np.abs(ga))), 1e-300)
+
+
+def _trace_scaled(grams_a: np.ndarray, grams_b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Both stacks divided by their own Σ_s tr G_s, an orthogonal invariant, or None when either is zero.
+
+    A scale factor is refinable, so two families whose images agree up to
+    one overall intensity scale are one model to a powder; dividing each
+    stack by its total trace puts such a pair at exactly the same scale,
+    where max|G| (not invariant under Q) would not.
+    """
+    ta, tb = float(np.einsum("sii->", grams_a)), float(np.einsum("sii->", grams_b))
+    if ta <= 0.0 or tb <= 0.0:
+        return None
+    return grams_a / ta, grams_b / tb
+
+
+def _isometry(grams_a: np.ndarray, grams_b: np.ndarray) -> Isometry | None:
+    """The isometry certificate of two Gram stacks, or None: an orthogonal Q with QᵀG^B_sQ = G^A_s on every shell.
+
+    None when the amplitude counts differ, when either stack is zero
+    (the silent family is the absence certificate's), when a shell's
+    spectra differ (:func:`_spectra_agree`, no SVD then), when the
+    intertwiner space is empty, or when the orthogonal element found fails
+    either residual at :data:`ISOMETRY_RESIDUAL`.  Both stacks are
+    trace-scaled first (:func:`_trace_scaled`), so the residual is of the
+    scaled stacks and the certificate reads "the same image up to one
+    intensity scale".
+    """
+    if grams_a.shape != grams_b.shape or grams_a.shape[1] == 0:
+        return None
+    scaled = _trace_scaled(grams_a, grams_b)
+    if scaled is None:
+        return None
+    ga, gb = scaled
+    if not _spectra_agree(ga, gb):
+        return None
+    basis, driver = _intertwiners(ga, gb)
+    q, orthogonality = _orthogonal_in_span(basis)
+    if q is None or orthogonality > ISOMETRY_RESIDUAL:
+        return None
+    residual = _congruence_residual(ga, gb, q)
+    if residual > ISOMETRY_RESIDUAL:
+        return None
+    return Isometry(q=tuple(tuple(float(v) for v in row) for row in q), residual=residual,
+                    orthogonality=orthogonality, dimension=int(basis.shape[0]), driver=driver)
+
+
+def _verify_isometry(grams_a: np.ndarray, grams_b: np.ndarray, record: Isometry
+                     ) -> tuple[bool, float, float]:
+    """Re-check a stored :class:`Isometry` against the two stacks: (holds, congruence residual, orthogonality).
+
+    No SVD: the stored Q is trace-scaled against the stacks and the two
+    residuals recomputed, each required at :data:`ISOMETRY_RESIDUAL`.
+    """
+    q = np.asarray(record.q, dtype=np.float64)
+    scaled = None if grams_a.shape != grams_b.shape else _trace_scaled(grams_a, grams_b)
+    if scaled is None or q.shape != grams_a.shape[1:]:
+        return False, np.inf, np.inf
+    ga, gb = scaled
+    orthogonality = float(np.linalg.norm(q.T @ q - np.eye(q.shape[0]), 2))
+    residual = _congruence_residual(ga, gb, q)
+    holds = residual <= ISOMETRY_RESIDUAL and orthogonality <= ISOMETRY_RESIDUAL
+    return bool(holds), residual, orthogonality
+
+
+# --------------------------------------------------------------------------
+# the span-containment certificate (issue #565, part 4)
+
+def _congruence_scale(grams_a: np.ndarray, grams_b: np.ndarray, e: np.ndarray
+                      ) -> tuple[float, float]:
+    """(c, residual) of G^A_s ≈ c·EᵀG^B_sE over every shell: c from the traces, the residual relative to max|G^A|."""
+    pulled = np.einsum("ki,skl,lj->sij", e, grams_b, e)
+    scale = float(np.trace(grams_a.sum(axis=0))) / max(float(np.trace(pulled.sum(axis=0))), 1e-300)
+    residual = float(np.max(np.abs(grams_a - scale * pulled))) \
+        / max(float(np.max(np.abs(grams_a))), 1e-300)
+    return scale, residual
+
+
+def _domain_patterns(candidate: MagneticCandidate, little: LittleGroup) -> list[np.ndarray]:
+    """``candidate``'s moment patterns under each of its domain operations, the identity first, flattened to ``(n_free, 3N)``."""
+    out = []
+    for index, op in enumerate(_domain_operations(candidate, little)):
+        patterns = candidate.configurations if index == 0 else \
+            _apply_domain(op, candidate.positions, candidate.configurations, kind=candidate.kind)
+        out.append(patterns.reshape(candidate.free_amplitudes, -1))
+    return out
+
+
+def _domain_pattern_cache(canonical, little: LittleGroup):
+    """``index → _domain_patterns(canonical[index], little)``, each candidate's built once, on the first pair that needs it.
+
+    The one cache :func:`_classify` and :func:`_powder_equivalent` share;
+    ``little`` is the group the caller built the structure factors with.
+    """
+    images: dict[int, list[np.ndarray]] = {}
+
+    def patterns(index: int) -> list[np.ndarray]:
+        if index not in images:
+            images[index] = _domain_patterns(canonical[index], little)
+        return images[index]
+
+    return patterns
+
+
+def _containment(a: MagneticCandidate, grams_a: np.ndarray, grams_b: np.ndarray,
+                 patterns_b: list[np.ndarray]) -> Containment | None:
+    """image(A) ⊆ cone image(B) by an injection congruence G^A_s = c·EᵀG^B_sE, or None (:class:`Containment`).
+
+    E is fitted by least squares so that ``a``'s moment patterns are
+    written in ``b``'s, C_A = EᵀC_B, first against ``b``'s own patterns and
+    then against their image under each further domain operation of ``b``
+    (``patterns_b``, :func:`_domain_patterns`, built once per candidate):
+    the candidates stand for conjugacy classes of directions, and ``a``
+    may sit inside a conjugate of ``b`` rather than in ``b`` as written.
+    Each E is then *checked* on the Gram
+    stacks over every shell, and the first one whose congruence residual
+    is at most :data:`ISOMETRY_RESIDUAL` is the certificate; the pattern
+    fit is where E comes from, never what proves it.  The residuals
+    measured for this use, on the ``F -4 3 m`` Γ set and the known answer,
+    are in that threshold's docstring, beside the isometry's.
+    """
+    n_a = a.free_amplitudes
+    if n_a == 0 or not patterns_b or patterns_b[0].shape[0] == 0:
+        return None
+    flat_a = a.configurations.reshape(n_a, -1)
+    norm_a = max(float(np.linalg.norm(flat_a)), 1e-300)
+    for index, flat_b in enumerate(patterns_b):
+        e = np.linalg.lstsq(flat_b.T, flat_a.T, rcond=None)[0]
+        scale, residual = _congruence_scale(grams_a, grams_b, e)
+        if residual <= ISOMETRY_RESIDUAL and scale > 0.0:
+            pattern = float(np.linalg.norm(flat_a.T - flat_b.T @ e)) / norm_a
+            return Containment(e=tuple(tuple(float(v) for v in row) for row in e),
+                               scale=scale, residual=residual, pattern_residual=pattern,
+                               domain=index)
+    return None
+
+
+def _verify_containment(grams_a: np.ndarray, grams_b: np.ndarray, record: Containment
+                        ) -> tuple[bool, float]:
+    """Re-check a stored :class:`Containment` against the two stacks: (holds, congruence residual)."""
+    e = np.asarray(record.e, dtype=np.float64)
+    if e.shape != (grams_b.shape[1], grams_a.shape[1]):
+        return False, float("inf")
+    scale, residual = _congruence_scale(grams_a, grams_b, e)
+    return bool(residual <= ISOMETRY_RESIDUAL and scale > 0.0
+                and abs(scale / record.scale - 1.0) <= 1e-9), residual
+
+
 def _fit_residual(target: np.ndarray, grams: np.ndarray, rng, *,
                   restarts: int = 32, rtol: float | None = None) -> float:
     """Smallest ‖I(b) − target‖∞ a family reaches over random starts, relative to max target.
@@ -2323,19 +3367,52 @@ def _fit_residual(target: np.ndarray, grams: np.ndarray, rng, *,
     is caught here — a solver raising for any other reason is a defect and
     surfaces (Yue's review of #389, 2026-09-18).
     """
-    from scipy.optimize import least_squares
-
     target = np.asarray(target, dtype=np.float64)
-    scale = float(np.max(np.abs(target))) or 1.0
-    dark = _dark_shells(grams)
     if rtol is not None:
-        floor = float(np.max(np.abs(target[dark]), initial=0.0)) / scale
+        floor = _absence_floor(target, grams)
         if floor > rtol:
             return floor
-    keep = ~(dark & (np.abs(target) <= INTENSITY_RTOL * scale))
+    return _restarts(target, grams, rng, restarts=restarts, rtol=rtol)[0]
+
+
+def _absence_floor(target: np.ndarray, grams: np.ndarray) -> float:
+    """The largest target on a shell the fit counts dark, relative to max target: a residual no amplitude can lower."""
+    scale = float(np.max(np.abs(target))) or 1.0
+    return float(np.max(np.abs(target[_dark_shells(grams)]), initial=0.0)) / scale
+
+
+def _fit_rows(target: np.ndarray, grams: np.ndarray) -> np.ndarray:
+    """The shells :func:`_fit_residual` fits: all but those dark for the family and zero in the target."""
+    scale = float(np.max(np.abs(target))) or 1.0
+    return ~(_dark_shells(grams) & (np.abs(target) <= INTENSITY_RTOL * scale))
+
+
+def _restarts(target: np.ndarray, grams: np.ndarray, rng, *, restarts: int,
+              rtol: float | None, rows: np.ndarray | None = None,
+              weights: np.ndarray | None = None) -> tuple[float, float, np.ndarray]:
+    """The restart loop of :func:`_fit_residual`: (smallest ‖I − t‖∞ relative to max t, smallest relative L2 residual, the amplitudes of the first).
+
+    The first is :func:`_fit_residual`'s return value, with its early stop at
+    ``rtol``.  The second is min over the restarts made of
+    ‖w∘(I(x) − t)‖₂/‖w∘t‖₂ on ``rows`` (every fitted shell when None, unit
+    ``weights`` when None), the upper end of a :class:`Witness`'s ``d``.
+    The third is the amplitude vector of the restart that gave the first,
+    which the fit transfer reads (:func:`_transfer_fit`); zeros when no
+    shell was fitted.  All draw on ``rng`` exactly as :func:`_fit_residual`
+    always has, one normal vector per restart, so splitting the loop in two
+    consumes the same stream as running it whole.
+    """
+    from scipy.optimize import least_squares
+
+    scale = float(np.max(np.abs(target))) or 1.0
+    keep = _fit_rows(target, grams)
     if not np.any(keep):
-        return 0.0
+        return 0.0, 0.0, np.zeros(grams.shape[1])
     g, t = grams[keep], target[keep]
+    rows = keep if rows is None else rows
+    w = np.ones(len(target)) if weights is None else np.asarray(weights, dtype=np.float64)
+    wt = w[rows] * target[rows]
+    wt_norm = float(np.linalg.norm(wt)) or 1.0
 
     def residual(b):
         return (g @ b) @ b - t
@@ -2343,23 +3420,765 @@ def _fit_residual(target: np.ndarray, grams: np.ndarray, rng, *,
     def jacobian(b):
         return 2.0 * (g @ b)
 
-    best = np.inf
+    best, best_l2 = np.inf, np.inf
     n = grams.shape[1]
+    best_x = np.zeros(n)
     method = "lm" if t.size >= n else "trf"
     for _ in range(restarts):
         start = rng.normal(size=n) * np.sqrt(scale / max(n, 1))
         fit = least_squares(residual, start, jac=jacobian, method=method,
                             xtol=1e-14, ftol=1e-14, gtol=1e-14, max_nfev=4000)
-        best = min(best, float(np.max(np.abs(fit.fun))))
+        r_inf = float(np.max(np.abs(fit.fun)))
+        if r_inf < best:
+            best, best_x = r_inf, fit.x
+        model = (grams[rows] @ fit.x) @ fit.x
+        best_l2 = min(best_l2, float(np.linalg.norm(w[rows] * model - wt)) / wt_norm)
         if rtol is not None and best / scale <= rtol:
             break
-    return best / scale
+    return best / scale, best_l2, best_x
+
+
+# --------------------------------------------------------------------------
+# the Farkas certificate of one draw (issue #565, part 2)
+
+def _householder_complement(u: np.ndarray) -> np.ndarray:
+    """Orthonormal columns spanning u⊥, for a unit vector u: columns 2… of one Householder reflector.
+
+    H = I − 2vvᵀ/vᵀv with v = u − αe₁, α = −sign(u₁), maps u to αe₁, and H
+    is symmetric and orthogonal, so its first column is u/α and the others
+    are an orthonormal basis of u⊥ (Householder 1958, *J. ACM* **5**, 339).
+    No SVD: the basis is a closed form of u.
+    """
+    m = u.shape[0]
+    alpha = -1.0 if u[0] >= 0.0 else 1.0
+    v = u.astype(np.float64).copy()
+    v[0] -= alpha
+    vv = float(v @ v)
+    h = np.eye(m)
+    if vv > 0.0:
+        h -= (2.0 / vv) * np.outer(v, v)
+    return h[:, 1:]
+
+
+def _spectrum_ratio(grams: np.ndarray, y: np.ndarray) -> float:
+    """λ_min/|λ|_max of M(y) = Σ_s y_s G_s."""
+    w = np.linalg.eigvalsh(np.einsum("s,sij->ij", y, grams))
+    return float(w[0] / max(float(np.max(np.abs(w))), 1e-300))
+
+
+def _live_projection(grams: np.ndarray) -> tuple[np.ndarray, int, float]:
+    """The stack with its common kernel projected out: (PᵀG_sP scaled to max 1, kernel dimension, kernel residual).
+
+    One ``eigh`` of Σ_s G_s (stack scaled to max 1): directions with
+    eigenvalue ≤ :data:`INTENSITY_RTOL` of the largest are the common kernel
+    K, since every G_s is PSD and Σ_s G_s u = 0 forces G_s u = 0.  On K every
+    M(y) vanishes, so M(y) ⪰ 0 exactly when PᵀM(y)P ⪰ 0 for P the
+    orthonormal complement, and a strict certificate becomes possible where
+    the full M(y) has a structural zero eigenvalue.  The cut errs toward
+    keeping a direction: a kept near-kernel direction only weakens the
+    certificate, a dropped live one would make it invalid, which is what the
+    kernel residual r_K = max_s ‖G_s K‖₂/‖G_s‖₂ guards (the caller refuses a
+    certificate above :data:`INTENSITY_RTOL`).  Measured on 145 families of
+    six cubic sets at the general site, d_min 1.5 Å (Linux x86-64): dropped
+    relative eigenvalues ≤ 8.2e-16, kept ones ≥ 2.8e-7, r_K ≤ 2.7e-13.
+    """
+    g = grams / max(float(np.max(np.abs(grams))), 1e-300)
+    k, p, residual = _common_kernel(g)
+    kernel = k.shape[1]
+    if kernel:
+        g = np.einsum("ki,skl,lj->sij", p, g, p)
+        g = g / max(float(np.max(np.abs(g))), 1e-300)
+    return g, kernel, residual
+
+
+def _common_kernel(g: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """The common kernel of a stack scaled to max 1: (K, P, r_K), orthonormal kernel and complement, and max_s ‖g_sK‖₂/‖g_s‖₂.
+
+    One ``eigh`` of Σ_s g_s; the cut is :func:`_live_projection`'s, which
+    is built on this, as is :func:`_kernel_amplitude_ratio`, so the two
+    read one kernel.
+    """
+    w, v = np.linalg.eigh(g.sum(axis=0))
+    kernel = int(np.sum(w <= INTENSITY_RTOL * max(float(w[-1]), 1e-300)))
+    k, p = v[:, :kernel], v[:, kernel:]
+    residual = 0.0
+    if kernel:
+        residual = max(float(np.linalg.norm(x @ k, 2)) / max(float(np.linalg.norm(x, 2)), 1e-300)
+                       for x in g)
+    return k, p, residual
+
+
+def _kernel_amplitude_ratio(grams: np.ndarray, y: np.ndarray) -> float:
+    """ρ_max = −1 + √(1 + ratio·Λ/(r_K·Y)): the amplitude bound along the kernel under which y refutes the draw on the full stack.
+
+    On the live stack scaled to max 1, g_s, with K its common kernel, P the
+    complement, M = Σ_s y_s g_s and b = Pu + Kv,
+
+        bᵀMb ≥ ratio·Λ‖u‖² − r_K·Y·(2‖u‖‖v‖ + ‖v‖²),
+
+    since ‖PᵀMK‖₂ and ‖KᵀMK‖₂ are each at most Σ_s |y_s|‖g_sK‖₂ ≤ r_K·Y,
+    with Λ = ‖PᵀMP‖₂, ratio = λ_min(PᵀMP)/Λ, Y = Σ_s |y_s|‖g_s‖₂ and r_K
+    :func:`_common_kernel`'s residual.  The right side is positive for
+    every u ≠ 0 and ‖v‖ ≤ ρ‖u‖ exactly when r_K·Y·(2ρ + ρ²) < ratio·Λ, and
+    then y·I(b) = bᵀMb > 0 > y·t refutes I(b) = t; ρ_max is the largest
+    such ρ.  Infinite when the stack has no kernel or r_K = 0 (the claim is
+    then unconditional), 0 when PᵀMP is not positive definite.
+    :data:`KERNEL_AMPLITUDE_RATIO` is the least ρ_max a certificate is
+    issued at.
+    """
+    g = grams / max(float(np.max(np.abs(grams))), 1e-300)
+    k, p, residual = _common_kernel(g)
+    if k.shape[1] == 0 or residual <= 0.0:
+        return float("inf")
+    w = np.linalg.eigvalsh(p.T @ np.einsum("s,sij->ij", y, g) @ p)
+    lam = float(np.max(np.abs(w)))
+    ratio = float(w[0]) / max(lam, 1e-300)
+    if ratio <= 0.0:
+        return 0.0
+    big_y = float(np.sum(np.abs(np.asarray(y)) * np.linalg.norm(g, 2, axis=(1, 2))))
+    return float(-1.0 + np.sqrt(1.0 + ratio * lam / (residual * big_y)))
+
+
+def _cone_margin(grams: np.ndarray, y_hat: np.ndarray) -> tuple[float, float, float]:
+    """(λ′, Γ, μ) of a unit direction ŷ on a projected live stack scaled to max 1: every image point has cos(ŷ, I) ≥ μ.
+
+    λ′ = λ_min(M(ŷ)) − n ε |λ|_max is the eigenvalue after its backward
+    error |λ̂ − λ| ≤ p(n) ε ‖M‖₂, taken at p(n) = n (Anderson et al. 1999,
+    *LAPACK Users' Guide*, 3rd ed., SIAM, § 4.7, doi:10.1137/1.9780898719604;
+    the guide's own example takes p(n) = 1); Γ = (Σ_s ‖G_s‖₂²)^½ bounds
+    ‖I(x)‖ by Γ‖x‖²; so ŷ·I(x) = xᵀM(ŷ)x ≥ λ′‖x‖² ≥ (λ′/Γ)‖I(x)‖ for every x
+    (and tr(M(ŷ)X) ≥ λ′ tr X for every X ⪰ 0 of the relaxation).  μ ≤ 0
+    means ŷ bounds nothing.
+    """
+    w = np.linalg.eigvalsh(np.einsum("s,sij->ij", y_hat, grams))
+    eps = float(np.finfo(np.float64).eps)
+    lam = float(w[0]) - grams.shape[1] * eps * float(np.max(np.abs(w)))
+    gamma = float(np.sqrt(np.sum(np.linalg.norm(grams, 2, axis=(1, 2)) ** 2)))
+    return lam, gamma, lam / max(gamma, 1e-300)
+
+
+def _transfer_margin(g: np.ndarray, y_hat: np.ndarray) -> tuple[float, float, float, int, float]:
+    """(λ′, Γ, μ, kernel dimension, r_K) of ŷ on ``b``'s certificate stack: every image point of ``b`` has cos(ŷ, I) ≥ μ.
+
+    On a stack without a kernel, or with an exact one (r_K = 0), this is
+    :func:`_cone_margin` on the projected stack, whose claim is
+    unconditional.  Where r_K > 0 the projected stack covers only
+    amplitudes along the live directions, and a model of ``b`` is
+    b = Pu + Kv: on the stack scaled to max 1, g_s, with M = Σ_s ŷ_s g_s
+    and Y = Σ_s |ŷ_s|‖g_s‖₂,
+
+        ŷ·I(b) = bᵀMb ≥ (λ′_P − r_K·Y·(2ρ + ρ²))‖u‖²,   ‖I(b)‖ ≤ Γ(1 + ρ²)‖u‖²,
+
+    for ‖v‖ ≤ ρ‖u‖ (the cross and kernel blocks of M are each at most r_K·Y
+    in 2-norm, as in :func:`_kernel_amplitude_ratio`), λ′_P the projected
+    eigenvalue after its backward error and Γ = (Σ_s ‖g_s‖₂²)^½ on the full
+    stack.  The cone then holds for every amplitude of ``b`` whose kernel
+    component is at most ρ = :data:`KERNEL_AMPLITUDE_RATIO` times its live
+    one, the same statement a Farkas witness makes (``kernel_amplitude_ratio``),
+    and the returned Γ is Γ(1 + ρ²), so that μ = λ′/Γ as in the record.
+    The margins read against this go down to 1.7e-9 and r_K is accepted up
+    to :data:`INTENSITY_RTOL`, so the term is not negligible where the
+    transfer is tightest.
+    """
+    projected, kernel, residual = _live_projection(g)
+    if kernel == 0 or residual <= 0.0:
+        return (*_cone_margin(projected, y_hat), kernel, residual)
+    g1 = g / max(float(np.max(np.abs(g))), 1e-300)
+    _, p, _ = _common_kernel(g1)
+    w = np.linalg.eigvalsh(p.T @ np.einsum("s,sij->ij", y_hat, g1) @ p)
+    eps = float(np.finfo(np.float64).eps)
+    norms = np.linalg.norm(g1, 2, axis=(1, 2))
+    ratio = KERNEL_AMPLITUDE_RATIO
+    lam = float(w[0]) - g1.shape[1] * eps * float(np.max(np.abs(w))) \
+        - residual * float(np.sum(np.abs(y_hat) * norms)) * (2.0 * ratio + ratio ** 2)
+    gamma = float(np.sqrt(np.sum(norms ** 2))) * (1.0 + ratio ** 2)
+    return lam, gamma, lam / max(gamma, 1e-300), kernel, residual
+
+
+def _farkas_dual(grams: np.ndarray, t_hat: np.ndarray) -> tuple[float, np.ndarray]:
+    """max λ_min(Σ_s y_s G_s) over y·t̂ = −1, as (λ_min/|λ|_max at the maximiser, y).
+
+    λ_min is concave and the constraint affine (Boyd & Vandenberghe 2004,
+    § 3.1.5), so a local ascent finds the optimum.  y = −t̂ + N z with N the
+    :func:`_householder_complement` of t̂; BFGS on the smooth concave
+    surrogate −τ log tr exp(−M/τ), within τ log n of λ_min, at τ = 10⁻¹ …
+    10⁻⁶ from z = 0; one exact eigenvalue at the end.  One live shell leaves
+    the single point −t̂.  ``grams`` is scaled to max 1, as
+    :func:`_live_projection` returns it.
+    """
+    from scipy.optimize import minimize
+    from scipy.special import logsumexp, softmax
+
+    y0 = -t_hat
+    n_shells = t_hat.shape[0]
+    z = np.zeros(n_shells - 1)
+    if n_shells > 1:
+        basis = _householder_complement(t_hat)
+
+        def surrogate(tau):
+            def f(z):
+                w, v = np.linalg.eigh(np.einsum("s,sij->ij", y0 + basis @ z, grams))
+                p = softmax(-w / tau)
+                grad = np.einsum("sij,ik,jk,k->s", grams, v, v, p)
+                return tau * logsumexp(-w / tau), -(basis.T @ grad)
+            return f
+
+        for tau in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
+            z = minimize(surrogate(tau), z, jac=True, method="BFGS",
+                         options={"gtol": 1e-12, "maxiter": 2000}).x
+        y = y0 + basis @ z
+    else:
+        y = y0
+    return _spectrum_ratio(grams, y), y
+
+
+def _min_norm_certificate(grams: np.ndarray, t_hat: np.ndarray,
+                          y_dual: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The minimum-norm certificate, min ‖y‖ on M(y) ⪰ 0 and y·t̂ = −1, and an interior anchor: (y_mn, anchor).
+
+    1/‖y_mn‖ is the distance from t̂ to the cone of (tr G_s X)_s, X ⪰ 0
+    (Boyd & Vandenberghe 2004, § 8.1), and any feasible y bounds it from
+    below.  ``y_dual`` is :func:`_farkas_dual`'s maximiser, strictly
+    feasible and usually of enormous norm (the dual is unbounded when a
+    certificate exists).  The anchor is on the ray from −t̂ through it, at
+    twice where the ratio first exceeds min(10⁻⁹, half the maximiser's)
+    (bisection), a moderate-norm interior point.  From there a barrier
+    method (Boyd & Vandenberghe 2004, § 11.3): ‖y‖² − μ log det M(y) on
+    y = −t̂ + N z, each μ centred by Newton steps with the exact Hessian
+    2I + μ[tr(M⁻¹G_s M⁻¹G_r)] and a backtracking line search that keeps
+    M(y) ≻ 0 (a Cholesky factor must exist), μ divided by 10 from ‖anchor‖²
+    until n μ ≤ 10⁻¹² ‖y‖², which bounds ‖y‖² above its minimum by that.
+    The centred points are unique, so y_mn depends neither on the
+    maximiser's drift nor on the platform's rounding beyond the tolerance
+    (measured: d agrees to 1e-11 between macOS arm64 and Linux x86-64, where
+    a BFGS barrier stopped on "precision loss" at points 3.7× apart in d).
+    One live shell: both are −t̂.
+    """
+    y0 = -t_hat
+    if t_hat.shape[0] == 1:
+        return y0, y0
+    basis = _householder_complement(t_hat)
+    z_dual = basis.T @ (y_dual - y0)
+    threshold = min(1e-9, _spectrum_ratio(grams, y_dual) / 2)
+    lo, hi = 0.0, 1.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if _spectrum_ratio(grams, y0 + mid * (basis @ z_dual)) > threshold:
+            hi = mid
+        else:
+            lo = mid
+    z = z_dual
+    for factor in (2.0, 1.0):
+        if _spectrum_ratio(grams, y0 + basis @ (factor * hi * z_dual)) > 0.0:
+            z = factor * hi * z_dual
+            break
+    anchor = y0 + basis @ z
+    n = grams.shape[1]
+
+    def barrier(z, mu):
+        """(value, M⁻¹) at z, or (inf, None) where M(y) is not positive definite."""
+        y = y0 + basis @ z
+        m = np.einsum("s,sij->ij", y, grams)
+        try:
+            chol = np.linalg.cholesky(m)
+            inverse = np.linalg.inv(m)
+        except np.linalg.LinAlgError:       # not positive definite, or singular to rounding
+            return np.inf, None
+        value = float(y @ y) - 2.0 * mu * float(np.sum(np.log(np.diag(chol))))
+        if not np.isfinite(value):
+            return np.inf, None
+        return value, 0.5 * (inverse + inverse.T)
+
+    mu = float(anchor @ anchor)
+    for _ in range(64):
+        value, inverse = barrier(z, mu)
+        for _ in range(100):
+            y = y0 + basis @ z
+            b = np.einsum("ij,sjk->sik", inverse, grams)          # M⁻¹ G_s
+            grad = basis.T @ (2.0 * y - mu * np.einsum("sii->s", b))
+            hess = basis.T @ (2.0 * np.eye(len(y)) + mu * np.einsum("sij,rji->sr", b, b)) @ basis
+            step = -np.linalg.solve(hess, grad)
+            decrement = -float(grad @ step)
+            if decrement <= 1e-14 * float(y @ y):
+                break
+            s = 1.0
+            for _ in range(60):
+                trial, trial_inverse = barrier(z + s * step, mu)
+                if trial <= value - 0.25 * s * decrement:
+                    break
+                s *= 0.5
+            else:
+                break
+            z, value, inverse = z + s * step, trial, trial_inverse
+        y = y0 + basis @ z
+        if n * mu <= 1e-12 * float(y @ y):
+            break
+        mu /= 10.0
+    return y0 + basis @ z, anchor
+
+
+def _quote_inside(grams: np.ndarray, y_mn: np.ndarray, anchor: np.ndarray) -> np.ndarray:
+    """The certificate to quote: the point of the segment y_mn → anchor nearest y_mn with ratio ≥ min(:data:`FARKAS_QUOTE`, anchor's/2), the target floored at :data:`FARKAS_FLOOR`.
+
+    λ_min of M(y) is concave along the segment and y·t̂ = −1 holds on all of
+    it, so a bisection on the fraction finds the point.  d moves by at most
+    0.7 % (d_q/d_mn ≥ 0.9934 over the 49 witnesses of the known answer and
+    ``P m -3 m`` at (0, 0, ½)).  An anchor whose own ratio is under the
+    floor ends the bisection at the anchor, which is then under it too, and
+    the caller refuses it (review of #772, round 2).
+    """
+    target = max(FARKAS_FLOOR, min(FARKAS_QUOTE, _spectrum_ratio(grams, anchor) / 2))
+    if _spectrum_ratio(grams, y_mn) >= target:
+        return y_mn
+    lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if _spectrum_ratio(grams, (1 - mid) * y_mn + mid * anchor) >= target:
+            hi = mid
+        else:
+            lo = mid
+    return (1 - hi) * y_mn + hi * anchor
+
+
+def _exact_psd(grams: np.ndarray, y) -> bool:
+    """Whether Σ_s y_s G_s is PSD in exact arithmetic, for the float y and the float stack.
+
+    The matrix is built in :class:`fractions.Fraction` from the floats and
+    reduced by LDLᵀ without pivoting: PSD iff every pivot is ≥ 0 and a zero
+    pivot has a zero remaining row (Peyrl & Parrilo 2008, *Theor. Comput.
+    Sci.* **409**, 269, on rational certificates).  Exact for the stack as
+    floating point holds it, not for the stack exact arithmetic would build,
+    and the stack here is the *projected* one: the caller passes PᵀG_sP, so
+    the proof concerns the full stack only to the extent that every G_s
+    annihilates the common kernel K, which the kernel is *taken* to do.  The
+    float stack departs from that by the kernel residual r_K ≤
+    :data:`INTENSITY_RTOL`, recorded in :attr:`Witness.kernel_residual` and
+    not covered by this check; what the full float stack still proves under
+    that residual is :attr:`Witness.kernel_amplitude_ratio`
+    (:func:`_kernel_amplitude_ratio`).
+    At the quoted margin (:data:`FARKAS_QUOTE`, more than three decades
+    above the rounding bound) it cannot disagree with the float eigenvalue:
+    it is the arbiter by decision, and assurance in practice.
+    """
+    n_shells, n, _ = grams.shape
+    yf = [Fraction(float(v)) for v in y]
+    gf = [[[Fraction(float(grams[s, i, j])) for j in range(n)] for i in range(n)]
+          for s in range(n_shells)]
+    a = [[sum((yf[s] * gf[s][i][j] for s in range(n_shells)), Fraction(0)) if j >= i
+          else Fraction(0) for j in range(n)] for i in range(n)]
+    for i in range(n):
+        for j in range(i):
+            a[i][j] = a[j][i]          # the float G_s are symmetric only to rounding
+    for k in range(n):
+        pivot = a[k][k]
+        if pivot < 0:
+            return False
+        if pivot == 0:
+            if any(a[k][j] != 0 for j in range(k + 1, n)):
+                return False
+            continue
+        for i in range(k + 1, n):
+            if a[k][i] == 0:
+                continue
+            f = a[k][i] / pivot
+            for j in range(i, n):
+                a[i][j] -= f * a[k][j]
+    return True
+
+
+def _certificate_stack(grams_live: np.ndarray, target_live: np.ndarray,
+                       weights_live: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """The (weighted) live stack and unit target a certificate is solved on: (w_s G_s, w∘t/‖w∘t‖)."""
+    if weights_live is None:
+        return grams_live, target_live / float(np.linalg.norm(target_live))
+    g = grams_live * weights_live[:, None, None]
+    t = weights_live * target_live
+    return g, t / float(np.linalg.norm(t))
+
+
+def _farkas_certificate(grams_live: np.ndarray, target_live: np.ndarray,
+                        weights_live: np.ndarray | None = None) -> tuple[float | None, dict | None]:
+    """The projected dual's optimum and, when it clears :data:`FARKAS_FLOOR`, the quoted certificate: (dual, parts).
+
+    ``parts`` holds y (quoted, on the live shells, y·t̂ = −1), the projected
+    stack's kernel data, the full-stack amplitude bound ρ_max
+    (:func:`_kernel_amplitude_ratio`), ratio, rounding bound and the exact
+    check; None when the dual is below the floor, the kernel residual is
+    above :data:`INTENSITY_RTOL` (dual None too: nothing is solved), the
+    quoted ratio is below the floor, the exact check fails, or ρ_max is
+    below :data:`KERNEL_AMPLITUDE_RATIO` (the guard tied to the quoted
+    margin: solved, and refused).
+    """
+    g, t_hat = _certificate_stack(grams_live, target_live, weights_live)
+    projected, kernel, residual = _live_projection(g)
+    if residual > INTENSITY_RTOL:
+        return None, None
+    dual, y_dual = _farkas_dual(projected, t_hat)
+    if dual < FARKAS_FLOOR:
+        return dual, None
+    y_mn, anchor = _min_norm_certificate(projected, t_hat, y_dual)
+    y = _quote_inside(projected, y_mn, anchor)
+    ratio = _spectrum_ratio(projected, y)
+    if ratio < FARKAS_FLOOR or not _exact_psd(projected, y):
+        return dual, None
+    rho = _kernel_amplitude_ratio(g, y)
+    if rho < KERNEL_AMPLITUDE_RATIO:
+        return dual, None
+    eps = float(np.finfo(np.float64).eps)
+    m = np.einsum("s,sij->ij", y, projected)
+    kappa = float(np.sum(np.abs(y) * np.array([np.linalg.norm(x, 2) for x in projected]))) \
+        / max(float(np.linalg.norm(m, 2)), 1e-300)
+    n_shells, n = projected.shape[:2]
+    interior = y_dual / float(np.linalg.norm(y_dual))
+    margin = _cone_margin(projected, interior)[2]
+    return dual, {"y": y, "kernel_dim": kernel, "kernel_residual": residual,
+                  "kernel_amplitude_ratio": rho, "ratio": ratio,
+                  "rounding_bound": n * eps + n_shells * eps * kappa, "exact": True,
+                  "interior": interior, "margin": margin}
+
+
+def _gate(rtol: float, target: np.ndarray, live: np.ndarray) -> float:
+    """g = rtol·√S_live·max|t|/‖t_live‖₂: a certificate with d_lo ≥ g proves no restart can reach ``rtol``.
+
+    For every model I of ``b`` the fit's residual is
+    r_∞ = max_s |I_s − t_s|/max|t| over the fitted shells, which include
+    ``live``, so r_∞ ≥ ‖I_live − t_live‖₂/(√S_live·max|t|)
+    ≥ d_lo·‖t_live‖₂/(√S_live·max|t|).  d_lo ≥ g then gives r_∞ ≥ rtol for
+    every model: the draw is not reproduced at the caller's own ``rtol``.
+    """
+    scale = float(np.max(np.abs(target)))
+    return rtol * float(np.sqrt(np.count_nonzero(live))) * scale \
+        / float(np.linalg.norm(target[live]))
+
+
+def _verify_witness(grams_b: np.ndarray, witness: Witness) -> tuple[bool, float, float]:
+    """Re-check a stored :class:`Witness` against ``b``'s stack: (holds, projected ratio, |y·t̂ + 1|).
+
+    Rebuilds the (weighted) live stack from ``grams_b`` and the stored t,
+    projects out its common kernel afresh, and requires |y·t̂ + 1| ≤ 1e-9,
+    projected ratio ≥ :data:`FARKAS_FLOOR`, the exact LDLᵀ, the
+    full-stack guard ρ_max ≥ :data:`KERNEL_AMPLITUDE_RATIO`, that the
+    stored ``interior`` is a unit vector whose M(ŷ) clears the same floor
+    on the projected stack (what the fit transfer rests on), and that the
+    stored ``margin`` is the μ :func:`_cone_margin` recomputes for that
+    ``interior`` on that stack, to 4(n + S)ε (n amplitudes, S live shells).
+    That allowance is rounding only: μ = λ′/Γ, and each computation of
+    λ_min(M(ŷ)) carries at most n ε |λ|_max from the eigensolver and
+    S ε Σ_s|ŷ_s|‖G_s‖₂ from forming M(ŷ), both at most (n + S) ε Γ since
+    ‖ŷ‖ = 1 gives |λ|_max ≤ Σ_s|ŷ_s|‖G_s‖₂ ≤ Γ; two computations double it,
+    and the second factor of two covers Γ's own rounding and the kernel
+    projection's.  A margin off by more is a record that no longer
+    describes its own ``interior``, and the witness does not re-verify.
+    Measured on the 54 re-checks in the isotropy tests that hold (own
+    stacks, isometric copies, rule-2 ``via`` stacks and a random rotation;
+    macOS arm64): |Δμ| ≤ 2.8e-17 on the stack a witness was issued on or a
+    rotation of it, and 8.7e-16 at most across two families' float stacks
+    (the ``F -4 3 m`` witness, against an allowance of 1.2e-14 there).  The stored
+    t is an intensity vector, so a change of either family's amplitude basis
+    leaves the check intact (M(y) and y·t move by congruence and μ is
+    invariant under it) — which is also why a witness carried to an
+    isometric copy of ``b`` re-verifies against that copy's own stack.
+    """
+    live = np.asarray(witness.live, dtype=np.int64)
+    t = np.asarray(witness.t, dtype=np.float64)[live]
+    w = None if witness.weights is None else np.asarray(witness.weights)[live]
+    g, t_hat = _certificate_stack(grams_b[live], t, w)
+    projected, _, residual = _live_projection(g)
+    y = np.asarray(witness.y, dtype=np.float64)
+    off = abs(float(y @ t_hat) + 1.0)
+    ratio = _spectrum_ratio(projected, y)
+    interior = np.asarray(witness.interior, dtype=np.float64)
+    shells, n = projected.shape[:2]
+    holds = (residual <= INTENSITY_RTOL and off <= 1e-9 and ratio >= FARKAS_FLOOR
+             and _exact_psd(projected, y)
+             and _kernel_amplitude_ratio(g, y) >= KERNEL_AMPLITUDE_RATIO
+             and interior.shape == y.shape
+             and abs(float(np.linalg.norm(interior)) - 1.0) <= 1e-9
+             and _spectrum_ratio(projected, interior) >= FARKAS_FLOOR
+             and abs(_cone_margin(projected, interior)[2] - witness.margin)
+             <= 4.0 * (n + shells) * float(np.finfo(np.float64).eps))
+    return bool(holds), ratio, off
+
+
+def _certify_draw(target: np.ndarray, grams_b: np.ndarray, dark_b: np.ndarray, rng, *,
+                  restarts: int, rtol: float, draw: int,
+                  weights: np.ndarray | None = None
+                  ) -> tuple[bool, bool, Witness | None, float | None]:
+    """One draw of ``a`` against ``b``: (reproduced, proved not, witness, dual).
+
+    :func:`_fit_residual`'s loop, with the Farkas dual after restart
+    :data:`DUAL_AFTER_RESTART`: the absence floor first, then that many
+    restarts; if none reproduces the draw to ``rtol``, the certificate is
+    solved on ``b``'s live shells (lit for ``b`` by the scale-free test,
+    ``dark_b``, and fitted).  A certificate that passes the exact check and
+    the gate (:func:`_gate`: d_lo ≥ g, with d_lo from the unweighted bound
+    when ``weights`` are given) ends the draw proved, with no more restarts;
+    otherwise the remaining restarts run as before and decide it, and a
+    certificate below the gate rides along as the witness.  The generator is
+    consumed exactly as :func:`_fit_residual` consumes it up to the point the
+    draw is decided.
+
+    With ``weights`` the certificate is solved on w_s G_s and w∘t, so d is
+    the weighted distance; its unweighted bound is
+    y_u = (w∘y_w)·‖t‖/‖w∘t‖, which has y_u·t̂ = −1 and M(y_u) a positive
+    multiple of the weighted M(y_w), so it is a certificate for the
+    unweighted problem and the gate reads 1/‖y_u‖.  The fit and its ``rtol``
+    stay unweighted.
+    """
+    if _absence_floor(target, grams_b) > rtol:
+        return False, False, None, None
+    first = min(DUAL_AFTER_RESTART, restarts)
+    keep = _fit_rows(target, grams_b)
+    live = keep & ~dark_b
+    w = None if weights is None else np.asarray(weights, dtype=np.float64)
+    r_inf, r_l2, _ = _restarts(target, grams_b, rng, restarts=first, rtol=rtol,
+                               rows=live, weights=w)
+    if r_inf <= rtol:
+        return True, False, None, None
+    witness, dual = None, None
+    if np.any(live) and float(np.linalg.norm(target[live])) > 0.0:
+        dual, parts = _farkas_certificate(grams_b[live], target[live],
+                                          None if w is None else w[live])
+        if parts is not None:
+            y = parts["y"]
+            d_lo = 1.0 / float(np.linalg.norm(y))
+            if w is None:
+                d_gate = d_lo
+            else:
+                tw = w[live] * target[live]
+                y_u = w[live] * y * float(np.linalg.norm(target[live])) / float(np.linalg.norm(tw))
+                d_gate = 1.0 / float(np.linalg.norm(y_u))
+            witness = Witness(
+                draw=draw, t=tuple(float(v) for v in target),
+                live=tuple(int(s) for s in np.flatnonzero(live)),
+                y=tuple(float(v) for v in y),
+                weights=None if w is None else tuple(float(v) for v in w),
+                kernel_dim=parts["kernel_dim"], kernel_residual=parts["kernel_residual"],
+                kernel_amplitude_ratio=parts["kernel_amplitude_ratio"],
+                ratio=parts["ratio"], rounding_bound=parts["rounding_bound"],
+                exact=parts["exact"], d=(d_lo, r_l2),
+                interior=tuple(float(v) for v in parts["interior"]), margin=parts["margin"])
+            if d_gate >= _gate(rtol, target, live):
+                return False, True, witness, dual
+    more_inf, more_l2, _ = _restarts(target, grams_b, rng, restarts=restarts - first,
+                                     rtol=rtol, rows=live, weights=w)
+    if witness is not None and more_l2 < witness.d[1]:
+        witness = replace(witness, d=(witness.d[0], more_l2))
+    return more_inf <= rtol, False, witness, dual
+
+
+# --------------------------------------------------------------------------
+# the transfers (issue #565, part 4)
+
+def _transfer_fit(target: np.ndarray, grams_c: np.ndarray, rng, *, restarts: int,
+                  rtol: float) -> np.ndarray | None:
+    """``c``'s amplitudes that reproduce a witness draw to ``rtol``, or None.
+
+    :func:`_fit_residual`'s loop on the draw: the absence floor first (a
+    shell ``c`` cannot light that the draw does settles it without a fit),
+    then up to ``restarts`` starts with the early stop; the amplitudes of
+    the best are returned when it reached ``rtol``.  A draw not reached is
+    not a verdict of any kind — the transfer is then simply not made.
+    """
+    if _absence_floor(target, grams_c) > rtol:
+        return None
+    r_inf, _, x = _restarts(target, grams_c, rng, restarts=restarts, rtol=rtol)
+    return x if r_inf <= rtol else None
+
+
+def _fit_transfer(witness: Witness, grams_b: np.ndarray, dark_b: np.ndarray,
+                  grams_c: np.ndarray, x_c) -> tuple[bool, Transfer | None]:
+    """The sign-free bound of :class:`Transfer` on ``c``'s amplitudes ``x_c``: (fires, record).
+
+    Everything is recomputed from the stacks: the witness's ``interior`` ŷ
+    gives (λ′, Γ, μ) on ``b``'s projected (weighted) live stack
+    (:func:`_cone_margin`); ``x_c`` is projected onto the complement of
+    ``c``'s common kernel; I_c = I_C(x_c⊥) is formed on every shell and
+    refused (None) if it lights a shell ``b`` is dark at — such a point is
+    outside ``b`` by absence, which is another certificate's statement —
+    or if ``b``'s stack has no strict direction (μ ≤ 0); then cos(ŷ, Î_c),
+    κ_c and ρ on the live shells, and the verdict cos < μ − ρ.  The record
+    is returned whether or not it fires, so a negative control can show
+    its numbers.
+    """
+    live = np.asarray(witness.live, dtype=np.int64)
+    t = np.asarray(witness.t, dtype=np.float64)
+    w = None if witness.weights is None else np.asarray(witness.weights, dtype=np.float64)
+    w_live = None if w is None else w[live]
+    g, t_hat = _certificate_stack(grams_b[live], t[live], w_live)
+    projected, kernel, residual = _live_projection(g)
+    if residual > INTENSITY_RTOL:
+        return False, None
+    y_hat = np.asarray(witness.interior, dtype=np.float64)
+    lam, gamma, mu, _, _ = _transfer_margin(g, y_hat)
+    if mu <= 0.0:
+        return False, None
+    gc = grams_c / max(float(np.max(np.abs(grams_c))), 1e-300)
+    _, p, _ = _common_kernel(gc)
+    x = p @ (p.T @ np.asarray(x_c, dtype=np.float64))
+    intensity = (grams_c @ x) @ x
+    scale = float(np.max(np.abs(intensity)))
+    if scale <= 0.0 or float(np.max(np.abs(intensity[dark_b]), initial=0.0)) > INTENSITY_RTOL * scale:
+        return False, None
+    i_live = intensity[live] if w is None else w_live * intensity[live]
+    norm_i = float(np.linalg.norm(i_live))
+    if norm_i <= 0.0:
+        return False, None
+    cos = float(y_hat @ i_live) / norm_i
+    gc_live = grams_c[live] if w is None else grams_c[live] * w_live[:, None, None]
+    gamma_c = float(np.sqrt(np.sum(np.linalg.norm(gc_live, 2, axis=(1, 2)) ** 2)))
+    kappa = gamma_c * float(x @ x) / norm_i
+    eps = float(np.finfo(np.float64).eps)
+    shells, n_b = projected.shape[:2]
+    n_c = grams_c.shape[1]
+    rho = 4.0 * shells * eps + shells * np.sqrt(n_b) * eps + 2.0 * (n_c + 1) * eps * kappa
+    fit = float(np.linalg.norm(i_live / norm_i - t_hat))
+    record = Transfer(x=tuple(float(v) for v in x), cos=cos, mu=mu, rho=rho, lambda_prime=lam,
+                      gamma=gamma, kappa=kappa, n_b=int(n_b), n_c=int(n_c), shells=int(shells),
+                      fit=fit, float_stack=bool(mu < TRANSFER_FLOAT_STACK),
+                      kernel_dim=int(kernel), kernel_residual=float(residual))
+    return bool(cos < mu - rho), record
+
+
+def _verify_transfer(witness: Witness, grams_b: np.ndarray, dark_b: np.ndarray,
+                     grams_c: np.ndarray, record: Transfer) -> bool:
+    """Re-check a stored :class:`Transfer` from its ``x`` against the two stacks: fires again, with the same numbers to 1e-9."""
+    fires, again = _fit_transfer(witness, grams_b, dark_b, grams_c, record.x)
+    if not fires or again is None:
+        return False
+    close = all(abs(getattr(again, name) - getattr(record, name)) <= 1e-9 * max(1.0, abs(getattr(record, name)))
+                for name in ("cos", "mu", "rho", "kappa"))
+    return bool(close and (again.n_b, again.n_c, again.shells) == (record.n_b, record.n_c, record.shells))
+
+
+def _transfer_distance(source: PairVerdict, record: Transfer) -> tuple[float, float]:
+    """The d bracket of a fit transfer: the source draw's bracket moved by the fit residual δ (triangle inequality), the lower end also by the cone.
+
+    Î_c is within δ of t̂, so dist(Î_c, cone B) is within δ of dist(t̂,
+    cone B); and Î_c is outside the cone {cos(ŷ, I) ≥ μ − ρ} that holds
+    cone B by the angle arccos(cos) − arccos(μ − ρ), whose sine is a
+    distance too.  The zero model bounds the relative distance by 1.
+    """
+    lower, upper = (0.0, 1.0) if source.d is None else source.d
+    bound = max(float(min(record.mu - record.rho, 1.0)), -1.0)
+    angle = float(np.arccos(max(min(record.cos, 1.0), -1.0)) - np.arccos(bound))
+    cone = float(np.sin(min(max(angle, 0.0), np.pi / 2)))
+    return (max(lower - record.fit, cone, 0.0), min(upper + record.fit, 1.0))
+
+
+def _settle(target: tuple[int, int], new: PairVerdict,
+            verdicts: dict[tuple[int, int], PairVerdict], copies: list[int], n: int) -> bool:
+    """Record a transferred proof on ``target`` unless it is already proved: a proof the other way raises, as in :func:`_propagate`."""
+    current = verdicts.get(target)
+    if current is not None and current.proved:
+        if current.status != new.status:
+            raise RuntimeError(
+                f"two certificates disagree: pair {target} is {current.status} by "
+                f"{current.certificate}, while a {new.certificate} via {new.via} makes it "
+                f"{new.status}; one of the two certificates is wrong")
+        return False
+    spent = current.draws if current is not None else 0
+    verdicts[target] = replace(new, draws=spent, undecided_draws=0)
+    _propagate(verdicts[target], verdicts, copies, n)
+    return True
+
+
+def _transfers(verdicts: dict[tuple[int, int], PairVerdict], copies: list[int],
+               grams: list[np.ndarray], dark: list[np.ndarray], silent: list[bool], *,
+               n: int, seed: int, rtol: float, restarts: int,
+               fits: dict[tuple[int, int], tuple[Witness, np.ndarray | None]] | None = None) -> None:
+    """Carry every proved separation as far as the proved containments and the fit transfers take it (issue #565, items 5 and 6).
+
+    Repeated to a fixed point, each new proof handed to :func:`_propagate`
+    at once.  **Containment**, exact, reading ⊆ only from
+    ``proved-contained`` verdicts (``span``, ``isometry``, a silent family,
+    or those carried): for a ``proved-not`` a → b that rests on a point of
+    ``a``'s image outside ``b``'s cone (a witness draw, or a transfer's
+    I_c), A ⊆ A′ gives A′ ⊄ B with the same witness and bracket, and
+    C ⊆ B gives A ⊄ C with the witness carried as evidence on ``b``'s
+    stack and the bracket (d_lo, 1): the point is at least as far from
+    the smaller cone, and the zero model bounds the distance by one.
+    **Fit transfer**: for a verdict carrying a witness whose live shells
+    are ``b``'s own, every ``c`` that the draws said reproduces ``a``
+    (``sampled-contained`` or ``unresolved`` a → c) and whose c → b is not
+    yet proved is fitted to the witness draw on a generator seeded
+    (``seed``, a, b, c) with (a, b) the pair of the ``farkas`` verdict that
+    holds the witness — its origin, whatever order the verdicts carrying
+    it are visited in; a witness no ``farkas`` verdict holds takes the
+    carrying verdict's pair — once per witness and ``c`` (``fits`` keeps
+    those fits across calls, each beside the witness it was fitted to: the
+    key is the witness's ``id``, and a witness a replaced verdict freed
+    could otherwise hand its address to a new one), and
+    :func:`_fit_transfer` decides c ⊄ b or nothing.  A ``c`` proved not to
+    contain ``a`` is not tried: a generic draw of ``a`` is then out of its
+    reach by the certificate, or expected to be; a ``c`` proved to be
+    inside ``b`` is not tried either, since nothing of its image can be
+    outside ``b``.  Nothing sampled is ever read as a containment, and
+    nothing is upgraded without a certificate: a direction a transfer
+    refutes keeps the draws it had consumed, as a propagated proof does.
+    Every productive pass settles at least one of the n(n − 1) directions
+    for good, so the loop is bounded by that count; a pass that is still
+    moving beyond it means a proof was overwritten, and raises rather than
+    spin.
+    """
+    fits = {} if fits is None else fits
+    _alive = [v.witness for v in verdicts.values() if v.witness is not None]   # keeps every id below live
+    origin = {id(v.witness): (v.a, v.b) for v in verdicts.values()
+              if v.certificate == "farkas" and v.witness is not None}
+    for _ in range(n * (n - 1) + 1):
+        moved = False
+        contained = [(v.a, v.b) for v in verdicts.values() if v.status == "proved-contained"]
+        for key in sorted(verdicts):
+            v = verdicts[key]
+            if v.status != "proved-not" or (v.witness is None and v.transfer is None):
+                continue
+            for x, y in contained:
+                if x == v.a and y != v.b:        # A ⊆ A′: the point is A′'s too
+                    moved |= _settle((y, v.b), PairVerdict(
+                        y, v.b, "proved-not", "containment", d=v.d, witness=v.witness,
+                        dual=v.dual, transfer=v.transfer, via=(v.a, v.b)), verdicts, copies, n)
+                elif y == v.b and x != v.a:      # C ⊆ B: the point is outside C's cone too
+                    moved |= _settle((v.a, x), PairVerdict(
+                        v.a, x, "proved-not", "containment",
+                        d=None if v.d is None else (v.d[0], 1.0), witness=v.witness,
+                        dual=v.dual, transfer=v.transfer, via=(v.a, v.b)), verdicts, copies, n)
+        for key in sorted(verdicts):
+            v = verdicts[key]
+            if v.status != "proved-not" or v.witness is None or v.transfer is not None:
+                continue
+            a, b = v.a, v.b
+            t = np.asarray(v.witness.t, dtype=np.float64)
+            live_b = np.flatnonzero(_fit_rows(t, grams[b]) & ~dark[b])
+            if tuple(int(s) for s in live_b) != tuple(v.witness.live):
+                continue
+            for c in range(n):
+                if c in (a, b) or silent[c] or verdicts[(c, b)].proved \
+                        or verdicts[(a, c)].status not in ("sampled-contained", "unresolved"):
+                    continue
+                fit_key = (id(v.witness), c)
+                if fit_key not in fits or fits[fit_key][0] is not v.witness:
+                    fits[fit_key] = (v.witness, _transfer_fit(
+                        t, grams[c], np.random.default_rng([seed, *origin.get(id(v.witness), (a, b)), c]),
+                        restarts=restarts, rtol=rtol))
+                fit = fits[fit_key][1]
+                if fit is None:
+                    continue
+                fires, record = _fit_transfer(v.witness, grams[b], dark[b], grams[c], fit)
+                if fires:
+                    moved |= _settle((c, b), PairVerdict(
+                        c, b, "proved-not", "transfer", d=_transfer_distance(v, record),
+                        witness=v.witness, dual=v.dual, transfer=record, via=(a, b)),
+                        verdicts, copies, n)
+        if not moved:
+            return
+    raise RuntimeError("the transfer pass did not settle within n(n - 1) rounds: a proved "
+                       "verdict was replaced, which no certificate may do")
 
 
 def powder_equivalent(a: MagneticCandidate, b: MagneticCandidate,
                       refl: ReflectionSet, *, draws: int | None = None, seed: int = 20260906,
                       rtol: float = 1e-4, restarts: int = 32,
-                      little: LittleGroup | None = None) -> bool:
+                      little: LittleGroup | None = None, weights=None) -> bool:
     """Whether a powder pattern to ``refl``'s d limit can tell two candidates apart.
 
     **The definition, taken here.**  A and B are *powder-equivalent* when each
@@ -2386,12 +4205,28 @@ def powder_equivalent(a: MagneticCandidate, b: MagneticCandidate,
     draw the pair goes through the certificates :class:`PairVerdict`
     states: a shell one family lights and the other cannot, or an intensity
     span not inside the other's, proves the pair *distinct* for almost
-    every model, and then nothing is drawn.  The only equality the
-    certificates in this release prove is between two families with no
-    pattern at all, so any other ``True`` rests on the draws below, and so
-    does a ``False`` no certificate gave;
+    every model, and then nothing is drawn.  During the draws, a draw no
+    restart reproduces can be **proved** out of the other family's reach
+    by a Farkas certificate (``farkas``, :class:`Witness`), at the caller's
+    ``rtol``; then "distinct" is proved too, of that stored draw.  The
+    equalities the certificates prove are two: two families with no
+    pattern at all, and two whose Gram stacks are orthogonally congruent
+    (``isometry``, :class:`Isometry`: the rank-1 copies of one irrep), so
+    any other ``True`` rests on the draws below,
+    and so does a ``False`` no certificate gave;
     :func:`powder_relations` returns which, direction by direction, with the
     number of draws each made.
+
+    ``weights``, optional, is one positive number per shell of ``refl``
+    (σ⁻¹ or f²·L, say): the Farkas certificate is then solved on the
+    weighted stack, so its ``d`` is the weighted relative distance.  It
+    changes which point is quoted and what ``d`` reads, not what is
+    proved: the gate and the fit's ``rtol`` stay unweighted.
+
+    ``little``, optional, is the little group of ``a``'s k (built from
+    ``a.space_group`` and ``a.k`` when None).  Both families' structure
+    factors and the span certificate's domain operations are taken from it,
+    so a caller holding the group passes it once and nothing rebuilds it.
 
     **Both sampled verdicts are statistical, for different reasons** (issue #455).
     What is exact: a family with no powder pattern at this d limit is
@@ -2403,9 +4238,10 @@ def powder_equivalent(a: MagneticCandidate, b: MagneticCandidate,
     still gave a partition that moved with the rotation at each of three
     seeds (2 to 4 classes over the nine runs).  What is not exact:
 
-    * **"Distinguishable" can be a failure to fit** (mechanism A).  It is
-      returned when, for one draw, all ``restarts`` random starts of the
-      other family's fit stop above ``rtol``.  The fit's global minimum is
+    * **"Distinguishable" can be a failure to fit** (mechanism A), where no
+      certificate proved it.  It is returned when, for one draw, all
+      ``restarts`` random starts of the other family's fit stop above
+      ``rtol`` and the Farkas dual finds no certificate above the gate.  The fit's global minimum is
       zero whenever the answer should be "equivalent", but a restart can
       stop in a local minimum, and restarts on one draw are not independent
       trials: they share the draw, and some draws have a dominant wrong
@@ -2437,32 +4273,100 @@ def powder_equivalent(a: MagneticCandidate, b: MagneticCandidate,
     ``seed``, ``draws`` and ``restarts``, and across machines agrees only as
     far as the fits' floating point does.
     """
+    weights = _shell_weights(weights, refl)
     if little is None:
         little = _irreps.little_group(a.space_group, a.k)
     a, b = _canonical_basis(a), _canonical_basis(b)
     fa = structure_factors(a, refl, little=little)
     fb = structure_factors(b, refl, little=little)
     return _powder_equivalent(a, b, fa, fb, gram(fa, refl.shells), gram(fb, refl.shells),
-                              refl, draws=_draws_for(a, b, draws), seed=seed, rtol=rtol,
-                              restarts=restarts)
+                              refl, little=little, draws=_draws_for(a, b, draws), seed=seed,
+                              rtol=rtol, restarts=restarts, weights=weights)
 
 
 def _powder_equivalent(a: MagneticCandidate, b: MagneticCandidate,
                        fa: np.ndarray, fb: np.ndarray, ga: np.ndarray, gb: np.ndarray,
-                       refl: ReflectionSet, *,
-                       draws: int, seed: int, rtol: float, restarts: int) -> bool:
+                       refl: ReflectionSet, *, little: LittleGroup,
+                       draws: int, seed: int, rtol: float, restarts: int,
+                       weights: np.ndarray | None = None) -> bool:
     """:func:`powder_equivalent` on canonical candidates whose factors and grams are built.
 
     ``ga``/``gb`` are ``gram(fa, refl.shells)``/``gram(fb, refl.shells)``, the
     only form the certificates, the draws and the fits read, so each is built
-    once per candidate rather than once per draw.
+    once per candidate rather than once per draw.  ``little`` is the little
+    group ``fa`` and ``fb`` were built with, and the span certificate's
+    domain operations are taken from it too (:func:`_domain_pattern_cache`),
+    so the two never read different groups.
     """
     silent = [_silent(fa), _silent(fb)]
     dark = [_certificate_dark(ga, silent[0]), _certificate_dark(gb, silent[1])]
     spans = [_intensity_span(ga), _intensity_span(gb)]
+    decided = _isometry_verdicts(0, 1, ga, gb, dark, spans, silent)
+    if not decided:
+        decided = _containment_verdicts(0, 1, (a, b), (ga, gb), dark, spans, silent,
+                                        _domain_pattern_cache((a, b), little))
     there, back = _pair_verdicts(0, 1, (a, b), (ga, gb), silent, dark, spans, refl,
-                                 draws=draws, seed=seed, rtol=rtol, restarts=restarts)
+                                 draws=draws, seed=seed, rtol=rtol, restarts=restarts,
+                                 weights=weights, decided=decided)
     return bool(there.contained and back.contained)
+
+
+def _isometry_verdicts(i: int, j: int, grams_i: np.ndarray, grams_j: np.ndarray, dark, spans,
+                       silent) -> dict[tuple[int, int], PairVerdict]:
+    """Both directions of the isometry certificate on one pair, or an empty dict.
+
+    Tried only on a pair the family-level certificates leave open: an
+    isometric pair has the same dark shells and the same intensity span, so
+    an absence or subspace verdict on either direction rules it out, and a
+    silent family is the absence certificate's.
+    """
+    if _certify(i, j, dark, spans, silent) is not None or \
+            _certify(j, i, dark, spans, silent) is not None:
+        return {}
+    record = _isometry(grams_i, grams_j)
+    if record is None:
+        return {}
+    # Q acts on a's amplitudes (QᵀG^j Q = G^i), so the (j, i) record is its transpose,
+    # with the two residuals re-measured on the reversed stacks
+    back = replace(record, q=tuple(zip(*record.q)))
+    _, residual, orthogonality = _verify_isometry(grams_j, grams_i, back)
+    back = replace(back, residual=residual, orthogonality=orthogonality)
+    return {(i, j): PairVerdict(i, j, "proved-contained", "isometry", isometry=record),
+            (j, i): PairVerdict(j, i, "proved-contained", "isometry", isometry=back)}
+
+
+def _containment_verdicts(i: int, j: int, canonical, grams, dark, spans, silent,
+                          patterns) -> dict[tuple[int, int], PairVerdict]:
+    """The span-containment certificate on each direction of one pair the family-level certificates leave open.
+
+    A direction with an absence or subspace verdict is not tried (a
+    contained ``a`` lights nothing ``b`` is dark at and spans nothing
+    outside V_b, so such a verdict already refutes it, and a silent ``a``
+    is contained by absence).  Tried after the isometry: an isometric pair
+    is contained both ways and keeps that label.
+    """
+    out = {}
+    for a, b in ((i, j), (j, i)):
+        if _certify(a, b, dark, spans, silent) is not None:
+            continue
+        record = _containment(canonical[a], grams[a], grams[b], patterns(b))
+        if record is not None:
+            out[(a, b)] = PairVerdict(a, b, "proved-contained", "span", containment=record)
+    return out
+
+
+def _shell_weights(weights, refl: ReflectionSet) -> np.ndarray | None:
+    """``weights`` as one positive finite float per shell of ``refl``, or None; anything else is refused by name."""
+    if weights is None:
+        return None
+    w = np.asarray(weights, dtype=np.float64).reshape(-1)
+    if w.shape[0] != len(refl.shells):
+        raise ValueError(f"weights has {w.shape[0]} entries and the reflection set has "
+                         f"{len(refl.shells)} shells: one weight per shell, in refl.shells order")
+    if not np.all(np.isfinite(w)) or not np.all(w > 0.0):
+        raise ValueError("weights must be positive and finite on every shell: a zero weight "
+                         "would drop a shell from the certificate, not down-weight it")
+    return w
 
 
 def _draws_for(a: MagneticCandidate, b: MagneticCandidate, draws: int | None) -> int:
@@ -2489,23 +4393,36 @@ def _silent(factors: np.ndarray) -> bool:
 
 def _pair_verdicts(i: int, j: int, canonical, grams, silent, dark, spans,
                    refl: ReflectionSet, *, draws: int, seed: int, rtol: float,
-                   restarts: int) -> tuple[PairVerdict, PairVerdict]:
+                   restarts: int, weights: np.ndarray | None = None,
+                   decided: dict[tuple[int, int], PairVerdict] | None = None
+                   ) -> tuple[PairVerdict, PairVerdict]:
     """The two directed verdicts of one pair: certificates first, then the draws.
 
-    A pair a certificate settles distinct is not drawn at all, and its other
-    direction is recorded ``unresolved`` (``reason="settled"``) unless a
-    certificate settles that too.  Otherwise each direction not proved
-    contained is sampled, i → j first, on one generator seeded with
+    ``decided`` holds verdicts settled before this pair was reached, by
+    the isometry certificate or by propagation from an isometric copy
+    (:func:`_classify`); a direction the family-level certificates leave
+    open takes its entry there, and is not drawn.
+    A pair a family-level certificate settles distinct is not drawn at all,
+    and its other direction is recorded ``unresolved`` (``reason="settled"``)
+    unless a certificate settles that too.  Otherwise each direction not
+    proved contained is sampled, i → j first, on one generator seeded with
     ``seed`` — the stream, draw for draw, that this pair's test consumed
     before the certificates existed, so a pair no certificate settles gets
-    the verdict it always had.  The draws stop at the first one not
-    reproduced, as they always did.  ``draws`` on the verdict counts every
-    draw taken from the generator: one whose pattern is zero everywhere is
-    counted as reproduced, since ``b``'s zero model reproduces it, and is
-    not fitted.
+    the verdict it always had.  Each draw goes through
+    :func:`_certify_draw`: a draw its Farkas certificate proves out of reach
+    at ``rtol`` ends the direction ``proved-not`` (``farkas``, ``draws`` =
+    that draw's index, the :class:`Witness` and its ``d`` attached), and
+    the other direction is ``settled``.  The draws stop at the first one not
+    reproduced, certified or not, as they always did; an uncertified one is
+    ``sampled-not`` with the dual's optimum in ``dual`` (negative: no
+    certificate exists for that draw) and any certificate below the gate as
+    its witness.  ``draws`` on the verdict counts every draw taken from the
+    generator: one whose pattern is zero everywhere is counted as
+    reproduced, since ``b``'s zero model reproduces it, and is not fitted.
     """
-    proved = {(i, j): _certify(i, j, dark, spans, silent),
-              (j, i): _certify(j, i, dark, spans, silent)}
+    decided = decided or {}
+    proved = {key: _certify(*key, dark, spans, silent) or decided.get(key)
+              for key in ((i, j), (j, i))}
     if any(v is not None and v.status == "proved-not" for v in proved.values()):
         return tuple(proved[key] or PairVerdict(*key, "unresolved", reason="settled")
                      for key in ((i, j), (j, i)))
@@ -2515,28 +4432,77 @@ def _pair_verdicts(i: int, j: int, canonical, grams, silent, dark, spans,
         if proved[(a, b)] is not None:
             out.append(proved[(a, b)])
             continue
-        if out and out[0].status == "sampled-not":
+        if out and out[0].status in ("sampled-not", "proved-not"):
             out.append(PairVerdict(a, b, "unresolved", reason="settled"))
             continue
-        made = 0
-        verdict = None
-        for _ in range(draws):
-            amplitudes = _normalised_draw(canonical[a], refl.lattice, rng)
-            made += 1
-            target = (grams[a] @ amplitudes) @ amplitudes
-            if float(np.max(np.abs(target))) <= 0.0:
-                continue
-            if _fit_residual(target, grams[b], rng, restarts=restarts, rtol=rtol) > rtol:
-                verdict = PairVerdict(a, b, "sampled-not", None, made, 1)
-                break
-        out.append(verdict or PairVerdict(a, b, "sampled-contained", None, made, 0))
+        out.append(_draw_direction(a, b, canonical, grams, dark, refl, rng, draws=draws,
+                                   rtol=rtol, restarts=restarts, weights=weights))
     return out[0], out[1]
 
 
+def _draw_direction(a: int, b: int, canonical, grams, dark, refl: ReflectionSet, rng, *,
+                    draws: int, rtol: float, restarts: int, weights: np.ndarray | None = None,
+                    spent: int = 0, below_gate: Witness | None = None) -> PairVerdict:
+    """The verdict of one direction from ``draws`` draws of ``a`` fitted by ``b`` on ``rng``: the loop :func:`_pair_verdicts` states.
+
+    ``spent`` draws were made on this direction before (a redraw continues
+    the count, so ``draws`` on the verdict and a witness's ``draw`` index
+    count every draw the direction ever consumed) and ``below_gate`` is a
+    certificate under the gate an earlier round stored.
+    """
+    made = spent
+    for _ in range(draws):
+        amplitudes = _normalised_draw(canonical[a], refl.lattice, rng)
+        made += 1
+        target = (grams[a] @ amplitudes) @ amplitudes
+        if float(np.max(np.abs(target))) <= 0.0:
+            continue
+        reproduced, certified, witness, dual = _certify_draw(
+            target, grams[b], dark[b], rng, restarts=restarts, rtol=rtol, draw=made,
+            weights=weights)
+        if certified:
+            return PairVerdict(a, b, "proved-not", "farkas", made, 0,
+                               d=witness.d, witness=witness, dual=dual)
+        if not reproduced:
+            return PairVerdict(a, b, "sampled-not", None, made, 1,
+                               d=None if witness is None else witness.d,
+                               witness=witness, dual=dual)
+        below_gate = below_gate or witness
+    return PairVerdict(a, b, "sampled-contained", None, made, 0,
+                       d=None if below_gate is None else below_gate.d, witness=below_gate)
+
+
 def _classify(candidate_set: CandidateSet, refl: ReflectionSet, *, draws: int | None,
-              seed: int, rtol: float, restarts: int
+              seed: int, rtol: float, restarts: int, weights=None
               ) -> tuple[tuple[tuple[int, ...], ...], tuple[PairVerdict, ...]]:
-    """:func:`equivalence_classes` and :func:`powder_relations` from one pass over the pairs."""
+    """:func:`equivalence_classes` and :func:`powder_relations` from one pass over the pairs.
+
+    Five passes, the first two cheap.  (1) The family-level certificates
+    on every ordered pair, and on every pair they leave open the isometry
+    certificate and, where that fails, the span containment on each
+    direction; isometric candidates are grouped (union-find over the
+    isometry verdicts, ``copies``), and every proved verdict is carried to
+    the pairs of copies (:func:`_propagate`).  (2) The pair loop as before,
+    i < j in order, each direction drawn only if nothing has decided it;
+    a Farkas proof is carried to the copies the moment it is found, so a
+    later pair of copies is not drawn.  Union-find over the equivalent
+    pairs joins as it always did, on the pair's own two verdicts, and a
+    pair reached joined is not drawn.  (3) The
+    transfers (:func:`_transfers`): every proved separation is carried
+    along the proved containments and, by the sign-free bound, to the
+    families that reproduce its witness, to a fixed point, each new proof
+    propagated at once.  (4) The consistency rule (issue #565, item 7): a
+    class holding a proved separation has the sampled edges that proof
+    contradicts redrawn once (:func:`_redraw`), the transfers re-run if
+    anything was redrawn, and what is still joined split (:func:`_split`,
+    ``refuted_by``).  (5) The classes are read off the final verdicts
+    (:func:`_partitions`): ``merged_classes`` from every equivalence edge,
+    ``classes`` from those not refuted.  A proof that lands on a pair an
+    earlier sampled join made replaces the sampled verdict, and the join
+    then rests on whatever other edges hold.  Nothing sampled is carried,
+    upgraded or downgraded.
+    """
+    weights = _shell_weights(weights, refl)
     little = _irreps.little_group(candidate_set.space_group, candidate_set.k)
     n = len(candidate_set)
     canonical = [_canonical_basis(c) for c in candidate_set]
@@ -2546,22 +4512,38 @@ def _classify(candidate_set: CandidateSet, refl: ReflectionSet, *, draws: int | 
     dark = [_certificate_dark(g, quiet) for g, quiet in zip(grams, silent)]
     spans = [_intensity_span(g) for g in grams]
     parent = list(range(n))
+    copies = list(range(n))
+    patterns = _domain_pattern_cache(canonical, little)
 
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
+    def find(i: int, tree: list[int] = parent) -> int:
+        while tree[i] != i:
+            tree[i] = tree[tree[i]]
+            i = tree[i]
         return i
 
     verdicts: dict[tuple[int, int], PairVerdict] = {}
+    certified = {(i, j): _certify(i, j, dark, spans, silent)
+                 for i in range(n) for j in range(n) if i != j}
     for i in range(n):
         for j in range(i + 1, n):
+            both = _isometry_verdicts(i, j, grams[i], grams[j], dark, spans, silent)
+            if both:
+                verdicts.update(both)
+                copies[find(j, copies)] = find(i, copies)
+            else:
+                verdicts.update(_containment_verdicts(i, j, canonical, grams, dark, spans,
+                                                      silent, patterns))
+    for v in certified.values():
+        if v is not None:
+            _propagate(v, verdicts, copies, n)
+    for i in range(n):
+        for j in range(i + 1, n):
+            decided = {key: verdicts[key] for key in ((i, j), (j, i)) if key in verdicts}
             if find(i) == find(j):
                 # joined through other pairs: the certificates still run, since
                 # a proof is not transitive the way a join is and a later rule
                 # reads every one; only the draws are skipped
-                proved = {key: _certify(*key, dark, spans, silent)
-                          for key in ((i, j), (j, i))}
+                proved = {key: certified[key] or decided.get(key) for key in ((i, j), (j, i))}
                 reason = "settled" if any(v is not None and v.status == "proved-not"
                                           for v in proved.values()) else "joined"
                 for key, v in proved.items():
@@ -2569,21 +4551,321 @@ def _classify(candidate_set: CandidateSet, refl: ReflectionSet, *, draws: int | 
                 continue
             there, back = _pair_verdicts(i, j, canonical, grams, silent, dark, spans, refl,
                                          draws=_draws_for(canonical[i], canonical[j], draws),
-                                         seed=seed, rtol=rtol, restarts=restarts)
+                                         seed=seed, rtol=rtol, restarts=restarts,
+                                         weights=weights, decided=decided)
             verdicts[(i, j)], verdicts[(j, i)] = there, back
+            for v in (there, back):
+                if v.certificate == "farkas":
+                    _propagate(v, verdicts, copies, n)
             if there.contained and back.contained:
                 parent[find(j)] = find(i)
+    fits: dict[tuple[int, int], tuple[Witness, np.ndarray | None]] = {}
+    _transfers(verdicts, copies, grams, dark, silent, n=n, seed=seed, rtol=rtol,
+               restarts=restarts, fits=fits)
+    _consistency(verdicts, [c.irrep_label for c in candidate_set], copies, canonical, grams,
+                 silent, dark, spans, refl, n=n, draws=draws, seed=seed, rtol=rtol,
+                 restarts=restarts, weights=weights, fits=fits)
+    relations = tuple(verdicts[key] for key in sorted(verdicts))
+    return _partitions(relations, n)[0], relations
+
+
+# --------------------------------------------------------------------------
+# the consistency rule and the split (issue #565, part 5)
+
+def _consistency_rounds(n: int) -> int:
+    """The most rounds :func:`_consistency` can need: its supply plus the round that draws nothing.
+
+    A round that continues consumes a skipped pair (at most n(n − 1)/2,
+    each drawn once) or a redrawn direction (at most n(n − 1), each once).
+    """
+    return n * (n - 1) // 2 + n * (n - 1) + 1
+
+
+def _consistency(verdicts: dict[tuple[int, int], PairVerdict], irrep, copies: list[int],
+                 canonical, grams, silent, dark, spans, refl: ReflectionSet, *, n: int,
+                 draws: int | None, seed: int, rtol: float, restarts: int,
+                 weights: np.ndarray | None, fits) -> None:
+    """The consistency rule (issue #565, item 7): test every join the proofs undercut, redraw every sampled edge they contradict, then split.
+
+    To a fixed point, each round followed by the transfers: (i)
+    :func:`_split` marks the edges the rule drops; (ii) :func:`_rejoin`
+    draws the pairs the loop skipped as joined whose join no longer holds
+    on the edges that are left, because the edges it rested on were
+    refuted by a proof or dropped by the split; (iii) :func:`_redraw`
+    gives every sampled direction a proof contradicts one more round.  A
+    round that draws nothing ends it, and the supply of both is finite (a
+    skipped pair is drawn at most once, a direction redrawn at most once),
+    so the loop is bounded by their count.  The split comes first and is
+    repeated because a dropped edge can leave a pair the loop skipped
+    between two groups nothing connects any more (on ``F m -3 m`` Γ with
+    one root withheld, S8(a,b,c) against the other S8 families once the
+    S7 ~ S8 edges are dropped), and that pair is then drawn rather than
+    read as a separation.
+    """
+    redrawn: set[tuple[int, int]] = set()
+    for _ in range(_consistency_rounds(n)):
+        _split(verdicts, irrep, n)
+        drawn = _rejoin(verdicts, copies, canonical, grams, silent, dark, spans, refl, n=n,
+                        draws=draws, seed=seed, rtol=rtol, restarts=restarts, weights=weights)
+        drawn |= _redraw(verdicts, irrep, copies, canonical, grams, dark, refl, redrawn, n=n,
+                         draws=draws, seed=seed, rtol=rtol, restarts=restarts, weights=weights)
+        if not drawn:
+            break
+        _transfers(verdicts, copies, grams, dark, silent, n=n, seed=seed, rtol=rtol,
+                   restarts=restarts, fits=fits)
+    else:  # pragma: no cover - each round consumes a pair or a direction
+        raise RuntimeError("the consistency rule did not settle: a pair was drawn twice")
+
+
+def _components(n: int, edges) -> tuple[tuple[int, ...], ...]:
+    """The connected components of ``edges`` over ``range(n)``, each sorted, in order of their smallest member."""
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, j in edges:
+        parent[find(j)] = find(i)
     groups: dict[int, list[int]] = {}
     for i in range(n):
         groups.setdefault(find(i), []).append(i)
-    classes = tuple(tuple(members) for members in
-                    sorted(groups.values(), key=lambda m: m[0]))
-    return classes, tuple(verdicts[key] for key in sorted(verdicts))
+    return tuple(tuple(members) for members in sorted(groups.values(), key=lambda m: m[0]))
+
+
+def _equivalence_edges(verdicts: dict[tuple[int, int], PairVerdict], n: int, *,
+                       kept: bool = False) -> list[tuple[int, int]]:
+    """Every unordered pair contained both ways, by a proof or by draws: what union-find joins on; with ``kept``, only those the split has not dropped."""
+    return [(i, j) for i in range(n) for j in range(i + 1, n)
+            if verdicts[(i, j)].contained and verdicts[(j, i)].contained
+            and not (kept and (verdicts[(i, j)].refuted_by is not None
+                               or verdicts[(j, i)].refuted_by is not None))]
+
+
+def _separations_inside(verdicts: dict[tuple[int, int], PairVerdict], members, irrep
+                        ) -> dict[frozenset, PairVerdict]:
+    """The proved separations between two members of one class, one per irrep pair: the verdict with the smallest (a, b)."""
+    inside = set(members)
+    proofs: dict[frozenset, PairVerdict] = {}
+    for key in sorted(verdicts):
+        v = verdicts[key]
+        if v.status == "proved-not" and v.a in inside and v.b in inside:
+            proofs.setdefault(frozenset((irrep[v.a], irrep[v.b])), v)
+    return proofs
+
+
+def _rejoin(verdicts: dict[tuple[int, int], PairVerdict], copies: list[int], canonical, grams,
+            silent, dark, spans, refl: ReflectionSet, *, n: int, draws: int | None, seed: int,
+            rtol: float, restarts: int, weights: np.ndarray | None) -> bool:
+    """Draw every pair the loop skipped as joined whose join the proofs have since undone; whether any was drawn.
+
+    The pair loop skips the draws on a pair union-find has already joined
+    (``unresolved``, ``reason="joined"``).  A transfer can then refute the
+    sampled edges that join rested on, and the pair is left untested
+    between two groups nothing connects any more: read as an edge it
+    keeps a join that stands on nothing, read as a separation it splits
+    what was never tested (on ``F m -3 m`` Γ the first reading keeps S8
+    and S9 inside S7 ∪ S10, the second cuts S8 into its rank-1 copies, its
+    rank-2 copies and its (a,b,c) direction).  So the loop is run again
+    over those pairs, in the same order, with the same per-pair stream and
+    the same rule: a pair whose two ends are in different components of
+    the present equivalence edges (those the split has dropped left out,
+    since a dropped edge joins nothing either) is drawn as
+    :func:`_pair_verdicts` would have drawn it (a direction already proved keeps its verdict), its
+    Farkas proof propagated at once, and a pair contained both ways joins
+    its two components so that a later pair between them is skipped
+    again.  A pair with a direction already proved apart has no edge to
+    test and is left as it is, except that its other direction, if it was
+    skipped as joined, is recorded ``settled`` (:data:`UNRESOLVED_REASONS`).
+    """
+    edges = _equivalence_edges(verdicts, n, kept=True)
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, j in edges:
+        parent[find(j)] = find(i)
+    drew = False
+    for i in range(n):
+        for j in range(i + 1, n):
+            there, back = verdicts[(i, j)], verdicts[(j, i)]
+            if "proved-not" in (there.status, back.status):
+                # the pair is decided apart: what the other direction was skipped for
+                # is now that it was settled, not that a join stands
+                for key, v in (((i, j), there), ((j, i), back)):
+                    if v.status == "unresolved" and v.reason == "joined":
+                        verdicts[key] = replace(v, reason="settled")
+                continue
+            if find(i) == find(j) or "joined" not in (there.reason, back.reason):
+                continue
+            decided = {key: verdicts[key] for key in ((i, j), (j, i)) if verdicts[key].proved}
+            there, back = _pair_verdicts(i, j, canonical, grams, silent, dark, spans, refl,
+                                         draws=_draws_for(canonical[i], canonical[j], draws),
+                                         seed=seed, rtol=rtol, restarts=restarts,
+                                         weights=weights, decided=decided)
+            verdicts[(i, j)], verdicts[(j, i)] = there, back
+            drew = True
+            for v in (there, back):
+                if v.certificate == "farkas":
+                    _propagate(v, verdicts, copies, n)
+            if there.contained and back.contained:
+                parent[find(j)] = find(i)
+    return drew
+
+
+def _redraw(verdicts: dict[tuple[int, int], PairVerdict], irrep, copies: list[int], canonical,
+            grams, dark, refl: ReflectionSet, redrawn: set[tuple[int, int]], *, n: int,
+            draws: int | None, seed: int, rtol: float, restarts: int,
+            weights: np.ndarray | None) -> bool:
+    """One more round of draws on every sampled edge a proof contradicts (issue #565, item 7); whether any direction was redrawn.
+
+    In every merged class (:func:`_equivalence_edges`) that holds a
+    ``proved-not`` pair, every ``sampled-contained`` direction between the
+    two irreps of such a pair, not in ``redrawn`` yet, is drawn again with
+    the pair's own budget (:func:`_draws_for`), through
+    :func:`_certify_draw`, on a generator seeded (``seed``, 1, a, b): one per
+    direction, so two directions sharing a source do not redraw the same
+    amplitudes, and the same stream whatever the candidate order or the order
+    the pairs were visited in, and a different one from the pair loop's.
+    A certified draw proves the direction (``farkas``, propagated at
+    once, and the caller re-runs the transfers); an unreproduced
+    uncertified one ends it ``sampled-not``; either removes the edge on
+    the direction's own evidence, and the ``draws`` count carries both
+    rounds.  Nothing outside those directions is touched: an edge no
+    proof contradicts keeps its draws, and a proved direction is never
+    redrawn.
+    """
+    merged = _components(n, _equivalence_edges(verdicts, n))
+    todo = []
+    for members in merged:
+        proofs = _separations_inside(verdicts, members, irrep)
+        if not proofs:
+            continue
+        for a in members:
+            for b in members:
+                v = verdicts.get((a, b))
+                if a != b and (a, b) not in redrawn and v is not None \
+                        and v.status == "sampled-contained" \
+                        and frozenset((irrep[a], irrep[b])) in proofs:
+                    todo.append((a, b))
+    for a, b in sorted(todo):
+        v = verdicts[(a, b)]
+        again = _draw_direction(a, b, canonical, grams, dark, refl, np.random.default_rng([seed, 1, a, b]),
+                                draws=_draws_for(canonical[a], canonical[b], draws), rtol=rtol,
+                                restarts=restarts, weights=weights, spent=v.draws,
+                                below_gate=v.witness)
+        verdicts[(a, b)] = again
+        redrawn.add((a, b))
+        if again.certificate == "farkas":
+            _propagate(again, verdicts, copies, n)
+    return bool(todo)
+
+
+def _split(verdicts: dict[tuple[int, int], PairVerdict], irrep, n: int) -> None:
+    """Mark ``refuted_by`` on the sampled half of every equivalence edge the consistency rule drops (issue #565, item 7).
+
+    Inside every merged class that holds a ``proved-not`` pair, an edge
+    whose two ends' irreps hold a proved separation in that class, and at
+    least one of whose directions is ``sampled-contained``, is refuted:
+    each such direction names the proved verdict (the one between those
+    two irreps with the smallest pair) in ``refuted_by``.  A proved edge
+    is left alone, as is every edge in a class holding no proof.  The marks
+    are recomputed from nothing at every call, so an edge marked by a proof
+    a later round's redraw or transfer took out of its class is unmarked.
+    :func:`_partitions` then reads the classes off.
+    """
+    # the marks are recomputed from nothing: a class a later round broke in two
+    # must not keep an edge's mark from a proof it no longer holds
+    for key, v in verdicts.items():
+        if v.refuted_by is not None:
+            verdicts[key] = replace(v, refuted_by=None)
+    edges = _equivalence_edges(verdicts, n)
+    for members in _components(n, edges):
+        proofs = _separations_inside(verdicts, members, irrep)
+        if not proofs:
+            continue
+        for i, j in [(i, j) for i, j in edges if i in members]:
+            proof = proofs.get(frozenset((irrep[i], irrep[j])))
+            if proof is None:
+                continue
+            for key in ((i, j), (j, i)):
+                if verdicts[key].status == "sampled-contained":
+                    verdicts[key] = replace(verdicts[key], refuted_by=(proof.a, proof.b))
+
+
+def _partitions(relations, n: int) -> tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]]:
+    """(``classes``, ``merged_classes``) of a :class:`CandidateSet` from its ``relations`` alone.
+
+    ``merged_classes`` are the components of every equivalence edge
+    (:func:`_equivalence_edges`); ``classes`` those of the edges with no
+    ``refuted_by`` half.  Both are read off the verdicts, so a stored set
+    can be re-partitioned without the generator.
+    """
+    verdicts = {(v.a, v.b): v for v in relations}
+    return (_components(n, _equivalence_edges(verdicts, n, kept=True)),
+            _components(n, _equivalence_edges(verdicts, n)))
+
+
+def _propagate(source: PairVerdict, verdicts: dict[tuple[int, int], PairVerdict],
+               copies: list[int], n: int) -> None:
+    """Carry a proved verdict to every ordered pair of isometric copies of its two ends (issue #565, part 3).
+
+    ``copies`` is the union-find forest over the isometry verdicts; a and
+    b are copies when they share a root.  For every (a, b) with a ≅
+    ``source.a`` and b ≅ ``source.b``, other than the source itself: a
+    direction already proved must agree with the source (two proofs that
+    disagree are a defect in a certificate, and raise rather than pick);
+    anything else — undecided, sampled, unresolved — is replaced by the
+    source's status under certificate ``propagated``, ``via`` the source
+    pair, with its ``d``, ``witness``, ``dual`` and ``transfer`` (the witness is
+    about the draw and a stack congruent to b's, so it re-verifies against
+    b's own; a transfer's ``x`` stays in the amplitude basis of the *source's*
+    c, ``via[0]``, and verifies against that family's stack).
+    A sampled source carries nothing: only a ``proved-*`` status is read.
+    """
+    if not source.proved or source.certificate == "propagated":
+        return
+
+    def root(i: int) -> int:
+        while copies[i] != i:
+            copies[i] = copies[copies[i]]
+            i = copies[i]
+        return i
+
+    ra, rb = root(source.a), root(source.b)
+    for a in range(n):
+        if root(a) != ra:
+            continue
+        for b in range(n):
+            if b == a or root(b) != rb or (a, b) == (source.a, source.b):
+                continue
+            current = verdicts.get((a, b))
+            if current is not None and current.proved:
+                if current.status != source.status:
+                    raise RuntimeError(
+                        f"two certificates disagree: pair ({a}, {b}) is {current.status} by "
+                        f"{current.certificate}, while its isometric copy "
+                        f"({source.a}, {source.b}) is {source.status} by {source.certificate}; "
+                        f"one of the two certificates is wrong")
+                continue
+            # a direction already drawn keeps the draws it consumed: the proof
+            # replaces its verdict, not the count of what was spent on it
+            spent = current.draws if current is not None else 0
+            verdicts[(a, b)] = PairVerdict(a, b, source.status, "propagated", spent, 0,
+                                           d=source.d, witness=source.witness,
+                                           dual=source.dual, transfer=source.transfer,
+                                           via=(source.a, source.b))
 
 
 def equivalence_classes(candidate_set: CandidateSet, refl: ReflectionSet, *,
                         draws: int | None = None, seed: int = 20260906, rtol: float = 1e-4,
-                        restarts: int = 32) -> tuple[tuple[int, ...], ...]:
+                        restarts: int = 32, weights=None) -> tuple[tuple[int, ...], ...]:
     """Connected components of :func:`powder_equivalent` over a candidate set.
 
     Members of one class are models a powder pattern to this d limit cannot
@@ -2593,19 +4875,34 @@ def equivalence_classes(candidate_set: CandidateSet, refl: ReflectionSet, *,
     Each pair is settled by a certificate where one applies — a shell one
     family lights and the other cannot, or an intensity span not inside the
     other's (:class:`PairVerdict`) — and by :func:`powder_equivalent`'s
-    draws otherwise.  The certificates in this release prove two candidates
-    *distinct*, or two with no pattern at all equal, so every other join
-    here rests on draws, and union-find carries
-    each sampled verdict further: one false "equivalent" joins two classes,
-    and one false "distinguishable" splits a class only if no other chain of
-    pairs joins it.  Read the count as measured at this ``seed``, ``draws``
-    and ``restarts``, not as a property of the group;
-    :func:`powder_relations` says which pair rests on what.  Each
-    candidate's basis is made canonical and its structure factors and
-    :func:`gram` stack built once, rather than once per pair or per draw.
+    draws otherwise, where a draw no fit reproduces can itself be proved
+    out of reach (``farkas``).  The certificates prove two candidates
+    *distinct*, or two equal when one has no pattern at all or the two are
+    isometric copies (``isometry``), or one contained in the other
+    (``span``); a proof carries to every pair of isometric copies
+    (``propagated``), along every proved containment (``containment``) and,
+    through a fit of the witness draw, to a third family that reproduces
+    it (``transfer``), so every other join here rests on
+    draws, and union-find carries each sampled verdict further: one false
+    "equivalent" joins two classes, and one false "distinguishable" splits
+    a class only if no other chain of pairs joins it.  Read the count as
+    measured at this ``seed``, ``draws`` and ``restarts``, not as a
+    property of the group; :func:`powder_relations` says which pair rests
+    on what.  A proved separation can therefore sit inside a class that
+    sampled pairs joined (``S7`` ⊄ ``S8`` with ``S7`` ~ ``S10`` ~ ``S8``,
+    a partial containment); the consistency rule then redraws the
+    contradicted edges and splits the class at the two irreps holding the
+    proof (:class:`PairVerdict`, issue #565 item 7): what is returned here
+    is that split partition, :attr:`CandidateSet.classes`, with the
+    union-find one kept beside it as :attr:`CandidateSet.merged_classes`
+    by :func:`analyse`.  Each candidate's basis is made canonical and its structure
+    factors and :func:`gram` stack built once, rather than once per pair or
+    per draw.
     Cost: an equivalent pair mostly stops at its first restart, while a
-    distinguishable one no certificate settles pays the full ``restarts``
-    once.
+    distinguishable one no family-level certificate settles pays one
+    restart and a Farkas dual when the draw is certified, and the full
+    ``restarts`` once when it is not.  ``weights`` is
+    :func:`powder_equivalent`'s.
 
     ``draws`` is per direction.  Left at ``None`` it is
     :data:`CROSS_IRREP_DRAWS` for a pair of two irreps and
@@ -2618,35 +4915,49 @@ def equivalence_classes(candidate_set: CandidateSet, refl: ReflectionSet, *,
     single-process tasks).
     """
     return _classify(candidate_set, refl, draws=draws, seed=seed, rtol=rtol,
-                     restarts=restarts)[0]
+                     restarts=restarts, weights=weights)[0]
 
 
 def powder_relations(candidate_set: CandidateSet, refl: ReflectionSet, *,
                      draws: int | None = None, seed: int = 20260906, rtol: float = 1e-4,
-                     restarts: int = 32) -> tuple[PairVerdict, ...]:
+                     restarts: int = 32, weights=None) -> tuple[PairVerdict, ...]:
     """Every directed verdict behind :func:`equivalence_classes`, with how each was decided.
 
     One :class:`PairVerdict` per ordered pair (a, b), sorted: proved by a
     certificate, sampled with the number of draws actually made, or
     unresolved where nothing tested that direction, with its ``reason``.
     The certificates run on every ordered pair; the draws are skipped on a
-    pair union-find has already joined.  The same pass, the same
+    pair union-find has already joined, on a direction proved contained
+    (``span``) and on a direction a proof reached through an isometric
+    copy (``propagated``); the transfers run after the draws and may
+    replace a sampled verdict by a proof (``containment``, ``transfer``),
+    which keeps the draws it had consumed; the consistency rule then
+    redraws the sampled directions a proof contradicts (their ``draws``
+    count both rounds) and marks the edges it drops (``refuted_by``).  The
+    same pass, the same
     generator streams and the same partition as :func:`equivalence_classes`
-    with these arguments.  A certificate does not read ``rtol``: see
-    :class:`PairVerdict` for the measured margin.
+    with these arguments; :func:`_partitions` reads both partitions off
+    the records.  A family-level certificate does not read
+    ``rtol``; the Farkas one is gated on it (:class:`PairVerdict` states
+    both).  A ``farkas`` verdict carries its :class:`Witness` and ``d``;
+    ``weights`` is :func:`powder_equivalent`'s.
     """
     return _classify(candidate_set, refl, draws=draws, seed=seed, rtol=rtol,
-                     restarts=restarts)[1]
+                     restarts=restarts, weights=weights)[1]
 
 
 def analyse(candidate_set: CandidateSet, *, d_min: float = 1.5,
             draws: int | None = None, seed: int = 20260906, rtol: float = 1e-4,
-            restarts: int = 32) -> CandidateSet:
+            restarts: int = 32, weights=None) -> CandidateSet:
     """Fill in the absences, the determinable amplitudes, the equivalence classes and their relations.
 
     Returns a new :class:`CandidateSet` whose ``__str__`` prints the whole
     classic table.  The reflection list is the magnetic cell's own to ``d_min``,
     on the cell the set was built with.
+
+    ``weights``, when given, has one entry per shell of
+    ``reflections(candidate_set.lattice, d_min)`` (see
+    :func:`powder_equivalent`).
 
     Every column it fills is magnetic neutron intensity, so a
     ``kind="displacive"`` set is refused by name rather than given plausible
@@ -2678,11 +4989,12 @@ def analyse(candidate_set: CandidateSet, *, d_min: float = 1.5,
             little=little, factors=factors))
         absences.append(systematic_absences(candidate, refl, little=little).total)
     classes, relations = _classify(candidate_set, refl, draws=draws, seed=seed,
-                                   rtol=rtol, restarts=restarts)
+                                   rtol=rtol, restarts=restarts, weights=weights)
+    merged = _partitions(relations, len(candidate_set))[1]
     return CandidateSet(
         space_group=candidate_set.space_group, site=candidate_set.site,
         k=candidate_set.k, kind=candidate_set.kind, cell=candidate_set.cell,
         lattice=candidate_set.lattice, representation=candidate_set.representation,
         candidates=candidate_set.candidates, classes=classes,
         determinable=tuple(determinable), absences=tuple(absences),
-        relations=relations)
+        relations=relations, merged_classes=merged)

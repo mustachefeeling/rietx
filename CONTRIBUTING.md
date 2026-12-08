@@ -59,10 +59,59 @@ fails before review reads it.
   bibliography entry is cited, and every displayed equation carries a
   source symbol that imports. A new public name fails the coverage
   partition until it is documented, excluded with a reason, or deferred.
+- The manual (`docs/docs/`) is also read by Vale, in CI's lint job:
+  British spelling, Microsoft's style guide as the base, and the house rules
+  in `docs/vale/rietx/`. An error fails the job. Run it locally with
+  `vale sync && vale docs/docs` (Vale 3.24, installed separately, e.g.
+  `brew install vale`). A word Vale does not know goes in
+  `docs/vale/terms.txt`, then `python docs/vale/terms.py` rewrites the
+  accept list.
 - Worked examples live in `examples/`, are included verbatim by the manual
   and executed by the suite. Never write a second copy of a walkthrough.
 - A new correction ships with a record field or a diagnostic stating what
   it changed — never an Rwp comparison as its evidence.
+
+## A heuristic needs its tier
+
+Every decision rietx makes on its own has a row in `src/rietx/_audit.py`,
+with a tier and the evidence for it. A new diagnostic code needs a row. So
+does a new field on a result record, a module-level number in a directory
+the table walks (`_audit.WALKED`), a default at a seat it declares
+(`_audit.DEFAULT_SEATS`), and a new `suggestion=` text.
+`tests/test_audit_table.py` fails until the row exists, and prints it with
+the tier and evidence left for you to fill in.
+
+The tiers are defined in `docs/milestones/generality.md` § The rule. Tier 1
+is physics or arithmetic. Tier 2 is established practice: a citation that
+validated it, or the same action taken by default in one of the seven
+programs the rule names (GSAS-II, FullProf, TOPAS, RIETAN-FP, BGMN, MAUD and
+EasyDiffraction). Tier 3 is rietx's own choice. `invariant` is an efficiency setting
+that cannot change an answer, and it names the test asserting its margin.
+`caller` is an action that runs only when the caller turns it on. A code,
+an action or a default also states its kind of ambiguity, from
+`docs/DESIGN.md` § Rules, 1.
+
+A name new to the table may not enter at `unaudited`. CI's lint job fails a
+pull request that adds one, and prints every row the pull request adds,
+changes or deletes. At review the `generality-review` agent drafts the case
+against each of those rows, and the case for any action the change removes
+or leaves to the caller. A tier-3 row, and a tier-2 automatic action, needs
+a dated ruling in its `approved` field. On a tier-3 constant or
+suggestion row, the `generality-review` judge's `holds` is that ruling: a
+Claude session writes it with `approved_by="checked"`, and any other verdict
+sends the row to the maintainer. The other rows wait for him: every tier-3
+code, action or default row, every tier-2 action, a constant that sets the
+threshold of a warning or an automatic action, every change to a value that
+alters what a default does for every user, and every row whose crux is a value
+judgement. Either may write the field into your branch. Ruled 2026-11-22.
+
+**Land the machinery first.** Machinery is what a caller operates: a model,
+a fit, a reported quantity. A heuristic is a choice rietx makes for the
+caller. A pull request that adds a tier-3 row waits on that ruling, so a
+machinery pull request adds none. A number the machinery needs
+is physics or arithmetic (tier 1), established practice (tier 2), or a
+required argument on a verb no default path calls (`caller`). The tier-3
+default follows in its own pull request. Adopted 2026-10-30 from #1224.
 
 ## The agent skill
 
@@ -148,6 +197,16 @@ field name no type carries, a code span a table cell cuts, a file over its
 ceiling, and a change that grows a file past its budget. The second
 regenerates the two copies.
 
+## Release notes
+
+A change a user upgrading needs to hear about (a break, a number that moves,
+a user-facing addition) stages its note in the same pull request, as a new
+file in `docs/releases/unreleased/` named `<id>.<section>.md`. The id is the
+pull request's number, or before it exists any name no other note uses.
+[That directory's README](docs/releases/unreleased/README.md) says how to name
+the section and what the file holds. A new file never conflicts with another
+pull request's, which a line appended to the staged notes often did.
+
 ## Licensing
 
 MIT. Port code only from permissively licensed sources, and update
@@ -182,10 +241,12 @@ Two of those files are the maintainer's to write:
 
 Adding to the handover log of a WP whose work you did is welcome. That log
 is the record of what you measured and where you stopped, and it belongs in
-the same change as the code.
+the same change as the code. In the same file you may tick the tasks your PR
+completes, move its `Status:` line, and record the decisions your work made.
+Those stand as you wrote them. Closing the WP stays the maintainer's, in the
+handover after your PR merges.
 
-**Claiming one is welcome too, and is the one other edit to those files that
-is yours to make.** Before starting scheduled work, open a draft pull request
+**Claiming one is welcome too.** Before starting scheduled work, open a draft pull request
 that sets that WP's `Status:` line to `🔄 <date> — claimed by @you` and
 regenerates the index with `python3 .claude/hooks/wp_index.py`. It
 stops two people spending a week on the same work: nobody can see a claim that

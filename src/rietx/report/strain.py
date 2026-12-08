@@ -67,6 +67,7 @@ from ..crystallography.lattice import d_spacings
 from ..crystallography.stephens import monomial_matrix, stephens_basis
 from ..crystallography.symmetry import resolve_group
 from ..model.forward import CompiledModel
+from ..optimize import lapack
 from .schemas import (
     STRAIN_MAX_GRAM_CONDITION,
     STRAIN_MIN_ANISOTROPY,
@@ -101,6 +102,7 @@ def _components(model: CompiledModel, values: dict[str, float], ip: int
     line.  Recomputed here rather than read off ``phase_peaks``, which returns
     only the *combined* pair.
     """
+    from ..model.peak_equations import WIDTH_TARGETS
     from ..model.profiles.caglioti import gaussian_fwhm, lorentzian_fwhm
 
     cp = model.phases[ip]
@@ -112,23 +114,28 @@ def _components(model: CompiledModel, values: dict[str, float], ip: int
     aniso = np.asarray(model.strain_width(ip, values, d)) \
         if cp.strain_monomials is not None else np.zeros(len(d))
     # the whole tanθ coefficient, isotropic part included: a Stephens block
-    # *subsumes* lor_strain (its isotropic direction is the same column, which
-    # is why declaring one locks it), so the quantity to fit and to report the
-    # anisotropy of is the total, not the anisotropic remainder.  Fitting the
-    # remainder alone would call a specimen infinitely anisotropic the moment
-    # lor_strain had absorbed the narrow direction entirely.
-    strain_total = aniso + values[f"phases.{ip}.lor_strain"]
+    # *replaces* lor_strain (its isotropic direction is the same column, which
+    # is why declaring one locks it, and the width law then reads 0 for it —
+    # CompiledModel.lor_strain_term, WP-1467), so the quantity to fit and to
+    # report the anisotropy of is the total the model draws.
+    iso = model.lor_strain_term(ip, values)
+    strain_total = aniso + iso
     gam_g, gam_l, tan_theta = [], [], []
     for lam in model.line_wavelengths:
         with np.errstate(invalid="ignore"):
             theta = np.degrees(np.arcsin(np.clip(lam / (2.0 * d), -1.0, 1.0)))
+        # a phase's width equations add where the forward adds them (WP-2107)
+        extra_g2 = extra_l = None
+        if cp.peq is not None and cp.peq.has(*WIDTH_TARGETS):
+            extra_g2, extra_l = model._width_terms(ip, values, 2.0 * theta, d)
         gam_g.append(np.asarray(gaussian_fwhm(
             theta, values["instrument.profile.u"], values["instrument.profile.v"],
             values["instrument.profile.w"], values[f"phases.{ip}.gauss_size"],
-            values[f"phases.{ip}.gauss_strain"])))
-        gam_l.append(np.asarray(lorentzian_fwhm(
+            values[f"phases.{ip}.gauss_strain"], extra_squared=extra_g2)))
+        lor = np.asarray(lorentzian_fwhm(
             theta, values["instrument.profile.x"] + values[f"phases.{ip}.lor_size"],
-            values["instrument.profile.y"] + values[f"phases.{ip}.lor_strain"], aniso)))
+            values["instrument.profile.y"] + iso, aniso))
+        gam_l.append(lor if extra_l is None else lor + np.asarray(extra_l))
         tan_theta.append(np.tan(np.radians(theta)))
     return d, np.array(gam_g), np.array(gam_l), np.array(tan_theta), strain_total
 
@@ -180,7 +187,8 @@ def _magnetic_curve(model: CompiledModel, values: dict[str, float], ip: int,
 
 
 def _strain_errors(model: CompiledModel, values: dict[str, float], ip: int,
-                   n_iter: int = _GAUSS_NEWTON_ITERATIONS
+                   n_iter: int = _GAUSS_NEWTON_ITERATIONS, *,
+                   min_reflections: int = 0
                    ) -> tuple[np.ndarray, np.ndarray]:
     """(ΔΛ, weight) per reflection of phase ``ip``, by damped Gauss-Newton.
 
@@ -208,12 +216,29 @@ def _strain_errors(model: CompiledModel, values: dict[str, float], ip: int,
     ``weight`` is the group's width-column squared norm, shared out over its
     members — the leverage that reflection has on the residual, which is what
     the downstream fit should trust in proportion to.
+
+    ``min_reflections`` is :func:`analyse_strain`'s floor, and the reason it
+    is here (WP-1335).  The weights are re-formed every iteration at the
+    updated Λ, so the count the floor tests is the *last* iteration's and
+    cannot be known before the solves.  What can is an upper bound on it: a
+    reflection with no leverage at the start has none at any iteration,
+    since the amplitude factor never reaches zero and ∂Ω/∂Λ vanishes only
+    where tanθ does.  So when fewer than ``min_reflections`` reflections
+    have leverage and a positive tanθ before the first solve, no iteration
+    can lift the count over the floor, and the first iteration's weights
+    are returned with no solve.  ``n_reflections_used`` on such a phase is
+    then counted at the fitted widths rather than four steps on; the two
+    differ only where a reflection's leverage crosses the relative cut
+    between them.  The saving is small by construction, because the solve
+    costs npts × (2·n_group)² and a phase under the floor has few groups.
     """
     cp = model.phases[ip]
     sl = values["instrument.geometry.axial_sl"]
     hl = values["instrument.geometry.axial_hl"]
     peaks = model.phase_peaks(ip, values)
     _d, gam_g, gam_l, tan_theta, _tot = _components(model, values, ip)
+    # analyse_strain's own test, so the bound below counts what it counts
+    tan_ok = np.isfinite(tan_theta[0]) & (tan_theta[0] > 0.0)
     n = len(cp.reflections)
     npts = len(model.tt)
     sw = 1.0 / model.sigma
@@ -233,7 +258,7 @@ def _strain_errors(model: CompiledModel, values: dict[str, float], ip: int,
     amp_factor = np.ones(n_group)   # multiplicative: each step scales the current
     weight = np.zeros(n_group)
     h_lambda = 1e-6
-    for _ in range(max(n_iter, 1)):
+    for done in range(max(n_iter, 1)):
         y = y_other.copy()
         col_a = np.zeros((npts, n_group))
         col_w = np.zeros((npts, n_group))
@@ -262,13 +287,28 @@ def _strain_errors(model: CompiledModel, values: dict[str, float], ip: int,
         live = weight > 0.0
         if not live.any():
             return np.zeros(n), np.zeros(n)
+        if not done and min_reflections and int(
+                (live[group] & tan_ok).sum()) < min_reflections:
+            counts = np.bincount(group, minlength=n_group)
+            return np.zeros(n), weight[group] / counts[group]
         delta = (model.y_obs - y) * sw
         design = np.hstack([col_a[:, live], col_w[:, live]])
         # rcond, not the machine-precision default: peaks that merely *overlap*
         # strongly leave near-collinear columns whose split the data does not
         # determine; truncating those singular values spreads the correction
         # over the group instead of letting the iteration walk along them
-        step, *_ = np.linalg.lstsq(design, delta, rcond=1e-6)
+        try:
+            step, *_ = lapack.lstsq(design, delta, rcond=1e-6)
+        except np.linalg.LinAlgError:
+            # ``least_squares._guarded_covariance``'s rule (#225): a solve that
+            # does not converge must not take the fit down.  The rounds that
+            # completed are the answer, and with none the phase has no reading.
+            # Met in a stage report on 11-BM NAC (WP-2002): a rank-deficient
+            # 22003 x 102 design that macOS's system LAPACK gelsd did not
+            # converge on and SciPy's gelsd, gelss and gelsy all solved
+            if not done:
+                return np.zeros(n), np.zeros(n)
+            break
         n_live = int(live.sum())
         amp_factor[live] *= 1.0 + np.clip(step[:n_live], -0.5, 0.5)
         d_lambda[live] += step[n_live:]
@@ -279,7 +319,7 @@ def _strain_errors(model: CompiledModel, values: dict[str, float], ip: int,
 def _fit(templates: np.ndarray, y: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, float]:
     """Weighted least squares of ``y`` on ``templates``; returns (θ, residual SS)."""
     sw = np.sqrt(w)[:, None]
-    coef, *_ = np.linalg.lstsq(templates * sw, y * np.sqrt(w), rcond=None)
+    coef, *_ = lapack.lstsq(templates * sw, y * np.sqrt(w), rcond=None)
     resid = (templates @ coef - y) * np.sqrt(w)
     return coef, float(resid @ resid)
 
@@ -290,7 +330,13 @@ def analyse_strain(model: CompiledModel, values: dict[str, float], *,
 
     Runs whether or not the phase already carries a ``microstrain`` block: with
     one, the question becomes "is there anisotropy *left*", which is how the
-    result gets checked after refining it.  Rietveld mode only — Le Bail and
+    result gets checked after refining it.  It also runs on a phase with no
+    free structural parameter, a scale-only impurity or a phase whose widths
+    are held from an instrument profile (WP-1335, #250).  The question is
+    about the specimen's widths, and a held width model is where a
+    directional misfit has nowhere else to show.  Whether the strategy
+    should act on the finding is the Layer-2 veto's call, as for a refined
+    block.  Rietveld mode only — Le Bail and
     Pawley widths are shared with empirical intensities, so a width error there
     is not separable from an intensity one.
     """
@@ -298,7 +344,13 @@ def analyse_strain(model: CompiledModel, values: dict[str, float], *,
         return []
     out: list[StrainAnalysis] = []
     for ip, cp in enumerate(model.phases):
-        d_lambda, weight = _strain_errors(model, values, ip)
+        basis = stephens_basis(resolve_group(
+            cp.reflections.spacegroup,
+            cp.reflections.operations)).astype(np.float64)
+        min_refl = max(STRAIN_MIN_REFLECTIONS, len(basis) + 1)
+        # the floor goes in, so a phase that cannot reach it pays no solve
+        d_lambda, weight = _strain_errors(model, values, ip,
+                                          min_reflections=min_refl)
         d, _gam_g, _gam_l, tan_theta, current = _components(model, values, ip)
         # ``live`` only excludes reflections with no leverage at all — the
         # solve is already weighted by leverage, so a weak one costs nothing
@@ -311,10 +363,7 @@ def analyse_strain(model: CompiledModel, values: dict[str, float], *,
                 * max(float(np.sqrt(weight.max(initial=0.0))), 1e-300)) \
             & np.isfinite(tan_theta[0]) & (tan_theta[0] > 0.0)
         n_used = int(live.sum())
-        basis = stephens_basis(resolve_group(
-            cp.reflections.spacegroup,
-            cp.reflections.operations)).astype(np.float64)
-        if n_used < max(STRAIN_MIN_REFLECTIONS, len(basis) + 1):
+        if n_used < min_refl:
             out.append(StrainAnalysis(phase_index=ip, n_reflections_used=n_used,
                                       n_patterns=len(basis)))
             continue
@@ -379,7 +428,7 @@ def analyse_strain(model: CompiledModel, values: dict[str, float], *,
         hkl_live = cp.reflections.hkl[live]
 
         norm = templates / np.maximum(np.linalg.norm(templates, axis=0), 1e-300)
-        cond = float(np.linalg.cond(norm.T @ norm)) if len(basis) > 1 else 1.0
+        cond = float(lapack.cond(norm.T @ norm)) if len(basis) > 1 else 1.0
         detected = (r2 >= STRAIN_MIN_R2 and anisotropy >= STRAIN_MIN_ANISOTROPY
                     and n_used >= STRAIN_MIN_REFLECTIONS)
         out.append(StrainAnalysis(

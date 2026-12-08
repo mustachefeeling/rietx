@@ -230,7 +230,7 @@ def test_short_list_is_searchable_but_not_scorable():
     assert "INDEX_DATA_INSUFFICIENT" not in codes
     d = next(x for x in report.diagnostics if x.code == "INDEX_PANEL_REDUCED")
     assert d.level == "warning"
-    assert "cubic" in d.suggestion
+    assert "cubic" in d.message
 
 
 def test_a_list_below_every_systems_support_abstains():
@@ -246,6 +246,91 @@ def test_a_list_below_every_systems_support_abstains():
     # the scoring bar is also unmet, but abstention already says more, so the
     # reduced-panel warning stays out of the way
     assert not any(x.code == "INDEX_PANEL_REDUCED" for x in report.diagnostics)
+
+
+# ----------------------------------------------------------------------
+# What the messages say was searched (WP-2149)
+# ----------------------------------------------------------------------
+#: fifteen lines, the count tutorial 03b's cut aragonite list has: five per
+#: metric DOF in every system up to orthorhombic, too few in the other two
+FIFTEEN = np.linspace(20.0, 60.0, 15)
+SHORT_SYSTEMS = ("monoclinic", "triclinic")
+
+
+def _not_covered(report, searched):
+    from rietx import IndexingResult
+    from rietx.indexing.diagnostics import index_diagnostics
+    from rietx.schemas.common import Provenance
+
+    result = IndexingResult(systems_searched=list(searched), quality=report,
+                            provenance=Provenance(package_version="t"))
+    return next(d for d in index_diagnostics(result)
+                if d.code == "INDEX_SYSTEMS_NOT_COVERED")
+
+
+def _asked_to_search(suggestion: str) -> set[str]:
+    """The systems a suggestion's "Search …" sentence names."""
+    import re
+    match = re.search(r"Search (.*?) before", suggestion)
+    return set() if match is None else set(match.group(1).split(", "))
+
+
+def test_the_reduced_panel_states_the_list_never_a_search():
+    """``INDEX_PANEL_REDUCED`` is built inside ``assess_peak_list``, before any
+    search exists, and a caller may run it with none.  So it says which systems
+    the list can determine a cell in, and never what a search ran over: the
+    message once read "The search runs over cubic, hexagonal, …" beside a
+    result whose ``systems_searched`` was ``["orthorhombic"]``."""
+    from rietx.indexing.engines import SYSTEM_ORDER
+
+    report = assess_peak_list(_peak_list(FIFTEEN))
+    d = next(x for x in report.diagnostics if x.code == "INDEX_PANEL_REDUCED")
+    assert "search" not in d.message.lower()
+    supported = [s for s in SYSTEM_ORDER if s not in SHORT_SYSTEMS]
+    assert report.systems_supported == sorted(supported)
+    # named in the order INDEX_SYSTEMS_NOT_COVERED lists its systems
+    assert f"Only {', '.join(supported)} have" in d.message
+    for system in SHORT_SYSTEMS:
+        assert system not in d.message
+
+
+@pytest.mark.parametrize("searched", [
+    ("orthorhombic",),                 # a narrowed request, tutorial 03b's
+    ("monoclinic",),                   # a request disjoint from the support
+    ("cubic", "hexagonal", "trigonal", "tetragonal", "orthorhombic"),
+], ids=["narrowed", "disjoint", "all-seven-restricted"])
+def test_not_covered_asks_only_for_a_search_the_list_supports(searched):
+    """``INDEX_SYSTEMS_NOT_COVERED`` names what the run left out, split by
+    whether the list could determine a cell there.  Its suggestion asks for a
+    search only where the list supports one, because below the scoring bar a
+    re-run drops an unsupported system from the request again; for those it
+    names the line count a cell needs."""
+    from rietx.indexing.engines import SYSTEM_ORDER
+
+    report = assess_peak_list(_peak_list(FIFTEEN))
+    d = _not_covered(report, searched)
+    missing = [s for s in SYSTEM_ORDER if s not in searched]
+    assert d.where == missing
+    short = [s for s in missing if s in SHORT_SYSTEMS]
+    assert _asked_to_search(d.suggestion) == {
+        s for s in missing if s not in SHORT_SYSTEMS}
+    for system in short:
+        assert system in d.message
+        need = int(np.ceil(MIN_LINES_PER_DOF * METRIC_DOF[system]))
+        assert f"{system} {need}" in d.suggestion or (
+            f"{system} needs {need}" in d.suggestion)
+    if short:
+        assert f"the list has {report.n_usable}" in d.suggestion
+
+
+def test_not_covered_on_an_abstained_list_asks_for_no_search():
+    """Where the list supports no search at all the result searched nothing,
+    and the remedy is ``INDEX_DATA_INSUFFICIENT``'s, never a search."""
+    report = assess_peak_list(_peak_list(np.linspace(20.0, 60.0, 4)))
+    assert not report.supports_indexing
+    d = _not_covered(report, ())
+    assert _asked_to_search(d.suggestion) == set()
+    assert "INDEX_DATA_INSUFFICIENT" in d.suggestion
 
 
 def _fitted(tt: np.ndarray, esd: float) -> PeakList:
@@ -285,7 +370,7 @@ def test_an_abstention_names_an_undeclared_instrument_first():
     bare = bare.model_copy(update={"profile": ProfileTCHZ()})
     d = next(x for x in assess_peak_list(coarse, instrument=bare).diagnostics
              if x.code == "INDEX_DATA_INSUFFICIENT")
-    assert d.suggestion.startswith("declare the instrument")
+    assert d.suggestion.startswith("Declare the instrument")
     assert "axial_sl" in d.suggestion and "ProfileTCHZ" in d.suggestion
     assert "instrument.profile" in d.where
 
@@ -307,7 +392,7 @@ def test_an_abstention_names_an_undeclared_instrument_first():
     for ins in (declared, None):
         d = next(x for x in assess_peak_list(coarse, instrument=ins).diagnostics
                  if x.code == "INDEX_DATA_INSUFFICIENT")
-        assert d.suggestion.startswith("abstention is the result here")
+        assert d.suggestion.startswith("Extend the 2θ range")
         assert "instrument.profile" not in d.where
 
 
@@ -366,7 +451,7 @@ def test_assumed_sigma_is_reported_as_unmeasured():
     report = assess_peak_list(_peak_list(WIDE))
     assert report.source == "positions"
     d = next(x for x in report.diagnostics if x.code == "PEAK_POSITION_PRECISION")
-    assert "ASSUMED" in d.message
+    assert "were assumed" in d.message
     assert "pick_peaks" in d.suggestion
 
 
@@ -565,3 +650,95 @@ def test_gate_on_a_picked_lab_pattern():
     assert report.supports_indexing == (len(peaks.usable())
                                         >= PEAK_MIN_USABLE_LINES)
     assert quality_diagnostics(report, peaks)
+
+
+# ----------------------------------------------------------------------
+# WP-2030: the instrument lead reads the declared source
+# ----------------------------------------------------------------------
+def test_a_lab_source_is_read_off_the_declaration():
+    from rietx import Instrument
+    from rietx.indexing.diagnostics import lab_source
+
+    assert lab_source(Instrument.bragg_brentano())                  # Cu Kα doublet
+    assert lab_source(Instrument.bragg_brentano(radiation="MoKa1"))  # Kα1 alone
+    # the same Cu Kα1 however many digits were typed (GSAS-II writes 1.540593)
+    for wavelength in (1.5405929, 1.540593, 1.5406, 1.5405):
+        assert lab_source(Instrument.debye_scherrer(wavelength=wavelength))
+    # the weighted mean a vendor header writes (1.5418 Cu, 0.71073 Mo), and Kα2
+    for wavelength in (1.5418, 1.54184, 0.71073, 0.7107, 1.5444, 1.9373):
+        assert lab_source(Instrument.debye_scherrer(wavelength=wavelength))
+    # a synchrotron line states no anode, and nor does a line far from every one
+    assert not lab_source(Instrument.debye_scherrer(wavelength=0.4139090))
+    assert not lab_source(Instrument.debye_scherrer(wavelength=1.54))
+    assert not lab_source(Instrument.debye_scherrer(wavelength=1.5411))
+
+
+def test_the_lab_lines_name_one_anode_at_the_tolerance():
+    """The audit row's evidence: the nearest lines of two anodes are 0.14 Å
+    apart, so the tolerance can never name two."""
+    from rietx.indexing.diagnostics import LAB_LINE_TOLERANCE_ANGSTROM, lab_lines
+
+    lines = [(name, w) for name, ws in lab_lines().items() for w in ws]
+    nearest = min(abs(w1 - w2) for n1, w1 in lines for n2, w2 in lines if n1 != n2)
+    assert 0.14 <= nearest < 0.15
+    assert 2 * LAB_LINE_TOLERANCE_ANGSTROM < nearest
+
+
+def test_a_synchrotron_declaration_is_never_named_as_missing():
+    """A correctly set-up synchrotron instrument has zero axial apertures and
+    a narrow profile, the two defaults the lab lead names, so on such a source
+    the lead would call a correct declaration missing (WP-1510's review)."""
+    from rietx import Instrument
+
+    coarse = _fitted(np.linspace(15.0, 130.0, 40), esd=0.5)
+    sync = Instrument.debye_scherrer(wavelength=0.4139090)
+    d = next(x for x in assess_peak_list(coarse, instrument=sync).diagnostics
+             if x.code == "INDEX_DATA_INSUFFICIENT")
+    assert d.suggestion.startswith("Extend the 2θ range")
+    assert "instrument.profile" not in d.where
+
+
+def test_the_list_records_what_it_was_picked_with():
+    """``index_pattern(peaks)`` with no instrument is the documented two-step
+    flow; the lead reaches it through the list's own record, which outranks an
+    instrument handed in beside the list (WP-2030)."""
+    from rietx import Instrument
+
+    coarse = _fitted(np.linspace(15.0, 130.0, 40), esd=0.5)
+    recorded = coarse.model_copy(update={"instrument_undeclared": {
+        "instrument.profile": "instrument.profile is the default ProfileTCHZ"}})
+    d = next(x for x in assess_peak_list(recorded).diagnostics
+             if x.code == "INDEX_DATA_INSUFFICIENT")
+    assert d.suggestion.startswith("Declare the instrument")
+    assert "instrument.profile" in d.where
+
+    # picked with everything declared: the record says so, and a bare
+    # instrument handed in later does not override it
+    clean = coarse.model_copy(update={"instrument_undeclared": {}})
+    d = next(x for x in assess_peak_list(
+        clean, instrument=Instrument.bragg_brentano()).diagnostics
+        if x.code == "INDEX_DATA_INSUFFICIENT")
+    assert d.suggestion.startswith("Extend the 2θ range")
+
+
+def test_the_picker_writes_the_record():
+    from pathlib import Path
+
+    from rietx import Instrument
+    from rietx.indexing import pick_peaks
+    from rietx.io.readers import read_pattern
+
+    data = read_pattern(Path(__file__).parent / "data" / "qarr" / "zincite.prn")
+    data = data.model_copy(update={
+        "two_theta": data.two_theta[:1500], "intensity": data.intensity[:1500],
+        "sigma": None if data.sigma is None else data.sigma[:1500]})
+    lab = pick_peaks(data, Instrument.bragg_brentano())
+    assert set(lab.instrument_undeclared) == {"instrument.geometry",
+                                              "instrument.profile"}
+    # not a lab tube: nothing was checked, which is not "checked and declared"
+    sync = pick_peaks(data, Instrument.debye_scherrer(wavelength=0.4139090))
+    assert sync.instrument_undeclared is None
+    assert lab.model_copy(update={"instrument_undeclared": {}}
+                          ).instrument_undeclared == {}
+    # a hand-built list has no picker, so no record
+    assert PeakList.from_positions([20.0, 30.0], 1.5406).instrument_undeclared is None

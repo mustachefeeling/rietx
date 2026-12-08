@@ -34,7 +34,7 @@ from .instrument import Instrument
 # lives in ``schemas/plan.py`` (WP-1004); the compat re-export was deleted
 # pre-freeze (WP-1003), so import both from there.
 from .params import TieSpec
-from .plan import PlanSpec
+from .plan import CORRELATION_GUARD, PHASE_SUPPORT_SIGMA, SHIFT_OVER_ESD_TOL, PlanSpec
 from .results import Statistics
 from .structure import Structure
 
@@ -49,15 +49,15 @@ NodeKind = Literal["root", "stage", "set_vary", "set_value", "set_tie",
 
 
 class NodeAction(Base):
-    """The edge operation that produced a node from its parent(s).
+    """The edge operation that produced a node from its parent or parents.
 
     For a ``"stage"`` action the fields are the stage's *own* arguments, because
     ``Refinement.cherry_pick`` reconstructs a ``Stage`` from them and re-runs it
     elsewhere — so a field missing here is a stage that replays differently from
     the one recorded.  ``seed``/``strain_seed`` were added in WP-1004 for exactly
-    that reason: without them a cherry-picked extinction stage left its softplus
-    coefficient on the dead-gradient floor, and a Stephens stage started from the
-    all-zero block the seed exists to avoid.  Both are additive with a 0.0
+    that reason: without them a cherry-picked extinction stage left its
+    coefficient on the floor its seed lifts it off, and a Stephens stage started
+    from the all-zero block the seed exists to avoid.  Both are additive with a 0.0
     default, which is the no-seed behaviour, so pre-v1.0 nodes replay unchanged.
     ``restraint_weight_scale`` (WP-1074) is the same rule for eq (7)'s c_w: a
     stiff early stage cherry-picked without it would run its restraints at the
@@ -72,13 +72,48 @@ class NodeAction(Base):
     run did not do.  Additive, both defaulting to the solver/compiler default,
     so a pre-WP-1123 node replays exactly as it did.
 
+    ``phase_support_sigma``/``correlation_guard`` (WP-2002, B1) are the two
+    plan settings a stage reads, recorded as the stage **ran** them for
+    ``ftol``'s reason: they are ``Refinement.run_stage`` keywords rather than
+    ``Stage`` fields, so a cherry-pick that rebuilt the ``Stage`` alone would
+    replay a stage run with the hold off, or at 5σ, at the default 3σ.  The
+    defaults are literals, the 3σ and 0.98 every node written before the
+    fields ran under unless a plan set another guard, so an old node loads
+    and replays as it always did.  Written on ``"stage"`` nodes only; every
+    other kind carries the defaults, which is what ``replay`` reads them at.
+
+    ``shift_over_esd_tol`` (WP-2317 R6) is the shift test the stage stopped
+    on, for the same reason: a plan's last stage takes it from
+    ``RefinementPlan.shift_over_esd_tol``, so a cherry-pick that rebuilt the
+    ``Stage`` alone would replay a stage that stopped at 0.1 esd as one run
+    to the solver's 1e-9.  ``None`` is the ftol alone, what every node written
+    before the field ran, so an old node replays as it always did.
+
+    ``window_area_tol`` (WP-2002, the sixth round's Q1 and Q2) is the area
+    fraction the stage's windows were compiled to drop, a ``run_stage``
+    keyword for the same reason: a plan's closing stage runs at
+    ``RefinementPlan.closing_window_tol``, and a cherry-pick or ``replay`` at
+    the default would solve or draw a different model.  ``None`` is
+    ``forward.WINDOW_AREA_TOL``, what every declared stage and every node
+    written before the field ran; ``compile_model``'s own ``None`` is the
+    closing stage's fraction, so a reader passes this through
+    ``forward.recorded_window_tol`` (the seventh round's Q1).
+
     ``ties``/``untied`` (WP-1070) are the ``"set_tie"`` action's own arguments,
     additive under the same rule.  They record what the action *did*, not the
     state it left: the whole tie register lives on
     :attr:`RefinementState.ties`, which is what a checkout restores — exactly as
     ``turn_on`` describes a ``set_vary`` whose result is read off ``free_paths``.
+    A ``"stage"`` node's ``turn_off`` is the stage's fixes (WP-2208), applied
+    after its ``turn_on``; for the closing stage of a plan that fixes, they are
+    the model's paths the declared stages left fixed.
     ``held``/``unheld`` (WP-1435) are ``"set_hold"``'s, on that same pattern,
     against :attr:`RefinementState.holds`.
+
+    ``lebail_cycles`` and ``lebail_tol`` keep the defaults of the stage a node
+    without them ran (WP-1542): three cycles, no test.  The stage's own defaults
+    moved, and these must not follow them, or an old node replays what it never
+    ran.  Every stage now writes both.
     """
 
     kind: NodeKind
@@ -88,11 +123,27 @@ class NodeAction(Base):
     values: dict[str, float] = Field(default_factory=dict)
     max_iter: int = 100
     lebail_cycles: int = 3
+    lebail_tol: float = 0.0
     seed: float = 0.0
     strain_seed: float = 0.0
     restraint_weight_scale: float = 1.0
     ftol: float | None = None
     window_slack_deg: float | None = None
+    #: the area fraction the stage's windows dropped (``None``: the default)
+    window_area_tol: float | None = None
+    #: whether the stage's windows carried the movement slack sized from what
+    #: it frees (WP-2317 R7), which a plan gives a stage a later stage refits;
+    #: ``False`` is the uniform slack every node written before the field ran
+    movement_slack: bool = False
+    #: the absent-phase hold's threshold the stage ran at (``None``: the hold
+    #: was off), written by ``Refinement._run_plan`` and ``run_stage``
+    phase_support_sigma: float | None = 3.0
+    #: the |ρ| the stage's correlation guard reported above, written beside it
+    correlation_guard: float = 0.98
+    #: the shift test the stage stopped on, in esd (``None``: its ftol alone,
+    #: what every node written before the field ran), a ``run_stage``
+    #: keyword for ``phase_support_sigma``'s reason (WP-2317 R6)
+    shift_over_esd_tol: float | None = None
     ties: dict[str, TieSpec] = Field(default_factory=dict)
     untied: list[str] = Field(default_factory=list)
     #: ``"set_variable"``'s own arguments (WP-1119), by the same rule as
@@ -129,10 +180,32 @@ class NodeAction(Base):
                  ("strain_seed", self.strain_seed, 0.0),
                  ("restraint_weight_scale", self.restraint_weight_scale, 1.0),
                  ("ftol", self.ftol, None),
-                 ("window_slack_deg", self.window_slack_deg, None))
+                 ("window_slack_deg", self.window_slack_deg, None),
+                 # the stage's fixes (WP-2208), a stage's own as of that WP
+                 ("turn_off", list(self.turn_off), []))
+                if v != off)
+            # the plan settings are run_stage's keywords, not the Stage's, so
+            # they follow the Stage's parenthesis, on the same rule.  Compared
+            # with run_stage's own defaults, never with this class's literals:
+            # a retuned constant must not drop a keyword the line needs.  The
+            # window is the fraction the stage ran at, a recorded None being a
+            # declared stage's 2 %, and run_stage's own default is that 2 % too
+            # since WP-2222 (the closing fraction before it, the seventh round's Q1)
+            from ..model.forward import WINDOW_AREA_TOL, recorded_window_tol
+
+            settings = "".join(
+                f", {n}={v!r}" for n, v, off in
+                (("correlation_guard", self.correlation_guard, CORRELATION_GUARD),
+                 ("phase_support_sigma", self.phase_support_sigma,
+                  PHASE_SUPPORT_SIGMA),
+                 ("window_area_tol", recorded_window_tol(self.window_area_tol),
+                  WINDOW_AREA_TOL),
+                 # read by run_stage only where the stage declares no ftol
+                 ("shift_over_esd_tol", self.shift_over_esd_tol,
+                  SHIFT_OVER_ESD_TOL if self.ftol is None else self.shift_over_esd_tol))
                 if v != off)
             return (f"ref.run_stage(data, rx.Stage({self.name!r}, {self.turn_on!r}, "
-                    f"max_iter={self.max_iter}{extras}))")
+                    f"max_iter={self.max_iter}{extras}){settings})")
         if self.kind == "set_vary":
             parts = []
             if self.turn_on:
@@ -145,6 +218,10 @@ class NodeAction(Base):
         if self.kind == "set_tie":
             parts = []
             for path, spec in self.ties.items():
+                if spec.expression is not None:
+                    # a formula tie (WP-2118) is declared by the same verb
+                    parts.append(f"ref.tie({path!r}, expression={spec.expression!r})")
+                    continue
                 if not spec.terms:
                     # a derived tie with no sources is not something a verb
                     # declares, so the log says what it is rather than
@@ -174,8 +251,7 @@ class NodeAction(Base):
             for name, prm in self.variables.items():
                 args = f"{name!r}, {prm.value!r}"
                 for field, default in (("vary", False), ("min", -math.inf),
-                                       ("max", math.inf), ("transform", "identity"),
-                                       ("unit", None)):
+                                       ("max", math.inf), ("unit", None)):
                     got = getattr(prm, field)
                     if got != default:
                         args += f", {field}={got!r}"
@@ -193,6 +269,21 @@ class NodeAction(Base):
         if self.kind == "merge":
             return f"ref.merge(...)  # {self.name}"
         return f"# model edited: {self.name or 'structure/instrument replaced'}"
+
+
+class MergedGroup(Base):
+    """Reflections refined as one Pawley intensity (WP-2315, ruling R5 (b)).
+
+    Their d-spacings agree in every cell the space group allows, such as cubic
+    (3 3 3) and (5 1 1), or (h k l) and (k h l) under 4/m, so the pattern
+    measures only their sum.  ``intensity`` is that sum and ``stderr`` its esd
+    from the fit, ``None`` before one has run.  No member has a measured
+    intensity of its own.
+    """
+
+    hkl: list[list[int]]  # the members, (M, 3)
+    intensity: float
+    stderr: float | None = None
 
 
 class ReflectionState(Base):
@@ -228,6 +319,15 @@ class ReflectionState(Base):
     kind: Literal["lebail_extracted", "pawley_refined"] = "lebail_extracted"
     stderr: list[float] | None = None  # Pawley has esds; Le Bail does not
     varied: bool = False  # were these free in θ?
+    #: Pawley only: the phase's lattice-merged groups (WP-2315), written by
+    #: ``refine._extract_reflections``.  A member's own ``intensity`` row is
+    #: its share of the group's sum by multiplicity and its ``stderr`` row is
+    #: ``inf``; the measured value is here.  ``[]`` when the phase merged
+    #: none, which includes a phase whose model reads hkl and so declines
+    #: the merge (``model.forward._lattice_merge_groups``), and ``None``
+    #: where no merge was examined: Le Bail, and a node written before
+    #: WP-2315.
+    merged_groups: list[MergedGroup] | None = None
 
 
 class RefinementState(Base):
@@ -240,6 +340,15 @@ class RefinementState(Base):
     # ``apply_to_models`` writes values but not vary flags, so the free set has
     # to be carried alongside the models.
     free_paths: list[str] = Field(default_factory=list)
+    # Whether ``free_paths`` is a declaration (``set_vary``, a hold or tie edit,
+    # a stage) rather than "nothing declared yet", in which case the models'
+    # own ``vary`` flags are the free set.  A fact about the state, so it rides
+    # with it like ``ties`` and ``holds``: it cannot be read off the node's
+    # kind, since ``set_value``, ``edit_model``, ``set_variable`` and ``merge``
+    # snapshot the free set without declaring one.  A non-empty set is always a
+    # declaration; the flag only matters for an empty one.  Absent reads as
+    # "not declared", which is what every earlier document meant.
+    free_declared: bool = False
     two_theta_limits: tuple[float, float] | None = None
     reflections: list[ReflectionState] = Field(default_factory=list)
     # User constraints (WP-1070), path → the affine dependence declared for it.
@@ -291,6 +400,20 @@ class NodeMetrics(Base):
     cost_initial: float | None = None
     cost_final: float | None = None
     stderr: dict[str, float] = Field(default_factory=dict)  # physical esds by path
+    #: the phases whose own ``scale`` the stage held (``StageResult.held``,
+    #: WP-1958), by index.  A node keeps state, not the stage record, and
+    #: ``replay`` has no record to read the held set from: without this it
+    #: recounts lines at the end values and quotes a fraction for a scale the
+    #: stage held (#1103).  Written by ``Refinement._record`` from the stage
+    #: it commits; ``[]`` on every other kind of node and on one written
+    #: before the field, which replays by the recount as it always did.
+    held_scale_phases: list[int] = Field(default_factory=list)
+    #: ``StageResult.window_loss`` of the stage this node commits (WP-2047):
+    #: the gap above, measured at the answer as the share of the Bragg
+    #: intensity the frozen windows dropped.  Written by ``Refinement._record``;
+    #: ``None`` on every other kind of node, on a replay, and on one written
+    #: before the field.
+    window_loss: float | None = None
 
 
 class HistoryNode(Base):

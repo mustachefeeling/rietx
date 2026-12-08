@@ -89,9 +89,59 @@ References
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from ..lattice import direct_metric_tensor
+
+#: ``phases.i.atoms.j.moment.dof<k>``, the moment block's own DOF paths
+#: (``ParameterTable._collect_atom_moment`` names them).  ``dof0`` is the
+#: modulus and every higher one an angle.  It lives here because two layers
+#: read it: the runners that hold a flat direction (``refine``) and the
+#: solver's stationary-angle test (``optimize.least_squares``), which may not
+#: import ``refine``.
+MOMENT_DOF_PATH = re.compile(r"^phases\.\d+\.atoms\.\d+\.moment\.dof\d+$")
+
+#: A moment direction whose calculated-pattern response is this far below the
+#: modulus's measures nothing (WP-1327).  Two tests read it, and they ask two
+#: different questions.
+#:
+#: **The hold** (``refine._flat_moment_scan``) asks whether a direction is
+#: flat everywhere.  It turns the moment by ``refine.MOMENT_PROBE_ANGLE_RAD``
+#: each way and holds an angle only when neither turn moves the pattern by
+#: more than this fraction of what the same tip displacement of the modulus
+#: does.  A held angle leaves the stage.
+#:
+#: **The stationary-angle test** (``optimize.least_squares``, WP-1929) asks
+#: whether the first derivative vanishes where the fit stopped.  At a direction
+#: the symmetry fixes, the pattern is even in the angle.  The angle's column is
+#: zero there while its curvature is not.  The test moves the free angles, with
+#: everything else fixed, until every angle column is below this fraction of
+#: its sites' largest modulus column, and then decides by Δχ² whether the fit
+#: stopped at that direction.  An angle that passes stays free and keeps its value.
+#: Only its column leaves the covariance.
+#:
+#: **Measured, not chosen.**  On the cubic collinear test structure the
+#: orbit-averaged intensity is provably independent of the moment direction.
+#: There the two angle DOFs respond at ~1e-15 of the modulus's response to the
+#: finite rotation, which is roundoff.  On Cr₂WO₆ at 4 K under BNS 58.395 the
+#: in-plane angle *is* determined, and the same probe reads ~1e0.  The floor
+#: sits in the middle of the fifteen orders between the two.  The joint Newton
+#: step of the stationary test reaches 1.3e-12 or less at every stop of the
+#: two-site Pnma set, six orders inside it.
+#:
+#: Both tests exist because the package's other "measured nothing" mechanism
+#: (:meth:`ParameterTable.unmeasured_free`, through
+#: ``optimize.statistics.normal_covariance``) fires only on a column with **no
+#: gradient at all** (``d > 0.0``), and an analytically flat direction is not
+#: bitwise flat.  Widening that test to a relative one would change the esd of
+#: every fit in the package.  The stationary test is that widening restricted
+#: to the one parameterisation whose columns vanish by symmetry at a point the
+#: data determine.  It acts only on a fit with a free moment angle, and there
+#: it moves every esd correlated with that angle.  The hold changes only which
+#: angles a stage frees.
+MOMENT_DIRECTION_SUPPORT = 1e-6
 
 #: Parameter names of the moment DOFs, by subspace dimension.  Data rather
 #: than a formula because the *report* reads it: "the angle a powder cannot
@@ -163,7 +213,8 @@ def moment_frame(basis, cell) -> np.ndarray:
 #: along it, and for several of these groups that point is a fixed point of a
 #: residual point-group element the candidate's own magnetic group still
 #: carries (one negating the other frame rows while fixing the first) — the
-#: identical shape ``Stage.distortion_seed`` exists for on a whole-vector
+#: identical shape ``displacive_statement``'s seed
+#: (``representation.distortion.DISTORTION_SEED``) exists for on a whole-vector
 #: A = 0 (|F|² even in the amplitude vector, WP-1419), here on one DOF rather
 #: than the whole vector, and with the same fix: move it off the stationary
 #: point before the stage that frees it.  Small and nonzero, never tuned
@@ -179,8 +230,8 @@ def moment_frame(basis, cell) -> np.ndarray:
 #: (still strictly nonzero, so the stationary point is broken exactly the
 #: same way in every unit test of :func:`tilted_seed` itself) both entries
 #: recover exactly, identically to the untouched pre-fix code. 0.15 was the
-#: number this stage started with by analogy to ``distortion_seed``'s own
-#: docstring examples, not measured against this workflow's own multi-start
+#: number this stage started with by analogy to the fork's ``distortion_seed``
+#: docstring examples (a field that never reached ``main``), not measured against this workflow's own multi-start
 #: sweep before being shipped as a default — the mistake this note exists to
 #: name for whoever tunes it next.
 SEED_TILT = 0.02
@@ -398,11 +449,9 @@ def canonical_dofs(dofs) -> tuple[np.ndarray, np.ndarray]:
 def d_moment_d_dofs(frame, dofs) -> np.ndarray:
     """``(n, 3)`` — ∂(crystal-axis components)/∂DOF, analytic.
 
-    Not used by the forward model, which takes the whole-model finite-
-    difference column for a moment DOF under the ``_make_jacobian`` gate; it is
-    here so that a finite-difference check has something exact to be checked
-    *against*, and so the analytic branch, when it lands, has one authority for
-    the chain rule rather than a second derivation.
+    The one authority for this chain rule: the analytic moment column
+    (``scattering.d_magnetic_f2_d_dofs``, WP-1327) reads it, and so does the
+    check that holds it against finite differences.
     """
     e = np.asarray(frame, dtype=np.float64).reshape(-1, 3)
     n = len(e)
@@ -424,4 +473,36 @@ def d_moment_d_dofs(frame, dofs) -> np.ndarray:
             [mu * ct * cp, mu * ct * sp, -mu * st],
             [-mu * st * sp, mu * st * cp, 0.0],
         ])
+    return dc @ e
+
+
+def d2_moment_d_dofs(frame, dofs) -> np.ndarray:
+    """``(n, n, 3)`` — ∂²(crystal-axis components)/∂DOF_a∂DOF_b, analytic (WP-2068).
+
+    :func:`d_moment_d_dofs` one order further, for the stationary-angle test's
+    curvature block.  The coefficients on the frame are μ·(cos φ, sin φ) or
+    μ·(sin θ cos φ, sin θ sin φ, cos θ), so the modulus enters linearly
+    (∂²/∂μ² = 0) and each angle through one sine or cosine, whose second
+    derivative is minus itself.  Symmetric in its first two axes.
+    """
+    e = np.asarray(frame, dtype=np.float64).reshape(-1, 3)
+    n = len(e)
+    d = np.asarray(dofs, dtype=np.float64).reshape(-1)
+    if n == 0:
+        return np.zeros((0, 0, 3), dtype=np.float64)
+    mu = d[0]
+    dc = np.zeros((n, n, n), dtype=np.float64)
+    if n == 2:
+        phi = d[1]
+        cp, sp = np.cos(phi), np.sin(phi)
+        dc[0, 1] = dc[1, 0] = [-sp, cp]
+        dc[1, 1] = [-mu * cp, -mu * sp]
+    elif n == 3:
+        theta, phi = d[1], d[2]
+        st, ct, sp, cp = np.sin(theta), np.cos(theta), np.sin(phi), np.cos(phi)
+        dc[0, 1] = dc[1, 0] = [ct * cp, ct * sp, -st]
+        dc[0, 2] = dc[2, 0] = [-st * sp, st * cp, 0.0]
+        dc[1, 1] = [-mu * st * cp, -mu * st * sp, -mu * ct]
+        dc[1, 2] = dc[2, 1] = [-mu * ct * sp, mu * ct * cp, 0.0]
+        dc[2, 2] = [-mu * st * cp, -mu * st * sp, 0.0]
     return dc @ e

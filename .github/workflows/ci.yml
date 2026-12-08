@@ -9,19 +9,20 @@ name: CI
 #
 # What runs per push, and per PR once it is out of draft:
 #
-#   lint                          ruff over src/tests/examples, and on a PR
-#                                 the skill size limits against its base; the
-#                                 one job a draft PR runs (~40 s)
+#   lint                          ruff over src/tests/examples, the tutorials'
+#                                 format, Vale over the manual, and on a PR the skill size
+#                                 limits against its base; the one job a
+#                                 draft PR runs (~40 s)
 #   changes                       `scope`: docs when a PR changes only the
 #                                 planning set, else code; a push is code
 #   docs                          scope docs: the tests that read the planning
 #                                 set (the job says how that list was measured)
-#   fast py3.11 .. py3.14         scope code: the "not slow" suite across the
-#                                 support window (3.14 is claimed in the
-#                                 classifiers, so it gates like the rest)
-#   fast jax                      scope code: the same selection with
-#                                 [dev,jax], jit-compile bound, so the slowest
-#                                 job here (20-21 min, 2026-09-25)
+#   fast py3.11, py3.14  K/4      scope code: the "not slow" suite at both
+#                                 ends of the support window, each leg in
+#                                 four shards (below)
+#   fast jax                      scope code: the "not slow" cases that reach
+#                                 jax (tests/jax_cases.py), with [dev,jax]
+#                                 on 3.13, as one job (below)
 #   ci-ok                         whether the chosen suite passed; with lint,
 #                                 the one check branch protection requires
 #
@@ -56,13 +57,61 @@ name: CI
 # workflow_dispatch still run in full.  Measured on the PR that landed this
 # (#364): a draft run is lint plus two skipped jobs, and a skipped matrix does
 # not expand — it reports once, under the literal name `fast py${{
-# matrix.python }}`.  So the four per-version contexts exist only from the
+# matrix.python }}`.  So the per-shard contexts exist only from the
 # ready_for_review run onwards, which is the run that gates the merge anyway.
 # Since WP-1506 the guard sits on `changes` and `ci-ok`, and every job that
 # needs `changes` skips with it.
 #
 # The full suite (slow real-data acceptance included), macOS, Windows and
 # torch run in nightly.yml.
+#
+# `-n auto` is 2 workers here.  The 4-vCPU runner has 2 physical cores, and
+# xdist counts physical cores once psutil imports.  `-n logical` was measured
+# to buy nothing: four workers each ran at about half speed (WP-1547).
+#
+# Each Python leg runs as four shards.  `--shard K/4` (tests/shards.py) deals
+# whole files and whole xdist groups by the seconds in
+# tests/shard_times.json.  On main's six runs after WP-1547's tail cut, a
+# leg's fast suite took 15.5-31.2 min and a run waited 24-31 min for the
+# slowest of its five legs.  The middle Pythons left the per-push matrix: the
+# nightly runs the fast suite on 3.12 and 3.13.  So a break on a middle
+# version alone shows the next morning.
+#
+# Four shards since WP-2019.  Two shards made a run wait a median 25.0 min
+# for its slowest fast job over main's ten runs to 2026-11-01, against the
+# WP's bar of 15, and three made it 18.2 over the ten to 2026-11-02.  Even a
+# perfect three-way split of those ten runs' measured seconds gives a median
+# 14.7, on the bar, so a better record alone could not close the gap.  The
+# same seconds dealt into this record's four-shard split give a median 12.9
+# and a slowest run of 13.9 (the WP's 2026-11-02 3rd-session entry).  The
+# largest unit, test_examples.py, stays under a shard's share: 19.8 against
+# 22.6 worker-min on the newest leg's profile of the record from main run
+# 41407136163.  The shard count is `matrix.of`, and `matrix.shard` lists 1 to
+# it.  Each leg splits by the record's profile for its RIETX_DOCS value: one
+# split for both legs weighed the documentation at the newest leg's cost, so
+# on py3.11, which skips it, the shard holding it ran light.
+#
+# The jax job runs only the cases that reach jax (WP-2019): a jax parameter,
+# jax named in the test or in a fixture of it, or a module that skips without
+# jax, all read off the code by tests/jax_cases.py.  Until then it ran the
+# whole fast tier in two shards for the few files jax changes, and was a
+# run's slowest job (19.6 min on 2026-10-21).  What it no longer covers per
+# push is the rest of the fast tier on Python 3.13 and the [dev,jax]
+# dependency resolution.  Both run in nightly.yml: `full` installs [dev,jax]
+# on 3.13 and runs the whole suite, and `middle` runs the fast suite on 3.12
+# and 3.13.  So a break visible only there shows the next morning, as a middle
+# version's does.  The selection is derived, so the conftest guards it:
+# wherever jax does not import, a case that skips for want of jax outside the
+# selection fails, since no per-push leg would run it.
+#
+# Nine fast jobs a run, eight Python shards and the jax job.  Two runs at
+# once take 18 of the free plan's 20 concurrent jobs.  `changes` ends before
+# the fast jobs start and `ci-ok` starts after they end, and `lint` overlaps
+# them by under a minute (38 s on main run 41407136163).  So two pull-request
+# runs fit beside each other.  A push to main also starts pages.yml's `build`
+# job beside its fast jobs, so two main runs at once take all 20, and either
+# a third run or a gui.yml or kernels.yml job queues a job or more until a
+# slot frees.  A queued job is visible in `gh run list`.
 
 on:
   push:
@@ -93,6 +142,28 @@ jobs:
       - run: uv venv --python 3.13
       - run: uv pip install -e ".[dev]"
       - run: .venv/bin/python -m ruff check src tests examples
+      # the tutorials' layout, one argument a line at 79 columns (WP-2039,
+      # examples/tutorials/ruff.toml); the rest of the tree is not formatted
+      - run: .venv/bin/python -m ruff format --check examples/tutorials
+      - name: Vale over the manual and the tutorials
+        # The prose linter over docs/docs/ and the tutorials' markdown cells
+        # (WP-2039, extracted by `build.py --prose`) (WP-1982; rules and layers in
+        # .vale.ini).  An error-level alert fails the job, and a warning is
+        # printed for whoever edits the page; suggestions are left to a local
+        # run.  Here rather than in the suite because Vale is a Go binary, not
+        # a Python dependency: pinned by version and checksum, as the
+        # Microsoft package is by the URL `vale sync` reads.
+        env:
+          VALE: vale_3.24.0_Linux_64-bit.tar.gz
+          VALE_SHA256: 867534ddb678abca7f214bc4706ead0922bd5252ffe8035fc227013f66c8b214
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$VALE" "https://github.com/errata-ai/vale/releases/download/v3.24.0/$VALE"
+          echo "$VALE_SHA256  $RUNNER_TEMP/$VALE" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$VALE" -C "$RUNNER_TEMP" vale
+          "$RUNNER_TEMP/vale" sync
+          .venv/bin/python -c "import sys; sys.path.insert(0, 'docs'); import reference_pages; reference_pages.write_bodies()"
+          .venv/bin/python examples/tutorials/build.py --prose
+          "$RUNNER_TEMP/vale" --minAlertLevel=warning docs/docs examples/tutorials/_prose
       - name: Skill size limits
         # Here rather than in the suite because a draft runs this job alone,
         # and a WP branch lives as a draft: the author sees each capped file's
@@ -101,6 +172,37 @@ jobs:
         # HEAD^1 is the base, as in `changes`, hence fetch-depth 2.
         if: github.event_name == 'pull_request'
         run: .venv/bin/python -m tests.skill_caps
+      - name: Skill rows to re-read
+        # The public names, plan names, diagnostic codes and help keys this
+        # change touches, each with the skill rows that mention it, in the run
+        # summary.  It fails only on a removed name the skill still names
+        # (WP-1907).  Same base as the step above.
+        if: github.event_name == 'pull_request'
+        run: .venv/bin/python -m tests.skill_surface
+      - name: Audit table rows to judge
+        # Every row this change adds, renames, changes or deletes in the
+        # generality audit table, with its tier, in the run summary.  It is the
+        # item list `/pr-review` hands the `generality-review` judge.  It fails
+        # only on a name new to the table arriving at 'unaudited' (WP-2014).
+        # Same base as the steps above.  It runs after an earlier step fails
+        # too, since a ruff or skill-cap failure is no reason to withhold the
+        # judge's item list.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: .venv/bin/python -m tests.audit_delta
+      - name: Code-reference allowlist entries
+        # Each entry new against the base in tests/code_references.py's
+        # ALLOWLIST, printed as a warning.  An entry exempts a comment's
+        # citation from the check that it names live code, so it fails unless
+        # the change touches no other file (WP-2233).  Same base as above.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: .venv/bin/python -m tests.code_references --delta
+      - name: Rulebook size limits
+        # Every always-loaded rulebook's bytes against the budget in the
+        # base's tests/rulebook_limits.py, so a change cannot raise the limit
+        # it is measured against.  A raise prints a warning and fails unless
+        # it is a change of its own (WP-2233).  The ceiling is in the suite.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: .venv/bin/python -m tests.rulebook_limits
 
   changes:
     # Which suite this run needs, as `scope`: `docs` when every file the PR
@@ -124,7 +226,7 @@ jobs:
       - id: scope
         env:
           EVENT: ${{ github.event_name }}
-          PLANNING: '^(docs/(wp|milestones|releases)/|docs/(ROADMAP|DESIGN)\.md$|tests/test_docs_consistency\.py$)'
+          PLANNING: '^(docs/(wp|milestones|releases)/|docs/(ROADMAP|DESIGN|DESIGN-RULES)\.md$|tests/test_docs_consistency\.py$|\.claude/(agents|skills/(issue-review|pr-review|steward|wp-handover|wp-start))/|\.claude/settings\.json$|\.claude/hooks/(handover_owed|no_top_level_cd|session_start|worktree_create|worktree_only|worktree_remove|wp_claim)\.py$)'
         run: |
           scope=code
           if [ "$EVENT" = pull_request ]; then
@@ -147,6 +249,27 @@ jobs:
     # `git grep`, which only the Popen record showed.  A test that
     # reads the planning set from a new file joins this list, or a docs-only
     # PR skips it and the nightly finds it.
+    #
+    # The session machinery under .claude/ joined the planning set on
+    # 2026-10-06, measured the same way over one fast run on main 443c0c1a.
+    # Nothing opens the slash-command skills, the agent definition
+    # or settings.json except test_no_stale_name's `git grep`.  The hooks
+    # listed by name are imported or run only by test_workflow_hooks.  Three
+    # paths stay code.  test_session_usage imports session_usage.py.
+    # test_merge_replay runs wp_index.py as a script, which the audit hook
+    # cannot see (the interpreter loads a script without an audited open), so
+    # a text search over tests/ covered that gap.  skills/rietx/ is the
+    # shipped skill, read by test_skill_cli.  A new hook is code until it is
+    # listed.  Ten unrelated test files show an `os.listdir` of .claude/hooks
+    # itself.  That is the import system listing a sys.path entry
+    # test_workflow_hooks added in the same worker, not a read.
+    #
+    # WP-1981's manual Reference tab builds its roadmap page from ROADMAP.md
+    # (docs/reference_pages.py), so test_reference_pages reads it, and so does
+    # test_manual's page-contract check, which renders the generated bodies.
+    #
+    # test_closed_wp_writes reads .claude/skills/wp-handover/SKILL.md, to check that
+    # the handover step that runs closed_wp_writes.py is still there (WP-1994).
     needs: changes
     if: needs.changes.outputs.scope == 'docs'
     runs-on: ubuntu-latest
@@ -164,9 +287,11 @@ jobs:
           .venv/bin/python -m pytest -n auto --dist loadgroup -m "not slow"
           tests/test_docs_consistency.py tests/test_workflow_hooks.py
           tests/test_no_stale_name.py tests/test_portability.py
+          tests/test_reference_pages.py tests/test_manual.py
+          tests/test_closed_wp_writes.py
 
   fast:
-    name: fast py${{ matrix.python }}
+    name: fast py${{ matrix.python }} ${{ matrix.shard }}/${{ matrix.of }}
     needs: changes
     if: needs.changes.outputs.scope == 'code'
     runs-on: ubuntu-latest
@@ -174,7 +299,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        # the oldest and newest Python of the support window.  The nightly
+        # runs the fast suite on 3.12 and 3.13.
+        python: ["3.11", "3.14"]
+        shard: [1, 2, 3, 4]
+        # the shard count, one value: the job name and --shard read it
+        of: [4]
+        # the newest leg executes the documentation, in whichever shard holds
+        # each part.  Dropping its version from `python` above makes this a
+        # job of its own with no shard, and `--shard` then fails it: move
+        # the entry to the new newest version instead.
+        include:
+          - python: "3.14"
+            docs: run
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -184,22 +321,36 @@ jobs:
       - run: uv venv --python ${{ matrix.python }}
       - run: uv pip install -e ".[dev]"
       - name: Record the environment
-        run: .venv/bin/python -c "import sys, numpy, scipy; print(sys.version); print('numpy', numpy.__version__, 'scipy', scipy.__version__)"
+        run: .venv/bin/python -m tests.record_environment
       - name: Fast suite
         # --dist loadgroup is not optional: it honours the xdist_group marks
         # that pin a shared expensive fixture to one worker.  Plain --dist load
-        # still passes, but silently refits.  The junit file carries each
-        # test's setup, call and teardown time, uploaded below: the numbers the
-        # next cut to this job's time is chosen from (tests/CLAUDE.md § Budgets
-        # in tests).
+        # still passes, but silently refits.  --shard deals whole files and
+        # whole xdist groups by tests/shard_times.json.  The junit file carries
+        # each test's setup, call and teardown time, uploaded below: the
+        # numbers the next cut to this job's time is chosen from, and the
+        # record's refresh (tests/CLAUDE.md § Budgets in tests).  The
+        # documentation (tutorial notebooks, guide scripts, manual builds)
+        # executes on the newest Python alone (tests/documentation.py says
+        # what that trades).  faulthandler_timeout makes a case still running
+        # after 10 min print every thread's stack, its own file and line
+        # included, and leaves it running: the cap above stays the runaway
+        # guard.  Without it a case that never ends shows as `[ 99%]` and then
+        # silence until the cap kills the workers, which names nothing (#1249,
+        # WP-2065).  600 s is 4-10x the slowest passing case of each leg,
+        # 63-152 s on main run 41045940948 once the two P -1 rows of
+        # tests/test_subgroups.py left the fast tier.
+        env:
+          RIETX_DOCS: ${{ matrix.docs || 'skip' }}
         run: >-
           .venv/bin/python -m pytest -n auto --dist loadgroup -m "not slow"
+          --shard ${{ matrix.shard }}/${{ matrix.of }} -o faulthandler_timeout=600
           --junitxml=junit.xml -o junit_duration_report=total
       - name: Upload per-test timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: junit-py${{ matrix.python }}
+          name: junit-py${{ matrix.python }}-${{ matrix.shard }}
           path: junit.xml
           if-no-files-found: warn
           retention-days: 30
@@ -218,12 +369,20 @@ jobs:
           cache-dependency-glob: pyproject.toml
       - run: uv venv --python 3.13
       - run: uv pip install -e ".[dev,jax]"
-      - name: Fast suite with jax installed
+      - name: Record the environment
+        run: .venv/bin/python -m tests.record_environment
+      - name: The fast cases that reach jax
+        # --jax-cases keeps them (tests/jax_cases.py; the header says what the
+        # rest of the tier runs on instead).  Unsharded, being a few minutes of
+        # cases, so tests/shard_times.json keeps no jax profile.  None of them
+        # executes the documentation, so the job sets no RIETX_DOCS.
         # jit-compile bound; an actions/cache of tests/.jax_cache was measured
         # not to help (8:18 warm against 8:12 cold — weekly.yml's note, kept
         # with the job it explains), so there is no cache step.
+        # faulthandler_timeout as in the fast job.
         run: >-
           .venv/bin/python -m pytest -n auto --dist loadgroup -m "not slow"
+          --jax-cases -o faulthandler_timeout=600
           --junitxml=junit.xml -o junit_duration_report=total
       - name: Upload per-test timings
         if: always()

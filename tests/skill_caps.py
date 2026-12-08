@@ -132,8 +132,25 @@ REFERENCE_BUDGET_BYTES = REFERENCE_MAX_BYTES - REFERENCE_GAP_BYTES
 #: writer can name the ion it wrote as its neutral atom.  Merged, the file is
 #: 39 698 B, and the ceiling is 300 B under the 40 kB truncation, so the next
 #: raise is the split.  A technique split (`api-magnetic.md`) is the
-#: alternative, and the maintainer's call.
-API_INDEX_MAX_BYTES = 39_700
+#: alternative, and the maintainer's call.  39 700 → 39 800 (WP-1930) anyway:
+#: `StageResult.seeded` and `.floor_unseeded` add 85 B to a file at 39 699 B,
+#: and the split is queued as WP-1920 rather than this WP's to make.  200 B
+#: now stand between the ceiling and the truncation.
+#:
+#: **The split happened** (WP-1920, 2026-10-11), and the ceiling went back
+#: down: 39 800 → 39 000, one number for every generated index.  The readers
+#: and writers for another program's file went to `api-io.md`, a shape the
+#: body's routing table already named, taking `api.md` from 39 789 to
+#: 33 292 B (issue #808's prototype, rebased).  The criterion is the shape, as
+#: for `diagnostics.md`'s splits above, never a byte count
+#: (`make_api_index.py`'s docstring has the options declined).  The 1 kB margin
+#: is the one `api.md` started from, so the next cap hit forces a split 1 kB
+#: before the truncation, never 200 B.  One number, so a pull request that
+#: creates an `api-<shape>.md` edits no list.  `api.md` grew 2 719 B in the
+#: 16 days to 2026-10-07, all but 151 B of it in the everyday types that
+#: stayed, so the 5 708 B of room is about a month.  The next seam is a shape
+#: too: series, history and projects, 3.3 kB, routed by §9 and §9b.
+API_INDEX_MAX_BYTES = 39_000
 
 
 @dataclass(frozen=True)
@@ -204,6 +221,16 @@ def text_at(rev: str, cap: Cap) -> str | None:
 
 def rev_exists(rev: str) -> bool:
     return _git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").returncode == 0
+
+
+def changed_files(rev: str) -> set[str]:
+    """Every path the working tree changes against ``rev``, both sides of a
+    rename (WP-2233: a raise or an exemption must be a change of its own)."""
+    out = _git("diff", "--name-only", "--no-renames", rev)
+    if out.returncode != 0:
+        # an empty set would read as "touches nothing else" and pass
+        raise RuntimeError(f"git diff against {rev} failed: {out.stderr.strip()}")
+    return set(out.stdout.split())
 
 
 @dataclass(frozen=True)

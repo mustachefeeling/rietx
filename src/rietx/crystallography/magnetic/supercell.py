@@ -96,12 +96,14 @@ from fractions import Fraction
 
 import numpy as np
 
+from ..._nearmiss import check_choice
 from ...schemas.common import Diagnostic, Parameter
 from ...schemas.structure import (
     Atom,
     Cell,
     MagneticSymmetry,
     Moment,
+    ParentCell,
     Phase,
 )
 from ..symmetry import (
@@ -115,7 +117,7 @@ from ..symmetry import (
 )
 from . import isotropy as _isotropy
 from .moments import tilted_seed
-from .operators import MagneticGroup, format_transform
+from .operators import LatticeNotPreserved, MagneticGroup, format_transform
 from .scattering import check_group_is_structure_symmetry
 
 __all__ = [
@@ -225,9 +227,10 @@ def child_basis(space_group, k) -> tuple[tuple[Fraction, ...], ...]:
     lattice has other primitive bases, and in some of them a mm2/4mm child is
     conventional where here it is not.  This rung does not choose between
     them: the pivot is the first ε = −1 vector, and a child whose group then
-    has no expressible metric is refused by :func:`magnetic_supercell` with
-    :func:`_unnamed_child`'s full text rather than restated in a cell picked
-    for it.
+    has no metric a tie or a fixed angle can state gets its cell through the
+    parent's (``Phase.parent_cell``, WP-1419) rather than a cell picked for it;
+    with ``parent_cell=False`` it is refused with :func:`_unnamed_child`'s
+    full text.
     """
     sg = _isotropy._irreps._resolve(space_group)
     kk = _isotropy.as_kvector(k)
@@ -289,22 +292,14 @@ def _child_cell_parameters(parent_cell, basis) -> tuple[float, ...]:
     γ is not 120 is a cell whose space-group constraint the refinement has to
     re-impose.  The snap is at 1e-12 on the cosine, far below any physical
     departure and far above the rounding it removes.
-    """
-    from ..adp import direct_metric_tensor
 
-    p = _matrix_of(basis)
-    g = p.T @ np.asarray(direct_metric_tensor(*parent_cell),
-                         dtype=np.float64) @ p
-    lengths = np.sqrt(np.diag(g))
-    angles = []
-    for i, j in ((1, 2), (0, 2), (0, 1)):
-        cosine = float(g[i, j] / (lengths[i] * lengths[j]))
-        for exact in (0.0, 0.5, -0.5):
-            if abs(cosine - exact) <= 1e-12:
-                cosine = exact
-                break
-        angles.append(float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))))
-    return (float(lengths[0]), float(lengths[1]), float(lengths[2]), *angles)
+    The arithmetic is ``crystallography.metric``'s, which a ``parent_cell``
+    child's derived cell also runs (WP-1419), so the two agree to the bit with
+    every strain at zero.
+    """
+    from ..metric import cell_from_metric, child_metric
+
+    return cell_from_metric(child_metric(parent_cell, _matrix_of(basis)))
 
 
 # ---------------------------------------------------------------------------
@@ -469,6 +464,10 @@ class ChildGroup:
     cosets: tuple
     operations: tuple[str, ...] | None
     reason: str
+    #: the list's cell is not conventional for its own point group, so its
+    #: metric is stated through the parent's cell (``Phase.parent_cell``,
+    #: WP-1419) rather than read off a tabulated type
+    parent_metric: bool = False
 
     @property
     def group(self):
@@ -497,7 +496,8 @@ def _child_triplets(group: MagneticGroup) -> tuple[str, ...]:
 
 
 def _unnamed_child(group: MagneticGroup, head: str, transform: str,
-                   detail: str) -> ChildGroup:
+                   detail: str, *, nuclear_group: str = "parent",
+                   parent_metric: bool = False) -> ChildGroup:
     """A :class:`ChildGroup` stated as its operation list — or the old refusal.
 
     **One thing an operation list cannot supply by itself: the cell metric
@@ -508,12 +508,24 @@ def _unnamed_child(group: MagneticGroup, head: str, transform: str,
     (:attr:`~rietx.crystallography.symmetry.OperatorGroup.closest_type`).
     That orientation lookup fails for a child cell whose axes are not
     conventional for its own point group (a c- or n-glide group doubled along
-    the glide's own translation), and there this function
-    still refuses: deriving the constraints straight from the rotation set is
-    the distortion-mode track's (WP-1419), not this rung's.  Refusing there is
-    the right call on this tree: building the phase anyway would move the
-    failure from this function to the first compile, where the message would
-    be about a crystal system rather than about a cell transform.
+    the glide's own translation, a C-centred type in a primitive doubled
+    cell).  There the metric comes from the **parent** instead (WP-1419): with
+    ``parent_metric`` the child is returned flagged, and
+    :func:`magnetic_supercell` states its cell as the parent's carried through
+    the transform plus the Γ strains the list allows (``Phase.parent_cell``,
+    ``crystallography.metric``), which needs no crystal system of the child at
+    all.  Without it (a parent with no symbol to carry, so no parent cell
+    constraints either) this still refuses: building the phase anyway would
+    move the failure from this function to the first compile, where the
+    message would be about a crystal system rather than about a cell
+    transform.
+
+    ``nuclear_group`` is the branch of :func:`magnetic_supercell` that asked,
+    and the refusal names it (issue #612): under ``"parent"`` the operation
+    list is the parent's space group carried into the child cell, and the
+    remedy is the other branch; under ``"magnetic"`` it is the magnetic group's
+    own nuclear part, which *is* the other branch, and what is missing is a
+    child cell whose axes are conventional for that group.
     """
     triplets = _child_triplets(group)
     label = unnamed_label(head, f"unnamed in {transform.split(';')[0]}")
@@ -522,6 +534,37 @@ def _unnamed_child(group: MagneticGroup, head: str, transform: str,
         closest = probe.closest_type.xhm()
         cell_constraints(probe)
     except ValueError as exc:
+        if parent_metric:
+            return ChildGroup(
+                named=False, symbol=head, label=label,
+                cosets=((Fraction(0), Fraction(0), Fraction(0)),
+                        *_cosets_of_the_operation_list(group)),
+                operations=triplets, parent_metric=True,
+                reason=_unnamed_reason(
+                    detail, triplets, label,
+                    "the parent's cell carried through the transform, plus "
+                    "the Γ strains this group allows and the parent's does "
+                    "not (Phase.parent_cell), because no tabulated group has "
+                    "this list's point group with this cell's axes"))
+        if nuclear_group == "magnetic":
+            raise ValueError(
+                f"magnetic_supercell(nuclear_group='magnetic'): the child cell "
+                f"{transform!r} carries the magnetic group's own nuclear part "
+                f"to an operation list that no Hermann-Mauguin symbol "
+                f"reproduces in that cell — {detail}. A phase can carry its "
+                f"own operation list (Phase.symmetry_operations), but not "
+                f"here: the list's point group and lattice name no tabulated "
+                f"group with this cell's axes ({exc}), so the cell's metric "
+                f"constraints are undefined. The group is not the problem; "
+                f"the cell is: this builder states the child in "
+                f"child_basis's cell, and choosing one whose axes are "
+                f"conventional for the magnetic group's nuclear part is the "
+                f"child-cell route, which it does not have yet (issue #612). "
+                f"Until then, restate the structure by hand in such a cell "
+                f"(group= with its transform=), or state its cell through the "
+                f"parent's (parent_cell left unset or True), which needs the "
+                f"parent's group named rather than listed."
+            ) from exc
         raise ValueError(
             f"magnetic_supercell(): the child cell {transform!r} carries the "
             f"parent's space group to an operation list that no "
@@ -537,8 +580,10 @@ def _unnamed_child(group: MagneticGroup, head: str, transform: str,
             f"phase built on it would get the wrong site orbits and the wrong "
             f"systematic absences from a cell nothing constrains. State this "
             f"structure in the magnetic group's nuclear part "
-            f"(nuclear_group='magnetic'), or restate it by hand in a cell "
-            f"whose axes are conventional for the child point group."
+            f"(nuclear_group='magnetic'), restate it by hand in a cell "
+            f"whose axes are conventional for the child point group, or state "
+            f"its cell through the parent's (parent_cell left unset or True), "
+            f"which needs the parent's group named rather than listed."
         ) from exc
     constraint_source = (f"the closest standard type by point group and "
                          f"lattice ({closest!r})")
@@ -547,22 +592,21 @@ def _unnamed_child(group: MagneticGroup, head: str, transform: str,
         cosets=((Fraction(0), Fraction(0), Fraction(0)),
                 *_cosets_of_the_operation_list(group)),
         operations=triplets,
-        reason=(
-            f"{detail}. That happens when a parent operation's translation "
-            f"along the doubled axis is a half, which becomes a quarter in the "
-            f"child cell and appears in no standard operation list. The child "
-            f"phase therefore carries its own {len(triplets)} symmetry "
-            f"operations ({', '.join(triplets)}) and its space_group is the "
-            f"label {label!r} — the site orbits, the site multiplicities and "
-            f"the systematic absences all come from the operation list, and "
-            f"the cell's metric constraints from {constraint_source}, so "
-            f"nothing is guessed from the label. What is *not* available for "
-            f"such a group is a Wyckoff letter and a setting-comparison "
-            f"warning, both of which are properties of a tabulated setting"))
+        reason=_unnamed_reason(detail, triplets, label, constraint_source))
+
+
+def _unnamed_reason(detail: str, triplets, label: str, constraint_source: str) -> str:
+    """``CHILD_GROUP_UNNAMED``'s text: why the list, and where the metric comes from."""
+    return (
+        f"{detail}. The child phase therefore carries its own "
+        f"{len(triplets)} symmetry operations ({', '.join(triplets)}) "
+        f"under the label {label!r}. Its cell's metric constraints come "
+        f"from {constraint_source}.")
 
 
 def resolve_child_group(group: MagneticGroup, symbol: str | None,
-                        transform: str) -> ChildGroup:
+                        transform: str, *, nuclear_group: str = "parent",
+                        parent_metric: bool = False) -> ChildGroup:
     """The child's nuclear group as a symbol if one generates it, else as a list.
 
     **What this used to do, and why it changed.**  A parent operation carrying
@@ -583,6 +627,9 @@ def resolve_child_group(group: MagneticGroup, symbol: str | None,
     check is the same set comparison it always was, and the *named* branch
     returns exactly what it returned before.  What changes is the unnamed
     branch, which now states the group instead of refusing to.
+
+    ``nuclear_group`` is :func:`magnetic_supercell`'s branch, passed through so
+    a refusal names the group it was handed (issue #612).
     """
     nuclear = _nuclear_operations(group)
     tried: list[str] = []
@@ -601,7 +648,8 @@ def resolve_child_group(group: MagneticGroup, symbol: str | None,
             group, head, transform,
             "spglib identifies no nuclear space-group *type* for this "
             "operation list at all, so the setting is not one its tables "
-            "recognise")
+            "recognise", nuclear_group=nuclear_group,
+            parent_metric=parent_metric)
     # **Every setting of the identified type, not only its standard one.**
     # spglib identifies a *type*; which of its axis settings the child cell is
     # in is a separate fact, and the child cell's axes are whatever the
@@ -635,7 +683,8 @@ def resolve_child_group(group: MagneticGroup, symbol: str | None,
                   f"operation list, which is the same fact one step earlier")
     return _unnamed_child(
         group, symbol, transform,
-        f"spglib identifies the child's nuclear group as {symbol!r}, {detail}")
+        f"spglib identifies the child's nuclear group as {symbol!r}, {detail}",
+        nuclear_group=nuclear_group, parent_metric=parent_metric)
 
 
 def _cosets_of_the_operation_list(group: MagneticGroup
@@ -684,8 +733,9 @@ def _sign_consistent_operations(cand, m_matrix, ops, *, tol: float = 1e-6
     ``cand`` is one of :mod:`.isotropy`'s ``MagneticCandidate`` objects
     (``kind="displacive"`` or ``"magnetic"`` — the test is the same shape for
     either; the axial-vs-polar distinction is already baked into
-    ``cand.configurations`` by :func:`~.isotropy.order_parameter_space`, so
-    this function never itself decides which action a component takes).
+    ``cand.configurations`` by
+    :func:`~rietx.crystallography.representation.order_parameter.order_parameter_space`,
+    so this function never itself decides which action a component takes).
     ``m_matrix`` carries ``cand.positions``/``cand.configurations`` from the
     candidate's own cell into the cell ``ops`` is expressed in; one matrix
     carries both, because a mode vector is contravariant.
@@ -770,9 +820,23 @@ def lattice_cosets(basis) -> tuple[tuple[int, int, int], ...]:
     Enumerated by class rather than by a fundamental-domain test, so a transform
     with negative entries — which is what a database setting routinely gives,
     to keep a frame right-handed — is handled without a sign convention.
+
+    **|det P| must be a whole number**, and a fraction is refused by name
+    (issue #612).  A primitive cell of the magnetic lattice of a centred parent
+    can hold fewer lattice points than the parent's conventional cell (F m -3 m
+    at k = (½, ½, ½): |det P| = ½), and then there is no ℤ³/L_child to
+    enumerate — the old ``round`` made the count 0, the list empty, and the
+    child phase failed later as "has no atoms".
     """
     inverse = _isotropy._fraction_inverse(basis)
-    want = int(round(abs(np.linalg.det(_matrix_of(basis)))))
+    det = _exact_det(basis)
+    if det == 0 or det.denominator != 1:
+        raise ValueError(
+            f"lattice_cosets(): the child cell {_transform_string(basis)!r} has "
+            f"|det P| = {det}, which is not a whole number of conventional "
+            f"parent cells, so the integer lattice modulo the child lattice is "
+            f"not a set of cosets this function can list")
+    want = int(det)
     seen: dict[tuple[int, ...], tuple[int, int, int]] = {}
     span = 1
     while len(seen) < want and span <= 8:
@@ -793,6 +857,14 @@ def lattice_cosets(basis) -> tuple[tuple[int, int, int], ...]:
             f"lattice_supercell(): found {len(seen)} integer lattice cosets of "
             f"the child lattice where |det P| = {want} demands that many")
     return tuple(seen.values())
+
+
+def _exact_det(basis) -> Fraction:
+    """|det P| as an exact rational."""
+    m = [[Fraction(v) for v in row] for row in basis]
+    return abs(m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+               - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+               + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
 
 
 def _child_positions(parent_phase, basis, shift, cosets):
@@ -900,9 +972,9 @@ def _seed_moments(group: MagneticGroup, positions, ions, magnitude: float,
     tilted_seed` (WP-1418 stage (b)) rather than the whole magnitude on the
     allowed basis's first row alone: a rank ≥ 2 basis (a multi-copy irrep or a
     general/kernel direction) used to leave every other DOF starting at a
-    stationary point of χ², the same shape ``Stage.distortion_seed`` exists
-    to fix for a whole amplitude vector at A = 0 — see that function's
-    docstring.
+    stationary point of χ², the same shape ``displacive_statement``'s seed
+    (``representation.distortion.DISTORTION_SEED``) fixes for a whole
+    amplitude vector at A = 0 — see that function's docstring.
 
     cell is the **child** cell, and it is not optional: crystal-axis
     components are on unit vectors along the cell axes, so their modulus is
@@ -1065,6 +1137,12 @@ def _refuse_a_contradicting_bns_number(group: MagneticGroup,
 # ---------------------------------------------------------------------------
 # the statement
 # ---------------------------------------------------------------------------
+#: what ``nuclear_group`` may name in :func:`magnetic_supercell` and
+#: ``solve_magnetic``: the parent's space group, or the magnetic group's own
+#: nuclear part
+SUPERCELL_NUCLEAR_GROUPS = ("parent", "magnetic")
+
+
 def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
                        transform: str | None = None, k=None,
                        bns_number: str | None = None,
@@ -1072,7 +1150,8 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
                        ion: str | dict[str, str] | None = None,
                        g: float | dict[str, float] | None = None,
                        magnitude: float = 1.0,
-                       vary: bool = True, name: str | None = None
+                       vary: bool = True, name: str | None = None,
+                       parent_cell: bool | None = None
                        ) -> SupercellStatement:
     r"""The nuclear phase of ``parent`` restated in the magnetic cell of a k.
 
@@ -1138,7 +1217,9 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
     factor: every atom of the child cell is listed explicitly, so |F_N|² is the
     parent's to the last bit (``tests/test_magnetic_supercell.py``).
 
-    ``magnetic_species`` is the species (or atom labels) that carry a moment;
+    ``magnetic_species`` is the species (or atom labels) that carry a moment,
+    and it is required for a magnetic statement: left ``None`` the call is
+    refused (a displacive candidate carries no moment and needs none);
     ``ion`` the magnetic form-factor key, either one string for all of them or
     a mapping from species to key.  ``g`` is that ion's Landé factor, mirroring
     ``ion``'s shape — one float for every moment, or a mapping keyed by the
@@ -1147,10 +1228,28 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
     every call before this parameter grew a mapping form.  ``magnitude`` is
     the seed modulus in μ_B — a seed, not a claim.
 
+    ``parent_cell`` chooses how the child's **cell** is stated (WP-1419).
+    ``None`` (the default) gives its own six parameters, constrained by the
+    child group, wherever that group names a tabulated type in the child's
+    axes, and otherwise ``Phase.parent_cell``: the parent's cell carried
+    through the transform plus the Γ strains the child group allows, held at
+    zero.  That is how a child whose axes are not conventional for its own
+    point group (a C-centred type in a primitive doubled cell) is stated at all,
+    where it used to be refused.  ``True`` states every child that way, the
+    convention of mode-amplitude refinement (the parent's cell refined, the
+    child's derived, a strain freed only where the data show one); ``False``
+    never does, and refuses the children that need it, as before.
+
     Every number in the returned phase is derived; nothing is copied from a
     published structure.  The parent's cell, coordinates, occupancies and
     displacement parameters come through unchanged, and the cell parameters are
-    the parent's carried through P.
+    the parent's carried through P.  The **scale** is the parent's divided by
+    |det P|²: the child cell holds the parent's atoms |det P| times, so every
+    parent reflection's F is |det P| times larger in it (the first control in
+    ``tests/test_magnetic_supercell.py``), and a scale carried unchanged would
+    restate a converged nuclear fit |det P|² times too strong.  Divided, the
+    restated phase with its moments at zero computes the parent's pattern, and
+    its weight fraction is unchanged, since Z·M·V grows by the same |det P|².
     """
     if (candidate is None) == (group is None):
         raise ValueError(
@@ -1161,16 +1260,28 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
             "2k in the reciprocal lattice (candidates' scope); the explicit route "
             "takes the cell from the transform and has no such fence, because "
             "a child lattice exists for every commensurate k.")
-    if nuclear_group not in ("parent", "magnetic"):
-        raise ValueError(
-            f"magnetic_supercell(): nuclear_group={nuclear_group!r} is not one "
-            f"of 'parent' or 'magnetic'.")
+    check_choice("nuclear_group", nuclear_group, SUPERCELL_NUCLEAR_GROUPS)
     if group is not None and transform is None:
         raise ValueError(
             "magnetic_supercell(): an explicit group needs its transform. The "
             "operator list alone does not say which cell it is written in, and "
             "guessing would put the parent's atoms in the wrong cell with no "
             "sign that anything was wrong.")
+    if magnetic_species is None and getattr(candidate, "kind",
+                                            "magnetic") != "displacive":
+        # A magnetic group over a structure with no moment anywhere is not the
+        # statement any caller asked for, and nothing downstream says so: the
+        # phase compiles, its magnetic term is zero, and a fit has no moment
+        # to free.  The package cannot pick the magnetic species itself — the
+        # same element can be magnetic in one compound and not in another —
+        # so the call is refused here, where the missing argument is named.
+        # A displacive candidate carries no moment by design and is not refused.
+        raise ValueError(
+            "magnetic_supercell(): no magnetic_species was given, so no site "
+            "of the child phase would carry a moment and the magnetic group "
+            "would decorate a structure with none. Name the species or atom "
+            "labels that carry the moment and their form-factor ion, e.g. "
+            "magnetic_species='Fe', ion='Fe3+'.")
     if any(a.aniso is not None for a in parent.atoms):
         raise ValueError(
             "magnetic_supercell(): an anisotropic displacement block is "
@@ -1215,9 +1326,8 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
         transform = format_transform([list(row) for row in basis], origin)
     _refuse_a_contradicting_bns_number(group, bns_number)
     p_child = [[Fraction(v) for v in row] for row in basis]
-    cosets = lattice_cosets(basis)
-    parent_cell = parent.cell.lengths_angles()
-    child_cell = _child_cell_parameters(parent_cell, basis)
+    parent_values = parent.cell.lengths_angles()
+    child_cell = _child_cell_parameters(parent_values, basis)
 
     # The child's **nuclear** space group is the *parent's*, carried through the
     # same transform — not the magnetic candidate's, whose nuclear part is
@@ -1237,9 +1347,37 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
         # for some shifts and an orbit the child cannot hold for the rest.
         p_inverse = _isotropy._exact_inverse(p_child)
         child_origin = tuple(-v for v in _mat_vec(p_inverse, origin))
-        nuclear = _nuclear_group_of(
-            parent.space_group, parent.symmetry_operations).transformed(
-            format_transform(p_inverse, child_origin))
+        try:
+            nuclear = _nuclear_group_of(
+                parent.space_group, parent.symmetry_operations).transformed(
+                format_transform(p_inverse, child_origin))
+        except ValueError as exc:
+            # ``transformed`` speaks of the inverse map it was handed and of
+            # "this group"; the caller asked for the child cell and the
+            # parent's group, so say that (issue #612).  Its text stays in the
+            # message: ``strategy.magnetic._supercell`` keys its fallback on it.
+            # It raises two refusals and only one is a k lowering the class
+            # (#787): the other says the child cell's axes are not lattice
+            # vectors of the parent, which a user-supplied ``transform=`` with
+            # no k reaches, and blaming k there points at the wrong input.
+            head = (f"magnetic_supercell(nuclear_group='parent'): the parent's "
+                    f"space group {parent.space_group!r} is not a group of the "
+                    f"child cell {transform!r} ({exc}). ")
+            if isinstance(exc, LatticeNotPreserved):
+                raise ValueError(
+                    head + "The child lattice is not invariant under every "
+                    "operation of the parent's point group, which is what a k "
+                    "that lowers the crystal class does, so the parent's group "
+                    "cannot be the child's nuclear group. "
+                    "nuclear_group='magnetic' is the branch for such a k: it "
+                    "states the child under the magnetic group's own nuclear "
+                    "part.") from exc
+            raise ValueError(
+                head + "The child cell's axes are not all lattice vectors of "
+                "the parent's lattice, so it is not a supercell of the parent "
+                "cell; that is a property of the transform, not of k. Check "
+                "the transform: each axis of the child cell has to be an "
+                "integer combination of the parent's a, b, c.") from exc
     else:
         nuclear = _colourless(group)
         # **The little-group sign.**  A commensurate k != 0 little group is
@@ -1270,6 +1408,9 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
     # a 1/7 does not survive.  An origin shift is free to put one there, so it
     # is refused by name rather than left to surface as an orbit that "does
     # not fit" the child cell.
+    _refuse_a_child_cell_smaller_than_the_parents(basis, transform, parent, k,
+                                                  nuclear_group)
+    cosets = lattice_cosets(basis)
     off_grid = sorted({str(v) for op in nuclear.all_operations()
                        for v in op.translation if 24 % Fraction(v).denominator})
     if off_grid:
@@ -1279,27 +1420,37 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
             f"of 1/24; symmetry operations are carried at that resolution "
             f"(gemmi's), so this origin cannot be stated. Choose an origin "
             f"shift in multiples of 1/24 — every tabulated origin choice is one")
-    lattice = _child_lattice(parent_cell, basis)
+    lattice = _child_lattice(parent_values, basis)
     # ``None`` when spglib will not even name the *type* — no longer a refusal:
     # the type is the leading half of a label and the operation list is the
     # group either way, so what used to stop the statement now only shortens
     # its label (#448).
     symbol = _identify_child_space_group(nuclear, lattice)
-    child_group = resolve_child_group(nuclear, symbol, transform)
+    if parent_cell and parent.symmetry_operations is not None:
+        raise ValueError(
+            "magnetic_supercell(parent_cell=True): the parent states its group "
+            "as an operation list, so it has no tabulated setting whose cell "
+            "constraints its own cell could refine under. Name the parent's "
+            "group, or leave parent_cell unset.")
+    child_group = resolve_child_group(
+        nuclear, symbol, transform, nuclear_group=nuclear_group,
+        parent_metric=(parent.symmetry_operations is None
+                       and parent_cell is not False))
     symbol = child_group.label
     diagnostics: tuple[Diagnostic, ...] = ()
     if not child_group.named:
+        reason = child_group.reason
+        if parent_cell and not child_group.parent_metric:
+            reason += (". With parent_cell=True the cell is stated through the "
+                       "parent's instead (Phase.parent_cell)")
         diagnostics = (Diagnostic(
             level="info", code="CHILD_GROUP_UNNAMED",
             where=["space_group"],
-            message=f"magnetic_supercell(): {child_group.reason}",
+            message=f"magnetic_supercell(): {reason}",
             suggestion=(
-                "nothing to fix — the statement is complete. Quote the child "
-                "group as its operation list (or as the closest type with the "
-                "cell beside it), not as the bracketed label's leading symbol, "
-                "which names a different group. If a published assignment for "
-                "this superstructure names a symbol, it is naming the type in "
-                "another cell: check the transform before comparing"),
+                "Quote the child group as its operation list, or as the "
+                "closest type with the cell beside it. Check the transform "
+                "before comparing it with a published symbol."),
         ),)
 
     entries = _child_positions(parent, basis, origin, cosets)
@@ -1363,7 +1514,15 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
             setting=None,
             propagation_vector_parent=(None if k is None
                                        else tuple(str(c) for c in k))),
-        scale=Parameter(value=parent.scale.value),
+        # |det P|² is |F_child / F_parent|² on every parent reflection (the
+        # docstring's scale sentence), so this is the parent's intensity scale
+        # restated, not a seed
+        scale=Parameter(value=parent.scale.value / len(cosets) ** 2),
+        # the declaration, not a hold: the child's table derives which DOF
+        # fixes the child group's origin (WP-1912)
+        floating_origin=parent.floating_origin,
+        parent_cell=(_parent_cell(parent, transform, child_group.group)
+                     if child_group.parent_metric or parent_cell else None),
     )
     # the builder's own statement is judged here, once; a refined copy of it
     # is not (``check_group_is_structure_symmetry``)
@@ -1374,6 +1533,66 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
         group=group, site_map=tuple(site_map),
         k=None if k is None else tuple(str(c) for c in k),
         child_group_named=child_group.named, diagnostics=diagnostics)
+
+
+def _parent_cell(parent: Phase, transform: str, child_group) -> ParentCell:
+    """The child's cell as its parent's, carried through ``transform`` (WP-1419).
+
+    One held, zero amplitude per Γ strain the child's group allows
+    (``crystallography.metric.strain_basis``), so the derived cell is the one
+    :func:`_child_cell_parameters` gives, to the bit.  The parent's six
+    parameters are copied as values; whether they refine is a plan's choice,
+    and ``phases.*.cell.*`` reaches them.
+    """
+    from ..metric import in_parent_basis, rotations_of, strain_basis
+    from .operators import parse_transform
+
+    parent_sg = get_spacegroup(parent.space_group)
+    p_matrix, _origin = parse_transform(transform)
+    basis = strain_basis(rotations_of(parent_sg),
+                         in_parent_basis(p_matrix, rotations_of(child_group)),
+                         cell_constraints(parent_sg).fixed_angles)
+    # values and bounds, as ``biso`` carries them below: a bound a caller stated
+    # on the parent binds every child it becomes; ``vary`` stays the plan's
+    names = ("a", "b", "c", "alpha", "beta", "gamma")
+    return ParentCell(
+        space_group=parent.space_group, transform=transform,
+        cell=Cell(**{n: Parameter(value=getattr(parent.cell, n).value,
+                                  min=getattr(parent.cell, n).min,
+                                  max=getattr(parent.cell, n).max)
+                     for n in names}),
+        strain=[Parameter(value=0.0) for _ in range(len(basis))])
+
+
+def _refuse_a_child_cell_smaller_than_the_parents(basis, transform: str, parent,
+                                                  k, nuclear_group: str) -> None:
+    """Refuse, by name, a child cell holding fewer lattice points than the parent's.
+
+    :func:`child_basis` returns a **primitive** cell of the magnetic lattice for
+    a centred parent, and for F m -3 m at k = (½, ½, ½) that cell is half the
+    conventional one (|det P| = ½).  The atoms are placed by the conventional
+    cell's own translations modulo the child lattice (:func:`lattice_cosets`),
+    which needs a whole number of conventional cells; before issue #612 the
+    count rounded to zero and the phase failed as "has no atoms".  Stating such
+    a child needs a cell conventional for its own group — the child-cell route,
+    not built — so this says so, on either branch.
+    """
+    det = _exact_det(basis)
+    if det.denominator == 1 and det != 0:
+        return
+    at_k = "" if k is None else f" for k = ({', '.join(str(c) for c in k)})"
+    raise ValueError(
+        f"magnetic_supercell(nuclear_group={nuclear_group!r}): the child cell "
+        f"{transform!r}{at_k} in {parent.space_group!r} has |det P| = {det}: it "
+        f"is a primitive cell of the magnetic lattice and holds fewer lattice "
+        f"points than the parent's conventional (centred) cell. This builder "
+        f"places the child's atoms by the conventional cell's translations "
+        f"modulo the child lattice, which needs |det P| to be a whole number, "
+        f"so it cannot state a child this small under either nuclear_group. "
+        f"Stating it needs a child cell whose axes are conventional for the "
+        f"magnetic group's nuclear part — the child-cell route, which this "
+        f"builder does not have yet (issue #612). Until then, restate the "
+        f"structure by hand in such a cell (group= with its transform=).")
 
 
 def _mat_mul(a, b):

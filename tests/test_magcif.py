@@ -53,6 +53,15 @@ from rietx.io.projects.topas import (
 )
 from rietx.io.projects.topas import to_structure as topas_to_structure
 
+
+@pytest.fixture(autouse=True)
+def _one_creation_date(monkeypatch):
+    """Two files written a moment apart compare byte for byte only while they
+    carry one ``_audit_creation_date``, and a run crossing midnight would not."""
+    from rietx.io.cif import blocks
+
+    monkeypatch.setattr(blocks, "_today", lambda: "2026-10-09")
+
 # ===========================================================================
 # fixtures — typed, cited, not vendored
 # ===========================================================================
@@ -938,17 +947,18 @@ def test_a_magnetic_supercell_is_refused_naming_what_would_be_needed(tmp_path):
 def test_the_manual_describes_the_transform_tag_the_writer_writes():
     """Review of #628, item 1: ``using/exports.md`` still said a supercell's
     ``setting`` prose was copied into ``transform_BNS_Pp_abc``, which this
-    writer no longer does (the test above).  Both manual chapters that state
-    what goes into the tag must say it is left out for anything that is not a
-    (P,p) transform, and neither may say prose is copied into it."""
-    root = Path(__file__).resolve().parents[1] / "docs" / "manual" / "using"
-    for chapter in ("exports.md", "files.md"):
-        text = " ".join((root / chapter).read_text(encoding="utf-8").split())
+    writer no longer does (the test above).  The manual page that states what
+    goes into the tag must say it is left out for anything that is not a (P,p)
+    transform, and no page may say prose is copied into it."""
+    root = Path(__file__).resolve().parents[1] / "docs" / "docs"
+    for page in root.rglob("*.md"):
+        text = " ".join(page.read_text(encoding="utf-8").split())
         assert "copied verbatim into `_space_group_magn.transform_BNS_Pp_abc`" \
-            not in text, chapter
-        assert "(P,p) transform" in text or "(P,p) from the current" in text, \
-            chapter
-        assert "left out" in text, chapter
+            not in text, page
+    chapter = root / "reference" / "structure-files.md"
+    text = " ".join(chapter.read_text(encoding="utf-8").split())
+    assert "(P,p) transform" in text or "(P,p) from the current" in text, chapter
+    assert "left out" in text, chapter
 
 def test_a_magnetic_supercell_phase_round_trips_in_its_own_cell(tmp_path):
     """A phase ``magnetic_supercell`` built (#477) is already stated in the
@@ -996,11 +1006,14 @@ def test_a_magnetic_supercell_phase_round_trips_in_its_own_cell(tmp_path):
     assert phase.magnetic_symmetry.propagation_vector_parent is not None
     assert back.magnetic_symmetry.propagation_vector_parent is None
 
+    # the phase scale is a fit quantity a magCIF does not carry, and the
+    # statement's is the parent's over |det P|², so the read-back takes it
     grid = np.linspace(10.0, 90.0, 2001)
     instrument = rx.Instrument.constant_wavelength_neutron(1.54, fwhm_deg=0.35)
     y0, y1 = (np.asarray(rx.Refinement(rx.Structure(phases=[ph]),
                                        instrument).predict(grid))
-              for ph in (phase, back.model_copy(update={"name": phase.name})))
+              for ph in (phase, back.model_copy(update={
+                  "name": phase.name, "scale": phase.scale.model_copy()})))
     assert np.max(np.abs(y1 - y0)) <= 1e-9 * np.max(y0)
 
 
@@ -1125,6 +1138,232 @@ def test_a_decimal_k_that_is_exactly_an_integer_is_gamma(tmp_path):
         _read(tmp_path, "LaMnO3", k="0.0 0.0 0.5")
     with pytest.raises(magcif.MagCifError, match="magnetic supercell"):
         _read(tmp_path, "LaMnO3", k="0.0 0.0 1/2")
+
+def test_a_k_given_only_under_the_draft_kvector_tag_still_reaches_the_supercell_refusal(
+        tmp_path):
+    """Review of #1257, follow-up 1: ``refuse_a_magnetic_supercell`` read only
+    ``_parent_propagation_vector.kxkykz``, so a file stating k != 0 under the
+    draft's ``_magnetic_propagation_vector_kxkykz`` alone skipped the refusal.
+    Quoted loop rows, a bracketed value and a single-item spelling all count;
+    k = 0 under that tag still reads (the control beside the dictionary's
+    items, as in the test above)."""
+    for value in ("1 '1/2 0 0'", "1 [1/2 0 0]"):
+        extra = ("\nloop_\n_magnetic_propagation_vector_seq_id\n"
+                 f"_magnetic_propagation_vector_kxkykz\n{value}\n")
+        with pytest.raises(magcif.MagCifError, match="magnetic supercell") as e:
+            _read(tmp_path, "LaMnO3", extra=extra)
+        assert "_magnetic_propagation_vector_kxkykz" in str(e.value)
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell"):
+        _read(tmp_path, "LaMnO3",
+              extra="\n_magnetic_propagation_vector_kxkykz '0 1/2 0'\n")
+    assert magcif.propagation_vectors(
+        "_magnetic_propagation_vector_kxkykz '1/2 0 0'\n") == (
+        ("1/2", "0", "0"),)
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    zero = ("\nloop_\n_magnetic_propagation_vector_seq_id\n"
+            "_magnetic_propagation_vector_kxkykz\n1 '0 0 0'\n")
+    assert _stored(_read(tmp_path, "LaMnO3", extra=zero).phases[0]) == baseline
+
+
+def test_a_draft_tag_inside_a_text_field_is_not_a_draft_tag(tmp_path):
+    """Review of #1257, follow-up 2: ``refuse_draft_tags`` matched
+    ``^\\s*<tag>`` over the raw text, so a line of a semicolon text field that
+    began with a draft tag refused a dictionary-conformant file.  The field's
+    content is prose, not a tag; a real draft tag outside it still refuses."""
+    field = ("\n_publ_section_comment\n;\n"
+             "_magnetic_atom_site_moment_label is the draft's name for it.\n"
+             "  _magnetic_cell_length_a likewise.\n;\n")
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    assert _stored(_read(tmp_path, "LaMnO3", extra=field).phases[0]) == baseline
+    with pytest.raises(magcif.MagCifError,
+                       match="pre-2016 draft magnetic-CIF tags") as e:
+        _read(tmp_path, "LaMnO3",
+              extra=field + "\n_magnetic_cell_length_b  5.0\n")
+    assert "_magnetic_cell_length_b" in str(e.value)
+    assert "_magnetic_cell_length_a" not in str(e.value)
+    # the helper keeps the delimiters and the line count
+    text = "a\n;\n_x\n;\nb"
+    assert magcif._without_text_fields(text) == "a\n;\n\n;\nb"
+
+
+def test_every_raw_text_scan_skips_text_fields(tmp_path):
+    """Review of #1284, item 1 (``refuse_modulation``): ``refuse_draft_tags``
+    was one of four raw-text scans of one shape.  A file whose only matching
+    lines sit in a ``_publ_section_comment`` reads, and the same line outside
+    a field still refuses."""
+    field = ("\n_publ_section_comment\n;\n_atom_site_moment_Fourier_param is "
+             "the modulated moment's name.\n;\n")
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    assert _stored(_read(tmp_path, "LaMnO3", extra=field).phases[0]) == baseline
+    with pytest.raises(magcif.MagCifError, match="modulated"):
+        _read(tmp_path, "LaMnO3",
+              extra="\n_atom_site_moment_Fourier_param_id 1\n")
+
+
+def test_a_k_quoted_in_a_text_field_is_not_a_k(tmp_path):
+    """Review of #1284, item 1 (``propagation_vectors``): a k quoted in prose
+    is not a k, under either spelling, so a nuclear-cell file is not refused."""
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    for tag in ("_parent_propagation_vector.kxkykz [1/2 0 0]",
+                "_magnetic_propagation_vector_kxkykz '1/2 0 0'"):
+        field = f"\n_publ_section_comment\n;\n{tag}\n;\n"
+        assert magcif.propagation_vectors(field) == ()
+        assert _stored(_read(tmp_path, "LaMnO3", extra=field).phases[0]) == baseline
+    assert magcif.propagation_vectors(
+        "_parent_propagation_vector.kxkykz [1/2 0 0]\n") == (("1/2", "0", "0"),)
+
+
+def test_a_moment_tag_in_a_text_field_does_not_make_a_cif_magnetic(tmp_path):
+    """Review of #1284, item 1 (``_magnetic_content``): a nuclear CIF whose
+    prose mentions ``_atom_site_moment.`` stays on the nuclear arm."""
+    from rietx.crystallography import cif
+    prose = "\n_publ_section_comment\n;\n_atom_site_moment.label is a tag.\n;\n"
+    nuclear = (Path(__file__).parent / "data" / "fluorapatite.cif").read_text(encoding="utf-8")
+    assert not cif._magnetic_content(nuclear + prose)
+    assert cif._magnetic_content(nuclear + "\n_atom_site_moment.label x\n")
+    path = tmp_path / "n.cif"
+    path.write_text(nuclear + prose, encoding="utf-8")
+    assert structure_from_cif(str(path)).phases[0].magnetic_symmetry is None
+
+
+def test_the_supercell_refusal_names_the_k_tag_the_file_used(tmp_path):
+    """Review of #1284, item 2: the refusal named both spellings for every
+    file.  It now names the one(s) the file stated, with that tag's k."""
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell") as e:
+        _read(tmp_path, "LaMnO3", k="1/2 0 0")
+    msg = str(e.value)
+    assert "_parent_propagation_vector.kxkykz [1/2 0 0]" in msg
+    assert "_magnetic_propagation_vector_kxkykz" not in msg
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell") as e:
+        _read(tmp_path, "LaMnO3", k="0 0 0",
+              extra="\n_magnetic_propagation_vector_kxkykz '0 1/2 0'\n")
+    msg = str(e.value)
+    assert "_magnetic_propagation_vector_kxkykz [0 1/2 0]" in msg
+    assert "_parent_propagation_vector" not in msg
+
+
+def test_a_k_column_listed_before_its_id_is_read(tmp_path):
+    """Review of #1284, follow-up 1: both k readers stopped the value at the
+    next tag line, so they saw a loop's rows only when ``kxkykz`` was its last
+    column, and a k != 0 listed before its ``id`` read as Γ.  The column is
+    found by the loop's header now, the rows are read in order, and k = 0 in
+    the reordered loop still reads."""
+    def reordered(k):
+        path = _fixture(tmp_path, "LaMnO3", k=k)
+        text = path.read_text(encoding="utf-8")
+        swapped = text.replace(
+            "_parent_propagation_vector.id\n_parent_propagation_vector.kxkykz\n"
+            f"k1 [{k}]\n",
+            "_parent_propagation_vector.kxkykz\n_parent_propagation_vector.id\n"
+            f"[{k}] k1\n")
+        assert swapped != text
+        path.write_text(swapped, encoding="utf-8")
+        return structure_from_cif(str(path), moment_ions=_IONS["LaMnO3"])
+
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell") as e:
+        reordered("1/2 0 0")
+    assert "_parent_propagation_vector.kxkykz [1/2 0 0]" in str(e.value)
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    assert _stored(reordered("0 0 0").phases[0]) == baseline
+    draft = ("\nloop_\n_magnetic_propagation_vector_kxkykz\n"
+             "_magnetic_propagation_vector_seq_id\n'1/2 0 0' 1\n")
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell") as e:
+        _read(tmp_path, "LaMnO3", extra=draft)
+    assert "_magnetic_propagation_vector_kxkykz [1/2 0 0]" in str(e.value)
+    assert magcif.propagation_vectors(
+        "loop_\n_parent_propagation_vector.kxkykz\n"
+        "_parent_propagation_vector.id\n[0 0 0] k1\n[1/2 0 0] k2\n") == (
+        ("0", "0", "0"), ("1/2", "0", "0"))
+
+
+def test_the_draft_reader_reads_an_unquoted_four_token_row_as_id_and_k(tmp_path):
+    """Review of #1284, follow-up 2: the draft reader's fallback for a row with
+    no quote or bracket had no test.  It reads ``id k1 k2 k3`` from a row of
+    exactly four tokens, so a malformed k != 0 row errs toward the refusal
+    rather than reading as Γ, and no other row shape is guessed into a k.
+    Pinned as it stands."""
+    loop = ("\nloop_\n_magnetic_propagation_vector_seq_id\n"
+            "_magnetic_propagation_vector_kxkykz\n{row}\n")
+    assert magcif.propagation_vectors(loop.format(row="1 1/2 0 0")) == (
+        ("1/2", "0", "0"),)
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell") as e:
+        _read(tmp_path, "LaMnO3", extra=loop.format(row="1 1/2 0 0"))
+    assert "_magnetic_propagation_vector_kxkykz [1/2 0 0]" in str(e.value)
+    for row in ("1/2 0 0", "1 1/2 0 0 0", "1 1/2 0"):
+        assert magcif.propagation_vectors(loop.format(row=row)) == ()
+
+
+def test_a_commented_out_k_is_not_a_k(tmp_path):
+    """Review of #1284, round-2 follow-up 1: a ``#`` that begins a token
+    outside a quoted string starts a CIF comment, but both k readers read a
+    commented-out k line as a k, so a nuclear-cell file was refused.  A
+    trailing comment no longer adds its k beside the real one, and a ``#``
+    inside a token or a quoted string is still data."""
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    for line in ("# _parent_propagation_vector.kxkykz [1/2 0 0]",
+                 "#_magnetic_propagation_vector_kxkykz '1/2 0 0'"):
+        assert magcif.propagation_vectors(line + "\n") == ()
+        assert _stored(_read(tmp_path, "LaMnO3",
+                             extra=f"\n{line}\n").phases[0]) == baseline
+    assert magcif.propagation_vectors(
+        "_parent_propagation_vector.kxkykz [0 0 0]  # was [1/2 0 0]\n") == (
+        ("0", "0", "0"),)
+    for row in ("' #1' [1/2 0 0]", "k#1 [1/2 0 0]"):
+        assert magcif.propagation_vectors(
+            "loop_\n_parent_propagation_vector.id\n"
+            f"_parent_propagation_vector.kxkykz\n{row}\n") == (("1/2", "0", "0"),)
+
+
+def test_a_k_on_a_text_field_s_opening_line_is_not_a_k(tmp_path):
+    """Review of #1284, round-2 follow-up 2: text after the ``;`` that opens a
+    field is the field's first line in CIF 1.1, but ``_without_text_fields``
+    kept that line whole, so a k written there read as one.  It keeps only the
+    ``;`` and the line count now, and a closing line stays whole."""
+    baseline = _stored(_read(tmp_path, "LaMnO3").phases[0])
+    for tag in ("_parent_propagation_vector.kxkykz [1/2 0 0]",
+                "_magnetic_propagation_vector_kxkykz '1/2 0 0'"):
+        field = f"\n_publ_section_comment\n;{tag}\nmore prose\n;\n"
+        assert magcif.propagation_vectors(field) == ()
+        assert _stored(_read(tmp_path, "LaMnO3", extra=field).phases[0]) == baseline
+    assert magcif._without_text_fields(";a tag\nprose\n; after") == ";\n\n; after"
+
+
+def test_a_quoted_bracketed_k_is_read(tmp_path):
+    """First review of #1378, item 1: ``main`` searched the whole value for the
+    bracket, so ``'[1/2 0 0]'`` (the quoted form CIF 1.1 asks of a value with
+    spaces) read as k; the new value pattern took it as one quoted token and
+    ``_k_components`` rejected its opening quote, so the k read as Γ.  One level
+    of quotes comes off first."""
+    for k in ("'[1/2 0 0]'", '"[1/2 0 0]"'):
+        for text in (f"_parent_propagation_vector.kxkykz {k}\n",
+                     f"loop_\n_parent_propagation_vector.id\n"
+                     f"_parent_propagation_vector.kxkykz\nk1 {k}\n",
+                     f"loop_\n_parent_propagation_vector.kxkykz\n"
+                     f"_parent_propagation_vector.id\n{k} k1\n"):
+            assert magcif.propagation_vectors(text) == (("1/2", "0", "0"),)
+    path = _fixture(tmp_path, "LaMnO3", k="1/2 0 0")
+    text = path.read_text(encoding="utf-8")
+    assert "k1 [1/2 0 0]" in text
+    path.write_text(text.replace("k1 [1/2 0 0]", "k1 '[1/2 0 0]'"),
+                    encoding="utf-8")
+    with pytest.raises(magcif.MagCifError, match="magnetic supercell"):
+        structure_from_cif(str(path), moment_ions=_IONS["LaMnO3"])
+    # the dictionary's tag still takes no bare quoted list
+    assert magcif.propagation_vectors(
+        "_parent_propagation_vector.kxkykz '1/2 0 0'\n") == ()
+
+
+def test_a_loop_holding_a_text_field_never_hides_a_k(tmp_path):
+    """First review of #1378, item 2: a text field leaves its two ``;`` lines
+    as tokens, so a row count that came out whole by accident lost the second k.
+    A loop holding one is read as a malformed loop, where every quoted or
+    bracketed value counts."""
+    text = ("loop_\n_parent_propagation_vector.kxkykz\n"
+            "_parent_propagation_vector.note\n[0 0 0]\n;\nfirst\n;\n"
+            "[1/2 0 0]\n;\nsecond\n;\n")
+    assert magcif.propagation_vectors(text) == (
+        ("0", "0", "0"), ("1/2", "0", "0"))
+
 
 def test_an_incommensurate_k_is_refused_with_its_own_sentence(tmp_path):
     """A k that is not a rational has no commensurate cell to be read in at
@@ -1344,10 +1583,14 @@ def test_an_operation_list_in_no_tabulated_orientation_is_refused_by_name(
     setting has that rotation (monoclinic unique axes are a, b or c), so an
     ``OperatorGroup`` would have no crystal system to take its cell ties from
     and would fail at the first tie on gemmi's table. The reader refuses it
-    first, by name, saying what would make it readable."""
+    first, by name, saying what would make it readable.
+
+    The group is BNS 5.13 (C2): a two-fold along [110] of this lattice has a
+    C-centred conventional cell.  The fixture stated 3.1 (P2) until #193
+    amendment 3b made a contradicted number a refusal that fires first."""
     path = _magcif(
-        tmp_path, "diagonal_two_fold", parent="P 1", it=1, bns="3.1",
-        symbol="P 2", cell=(5.0, 5.0, 7.0, 90.0, 90.0, 90.0),
+        tmp_path, "diagonal_two_fold", parent="P 1", it=1, bns="5.13",
+        symbol="C 2", cell=(5.0, 5.0, 7.0, 90.0, 90.0, 90.0),
         operations=("x,y,z,+1", "y,x,-z,+1"), centerings=("x,y,z,+1",),
         sites=("Fe1 Fe 0.10000 0.20000 0.30000 1",),
         moment_loop=_moment_loop([("Fe1", "0.0", "0.0", "2.00000", "mx,my,mz")]),
@@ -1416,6 +1659,45 @@ def test_a_subgroup_magnetic_group_keeps_the_parent_where_no_orbit_shrinks(
         encoding="utf-8")
     assert structure_from_cif(
         str(moved), moment_ions={"Fe1": "Fe3+"}).phases[0].space_group == "P 1"
+
+
+def test_a_site_inside_the_orbit_merge_counts_as_on_the_parent_position(
+        tmp_path):
+    """The injected case for ``_ORBIT_MERGE_TOL`` (WP-2006, Mike's ruling on
+    PR #1636). ``P m' m' 2`` under parent ``P m m m``, O at (0.25, 0.3, z): the
+    parent's mirror carries z to -z, so the two images are 2z apart. Inside
+    the merge they count as one position, the parent is taken and z is stored
+    at 0 with ``CIF_SITE_TWINS_MERGED``; outside it the file's own group is
+    taken and z is kept."""
+    from rietx.crystallography.symmetry import TWIN_COORD_TOL
+
+    tol = magcif._ORBIT_MERGE_TOL
+    # the merged arm also needs the twin step to reach z, the kept arm not
+    assert 0.4 * tol <= TWIN_COORD_TOL < 0.6 * tol
+
+    def read(z):
+        path = _magcif(
+            tmp_path, f"pmm2_{z:.8f}", parent="P m m m", it=47, bns="25.60",
+            symbol="P m' m' 2", cell=(4.0, 5.0, 6.0, 90.0, 90.0, 90.0),
+            operations=("x,y,z,+1", "-x,-y,z,+1", "x,-y,z,-1", "-x,y,z,-1"),
+            sites=("Fe1 Fe 0.00000 0.00000 0.00000 1",
+                   f"O1 O 0.25000 0.30000 {z:.8f} 1"),
+            moment_loop=_moment_loop([("Fe1", "0.0", "0.0", "2.00000",
+                                       "0,0,mz")]),
+        )
+        diagnostics: list = []
+        phase = structure_from_cif(str(path), moment_ions={"Fe1": "Fe3+"},
+                                   diagnostics=diagnostics).phases[0]
+        (oxygen,) = [a for a in phase.atoms if a.label == "O1"]
+        return phase.space_group, oxygen.z.value, {d.code for d in diagnostics}
+
+    group, z, codes = read(0.4 * tol)
+    assert (group, z) == ("P m m m", 0.0)
+    assert "CIF_SITE_TWINS_MERGED" in codes
+    group, z, codes = read(0.6 * tol)
+    assert group == "P m m 2"
+    assert z == pytest.approx(0.6 * tol)
+    assert "CIF_SITE_TWINS_MERGED" not in codes
 
 
 def test_an_underscore_screw_axis_symbol_normalises_before_the_lookup(tmp_path):
@@ -1592,6 +1874,16 @@ def test_a_missing_centring_loop_is_read_as_trivial_and_named(tmp_path):
 
 
 
+def _number_refusal(path, ions):
+    """The refusal a contradicted number raises, and the record it leaves."""
+    diagnostics: list = []
+    with pytest.raises(magcif.MagCifError) as excinfo:
+        structure_from_cif(str(path), moment_ions=ions, diagnostics=diagnostics)
+    (named,) = [d for d in diagnostics
+                if d.code == "CIF_MAGNETIC_NUMBER_MISMATCH"]
+    return str(excinfo.value), named
+
+
 def _number_diagnostics(path, ions):
     diagnostics: list = []
     read = structure_from_cif(str(path), moment_ions=ions,
@@ -1600,52 +1892,84 @@ def _number_diagnostics(path, ions):
                   if d.code == "CIF_MAGNETIC_NUMBER_MISMATCH"]
 
 
-def test_a_stated_bns_number_the_operators_are_not_is_named_and_replaced(
-        tmp_path):
-    """#605: LaMnO3's 62.448 operators with ``number_BNS 62.447`` were stored
-    as 62.447 and re-exported beside the operators they contradict.
+def test_a_mistyped_bns_number_is_refused_naming_both_groups(tmp_path):
+    """#193 amendment 3b, test 1 (reversing #605's warning): LaMnO3's 62.448
+    operators beside ``number_BNS 62.447``.
 
-    A BNS number labels a group's type in every setting, so ``identify`` of
-    the file's own operators is the oracle.  The operators are the model, so
-    their number is stored, the stated name (which went with the wrong number)
-    is dropped, and the warning names both numbers."""
-    read, (named,) = _number_diagnostics(
-        _fixture(tmp_path, "LaMnO3", bns="62.447", symbol="P n m a"),
-        _IONS["LaMnO3"])
-    ms = read.phases[0].magnetic_symmetry
-    assert identify(ms.group()).bns_number == "62.448"
-    assert (ms.bns_number, ms.symbol) == ("62.448", None)
-    assert named.level == "warning"
-    assert "'62.447' against '62.448'" in named.message
-    assert "'P n m a'" in named.message
-    out = tmp_path / "rt.cif"
-    structure_to_cif(read, str(out))
-    assert re.search(r"(?m)^_space_group_magn\.number_BNS\s+'?62\.448'?\s*$",
-                     out.read_text(encoding="utf-8"))
+    The reader cannot tell which side is wrong, so it loads neither: the
+    message names the file, the stated number with its tag and the name the
+    file gave it, the group the loops generate, and each side's operation
+    count, so an agent can correct one line from the text alone."""
+    path = _fixture(tmp_path, "LaMnO3", bns="62.447", symbol="P n m a")
+    message, named = _number_refusal(path, _IONS["LaMnO3"])
+    assert named.level == "error"
+    assert named.where == ["phases.0.magnetic_symmetry.bns_number"]
+    assert message.startswith("CIF_MAGNETIC_NUMBER_MISMATCH: ")
+    assert str(path) in message
+    assert "_space_group_magn.number_BNS '62.447' (name_BNS 'P n m a')" in message
+    assert "generate BNS 62.448 (OG 62.8.509, UNI 546)" in message
+    assert "'62.447' has 8 × 1 = 8 operations per cell" in message
+    assert "list 8 operations × 1 centring = 8" in message
+    assert "set number_BNS to 62.448" in message
+    assert named.message in message and named.suggestion in message
+
+
+def test_the_corrected_number_loads_and_round_trips(tmp_path):
+    """#193 amendment 3b, test 2: the same file with the one line the refusal
+    names corrected loads with no record, keeps its number and name, and is a
+    fixed point of write and read."""
+    path = _fixture(tmp_path, "LaMnO3", bns="62.447", symbol="P n m a")
+    message, _ = _number_refusal(path, _IONS["LaMnO3"])
+    assert "set number_BNS to 62.448" in message
+    text = path.read_text(encoding="utf-8")
+    line = "_space_group_magn.number_BNS  62.447\n"
+    assert line in text
+    path.write_text(text.replace(line, "_space_group_magn.number_BNS  62.448\n"),
+                    encoding="utf-8")
+    first, quiet = _number_diagnostics(path, _IONS["LaMnO3"])
+    assert quiet == []
+    ms = first.phases[0].magnetic_symmetry
+    assert (ms.bns_number, ms.symbol) == ("62.448", "P n m a")
+    out1, out2 = tmp_path / "one.cif", tmp_path / "two.cif"
+    structure_to_cif(first, str(out1))
+    second = structure_from_cif(str(out1))
+    structure_to_cif(second, str(out2))
+    assert _stored(first.phases[0]) == _stored(second.phases[0])
+    assert out1.read_bytes() == out2.read_bytes()
 
 
 def test_a_stated_og_number_is_checked_the_same_way(tmp_path):
-    """The OG number is the same kind of label; a wrong one fires the same
-    warning, and the right one (62.448 is OG 62.8.509 in spglib's table) is
+    """The OG number is the same kind of label; a wrong one is refused the
+    same way, and the right one (62.448 is OG 62.8.509 in spglib's table) is
     kept silently."""
     og = identify(_read(tmp_path, "LaMnO3").phases[0]
                   .magnetic_symmetry.group()).og_number
-    _, quiet = _number_diagnostics(
+    read, quiet = _number_diagnostics(
         _fixture(tmp_path, "LaMnO3", extra=f"_space_group_magn.number_OG {og}\n"),
         _IONS["LaMnO3"])
     assert quiet == []
-    read, (named,) = _number_diagnostics(
+    assert read.phases[0].magnetic_symmetry.og_number == og
+    message, _ = _number_refusal(
         _fixture(tmp_path, "LaMnO3", extra="_space_group_magn.number_OG 1.1.1\n"),
         _IONS["LaMnO3"])
-    assert f"'1.1.1' against '{og}'" in named.message
-    assert read.phases[0].magnetic_symmetry.og_number == og
+    assert "_space_group_magn.number_OG '1.1.1'" in message
+    assert f"OG {og}" in message
+    assert f"set number_OG to {og}" in message
 
 
-def test_a_forgotten_anti_centring_is_caught_by_the_stated_number(tmp_path):
-    """#605's second arm: a C2'/m' (12.62) file whose centring loop states only
-    the identity is a P group of half the order (10.46).  The stated 12.62 is
-    the one cross-check that sees it, and the warning names both numbers and
-    the centring loop as a cause."""
+def test_a_number_naming_no_group_is_refused_and_says_so(tmp_path):
+    """A stated number outside the table has no size to give; the clause
+    saying so is the evidence that the number is the wrong side."""
+    message, _ = _number_refusal(_fixture(tmp_path, "LaMnO3", bns="62.9999"),
+                                 _IONS["LaMnO3"])
+    assert "number_BNS '62.9999' names no magnetic space group" in message
+
+
+def test_a_forgotten_anti_centring_is_refused_by_the_stated_number(tmp_path):
+    """#193 amendment 3b, test 3 (#605's second arm): a C2'/m' (12.62) file
+    whose centring loop states only the identity is a P group of half the
+    order (10.46).  The stated 12.62 is the one cross-check that sees it, and
+    the operation counts in the message (8 against 4) point at the loop."""
     from rietx.crystallography.magnetic.operators import magnetic_group
 
     full = magnetic_group("12.62")
@@ -1659,10 +1983,41 @@ def test_a_forgotten_anti_centring_is_caught_by_the_stated_number(tmp_path):
         moment_loop=_moment_loop([("Mn1", "1.0", "0.0", "2.0")],
                                  tags=("crystalaxis_x", "crystalaxis_y",
                                        "crystalaxis_z")))
-    read, (named,) = _number_diagnostics(path, {"Mn1": "Mn2+"})
-    assert read.phases[0].magnetic_symmetry.bns_number == "10.46"
-    assert "'12.62' against '10.46'" in named.message
-    assert "centring" in named.suggestion
+    message, named = _number_refusal(path, {"Mn1": "Mn2+"})
+    assert "_space_group_magn.number_BNS '12.62'" in message
+    assert "generate BNS 10.46" in message
+    assert "'12.62' has 4 × 2 = 8 operations per cell" in message
+    assert "list 4 operations × 1 centring = 4" in message
+    assert "centring loop" in named.suggestion
+    # the published loop, restored, loads under its stated number
+    fixed = _magcif(
+        tmp_path, "c2m_fixed", parent="C 1 2/m 1", it=12, bns="12.62",
+        symbol="C2'/m'", cell=(9.1, 6.2, 7.3, 90.0, 111.0, 90.0),
+        operations=operations, centerings=centerings,
+        sites=("Mn1 Mn 0.11 0.00 0.37 1",),
+        moment_loop=_moment_loop([("Mn1", "1.0", "0.0", "2.0")],
+                                 tags=("crystalaxis_x", "crystalaxis_y",
+                                       "crystalaxis_z")))
+    read, quiet = _number_diagnostics(fixed, {"Mn1": "Mn2+"})
+    assert quiet == []
+    assert read.phases[0].magnetic_symmetry.bns_number == "12.62"
+
+
+def test_a_correct_file_in_a_non_standard_setting_loads_unchanged(tmp_path):
+    """#193 amendment 3b, test 4: Cr2WO6's operators are 58.395 in the parent
+    tetragonal setting (``b,-a,c;0,0,0`` from the BNS one), not the list the
+    database serves.  The number labels the type, so it is no mismatch: the
+    file loads with no record, its operators, number, name and transform
+    stored as written."""
+    path = _fixture(tmp_path, "Cr2WO6")
+    read, quiet = _number_diagnostics(path, _IONS["Cr2WO6"])
+    assert quiet == []
+    ms = read.phases[0].magnetic_symmetry
+    database = rx.MagneticSymmetry.model_validate("58.395")
+    assert set(database.operations) != set(ms.operations)
+    assert tuple(ms.operations) == tuple(_CR2WO6["operations"])
+    assert (ms.bns_number, ms.symbol, ms.setting) == (
+        _CR2WO6["bns"], _CR2WO6["symbol"], "b,-a,c;0,0,0")
 
 
 def test_a_stated_number_the_operators_are_keeps_number_and_name(tmp_path):
@@ -1755,6 +2110,248 @@ def test_a_magcif_with_no_resolvable_space_group_is_refused_by_name(tmp_path):
     path.write_text(text, encoding="utf-8")
     with pytest.raises(magcif.MagCifError, match="index-2 subgroup"):
         structure_from_cif(str(path))
+
+
+_PARENT_ALT = "_parent_space_group.name_H-M_alt  'P  4_2/m  n  m'"
+
+
+def _parent_tags(tmp_path, replacement: str) -> Path:
+    """Cr2WO6 with its ``name_H-M_alt`` line replaced, so one fixture carries
+    every combination of the two parent tags."""
+    text = _fixture(tmp_path, "Cr2WO6").read_text(encoding="utf-8")
+    assert text.count(_PARENT_ALT) == 1
+    path = tmp_path / "parent_tags.mcif"
+    path.write_text(text.replace(_PARENT_ALT, replacement), encoding="utf-8")
+    return path
+
+
+def _parent_read(path):
+    diagnostics: list = []
+    read = structure_from_cif(str(path), moment_ions=_IONS["Cr2WO6"],
+                              diagnostics=diagnostics)
+    return read.phases[0], [d for d in diagnostics
+                            if d.code == "CIF_MAGNETIC_PARENT_TAG_UNDEFINED"]
+
+
+@pytest.mark.parametrize("tag", ["_parent_space_group.name_H-M",
+                                 "_parent_space_group_name_H-M"])
+def test_the_undefined_parent_tag_is_read_where_alt_is_absent_and_named(
+        tmp_path, tag):
+    """Issue #1063, item 2: FullProf writes the parent symbol under
+    ``_parent_space_group.name_H-M``, which ``cif_mag.dic`` 0.9.9 does not
+    define, and every such file was refused as stating no space group.  The tag
+    can mean only ``name_H-M_alt``, so it is read where that is absent, and an
+    info diagnostic names the tag the symbol came from."""
+    reference, _ = _parent_read(_fixture(tmp_path, "Cr2WO6"))
+    phase, (named,) = _parent_read(
+        _parent_tags(tmp_path, f"{tag}  'P  4_2/m  n  m'"))
+    assert phase.space_group == reference.space_group
+    assert _stored(phase) == _stored(reference)
+    assert named.level == "info"
+    assert named.where == ["phases.0.space_group"]
+    assert tag in named.message and "'P  4_2/m  n  m'" in named.message
+
+
+def test_both_parent_tags_naming_one_setting_read_silently(tmp_path):
+    """The same setting spelled two ways is no contradiction, and the
+    dictionary's item is the one taken."""
+    reference, _ = _parent_read(_fixture(tmp_path, "Cr2WO6"))
+    phase, named = _parent_read(_parent_tags(
+        tmp_path, f"{_PARENT_ALT}\n_parent_space_group.name_H-M  'P 42/m n m'"))
+    assert named == []
+    assert phase.space_group == reference.space_group
+
+
+def test_both_parent_tags_naming_different_groups_are_refused_quoting_both(
+        tmp_path):
+    """Two parent symbols that disagree are a file contradicting itself, and
+    nothing in it says which is wrong, so neither is chosen."""
+    path = _parent_tags(
+        tmp_path, f"{_PARENT_ALT}\n_parent_space_group.name_H-M  'P 4/m m m'")
+    with pytest.raises(magcif.MagCifError) as refused:
+        structure_from_cif(str(path), moment_ions=_IONS["Cr2WO6"])
+    assert "'P  4_2/m  n  m'" in str(refused.value)
+    assert "'P 4/m m m'" in str(refused.value)
+
+
+def test_the_dictionary_parent_tag_alone_reads_as_before(tmp_path):
+    """The control: a file stating only ``name_H-M_alt``, as MAGNDATA writes
+    it, reads with no new diagnostic."""
+    phase, named = _parent_read(_fixture(tmp_path, "Cr2WO6"))
+    assert named == []
+    assert phase.space_group.startswith("P 42/m n m")
+
+
+def _beside(tmp_path, *, before: str = "", after: str = "",
+            bare: bool = False) -> Path:
+    """Cr2WO6 with other data blocks written before or after its own, and its
+    block renamed to a bare ``data_`` when ``bare``."""
+    magic, rest = _fixture(tmp_path, "Cr2WO6").read_text(
+        encoding="utf-8").split("\n", 1)
+    assert magic == "#\\#CIF_2.0" and rest.startswith("data_Cr2WO6\n")
+    if bare:
+        rest = rest.replace("data_Cr2WO6\n", "data_\n", 1)
+    path = tmp_path / "blocks.mcif"
+    path.write_text(f"{magic}\n{before}{rest}{after}", encoding="utf-8")
+    return path
+
+
+def _block_read(path):
+    diagnostics: list = []
+    read = structure_from_cif(str(path), moment_ions=_IONS["Cr2WO6"],
+                              diagnostics=diagnostics)
+    return read.phases[0], [d for d in diagnostics
+                            if d.code == "CIF_EMPTY_BLOCK_SKIPPED"]
+
+
+def _sites(phase):
+    return [(a.label, a.species, a.x.value, a.y.value, a.z.value, a.occ.value)
+            for a in phase.atoms]
+
+
+@pytest.mark.parametrize("before, bare, chosen, said", [
+    ("data_global\n\n", False, "data_Cr2WO6", "data_global (no tags)"),
+    ("data_global\n\n", True, "data_,", "data_global (no tags)"),
+    ("data_global\n_audit_creation_method  'synthetic'\n\n", False,
+     "data_Cr2WO6", "data_global (only _audit_creation_method)"),
+    ("data_global\n_audit.creation_method  'synthetic'\n\n", False,
+     "data_Cr2WO6", "data_global (only _audit.creation_method)"),
+], ids=["empty", "bare structure block", "audit only", "audit, DDLm spelling"])
+def test_a_block_that_states_nothing_is_skipped_and_named(
+        tmp_path, before, bare, chosen, said):
+    """Issue #1063, item 1: an empty ``data_global`` ahead of the structure
+    block, or one holding only ``_audit_`` items, made the reader refuse the
+    file as "not a CIF".  AUDIT records how the block was made and states no
+    cell, site or symmetry (``cif_core.dic``), so the one block with atom
+    sites is read, exactly as the file alone reads, and an info diagnostic
+    names each block skipped."""
+    reference, none = _block_read(_fixture(tmp_path, "Cr2WO6"))
+    assert none == []
+    phase, (skipped,) = _block_read(_beside(tmp_path, before=before, bare=bare))
+    assert phase.space_group == reference.space_group
+    assert _sites(phase) == _sites(reference)
+    assert _stored(phase) == _stored(reference)
+    assert phase.name == ("phase_1" if bare else reference.name)
+    assert skipped.level == "info"
+    assert skipped.where == ["phases.0"]
+    assert f"read from {chosen}" in skipped.message
+    assert said in skipped.message
+
+
+@pytest.mark.parametrize("before", ["", "data_global\n\n"],
+                         ids=["two blocks", "three blocks"])
+def test_two_blocks_with_atom_sites_are_refused_with_their_count(
+        tmp_path, before):
+    """The dissent the reading rule leaves standing: two structures in one
+    file are two answers, and nothing in the file says which is meant, so the
+    read is refused.  The message counts the blocks with atom sites (not every
+    block) and names them, and no longer says the file is not a CIF."""
+    second = _fixture(tmp_path, "Cr2WO6").read_text(
+        encoding="utf-8").split("\n", 1)[1].replace(
+            "data_Cr2WO6\n", "data_second\n", 1)
+    path = _beside(tmp_path, before=before, after=f"\n{second}")
+    with pytest.raises(ValueError) as refused:
+        structure_from_cif(str(path), moment_ions=_IONS["Cr2WO6"])
+    message = str(refused.value)
+    blocks = 3 if before else 2
+    assert f"got {blocks}, and 2 of them hold atom sites" in message
+    assert "data_Cr2WO6" in message and "data_second" in message
+    assert "not yet supported" in message
+    assert "does not read as a CIF" not in message
+
+
+_DRAFT_SITES = """\
+loop_
+_magnetic_atom_site_label
+_magnetic_atom_site_type_symbol
+_magnetic_atom_site_fract_x
+_magnetic_atom_site_fract_y
+_magnetic_atom_site_fract_z
+Cr1 Cr 0.00000 0.00000 0.33450
+W1 W 0.00000 0.00000 0.00000
+"""
+
+_DRAFT_CELL = "".join(f"_magnetic_cell_{tag}  {value}\n" for tag, value in (
+    ("length_a", 4.582), ("length_b", 4.582), ("length_c", 8.87),
+    ("angle_alpha", 90), ("angle_beta", 90), ("angle_gamma", 90)))
+
+_DRAFT_OPERATIONS = """\
+loop_
+_magnetic_space_group_symop_id
+_magnetic_space_group_symop_operation_xyz
+1 x,y,z,+1
+2 -x,-y,z,-1
+"""
+
+_DRAFT_MOMENTS = """\
+loop_
+_magnetic_atom_site_moment_label
+_magnetic_atom_site_moment_crystalaxis_mx
+_magnetic_atom_site_moment_crystalaxis_my
+_magnetic_atom_site_moment_crystalaxis_mz
+Cr1 0.0 2.35 0.0
+"""
+
+_ORDINARY_HALF = """\
+_space_group_name_H-M_alt  'P 42/m n m'
+_cell_length_a  4.582
+_cell_length_b  4.582
+_cell_length_c  8.87
+_cell_angle_alpha  90
+_cell_angle_beta   90
+_cell_angle_gamma  90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Cr1 Cr 0.00000 0.00000 0.33450
+W1 W 0.00000 0.00000 0.00000
+"""
+
+
+@pytest.mark.parametrize("body, families, tags", [
+    (_DRAFT_CELL + _DRAFT_OPERATIONS + _DRAFT_SITES + _DRAFT_MOMENTS,
+     ("_magnetic_atom_site_*", "_magnetic_cell_*",
+      "_magnetic_space_group_symop_operation_*"),
+     ("_magnetic_atom_site_fract_x", "_magnetic_atom_site_label")),
+    (_ORDINARY_HALF + _DRAFT_OPERATIONS + _DRAFT_MOMENTS,
+     ("_magnetic_atom_site_*", "_magnetic_space_group_symop_operation_*"),
+     ("_magnetic_atom_site_moment_crystalaxis_mx",
+      "_magnetic_atom_site_moment_label")),
+], ids=["all draft", "draft magnetic half"])
+def test_the_pre_2016_draft_tags_are_refused_by_name(tmp_path, body,
+                                                     families, tags):
+    """Issue #1063, item 3: ``cif_mag.dic`` defines none of the draft's
+    ``_magnetic_atom_site_``, ``_magnetic_cell_`` or
+    ``_magnetic_space_group_symop_operation_`` items, under any name or alias.
+    A file written wholly in them was refused as "no atom sites found", and
+    one whose sites were ordinary read as its nuclear half with the moments
+    dropped in silence.  Both are refused, naming the tags and the families."""
+    path = tmp_path / "draft.mcif"
+    path.write_text(f"data_draft\n{body}", encoding="utf-8")
+    with pytest.raises(magcif.MagCifError) as refused:
+        structure_from_cif(str(path))
+    message = str(refused.value)
+    assert "pre-2016 draft magnetic-CIF tags" in message
+    assert all(family in message for family in families)
+    assert all(tag in message for tag in tags)
+    assert "no atom sites found" not in message
+
+
+def test_other_magnetic_spellings_beside_the_dictionary_items_still_read(
+        tmp_path):
+    """The control on the refusal's reach: ``_magnetic_`` spellings outside
+    the three draft families, written beside the dictionary's own items, are
+    no reason to refuse, and the file reads as it does without them."""
+    reference, _ = _block_read(_fixture(tmp_path, "Cr2WO6"))
+    extra = ("\n_magnetic_space_group_standard_setting  'no'\n"
+             "loop_\n_magnetic_propagation_vector_seq_id\n"
+             "_magnetic_propagation_vector_kxkykz\n1 '0 0 0'\n")
+    phase, _ = _block_read(_fixture(tmp_path, "Cr2WO6", extra=extra))
+    assert _sites(phase) == _sites(reference)
+    assert _stored(phase) == _stored(reference)
 
 
 # ===========================================================================
@@ -2190,7 +2787,7 @@ def test_a_topas_magnetic_phase_reads_with_the_moments_in_place(tmp_path):
     ("mg 1.9", False),
 ])
 def test_a_refined_lande_g_is_reported_held(tmp_path, mg, refined):
-    """#603: `mg` is refinable in TOPAS (Technical Reference § 13, "The Lande
+    """#603: `mg` is refinable in TOPAS (Technical Reference § 9, p. 66, "The Lande
     splitting factor can be refined using the site-dependent parameter mg")
     and `Moment.g` is a plain float, so a refined g arrives held at the
     file's value. The read said nothing; it now says so, naming the site."""
@@ -2339,8 +2936,8 @@ def test_a_topas_moment_in_the_tutorials_syntax_is_fractional(tmp_path):
     ``mag_space_group``-only ``str`` are fractional-basis components, so the
     stored crystal-axis moment is each times its edge.
 
-    The Technical Reference § 13 states it twice (Fmagc = L·Fmag with
-    m = {mlx, mly, mlz}; ``MM_CrystalAxis_Display`` as mxc = mlx·a), and the
+    The TOPAS 6 Technical Reference § 9, p. 65 states it (Fmagc = L·Fmag with
+    m = {mlx, mly, mlz}), a TOPAS 6 run measured it (2026-09-25), and the
     oblique-cell test below pins the conversion against TOPAS's L·m. This one
     pins the tutorial's *syntax*: the ``prm`` route, the ``;:`` values, and a
     ``str`` with no ``space_group``. The old crystal-axis reading stored
@@ -2366,7 +2963,7 @@ def test_a_topas_moment_in_the_tutorials_syntax_is_fractional(tmp_path):
     codes = {d.code: d for d in built}
     assert "TOPAS_MOMENT_CONVENTION" in codes
     assert "fractional" in codes["TOPAS_MOMENT_CONVENTION"].message
-    assert "it is measured" in codes["TOPAS_MOMENT_CONVENTION"].suggestion
+    assert "MM_CrystalAxis_Display" in codes["TOPAS_MOMENT_CONVENTION"].suggestion
     read = codes["TOPAS_MAGNETIC_GROUP_READ"]
     assert read.where == ["phases.0.magnetic_symmetry", "phases.0.space_group"]
     assert "'P 1'" in read.message
@@ -2549,6 +3146,7 @@ def _magnetic_vocabulary() -> set[str]:
     tags = set(magcif.READ_TAGS) | set(magcif.PRIVATE_TAGS)
     tags |= {tag for tag, _what in magcif.REFUSED_TAGS}
     tags |= {tag for tag, _why in magcif.IGNORED_TAGS}
+    tags |= {tag for tag, _what in magcif.DRAFT_TAGS}
     keywords = {kw for feat in coverage.FEATURES for kw in feat.keywords
                 if kw.startswith("mag") or kw in ("mlx", "mly", "mlz", "mg")}
     return tags | keywords
@@ -2583,6 +3181,10 @@ def test_no_shipped_fixture_carries_a_magnetic_construct_without_a_stance():
     for path in sorted(root.rglob("*")):
         if path.is_dir() or path.suffix in (".xye", ".fxye", ".xy", ".dat",
                                             ".raw", ".png"):
+            continue
+        # the vendored COMCIFS dictionaries define every magnetic tag and
+        # state no magnetic structure, so they are not fixtures a reader meets
+        if "cif_dictionaries" in path.relative_to(root).parts:
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="strict")
@@ -3079,3 +3681,145 @@ def test_a_fourier_component_phase_is_refused_naming_the_form(tmp_path):
     assert "Jbt = 5" in message
     assert "Fourier-component" in message
     assert "not** something this reader claims to know" in message
+
+
+# ------------------------------------------- a moment printed short of its relation
+
+_DIAGONAL_MOMENT = """data_diagonal
+_cell_length_a 4.0
+_cell_length_b 4.0
+_cell_length_c 5.0
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_parent_space_group.name_H-M_alt 'P 4/m m m'
+_parent_space_group.child_transform_Pp_abc 'a,b,c;0,0,0'
+loop_
+_space_group_symop_magn_operation.id
+_space_group_symop_magn_operation.xyz
+1 x,y,z,+1
+2 -x,-y,z,-1
+3 -x,-y,-z,+1
+4 x,y,-z,-1
+5 y,x,-z,+1
+6 -y,-x,-z,-1
+7 -y,-x,z,+1
+8 y,x,z,-1
+loop_
+_space_group_symop_magn_centering.id
+_space_group_symop_magn_centering.xyz
+1 x,y,z,+1
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+Mn1 Mn 0 0 0 1
+loop_
+_atom_site_moment.label
+_atom_site_moment.crystalaxis_x
+_atom_site_moment.crystalaxis_y
+_atom_site_moment.crystalaxis_z
+Mn1 {mx} {my} 0
+"""
+
+
+def test_a_moment_printed_short_of_its_symmetry_relation_is_put_on_it(tmp_path):
+    """The two-fold along [1 1 0] (``y,x,-z,+1``) allows only m_x = m_y on the
+    origin, and a file printing the components to different decimals (2.001,
+    2.0) states a box that contains points of that line: it is read, on the
+    line, and ``CIF_MAGNETIC_MOMENT_ON_ALLOWED`` names the move.  The expected
+    moment is worked by hand: the box is ±5e-4 on x and ±0.05 on y, and the
+    point of m_x = m_y nearest the printed one in those units is where
+    |m − 2.001|/5e-4 = |m − 2.0|/0.05, m = 2.001 − 5e-4·0.001/0.0505."""
+    path = tmp_path / "diagonal.mcif"
+    path.write_text(_DIAGONAL_MOMENT.format(mx="2.001", my="2.0"),
+                    encoding="utf-8")
+    diagnostics: list = []
+    moment = structure_from_cif(path, diagnostics=diagnostics
+                                ).phases[0].atoms[0].moment
+    expected = 2.001 - 5e-4 * 0.001 / 0.0505
+    assert moment.values() == pytest.approx((expected, expected, 0.0),
+                                             abs=1e-12)
+    (hit,) = [d for d in diagnostics
+              if d.code == "CIF_MAGNETIC_MOMENT_ON_ALLOWED"]
+    assert hit.value == pytest.approx(0.001 - 5e-4 * 0.001 / 0.0505, abs=1e-12)
+
+
+def test_a_moment_off_its_relation_by_more_than_the_print_is_still_refused(tmp_path):
+    """2.2 against 2.0, each ±0.05: no point of m_x = m_y is in the box, so
+    the file and its group do disagree, and the phase's own check refuses it
+    exactly as before."""
+    path = tmp_path / "diagonal.mcif"
+    path.write_text(_DIAGONAL_MOMENT.format(mx="2.2", my="2.0"),
+                    encoding="utf-8")
+    with pytest.raises(ValidationError, match="not compatible with"):
+        structure_from_cif(path)
+
+
+def test_a_moment_already_on_its_relation_is_left_alone(tmp_path):
+    path = tmp_path / "diagonal.mcif"
+    path.write_text(_DIAGONAL_MOMENT.format(mx="2.0", my="2.0"),
+                    encoding="utf-8")
+    diagnostics: list = []
+    moment = structure_from_cif(path, diagnostics=diagnostics
+                                ).phases[0].atoms[0].moment
+    assert moment.values() == (2.0, 2.0, 0.0)
+    assert not [d for d in diagnostics
+                if d.code == "CIF_MAGNETIC_MOMENT_ON_ALLOWED"]
+
+
+_THREEFOLD_MOMENT = _DIAGONAL_MOMENT.replace("P 4/m m m", "P 2 3").replace(
+    """1 x,y,z,+1
+2 -x,-y,z,-1
+3 -x,-y,-z,+1
+4 x,y,-z,-1
+5 y,x,-z,+1
+6 -y,-x,-z,-1
+7 -y,-x,z,+1
+8 y,x,z,-1
+""", """1 x,y,z,+1
+2 z,x,y,+1
+3 y,z,x,+1
+""").replace("Mn1 {mx} {my} 0", "Mn1 {mx} {my} {mz}").replace(
+    "_cell_length_c 5.0", "_cell_length_c 4.0")
+
+
+def test_a_component_printed_as_a_bare_zero_is_not_moved_by_its_half_width(tmp_path):
+    """The three-fold along [1 1 1] allows only m_x = m_y = m_z.  ``0.5 0.5 0``
+    prints z as a bare ``0``, whose box is ±0.5 μ_B, so the print alone admits
+    (0.4545, 0.4545, 0.4545): a component the file states as zero moved 0.45
+    μ_B.  The shift cap (``MOMENT_FORM_AGREEMENT_MU_B``) refuses it, while a
+    genuinely rounded ``0.501 0.5 0.5`` (the same site) is still put on the
+    line."""
+    path = tmp_path / "threefold.mcif"
+    path.write_text(_THREEFOLD_MOMENT.format(mx="0.5", my="0.5", mz="0"),
+                    encoding="utf-8")
+    with pytest.raises(ValidationError, match="not compatible with"):
+        structure_from_cif(path)
+    path.write_text(_THREEFOLD_MOMENT.format(mx="0.501", my="0.5", mz="0.5"),
+                    encoding="utf-8")
+    moment = structure_from_cif(path).phases[0].atoms[0].moment
+    assert moment.values()[0] == pytest.approx(moment.values()[1], abs=1e-9)
+    assert moment.values()[1] == pytest.approx(moment.values()[2], abs=1e-9)
+
+
+def test_a_moment_component_the_symmetry_leaves_free_keeps_its_print():
+    """On a site allowing m_y = 2·m_x with m_z free, only x and y have a
+    relation to meet.  A Chebyshev fit alone is degenerate in z, and its
+    solver moved m_z = 1.5 by the whole 0.02 μ_B cap for nothing (WP-2016);
+    the second programme leaves it where the file printed it."""
+    from rietx.crystallography.magcif import moment_within_print
+
+    class _Printed:
+        def values(self):
+            return (2.045, 4.089, 1.5)
+
+    row = {"crystalaxis_x": "2.045", "crystalaxis_y": "4.089", "crystalaxis_z": "1.5"}
+    components, shift = moment_within_print(_Printed(), row, [[1, 2, 0], [0, 0, 1]])
+    assert components == pytest.approx((2.0446666666666667, 4.0893333333333333, 1.5),
+                                       abs=1e-12)
+    assert components[2] == 1.5
+    assert shift == pytest.approx(1 / 3000, abs=1e-12)

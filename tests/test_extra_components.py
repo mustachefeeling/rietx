@@ -13,8 +13,9 @@ would notice:
   in ``apply_to_models``, or a refined hump silently reverts at the next stage;
 * the peak paths must stay out of ``bkg_paths``, whose branch of
   ``_make_jacobian`` claims an exact linear column;
-* the whole-model FD column has to be the *declared* fallback, and exact —
-  including on the rows it never writes;
+* the hump's columns are a closed form read off the hump alone (WP-2116),
+  checked against an exact oracle, and a hump tied to anything outside the
+  component keeps the whole-model FD column;
 * and the width bound is the feature's physical content, not a numerical
   guard: a free position/height/width is a Bragg peak with no cell behind it,
   and enough of those improve any Rwp.
@@ -28,14 +29,16 @@ then frees nothing.
 from __future__ import annotations
 
 import json
+import sys
 import typing
+from pathlib import Path
 
 import numpy as np
 import pytest
 from pydantic import ValidationError
 
 import rietx as rx
-from rietx.background.models import hump_curve
+from rietx.background.models import hump_curve, hump_partials
 from rietx.io.exporters import _background_description
 from rietx.io.instrument_profile import save_instrument_profile
 from rietx.model.components import COMPONENT_AGGREGATE, EXTRA_TICK_KEY
@@ -48,7 +51,7 @@ from rietx.optimize.statistics import (
     background_absorption,
     extra_peak_absorption,
 )
-from rietx.params.vector import ParameterTable, extra_component_parameters
+from rietx.params.vector import AffineTie, ParameterTable, extra_component_parameters
 from rietx.schemas.common import Parameter
 from rietx.schemas.instrument import (
     COMPONENT_FIELDS,
@@ -73,6 +76,8 @@ from rietx.strategy.staged import (
     check_hump_width,
 )
 from tests.test_schemas import make_lab6
+
+OUT = Path(__file__).parent / "output"
 
 WAVELENGTH = 1.5405929
 PEAK_PATHS = tuple(f"instrument.extra_components.0.{n}"
@@ -162,7 +167,7 @@ def test_json_round_trip_keeps_every_peak_parameter():
     assert len(back.extra_components) == 2
     assert back.extra_components[1].position.value == 70.0
     assert back.extra_components[0].label == "hump"
-    assert back.extra_components[0].fwhm.transform == "softplus"
+    assert back.extra_components[0].fwhm.min == HUMP_FWHM_MIN
 
 
 def test_a_stored_zero_width_bound_is_repaired_rather_than_deserialized():
@@ -185,24 +190,20 @@ def test_a_stored_zero_width_bound_is_repaired_rather_than_deserialized():
     assert kept.fwhm.min == 1.0
 
 
-def test_the_restated_softplus_floor_still_equals_the_one_that_decides():
-    """Three spellings of one number, pinned to the one with the vote.
+def test_the_restated_zero_bound_is_one_number():
+    """Two spellings of one number, pinned together.
 
-    ``_SOFTPLUS_FLOOR`` in ``schemas/instrument.py`` (the repair above) and in
-    ``schemas/structure.py`` (``PreferredOrientation.r``, pre-existing on main)
-    are both restatements — declared rather than imported, to keep the schemas
-    importing nothing from ``params``.  The number that actually decides whether
-    a softplus lower bound exists is ``transforms._SOFTPLUS_MIN``: ``to_internal``
-    maps any ``min`` at or under it to −∞.  Nothing else asserts the copies track
-    it, so changing ``transforms`` would leave both repairs pointing at a bound
-    the transform no longer forgives, in silence.  Pin them.
+    ``_ZERO_BOUND`` in ``schemas/instrument.py`` (the repair above) and in
+    ``schemas/structure.py`` (``PreferredOrientation.r``) are restatements,
+    declared rather than imported to keep the two schemas independent.  Each
+    reads a stored ``min`` at or under it as a bound at zero, and 1e-12 is the
+    value under which a stored ``min`` meant no bound before schema 0.46
+    (WP-1938), so no stored document repairs differently.  Pin both.
     """
-    from rietx.params.transforms import _SOFTPLUS_MIN
-    from rietx.schemas.instrument import _SOFTPLUS_FLOOR as _INSTRUMENT_FLOOR
-    from rietx.schemas.structure import _SOFTPLUS_FLOOR as _STRUCTURE_FLOOR
+    from rietx.schemas.instrument import _ZERO_BOUND as _INSTRUMENT_FLOOR
+    from rietx.schemas.structure import _ZERO_BOUND as _STRUCTURE_FLOOR
 
-    assert _INSTRUMENT_FLOOR == _SOFTPLUS_MIN
-    assert _STRUCTURE_FLOOR == _SOFTPLUS_MIN
+    assert _INSTRUMENT_FLOOR == _STRUCTURE_FLOOR == 1e-12
 
 
 def test_the_restated_four_ln2_still_equals_the_profiles_own():
@@ -213,14 +214,18 @@ def test_the_restated_four_ln2_still_equals_the_profiles_own():
     ``background`` package pulls no private out of ``model.profiles``.  Its own
     docstring argues it has a single owner and no second spelling to reproduce —
     which is exactly the state the softplus floor was in before it drifted.  Pin
-    it to the pseudo-Voigt and compiled-kernel copies so retuning one cannot
-    leave this one behind in silence.
+    it to the pseudo-Voigt copy so retuning one cannot leave this one behind in
+    silence.
+
+    The compiled kernels' copy (``K4LN2`` in ``kernels/src/lib.rs``) is Rust
+    since WP-1940 and cannot be imported here.  ``test_compiled_kernels.py``
+    holds it instead: it compares the kernels' Ω against the numpy profile
+    built on ``_PV_4LN2``, to the bit where that was measured.
     """
     from rietx.background.models import FOUR_LN2_NEG
-    from rietx.model._kernels_numba import _4LN2 as _KERNEL_4LN2
     from rietx.model.profiles.pseudovoigt import _4LN2 as _PV_4LN2
 
-    assert FOUR_LN2_NEG == -_PV_4LN2 == -_KERNEL_4LN2
+    assert FOUR_LN2_NEG == -_PV_4LN2
 
 
 def test_the_curve_is_a_gaussian_of_the_declared_fwhm():
@@ -287,96 +292,178 @@ def test_peak_paths_never_join_the_linear_background_block():
 
 @pytest.mark.parametrize("path", PEAK_PATHS)
 def test_no_analytic_branch_claims_a_peak_path(path):
-    """The FD fallback is declared, not discovered (WP-1070's failure mode)."""
+    """The scalar chain's exclusion is declared, not discovered (WP-1070).
+
+    A hump path's column is built by its own branch (WP-2116), which the
+    chain must not claim first.
+    """
     _s, _i, _d, _t, model = _state(peaks=(_peak(),))
     assert model.scalar_chain_supported(path) is False
 
 
-def test_the_fd_column_matches_a_hand_written_derivative():
-    """Each peak column against a hand-written derivative, not against another FD.
+def _complex_step(path, values):
+    """∂(hump curve)/∂(path) by complex step, exact to rounding.
 
-    The whole-model FD is the right *fallback* and the wrong *reference*
-    (CLAUDE.md § Invariants), so the oracle here is the analytic derivative of
-    the Gaussian chained through the transform.  ``position`` and ``fwhm`` are
-    nonlinear in their parameter, so their columns carry O(h) truncation error
-    and the bar says so.
-
-    ``height`` is different and its bar is derived rather than declared.  y is
-    **linear** in h, so that column has no truncation error at any step — but
-    that is not the same as being exact.  ``_make_jacobian`` takes a *forward*
-    difference of the whole residual at h = 1e-6·max(1, |θ|), so the two
-    vectors it subtracts agree to ~h·∂r/∂u and the accuracy floor is the
-    **cancellation** term ε·max|r|/h.  This is the invariant's own sentence —
-    "the error growing as the step shrinks is cancellation rather than a
-    defect" — and it is why the bar cannot be zero-with-a-tight-tolerance.
-
-    That distinction is not academic here.  An earlier version of this test
-    called the column exact and asserted a flat ``1e-9 * scale``, which on this
-    fixture is 7.07e-11 against a floor of 7.45e-11 — a bar sitting *on* the
-    floor, so which side of it a platform lands is decided by BLAS summation
-    order.  It passed CI py3.11, py3.13 and py3.14 and failed py3.12 at 1.22×
-    the floor, while this machine measured 0.34×.  The margin below is over the
-    floor, which is the quantity that actually moves.
+    Squire & Trapp (1998), *SIAM Review* 40, 110-112: Im f(x + ih)/h has no
+    subtractive cancellation, so a step of 1e-30 leaves only the rounding of
+    one evaluation.  It differentiates :func:`hump_curve` itself, so it shares
+    no line with the closed form it checks.
     """
+    tt = values["tt"]
+    args = {f: complex(values[f]) for f in HUMP_FIELDS}
+    step = 1e-30
+    args[path] += 1j * step
+    y = hump_curve(tt.astype(complex), args["position"], args["height"],
+                   args["fwhm"], np)
+    return y.imag / step
+
+
+def test_the_hump_partials_meet_a_complex_step_derivative():
+    """The closed form against an exact oracle (root CLAUDE.md § Invariants).
+
+    A forward difference carries O(h) truncation, so it can only certify the
+    FD column it is a copy of.  The complex step is exact to rounding at any
+    point, so the bar is a few ulps of the column's own scale.  Three points:
+    the hump's centre on the grid, a centre off the grid, and a narrow hump
+    whose tails are nearly zero.
+    """
+    tt = np.arange(15.0, 110.0, 0.05)
+    for pos, height, fwhm in ((32.0, 400.0, 7.0), (61.37, 55.0, 23.0),
+                              (88.0, 3.0, HUMP_FWHM_MIN)):
+        values = {"tt": tt, "position": pos, "height": height, "fwhm": fwhm}
+        got = hump_partials(tt, pos, height, fwhm)
+        for field, col in zip(HUMP_FIELDS, got, strict=True):
+            truth = _complex_step(field, values)
+            scale = np.max(np.abs(truth))
+            assert scale > 0.0, field
+            assert np.max(np.abs(col - truth)) <= 1e-14 * scale, (field, pos)
+
+
+def test_a_hump_column_is_the_closed_form_and_costs_no_bragg_evaluation(
+        monkeypatch):
+    """What WP-2116 changed: the three columns, and what building them costs.
+
+    The column is −(1/σ)·∂y/∂p exactly, so it equals the closed form to the
+    bit.  And a Jacobian whose only free parameters are a hump's evaluates
+    the Bragg sum zero times, where the whole-model forward difference paid
+    four full evaluations a Jacobian (issue #1418).
+    """
+    from rietx.model.forward import CompiledModel
+
     _s, _i, _d, table, model = _state(peaks=(_peak(),))
     theta = table.x0()
-    jac = _make_jacobian(model, table)(theta)
     values = table.decode(theta)
+    calls = []
+    real = CompiledModel.bragg_component
+
+    def counted(self, *a, **kw):
+        calls.append(1)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(CompiledModel, "bragg_component", counted)
+    jac = _make_jacobian(model, table)(theta)
+    assert calls == []
     free = list(table.free_paths)
-    sqrt_w = 1.0 / model.sigma
     n_data = len(model.tt)
-
-    tt = model.tt
-    pos = values[PEAK_PATHS[0]]
-    height = values[PEAK_PATHS[1]]
-    fwhm = values[PEAK_PATHS[2]]
-    u = (tt - pos) / fwhm
-    curve = height * np.exp(-4.0 * np.log(2.0) * u * u)
-
-    from rietx.params.transforms import dphys_dinternal
-
-    def dpdu(path):
-        e = table.entries[table._paths[path]]
-        return dphys_dinternal(float(theta[free.index(path)]), e.transform)
-
-    expect = {
-        # ∂/∂2θ₀ = +8 ln2 · u/Γ · curve
-        PEAK_PATHS[0]: 8.0 * np.log(2.0) * u / fwhm * curve,
-        PEAK_PATHS[1]: curve / height,
-        # ∂/∂Γ = +8 ln2 · u²/Γ · curve
-        PEAK_PATHS[2]: 8.0 * np.log(2.0) * u * u / fwhm * curve,
-    }
-    # ε·max|r|/h, with h spelled exactly as ``_make_jacobian`` spells it — the
-    # floor is a property of this fixture's residual, so it is measured here
-    # rather than carried as a constant that would rot when the fixture moves.
-    resid = _make_residual(model, table)(theta)[:n_data]
-
-    def cancellation_floor(path):
-        h = 1e-6 * max(1.0, abs(float(theta[free.index(path)])))
-        return np.finfo(np.float64).eps * np.max(np.abs(resid)) / h
-
-    # relative, against the column's own scale, for the two truncation-limited
-    # columns; absolute, against the floor, for the one that has no truncation
-    # term to be limited by.  4× is ~3× clear of the worst reading seen on any
-    # CI platform and still leaves the height column ~2500× tighter than these.
-    rel_bars = {PEAK_PATHS[0]: 2e-5, PEAK_PATHS[2]: 2e-5}
-    for path, dy in expect.items():
-        col = jac[:n_data, free.index(path)]
+    partials = hump_partials(model.tt, *(values[p] for p in PEAK_PATHS))
+    for path, dy in zip(PEAK_PATHS, partials, strict=True):
         # the residual is (y_obs − y_calc)/σ, hence the minus sign
-        truth = -sqrt_w * dy * dpdu(path)
-        err = np.max(np.abs(col - truth))
-        if path in rel_bars:
-            assert err <= rel_bars[path] * np.max(np.abs(truth)), path
-        else:
-            assert err <= 4.0 * cancellation_floor(path), path
+        assert np.array_equal(jac[:n_data, free.index(path)],
+                              -(1.0 / model.sigma) * dy), path
+
+
+def test_a_hump_column_meets_the_whole_model_fd_to_the_bar_the_step_allows():
+    """The closed form against the column it replaced, at the step it used.
+
+    A forward difference at h misses the derivative by h/2·|∂²y/∂p²| at
+    most, plus a cancellation floor ε·max|r|/h from subtracting two residuals
+    that agree to h·∂r/∂p.  The bar is the sum of the two, measured on this
+    fixture rather than declared, with a margin of 2.  ``height`` is linear,
+    so its truncation term is zero and only the floor remains.
+
+    The reach is widened for one case: two humps whose widths are tied, so
+    the second hump's partial enters the first one's column at 1.5.
+    """
+    from rietx.optimize.least_squares import FD_STEP, _fd_typicals, fd_step
+
+    second = _peak(position=70.0, height=150.0, fwhm=11.0)
+    _s, _i, _d, table, model = _state(peaks=(_peak(), second))
+    w0 = "instrument.extra_components.0.fwhm"
+    w1 = "instrument.extra_components.1.fwhm"
+    table.set_tie(w1, AffineTie(terms=((w0, 1.5),), const=0.5))
+    table.refresh_ties()
+    theta = table.x0()
+    jac = _make_jacobian(model, table)(theta)
+    residual = _make_residual(model, table)
+    r0 = residual(theta)
+    n_data = len(model.tt)
+    typicals = _fd_typicals(table)
+    eps = np.finfo(np.float64).eps
+    free = list(table.free_paths)
+    assert w1 not in free
+    humps = [c for c, path in enumerate(free)
+             if path.startswith("instrument.extra_components.")]
+    assert len(humps) == 3 + 2      # hump 1's width follows hump 0's
+    for c in humps:
+        path = free[c]
+        h = fd_step(theta[c], typicals[c])
+        tp = theta.copy()
+        tp[c] += h
+        fd = (residual(tp)[:n_data] - r0[:n_data]) / h
+        # the curvature at a step 1000× larger, where rounding is negligible
+        big = 1e3 * FD_STEP * max(typicals[c], abs(theta[c]))
+        tm, tq = theta.copy(), theta.copy()
+        tm[c] -= big
+        tq[c] += big
+        curv = (residual(tq)[:n_data] - 2.0 * r0[:n_data]
+                + residual(tm)[:n_data]) / big**2
+        bar = 2.0 * (0.5 * h * np.max(np.abs(curv))
+                     + eps * np.max(np.abs(r0[:n_data])) / h)
+        err = np.max(np.abs(jac[:n_data, c] - fd))
+        assert err <= bar, (path, err, bar)
+        assert np.max(np.abs(jac[:n_data, c])) > 10.0 * bar, path
+
+
+def test_a_hump_tied_outside_the_component_keeps_the_whole_model_column():
+    """The gate: a column reaching a non-component path is not the closed form.
+
+    The zero shift follows the hump's height here, so the height column moves
+    every Bragg peak too.  The closed form would see only the hump and come
+    back short (WP-1070's failure).  So it must take the whole-model forward
+    difference, which the doubled ``FD_STEP`` reveals by moving the column.
+    """
+    import rietx.optimize.least_squares as ls
+
+    _s, _i, _d, table, model = _state(peaks=(_peak(),))
+    table.set_tie("instrument.zero_shift",
+                  AffineTie(terms=((PEAK_PATHS[1], 1e-4),), const=-0.04))
+    table.refresh_ties()
+    model = compile_model(_s, _i, _d, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    theta = table.x0()
+    free = list(table.free_paths)
+    jac = _make_jacobian(model, table)(theta)
+    original = ls.FD_STEP
+    try:
+        ls.FD_STEP = 2.0 * original
+        doubled = _make_jacobian(model, table)(theta)
+    finally:
+        ls.FD_STEP = original
+    c = free.index(PEAK_PATHS[1])
+    assert not np.array_equal(jac[:, c], doubled[:, c])
+    # and the two untied columns stay the closed form
+    for path in (PEAK_PATHS[0], PEAK_PATHS[2]):
+        k = free.index(path)
+        assert np.array_equal(jac[:, k], doubled[:, k]), path
 
 
 def test_a_peak_column_is_exactly_zero_on_every_row_below_the_data():
     """Why writing only the data rows is *exact* rather than short.
 
     A P-spline background carries penalty rows √λ·D₂·c in the background
-    *coefficients*; a peak parameter moves none of them, so the rows the FD
-    leaves at their zero initialisation are the rows whose true value is zero.
+    *coefficients*; a peak parameter moves none of them, so the rows the
+    hump's branch leaves at their zero initialisation are the rows whose true
+    value is zero.
     """
     _s, _i, _d, table, model = _state(
         peaks=(_peak(),),
@@ -393,6 +480,37 @@ def test_a_peak_column_is_exactly_zero_on_every_row_below_the_data():
     # and the coefficient column beside it is *not* zero there, so the test
     # above is not passing because the block is empty
     assert np.any(jac[n_data:, free.index("instrument.background.c3")])
+
+
+@pytest.mark.parametrize("follower", [PEAK_PATHS[1], "instrument.zero_shift"])
+def test_a_tied_background_column_keeps_its_penalty_rows(follower):
+    """A background coefficient whose tie reaches past the linear block.
+
+    Its column takes the whole-model FD, since no closed form sees the whole
+    reach.  That difference writes the data rows only, and the coefficient
+    also moves its own P-spline penalty rows, which are linear in it.  So the
+    fallback writes those rows exactly, from the penalty matrix.  Left at
+    zero they were short (WP-1070's failure): found in WP-2116's review, for
+    a hump's height and for the zero shift alike, and older than either.
+    """
+    coef = "instrument.background.c3"
+    _s, _i, _d, table, model = _state(
+        peaks=(_peak(vary=False),),
+        background=BackgroundPSpline.for_range(15.0, 110.0, knot_step_deg=8.0),
+        free=(coef,))
+    table.set_vary(["*"], False)
+    assert table.set_vary([coef], True) == [coef]
+    table.set_tie(follower, AffineTie(terms=((coef, 1e-3),), const=0.0
+                                      if follower.endswith("zero_shift") else 400.0))
+    table.refresh_ties()
+    model = compile_model(_s, _i, _d, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    theta = table.x0()
+    jac = _make_jacobian(model, table)(theta)
+    n_data, n_pen = len(model.tt), model.bkg_penalty.shape[0]
+    n = list(model.bkg_paths).index(coef)
+    assert np.any(model.bkg_penalty[:, n])
+    assert np.array_equal(jac[n_data:n_data + n_pen, 0], model.bkg_penalty[:, n])
 
 
 def test_the_residual_sees_the_peak():
@@ -503,19 +621,14 @@ def test_the_width_bound_is_measured_against_the_instrument_alone():
 # ----------------------------------------------------------------------
 # the absorption block, and the span it is built from
 # ----------------------------------------------------------------------
-def test_a_softplus_off_state_does_not_by_itself_make_a_zero_column():
+def test_an_off_state_does_not_by_itself_make_a_zero_column():
     """Why the ``_span_basis`` filter changes nothing that shipped before it.
 
-    ``to_internal`` clamps, so a softplus parameter at its own off state has a
-    tiny-but-real derivative rather than none, and no design row is zero either.
+    A parameter at its own off state is refined in its own units (WP-1938), so
+    its column is its physical derivative, and no design row is zero either.
     An exactly-zero column comes from a **product** — a peak at zero height —
     which is what the filter is for.
     """
-    from rietx.params.transforms import dphys_dinternal, to_internal
-
-    u = to_internal(0.0, "softplus")
-    assert np.isfinite(u) and dphys_dinternal(u, "softplus") > 0.0
-
     _s, _i, _d, _t, model = _state(
         peaks=(),
         background=BackgroundPSpline.for_range(15.0, 110.0, knot_step_deg=8.0),
@@ -724,7 +837,7 @@ def test_no_plan_and_no_estimator_ever_adds_a_peak():
                        intensity=(200.0 + 400.0 * np.exp(
                            -0.5 * ((tt - 25.0) / 6.0) ** 2)).tolist())
     for kind in ("chebyshev", "pspline"):
-        bkg = rx.auto_background(data, kind=kind, wavelength=WAVELENGTH)
+        bkg = rx.auto_background(data, kind=kind, wavelength=WAVELENGTH).background
         assert not hasattr(bkg, "extra_components")
 
 
@@ -750,7 +863,7 @@ HUMP_BISO = 0.35
 def synthetic_hump_case():
     """``(data, structure, instrument_without_peak, truth)`` for the hump case.
 
-    A **generator** as well as a fixture: ``docs/manual/make_figures.py``
+    A **generator** as well as a fixture: ``docs/docs/make_figures.py``
     imports this so the committed figure and the assertion below draw the same
     case.  A figure with its own copy of a case can disagree with the test that
     proves the claim, and nobody would find out (that script's own rule).
@@ -802,7 +915,7 @@ def test_a_known_hump_comes_back_within_its_esds():
     actually makes.  It deliberately does **not** assert that the structural
     parameters improve: on this fixture they are not determined well enough to
     carry such a claim (scale esd 209 on a value of 0.046), and the real-data
-    measurement in `docs/manual/using/data.md` reports what happened there,
+    measurement in `docs/docs/concepts/parameters.md` § Humps reports what happened there,
     including where it did not go the expected way.
     """
     result, truth = fit_hump_case(with_peak=True)
@@ -905,6 +1018,90 @@ def test_writing_the_old_field_name_in_code_still_raises():
     ins = _instrument()
     with pytest.raises(ValueError):
         ins.background_peaks = [_peak()]
+
+
+# ----------------------------------------------------------------------
+# a hump's position is required: old files open, old code does not (WP-2013)
+# ----------------------------------------------------------------------
+def test_a_hump_built_in_code_needs_its_position():
+    """The maintainer's ruling of 2026-11-02: no placeholder for a caller.
+
+    The old default put a hump at 0° 2θ, below any measured range, and a
+    stage that freed it started from there.  A caller now says where it is.
+    """
+    with pytest.raises(ValidationError, match="position is required"):
+        HumpComponent()
+    with pytest.raises(ValidationError, match="position is required"):
+        Instrument.model_validate(
+            {**json.loads(_instrument().model_dump_json()),
+             "extra_components": [{"kind": "hump"}]})
+
+
+def test_a_stored_hump_without_a_position_still_opens(tmp_path):
+    """The other half: a stored document that omits it reads at the old 0.0.
+
+    Every writer here has always written the field, so such a document was
+    written by hand or by another tool; it opens because old files do
+    (``schemas/migrate.py``'s ``STORED_DOCUMENT_READ_POINTS``).
+    """
+    from rietx.history.store import read_records
+    from rietx.schemas.history import (
+        HistoryNode,
+        HistoryRecord,
+        NodeAction,
+        RefinementState,
+    )
+
+    node = HistoryNode(id="n1", action=NodeAction(kind="stage"),
+                       state=RefinementState(structure=make_lab6(),
+                                             instrument=_instrument(peaks=(_peak(),))))
+    doc = json.loads(HistoryRecord(record="node", node=node).model_dump_json())
+    del doc["node"]["state"]["instrument"]["extra_components"][0]["position"]
+    path = tmp_path / "history.jsonl"
+    path.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+    got, = list(read_records(path))
+    hump = got.node.state.instrument.extra_components[0]
+    assert hump.position.value == 0.0 and hump.position.unit == "deg"
+    assert hump.height.value == pytest.approx(400.0)
+    # and the model it opened into is an ordinary one: an edit re-validates
+    hump.height.value = 10.0
+    got.node.state.instrument.extra_components[0].label = "edited"
+
+
+def test_a_hand_written_profile_hump_without_a_position_opens(tmp_path):
+    """The second read point, exercised: the writer strips components, so a
+    profile carrying one was written by hand, and it opens at the old 0.0."""
+    path = tmp_path / "profile.json"
+    save_instrument_profile(_instrument(), path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["instrument"]["extra_components"] = [{"kind": "hump", "label": "by hand"}]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    hump, = rx.load_instrument_profile(path).extra_components
+    assert hump.position.value == 0.0 and hump.label == "by hand"
+
+
+def test_every_stored_document_read_point_passes_the_context():
+    """``STORED_DOCUMENT_READ_POINTS`` is a claim, checked the way
+    ``READ_POINTS`` is (WP-1076): each names a reader that exists and that
+    validates with the stored-document context."""
+    import importlib
+    import inspect
+
+    from rietx.schemas.migrate import STORED_DOCUMENT_READ_POINTS
+
+    for dotted in STORED_DOCUMENT_READ_POINTS:
+        parts = dotted.split(".")
+        for i in range(len(parts), 1, -1):
+            try:
+                target = importlib.import_module(".".join(parts[:i]))
+            except ModuleNotFoundError:
+                continue
+            break
+        else:                                    # pragma: no cover - a failure
+            raise AssertionError(f"no importable module in {dotted}")
+        for part in parts[i:]:
+            target = getattr(target, part)
+        assert "context=STORED_DOCUMENT" in inspect.getsource(target), dotted
 
 
 def test_a_stored_plan_glob_is_migrated_and_not_merely_the_value():
@@ -1270,7 +1467,7 @@ def test_the_intensity_field_is_not_called_scale():
 
 
 def _peak_state(peak, *, lo=30.0, hi=50.0, step=0.005, radiation="CuKa",
-                one_line=False):
+                one_line=False, window_area_tol=None):
     """A compiled model over a flat pattern with the phases switched off.
 
     The phases are off (`scale = 0`) so that every count in `evaluate` belongs
@@ -1294,7 +1491,8 @@ def _peak_state(peak, *, lo=30.0, hi=50.0, step=0.005, radiation="CuKa",
                        intensity=np.zeros_like(tt).tolist())
     table = ParameterTable(structure, ins)
     model = compile_model(structure, ins, data, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=window_area_tol)
     return structure, ins, data, table, model
 
 
@@ -1445,14 +1643,22 @@ def test_a_window_holding_no_fitted_channel_is_refused_and_names_the_peak():
     range is never questioned however implausible, which is the whole stance of
     this WP.  The message names the component and quotes both ranges, in the
     `check_interval` sentence shape.
+
+    A fit meets the refusal in its first declared stage, so the compile asks
+    for the declared stages' windows by name.  At the closing windows the
+    window is sized at η's upper bound of 1 to drop 1e-3 of the area, which
+    widens it by 159.45° either side, against 8.26° here: it reaches the
+    30-50° range and the column is a Lorentzian tail, not zero (WP-2002).
     """
+    tol = WINDOW_AREA_TOL
     peak = make_peak(center=95.0, span=1.0, label="holder 110")
     with pytest.raises(ValueError, match=r"holder 110.*covers no fitted channel"):
-        _peak_state(peak, lo=30.0, hi=50.0)
+        _peak_state(peak, lo=30.0, hi=50.0, window_area_tol=tol)
 
     # unlabelled, the dot-path is the name
     with pytest.raises(ValueError, match=r"extra_components\[0\]"):
-        _peak_state(make_peak(center=95.0, span=1.0), lo=30.0, hi=50.0)
+        _peak_state(make_peak(center=95.0, span=1.0), lo=30.0, hi=50.0,
+                    window_area_tol=tol)
 
 
 def test_a_model_declaring_no_peak_is_bit_identical_to_the_pre_member_one():
@@ -1583,16 +1789,17 @@ def test_declared_peaks_reach_the_tick_list_under_one_reserved_key():
 
 
 def test_a_joint_fit_writes_the_same_reserved_key_as_a_single_one():
-    """The tick list has two builders, and both owe clause 2's destination.
+    """The tick list has two result builders, and both owe clause 2's
+    destination.
 
-    `multi.MultiHistogramRefinement._ticks` is the joint fit's own tick
-    builder, so a declared peak missing from it is reported as an unindexed
-    impurity by every histogram's Layer 0 — the identical failure the test
-    above pins for a single histogram, on the surface that does not share its
-    code path.  Both now read `CompiledModel.extra_peak_tick_positions`, which
-    is why they cannot disagree about where the images fall.
+    A declared peak missing from a joint fit's ticks is reported as an
+    unindexed impurity by every histogram's Layer 0 — the identical failure
+    the test above pins for a single histogram.  `multi.MultiHistogramRefinement`
+    had its own tick builder until WP-2028 task 7; both paths now call
+    `refine._tick_rows`, which reads `CompiledModel.extra_peak_tick_positions`,
+    so they cannot disagree about where the images fall.
     """
-    from rietx.multi import MultiHistogramRefinement
+    _tick_rows = sys.modules["rietx.refine"]._tick_rows
 
     structure = make_lab6()
     ins = _instrument(peaks=[make_peak(center=40.0)])
@@ -1605,8 +1812,7 @@ def test_a_joint_fit_writes_the_same_reserved_key_as_a_single_one():
                           moving_paths=set(table.moving_paths))
     values = table.decode(table.x0())
 
-    ticks, tick_hkl, tick_support = MultiHistogramRefinement._ticks(
-        None, model, structure, values)
+    ticks, tick_hkl, tick_support = _tick_rows(model, structure, values)
     assert EXTRA_TICK_KEY in ticks
     assert ticks[EXTRA_TICK_KEY] == model.extra_peak_tick_positions(values)
     assert "LaB6" in ticks
@@ -1625,8 +1831,8 @@ def test_a_joint_fit_writes_the_same_reserved_key_as_a_single_one():
     plain_table = ParameterTable(structure, plain)
     plain_model = compile_model(structure, plain, data, mode="rietveld",
                                 moving_paths=set(plain_table.moving_paths))
-    assert EXTRA_TICK_KEY not in MultiHistogramRefinement._ticks(
-        None, plain_model, structure, plain_table.decode(plain_table.x0()))[0]
+    assert EXTRA_TICK_KEY not in _tick_rows(
+        plain_model, structure, plain_table.decode(plain_table.x0()))[0]
 
 
 def test_a_phase_named_like_the_reserved_key_is_refused():
@@ -1716,14 +1922,22 @@ def test_a_declared_peak_leaves_extracted_intensities_unbiased():
     So the test compares against the extraction from a pattern that never had
     the intruder: declaring the peak must recover *that* answer, not merely
     change the answer.
+
+    The pattern's flat 40 counts are the model's background, so the net is
+    Bragg counts alone.  Left out of the model, the pedestal joined the net
+    and every reflection's extraction took the 40 counts its window spans:
+    the clean extraction then scaled with the window, 160.9 for the strongest
+    reflection at the declared windows against 327.3 at the closing ones,
+    where the pedestal-free value is 128.7 at both (WP-2002).
     """
     structure, ins, tt, blank = _lebail_extraction()
+    ins.background = BackgroundChebyshev(coefficients=[Parameter(value=40.0)])
 
     # clean truth
     table_c = ParameterTable(structure, ins)
     m_c = compile_model(structure, ins, blank, mode="rietveld",
                         moving_paths=set(table_c.moving_paths))
-    y_clean = np.asarray(m_c.evaluate(table_c.decode(table_c.x0()))) + 40.0
+    y_clean = np.asarray(m_c.evaluate(table_c.decode(table_c.x0())))
 
     # the same pattern with a holder line dropped **onto a strong reflection**,
     # which is the only placement that tests anything: an intruder in empty
@@ -1736,7 +1950,7 @@ def test_a_declared_peak_leaves_extracted_intensities_unbiased():
     tab_t = ParameterTable(structure, ins_t)
     m_t = compile_model(structure, ins_t, blank, mode="rietveld",
                         moving_paths=set(tab_t.moving_paths))
-    y_dirty = np.asarray(m_t.evaluate(tab_t.decode(tab_t.x0()))) + 40.0
+    y_dirty = np.asarray(m_t.evaluate(tab_t.decode(tab_t.x0())))
 
     def extract(y, instrument):
         data = PatternData(two_theta=tt.tolist(), intensity=y.tolist())
@@ -1758,7 +1972,7 @@ def test_a_declared_peak_leaves_extracted_intensities_unbiased():
     # Declaring it recovers the clean extraction to machine precision — the
     # injected curve *is* the model's own, so subtracting it from the net
     # restores the clean net bit for bit, which is the strongest form this
-    # claim can take.  Ignoring it inflates the worst reflection 160.9 -> 547.2
+    # claim can take.  Ignoring it inflates the worst reflection 128.7 -> 526.5
     # (measured, this fixture): the phase is handed the holder's counts and
     # nothing says so, because an extracted intensity has no independent truth
     # to be checked against.
@@ -1823,7 +2037,7 @@ def test_both_partition_nets_subtract_the_same_curve():
 
 
 # ----------------------------------------------------------------------
-# the Jacobian: the FD fallback is declared, not discovered
+# the Jacobian: what each branch claims, declared rather than discovered
 # ----------------------------------------------------------------------
 
 
@@ -1868,6 +2082,64 @@ def test_peak_component_paths_never_join_the_linear_background_block():
     peak_paths = {f"instrument.extra_components.0.{n}" for n in PEAK_FIELDS}
     assert set(model.bkg_paths).isdisjoint(peak_paths)
     assert model.component_paths == ()          # it is not a hump either
+
+
+def test_a_peak_component_column_is_differenced_on_the_peak_alone(monkeypatch):
+    """A declared peak's four columns cost no Bragg evaluation (WP-2116).
+
+    They stay forward differences, at the same step, of the peak curve alone.
+    The Bragg sum reads no peak path, so this is the whole-model column with
+    the Bragg term cancelled before it is computed.  The two agree to the
+    cancellation floor ε·max|y|/h of the whole-model difference, which the
+    bar takes with a margin of 4.
+    """
+    from rietx.model.forward import CompiledModel
+    from rietx.optimize.least_squares import _fd_typicals, fd_step
+
+    structure = make_lab6()
+    structure.phases[0].scale.value = 3e-4
+    ins = rx.Instrument.bragg_brentano(radiation="CuKa")
+    ins.source.dispersion = None
+    ins.extra_components = [make_peak(
+        center=40.0, area=300.0,
+        fwhm=Parameter(value=0.2, min=EXTRA_PEAK_FWHM_MIN, max=0.5, unit="deg"),
+        eta=Parameter(value=0.4, min=0.0, max=1.0))]
+    tt = np.arange(30.0, 50.0, 0.01)
+    data = PatternData(two_theta=tt.tolist(),
+                       intensity=np.full_like(tt, 50.0).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    paths = [f"instrument.extra_components.0.{n}" for n in PEAK_FIELDS]
+    assert table.set_vary(paths, True) == paths
+    model = compile_model(structure, ins, data, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    theta = table.x0()
+
+    calls = []
+    real = CompiledModel.bragg_component
+
+    def counted(self, *a, **kw):
+        calls.append(1)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(CompiledModel, "bragg_component", counted)
+    jac = _make_jacobian(model, table)(theta)
+    assert calls == []
+    monkeypatch.undo()
+
+    n_data = len(model.tt)
+    sqrt_w = 1.0 / model.sigma
+    y0 = np.asarray(model.evaluate(table.decode(theta)))
+    typicals = _fd_typicals(table)
+    eps = np.finfo(np.float64).eps
+    for c, path in enumerate(table.free_paths):
+        h = fd_step(theta[c], typicals[c])
+        tp = theta.copy()
+        tp[c] += h
+        whole = -sqrt_w * (np.asarray(model.evaluate(table.decode(tp))) - y0) / h
+        floor = eps * np.max(np.abs(sqrt_w * y0)) / h
+        assert np.max(np.abs(jac[:n_data, c] - whole)) <= 4.0 * floor, path
+        assert np.max(np.abs(jac[:n_data, c])) > 1e3 * floor, path
 
 
 # ----------------------------------------------------------------------
@@ -1921,9 +2193,12 @@ def test_a_declared_peak_the_data_cannot_see_says_so():
 
     A peak reaches the pattern only through `area × profile`, so at zero area
     nothing constrains its centre either — WP-1110 item 13's zero-scale phase,
-    one rank down.  The area's own esd is *absent*, which is the equilibrated
+    one rank down.  The centre's esd is *absent*, which is the equilibrated
     covariance telling the truth; the diagnostic is what makes that legible
-    without a reader knowing to look for a missing number.
+    without a reader knowing to look for a missing number.  The area itself
+    is refined in its own units (WP-1938), so its column is the profile at
+    any area: on its floor of 0 it keeps its marginal esd and reads
+    ``at_bound=True``, where under softplus its slope had underflowed.
     """
     structure, ins, data, _strong = _clean_lab6()
     peak = make_peak(center=43.5, span=0.5, area=0.0)
@@ -1939,8 +2214,132 @@ def test_a_declared_peak_the_data_cannot_see_says_so():
     assert any(p.endswith(".center") for p in fired.where)
     assert any(p.endswith(".area") for p in fired.where)
 
-    area = next(p for p in result.parameters if p.path.endswith(".area"))
-    assert area.stderr is None                    # unmeasured, not precise
+    rows = {p.path.rsplit(".", 1)[1]: p for p in result.parameters
+            if p.path.startswith("instrument.extra_components.0.")}
+    assert rows["area"].value == 0.0 and rows["area"].at_bound is True
+    assert rows["area"].stderr is not None and rows["area"].stderr > 0.0
+    assert rows["center"].stderr is None          # unmeasured, not precise
+
+
+@pytest.mark.parametrize("area, lo, floored, fires", [
+    (1e-6, 0.0, True, True),      # TRF's stopping point, the floor carried load
+    (1e-6, 0.0, False, False),    # the same number, the bound test declined
+    (0.0, 0.0, False, True),      # stored as zero reads as zero
+    (-2.0, -5.0, False, True),    # off below its identity, not "at" a bound
+    (5.0, 5.0, False, False),     # on a positive bound: BOUND_HIT, counts remain
+])
+def test_no_intensity_is_the_bound_tests_floor_and_not_a_distance(
+        area, lo, floored, fires):
+    """WP-2141: ``EXTRA_PEAK_NO_INTENSITY`` reads ``FLOOR_HIT``.
+
+    The default LM driver lands a floored area on 0.0.  ``solver="trf"``
+    stops strictly inside the box, so a distance window of the function's
+    own could disagree with the finding beside it.  The rule is pinned here
+    directly, on numbers no solver chose.
+    """
+    from rietx.refine import _extra_peak_diagnostics
+
+    peak = make_peak(center=40.0, span=0.4, area=Parameter(
+        value=area, min=lo, vary=True, unit="counts*deg"))
+    _s, _i, _d, table, model = _peak_state(peak)
+    values = table.decode(table.x0())
+    area_path = "instrument.extra_components.0.area"
+    floors = {area_path} if floored else set()
+
+    found = _extra_peak_diagnostics(model, values, {}, table, floors=floors)
+    assert [d.code for d in found] == (
+        ["EXTRA_PEAK_NO_INTENSITY"] if fires else [])
+
+
+def _floor_plan() -> PlanSpec:
+    """Scale and background, then the declared area alone, stopped early.
+
+    The area stage stops at ``ftol=1e-5`` with no closing stage after it.
+    Converged at the default 1e-9, TRF lands the area within 1e-19 of zero,
+    inside the ``BOUND_HIT_RTOL`` distance the pre-WP-2141 code used, so a
+    test at the default could not tell the two rules apart.  Stopped here,
+    TRF leaves the area near 2e-5 counts·deg (macOS arm64): far above that
+    distance, and far below the hundredth of an esd (about 0.008) inside
+    which the bound test names a floor.
+    """
+    return PlanSpec(stages=[
+        StageSpec(name="scale_bkg",
+                  turn_on=["phases.*.scale", "instrument.background.*"]),
+        StageSpec(name="area", ftol=1e-5,
+                  turn_on=["instrument.extra_components.0.area"])],
+        closing_window_tol=None)
+
+
+@pytest.mark.parametrize("solver", ["lm", "trf"])
+def test_either_driver_reports_a_declared_peak_on_its_floor(solver):
+    """WP-2141 end to end, single fit and its replay.
+
+    Only the area is freed.  The peak sits on a LaB6 line the phase already
+    fits, so the fit drives the area to its floor of zero.  Where TRF stops
+    above that floor moves with platform libm, so the test pins the decision.
+    The code fires exactly where the area is stored at or below zero or
+    ``FLOOR_HIT`` names it, and a replay of the node reads the recorded
+    finding the same way.  ``_floor_plan`` says why its stage stops early.
+    """
+    from rietx.refine import replay
+
+    structure, ins, data, _strong = _clean_lab6()
+    ins_fit = ins.model_copy(deep=True)
+    ins_fit.extra_components = [make_peak(center=43.5, span=0.5, area=50.0)]
+    ref = rx.Refinement(structure.model_copy(deep=True), ins_fit,
+                        solver=solver)
+    result = ref.fit(data, plan=_floor_plan())
+    OUT.mkdir(exist_ok=True)
+    result.plot(OUT / f"wp2141_peak_floor_{solver}_fit.png")
+    again = replay(ref.history, ref.history.order[-1], data)
+
+    area_path = "instrument.extra_components.0.area"
+    for res in (result, again):
+        area = next(p.value for p in res.parameters if p.path == area_path)
+        floors = {p for d in res.diagnostics if d.code == "FLOOR_HIT"
+                  for p in d.where}
+        fired = any(d.code == "EXTRA_PEAK_NO_INTENSITY"
+                    for d in res.diagnostics)
+        assert fired == (area <= 0.0 or area_path in floors), (solver, area)
+    assert any(d.code == "EXTRA_PEAK_NO_INTENSITY" for d in result.diagnostics)
+
+
+@pytest.mark.parametrize("solver", ["lm", "trf"])
+def test_a_joint_fit_judges_a_declared_peak_after_the_bound_test(solver):
+    """WP-2141: the joint fit runs its bound test before the per-histogram
+    diagnostics, so each histogram's declared peak reads that histogram's
+    ``FLOOR_HIT`` (``multi._hist_floors``).
+
+    The peak sits on a LaB6 line the phase already fits.  On seed 1 the phase
+    takes every count there, so the area goes to its floor.  Seed 2's noise
+    leaves a small excess, which the area fits at a free optimum (0.84
+    counts·deg against an esd near 0.8 on macOS arm64).  So one histogram
+    fires and the other does not, and each answers for itself.
+    ``_floor_plan`` says why its stage stops early.
+    """
+    structure, ins, data_a, _ = _clean_lab6(seed=1)
+    _s, _i, data_b, _ = _clean_lab6(seed=2)
+    ins_fit = ins.model_copy(deep=True)
+    ins_fit.extra_components = [make_peak(center=43.5, span=0.5, area=50.0)]
+    joint = rx.refine_multi(
+        [data_a, data_b], structure.model_copy(deep=True),
+        [ins_fit, ins_fit.model_copy(deep=True)], solver=solver,
+        plan=_floor_plan())
+    OUT.mkdir(exist_ok=True)
+    for h in range(len(joint.histograms)):
+        joint.for_histogram(h).plot(
+            OUT / f"wp2141_peak_floor_{solver}_joint_h{h}.png")
+
+    floors = {p for d in joint.diagnostics if d.code == "FLOOR_HIT"
+              for p in d.where}
+    fired = []
+    for h, hist in enumerate(joint.histograms):
+        scoped = f"hist.{h}.instrument.extra_components.0.area"
+        area = next(p.value for p in joint.parameters if p.path == scoped)
+        fired.append(any(d.code == "EXTRA_PEAK_NO_INTENSITY"
+                         for d in hist.diagnostics))
+        assert fired[h] == (area <= 0.0 or scoped in floors), (solver, h, area)
+    assert fired == [True, False], solver
 
 
 def test_a_declared_peak_on_a_predicted_line_is_named_as_a_degeneracy():
@@ -1961,7 +2360,7 @@ def test_a_declared_peak_on_a_predicted_line_is_named_as_a_degeneracy():
     fired = [d for d in result.diagnostics
              if d.code == "EXTRA_PEAK_ON_REFLECTION"]
     assert len(fired) == 1
-    assert "degeneracy" in fired[0].message
+    assert "deg from a position this model already predicts" in fired[0].message
     assert fired[0].level == "warning"
     assert any(p.endswith(".center") for p in fired[0].where)
     # reported, never refused: the fit completed and carries an answer
@@ -2019,6 +2418,13 @@ def test_the_peak_absorption_statistic_separates_the_three_cases():
         design case (real intruder)  0.0004
         parasitic (on a reflection)  0.2099
 
+    The healthy peak sits at 46.0°, between LaB₆ (200) at 43.51° and (210) at
+    48.96°.  It sat at 43.5° until WP-1938, on (200).  There the area's
+    softplus column had died at an area near 0 and hid the overlap.  Refined
+    in its own units the area column lives at 0, and the R² there is the
+    overlap at whatever width the solver left: 0.0094 at TRF's 0.5°, 0.0358
+    at the LM driver's 0.10°.  At 46.0° both drivers give 0.0000.
+
     The separation is real — three orders of magnitude — and it is still **not
     enough to ship a threshold on**: three arms of one synthetic fixture, one
     phase, one component.  The background guard's 0.25 was measured across real
@@ -2040,7 +2446,7 @@ def test_the_peak_absorption_statistic_separates_the_three_cases():
             "instrument.extra_components.0.fwhm", "phases.*.atoms.*.biso"]
 
     healthy = worst(_fit_with_peak(structure, ins, data,
-                                   make_peak(center=43.5, span=0.5, area=200.0),
+                                   make_peak(center=46.0, span=0.5, area=200.0),
                                    free))
     s2, i2, d2, _ = _clean_lab6(seed=1, boost_at=strong)
     parasitic = worst(_fit_with_peak(s2, i2, d2,

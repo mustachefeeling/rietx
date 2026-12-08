@@ -57,6 +57,11 @@ instruction for the by-hand half, not an automation of it.
 
 ### Inherited
 
+**From WP-1986 (2026-10-19).** The GUI screenshots and their script moved: they are now
+`docs/docs/screenshots/*.png` and `docs/docs/make_screenshots.py`, with `.gitignore`'s
+negation following them. The churn noted below (sixteen of eighteen files move on any
+regeneration) moved with them.
+
 **From [1506](1506-a-planning-doc-pr-runs-what-reads-it.md) (2026-09-27).**
 Measured over the PRs merged 2026-08-27 to 2026-09-27: 91 changes to files
 under `src/rietx/gui/static/` (32 to `build-info.json`, 27 to
@@ -155,6 +160,12 @@ The shipping PR carries `Closes #159`.
 - `docs/RELEASING.md` — why the wheel path is untouched.
 
 ## Handover log
+
+- **2026-11-17** — Settled by Claude 2026-11-17 under this WP's own Depends line: the WP is
+  runnable now. Only the branch-protection toggles are Yue's, and they come last, after the
+  workflow lands inert with its by-hand instruction (task 4). The alternative was to hold
+  the WP until Yue flips them. Recorded from Part C item 12 of the 2026-11-17 decisions
+  batch (Ghostshift runner, no code changed).
 
 - **2026-09-01** — created, from issue #159 (2026-09-01 triage; the ruling
   that deferred it is quoted in Context). Settled: the design as ruled;

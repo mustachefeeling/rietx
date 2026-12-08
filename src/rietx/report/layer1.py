@@ -40,6 +40,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..model.forward import CompiledModel, DerivativeBases
+from ..optimize import lapack
 from .schemas import (
     CONTENTS_MAX_TEMPLATE_R2,
     CONTENTS_MIN_INTENSITY_SHARE,
@@ -71,13 +72,17 @@ _KINDS = ("intensity", "position", "width", "mixing", "asymmetry")
 
 
 def _region_columns(model: CompiledModel, bases: DerivativeBases,
-                    lo: float, hi: float
+                    lo: float, hi: float, axial: dict | None = None
                     ) -> tuple[np.ndarray, np.ndarray, float, float, int]:
     """Assemble the (5, n_points_in_region) basis for one region.
 
     Every peak whose *centre* lies in the region contributes; its full frozen
     window is used, clipped to the region, so a peak's tail outside the region
     is simply not scored (regions are cut between peaks).
+
+    ``axial`` is :func:`nominal_axial_columns`' lookup, given when the model's
+    apertures are both zero: a peak with no ∂Ω/∂(S/L) of its own takes the
+    one drawn at the nominal aperture, on that peak's own window there.
     """
     m = (model.tt >= lo) & (model.tt <= hi)
     idx = np.nonzero(m)[0]
@@ -93,7 +98,7 @@ def _region_columns(model: CompiledModel, bases: DerivativeBases,
     # zero amplitude here, and its misfit would be attributed elsewhere
     counted: set[tuple[int, int, int]] = set()
     for ip in range(len(bases.planes)):
-        for rows, peaks in bases.component_entries(ip):
+        for ic, (rows, peaks) in enumerate(bases.component_entries(ip)):
             for (il, k, w0, w1, omega, d_pos, d_gamma, d_eta, d_sl,
                  _d_hl) in rows:
                 pos, gamma, _eta, intensity = peaks[il]
@@ -119,18 +124,46 @@ def _region_columns(model: CompiledModel, bases: DerivativeBases,
                 cols[3, dst_a:dst_b] += amp * d_eta[sl_a:sl_b]
                 if d_sl is not None:
                     cols[4, dst_a:dst_b] += amp * d_sl[sl_a:sl_b]
+                elif axial is not None and (ip, ic, il, k) in axial:
+                    v0, v1, nominal = axial[(ip, ic, il, k)]
+                    n0, n1 = max(v0, i_start), min(v1, i_stop)
+                    if n1 > n0:
+                        cols[4, n0 - i_start:n1 - i_start] += (
+                            amp * nominal[n0 - v0:n1 - v0])
 
     mean_tt = tt_sum / weight_sum if weight_sum > 0 else 0.5 * (lo + hi)
     mean_fwhm = fwhm_sum / weight_sum if weight_sum > 0 else 0.0
     return cols, np.arange(i_start, i_stop), mean_tt, mean_fwhm, n_refl
 
 
+def nominal_axial_columns(bases: DerivativeBases) -> dict:
+    """``{(phase, component, line, reflection): (i0, i1, ∂Ω/∂(S/L))}`` off
+    bases drawn at the nominal aperture (``report._nominal_axial``).
+
+    At both apertures zero the model draws no asymmetry and its own
+    ∂Ω/∂(S/L) is identically zero (the FCJ shift goes as the square of the
+    aperture, #1075), so Layer 1 had no column to name a one-sided residual
+    with and the asymmetry action could not fire on the fits that need it
+    most (#1106, WP-2054).  The column is borrowed from a twin drawn at
+    :data:`~rietx.report.NOMINAL_AXIAL_APERTURE`, a typical lab aperture, and
+    it keeps that twin's node rule: a reflection whose smear there is under the rule's fraction of its
+    width gets no column, exactly as on a fit that declares the aperture.
+    """
+    out: dict = {}
+    for ip in range(len(bases.planes)):
+        for ic, (rows, _peaks) in enumerate(bases.component_entries(ip)):
+            for (il, k, w0, w1, _om, _dp, _dg, _de, d_sl, _dh) in rows:
+                if d_sl is not None:
+                    out[(ip, ic, il, k)] = (w0, w1, d_sl)
+    return out
+
+
 def attribute_region(model: CompiledModel, bases: DerivativeBases,
-                     region: Region, delta: np.ndarray, sqrt_w: np.ndarray
-                     ) -> RegionAttribution | None:
+                     region: Region, delta: np.ndarray, sqrt_w: np.ndarray,
+                     axial: dict | None = None) -> RegionAttribution | None:
     """Joint weighted solve of one region's residual against the shape basis."""
     cols, idx, mean_tt, mean_fwhm, n_refl = _region_columns(
-        model, bases, region.two_theta_lo, region.two_theta_hi)
+        model, bases, region.two_theta_lo, region.two_theta_hi, axial)
     if len(idx) == 0 or n_refl == 0:
         return None
 
@@ -141,6 +174,26 @@ def attribute_region(model: CompiledModel, bases: DerivativeBases,
     if len(live) == 0 or len(idx) <= len(live):
         return None
     a = a[:, live]
+    if axial is not None and 4 in live:
+        # The borrowed column is a tangent at an aperture the model does not
+        # have, and at low angle most of it is the FCJ centroid shift and
+        # breadth the position and width columns already carry.  Left as it
+        # is it took a plain zero error's reading off ``position`` (zero shift
+        # 0.02° on the synthetic LaB6: refine_zero_shift 0.999 -> 0.30, the
+        # asymmetry action first).  So it keeps only what the fit's own four
+        # columns cannot draw.  By the Frisch-Waugh-Lovell theorem (Frisch &
+        # Waugh 1933, Econometrica 1, 387; Lovell 1963, JASA 58, 993) its own
+        # coefficient and esd are unchanged by that, and the four keep the
+        # coefficients they have without it (WP-2054).
+        j = int(np.nonzero(live == 4)[0][0])
+        own = np.delete(a, j, axis=1)
+        if own.shape[1]:
+            proj, *_ = lapack.lstsq(own, a[:, j], rcond=None)
+            rest = a[:, j] - own @ proj
+            if np.linalg.norm(rest) > 1e-8 * np.linalg.norm(a[:, j]):
+                a[:, j] = rest
+            else:                       # nothing the four cannot draw
+                live, a = np.delete(live, j), own
 
     gram = a.T @ a
     # Resolvability is about the *angles* between the basis columns, not their
@@ -151,8 +204,8 @@ def attribute_region(model: CompiledModel, bases: DerivativeBases,
     # number sat at 7×10³ … 1×10⁶ regardless of separability.
     scale = np.linalg.norm(a, axis=0)
     normed = a / scale
-    cond = float(np.linalg.cond(normed.T @ normed))
-    coef, *_ = np.linalg.lstsq(a, b, rcond=None)
+    cond = float(lapack.cond(normed.T @ normed))
+    coef, *_ = lapack.lstsq(a, b, rcond=None)
     resid = b - a @ coef
     ss_tot = float(b @ b)
     r2 = float(1.0 - (resid @ resid) / ss_tot) if ss_tot > 0 else 0.0
@@ -160,7 +213,7 @@ def attribute_region(model: CompiledModel, bases: DerivativeBases,
     # Gram covariance, scaled by the region's own residual variance
     dof = max(len(idx) - len(live), 1)
     sigma2 = float(resid @ resid) / dof
-    cov = np.linalg.pinv(gram) * sigma2
+    cov = lapack.pinv(gram) * sigma2
     err = np.sqrt(np.maximum(np.diag(cov), 0.0))
 
     # relative importance of each term: how much signal its fitted amplitude
@@ -215,15 +268,28 @@ def attribute_region(model: CompiledModel, bases: DerivativeBases,
 
 
 def attribute_regions(model: CompiledModel, values: dict[str, float],
-                      regions: list[Region]) -> list[RegionAttribution]:
-    """Layer-1 attribution for every region (gates evaluated per region)."""
+                      regions: list[Region], *,
+                      shapes: CompiledModel | None = None,
+                      axial_bases: DerivativeBases | None = None
+                      ) -> list[RegionAttribution]:
+    """Layer-1 attribution for every region (gates evaluated per region).
+
+    The misfit is read off ``model`` and the shape basis off ``shapes``
+    (``model`` when not given), which must share its grid: the report hands in
+    a model at the closing precision and one at the declared stages' precision
+    (``report._reading_models``).  ``axial_bases`` is the bases of a twin at the
+    nominal aperture, which the report hands in when the model's apertures are
+    both zero (:func:`nominal_axial_columns`).
+    """
     y_calc = model.evaluate(values)
     delta = model.y_obs - y_calc
     sqrt_w = 1.0 / model.sigma
-    bases = model.derivative_bases(values)
+    bases = (model if shapes is None else shapes).derivative_bases(values)
+    lookup = (None if axial_bases is None
+              else nominal_axial_columns(axial_bases))
     out = []
     for region in regions:
-        att = attribute_region(model, bases, region, delta, sqrt_w)
+        att = attribute_region(model, bases, region, delta, sqrt_w, lookup)
         if att is not None:
             out.append(att)
     return out
@@ -244,8 +310,8 @@ def maturity_gate(rwp: float, attributions: list[RegionAttribution]
     where real misfit exists but cannot be read reliably.
     """
     if rwp > MATURITY_MAX_RWP:
-        return (f"fit is immature (Rwp={rwp:.3f} > {MATURITY_MAX_RWP}); "
-                "Layer 1 abstains — fix the model/starting values first")
+        return (f"The fit is immature (Rwp={rwp:.3f} > {MATURITY_MAX_RWP}). "
+                "Fix the model and starting values first.")
 
     misfitting = [a for a in attributions if a.has_significant_misfit]
     misfit_share = sum(a.chi2_share for a in misfitting)
@@ -254,10 +320,10 @@ def maturity_gate(rwp: float, attributions: list[RegionAttribution]
 
     usable_share = sum(a.chi2_share for a in misfitting if a.gates_passed)
     if usable_share < MATURITY_MIN_EXPLAINED_FRACTION * misfit_share:
-        return (f"regions carrying {misfit_share:.0%} of χ² misfit, but only "
+        return (f"Misfitting regions carry {misfit_share:.0%} of χ², but only "
                 f"{usable_share / misfit_share:.0%} of that sits in regions "
-                f"the local gates accept (need "
-                f"{MATURITY_MIN_EXPLAINED_FRACTION:.0%}); Layer 1 abstains")
+                f"the local gates accept. "
+                f"Layer 1 needs {MATURITY_MIN_EXPLAINED_FRACTION:.0%}.")
     return None
 
 
@@ -297,16 +363,17 @@ def abstention_flavour(rwp: float, attributions: list[RegionAttribution]
         median_r2 = float(np.median([a.r2 for a in gram_only]))
         if median_r2 >= RESOLUTION_LIMITED_MIN_R2:
             extra = (
-                f"the failures are collinearity on merged peaks, not "
-                f"unexplained misfit ({len(gram)} of {len(failing)} "
-                f"gate-failing region(s) fail the Gram condition; the "
-                f"{len(gram_only)} failing nothing else carry median local "
-                f"R²={median_r2:.2f}, so the shape basis explains the misfit "
-                f"but its edit directions are indistinguishable at this "
-                f"resolution).  Resolution-limited, not evidence the model "
-                f"is wrong: the misfit is readable in aggregate (Rwp, the "
-                f"Le Bail gap), not attributable per kind — on broad-peak "
-                f"data this can be a legitimate stopping point")
+                f"This abstention is resolution-limited. "
+                f"{len(gram)} of {len(failing)} gate-failing region(s) fail "
+                f"the Gram condition. "
+                f"The {len(gram_only)} failing nothing else carry median "
+                f"local R²={median_r2:.2f}. "
+                f"The shape basis explains the misfit, but its edit "
+                f"directions are indistinguishable at this resolution. "
+                f"That is not evidence the model is wrong. "
+                f"The misfit is readable in aggregate (Rwp, the Le Bail gap) "
+                f"but not attributable per kind. "
+                f"On broad-peak data this can be a legitimate stopping point.")
             return "resolution_limited", extra
     return "unreadable", None
 
@@ -345,14 +412,14 @@ def contents_signature(trends: list[TrendAnalysis],
         return None
     lo = min(abs(v) for v in sig)
     hi = max(abs(v) for v in sig)
-    return (f"intensity misfit is incoherent: {intensity.misfit_share:.0%} of "
-            f"χ² in {len(sig)} region(s) whose relative intensity errors "
+    return (f"Intensity misfit is incoherent: {intensity.misfit_share:.0%} of "
+            f"χ² sits in {len(sig)} region(s) whose relative intensity errors "
             f"alternate in sign (calculated too weak in {n_weak}, too strong "
-            f"in {n_strong}, |error| {lo:.0%}–{hi:.0%}) with no angular trend "
-            f"(best template R²={best_r2:.2f}) — structure-factor "
-            f"interference, the signature of un-modelled scattering contents "
-            f"(guest/pore species, wrong occupancy), not of scale, ADP or "
-            f"texture")
+            f"in {n_strong}, |error| {lo:.0%}–{hi:.0%}).\n"
+            f"No angular trend explains it (best template R²={best_r2:.2f}).\n"
+            f"That is structure-factor interference, the signature of "
+            f"un-modelled scattering contents (guest or pore species, wrong "
+            f"occupancy) rather than a scale, ADP or texture error.")
 
 
 # ----------------------------------------------------------------------
@@ -483,7 +550,7 @@ def analyse_trends(attributions: list[RegionAttribution], wavelength: float,
         fitted: list[TrendTemplate] = []
         for name in names:
             col = (templates[name] * w)[:, None]
-            coef, *_ = np.linalg.lstsq(col, b, rcond=None)
+            coef, *_ = lapack.lstsq(col, b, rcond=None)
             resid = b - col @ coef
             r2 = float(1.0 - (resid @ resid) / ss_tot) if ss_tot > 0 else 0.0
             dof = max(len(pts) - 1, 1)

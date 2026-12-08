@@ -124,13 +124,19 @@ def trial_hkl(max_index: int, centring: str = "P") -> np.ndarray:
     the engines' trial set and — through :func:`~rietx.indexing.fom.predicted_lines`
     — the figures of merit's denominator population, and it is evaluated once per
     candidate cell in a ranking loop.
+
+    The half is built directly rather than cut from the whole box, in the order
+    the cut left it: 00l (l > 0), then 0kl (k > 0), then hkl (h > 0), each
+    lexicographic.  Rows tie in Q and position breaks the tie downstream, so
+    the order is part of the answer (WP-1509).  Building half the box measured
+    5× cheaper than cutting it, byte for byte the same rows (WP-2063).
     """
-    rng = np.arange(-int(max_index), int(max_index) + 1)
-    h, k, ll = np.meshgrid(rng, rng, rng, indexing="ij")
-    hkl = np.column_stack([h.ravel(), k.ravel(), ll.ravel()]).astype(np.int64)
-    hkl = hkl[~np.all(hkl == 0, axis=1)]
-    lead = hkl[np.arange(len(hkl)), np.argmax(hkl != 0, axis=1)]
-    hkl = hkl[lead > 0]
+    n = int(max_index)
+    full, pos, zero = np.arange(-n, n + 1), np.arange(1, n + 1), np.zeros(1, dtype=int)
+    blocks = [np.meshgrid(*axes, indexing="ij")
+              for axes in ((zero, zero, pos), (zero, pos, full), (pos, full, full))]
+    hkl = np.concatenate([np.column_stack([g.ravel() for g in grid])
+                          for grid in blocks]).astype(np.int64)
     return hkl[centring_allows(hkl, centring)]
 
 
@@ -399,11 +405,32 @@ def refine_candidate(q: np.ndarray, q_esd: np.ndarray, hkl: np.ndarray, *,
         resid_w = (q_of_two_theta(corrected, wavelength) - m @ theta) * w
 
     af = basis.T @ theta
+    # The metric is checked before the covariance is formed.  A direction no
+    # line constrains leaves its A..F term at zero and its variance infinite,
+    # and the propagation below meets that infinity as 0·inf, which OpenBLAS
+    # reports and Accelerate does not (WP-1545: 15 rejected fits warned on
+    # Linux in one search).  Such a metric is no lattice, so it raises here.
+    cell = cell_from_af(af)
     cov, chi2_red = _covariance(jac, resid_w)
     n_free = basis.shape[0]
+    # "at zero" is not exact: the solve can leave such a term at ±1e-17, and
+    # when the sign is + the metric is positive definite and passes the check
+    # above (measured on h0l-only assignments of a monoclinic cell).  The
+    # infinite variance is the direct test, so it is asked here as well; let
+    # through, it gave the candidate NaN esds, which reached spglib as symprec.
+    # A dead *cross* term is refused too, though the metric is sound and only
+    # an angle looks unmeasured: G = (G*)⁻¹ puts every cross term into every
+    # length, so the lines' Q stay bit-identical while a, b and c move, and no
+    # direct-cell esd is honest.  Let through, this propagation gives NaN; with
+    # the infinities zeroed, the first-order esds at the minimum-norm solution
+    # come out finite, and those are the wrong ones (WP-1915).
+    if not np.all(np.isfinite(np.diag(cov)[:n_free])):
+        raise ValueError(
+            f"no assigned line constrains every metric direction of this "
+            f"{system} fit (A..F = {af.tolist()}), so it is not a lattice")
     cov_af = basis.T @ cov[:n_free, :n_free] @ basis
     return CandidateFit(
-        af=af, cov_af=cov_af, cell=cell_from_af(af),
+        af=af, cov_af=cov_af, cell=cell,
         cell_esd=cell_esds(af, cov_af), system=system, n_lines=len(qv),
         chi2_red=chi2_red, residual_q=resid_w / w,
         shift_template=shift_template, shift_coefficient=shift,

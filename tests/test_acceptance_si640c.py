@@ -219,10 +219,17 @@ def _plan(*, asymmetric: bool) -> rx.RefinementPlan:
     # user's own run does.  ``None`` would converge every stage and move the
     # numbers in the module docstring.
     plan.intermediate_ftol = 1e-6
+    plan.closing_window_tol = 1e-3   # WP-2002: the shipped closing stage, named rather than inherited
     return plan
 
 
 def _fit(*, limits, asymmetric, free_wavelength=True):
+    return _fit_with_model(limits=limits, asymmetric=asymmetric,
+                           free_wavelength=free_wavelength)[1]
+
+
+def _fit_with_model(*, limits, asymmetric, free_wavelength=True):
+    """The fit and the refinement that ran it, for a test reading the model."""
     data = rx.read_pattern(PATTERN)
     ref = rx.Refinement(_structure(), _instrument(limits), history=False)
     if asymmetric:
@@ -235,15 +242,25 @@ def _fit(*, limits, asymmetric, free_wavelength=True):
     if not free_wavelength:
         plan.stages[-1] = rx.Stage(
             "zero_biso", ["instrument.zero_shift", "phases.*.atoms.*.biso"])
-    return ref.fit(data, plan=plan, two_theta_limits=limits)
+    return ref, ref.fit(data, plan=plan, two_theta_limits=limits)
 
 
 @pytest.fixture(scope="module")
-def full():
-    """The XND-range fit: 2–50°, FCJ asymmetry, λ free.  The cross-code row."""
+def full_fit():
+    """The XND-range fit: 2–50°, FCJ asymmetry, λ free.  The cross-code row.
+
+    The refinement rides beside the result for the one test that reads the
+    held cell, which lives in the model and not in the answer (WP-1999).
+    """
     if not PATTERN.exists():
         pytest.skip("11-BM Si SRM 640c dataset not present")
-    return _fit(limits=FULL_LIMITS, asymmetric=True)
+    return _fit_with_model(limits=FULL_LIMITS, asymmetric=True)
+
+
+@pytest.fixture(scope="module")
+def full(full_fit):
+    """The XND-range fit's result."""
+    return full_fit[1]
 
 
 @pytest.fixture(scope="module")
@@ -414,20 +431,33 @@ def test_the_lambda_zero_correlation_is_high_but_below_the_guard(full):
         f"lambda~zero rho = {rho:+.3f}; XND printed {XND['rho_lam_zero']}")
 
 
-def test_the_held_cell_is_the_certificate(full):
+def test_the_held_cell_is_the_certificate(full_fit):
     """The anchor of the whole protocol, asserted as the identity it is.
 
     Nothing about the cell is *measured* here — it is held, and holding a
     certified cell is exactly what turns a refined λ into a calibration
-    measurement.  The cubic ties (b ← a, c ← a) carry the source's value, so
-    reading them shows the held length is the certificate to the bit, and their
-    absent esd shows it was never refined.
+    measurement.  So the answer lists no cell row: a result carries only what
+    the fit could move, and a cubic b and c tied to a held a cannot move
+    (WP-1999).  The held lengths live in the model, where the parameter table
+    shows b and c tied to a and all three the certificate to the bit.  That a
+    was never freed is read off every stage's free set, since the final
+    ``vary`` flag says only what the last stage freed, and a row's esd is
+    merged from the answer and so is absent once the row is.
     """
-    for axis in ("b", "c"):
-        row = full.parameter(f"phases.0.cell.{axis}")
+    ref, result = full_fit
+    cell_rows = [p.path for p in result.parameters if ".cell." in p.path]
+    assert not cell_rows, f"the held cell came back as answer rows {cell_rows}"
+    freed = {(s.name, p) for s in result.stages for p in s.freed if ".cell." in p}
+    assert not freed, f"a stage freed the certified cell: {sorted(freed)}"
+    rows = {r.path: r for r in ref.parameters()}
+    for axis in ("a", "b", "c"):
+        row = rows[f"phases.0.cell.{axis}"]
         assert row.value == A_CERT, (
             f"held cell.{axis} = {row.value!r}, not the certificate {A_CERT}")
-        assert row.stderr is None, "the held cell came back with an esd"
+    for axis in ("b", "c"):
+        tie = rows[f"phases.0.cell.{axis}"].tie
+        assert tie is not None and tie.sources == ["phases.0.cell.a"], (
+            f"cubic cell.{axis} is not tied to a: {tie}")
 
 
 def test_the_sample_broadening_is_positive_and_finite(full):
@@ -480,7 +510,7 @@ def test_the_fit_renders(full, symmetric, held):
     # the whole y-scale and no shape is readable — the first attempt at this
     # zoom showed one reflection and was useless for the purpose.
     zoom = OUT / "si640c_symmetric_lowangle.png"
-    plot_result(symmetric, path=str(zoom), two_theta_range=(11.5, 20.0))
+    plot_result(symmetric, path=str(zoom), two_theta_limits=(11.5, 20.0))
     written.append(zoom)
 
     assert all(p.exists() for p in written), (
@@ -488,7 +518,7 @@ def test_the_fit_renders(full, symmetric, held):
 
 
 # ------------------------------------------- the background-peak worked example ---
-# The manual's ``Explicit background peaks`` section (docs/manual/using/data.md)
+# The manual's hump comparison (docs/docs/concepts/parameters.md § Humps)
 # rests its headline on this pattern, and this is where that headline is
 # executable.  Same data, same protocol, one thing changed: the background is a
 # low-order Chebyshev rather than the P-spline above, which is the point — the
@@ -503,8 +533,8 @@ def test_the_fit_renders(full, symmetric, held):
 #: The manual's table, to 6 dp.  Bands below are ±0.002 in Rwp — wide enough to
 #: survive a solver tolerance change, narrow enough that the *comparison*
 #: (a peak beats three more polynomial terms, by a lot) cannot silently invert.
-MANUAL_RWP = {"cheb3": 0.119977, "cheb3_peak": 0.082503, "cheb6": 0.088597,
-              "cheb6_peak": 0.077152}
+MANUAL_RWP = {"cheb3": 0.120051, "cheb3_peak": 0.082134, "cheb6": 0.088232,
+              "cheb6_peak": 0.076711}
 
 
 class _ChebFit(NamedTuple):
@@ -585,6 +615,7 @@ def _fit_chebyshev(nterm: int, *, with_peak: bool = False,
                                 "instrument.background.c*"]))
     plan = rx.RefinementPlan(stages=stages)
     plan.intermediate_ftol = 1e-6
+    plan.closing_window_tol = 1e-3   # WP-2002: the shipped closing stage, named rather than inherited
 
     data = rx.read_pattern(PATTERN)
     ref = rx.Refinement(_structure(), ins, history=False)
@@ -630,7 +661,7 @@ def cheb6():
 def cheb6_peak():
     """Chebyshev-6 + one background peak — the fourth table row.
 
-    Quoted in the manual (`using/data.md`), the ``HumpComponent`` docstring and
+    Quoted in the manual (`concepts/parameters.md` § Humps), the ``HumpComponent`` docstring and
     this module's `MANUAL_RWP`, and the arm the "relaxes to 5.245(41)°" caveat
     turns on; a fixture so all three are pinned to a refinement rather than to a
     number a solver change can silently move.
@@ -869,8 +900,9 @@ def test_the_refined_scale_rejects_the_only_value_the_code_could_express(
     absorbs what the container scatters, so the fraction of the blank that
     reached run 4918 is not 1.0 — and 1.0 was the only value this package could
     express before the ``scale`` field existed.  Freed, it comes back at
-    0.8374(113): issue #171's hand-set interior minimum of ≈ 0.85 sits 1.1
-    esd away, and unity is rejected at more than ten.
+    0.8413(107): issue #171's hand-set interior minimum of ≈ 0.85 sits 0.8
+    esd away, and unity is rejected at more than ten (0.8374(113) and 1.1 esd
+    on 1.9.0).
 
     The synthetic fixture in `test_background_measured.py` recovered 0.8315(58)
     against a truth of 0.85 and named the mechanism — a noisy blank biases its
@@ -895,7 +927,8 @@ def test_the_refined_scale_rejects_the_only_value_the_code_could_express(
     # It is here as a regression pin on the two recorded numbers, not as
     # evidence.  The common weight is the specimen's own σ, the same one every
     # other cross-arm comparison in this section uses, so the pair asserted
-    # here is the pair the validation matrix records (0.079311 → 0.077328).
+    # here is the pair the validation matrix records (0.078843 → 0.076946;
+    # 0.079311 → 0.077328 on 1.9.0).
     sigma_y = cheb3.result.sigma
     for label, (free, held) in (
             ("each arm's own σ", (blank_free.result.statistics.rwp,
@@ -947,10 +980,10 @@ def test_a_longer_polynomial_eats_the_measured_scale(
     polynomial is additive and the curve is a shape, so what the two share is
     the background's level, and the longer polynomial takes it.
 
-    Here, on run 4736: 0.8374(113) on three terms and 0.6935(196) on six — the
+    Here, on run 4736: 0.8413(107) on three terms and 0.6935(192) on six — the
     same walk, on data nobody constructed.  And the sting is which arm Rwp
     prefers.  Scored on one common weight the six-term arm is the *better* fit
-    (0.076382 against 0.077328) while its scale is the one that disagrees with
+    (0.075953 against 0.076946) while its scale is the one that disagrees with
     issue #171's hand-set minimum.  A lower Rwp does not make a scale more
     nearly measured, which is why the docs' rule is what it is: if the scale is
     a number you intend to quote, keep the polynomial as low-order as the fit
@@ -985,8 +1018,8 @@ def test_the_blank_widens_the_weight_it_is_judged_by(cheb3, blank_held):
 
     The weight is *looser*: this blank's own σ inflates the specimen's by up to
     ~14 % at the low-angle end where the container dominates.  So the same
-    residual scores better — ``blank_held`` reads 0.074012 against its own σ and
-    0.079311 against the specimen's alone, and 7 % of that number is weighting
+    residual scores better — ``blank_held`` reads 0.073609 against its own σ and
+    0.078843 against the specimen's alone, and 7 % of that number is weighting
     rather than fit.
 
     And the weight depends on **s**, so an Rwp column down a scan of scales is
@@ -1032,7 +1065,7 @@ def test_the_blank_arms_render(blank_held, blank_free):
         full_page = OUT / f"{name}.png"
         fit.result.plot(path=str(full_page))
         zoom = OUT / f"{name}_halo.png"
-        plot_result(fit.result, path=str(zoom), two_theta_range=(2.0, 7.0))
+        plot_result(fit.result, path=str(zoom), two_theta_limits=(2.0, 7.0))
         written += [full_page, zoom]
 
     assert all(p.exists() for p in written), (

@@ -160,15 +160,22 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
 
 from ...crystallography.symmetry import (
     OperatorGroup,
     get_spacegroup,
+    refuse_distortion_modes,
     refuse_operation_list,
+    refuse_parent_cell,
     setting_diagnostics,
+    site_orbit,
 )
+from ...crystallography.twins import merge_site_twins
 from ...schemas.common import Diagnostic, Parameter
+from ...schemas.structure import BISO_SEED
 from ..formats.base import decode
 from . import coverage as _coverage
 
@@ -202,15 +209,21 @@ _MACRO_CALL = re.compile(
 #: character, so the tail of a longer name is not a call.
 _ANY_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
 
-#: The names a call may carry without the reader owing the caller a word: the
-#: equation functions, and the calls this reader reads by name elsewhere. The
-#: registry's macros, the file's own ``macro`` definitions and the dataset,
-#: cell and emission macros are added at the scan (:func:`_unread_calls`).
-_EQUATION_FUNCTIONS = frozenset({
-    "Abs", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2", "Sinh", "Cosh",
-    "Tanh", "Exp", "Ln", "Log", "Sqrt", "Mod", "Min", "Max", "If", "Get", "Val",
-    "Sign", "Floor", "Ceil", "Int", "Log10", "Pow", "Rand", "Rad", "Deg",
-    "Radius", "STR", "TOF_XYE", "TOF_GSAS"})
+#: The emission macros this reader reads into ``emission_macro`` and ``anode``:
+#: an element, ``Ka`` and an optional digit (``CuKa5``). §22.1.3's others
+#: (``CuKa4_Holzer``, ``CuKb4_Holzer``) carry a registry row instead.
+_EMISSION_MACRO = re.compile(r"(?:Cu|Co|Cr|Fe|Mo|Ag)Ka\d?")
+
+#: The macros this reader reads by name elsewhere, so a call to one is never
+#: unread: ``Radius`` and ``LP_Factor`` (instrument fields), ``STR`` (a phase),
+#: the ``A1``-``A3`` coordinate macros (:data:`_AXIS_MACROS`), and the
+#: time-of-flight macros :data:`_TOF_CONSTRUCT` names, whose dataset
+#: ``to_structure`` refuses by name (#193). The cell, emission and data-file
+#: macros are added at the scan from their own tables (:func:`_unread_calls`).
+_READ_MACROS = frozenset({
+    "Radius", "LP_Factor", "STR", "A1", "A2", "A3", "TOF_LAM",
+    "TOF_x_axis_calibration", "TOF_Exponential", "TOF_PV", "TOF_CS_L",
+    "TOF_CS_G"})
 
 #: ``Out…`` and ``Create_…`` macros write files and states about the run, not
 #: the model (the registry's IGNORED stance, by name), so their calls are not
@@ -221,19 +234,22 @@ _RUN_LEVEL_CALL = re.compile(r"(?:Out|Create)_\w*")
 def _unread_calls(unquoted: str, stripped: str) -> tuple[str, ...]:
     """The names ``unquoted`` calls that nothing here defines or reads (#651).
 
-    TOPAS stops on an undefined macro ("unknown or misplaced keyword"), so a
-    file reaching this reader either defines the name in an include the reader
-    does not have or has a typo, and the structure built from it is the same
-    in both cases: missing whatever the call states.
+    A name is accounted for by the Technical Reference's equation functions
+    and standard macros (:data:`.coverage.EQUATION_FUNCTIONS`, a registry row,
+    :data:`.coverage.MODEL_FREE_MACROS`), by a read here, or by the file's own
+    ``macro`` definition. What is left is a call TOPAS would stop on unless an
+    include the reader does not have defines it, and the structure built from
+    it is missing whatever the call states either way.
     """
-    known = (_EQUATION_FUNCTIONS | _coverage.MACROS | set(_CELL_MACROS)
-             | set(_DATASET_MACROS)
+    known = (_coverage.EQUATION_FUNCTIONS | _coverage.MACROS
+             | _coverage.MODEL_FREE_MACROS | _READ_MACROS | set(_CELL_MACROS)
+             | set(_DATA_FILE_MACROS)
              | set(re.findall(r"\bmacro\s+(\w+)", stripped)))
     return tuple(sorted({
         m.group(1) for m in _ANY_CALL.finditer(unquoted)
         if m.group(1) not in known
         and m.group(1).rstrip("_") not in known
-        and not re.fullmatch(r"(?:Cu|Co|Cr|Fe|Mo|Ag)Ka\d?", m.group(1))
+        and not _EMISSION_MACRO.fullmatch(m.group(1))
         and not _RUN_LEVEL_CALL.fullmatch(m.group(1))}))
 
 
@@ -319,17 +335,14 @@ class TopasSite:
     #: ``_atom_site_moment.crystalaxis_*``, unit vectors along a, b, c) is
     #: ``(mlx·|a|, mly·|b|, mlz·|c|)`` — a per-axis scale on every cell, never a
     #: rotation. Stored here as the file writes it; :func:`to_structure`
-    #: converts. The evidence is the TOPAS Technical Reference § 13 "Magnetic
-    #: Structure Refinement": Fmagc = L·Fmag with m = {mlx, mly, mlz} and L the
-    #: Cartesian lattice matrix, which is m_Cartesian = L·m, and its two macros
-    #: ``MM_CrystalAxis_Display`` (mxc = mlx·a, myc = mly·b, mzc = mlz·c) and
-    #: ``MM_CrystalAxis_Refine`` (mlx = mxc/a). The Durham LaMnO₃ magnetic
-    #: tutorial prints both sides, ``mlx mly mlz`` beside
-    #: ``MM_CrystalAxis_Display``, and its display values are those three
-    #: products to the printed digits. One sentence in the same reference
-    #: points elsewhere —
-    #: the ``mlx`` keyword entry calls them "Cartesian components" — and its
-    #: own formula and both macros contradict it, so it is not followed. It is
+    #: converts. The evidence is the TOPAS 6 Technical Reference § 9 "Magnetic
+    #: Structure Refinement", p. 65: Fmagc = L·Fmag with m = {mlx, mly, mlz}
+    #: and L "the Cartesian lattice parameters in 3x3 matrix form", which is
+    #: m_Cartesian = L·m. The Durham LaMnO₃ magnetic tutorial prints
+    #: ``mlx mly mlz`` beside the values TOPAS reports for its
+    #: ``MM_CrystalAxis_Display`` line, and those values are mlx·a, mly·b,
+    #: mlz·c to the printed digits (TOPAS output; the macro's body is not
+    #: evidence here). It is
     #: also **measured** (2026-09-25, TOPAS-64 v6): one Mn²⁺ site in BNS 1.1 on
     #: a 5.2 / 6.9 / 8.4 Å, β = 115° cell with ``mlx 0.4 mly -0.3 mlz 0.3``.
     #: TOPAS's magnetic intensity ratios over 54 strong equal-d pairs
@@ -353,6 +366,14 @@ class TopasSite:
     #: where the file said nothing, which is not the same as "held" — see
     #: :func:`refined`.
     vary: dict = field(default_factory=dict)
+    #: The site keyword ``mag_only``: this site's nuclear scattering is off.
+    mag_only: bool = False
+    #: How each value was stated, keyed as :attr:`vary` (plus ``"occ"`` and the
+    #: moment keys): the parameter *name* the file gave it and the *equation* it
+    #: was computed from, where it had either. A name shared by two values, or
+    #: an equation over names, is a constraint the numbers alone do not carry;
+    #: :mod:`.topas_ties` reads them back as rietx ties (#721 item 4).
+    stated: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -380,10 +401,13 @@ class TopasPhase:
     #: (``62.448``, ``1.1`` — how the Durham LaMnO₃ tutorial and ISODISTORT's
     #: TOPAS export write it), an OG number (three integers), or a Shubnikov
     #: **symbol**. :func:`to_structure` takes a number as the phase's magnetic
-    #: group (:func:`magnetic_group_number`); a symbol is metadata only,
+    #: group (:func:`_magnetic_group_number`); a symbol is metadata only,
     #: because no dependency here parses one, and the group then has to come
     #: from ``to_structure(magnetic_symmetry=...)``.
     mag_space_group: str | None = None
+    #: How the scale and each cell key were stated (name and equation), as
+    #: :attr:`TopasSite.stated`.
+    stated: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -426,13 +450,16 @@ def _skipped_remedy(blocks) -> str:
     — "no phase carries a cell" about a file carrying one sent a caller looking
     for a missing cell.
     """
-    lacked = {w for sb in blocks for w in sb.lacked.split(" or ")}
-    want = [line for word, line in (("phase_name", 'a `phase_name "…"` line'),
-                                    ("space_group", 'a `space_group "…"` line'))
-            if word in lacked]
+    want = [f'a `{word} "…"` line' for word in _skipped_wants(blocks)]
     return ("a `str` block is read as a phase once it states a `phase_name` and "
             "a `space_group` (or a `mag_space_group`), so add "
             + " and ".join(want) + (" to it" if len(blocks) == 1 else " to each"))
+
+
+def _skipped_wants(blocks) -> list[str]:
+    """The keywords a skipped block lacks, in the order a phase states them."""
+    lacked = {w for sb in blocks for w in sb.lacked.split(" or ")}
+    return [word for word in ("phase_name", "space_group") if word in lacked]
 
 
 @dataclass
@@ -478,6 +505,9 @@ class TopasModel:
     #: may supply the dataset — and anything above one means the phases below
     #: belong to different patterns.
     n_datasets: int = 0
+    #: The pattern file each dataset opener names, in file order, as the file
+    #: writes it (:func:`_data_file`): ``RAW(a)`` gives ``a``. An opener naming
+    #: none (``xdd_sum``) adds nothing, so this is not indexed by dataset.
     data_files: list = field(default_factory=list)
     #: How many coefficients the ``bkg`` list states, refined or held.
     background_terms: int | None = None
@@ -511,6 +541,18 @@ class TopasModel:
     #: :func:`to_structure`; on the model for the reason ``coverage`` is, and
     #: empty for a file with none.
     time_of_flight: dict = field(default_factory=dict)
+    #: Every parameter the file declares (``prm``, a named value), by name,
+    #: each with its value and refine flag: what a name in an equation refers
+    #: to. One declared by an equation (``prm u = f*k;``) is here with the value
+    #: this reader evaluated where TOPAS wrote no ``: value`` tail, its equation
+    #: as ``expr``, and in ``refs`` every declared parameter that equation
+    #: reaches, transitively — the ones whose refine flags it depends on.
+    symbols: dict = field(default_factory=dict)
+    #: Whether the file states ``neutron_data``, and the ``LP_Factor`` angle it
+    #: states (``None`` where none): the two facts TOPAS's scale convention
+    #: depends on (``to_structure(scale="rietx")``).
+    neutron: bool = False
+    lp_factor: float | None = None
 
 
 def strip_comments(text: str) -> str:
@@ -1305,8 +1347,22 @@ _FOR_HEAD = re.compile(
     r"\bfor\s+(?P<kind>\w+)(?:\s+(?P<lo>\d+)\s+to\s+(?P<hi>\d+))?"
     r"(?P<rest>[^{};]*?)\s*\{")
 
-#: The macros the reference's macro index lists as stating ``xdd`` and whose
-#: datasets this reader sees as openers (:data:`_DATASET_MACROS`) but whose
+#: The data-file macros, the one list every reader of them takes (WP-1530):
+#: the dataset openers, the unread-call scan, ``data_files`` and the loop
+#: refusal below. §22.1.1 of the version 9 reference lists ``RAW``, ``DAT``,
+#: ``XDD``, ``XY``, ``XYE``, ``SCR`` and ``SHELX_HKL4`` as its "xdd macros";
+#: ``BRML`` and ``SST`` are from the macro index the reporter of #616 quoted,
+#: and version 9 does not list them. None is in :data:`_BLOCK_OPENERS`, so
+#: ``registry._TOPAS_LINE`` does not claim a file on a bare ``XY`` or ``DAT``.
+#: Each opens a dataset only **as a call**, hence the lookahead in
+#: :data:`_BLOCK`. The time-of-flight pair (§22.1.11) are block openers and
+#: are expanded over, so they are :data:`_TOF_DATA_MACROS`, kept apart.
+_DATASET_MACROS = ("RAW", "XDD", "XYE", "XY", "DAT", "SCR", "SHELX_HKL4",
+                   "BRML", "SST")
+_TOF_DATA_MACROS = ("TOF_XYE", "TOF_GSAS")
+_DATA_FILE_MACROS = _DATASET_MACROS + _TOF_DATA_MACROS
+
+#: The data-file macros whose datasets this reader sees as openers but whose
 #: loops it still does not expand (WP-1530 counted them, and left the refusal
 #: alone: no file here exercises the expansion). A ``for xdds`` loop iterates over every
 #: dataset that exists, so where one of these supplies a dataset the reader
@@ -1314,7 +1370,7 @@ _FOR_HEAD = re.compile(
 #: than expanded over the datasets it happens to see. ``yobs_eqn`` is the
 #: keyword form of the same thing — a dataset made from an equation.
 _UNSEEN_DATASETS = re.compile(
-    r"\b(?:(?:RAW|XDD|XYE|XY|DAT|BRML|SST|Create_XDDs)\s*\(|yobs_eqn\b)")
+    rf"\b(?:(?:{'|'.join((*_DATASET_MACROS, 'Create_XDDs'))})\s*\(|yobs_eqn\b)")
 
 
 def _brace_close(text: str, open_brace: int) -> int | None:
@@ -2141,7 +2197,40 @@ def _symbol_reads(text: str) -> dict[str, _Read]:
     to prevent, so the whole :class:`_Read` is kept and the callers take the
     half they need.
     """
+    return _declarations(text)[0]
+
+
+def _declarations(text: str) -> tuple[dict[str, _Read], dict[str, _Read]]:
+    """Every declaration in ``text``: ``(resolved, unresolved)``, by name.
+
+    Three forms bind a value, in decreasing order of authority. A stated number
+    (``prm k 2.0``). TOPAS's evaluated tail (``prm uA = 0.006*k; : 0.012``),
+    which is what the converged refinement used and so is kept over anything
+    this reader could compute. And an **equation with no tail**
+    (``prm uA = 0.006*k;``), evaluated here against the other two — repeatedly,
+    because the Technical Reference (v6, §2.6 p. 12) says "Equations are not
+    evaluated sequentially", so ``prm a2 = 2*a1;`` above ``prm a1 = 3;`` is a
+    legal file. The tail is written only where the input asks for it with
+    ``: 0`` (§2.5 p. 12), so a file that never asked has none, and every slot
+    naming such a parameter used to refuse although its value lies in the file.
+
+    An equation over names is a *dependent* parameter (§2.6), so its read keeps
+    the equation as ``expr`` and the flag its own spelling states — none, for
+    ``prm uA = …;`` — and ``refs`` holds **every** declared parameter the
+    equation reaches, transitively: ``u = f*k`` over ``f = 4.8e-5*(T + 273.15)``
+    reaches ``f``, ``k`` and ``T``. Those are what carry a refine state, and a
+    value resolved through ``u`` inherits the state of the chain, not of ``u``.
+    A tail-evaluated declaration keeps its equation and ``refs`` too, for the
+    same reason; only its value is TOPAS's.
+
+    ``unresolved`` holds the equation declarations that never resolve — over a
+    name nothing declares, in a cycle (``prm a = b; prm b = a;``), or in
+    arithmetic :func:`_arith` does not evaluate. They bind nothing, so a slot
+    naming one still refuses; they are kept so the refusal can say why
+    (:func:`_why_unresolved`).
+    """
     out: dict[str, _Read] = {}
+    pending: dict[str, _Read] = {}
     for m in _DECLARATION.finditer(text):
         tail = text[m.end():]
         if m["kw"] == "occ":
@@ -2152,17 +2241,139 @@ def _symbol_reads(text: str) -> dict[str, _Read]:
                 continue
             tail = tail[species.end():]
         read = _read_tail(tail, {})
-        # `prm Fe1_1_x = 1/4 + Fe1_1_dx;: 0.25000` binds the evaluated value,
-        # which is the whole reason the deeper chain never has to be walked.
-        if read is not None and read.name and read.value is not None:
+        if read is None or not read.name:
+            continue
+        if read.expr is None and _TAIL_EVALUATED.match(tail) \
+                and (eq := _TAIL_EQUATION.match(tail)):
+            # `prm Fe1_1_x = 1/4 + Fe1_1_dx;: 0.25000` binds the evaluated
+            # value; the equation rides beside it for what it depends on.
+            read = _Read(read.value, read.vary, read.name, read.rest,
+                         expr=eq["expr"].strip())
+        if read.value is not None:
             out.setdefault(read.name, read)
+        elif read.expr is not None and read.name not in pending:
+            pending[read.name] = read
     for m in _DECLARED_ARG.finditer(text):
         # A macro's named argument states a value and may carry a flag with it,
         # which `_DECLARED_ARG` captures as part of the same match rather than
         # by a second look at the text.
         out.setdefault(m["name"], _Read(float(m["value"]),
                                         _flag(named=m["name"]), m["name"]))
-    return out
+    pending = {name: read for name, read in pending.items() if name not in out}
+    # The equations without a tail, to a fixed point. Each sweep sees what the
+    # last one bound; a sweep that binds nothing ends it, so a cycle or an
+    # undeclared name cannot loop.
+    while pending:
+        values = {name: read.value for name, read in out.items()}
+        bound = {}
+        for name, read in pending.items():
+            if (value := _resolve(read.expr, values)) is not None:
+                bound[name] = _Read(value, read.vary, name, read.rest,
+                                    expr=read.expr)
+        if not bound:
+            break
+        out.update(bound)
+        pending = {n: r for n, r in pending.items() if n not in bound}
+    # What each equation reaches, once every value is known. Direct first,
+    # then closed over the table, so a chain of any depth names its roots.
+    values = {name: read.value for name, read in out.items()}
+    direct: dict[str, set[str]] = {}
+    for name, read in out.items():
+        if read.expr is not None:
+            refs: set[str] = set()
+            _resolve(read.expr, values, refs=refs)
+            direct[name] = refs - {name}
+    for name, refs in direct.items():
+        if not refs:
+            continue
+        reach, stack = set(), list(refs)
+        while stack:
+            if (r := stack.pop()) in reach or r == name:
+                continue
+            reach.add(r)
+            stack.extend(direct.get(r, ()))
+        read = out[name]
+        out[name] = _Read(read.value, read.vary, read.name, read.rest,
+                          read.expr, tuple(sorted(reach)))
+    return out, pending
+
+
+def _reach(read: _Read, symbol_reads: dict[str, _Read]) -> set[str]:
+    """Every declared parameter ``read``'s equation reached: the ones it named,
+    and every one *their* equations reach (:func:`_declarations`), so a value
+    resolved through ``u = f*k`` reaches ``k`` as surely as ``= 0.006*k;`` does."""
+    out = set(read.refs)
+    for ref in read.refs:
+        if ref in symbol_reads:
+            out.update(symbol_reads[ref].refs)
+    return {ref for ref in out if ref in symbol_reads}
+
+
+#: A name in an equation that is not a function call: ``Get(a)`` reaches ``a``
+#: and not ``Get``, and ``4.8e-5`` holds no name because ``e`` follows a digit.
+_EQUATION_NAME = re.compile(rf"\b{_NAME}\b(?!\s*\()")
+
+
+def _why_unresolved(read: _Read | None, symbols: dict[str, float],
+                    unresolved: dict[str, _Read]) -> str:
+    """The sentence a refusal adds when a stated equation did not resolve:
+    which names it could not reach, and why each, or ``""`` where ``read`` is
+    not an equation.
+
+    Three causes, each named, because the remedy differs: a name the file does
+    not declare (a typo, or a parameter defined in a file this one includes);
+    names whose equations reach each other, which TOPAS refuses too (§2.6); and
+    an equation this reader does not evaluate (:func:`_arith` takes ``+ - * /``
+    and parentheses, not ``^``, a function, or TOPAS's whitespace
+    multiplication).
+    """
+    if read is None or read.expr is None:
+        return ""
+    undeclared: set[str] = set()
+    cycles: list[list[str]] = []
+    unevaluated: set[str] = set()
+
+    def walk(expr: str, chain: list[str]) -> bool:
+        """Whether ``expr`` reaches a missing name or a cycle."""
+        found = False
+        for name in _EQUATION_NAME.findall(expr):
+            if name in symbols:
+                continue
+            if name in chain:
+                cycle = chain[chain.index(name):] + [name]
+                if sorted(cycle[:-1]) not in [sorted(c[:-1]) for c in cycles]:
+                    cycles.append(cycle)
+                found = True
+            elif name in unresolved:
+                if not walk(unresolved[name].expr, chain + [name]):
+                    unevaluated.add(name)
+                found = True
+            else:
+                undeclared.add(name)
+                found = True
+        return found
+
+    parts = []
+    # A `Get(key)` names a keyword in a local scope, not a parameter, and the
+    # caller that offers one says so itself; only the parameters are walked.
+    if not walk(_GET.sub("0", read.expr), []):
+        if _GET.search(read.expr):
+            return ""
+        return (f" Its equation '= {read.expr};' names only parameters that "
+                f"resolve, so it is the arithmetic this reader does not "
+                f"evaluate (it takes + - * / and parentheses).")
+    if undeclared:
+        parts.append(f"it names {', '.join(sorted(undeclared))}, which the "
+                     f"file does not declare")
+    for cycle in cycles:
+        parts.append(f"{' -> '.join(cycle)} is a cycle of equations, so none "
+                     f"of them has a value")
+    for name in sorted(unevaluated):
+        parts.append(f"{name} is declared as '= {unresolved[name].expr};', "
+                     f"which this reader does not evaluate (it takes + - * / "
+                     f"and parentheses)")
+    return " Its equation '= " + read.expr + ";' does not resolve: " \
+        + "; ".join(parts) + "."
 
 
 # ------------------------------------------------------------ lattice macros
@@ -2279,13 +2490,7 @@ _UNDEFINED_CELL_MACROS = ("Orthorhombic", "Monoclinic", "Triclinic")
 #: (:data:`_DATASET_OPENERS` says why) — so a phase above one ends at it rather
 #: than running on through the next bank's dataset-level cards.
 _BLOCK_OPENERS = ("str", "hkl_Is", "xo_Is", "d_Is", "xdd_scr", "xdd_sum",
-                  "xdd", "fit_obj", "STR", "TOF_XYE", "TOF_GSAS")
-
-#: The data-file macros the reference's macro index lists as stating ``xdd``
-#: and which are not in :data:`_BLOCK_OPENERS`, so that
-#: ``registry._TOPAS_LINE`` does not claim a file on a bare ``XY`` or ``DAT``
-#: (WP-1530). Each opens a dataset only **as a call**, hence the lookahead.
-_DATASET_MACROS = ("RAW", "XDD", "XYE", "XY", "DAT", "BRML", "SST")
+                  "xdd", "fit_obj", "STR", *_TOF_DATA_MACROS)
 
 #: ``xdd`` must follow ``xdd_scr``/``xdd_sum`` in the alternation above, and the
 #: pattern is anchored with ``[ \t]`` rather than ``\s`` because ``\s`` matches
@@ -2307,8 +2512,7 @@ _BLOCK = re.compile(
 #: opening two datasets with ``RAW(a)`` and ``RAW(b)`` read as none, and
 #: ``to_structure`` built both specimens' phases into one ``Structure``. A
 #: phase above a single such macro is dataset 0 now, not ``None``.
-_DATASET_OPENERS = ("xdd", "xdd_scr", "xdd_sum", "TOF_XYE", "TOF_GSAS",
-                   *_DATASET_MACROS)
+_DATASET_OPENERS = ("xdd", "xdd_scr", "xdd_sum", *_DATA_FILE_MACROS)
 
 #: What says a dataset is **time of flight**. Each is the reference's: the
 #: macros of §19.3.11 ("Neutron TOF" — the data-file macros, the emission
@@ -2323,6 +2527,42 @@ _TOF_CONSTRUCT = re.compile(
     r"\b(?:(?P<macro>TOF_XYE|TOF_GSAS|TOF_x_axis_calibration|TOF_LAM"
     r"|TOF_Exponential|TOF_PV|TOF_CS_L|TOF_CS_G)\s*\("
     r"|(?P<gui>gui_tof_\w+)|(?P<pk>pk_xo\b[^;{}]*?\bD_spacing\b))")
+
+
+#: The file a dataset opener names: ``xdd``/``xdd_scr`` take it as the next
+#: token, quoted or bare, and a data-file macro as its first argument. A bare
+#: argument may hold one level of balanced parentheses (``RAW(C:\d (old)\a)``).
+#: A bare ``xdd`` path is taken on the opener's own line only, so an ``xdd``
+#: naming no file does not record the next line's keyword as one.
+_KEYWORD_FILE = re.compile(
+    r'(?:\s+"(?P<q>[^"\n]*)"|[ \t]+(?P<bare>[^\s"{};]+))')
+_MACRO_FILE = re.compile(
+    r'[ \t]*\(\s*(?:"(?P<q>[^"\n]*)"'
+    r'|(?P<bare>(?:[^,()\n]|\([^,()\n]*\))*?))\s*[,)]')
+
+
+def _data_file(active: str, opener: re.Match) -> str | None:
+    """The pattern file one dataset opener names, as the file writes it, or
+    ``None`` where it names none (``xdd_sum``).
+
+    A data-file macro's first argument is recorded verbatim (WP-1530). §22.1.1
+    gives ``RAW``, ``DAT``, ``XDD``, ``XY``, ``SCR`` and ``SHELX_HKL4`` a
+    ``path_no_ext``, so ``RAW(a)`` records ``a``: the macro supplies the
+    extension, and which one is in its body, which this reader does not have.
+    A bare ``xdd`` path is one token. Taking the rest of the line made
+    ``xdd a.xy x_calculation_step 0.01`` a file of that whole name.
+    """
+    kw = opener["kw"]
+    if kw in ("xdd", "xdd_scr"):
+        m = _KEYWORD_FILE.match(active, opener.end())
+    elif kw in _DATA_FILE_MACROS:
+        m = _MACRO_FILE.match(active, opener.end())
+    else:
+        return None
+    if m is None:
+        return None
+    path = (m["q"] if m["q"] is not None else m["bare"]).strip()
+    return path or None
 
 
 def _time_of_flight(stripped: str, active: str) -> dict:
@@ -2531,7 +2771,9 @@ def _reference_wavelength(lines: list) -> float | None:
                                        else -math.inf)).wavelength
 
 
-def _cell_macro(chunk: str, symbols: dict[str, float]) -> tuple[dict, dict] | None:
+def _cell_macro(chunk: str, symbols: dict[str, float],
+                symbol_reads: dict[str, _Read] | None = None,
+                ) -> tuple[dict, dict] | None:
     """The cell and refine flags a cell macro states, or None if it states no
     complete one.
 
@@ -2547,6 +2789,11 @@ def _cell_macro(chunk: str, symbols: dict[str, float]) -> tuple[dict, dict] | No
     An angle the macro's symmetry fixes takes no flag at all, because the file
     states no parameter for it — the one exception being ``Rhombohedral``, where
     the angle *is* an argument and so carries its own.
+
+    An argument written as an equation (``Cubic(=lp;)``) has no flag of its
+    own, so it takes the one the cell lines take in that case: refined where
+    any declared parameter the equation reaches is (``symbol_reads``,
+    :func:`_reach`).
     """
     for name, macro in _CELL_MACROS.items():
         if not (m := re.search(rf"\b{name}_?\(([^)\n]*)\)", chunk)):
@@ -2564,6 +2811,10 @@ def _cell_macro(chunk: str, symbols: dict[str, float]) -> tuple[dict, dict] | No
                 cell[key] = read.value
                 if read.vary is not None:
                     vary[key] = read.vary
+                elif symbol_reads and any(
+                        symbol_reads[r].vary
+                        for r in _reach(read, symbol_reads)):
+                    vary[key] = True
         # Emitted in `_CELL_KEYS` order, so a macro-stated cell iterates the
         # same way a line-stated one does whatever order the table filled it in.
         return {k: cell[k] for k in _CELL_KEYS if k in cell}, vary
@@ -2869,8 +3120,18 @@ def read_topas_inp(path: str | Path, *,
     model = TopasModel(path=str(path))
     # The declarations, whole: the values every resolver takes, and the refine
     # flag a value resolved *through* one of them has to inherit (`_symbol_reads`).
-    symbol_reads = _symbol_reads(active)
+    symbol_reads, unresolved = _declarations(active)
     symbols = {name: read.value for name, read in symbol_reads.items()}
+    model.symbols = dict(symbol_reads)
+
+    def why(read: _Read | None) -> str:
+        """What a refusal adds about an equation that did not resolve."""
+        return _why_unresolved(read, symbols, unresolved)
+
+    _unq = _unquoted(active)
+    model.neutron = re.search(r"\bneutron_data\b", _unq) is not None
+    if lp := re.search(r"\bLP_Factor\(\s*(" + _NUM + r")\s*\)", _unq):
+        model.lp_factor = float(lp.group(1))
 
     # A `str` block ends at the next block opener of any kind, not at the next
     # `str`: see `_BLOCK_OPENERS` for the numbers, and `test_projects_topas.py`
@@ -2901,7 +3162,7 @@ def read_topas_inp(path: str | Path, *,
             setattr(model, scalar, at_top[0])
         elif not at_top and len(found) == 1:
             setattr(model, scalar, found[0][1])
-    if m := re.search(r"\b((?:Cu|Co|Cr|Fe|Mo|Ag)Ka\d?)\s*\(", active):
+    if m := re.search(rf"\b({_EMISSION_MACRO.pattern})\s*\(", active):
         model.emission_macro = m.group(1)
         model.anode = re.sub(r"\d$", "", m.group(1))
     model.emission_lines = _emission_lines(active, masked, symbols)
@@ -2924,7 +3185,8 @@ def read_topas_inp(path: str | Path, *,
             flags.append(refined)
         model.background_terms = len(flags)
         model.background_refined = any(flags)
-    model.data_files = [d.strip() for d in re.findall(r'xdd\s+"?([^"\n]+)', active)]
+    model.data_files = [f for o in openers if o["kw"] in _DATASET_OPENERS
+                        if (f := _data_file(active, o)) is not None]
 
     parsed_site_tokens = 0        # site *tokens* read into phases, not atoms
     #: Which dataset the `str` blocks below currently sit in. `None` until an
@@ -3062,7 +3324,7 @@ def read_topas_inp(path: str | Path, *,
         for key in _CELL_KEYS:
             stated = [(orig, gmask) for orig, mask, gmask in masked_lines
                       if re.search(rf"\b{key}\b", mask)]
-            read = None
+            read = unread = None
             for _orig, gmask in stated:
                 # `phase.cell` is this key's *local* scope: the keys already
                 # read for this phase, which is what a `Get(a)` on a coupled
@@ -3074,6 +3336,7 @@ def read_topas_inp(path: str | Path, *,
                                   getters=phase.cell)) is not None \
                         and read.value is not None:
                     break
+                unread = read if read is not None else unread
                 read = None
             if read is None:
                 # A **stated** key that could not be read refuses, naming the
@@ -3093,13 +3356,12 @@ def read_topas_inp(path: str | Path, *,
                         f"{'90 deg' if key in ('al', 'be', 'ga') else 'a'} for "
                         f"a number the file states. A phase that states no "
                         f"{key} at all is a different fact and keeps its "
-                        f"default.")
+                        f"default.{why(unread)}")
                 continue
             phase.cell[key] = read.value
             if read.vary is not None:
                 phase.vary[key] = read.vary
-            elif any(symbol_reads[r].vary for r in read.refs
-                     if r in symbol_reads):
+            elif any(symbol_reads[r].vary for r in _reach(read, symbol_reads)):
                 # **A cell edge resolved through a declared parameter inherits
                 # that parameter's refine flag.** `prm edge @ 5.0` with
                 # `a = edge;` is a refined cell edge, and reading the number
@@ -3125,12 +3387,12 @@ def read_topas_inp(path: str | Path, *,
                 if g["name"] in _CELL_KEYS and g["name"] != key:
                     cell_couplings.append(
                         (phase.name, phase.space_group, key, g["name"],
-                         f"`Get({g['name']})`"))
+                         f"Get({g['name']})"))
             for ref in read.refs:
                 if (twin := from_symbol.get(ref)) is not None and twin != key:
                     cell_couplings.append(
                         (phase.name, phase.space_group, key, twin,
-                         f"the parameter `{ref}` that {twin} also names"))
+                         f"the parameter {ref} that {twin} also names"))
                 from_symbol.setdefault(ref, key)
             # TOPAS bounds a cell explicitly (`min 3.61 max 3.66;`). Those
             # are part of the author's model: without them a phase the data
@@ -3141,7 +3403,7 @@ def read_topas_inp(path: str | Path, *,
                 phase.cell_limits[key] = (float(lo.group(1)) if lo else None,
                                           float(hi.group(1)) if hi else None)
         if "a" not in phase.cell:
-            if macro := _cell_macro(chunk, symbols):
+            if macro := _cell_macro(chunk, symbols, symbol_reads):
                 phase.cell.update(macro[0])
                 phase.vary.update(macro[1])
             elif bad := [n for n in _UNDEFINED_CELL_MACROS
@@ -3177,9 +3439,24 @@ def read_topas_inp(path: str | Path, *,
                     f"a different fact about the file. Write the a/b/c/al/be/ga "
                     f"lines out instead.")
         read = _read("scale", chunk, symbols)
+        if read is not None and read.value is None:
+            # A stated scale that does not resolve refuses, as a stated `beq`
+            # or `a` does: arriving None, it was seeded 1e-4 at build, and a
+            # phase's scale is its weight fraction's numerator.
+            raise TopasInpError(
+                f"{path}: {phase.name}: cannot read scale — the phase states "
+                f"'scale = {read.expr};' and this reader could not resolve its "
+                f"value, so building it would seed 1e-4 for a number the file "
+                f"states. A phase that states no scale at all is a different "
+                f"fact and keeps that seed.{why(read)}")
         phase.scale = read.value if read else None
         if read is not None and read.vary is not None:
             phase.vary["scale"] = read.vary
+        if read is not None:
+            phase.stated["scale"] = read
+        for key in ("a", "b", "c", "al", "be", "ga"):
+            if (cread := _read(key, _cell_search_text(chunk), symbols)) is not None:
+                phase.stated[key] = cread
         phase.weight_percent = _field("weight_percent", chunk, symbols)
 
         # Sites are split token-wise, not per line (WP-1118): TOPAS is
@@ -3203,12 +3480,13 @@ def read_topas_inp(path: str | Path, *,
                     f"{path}: {phase.name}: no label/occ in site: {text.strip()!r}")
             # One read per field, so the value and its flag come off one match.
             reads: dict[str, _Read] = {}
+            stated: dict[str, _Read] = {}
             for axis in "xyz":
                 read = _read(axis, text, symbols)
                 if read is None or read.value is None:
                     raise TopasInpError(
                         f"{path}: {phase.name}: cannot read {axis} from "
-                        f"site line: {text.strip()!r}")
+                        f"site line: {text.strip()!r}{why(read)}")
                 reads[axis] = read
             # A **stated** `beq` the reader cannot resolve refuses, naming the
             # line, exactly as `x` on the same line already does — defaulting it
@@ -3225,7 +3503,7 @@ def read_topas_inp(path: str | Path, *,
                     f"{text.strip()!r} — the site states beq and this reader "
                     f"could not resolve its value, so building it would seed 0.5 "
                     f"for a number the file states. A site that states no beq at "
-                    f"all is a different fact and keeps that seed.")
+                    f"all is a different fact and keeps that seed.{why(beq_read)}")
             if beq_read is not None:
                 reads["beq"] = beq_read
             beq = beq_read.value if beq_read is not None else None
@@ -3250,9 +3528,11 @@ def read_topas_inp(path: str | Path, *,
                         f"six-slot anisotropic tensor and this reader could not "
                         f"resolve every slot (a `Get(...)` reference, or a slot "
                         f"that is not a value of the grammar), so building it "
-                        f"would substitute a number the file does not state.")
+                        f"would substitute a number the file does not state."
+                        f"{why(next((r for r in slots or () if r.value is None), None))}")
                 adps = dict(zip(_ADP_KEYS, (r.value for r in slots)))
                 for u, r in zip(_ADP_KEYS, slots):
+                    stated[u] = r
                     if r.vary is not None:
                         reads[u] = r
             elif _ADP_TOKEN.search(named_scan):
@@ -3267,8 +3547,9 @@ def read_topas_inp(path: str | Path, *,
                             f"line: {text.strip()!r} — the site states an "
                             f"anisotropic tensor and this reader could not "
                             f"resolve {u}, so building it would substitute 0 for "
-                            f"a number the file states.")
+                            f"a number the file states.{why(uread)}")
                     adps[u] = uread.value
+                    stated[u] = uread
                     if uread.vary is not None:
                         reads[u] = uread
             elif _ADPS_KW.search(text):
@@ -3297,9 +3578,10 @@ def read_topas_inp(path: str | Path, *,
                         f"line: {text.strip()!r} — the site states a magnetic "
                         f"moment and this reader could not resolve {key}, so "
                         f"building it would substitute 0 for a number the file "
-                        f"states.")
+                        f"states.{why(mread)}")
                 moment = {} if moment is None else moment
                 moment[key] = mread.value
+                stated[key] = mread
                 if mread.vary is not None:
                     reads[key] = mread
             # A site carrying several `occ` tokens is a **mixed** site: one atom
@@ -3322,7 +3604,7 @@ def read_topas_inp(path: str | Path, *,
                         f"resolve its value, so building it would substitute the "
                         f"format's 1.0 default for a number the file states. An "
                         f"occupancy the file omits is a different fact and keeps "
-                        f"1.0.")
+                        f"1.0.{why(occ_read)}")
                 occupancy = occ_read.value if occ_read is not None else None
                 vary = dict(base_vary)
                 if occ_read is not None and occ_read.vary is not None:
@@ -3333,12 +3615,17 @@ def read_topas_inp(path: str | Path, *,
                     # site's index within it (both before their appends)
                     species_rewrites.setdefault(species, (norm_species, []))[1].append(
                         f"phases.{len(model.phases)}.atoms.{len(phase.sites)}.species")
+                site_stated = {**reads, **stated}
+                if occ_read is not None:
+                    site_stated["occ"] = occ_read
                 phase.sites.append(TopasSite(
                     label=label.group(1), species=norm_species,
                     occupancy=occupancy if occupancy is not None else 1.0,
                     beq=beq, adps=dict(adps) if adps is not None else None,
                     moment=dict(moment) if moment is not None else None,
                     vary=vary,
+                    mag_only=re.search(r"\bmag_only\b", text) is not None,
+                    stated=site_stated,
                     **{axis: reads[axis].value for axis in "xyz"}))
         # A site token that read no atom is a silently wrong structure factor, so
         # every segment produced at least one atom above or raised; the count of
@@ -3359,8 +3646,14 @@ def read_topas_inp(path: str | Path, *,
         covered.setdefault(m.group(1), set()).add(owner)
     # Set before the site-count guard's refusal has a chance to fire, so that on
     # every path where a model exists at all it carries its own coverage.
-    model.coverage = _coverage.classify(
-        covered, _unread_calls(_unquoted(active), stripped))
+    # A `"<name> magnetic part"` str of `mag_only` sites is the one form of
+    # `mag_only` this reader builds (`to_structure` merges it), so it is not
+    # among the refused: the same predicate the merge uses.
+    from .topas_ties import lift_magnetic_parts
+
+    model.coverage = lift_magnetic_parts(
+        _coverage.classify(covered, _unread_calls(_unquoted(active), stripped)),
+        model.phases)
 
     # A file-level count of `site` tokens, computed over THE masked text and so
     # independent of how the file was split into blocks (WP-1118). A splitter
@@ -3395,21 +3688,18 @@ def read_topas_inp(path: str | Path, *,
         # here is run 0's — said, because nothing in the model shows it.
         runs = _num_runs(active, conditionals.params)
         if conditionals.run_dependent and runs != 1:
-            stated = ("a `num_runs` this reader could not evaluate"
+            stated = ("a num_runs this reader could not evaluate"
                       if runs is None else f"num_runs = {runs:g}")
             diagnostics.append(Diagnostic(
                 level="warning", code="TOPAS_FIRST_RUN_READ",
-                message=(f"{path}: a `#if`/`#elseif` here tests `Run_Number`, "
-                         f"and the file states {stated}; the branches were "
-                         f"read as the first run (Run_Number 0) reads them. "
-                         f"A later run pre-processes the same file into other "
-                         f"text, so this is run 0's model"),
+                message=(f"{path}: a #if or #elseif here tests Run_Number, "
+                         f"and the file states {stated}. The branches were "
+                         f"read as the first run (Run_Number 0) reads them."),
                 where=["Run_Number"]))
         for raw, (canonical, where) in species_rewrites.items():
             diagnostics.append(Diagnostic(
                 level="info", code="TOPAS_SPECIES_NORMALISED",
-                message=(f"species {raw!r} in {path} read as {canonical!r} "
-                         f"(IUCr digit-first order)"),
+                message=f"Species {raw!r} in {path} was read as {canonical!r}.",
                 where=where))
         # The coupled-edge arm. `b = Get(a);` is *read* now where it used to
         # refuse the whole file, and the trade costs the tie: resolution copies
@@ -3426,13 +3716,12 @@ def read_topas_inp(path: str | Path, *,
                 continue
             diagnostics.append(Diagnostic(
                 level="warning", code="TOPAS_CELL_COUPLING_DROPPED",
-                message=(f"{path}: {phase_name}: {key} is written through "
-                         f"{via}, so the file ties it to {source}; the value "
-                         f"was copied but the tie was not, and space group "
-                         f"{sg!r} does not tie them either. The two edges are "
-                         f"independent in the built model and may refine apart. "
-                         f"Tie them in the refinement plan, or read "
-                         f"`model.phases` for what the file states"),
+                message=(f"{path}: {phase_name}: {key} is tied to {source} in "
+                         f"the file ({via}). The value was copied and the tie "
+                         f"was not, and space group {sg!r} does not tie them "
+                         f"either."),
+                suggestion=f"Tie {key} to {source} on the refinement before "
+                           f"you fit.",
                 where=[f"phases.{phase_name}.cell.{key}"]))
         # The coverage arm (:mod:`.coverage`): a `.inp` states more than a
         # structure, and the constructs in between used to be dropped exactly as
@@ -3442,26 +3731,21 @@ def read_topas_inp(path: str | Path, *,
         if model.coverage.reported:
             diagnostics.append(Diagnostic(
                 level="warning", code="TOPAS_FEATURES_NOT_IMPORTED",
-                message=(f"{path}: this import is partial — the file states "
+                message=(f"{path}: this import is partial. The file states "
                          f"{model.coverage.summary_of(model.coverage.reported)}"
-                         f", and none of it reaches the built structure. The "
-                         f"numbers that do are unaffected; what is missing is "
-                         f"the model around them. Read `model.coverage` for the "
-                         f"list, and `model.phases` for what the file states"),
+                         f", and none of it reaches the built structure."),
+                suggestion="Read model.coverage for the list and "
+                           "model.phases for what the file states.",
                 where=[f"coverage.reported.{h.feature.name}"
                        for h in model.coverage.reported]))
         if model.coverage.unread_calls:
-            names = ", ".join(f"`{n}(…)`" for n in model.coverage.unread_calls)
+            names = ", ".join(f"{n}(…)" for n in model.coverage.unread_calls)
             diagnostics.append(Diagnostic(
                 level="warning", code="TOPAS_FEATURES_NOT_IMPORTED",
-                message=(f"{path}: the file calls {names}, which it does not "
-                         f"define and this reader does not read. A macro from "
-                         f"an include this reader has not seen and a misspelt "
-                         f"name look the same from here, and either way "
-                         f"whatever the call states is missing from the built "
-                         f"structure. A name this reader has no row for is listed "
-                         f"too, so a real library macro can appear here. "
-                         f"Read `model.coverage.unread_calls`"),
+                message=(f"{path}: the file calls {names} without defining "
+                         f"it, and this reader has no row for it."),
+                suggestion="Check the name for a misspelling, then read "
+                           "model.coverage.unread_calls.",
                 where=[f"coverage.unread_calls.{n}"
                        for n in model.coverage.unread_calls]))
         if model.coverage.refused:
@@ -3469,11 +3753,8 @@ def read_topas_inp(path: str | Path, *,
                 level="warning", code="TOPAS_FEATURE_REFUSED",
                 message=(f"{path}: the file states "
                          f"{model.coverage.summary_of(model.coverage.refused)}"
-                         f", which `to_structure` refuses rather than drops — "
-                         f"building the phase without it would misrepresent the "
-                         f"refinement, not merely simplify it. The model is "
-                         f"still an honest account of the text: read "
-                         f"`model.phases`"),
+                         f", and to_structure refuses to build without it."),
+                suggestion="Read model.phases for what the file states.",
                 where=[f"coverage.refused.{h.feature.name}"
                        for h in model.coverage.refused]))
         for k, constructs in model.time_of_flight.items():
@@ -3483,18 +3764,15 @@ def read_topas_inp(path: str | Path, *,
                          f"{'the file' if k is None else f'dataset {k}'} is "
                          f"time of flight (it states {', '.join(constructs)}), "
                          f"and this build models constant-wavelength "
-                         f"diffraction only — time of flight is issue #193 — "
-                         f"so `to_structure` refuses its phases rather than "
-                         f"build them as if from a constant-wavelength "
-                         f"pattern. Read `model.phases` for what the file "
-                         f"states and `model.time_of_flight` for which "
-                         f"datasets are time of flight"),
+                         f"diffraction only (issue #193)."),
+                suggestion="Read model.phases for what the file states and "
+                           "model.time_of_flight for the datasets.",
                 where=[f"time_of_flight.{k}"]))
         for phase_name, raw, canonical in origin_translations:
             diagnostics.append(Diagnostic(
                 level="info", code="TOPAS_ORIGIN_TRANSLATED",
-                message=(f"space group {raw!r} on phase {phase_name!r} in {path} "
-                         f"read as {canonical!r} — the suffix selects the origin"),
+                message=(f"Space group {raw!r} on phase {phase_name!r} in "
+                         f"{path} was read as {canonical!r}."),
                 where=[f"phases.{phase_name}.space_group"]))
         # The other half of the same question (issue #101).  A trailing `Z`/`S`/
         # `R`/`H` is TOPAS saying which setting it meant, and the line above
@@ -3535,10 +3813,11 @@ def read_topas_inp(path: str | Path, *,
         for i, sb in enumerate(model.skipped_blocks):
             diagnostics.append(Diagnostic(
                 level="warning", code="TOPAS_BLOCK_SKIPPED",
-                message=(f"{path}: {sb} — read onto `model.skipped_blocks`, not "
-                         f"built as a phase"),
+                message=f"{path}: {sb}. It is on model.skipped_blocks.",
                 where=[f"skipped_blocks.{i}"],
-                suggestion=_skipped_remedy([sb])))
+                suggestion="Add " + " and ".join(
+                    f'a {word} "…" line' for word in _skipped_wants([sb]))
+                + " to the block."))
     return model
 
 
@@ -3812,27 +4091,22 @@ def _magnetic_build_diagnostics(model: TopasModel, phases_in, specs,
             parts = []
             if ph.name in group_from_file:
                 parts.append(
-                    f"magnetic group from the file's mag_space_group "
-                    f"{ph.mag_space_group!r} as a BNS/OG number, operators in "
-                    f"its standard setting")
+                    f"The mag_space_group {ph.mag_space_group!r} was read as "
+                    f"a BNS or OG number with operators in its standard "
+                    f"setting.")
             if derived is not None:
                 parts.append(
-                    f"no space_group stated, so the positions refine under "
-                    f"{derived.xhm()!r}, the magnetic group's operators with time "
-                    f"reversal dropped")
+                    f"The file states no space_group, so the positions "
+                    f"refine under {derived.xhm()!r}, the magnetic group's "
+                    f"operators with time reversal dropped.")
             out.append(Diagnostic(
                 level="info", code="TOPAS_MAGNETIC_GROUP_READ",
                 where=[f"phases.{ip}.magnetic_symmetry"] * (
                     ph.name in group_from_file)
                 + [f"phases.{ip}.space_group"] * (derived is not None),
-                message=f"{path}: phase {ph.name!r}: " + "; ".join(parts),
-                suggestion=("the file's coordinates and moments are taken to "
-                            "be in the standard setting of that number (a "
-                            "setting whose operations are not a symmetry of "
-                            "the file's space_group and cell is refused, not "
-                            "read); pass to_structure(magnetic_symmetry=...) "
-                            "with an operator list if the file uses another "
-                            "setting")))
+                message=f"{path}: phase {ph.name!r}: " + " ".join(parts),
+                suggestion="Pass to_structure(magnetic_symmetry=...) with an "
+                           "operator list if the file uses another setting."))
         if ph.name not in specs:
             continue
         moment_sites = [s for s in ph.sites if s.moment is not None]
@@ -3840,20 +4114,13 @@ def _magnetic_build_diagnostics(model: TopasModel, phases_in, specs,
             level="info", code="TOPAS_MOMENT_CONVENTION",
             where=[f"phases.{ip}.atoms.{j}.moment"
                    for j, s in enumerate(ph.sites) if s.moment is not None],
-            message=(f"{path}: phase {ph.name!r}: mlx/mly/mlz on "
-                     f"{', '.join(repr(s.label) for s in moment_sites)} read as "
-                     f"fractional-basis components (m = mlx*a + mly*b + "
-                     f"mlz*c) and stored as crystal-axis mu_B, (mlx*|a|, "
-                     f"mly*|b|, mlz*|c|)"),
-            suggestion=("the reading is the TOPAS Technical Reference § 13 "
-                        "(Fmagc = L*Fmag; MM_CrystalAxis_Display gives mxc = "
-                        "mlx*a), and it is measured: TOPAS 6's own calculated "
-                        "magnetic intensities on a monoclinic cell match it "
-                        "pair by pair and in |m|, and match neither a "
-                        "crystal-axis nor a Cartesian reading; a file's "
-                        "MM_CrystalAxis_Display values are the stored "
-                        "components, to check against")))
-        # `mg` is refinable in TOPAS (Technical Reference § 13: "The Lande
+            message=(f"{path}: phase {ph.name!r}: mlx, mly and mlz on "
+                     f"{', '.join(repr(s.label) for s in moment_sites)} were "
+                     f"read as fractional-basis components and stored as "
+                     f"crystal-axis mu_B (mlx*|a|, mly*|b|, mlz*|c|)."),
+            suggestion="Check the stored components against the file's "
+                       "MM_CrystalAxis_Display values."))
+        # `mg` is refinable in TOPAS (Technical Reference § 9, p. 66: "The Lande
         # splitting factor can be refined using the site-dependent parameter
         # mg") and `Moment.g` is a plain float, so a refined g arrives held at
         # the file's value: one free parameter fewer than the file's own
@@ -3866,17 +4133,12 @@ def _magnetic_build_diagnostics(model: TopasModel, phases_in, specs,
                 level="warning", code="TOPAS_MOMENT_G_HELD",
                 where=[f"phases.{ip}.atoms.{j}.moment.g" for j, _ in g_free],
                 message=(f"{path}: phase {ph.name!r}: the file refines the "
-                         f"Landé g (`mg`) on "
+                         f"Landé g (mg) on "
                          + ", ".join(f"{s.label!r} (g = {s.moment['mg']:g})"
                                      for _, s in g_free)
-                         + "; rietx's Moment.g is a fixed number, so g is "
-                           "read as held at that value and the built model "
-                           "has fewer free parameters than the file's "
-                           "refinement"),
-                suggestion=("g enters only the ⟨j₂⟩ weight of the form factor, "
-                            "(2/g − 1); set Atom.moment.g on the built "
-                            "structure to try another value, and compare with "
-                            "the file's figures knowing g did not move")))
+                         + ". It is read as held at that value."),
+                suggestion="Set Atom.moment.g on the built structure to try "
+                           "another value."))
         bare =[s for s in moment_sites if re.fullmatch(r"[A-Za-z]{1,2}",
                                                         s.species)]
         if bare:
@@ -3886,18 +4148,17 @@ def _magnetic_build_diagnostics(model: TopasModel, phases_in, specs,
                        for j, s in enumerate(ph.sites) if s in bare],
                 message=(f"{path}: phase {ph.name!r}: "
                          f"{', '.join(repr(s.label) for s in bare)} state a "
-                         f"moment and an uncharged species, so the magnetic "
-                         f"form factor is the neutral atom's"),
-                suggestion="the magnetic form factor is keyed by oxidation "
-                           "state; write the site's `occ` with its charge "
-                           "(`occ Cr+3`) so the ion resolves"))
+                         f"moment and an uncharged species."),
+                suggestion="Write the site's occ with its charge (occ Cr+3) "
+                           "so the ion resolves."))
     return out
 
 
 def to_structure(model: TopasModel, *, cell_limits: bool = True,
                  aniso: bool = False, dataset: int | None = None,
                  magnetic_symmetry=None,
-                 diagnostics: list[Diagnostic] | None = None):
+                 diagnostics: list[Diagnostic] | None = None,
+                 scale: str = "file", constraints=None):
     """Build a :class:`~rietx.schemas.Structure` from a parsed model.
 
     A **module-level** name, not a package export. WP-1118 is "read a refinement
@@ -3980,9 +4241,54 @@ def to_structure(model: TopasModel, *, cell_limits: bool = True,
     ``magnetic_symmetry={...}`` to build the magnetic model, or drop the
     moments from the phase to declare that the nuclear subset is what you want.
     ``mag_only``/``mag_only_for_mag_sites`` stay refused (:mod:`.coverage`'s
-    ``magnetic-only phase`` row says why dropping them is not an option).
+    ``magnetic-only phase`` row says why dropping them is not an option), with
+    one exception: a ``"<name> magnetic part"`` ``str`` whose every site is
+    ``mag_only`` and carries a moment is the magnetic half of ``<name>``, the
+    form :func:`write_topas_inp` writes a magnetic-only width in, and is merged
+    back into it (:func:`~.topas_ties.split_magnetic_parts`), its moments onto
+    the same-label sites. That form's phase terms TOPAS has no keyword for are
+    read back by the names ``p<i>_extinction``, ``p<i>_magnetic_lor_size``
+    and ``p<i>_magnetic_lor_strain``, each one read reported as
+    ``TOPAS_PHASE_TERM_READ``. :func:`write_topas_inp` writes the two widths
+    in that form; it refuses a phase carrying both a magnetic-only width and
+    extinction, so ``p<i>_extinction`` reaches this form only from another
+    writer. The merge is
+    equal-or-refuse: the part's scale, cell, space group and each site's
+    position, element and occupancy must equal the nuclear ``str``'s, every
+    part site needs a nuclear counterpart, and the merge is reported as
+    ``TOPAS_MAGNETIC_PART_MERGED``. Every other refusal the part states stays in
+    force.
+
+    ``scale="file"`` (the default) reads ``scale`` as the file states it.
+    ``scale="rietx"`` converts it to rietx's convention from what the file says
+    about its own radiation: ÷ 100 under ``neutron_data`` (TOPAS's |F|² is in
+    barn, rietx's in fm²), ÷ K under ``LP_Factor(c)`` for X-rays with
+    K = 1/(1 + cos² c); a file stating neither is refused, since the constant
+    is then unknown (#722).
+
+    ``constraints=`` a :class:`~.topas_ties.TopasConstraints` to have the
+    file's names and affine equations read back as ties
+    (:func:`~.topas_ties.derive_ties`); declare them on a ``Refinement`` with
+    :func:`~.topas_ties.apply_ties` (#721 item 4).
     """
     import rietx as rx
+
+    from .topas_ties import RESERVED_PHASE_TERMS, derive_ties, split_magnetic_parts
+
+    if scale not in ("file", "rietx"):
+        raise ValueError(f"scale must be 'file' or 'rietx', not {scale!r}")
+    scale_divisor = 1.0
+    reserved_read: list[tuple[int, str]] = []
+    if scale == "rietx":
+        if model.neutron:
+            scale_divisor = 100.0
+        elif model.lp_factor is not None:
+            scale_divisor = 1.0 / (1.0 + math.cos(math.radians(model.lp_factor)) ** 2)
+        else:
+            raise TopasInpError(
+                f"{model.path or '<model>'}: scale='rietx' needs the file's "
+                f"radiation (neutron_data, or an LP_Factor for X-rays), and this "
+                f"file states neither, so TOPAS's scale cannot be converted")
 
     # **A phase belongs to a pattern, and this reader will not concatenate two.**
     # The manual's own keyword tree (Technical Reference S5.1) makes `str` a
@@ -4016,6 +4322,8 @@ def to_structure(model: TopasModel, *, cell_limits: bool = True,
             f"them, or read `model.phases` (each carries its own `.dataset`).")
     else:
         phases_in = list(model.phases)
+    phases_in, magnetic_parts = split_magnetic_parts(phases_in, model.path or "<model>")
+    merged_part_names = {p.name for p in magnetic_parts.values()}
 
     # **Refuse the constructs whose absence would misrepresent the file**, and
     # refuse them here rather than at read (:mod:`.coverage`). The split is the
@@ -4043,7 +4351,10 @@ def to_structure(model: TopasModel, *, cell_limits: bool = True,
             f"scale and refine flags into a constant-wavelength model. Pass "
             f"dataset=N for a constant-wavelength dataset of this file, or "
             f"read `model.phases` for what the file states.")
-    building = {ph.name for ph in phases_in}
+    # A merged part is still a phase this call builds from, so every refusal
+    # its str states stays in force; the `mag_only` that *makes* it a part is
+    # not among them (`lift_magnetic_parts`, at read).
+    building = {ph.name for ph in phases_in} | merged_part_names
     blocked = [h for h in model.coverage.refused
                if not h.phases or building.intersection(h.phases)]
     if blocked:
@@ -4159,15 +4470,15 @@ def to_structure(model: TopasModel, *, cell_limits: bool = True,
             else:
                 # The file's own number, not `max(beq, 0.0)`: a negative one is
                 # kept rather than moved. A site that stated none is
-                # seeded 0.5 here, at build time — the model keeps it as None.
-                b_iso = 0.5 if s.beq is None else s.beq
+                # seeded BISO_SEED here, at build time — the model keeps it as None.
+                b_iso = BISO_SEED if s.beq is None else s.beq
                 displacement = {"biso": _sp(s, "beq", b_iso)}
             magnetic = {}
             if s.moment is not None and ph.name in magnetic_specs:
                 # `mlx/mly/mlz` are fractional-basis components (see
                 # `TopasSite.moment`), so the crystal-axis mu_B rietx stores is
-                # each one times its own edge in Å — `MM_CrystalAxis_Display`'s
-                # mxc = mlx*a — never a rotation, on any cell. The edges are
+                # each one times its own edge in Å (measured against TOPAS 6,
+                # 2026-09-25) — never a rotation, on any cell. The edges are
                 # the ones the `Cell` below is built from. A component the file
                 # did not state is 0, which is what a moment along one axis
                 # writes. The ion is the
@@ -4219,12 +4530,17 @@ def to_structure(model: TopasModel, *, cell_limits: bool = True,
                 # phases across 9 files record `scale 0`, a phase refined to
                 # absent, and this repo already treats that as a real state
                 # (`weight_percent cBN_wtpct 0.000`). None is the only absence.
-                scale=rx.Parameter(value=1e-4 if ph.scale is None else ph.scale,
-                                   min=0.0, transform="softplus",
+                scale=rx.Parameter(value=(1e-4 if ph.scale is None
+                                          else ph.scale / scale_divisor),
+                                   min=0.0,
                                    **({"vary": ph.vary["scale"]}
-                                      if "scale" in ph.vary else {}))))
+                                      if "scale" in ph.vary else {})),
+                **_reserved_phase_terms(model, len(phases), RESERVED_PHASE_TERMS,
+                                        reserved_read)))
             from ...crystallography.magnetic.scattering import check_group_is_structure_symmetry
+            from ...crystallography.symmetry import check_phase_cell_ties
             check_group_is_structure_symmetry(phases[-1])
+            check_phase_cell_ties(phases[-1], prefix=f"phases.{len(phases) - 1}")
         except TopasInpError:
             raise
         except Exception as exc:
@@ -4280,10 +4596,67 @@ def to_structure(model: TopasModel, *, cell_limits: bool = True,
     except Exception as exc:
         # e.g. a phase whose site lines were all inside a disabled #ifdef branch
         raise TopasInpError(f"{model.path or '<model>'}: {exc}") from exc
+    # a site whose own images coincide is one atom on its special position
+    # (#1007), said here because this is the channel the schema lacks
+    structure = merge_site_twins(structure, diagnostics=diagnostics,
+                                 source=model.path or "<model>")
+    if diagnostics is not None:
+        for ip, ph in enumerate(phases_in):
+            part = magnetic_parts.get(ph.name)
+            if part is None:
+                continue
+            labels = {s.label for s in part.sites}
+            diagnostics.append(Diagnostic(
+                level="info", code="TOPAS_MAGNETIC_PART_MERGED",
+                where=[f"phases.{ip}.magnetic_symmetry"] + [
+                    f"phases.{ip}.atoms.{j}.moment"
+                    for j, s in enumerate(ph.sites) if s.label in labels],
+                message=(f"{model.path or '<model>'}: str {part.name!r} was "
+                         f"read as the magnetic half of {ph.name!r} and merged "
+                         f"into it, with its moments on {len(labels)} sites, "
+                         f"its charge state and its mag_space_group "
+                         f"{part.mag_space_group!r}. Its scale, cell, space "
+                         f"group and each site's position, element and "
+                         f"occupancy were checked equal to {ph.name!r}'s."),
+                suggestion="Refine the merged phase as one."))
+        for ip, term in reserved_read:
+            diagnostics.append(Diagnostic(
+                level="info", code="TOPAS_PHASE_TERM_READ",
+                where=[f"phases.{ip}.{term}"],
+                message=(f"{model.path or '<model>'}: prm p{ip}_{term} was "
+                         f"read as phase {ip}'s {term}."),
+                suggestion="If the name is the file's own and means something "
+                           "else, set the phase term back on the built "
+                           "Structure."))
+    if constraints is not None:
+        found = derive_ties(model, phases_in, structure)
+        constraints.ties.extend(found.ties)
+        constraints.free.update(found.free)
+        constraints.skipped.extend(found.skipped)
     return structure
 
 
-def _tail(param: Parameter) -> str:
+def _reserved_phase_terms(model: TopasModel, ip: int, terms, reported=None) -> dict:
+    """The phase terms read from the names ``p<i>_<term>``, which TOPAS has no
+    keyword for. A file that states one is taken to mean it, so each one read
+    is appended to ``reported`` as ``(phase index, term)`` for
+    ``TOPAS_PHASE_TERM_READ``."""
+    import rietx as rx
+
+    out = {}
+    for term in terms:
+        read = model.symbols.get(f"p{ip}_{term}")
+        if read is None or read.value is None:
+            continue
+        if reported is not None:
+            reported.append((ip, term))
+        out[term] = rx.Parameter(value=read.value, min=0.0,
+                                 vary=bool(read.vary))
+    return out
+
+
+
+def _tail(param: Parameter, value: float | None = None) -> str:
     """One value grammar, one direction: ``@ <value>`` (free) or ``! <value>``
     (held) — Technical Reference §2.1's ``@``/``!`` spellings, never the bare
     "a name is itself the refine flag" form, so nothing here depends on a
@@ -4302,7 +4675,8 @@ def _tail(param: Parameter) -> str:
     tail — held unconditionally, whatever its ``vary`` says — and a guard only
     the tail carried would have let exactly that one through.
     """
-    return f"{'@' if param.vary else '!'} {_number(param.value)}"
+    return (f"{'@' if param.vary else '!'} "
+            f"{_number(param.value if value is None else value)}")
 
 
 def _number(value: float) -> str:
@@ -4322,18 +4696,24 @@ def _number(value: float) -> str:
 def _operation_set(group) -> frozenset[str]:
     """A nuclear group's operations as a set, translations wrapped into [0, 1).
 
-    ``gemmi.SpaceGroup`` and :class:`~...symmetry.OperatorGroup` both answer
+    ``gemmi.SpaceGroup`` and :class:`~rietx.crystallography.symmetry.OperatorGroup` both answer
     ``operations()``, so a symbol and a list compare as the groups they are,
     never by spelling.
     """
     return frozenset(op.wrap().triplet() for op in group.operations())
 
 
-def _magnetic_group_line(phase) -> str | None:
+class _GroupIdentityRefusal(ValueError):
+    """A refusal about which group the phase is (parent k, untabulated, setting,
+    family): the ones a P 1 restatement answers, unlike a missing moment or a
+    phase's own k, which P 1 carries no better."""
+
+
+def _magnetic_group_line(phase, *, ion_species_ok: bool = False) -> str | None:
     """The ``mag_space_group`` value to write for ``phase``, or a refusal.
 
     ``None`` for a nuclear phase.  TOPAS names a magnetic group only by its
-    BNS number or symbol from its own table (Technical Reference § 13,
+    BNS number or symbol from its own table (Technical Reference § 9, p. 65,
     ``[mag_space_group $symbol]``; there is no operator-list form), and
     :func:`to_structure` resolves a number to spglib's **standard-setting**
     operators.  So the writer states the number exactly when the phase's
@@ -4347,7 +4727,7 @@ def _magnetic_group_line(phase) -> str | None:
       ``str``'s atoms with the magnetic operators, and TOPAS's own magnetic
       examples comment ``space_group`` out beside ``mag_space_group``, so the
       writer states no ``space_group`` and the reader derives the family group
-      (tier 2 of :func:`~...magcif.resolve_nuclear_symmetry`).  A phase refined
+      (tier 2 of :func:`~rietx.crystallography.magcif.resolve_nuclear_symmetry`).  A phase refined
       under a larger parent (issue #457's tier 1, Cr₂WO₆'s ``Pn'nm`` in
       ``P4₂/mnm``) lists one site per *parent* orbit, which the magnetic group
       splits, so part of each such orbit would vanish from the file;
@@ -4384,7 +4764,7 @@ def _magnetic_group_line(phase) -> str | None:
             f"back. A group with no moment constrains nothing; drop "
             f"magnetic_symmetry, or give the magnetic sites their moments")
     if mag.propagation_vector_parent is not None:
-        raise ValueError(
+        raise _GroupIdentityRefusal(
             f"{where}: it is a magnetic supercell built from the parent "
             f"propagation vector k = ({', '.join(mag.propagation_vector_parent)}"
             f"), and a TOPAS `str` has no keyword for the parent k, so the file "
@@ -4395,7 +4775,7 @@ def _magnetic_group_line(phase) -> str | None:
     group = mag.group()
     found = identification(group)
     if not found.named:
-        raise ValueError(
+        raise _GroupIdentityRefusal(
             f"{where}: its magnetic group ({group.order} operations) is not "
             f"one of the tabulated magnetic space groups ({found.reason}), and "
             f"TOPAS states a magnetic group only by its number or symbol. A "
@@ -4403,7 +4783,7 @@ def _magnetic_group_line(phase) -> str | None:
     number = found.bns_number
     standard = MagneticSymmetry.model_validate(number)
     if set(standard.group().all_operations()) != set(group.all_operations()):
-        raise ValueError(
+        raise _GroupIdentityRefusal(
             f"{where}: its magnetic group is BNS {number} in a setting other "
             f"than the standard one, and TOPAS's `mag_space_group {number}` "
             f"generates the standard setting's operators, so the moments "
@@ -4418,19 +4798,54 @@ def _magnetic_group_line(phase) -> str | None:
         raise ValueError(f"{where}: {exc}") from exc
     nuclear = resolve_group(phase.space_group, phase.symmetry_operations)
     if _operation_set(family) != _operation_set(nuclear):
-        raise ValueError(
+        # The test is the groups; the message names the orbits it costs,
+        # since a phase read from a magCIF lists every orbit whole (#715).
+        from ...crystallography.magcif import _orbit_size
+
+        nuclear_ops = list(nuclear.operations())
+        family_ops = list(family.operations())
+        # The family group need not be the smaller one: a phase under P 1
+        # with a P2₁/c magnetic group gains positions rather than losing them.
+        split, grown = [], []
+        for atom in phase.atoms:
+            xyz = (atom.x.value, atom.y.value, atom.z.value)
+            n_nuclear = _orbit_size(nuclear_ops, xyz)
+            n_family = _orbit_size(family_ops, xyz)
+            if n_family < n_nuclear:
+                split.append(f"{atom.label!r} ({n_family} of {n_nuclear})")
+            elif n_family > n_nuclear:
+                grown.append(f"{atom.label!r} ({n_family} against {n_nuclear})")
+        under = (f"(positions under the magnetic operators, against those "
+                 f"under {phase.space_group!r})")
+        clauses = []
+        if split:
+            clauses.append(f"these sites would each generate only part of "
+                           f"their orbit {under}: {', '.join(split)}")
+        if grown:
+            clauses.append(f"these sites would each generate positions the "
+                           f"fitted model does not hold {under}: "
+                           f"{', '.join(grown)}")
+        cost = (
+            f", so {'; and '.join(clauses)}. List one site for each orbit of "
+            f"the magnetic group and"
+            if clauses else
+            ". Every listed site keeps its orbit, but TOPAS would refine the "
+            "positions under the magnetic group's site symmetry, a different "
+            "model from the one fitted. To accept that,")
+        raise _GroupIdentityRefusal(
             f"{where}: its positions refine under {phase.space_group!r} and "
             f"its moments under BNS {number}, whose family group (its "
             f"operations with time reversal dropped) is {family.xhm()!r}. A "
             f"TOPAS magnetic `str` generates its atoms with the magnetic "
-            f"operators alone, so the sites listed for the larger group would "
-            f"each generate only part of their orbit. List the sites of each "
-            f"parent orbit the magnetic group splits and state the phase "
-            f"under {family.xhm()!r} yourself (a CIF round trip with "
+            f"operators alone{cost} state the phase under "
+            f"{family.xhm()!r} yourself (a CIF round trip with "
             f"nuclear_group='file' keeps the parent's sites and does not "
             f"restate them), or export a magCIF (Structure.to_cif)")
     for atom in moments:
-        if atom.moment.ion != atom.species:
+        # On a neutron pattern the `occ` species can state the ion: the nuclear
+        # length is the element's whatever the charge, so writing the ion
+        # changes the magnetic form factor only, to the one rietx computed
+        if atom.moment.ion != atom.species and not ion_species_ok:
             raise ValueError(
                 f"{where}: site {atom.label!r} has species {atom.species!r} "
                 f"and magnetic ion {atom.moment.ion!r}, and TOPAS takes the "
@@ -4440,8 +4855,66 @@ def _magnetic_group_line(phase) -> str | None:
     return number
 
 
+#: Origin-choice-1 groups of these space-group numbers are the ones TOPAS 6
+#: stops on when written with its ``S`` suffix: they are axis permutations of
+#: #50 and #68, and only their bare symbols generate (checked over all 33
+#: groups with an origin choice).
+_TOPAS_NO_S_SUFFIX = frozenset({50, 68})
+
+
+def _topas_space_group(symbol: str) -> str:
+    """The space group as TOPAS's ``sgcom5`` names it.
+
+    ``get_spacegroup(...).xhm()`` spells origin choice 1 ``F d -3 m:1``, and
+    TOPAS stops on that ("Space group not found in sgcom5.cpp"): the Technical
+    Reference (``space_group``, p. 127) suffixes only the *second* setting
+    (``I_41/A_M_D:2``).  The first setting is spelled with TOPAS's own ``S``
+    (site-symmetry origin) suffix, ``Fd-3mS``, which :data:`_SG_SUFFIX` reads
+    back as ``:1`` and which is not an assumption on the way in the way a bare
+    symbol is.  Measured on TOPAS 6 over all 33 groups with an origin choice,
+    ``S`` generates the operators of the bare symbol in 24, is not found for
+    the nine axis permutations of #50 and #68 (written bare), and the bare
+    symbol alone stops on ``P 4/n c c``.  ``:2``, ``:H`` and ``:R`` are
+    accepted as written.
+    """
+    sg = get_spacegroup(symbol)
+    name = sg.xhm()
+    if not name.endswith(":1"):
+        return name
+    base = name[:-2]
+    return base if sg.number in _TOPAS_NO_S_SUFFIX else base.replace(" ", "") + "S"
+
+
+def _snapped_xyz(sg, atom) -> list[float]:
+    """The atom's coordinates, moved onto its special position if it sits near one.
+
+    rietx expands a site within ``SITE_TOL`` of a special position at that
+    position (:func:`~rietx.crystallography.symmetry.site_orbit`), so its
+    multiplicity is the special one while the *stored* coordinate stays the
+    caller's rounded number.  A program with a tighter tolerance reads the
+    rounded number as a general position: TOPAS, given ``x 0.3333 y 0.6667`` in
+    ``P 63 m c``, generates 12 positions where rietx's own forward model has 2,
+    and warns "equivalent positions at a distance of 0.000325 Angstroms".
+    The written number is the one rietx computes with.  A site already on its
+    position, or one whose orbit rietx refuses, is written as stored.
+    """
+    xyz = np.array([atom.x.value, atom.y.value, atom.z.value], dtype=float)
+    try:
+        orbit = site_orbit(sg, xyz)
+    except ValueError:
+        return xyz.tolist()
+    if not orbit.shift:
+        return xyz.tolist()
+    delta = orbit.position - xyz
+    return (xyz + delta - np.rint(delta)).tolist()
+
+
 def from_structure(structure: Structure, *,
-                   diagnostics: list[Diagnostic] | None = None) -> str:
+                   diagnostics: list[Diagnostic] | None = None,
+                   p1_expand: bool | Literal["auto"] = False,
+                   free=None, scale: str | None = None, instrument=None,
+                   pattern=None, data_name: str | None = None,
+                   names: dict | None = None) -> str:
     """Serialise ``structure`` as TOPAS ``.inp`` text — the inverse of
     :func:`to_structure`.
 
@@ -4478,15 +4951,24 @@ def from_structure(structure: Structure, *,
     ``Instrument`` — and cell/site bound windows (``min``/``max``) are
     dropped rather than written, since :func:`to_structure`'s own ``_p()``
     only ever narrows a *stated* bound and a Structure carries no window a
-    caller cannot already see on the ``Parameter`` itself. Extinction,
-    preferred orientation and sample broadening are not TOPAS constructs
-    :func:`to_structure` reads either, so a phase carrying a non-default
-    value there loses it in silence — the same silence :func:`to_structure`
-    itself keeps about them on the way in, so this is symmetric rather than a
-    new gap.
+    caller cannot already see on the ``Parameter`` itself. A phase's size
+    and strain widths and its Stephens anisotropic-strain block are written
+    as ``str``-level ``lor_fwhm``/``gauss_fwhm`` equations
+    (:func:`_width_lines`), after the cell and before the sites, which TOPAS
+    convolves into whatever peak type the input carries; a phase at every
+    identity writes none, so its file is what it always was. The
+    magnetic-only widths, extinction and preferred orientation have no
+    ``str``-level statement here, so a phase carrying a non-default value
+    there is written without it, and TOPAS computes narrower magnetic lines
+    or untextured, unextinguished intensities than rietx does. Pass
+    ``diagnostics=`` a list to have each such term named,
+    ``TOPAS_FIELD_NOT_WRITTEN``. None of these keywords is read back by
+    :func:`to_structure`; the reader reports them under ``coverage``.
 
-    Space groups are written ``get_spacegroup(phase.space_group).xhm()``,
-    never the phase's own stored spelling: the ``:1``/``:2``/``:H``/``:R``
+    Space groups are written ``get_spacegroup(phase.space_group).xhm()``
+    (:func:`_topas_space_group`: origin choice 1 is TOPAS's ``S`` suffix, since
+    it has no ``:1`` and stops on one), never the phase's own stored spelling:
+    the ``:1``/``:2``/``:H``/``:R``
     suffix a bare symbol can leave ambiguous is what a reader may have
     *resolved* (root CLAUDE.md § "Where a file states its symmetry twice"),
     and re-exporting the stored string would launder that resolution back
@@ -4497,6 +4979,11 @@ def from_structure(structure: Structure, *,
     ``get_spacegroup(...).xhm()`` on both sides, not by string, since the
     written spacing (``"P n -3 m"``) need not match a caller's own.
 
+    **A site near a special position is written on it** (:func:`_snapped_xyz`):
+    TOPAS reads the ICSD's ``x 0.3333`` as a general position and generates a
+    multiple of the atoms rietx computes with.  The stored coordinate is
+    unchanged; a fit's free coordinate is written at the same value.
+
     A species is written as the atom rietx computes, in TOPAS's spelling
     (:func:`topas_species`), and none is refused. Where rietx computes the
     neutral atom for an ion its table lacks (``Fe+``), the file states the
@@ -4504,6 +4991,65 @@ def from_structure(structure: Structure, *,
     named, ``TOPAS_SPECIES_WRITTEN_NEUTRAL``. A site carrying a moment keeps
     its ion (``Fe4+`` → ``Fe+4``), since TOPAS reads the magnetic form factor
     from it and rietx computes the moment from that ion.
+
+    **``p1_expand=True``** writes every phase as the explicit list of the atoms
+    of its cell, in ``P 1``, each with its own moment
+    (:func:`~rietx.crystallography.magnetic.p1.restate_in_p1`, the model's own
+    expansion with time reversal and the axial rule), and a magnetic phase as
+    ``mag_space_group 1.1`` with the species set to the magnetic ion.  It is the
+    one route by which a magnetic phase the writer refuses (a k ≠ 0 supercell,
+    a family group TOPAS has no number for, a setting other than the standard
+    one) reaches TOPAS.  Every flag is written ``!``: the ties that made the
+    copies one parameter are not stated, so TOPAS refines nothing until the
+    caller frees what they choose.
+
+    **After a fit** (#722, #721 item 3): ``free=`` a ``Refinement`` writes the
+    fit's free set and its ties instead of the stored flags, which a plan-driven
+    fit leaves ``False``; each free parameter under a name derived from its path
+    (a name is TOPAS's refine flag, Technical Reference § 2.1) and each tie as an
+    equation over its source's name or, for an equality, as one shared name
+    (§ 2.3), with the source's finite bounds as ``min``/``max``
+    (:mod:`.topas_input`, :mod:`.topas_refined`). ``free=`` also takes a
+    ``RefinementResult`` or a list of paths, which carry no ties. ``scale=
+    "topas"`` writes the scale in TOPAS's convention (× 100 for neutrons, × K for
+    X-rays, :func:`~.topas_refined.topas_scale_factor`) and needs
+    ``instrument=``, which names the radiation; ``"rietx"`` writes rietx's. Without
+    ``free=`` the stored ``Parameter.vary`` flags are the free set. The
+    file's header says which. ``names=`` a dict to collect ``{TOPAS name: (path,
+    a, b)}``, the named value being ``a·path + b``. Without ``free``, ``scale``
+    and ``instrument`` nothing below changes.
+
+    **A whole input** (#732): with ``instrument=`` the ``str`` also carries the
+    peak shape (rietx's TCHZ width laws as ``pv_fwhm``/``pv_lor`` equations) and
+    the Sabine extinction (a ``scale_pks`` equation), and with ``pattern=`` as
+    well the file is a whole input: the ``xdd`` block naming ``data_name`` (the
+    data written beside it by :func:`write_topas_inp`), the weighting, the
+    emission lines, ``neutron_data``, ``LP_Factor``, zero and displacement, the
+    background (a P-spline as ``fit_obj`` pieces with its smoothing penalty),
+    FCJ axial divergence as ``Finger_et_al`` and the calculation step
+    (:mod:`.topas_input`). On a neutron pattern a moment-bearing site's
+    species is written as its moment ion. A term with no TOPAS statement here is
+    refused by name. The sample widths are stated once: folded into
+    ``pv_fwhm``/``pv_lor`` with ``instrument=``, as :func:`_width_lines`'
+    ``str``-level lines without it (a free width written over its name). A
+    whole input names only a preferred orientation with r ≠ 1 under
+    ``TOPAS_FIELD_NOT_WRITTEN``, the one phase term it neither writes nor
+    refuses.
+
+    **P1 with ties** (#721): beside ``free=``, ``scale=``, ``instrument=`` or
+    ``pattern=``, ``p1_expand=True`` writes every phase the same way but each
+    copy as an equation over the parameter it copies (``R·x + t`` of its site's
+    coordinates, its site's B, its site's moment carried by the image's axial
+    matrix), so the file refines as the model does. ``"auto"`` restates only a
+    phase this writer would refuse for its magnetic group (a k ≠ 0 supercell,
+    an untabulated family group, a non-standard setting) and says so,
+    ``TOPAS_PHASE_RESTATED_IN_P1``; a bare ``"auto"`` with no such phase writes the
+    plain form ``False`` writes. ``p1_expand`` is ``False``, ``True`` or ``"auto"``
+    and raises on anything else. A phase with a magnetic-only width is
+    written as two ``str`` sharing every parameter, the nuclear part and
+    ``"<name> magnetic part"`` whose ``mag_only`` sites and magnetic group carry
+    the moments and whose Lorentzian terms add the width. A phase that also has
+    extinction is refused: one Sabine factor on both components has no two-``str`` form.
 
     Four refusals besides the phase-name quote check above, the fourth being
     :func:`_tail`'s on a non-finite value. A label or
@@ -4515,7 +5061,27 @@ def from_structure(structure: Structure, *,
     everything after it on that line, x/y/z/occ/beq included.
     """
     from ..._about import DIST_NAME
+    from .topas_input import any_phase_needs_p1, check_p1_expand
 
+    check_p1_expand(p1_expand)
+    refined_path = (free is not None or scale is not None
+                    or instrument is not None or pattern is not None)
+    if p1_expand == "auto" and not refined_path and not any_phase_needs_p1(structure):
+        p1_expand = False    # nothing to restate: the plain form, as False writes it
+    if p1_expand is True and not refined_path:
+        from ...crystallography.magnetic.p1 import restate_in_p1
+
+        structure = restate_in_p1(structure, species_as_ion=True)
+    elif refined_path or p1_expand:
+        from .topas_input import from_structure_refined
+
+        text, _ = from_structure_refined(structure, free=free, scale=scale,
+                                         instrument=instrument, pattern=pattern,
+                                         data_name=data_name, p1_expand=p1_expand,
+                                         diagnostics=diagnostics, names=names)
+        if diagnostics is not None:
+            diagnostics.extend(_refined_diagnostics(structure, instrument))
+        return text
     lines: list[str] = [f"' Written by {DIST_NAME}.io.projects.topas.write_topas_inp"]
     for phase in structure.phases:
         if '"' in phase.name:
@@ -4532,12 +5098,13 @@ def from_structure(structure: Structure, *,
                 f"a keyword line of its own.  The same accident the `.EXP` "
                 f"writer's `write_record` refuses one format over")
         refuse_operation_list(phase, "a TOPAS `.inp`")
+        refuse_distortion_modes(phase, "a TOPAS `.inp`")
+        refuse_parent_cell(phase, "a TOPAS `.inp`")
         magnetic_number = _magnetic_group_line(phase)
         lines.append("str")
         lines.append(f'  phase_name "{phase.name}"')
         if magnetic_number is None:
-            sg = get_spacegroup(phase.space_group).xhm()
-            lines.append(f'  space_group "{sg}"')
+            lines.append(f'  space_group "{_topas_space_group(phase.space_group)}"')
         else:
             # No `space_group` beside it: TOPAS generates a magnetic `str`'s
             # atoms with the magnetic operators, and the reader derives the
@@ -4551,10 +5118,12 @@ def from_structure(structure: Structure, *,
                 lines.append(f"  ' magnetic group symbol (not read): {symbol}")
         lines.append(f"  scale {_tail(phase.scale)}")
         cell = phase.cell
+        nuclear = get_spacegroup(phase.space_group)
         for key, param in (("a", cell.a), ("b", cell.b), ("c", cell.c),
                            ("al", cell.alpha), ("be", cell.beta),
                            ("ga", cell.gamma)):
             lines.append(f"  {key} {_tail(param)}")
+        lines.extend(_width_lines(phase))
         for atom in phase.atoms:
             if any(ch.isspace() for ch in atom.label) or any(
                     ch.isspace() for ch in atom.species):
@@ -4578,8 +5147,10 @@ def from_structure(structure: Structure, *,
             # X-ray table's fallback (Fe4+ → Fe) is not what rietx computed.
             species = (topas_species(atom.species) if atom.moment is None
                        else _sign_first(atom.species))
-            site = (f"  site {atom.label} x {_tail(atom.x)} y {_tail(atom.y)} "
-                    f"z {_tail(atom.z)} occ {species} {_tail(atom.occ)}")
+            x, y, z = _snapped_xyz(nuclear, atom)
+            site = (f"  site {atom.label} x {_tail(atom.x, x)} "
+                    f"y {_tail(atom.y, y)} z {_tail(atom.z, z)} "
+                    f"occ {species} {_tail(atom.occ)}")
             if atom.aniso is not None:
                 # `to_structure` always builds an aniso site's `biso` held
                 # (`vary=False`) — it is the schema's inert record, not a
@@ -4601,7 +5172,182 @@ def from_structure(structure: Structure, *,
         from ...crystallography.scattering import written_neutral_diagnostics
         diagnostics.extend(written_neutral_diagnostics(
             structure, code="TOPAS_SPECIES_WRITTEN_NEUTRAL", program="TOPAS"))
+        diagnostics.extend(_not_written_diagnostics(structure))
     return "\n".join(lines) + "\n"
+
+
+#: The degrees-per-radian × 10⁻⁶ of Stephens' equation (2), spelled once, so
+#: the written constant is the double ``stephens.strain_width_deg`` multiplies by.
+_STEPHENS_K = 180.0 / math.pi * 1e-6
+
+
+def _spell_number(value: float, key: str) -> str:
+    """The default ``spell`` of :func:`_width_lines`: the number, whatever the term."""
+    return _number(value)
+
+
+def _stephens_lambda_expr(block, spell=_spell_number, keep=None) -> str | None:
+    """Λ(hkl), the Stephens block's tanθ coefficient, as a TOPAS expression.
+
+    Stephens (1999), J. Appl. Cryst. 32, 281, equation (2) as
+    :mod:`rietx.crystallography.stephens` states it:
+    Λ(hkl) = (180/π)·10⁻⁶·d²·√(Σ S_HKL h^H k^K l^L), in deg-2θ FWHM, with
+    S_HKL in 10⁻¹² Å⁻⁴ multiplying the literal monomials. TOPAS evaluates it
+    per reflection over ``H``, ``K``, ``L`` and ``D_spacing`` (Technical
+    Reference Table 2-3 lists ``lor_fwhm`` as a function of those), and
+    convolves a ``str``-level ``lor_fwhm`` analytically into FP and PV peak
+    types (§ 5.2). ``Max(…, 0)`` is rietx's ``where(sigma2 > 0)`` mask: a
+    point outside the physical cone gets zero width, not a complex one.
+
+    Monomials go in :data:`~rietx.crystallography.stephens.S_NAMES` order,
+    each coefficient with ``|S| > 1e-6·max(1, max|S|)``: the Laue-forced
+    zeros of a block seeded from the isotropic limit carry its roundoff
+    (measured −1.2e-12 to −4.6e-12 on a tetragonal case), which is not a
+    term, unless ``keep(key)`` says it is free. ``spell(value, key)`` renders
+    each coefficient, ``key`` its phase-relative path (``microstrain.s400``):
+    the number here, a refinable slot in the refined writer
+    (:func:`~.topas_input.width_items`), so the string's *shape* is the
+    contract both callers share. ``None`` when no monomial survives.
+
+    Measured against TOPAS-64 v6 at zero cycles on a synthetic tetragonal
+    case (``tests/data/topas_export_stephens_str_lor_fwhm_ycalc.txt``):
+    2.0e-3 of the strongest peak from rietx's pattern, against 5.8e-4 where
+    the same Λ is folded into a TCH profile's widths. Neither form is the
+    exact Voigt: TOPAS's analytic convolution onto a PV peak type is its own
+    pseudo-Voigt approximation (Technical Reference § 5.6), as rietx's TCH
+    blend is, and the two approximations differ at the peak top by that
+    2e-3.
+    """
+    from ...crystallography.stephens import S_EXPONENTS, S_NAMES
+
+    values = block.values()
+    floor = 1e-6 * max(1.0, max(abs(v) for v in values))
+    terms = []
+    for s_name, (h, k, l_), value in zip(S_NAMES, S_EXPONENTS, values):
+        key = f"microstrain.{s_name}"
+        if abs(value) <= floor and not (keep is not None and keep(key)):
+            continue
+        factors = [name if power == 1 else f"{name}^{power}"
+                   for name, power in (("H", h), ("K", k), ("L", l_)) if power]
+        terms.append(f"({spell(value, key)})*" + "*".join(factors))
+    if not terms:
+        return None
+    return (f"{_number(_STEPHENS_K)}*D_spacing^2*Sqrt(Max("
+            + " + ".join(terms) + ", 0))")
+
+
+def _width_lines(phase, spell=_spell_number, keep=None) -> list[str]:
+    """The phase's sample widths as ``str``-level ``lor_fwhm``/``gauss_fwhm``.
+
+    The forward model's laws (:mod:`rietx.model.profiles.caglioti`):
+    Γ_L = lor_size/cosθ + (lor_strain + Λ(hkl))·tanθ and
+    Γ_G² = gauss_strain·tan²θ + gauss_size/cos²θ beside the instrument's
+    terms, Λ from :func:`_stephens_lambda_expr`. A Stephens block *replaces*
+    ``lor_strain``: it locks the path (``Phase._one_strain_model``) without
+    zeroing the stored value, and the forward model reads zero for it
+    (``CompiledModel.lor_strain_term``, WP-1467), so only Λ is written. Each zero part is
+    dropped, and a line with no part is not written, so a phase at every
+    identity writes nothing and its file is byte-identical to one written
+    before these lines existed. ``spell``/``keep`` are
+    :func:`_stephens_lambda_expr`'s, over every term (``lor_size``…): the
+    refined writer keeps a free term at zero, which TOPAS must be able to move.
+    """
+    def on(key, value):
+        return value != 0.0 or (keep is not None and keep(key))
+
+    size, strain = phase.lor_size.value, phase.lor_strain.value
+    block = phase.microstrain
+    aniso = None if block is None else _stephens_lambda_expr(block, spell, keep)
+    lines = []
+    lor = []
+    if on("lor_size", size):
+        lor.append(f"{spell(size, 'lor_size')}/Cos(Th)")
+    tan = (([spell(strain, "lor_strain")]
+            if block is None and on("lor_strain", strain) else [])
+           + ([aniso] if aniso else []))
+    if len(tan) == 1:
+        lor.append(f"{tan[0]}*Tan(Th)")
+    elif tan:
+        lor.append(f"({' + '.join(tan)})*Tan(Th)")
+    if lor:
+        lines.append(f"  lor_fwhm = {' + '.join(lor)};")
+    gauss = []
+    if on("gauss_strain", phase.gauss_strain.value):
+        gauss.append(f"{spell(phase.gauss_strain.value, 'gauss_strain')}*Tan(Th)^2")
+    if on("gauss_size", phase.gauss_size.value):
+        gauss.append(f"{spell(phase.gauss_size.value, 'gauss_size')}/Cos(Th)^2")
+    if gauss:
+        lines.append(f"  gauss_fwhm = Sqrt({' + '.join(gauss)});")
+    return lines
+
+
+#: The phase terms a ``str`` written here does not state, each zero at its
+#: identity. Away from zero each changes the computed pattern, and
+#: :func:`from_structure` writes no statement for any of them; the size and
+#: strain widths and the Stephens block are :func:`_width_lines`'.
+_PHASE_TERMS_NOT_WRITTEN = (
+    ("magnetic_lor_size", "the magnetic Lorentzian size width"),
+    ("magnetic_lor_strain", "the magnetic Lorentzian strain width"),
+    ("extinction", "the extinction coefficient"),
+)
+
+
+def _not_written_diagnostics(structure: Structure, *,
+                             whole: bool = False) -> list[Diagnostic]:
+    """``TOPAS_FIELD_NOT_WRITTEN``: each phase term away from its identity that
+    the written ``str`` does not state, so TOPAS computes the phase without it.
+
+    The magnetic-only widths (they apply to magnetic reflections alone, which
+    a structure-only ``str`` cannot single out), extinction, a preferred
+    orientation with r ≠ 1 and a spherical-harmonics texture coefficient away
+    from zero. ``whole``: the file is a whole input
+    (``instrument=``), which writes the extinction as ``scale_pks`` and a
+    magnetic-only width as a ``mag_only`` magnetic part, so only the texture is
+    left to name. One diagnostic
+    per file; ``where`` names each term by its parameter-table path
+    (``…preferred_orientation.r``, not the block).
+    """
+    where, named = [], []
+    for i, phase in enumerate(structure.phases):
+        here = []
+        for name, what in () if whole else _PHASE_TERMS_NOT_WRITTEN:
+            term = getattr(phase, name)  # extinction is opt-in: None
+            if term is not None and term.value != 0.0:
+                here.append((name, what))
+        po = phase.preferred_orientation
+        if po is not None and po.r.value != 1.0:
+            here.append(("preferred_orientation.r",
+                         "the March-Dollase preferred orientation"))
+        if phase.texture is not None:
+            here += [(f"texture.{name}", "the spherical-harmonics texture")
+                     for name, c in phase.texture.coefficients.items()
+                     if c.value != 0.0]
+        if here:
+            where += [f"phases.{i}.{name}" for name, _ in here]
+            # one texture names several paths and one term
+            named.append(f"{phase.name!r}: "
+                         + ", ".join(dict.fromkeys(w for _, w in here)))
+    if not named:
+        return []
+    return [Diagnostic(
+        level="warning", code="TOPAS_FIELD_NOT_WRITTEN",
+        message=("The file states no "
+                 + ("texture" if whole else
+                    "magnetic-only width, extinction or texture")
+                 + ", so TOPAS computes each phase without what it "
+                 "carries here (" + "; ".join(named) + ")."),
+        suggestion="State them in TOPAS before you compare results.",
+        where=where)]
+
+
+def _refined_diagnostics(structure: Structure, instrument) -> list[Diagnostic]:
+    """What the refined writer (:mod:`.topas_input`) reports: the neutral
+    species, and the phase terms its file does not state."""
+    from ...crystallography.scattering import written_neutral_diagnostics
+
+    return (written_neutral_diagnostics(
+                structure, code="TOPAS_SPECIES_WRITTEN_NEUTRAL", program="TOPAS")
+            + _not_written_diagnostics(structure, whole=instrument is not None))
 
 
 def _allowed_components(phase, atom) -> tuple[bool, bool, bool]:
@@ -4615,8 +5361,6 @@ def _allowed_components(phase, atom) -> tuple[bool, bool, bool]:
     action is not the crystal-axis one (``axis_mixing``) cannot be asked, and
     every component is then taken as allowed, which is what was written before.
     """
-    import numpy as np
-
     try:
         basis = np.asarray(phase.magnetic_symmetry.group().allowed_moment_basis(
             np.array([atom.x.value, atom.y.value, atom.z.value])))
@@ -4656,8 +5400,32 @@ def _moment_tail(moment, cell, allowed=(True, True, True)) -> str:
 
 
 def write_topas_inp(structure: Structure, path: str | Path, *,
-                    diagnostics: list[Diagnostic] | None = None) -> None:
-    """Write ``structure`` to ``path`` as a TOPAS ``.inp``. See
-    :func:`from_structure` for exactly what carries and what does not."""
-    Path(path).write_text(from_structure(structure, diagnostics=diagnostics),
-                          encoding="utf-8")
+                    diagnostics: list[Diagnostic] | None = None,
+                    p1_expand: bool | Literal["auto"] = False, free=None, scale=None,
+                    instrument=None, pattern=None) -> None:
+    """Write. See
+    :func:`from_structure` for exactly what carries and what does not, and
+    for ``p1_expand``, ``free``, ``scale``, ``instrument`` and ``pattern``.
+    With ``pattern=`` the data are written beside it as ``<stem>.xye`` (2θ,
+    intensity and the σ rietx fits with), which the ``xdd`` line names."""
+    from ...schemas.pattern import require_two_theta
+
+    if instrument is not None or pattern is not None:
+        require_two_theta(pattern, "write_topas_inp()", instrument=instrument)
+    path = Path(path)
+    if pattern is None:
+        path.write_text(
+            from_structure(structure, diagnostics=diagnostics,
+                           p1_expand=p1_expand, free=free, scale=scale,
+                           instrument=instrument), encoding="utf-8")
+        return
+    from .topas_input import from_structure_refined, write_data_file
+
+    data_name = f"{path.stem}.xye"
+    text, columns = from_structure_refined(
+        structure, free=free, scale=scale, instrument=instrument, pattern=pattern,
+        data_name=data_name, p1_expand=p1_expand, diagnostics=diagnostics)
+    if diagnostics is not None:
+        diagnostics.extend(_refined_diagnostics(structure, instrument))
+    write_data_file(path.with_name(data_name), columns)
+    path.write_text(text, encoding="utf-8")

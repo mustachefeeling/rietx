@@ -17,7 +17,8 @@ import pytest
 
 import rietx as rx
 from rietx import Parameter
-from rietx.project import PROJECT_JSON
+from rietx.history.store import fingerprint
+from rietx.project import PROJECT_JSON, fitted_mask
 from tests.test_refine_synthetic import perturbed_models, synthesize
 
 OUT = Path(__file__).parent / "output"
@@ -99,8 +100,9 @@ def test_a_hold_survives_reopening_the_project(tmp_path, pattern_file):
 
     # and it is still enforced, not merely remembered
     result = reopened.fit(plan=SHORT)
-    assert [s.blocked_by_hold for s in result.stages if s.blocked_by_hold] == \
-        [["phases.0.cell.a"]]
+    blocked = {s.name: s.blocked_by_hold for s in result.stages if s.blocked_by_hold}
+    # no closing stage by default since WP-2222, so the cell stage alone
+    assert blocked == {"cell": ["phases.0.cell.a"]}
     assert reopened.refinement.structure.phases[0].cell.a.value == \
         project.refinement.structure.phases[0].cell.a.value
 
@@ -126,6 +128,17 @@ def test_create_refuses_to_write_over_a_project(tmp_path, pattern_file):
         _create(tmp_path / "s.rex", pattern_file)
 
 
+def test_create_refuses_a_directory_a_failed_create_left_a_log_in(tmp_path, pattern_file):
+    """A log holds one tree (WP-2031); before, the retry appended a second."""
+    root = tmp_path / "s.rex"
+    _create(root, pattern_file)
+    (root / "project.json").unlink()            # as a create that raised part-way
+    log = (root / "history.jsonl").read_bytes()
+    with pytest.raises(FileExistsError, match="earlier create stopped part-way"):
+        _create(root, pattern_file)
+    assert (root / "history.jsonl").read_bytes() == log
+
+
 def test_missing_pattern_file_is_named(tmp_path):
     structure, ins = perturbed_models()
     with pytest.raises(FileNotFoundError, match="pattern file not found"):
@@ -146,7 +159,7 @@ def test_document_round_trip_including_infinite_bounds(tmp_path, pattern_file):
     project.save()
 
     raw = json.loads((project.path / PROJECT_JSON).read_text(encoding="utf-8"))
-    assert raw["format_version"] == "1.4"   # WP-1323: the plan's lebail_passes
+    assert raw["format_version"] == "1.6"   # WP-2030: the indexing controls' formula
     assert raw["patterns"][0]["reader"] == "xy"
 
     reopened = rx.Project.open(project.path)
@@ -264,6 +277,35 @@ def test_same_bytes_parsed_differently_is_reported_as_a_reader_change(
         rx.Project.open(project.path)
 
 
+def test_a_project_on_a_gsas_file_from_before_wp_1952_still_opens(
+        tmp_path, tmp_path_factory, pattern):
+    """The ``gsas`` reader dropped channels whose esd is zero or below until
+    WP-1952 and now keeps them, so a project made before records a shorter
+    pattern's fingerprint. It opens: the fit excludes those channels anyway.
+    """
+    from tests.test_readers import write_gsas_esd
+
+    esd = pattern.sig().copy()
+    esd[[100, 2000]] = 0.0
+    tt = np.asarray(pattern.two_theta)
+    path = write_gsas_esd(tmp_path_factory.mktemp("gsas") / "a.gsas",
+                          pattern.intensity, esd.tolist(),
+                          start=tt[0] * 100.0, step=(tt[1] - tt[0]) * 100.0)
+    project = _create(tmp_path / "s.rex", path)
+    assert len(project.data.two_theta) == len(tt)
+    keep = np.ones(len(tt), dtype=bool)
+    keep[[100, 2000]] = False
+    old = fingerprint(np.asarray(project.data.x())[keep],
+                      np.asarray(project.data.intensity)[keep])
+    doc_path = project.path / PROJECT_JSON
+    raw = json.loads(doc_path.read_text(encoding="utf-8"))
+    raw["patterns"][0]["fingerprint"] = old
+    doc_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    reopened = rx.Project.open(project.path)
+    assert reopened.data.in_range_mask().sum() == len(tt) - 2
+
+
 def test_history_recorded_against_another_pattern_is_refused(
         tmp_path, tmp_path_factory, pattern):
     """A container may not silently rebind a tree to different data.
@@ -331,8 +373,9 @@ def _bare_biso(value: float | None = None):
 
 
 def _bare_occ(value: float | None = None):
-    """``_bare_biso`` on the occupancy, whose declared [0, 1.5] is what these
-    repairs restore since WP-1534 left ``Atom.biso`` with a unit only."""
+    """``_bare_biso`` on the occupancy, whose declared floor of 0 is what these
+    repairs restore since WP-1534 left ``Atom.biso`` with a unit only (and
+    WP-2002 left ``occ`` with no ceiling)."""
     def edit(state):
         occ = state["structure"]["phases"][0]["atoms"][1]["occ"]
         occ.update(_BARE)
@@ -358,17 +401,17 @@ def test_a_log_written_before_206_opens_with_its_declared_bounds_back(
 
     reopened = rx.Project.open(project.path)
     occ = reopened.refinement.structure.phases[0].atoms[1].occ
-    assert (occ.value, occ.min, occ.max) == (0.7, 0.0, 1.5)
+    assert (occ.value, occ.min, occ.max) == (0.7, 0.0, float("inf"))
     for node in reopened.history.nodes.values():
         stored = node.state.structure.phases[0].atoms[1].occ
-        assert (stored.min, stored.max) == (0.0, 1.5)
+        assert (stored.min, stored.max) == (0.0, float("inf"))
 
     [note] = reopened.history_diagnostics
     assert (note.code, note.level, note.where) == (
         "DECLARED_RANGE_RESTORED", "warning", ["phases.0.atoms.1.occ"])
     assert "(atom B)" in note.message
     assert "[-inf, inf]" in note.message
-    assert "[0.0, 1.5]" in note.message
+    assert "[0.0, inf]" in note.message
     assert "this history (2: n0000, n0001)" in note.message and "schema 0.17" in note.message
     assert reopened.data_diagnostics == []   # the pattern's channel stays the pattern's
 
@@ -406,18 +449,72 @@ def test_an_unbounded_biso_written_after_206_is_a_choice_and_kept(
     assert reopened.history_diagnostics == []
 
 
+#: The keys of a stored ``Parameter`` since schema 0.61, which dropped
+#: ``expr`` (WP-1964); 0.46 had dropped ``transform`` (WP-1938).
+_PARAMETER_KEYS = {"value", "vary", "min", "max", "unit", "stderr"}
+
+
+def _stamp_transforms(obj) -> None:
+    """Give every stored ``Parameter`` the ``transform`` key a 0.45 log wrote."""
+    if isinstance(obj, dict):
+        if set(obj) == _PARAMETER_KEYS:
+            obj["transform"] = "identity"
+        for value in obj.values():
+            _stamp_transforms(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            _stamp_transforms(value)
+
+
+def test_a_log_written_with_transforms_opens_unchanged_in_meaning(
+        tmp_path, pattern_file):
+    """WP-1938 task 2: a history written at schema 0.45, when every stored
+    ``Parameter`` carried ``transform``, opens with each word folded into the
+    box the table already built from it.  No value moves, no repair note
+    fires, and every other parameter reads exactly as it was written."""
+    project = _create(tmp_path / "s.rex", pattern_file)
+    want = project.refinement.structure.phases[0].model_dump()
+
+    def edit(state):
+        _stamp_transforms(state)
+        phase = state["structure"]["phases"][0]
+        phase["scale"].update(transform="softplus", min=0.0)
+        phase["atoms"][0]["occ"].update(transform="logit", min=-1.0, max=2.0)
+        phase["cell"]["a"].update(transform="exp")
+
+    log = _age_log(project, "0.45", edit)
+    text = log.read_text(encoding="utf-8")
+    assert all(f'"transform": "{k}"' in text
+               for k in ("softplus", "logit", "exp", "identity"))
+
+    reopened = rx.Project.open(project.path)
+    assert reopened.history_diagnostics == []
+    got = reopened.refinement.structure.phases[0]
+    assert (got.scale.min, got.scale.max) == (0.0, math.inf)
+    assert (got.atoms[0].occ.min, got.atoms[0].occ.max) == (0.0, 1.0)
+    assert got.cell.a.min == max(want["cell"]["a"]["min"], 0.0)
+    want["atoms"][0]["occ"].update(min=0.0, max=1.0)
+    want["cell"]["a"]["min"] = max(want["cell"]["a"]["min"], 0.0)
+    assert got.model_dump() == want      # every value, and every other bound
+    rows = {r.path: r for r in reopened.refinement.parameters()}
+    assert (rows["phases.0.atoms.0.occ"].lo, rows["phases.0.atoms.0.occ"].hi) == (0.0, 1.0)
+
+
 def test_a_unit_declared_later_is_no_range_to_restore(tmp_path, pattern_file):
     """WP-1451 declared extinction's unit, µm², after ``Phase`` inherited at
     0.35.  A log written before both holds that parameter's declared range and
     no unit: nothing is unbounded, so nothing is restored and no note blames
     issue #204 for a label no release before it could write."""
     def unitless_extinction(state):
-        state["structure"]["phases"][0]["extinction"]["unit"] = None
+        # every log before WP-1944 stored extinction; this tree writes None
+        state["structure"]["phases"][0]["extinction"] = {
+            "value": 0.0, "vary": False, "min": 0.0, "max": "Infinity",
+            "expr": None, "unit": None, "stderr": None}
     project = _create(tmp_path / "s.rex", pattern_file)
     _age_log(project, "0.34", unitless_extinction)
     reopened = rx.Project.open(project.path)
     ext = reopened.refinement.structure.phases[0].extinction
-    assert (ext.min, ext.transform, ext.unit) == (0.0, "softplus", None)
+    assert (ext.min, ext.unit) == (0.0, None)
     assert reopened.history_diagnostics == []
 
 
@@ -433,7 +530,7 @@ def test_a_log_that_never_stamped_its_schema_reads_as_the_oldest(
 def test_each_class_is_repaired_from_its_own_version(tmp_path, pattern_file):
     """``Phase`` inherited at 0.35, ``Atom`` at 0.17.  A log written at 0.34
     with both left bare holds one defect and one choice: the scale gets its
-    softplus floor back, the biso is left as it was declared."""
+    floor back, the biso is left as it was declared."""
     project = _create(tmp_path / "s.rex", pattern_file)
 
     def edit(state):
@@ -443,7 +540,7 @@ def test_each_class_is_repaired_from_its_own_version(tmp_path, pattern_file):
     _age_log(project, "0.34", edit)
     reopened = rx.Project.open(project.path)
     phase = reopened.refinement.structure.phases[0]
-    assert (phase.scale.min, phase.scale.transform) == (0.0, "softplus")
+    assert phase.scale.min == 0.0
     assert phase.atoms[1].biso.min == float("-inf")
     [note] = reopened.history_diagnostics
     assert note.where == ["phases.0.scale"] and "schema 0.35" in note.message
@@ -457,14 +554,15 @@ def test_a_stored_value_outside_the_declared_range_is_left_and_reported(
     far outside the X-ray one).  So the parameter is left as stored, still
     unbounded, and the note says so, naming the node and the value."""
     project = _create(tmp_path / "s.rex", pattern_file)
-    _age_log(project, "0.16", _bare_occ(2.0))
+    # below the floor of 0 (an occupancy has had no ceiling since WP-2002)
+    _age_log(project, "0.16", _bare_occ(-2.0))
     reopened = rx.Project.open(project.path)
     occ = reopened.refinement.structure.phases[0].atoms[1].occ
-    assert (occ.value, occ.min, occ.max) == (2.0, float("-inf"), float("inf"))
+    assert (occ.value, occ.min, occ.max) == (-2.0, float("-inf"), float("inf"))
     [note] = reopened.history_diagnostics
     assert (note.code, note.level, note.where, note.value) == (
-        "DECLARED_RANGE_NOT_RESTORED", "warning", ["phases.0.atoms.1.occ"], 2.0)
-    assert "2.0 in n0000" in note.message and "[0.0, 1.5]" in note.message
+        "DECLARED_RANGE_NOT_RESTORED", "warning", ["phases.0.atoms.1.occ"], -2.0)
+    assert "-2.0 in n0000" in note.message and "[0.0, inf]" in note.message
 
 
 def test_a_parameter_is_restored_in_every_node_or_in_none(tmp_path, pattern_file):
@@ -507,8 +605,10 @@ def test_a_node_this_release_appends_to_an_old_log_is_read_at_its_own_version(
     old, new = (again.history.nodes[n] for n in again.history.order)
     assert new.schema_version == rx.schemas.common.SCHEMA_VERSION
     assert old.schema_version is None
-    assert old.state.structure.phases[0].atoms[1].occ.max == 1.5
-    assert new.state.structure.phases[0].atoms[1].occ.max == float("inf")
+    # the declared range is [0, inf) since WP-2002, so the floor is what tells
+    # the repaired node from the chosen one
+    assert old.state.structure.phases[0].atoms[1].occ.min == 0.0
+    assert new.state.structure.phases[0].atoms[1].occ.min == float("-inf")
     [note] = again.history_diagnostics
     assert "this history (n0000)" in note.message
 
@@ -526,17 +626,20 @@ def test_an_instrument_profile_is_the_other_read_point(tmp_path):
 
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc.pop("schema_version")
-    doc["instrument"]["zero_shift"].update(_BARE)
-    doc["instrument"]["profile"]["u"].update({**_BARE, "value": 1.576})
+    # V, whose declared box is the 2θ axis's mirror pair since WP-2002
+    # (2026-10-23); zero_shift's box went (2026-10-20) and U, V and Y lost
+    # their chosen floors, so the X left unrestored is one under its floor
+    doc["instrument"]["profile"]["v"].update(_BARE)
+    doc["instrument"]["profile"]["x"].update({**_BARE, "value": -0.1})
     path.write_text(json.dumps(doc), encoding="utf-8")
     loaded = rx.load_instrument_profile(path, diagnostics=notes)
-    assert (loaded.zero_shift.min, loaded.zero_shift.max, loaded.zero_shift.unit) == (
-        -0.5, 0.5, "deg")
-    assert loaded.profile.u.max == float("inf") and loaded.profile.u.value == 1.576
+    assert (loaded.profile.v.min, loaded.profile.v.max, loaded.profile.v.unit) == (
+        -180.0 ** 2, 180.0 ** 2, "deg^2")
+    assert loaded.profile.x.min == -float("inf") and loaded.profile.x.value == -0.1
     by_code = {n.code: n for n in notes}
-    assert by_code["DECLARED_RANGE_RESTORED"].where == ["instrument.zero_shift"]
+    assert by_code["DECLARED_RANGE_RESTORED"].where == ["instrument.profile.v"]
     left = by_code["DECLARED_RANGE_NOT_RESTORED"]
-    assert (left.where, left.value) == (["instrument.profile.u"], 1.576)
+    assert (left.where, left.value) == (["instrument.profile.x"], -0.1)
     assert "the profile cal.json" in left.message
 
 
@@ -671,7 +774,7 @@ def test_settings_drive_the_convenience_verbs(tmp_path, pattern_file):
                       two_theta_limits=(4.0, 20.0))
     result = project.fit()
 
-    assert [s.name for s in result.stages] == ["scale_bkg"]
+    assert [s.name for s in result.stages] == ["scale_bkg"]   # no closing stage (WP-2222)
     assert project.refinement._two_theta_limits == (4.0, 20.0)
 
 
@@ -690,6 +793,32 @@ def test_run_stage_uses_the_documents_mode_before_any_fit(tmp_path, pattern_file
     assert project.history[project.history.head].state.mode == "lebail"
 
 
+def test_run_stage_takes_the_stored_plans_hold_threshold(tmp_path, pattern_file,
+                                                        monkeypatch):
+    """A stage driven by hand (the GUI's stage verb) reads the threshold the
+    project's plan stores, or a hold the caller switched off comes back at the
+    default for every stage run one at a time (WP-2002, B1).  A caller's own
+    keyword still wins."""
+    project = _create(tmp_path / "s.rex", pattern_file, plan="mccusker_default")
+    seen = []
+    monkeypatch.setattr(project.refinement, "run_stage",
+                        lambda data, stage, **kw: seen.append(kw))
+    stage = rx.Stage("scale_bkg", ["phases.*.scale"])
+
+    project.run_stage(stage)
+    assert seen[-1]["phase_support_sigma"] == 3.0
+    project.doc.plan = project.doc.plan.model_copy(update={"phase_support_sigma": None})
+    project.run_stage(stage)
+    assert seen[-1]["phase_support_sigma"] is None
+    project.run_stage(stage, phase_support_sigma=5.0)
+    assert seen[-1]["phase_support_sigma"] == 5.0
+    # and the correlation guard, the plan's other setting a stage reads
+    assert seen[-1]["correlation_guard"] == 0.98
+    project.doc.plan = project.doc.plan.model_copy(update={"correlation_guard": 0.9})
+    project.run_stage(stage)
+    assert seen[-1]["correlation_guard"] == 0.9
+
+
 def test_set_excluded_regions_updates_document_and_data(tmp_path, pattern_file):
     project = _create(tmp_path / "s.rex", pattern_file)
     project.set_excluded_regions([(6.0, 6.5)])
@@ -697,6 +826,33 @@ def test_set_excluded_regions_updates_document_and_data(tmp_path, pattern_file):
     assert project.data.excluded_regions == [(6.0, 6.5)]
     project.save()
     assert rx.Project.open(project.path).data.excluded_regions == [(6.0, 6.5)]
+
+
+def test_a_pattern_and_a_fit_refuse_an_inverted_interval_as_the_document_does():
+    """WP-1986: `PatternData` took `(31, 30)` and masked nothing, and an
+    inverted `two_theta_limits` failed as "fewer than 10 points remain"."""
+    from pydantic import ValidationError
+
+    tt = [10.0 + 0.1 * i for i in range(40)]
+    data = rx.PatternData(two_theta=tt, intensity=[100.0] * 40)
+    with pytest.raises(ValidationError, match=r"\(11\.0, 10\.5\) is inverted"):
+        data.excluded_regions = [(11.0, 10.5)]
+    with pytest.raises(ValidationError, match=r"\(11\.0, 11\.0\) is empty"):
+        rx.PatternData(two_theta=tt, intensity=[100.0] * 40,
+                       excluded_regions=[(11.0, 11.0)])
+    # a list mutated in place reaches no validator, so the mask asks again
+    data.excluded_regions.append((11.0, 10.5))
+    with pytest.raises(ValueError, match=r"\(11\.0, 10\.5\) is inverted"):
+        data.in_range_mask()
+    data.excluded_regions.clear()
+    with pytest.raises(ValueError, match=r"\(13\.0, 11\.0\) is inverted"):
+        fitted_mask(data, (13.0, 11.0))
+
+    from rietx.model.forward import compile_model
+    structure, instrument = perturbed_models()
+    with pytest.raises(ValueError, match=r"two_theta_limits must run low to "
+                                         r"high: \(13\.0, 11\.0\) is inverted"):
+        compile_model(structure, instrument, data, two_theta_limits=(13.0, 11.0))
 
 
 def test_an_unrun_edit_is_in_the_log_before_any_save(tmp_path, pattern_file):
@@ -722,7 +878,7 @@ def test_reopen_mid_history_resumes_at_head(fitted_project, pattern):
     assert result.node_id == project.history.head
 
     reopened = rx.Project.open(project.path)
-    assert len(reopened.history) == 1 + len(SHORT.stages)
+    assert len(reopened.history) == 1 + len(SHORT.run_stages())
     assert reopened.refinement._head_id == project.history.head
     # the working state is the fitted one, not the as-created one
     fitted_a = project.refinement.fitted_structure.phases[0].cell.a.value
@@ -774,3 +930,26 @@ def test_a_project_reopens_on_the_scan_it_was_created_from(tmp_path):
     reopened = rx.Project.open(tmp_path / "high.rex")
     assert reopened.data.two_theta == [20.0, 20.5, 21.0]
     assert reopened.doc.patterns[0].fingerprint == ref.fingerprint
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("rietveld", "mccusker_default"),
+    ("lebail", "profile_only"),
+    ("pawley", "pawley_default"),
+])
+def test_a_preset_name_is_stored_through_the_projects_mode(tmp_path, pattern_file,
+                                                           mode, expected):
+    """``Project.create`` records the plan that will run (WP-2102), expanded
+    by ``resolve_plan`` as ``Refinement.fit`` and the GUI's preset route
+    expand it.  Looked up by hand, a Le Bail project created with the default
+    name stored and ran a scale stage the mode force-fixes."""
+    from rietx.schemas.plan import PlanSpec
+    from rietx.strategy.staged import PLAN_PRESETS
+
+    project = _create(tmp_path / f"{mode}.rex", pattern_file, mode=mode,
+                      plan="mccusker_default")
+    # compared as specs: ``pawley_default`` has ``profile_only``'s stages, so
+    # ``preset_name`` names the first of the two
+    want = PlanSpec.from_plan(PLAN_PRESETS[expected]())
+    assert project.doc.plan == want
+    assert rx.Project.open(project.path).doc.plan == want

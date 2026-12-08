@@ -13,6 +13,7 @@ import pytest
 
 from rietx import Instrument, MultiHistogramRefinement, Refinement, refine
 from rietx.optimize.least_squares import SOLVERS
+from rietx.schemas.plan import CLOSING_WINDOW_TOL
 from tests.test_refine_synthetic import (
     TRUE_A,
     TRUE_ZERO,
@@ -137,7 +138,7 @@ def test_constraint_active_diagnostic_units():
     assert d.code == "CONSTRAINT_ACTIVE"
     assert d.level == "info"           # admissible, not wrong — never a warning
     assert "3 step(s)" in d.message and "sample_profile" in d.message
-    assert "vary the starting seed" in d.suggestion
+    assert "Vary the starting seed" in d.suggestion
 
 
 def test_outcome_records_which_driver_ran(pattern):
@@ -187,7 +188,8 @@ def test_lm_eval_stream_carries_every_measured_trial(pattern):
     terminations = [e["data"]["termination"] for e in seen
                     if e["kind"] == "stage_end"]
     assert terminations and all(
-        t in {"ftol_runs", "exhausted_fp64", "no_descent", "max_iter"}
+        t in {"ftol_runs", "exhausted_fp64", "no_descent", "shift_over_esd",
+              "max_nfev"}
         for t in terminations), terminations
     for stage, evals in per_stage.items():
         assert all(np.isfinite(e["cost"]) for e in evals)
@@ -199,33 +201,148 @@ def test_lm_eval_stream_carries_every_measured_trial(pattern):
             f"{stage} accepted cost went back up"
 
 
+# -- one status vocabulary and one budget for both drivers (WP-1937) ----------
+
+def _scale_and_background_stage(pattern):
+    from rietx.model.forward import compile_model
+    from rietx.params.vector import ParameterTable
+
+    structure, ins = perturbed_models()
+    model = compile_model(structure, ins, pattern, mode="rietveld")
+    table = ParameterTable(structure, ins)
+    table.set_vary(["phases.*.scale", "instrument.background.*"], True)
+    return model, table
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_a_stage_that_starts_at_its_minimum_converges(pattern, solver):
+    """The LM driver called this "diverged" until WP-1937, because its first
+    outer iteration found nothing downhill; a series quarantines on that word.
+    TRF has never said it for a valid input, and neither driver does now."""
+    from rietx.optimize.least_squares import run_least_squares
+
+    model, table = _scale_and_background_stage(pattern)
+    first = run_least_squares(model, table, solver=solver)
+    assert first.status == "converged"
+    table.commit(first.theta)
+    again = run_least_squares(model, table, solver=solver)
+    assert again.status == "converged", again.termination
+    assert again.cost_final <= first.cost_final * (1 + 1e-12)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_both_drivers_count_and_cap_residual_evaluations(pattern, solver,
+                                                         monkeypatch):
+    """``n_iterations`` is the residual evaluations a solve made, the initial
+    one included, and ``max_iter`` caps it at ``max_iter × NFEV_PER_ITERATION``
+    on both drivers.  The LM driver capped *outer iterations* before WP-1937,
+    so a stage given the same ``max_iter`` could spend about 4× fewer
+    evaluations than under TRF, and a series' first-rung bound (which divides
+    an evaluation budget by the same constant) was 4× tighter on it."""
+    import rietx.optimize.least_squares as ls
+    from rietx.optimize.least_squares import NFEV_PER_ITERATION, run_least_squares
+
+    model, table = _scale_and_background_stage(pattern)
+    calls = {"n": 0}
+    real = ls._make_residual
+
+    def counting(*args, **kwargs):
+        inner = real(*args, **kwargs)
+
+        def residual(theta):
+            calls["n"] += 1
+            return inner(theta)
+        return residual
+
+    monkeypatch.setattr(ls, "_make_residual", counting)
+    unbounded = run_least_squares(model, table, solver=solver)
+    # run_least_squares measures the start once before handing it over
+    assert unbounded.n_iterations == calls["n"] - 1
+
+    model, table = _scale_and_background_stage(pattern)
+    capped = run_least_squares(model, table, solver=solver, max_iter=1)
+    assert capped.status == "max_iter"
+    assert capped.n_iterations == NFEV_PER_ITERATION
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_the_active_set_names_a_scale_held_by_its_ceiling(pattern, solver):
+    """A phase scale capped at half its true value is held there.  Each driver
+    reports it in ``active_bounds``, and only that column; the LM driver's
+    value sits on the bound exactly."""
+    from rietx.model.forward import compile_model
+    from rietx.optimize.least_squares import run_least_squares
+    from rietx.params.vector import ParameterTable
+    from tests.test_refine_synthetic import TRUE_SCALE
+
+    structure, ins = perturbed_models()
+    structure.phases[0].scale.value = 0.3 * TRUE_SCALE
+    structure.phases[0].scale.max = 0.5 * TRUE_SCALE
+    model = compile_model(structure, ins, pattern, mode="rietveld")
+    table = ParameterTable(structure, ins)
+    table.set_vary(["phases.*.scale", "instrument.background.*"], True)
+    out = run_least_squares(model, table, solver=solver)
+
+    k = table.free_paths.index("phases.0.scale")
+    expected = np.zeros(len(table.free_paths), dtype=np.int8)
+    expected[k] = 1
+    assert out.active_bounds.tolist() == expected.tolist()
+    if solver == "lm":
+        assert out.theta[k] == table.bounds()[1][k]
+    # a restart from the held value keeps it held: the LM start is not nudged
+    # off the bound the way TRF's must be
+    table.commit(out.theta)
+    again = run_least_squares(model, table, solver=solver)
+    assert again.active_bounds.tolist() == expected.tolist()
+    if solver == "lm":
+        assert again.theta[k] == table.bounds()[1][k]
+
+
 # -- what the iteration budget means (WP-1109) ----------------------------
 
 def _spy_least_squares(monkeypatch):
-    """Record the kwargs every TRF call is made with."""
+    """Record the kwargs every driver call is made with, TRF's and LM's.
+
+    Both drivers take ``max_nfev`` and ``ftol`` from the same place in
+    ``run_least_squares``.  Only TRF takes ``xtol`` and ``gtol``, so an LM row
+    carries ``None`` there."""
     import scipy.optimize as so
 
     import rietx.optimize.least_squares as ls
+    import rietx.optimize.lm as lm
 
     calls = []
     original = so.least_squares
+    original_lm = lm.minimize
 
     def spy(*args, **kwargs):
         res = original(*args, **kwargs)
-        calls.append({"max_nfev": kwargs.get("max_nfev"),
+        calls.append({"driver": "trf", "max_nfev": kwargs.get("max_nfev"),
                       "ftol": kwargs.get("ftol"),
                       "xtol": kwargs.get("xtol"), "gtol": kwargs.get("gtol"),
                       "n_par": len(res.x), "nfev": int(res.nfev),
                       "njev": int(res.njev or 0), "status": int(res.status)})
         return res
 
+    def spy_lm(*args, **kwargs):
+        res = original_lm(*args, **kwargs)
+        calls.append({"driver": "lm", "max_nfev": kwargs.get("max_nfev"),
+                      "ftol": kwargs.get("ftol"), "xtol": None, "gtol": None,
+                      "shift_tol": kwargs.get("shift_tol"),
+                      "n_par": len(res.x), "nfev": int(res.nfev),
+                      "njev": int(res.njev), "status": int(res.status)})
+        return res
+
     monkeypatch.setattr(ls, "least_squares", spy)
+    monkeypatch.setattr(lm, "minimize", spy_lm)
     return calls
 
 
-def test_the_budget_counts_iterations_not_parameters(pattern, monkeypatch):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_the_budget_counts_iterations_not_parameters(pattern, monkeypatch,
+                                                     solver):
     """``max_iter`` prices iterations, and the multiplier that turns it into
-    scipy's evaluation cap is a constant.  It used to be ``n_params``, which
+    each driver's evaluation cap is a constant.  It used to be ``n_params``, which
     priced a finite-difference Jacobian this package does not build: the same
     stage then got a budget that grew with the model, ~30x looser than the
     name at 42 free parameters.  The claim under test is that the cap no
@@ -238,23 +355,26 @@ def test_the_budget_counts_iterations_not_parameters(pattern, monkeypatch):
     plan = rx.RefinementPlan.mccusker_default()
     for stage in plan.stages:
         stage.max_iter = 37
-    refine(pattern, structure, instrument, plan=plan)
+    refine(pattern, structure, instrument, plan=plan, solver=solver)
 
-    assert calls, "no TRF call observed"
+    assert calls and {c["driver"] for c in calls} == {solver}
     assert len({c["n_par"] for c in calls}) > 1, \
         "fixture must span stages of differing size for this to discriminate"
     for c in calls:
         assert c["max_nfev"] == 37 * NFEV_PER_ITERATION
 
 
-def test_stage_ftol_reaches_the_solver_and_only_its_own_stage(pattern, monkeypatch):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_stage_ftol_reaches_the_solver_and_only_its_own_stage(pattern, monkeypatch,
+                                                              solver):
     """The three tolerance sources arrive at the solver in precedence order.
 
     ``Stage.ftol`` (WP-1113) is per-stage and beats everything; every other
     intermediate stage takes the plan's schedule
-    (``RefinementPlan.intermediate_ftol``, WP-1123); the last stage takes the
-    runner's default, because it is the one producing the answer.  Quoted from
-    the plan rather than restated, so the assertion survives the number moving.
+    (``RefinementPlan.intermediate_ftol``, WP-1123); the last declared stage
+    and the closing stage take the runner's default, because they produce the
+    answer (WP-2045).  Quoted from the plan rather than restated, so the
+    assertion survives the number moving.
     """
     import rietx as rx
 
@@ -262,17 +382,54 @@ def test_stage_ftol_reaches_the_solver_and_only_its_own_stage(pattern, monkeypat
     structure, instrument = perturbed_models()
     plan = rx.RefinementPlan.mccusker_default()
     plan.stages[1].ftol = 1e-4
-    refine(pattern, structure, instrument, plan=plan)
+    # declared, not inherited: off by default since WP-2222
+    plan.closing_window_tol = CLOSING_WINDOW_TOL
+    refine(pattern, structure, instrument, plan=plan, solver=solver)
 
-    assert len(calls) == len(plan.stages)
+    assert {c["driver"] for c in calls} == {solver}
+    assert len(calls) == len(plan.run_stages())     # the closing stage is the last
+    assert len(plan.stages) > 2, "stage 1 must be an intermediate stage"
     assert calls[1]["ftol"] == 1e-4
-    middle = {c["ftol"] for c in calls[:-1] if c["ftol"] != 1e-4}
+    middle = {c["ftol"] for c in calls[:-2] if c["ftol"] != 1e-4}
     assert middle == {plan.intermediate_ftol}
+    # the last declared stage and the closing stage, at the runner's default
+    assert calls[-2]["ftol"] == calls[-1]["ftol"]
     assert calls[-1]["ftol"] not in (1e-4, plan.intermediate_ftol)
 
 
+def test_the_shift_test_reaches_the_driver_on_the_endpoints_alone(pattern, monkeypatch):
+    """``RefinementPlan.shift_over_esd_tol`` (WP-2317 R6) arrives at the LM
+    driver on the last declared stage and the closing stage, and on no stage
+    declaring its own ``ftol``; ``None`` sends it nowhere."""
+    import rietx as rx
+
+    calls = _spy_least_squares(monkeypatch)
+    structure, instrument = perturbed_models()
+    plan = rx.RefinementPlan.mccusker_default()
+    plan.closing_window_tol = CLOSING_WINDOW_TOL
+    result = refine(pattern, structure, instrument, plan=plan, solver="lm")
+    assert [c["shift_tol"] for c in calls] == plan.stage_shift_tols()
+    assert [c["shift_tol"] for c in calls][-2:] == [plan.shift_over_esd_tol] * 2
+    assert {c["shift_tol"] for c in calls[:-2]} == {None}
+    assert [s.shift_over_esd_tol for s in result.stages] == plan.stage_shift_tols()
+
+    calls.clear()
+    plan.stages[-1].ftol = 1e-9
+    plan.shift_over_esd_tol = 0.2
+    refine(pattern, *perturbed_models(), plan=plan, solver="lm")
+    # a stage's own ftol is its whole stop, the closing stage inheriting it
+    assert {c["shift_tol"] for c in calls} == {None}
+
+    calls.clear()
+    plan.stages[-1].ftol = None
+    plan.shift_over_esd_tol = None
+    refine(pattern, *perturbed_models(), plan=plan, solver="lm")
+    assert {c["shift_tol"] for c in calls} == {None}
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
 def test_the_exact_schedule_is_one_field_and_reaches_every_stage(
-        pattern, monkeypatch):
+        pattern, monkeypatch, solver):
     """``intermediate_ftol=None`` is the whole way back to the pre-WP-1123
     schedule: every stage then arrives at the solver's own default, which is
     what "bit-identical to the fully-converged plan" rests on."""
@@ -282,22 +439,25 @@ def test_the_exact_schedule_is_one_field_and_reaches_every_stage(
     structure, instrument = perturbed_models()
     plan = rx.RefinementPlan.mccusker_default()
     plan.intermediate_ftol = None
-    refine(pattern, structure, instrument, plan=plan)
+    refine(pattern, structure, instrument, plan=plan, solver=solver)
 
-    assert len(calls) == len(plan.stages)
+    assert {c["driver"] for c in calls} == {solver}
+    assert len(calls) == len(plan.run_stages())     # the closing stage is the last
     assert len({c["ftol"] for c in calls}) == 1
 
 
-def test_a_converging_fit_never_feels_the_budget(pattern, monkeypatch):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_a_converging_fit_never_feels_the_budget(pattern, monkeypatch, solver):
     """CLAUDE.md's rule for a wall-clock budget applies to this one: a runaway
     guard, never a timer.  Tightening it ~30x is only answer-preserving if no
     converging stage was relying on the slack, so every stage here must both
     reach a convergence status and stop well inside its cap."""
     calls = _spy_least_squares(monkeypatch)
     structure, instrument = perturbed_models()
-    result = refine(pattern, structure, instrument)
+    result = refine(pattern, structure, instrument, solver=solver)
 
     assert result.status == "converged"
+    assert calls and {c["driver"] for c in calls} == {solver}
     for c in calls:
         assert c["status"] > 0, f"stage stopped on its budget: {c}"
         assert c["nfev"] < c["max_nfev"], c
@@ -320,7 +480,8 @@ def test_the_trf_tolerances_are_the_module_constants(pattern, monkeypatch):
     assert XTOL == GTOL == 1e-12
     calls = _spy_least_squares(monkeypatch)
     structure, instrument = perturbed_models()
-    refine(pattern, structure, instrument)
-    assert calls
+    # xtol and gtol are TRF's alone: the LM driver takes neither
+    refine(pattern, structure, instrument, solver="trf")
+    assert calls and {c["driver"] for c in calls} == {"trf"}
     for c in calls:
         assert c["xtol"] == XTOL and c["gtol"] == GTOL

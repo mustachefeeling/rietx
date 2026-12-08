@@ -1,9 +1,9 @@
 # WP-1911 — the foreign writers state what the other program reads: the setting, the scale, the free set
 
-Milestone: unscheduled · Status: 🔄 2026-10-06 — PRs #720 and #731 merged from outside; the Part A decision is open
+Milestone: unscheduled · Status: 🔄 2026-11-03 — PR #1370 lands Part A's reader and writer items; Parts B-D wait on the maintainer's decisions
 Track: Coming from another code
 Depends on: — (#713 soft: the P1 restatement Part D builds on)
-Priority: P2 2026-10-05 — a rhombohedral-axes phase is written to FullProf as a different crystal with nothing raised (#716), on a path few fits run; the other four issues cost a user hand edits (P3 on their own)
+Priority: P2 2026-11-28 — was P3: #1853's default TOPAS file frees what the table ties or fixes and says nothing (a silent wrong file, on a path few fits run)
 
 ## Goal
 
@@ -91,7 +91,8 @@ bare R symbol on hexagonal axes and forces the angles, so a `.pcr` stating
 a = b = c, α = β = γ ≠ 90 beside a bare R symbol is, to FullProf, a symbol and
 a cell that contradict. Root CLAUDE.md's rule for that case is refusal (a
 symmetry-fixed angle disagreeing with its symmetry is refused, not
-normalised).
+normalised). The maintainer ruled the other way on 2026-11-03: read on the
+cell's axes and report it (the Tasks list has the ruling).
 
 ### Part B — the scale and the free set (#722)
 
@@ -212,6 +213,135 @@ a `tests/data/README.md` row.
 
 ### Inherited
 
+- **2026-11-28, from the issue triage (#1853, a bug): with no `free=`, the
+  TOPAS writer frees what the parameter table ties or force-fixes.** The
+  default path, `stored_free_paths` (`io/projects/topas_refined.py:188`), reads
+  each row's own `Parameter.vary` and never builds a `ParameterTable`. So
+  ties and locks never reach the file. Reproduced at `02341ffdb` on a
+  synthetic `P 4/m b m` cell (a = 5.55, c = 3.93) with `from_structure`. With
+  `a.vary` and `c.vary` set, the file writes `a @ 5.55`, `b ! 5.55` and
+  `c @ 3.93`. TOPAS imposes no Laue-class tie from `space_group`, so it
+  refines a with b held: a cell that stops being tetragonal. With all six
+  flags set, the file writes `al @ 90`, `be @ 90` and `ga @ 90`.
+  `diagnostics` stays empty in both arms. The reporter's third row (x free on
+  a fully fixed 2a site, written `x @ 0.0`) was not re-run here. The `free=`
+  path already rederives the ties from the table (`_result_rows`), so the
+  default path is the one route that neither ties nor says it did not. The
+  reporter offers two fixes. One builds the stored-flags rows through one
+  `ParameterTable`, as `_result_rows` does, and refuses a fixed site asked
+  to vary, as the table does. The other keeps the flags and emits a
+  diagnostic per row the table ties or fixes. The first follows *Convention*
+  (Rule 5: the writer's other routes already tie), and the change to a
+  written file is the header note's to state. It is a Part B task. The
+  `.pcr` writer's stored-flags path (`fullprof.py`, Part B's other half) asks
+  the same question and should be checked in the same change. Priority
+  re-rated P3 → P2: a silent wrong file on a path few fits run.
+- **2026-10-24, from [2044](2044-the-sabine-laue-factor-is-continuous.md):
+  two facts for C3 and the TOPAS writer.** FullProf's powder extinction is one
+  empirical parameter (`Extinc`, the SHELX-style form), with no Laue and Bragg
+  split. `Ext-Model` is single-crystal only. So a `.pcr` cannot carry rietx's
+  Sabine factor, and C3 decides between refusing a non-zero extinction and
+  writing the nearest empirical term with the difference reported
+  (`docs/practice.md` § Extinction, checked in the FullProf manual). The TOPAS
+  writer's `scale_pks` now spells rietx's e^(−x)·[I₀ + I₁] as Abramowitz &
+  Stegun's polynomials, within 3.6e-8, since TOPAS has no Bessel function. It
+  has not been run in TOPAS: the TOPAS 6 oracle at extinction 20 still
+  matches, but that case keeps x small.
+- **2026-10-23, from [1326](1326-satellites-without-a-moment.md)'s close
+  (originally WP-1328, 2026-10-03): `Structure.to_cif` writes no k for a
+  nuclear phase.** A phase with `Phase.propagation_vector` set carries
+  satellites, but the CIF written from it says nothing of k, although magCIF
+  has `_parent_propagation_vector.kxkykz`. #567's review left that as a design
+  choice, and the writers' refusals point at the JSON instead. C-f writes the
+  same tag from `MagneticSymmetry.propagation_vector_parent`, so the nuclear
+  phase's k is a second source for one tag, and C-f is where to decide
+  whether it writes. The other half of 1328's note stays a standing choice
+  and is not forwarded: `fullprof.to_structure` drops a nuclear phase's `Nvk`,
+  because FullProf's nuclear k and rietx's are not the same model.
+- **2026-10-17, from [1996](1996-the-switching-tab-says-only-what-its-tests-show.md):
+  FullProf applies the Laue-class cell constraints itself, and it runs on this
+  machine.** `~/Code/rietx-bench/tools/fullprof/files/fp2k` (FullProf.2k 8.20,
+  February 2025, x86_64 under Rosetta), run as `fp2k <stem>` in a directory
+  holding `<stem>.pcr` and an `Ins=0` `<stem>.dat`, with `FULLPROF` set to the
+  binary's directory. On fluorapatite written by `write_fullprof_pcr` with
+  codewords `41 0 51 0 0 0` it printed `Cell constraints according to Laue
+  symmetry: 6/m` and rewrote them `41 41 51 0 0 41`, so a held b in a
+  hexagonal file is safe. The manual (Line 11-4) still says CF must equal CA
+  and CB, so the program, not its manual, is the reference for #761's restated
+  hexagonal cell.
+- **2026-10-09, from [1319](1319-structure-interchange.md): #756's C-f is this
+  WP's.** The maintainer split issue #756's CIF writer module across three WPs:
+  1319 takes the registry, the number rule and the structure block (C-a to C-c),
+  [1933](1933-the-cif-module-beyond-the-structure-block.md) takes the pattern
+  block, the multi-block layout and the validation hook, and C-f comes here
+  because Part D already writes `_parent_space_group.name_H-M_alt`. C-f, as #756
+  § 2.3 and the reporter's comment of 2026-10-06 state it: write
+  `_parent_space_group.name_H-M_alt`, `_parent_space_group.child_transform_Pp_abc`
+  and `_parent_propagation_vector.kxkykz` whenever
+  `MagneticSymmetry.propagation_vector_parent` is set; always write the nuclear
+  group's `_space_group_symop` loop; keep the nuclear `_space_group_name_H-M_alt`
+  beside the magnetic loops; add `cif_mag.dic` to 1319's registry test (1319
+  vendors it into `tests/data/`). Acceptance: `test_magcif.py:997`'s assertion that
+  the parent k is lost is inverted, and the `write_magcifs` docstring
+  (`strategy/magnetic.py:673-676`), which says the parent is kept, becomes true.
+  It depends on 1319's C-a and C-c, and on #757's I-b fixing the parent record's
+  field names. The structure block it extends drops the deprecated
+  `_symmetry_space_group_name_H-M` (1319's decision 3), which the GSAS-II phase
+  CIF's profile keeps until 1933's C-g declares it.
+
+- **2026-10-08, from the issue triage (issue #732): a whole TOPAS input, the
+  Chebyshev domain, and the GSAS-I `ZERO` unit.** The issue lists the eleven
+  edits an agent made by hand to every exported `.inp` in a 20-case benchmark.
+  It proposes four steps in order: `write_topas_inp(instrument=, pattern=)`
+  writing a file TOPAS runs as it stands; the Chebyshev fit domain stored on
+  the background model; `read_topas_inp(...).to_instrument()`; and the GSAS-I
+  `ZERO` unit once a GSAS-I run can measure it. This WP owns the writer half,
+  because a whole input is Part B's writer carried from the `str` to the file.
+  *Checked against the tree at 5d1f5f67*:
+  - `write_topas_inp` takes `instrument=` already (PR #770), and on `main`
+    it uses it only to pick the scale convention for `scale="topas"`. No
+    `pattern=` exists. No data file, `lam`, `LP_Factor`, `th2_offset`,
+    `bkg`, peak type, `exclude` or extinction line is written
+    (`topas.py:4689-4707`).
+  - `BackgroundChebyshev` stores coefficients only. The domain is the
+    compiled grid's own `tt.min()`/`tt.max()`
+    (`background/models.py:88`), so a coefficient list read alone cannot be
+    evaluated on the range it was fitted on.
+  - `write_gsas_prm` still refuses a non-zero `zero_shift`
+    (`instrument_profile.py:1043`). WP-1118 closed with that unit open, and
+    no open WP measures it.
+  - `to_structure` builds no `Instrument` (its docstring says so). WP-1455
+    (⬜) owns that reader half, for `TCHZ_Peak_Type`; the same issue is noted
+    there.
+
+  **PR #815 (fork, open, head f1ef0462) implements step 1** and claims WP-1911.
+  It writes `pattern=` as a `<stem>.xye` from the first to the last fitted
+  point, `lam`, `neutron_data`, `LP_Factor`, a `th2_offset` equation for
+  zero and displacement, `bkg` for a Chebyshev, the P-spline as `fit_obj`
+  basis functions with `penalty` rows, `peak_type pv` with rietx's width laws
+  as `pv_fwhm`/`pv_lor`, `Finger_et_al`, Sabine extinction as `scale_pks`,
+  and interior `exclude` ranges. That covers the issue's items 1-6, 10 and
+  11; #770 already covered item 8. Two items stay out: a March-Dollase
+  preferred orientation (named, not written) and the hkl-table output (item
+  7, not mentioned in the PR). The PR's design differs from the issue in two
+  places, and both agree with what the issue wanted. It writes the P-spline
+  exactly where the issue proposed refusing it or refitting a Chebyshev, on a
+  measurement (refitted, TOPAS reached Rwp 4.30 % against rietx's 4.73 %).
+  And it writes no `TCHZ_Peak_Type`, so no letters need swapping. It refuses
+  `shape="voigt"`, a Stephens block, absorption, capillary offsets,
+  transparency, a λ/n harmonic and extra components by name. Its fixtures are
+  TOPAS 6 zero-cycle `Y_calc` for synthetic NaCl inputs (2.2e-3 to 2.6e-3 of
+  the peak). Its Ba₂FeSbSe₅ end-to-end run is cited (Maier et al. 2021,
+  *Phys. Rev. B* 103, 054115) and no file of it is committed. It lands
+  `api.md` at exactly `API_INDEX_MAX_BYTES` (39 700) by shortening a
+  docstring, so #808's split decision is in its path.
+
+  What this leaves here: steps 2 and 4 as tasks, with no PR yet. Step 2 is
+  smaller after #815, whose `.xye` puts the series on its own range. It
+  still matters for a coefficient list written or read without its pattern.
+  Step 4 waits for a GSAS-I run, with the precedent of #755's FullProf `Zero`
+  (measured as a black box, and its output still uncommitted).
+
 - **2026-10-05, from the issue triage (issues #706, #707, #714, #709): four
   more TOPAS-writer defects, each in an open PR from the reporter's fork.**
   None has a fix on `main`. All four are in this WP's family: the writer's
@@ -239,6 +369,56 @@ a `tests/data/README.md` row.
   Whether `p1_expand=` earns the `API_INDEX_MAX_BYTES` raise the PR makes
   is the PR review's question, not this WP's.
 
+- **2026-10-10, from WP-1543: a real file now reaches the GSAS-I `ZERO`
+  refusal, and GSAS-II's importer reads that field as centidegrees.**
+  `read_gsas_prm(..., profile_set=3)` reads GSAS-II's tutorial
+  `tests/data/gsas2_bt1_cu311.inst` as far as `ICONS`, whose `ZERO` is
+  0.04, and refuses there. GSAS-II's `GSASIIfiles.SetPowderInstParms`
+  divides that field by 100. That is a second reader's convention rather
+  than the format's own reference output, so it corroborates and does not
+  settle the unit. Settling it makes this file the first real `.prm` to read
+  past `ZERO`. WP-1327's LaMnO₃ acceptance still seeds its widths by hand
+  for this reason.
+
+- **2026-10-11, from the issue triage (#732, #761): three asks this file
+  names have no task line.** The 2026-10-08 #732 entry leaves "steps 2 and 4
+  as tasks", but § Tasks has neither: step 2 is the Chebyshev domain stored
+  on the background model, step 4 the GSAS-I `ZERO` unit. #761 (2026-10-06,
+  no thread answer yet) is named only in the 2026-10-06 handover. It asks
+  that `write_fullprof_pcr` and the GSAS-II phase CIF write the restated
+  hexagonal `a` and `c` free where the rhombohedral cell was free, with
+  coordinates still held. It carries one decision for the maintainer: a
+  caller who freed a_r with α_r held moved a_h and c_h at a fixed ratio,
+  which neither program can state, and the reporter would keep both held and
+  say so. Checked against the tree at 7d9be3cb: `BackgroundChebyshev`
+  (`schemas/instrument.py:1068`) still holds only `kind` and `coefficients`,
+  the domain being the grid's (`background/models.py:88`), and the GSAS-II phase CIF writes
+  no refine flags at all (`io/projects/gsas2.py:1750`, `:1988`), so #761's
+  freeing applies to the `.pcr` writer alone and needs the free set to reach
+  it (#722's Part B, unlanded for FullProf).
+- **2026-10-13, from the issue triage (#723, #761, #732, after PR #912
+  merged 2026-10-12).** Three replies and one gap. **#723** (2026-10-12): the
+  reporter's answer to the decision's second half is yes: sample
+  transparency, both capillary offsets, absorption, surface roughness and
+  extra components join Part C after the eight, under the same rule (each a
+  FullProf sign-and-unit measurement before it is code, refused by name
+  until then), and partial `Occ` is one task with reader and writer halves,
+  as C1 says. The decision is still the maintainer's; taken, it adds a C5
+  task. **#761** (2026-10-12): yes to both readings of the 2026-10-11 entry.
+  Free the restated hexagonal a and c in the `.pcr` writer only, once Part B
+  gives it `free=`; the GSAS-II half is a rewording of
+  `GSAS2_CIF_RHOMBOHEDRAL_RESTATED`; with a_r free and α_r held, hold a_h
+  and c_h and name the fixed c/a in `FULLPROF_RHOMBOHEDRAL_RESTATED`;
+  coordinates stay held. It wants a Part B task line. **#732**: PR #912
+  carries the whole input to magnetic P1 phases, but besides steps 2 and 4
+  (the 2026-10-11 entry), the issue's item 7 (the hkl table) and item 9
+  (March-Dollase named but not written) have no TOPAS task line either.
+  **#721**: #912 lands item 3 for the P 1 route. Items 2 (a structure-level
+  setting transform), 4 (the reader does not read `mlx = …;` back,
+  `tests/test_topas_refined.py:345` is a strict xfail, and no test reads the
+  P1 equations back) and 5 stay with Part D, whose "ties in the TOPAS writer"
+  task is half landed by #912.
+
 ## Non-goals
 
 - Magnetic writers for FullProf, GSAS and GSAS-II: none of those programs
@@ -263,20 +443,38 @@ land alone before the transform exists.
       equivalent. Recommended: refuse now, restate once the transform lands.
       *Decided 2026-10-06: restate, through PR #733, which brings the
       transform.*
-- [ ] A: `.pcr` writer refuses (or restates) an `R … :R` phase; the `:R` arm
+- [x] A: `.pcr` writer refuses (or restates) an `R … :R` phase; the `:R` arm
       of `test_write_fullprof_pcr_round_trips_both_r_lattice_axis_choices`
       inverted; an oracle test with FullProf's measured rule (a bare R symbol
       is hexagonal axes with α = β = 90°, γ = 120° imposed; a suffix is
-      illegal), held first to the reporter's table
-- [ ] A: GSAS-II phase CIF: read GSAS-II's `SpcGroup` grammar (spec only) for
+      illegal), held first to the reporter's table.
+      *Restated by PR #733, arm inverted there; the oracle is
+      `_fullprof_r_cell` (2026-11-03), and it fails on the pre-#733 writer.*
+- [x] A: GSAS-II phase CIF: read GSAS-II's `SpcGroup` grammar (spec only) for
       a rhombohedral-axes spelling, measure it by black box, or refuse; fix
       `GSAS2_CIF_SETTING_IN_OPERATORS`' message, which calls an axis choice an
-      origin choice
+      origin choice.
+      *PR #733 restates the phase. 2026-11-03, measured on GSAS-II 5.8.4's
+      `SpcGroup` as a black box: a bare R symbol is hexagonal axes (three
+      centrings), as in gemmi, and `R -3 c R` or `R -3 c:R` is rhombohedral.
+      So an R phase no longer raises the setting note, which now fires only
+      for an origin choice.*
 - [ ] A: `.EXP`: measure what GSAS-I reads for `R -3 c:R` and `F d -3 m:2`;
-      refuse what it does not, and correct `gsas.py:1852`'s claim
-- [ ] A: `.pcr` reader: a bare R symbol beside a = b = c, α = β = γ ≠ 90 is
+      refuse what it does not, and correct `gsas.py:1852`'s claim.
+      *2026-11-03: the claim is corrected (now `gsas.py:1868`, "not
+      measured"). The measurement waits on a GSAS-I run, which this machine
+      has no binary for, so the task stays open.*
+- [x] A: `.pcr` reader: a bare R symbol beside a = b = c, α = β = γ ≠ 90 is
       refused as a contradiction (root CLAUDE.md's angle rule), or kept with
-      a written reason
+      a written reason.
+      *Ruling (Yue, 2026-11-03): "favour correctness. there should be very few
+      if any old rietx .pcr users. I think read but notify makes sense." So
+      the reader keeps building the phase on rhombohedral axes from the cell,
+      as `read_small_structure` does for a CIF, and `to_structure` reports
+      `FULLPROF_RHOMBOHEDRAL_AXES_ASSUMED` (warning). The message names the
+      bare symbol, the setting read, the cell that decided it, and FullProf's
+      hexagonal reading. The axes case left `FULLPROF_ORIGIN_CHOICE`, which
+      now covers the origin choice alone.*
 - [ ] The shared transform: a `Phase` restated by an exact change of basis
       (cell, coordinates, U, moments, operators), refusing a Stephens block or
       restraints; tested by `predict()` agreement, never by a count
@@ -288,6 +486,12 @@ land alone before the transform exists.
       `docs/manual/using/files.md`
 - [ ] B: `free=` (a `RefinementResult` or paths) and `scale=` on the writers,
       if decided; a narrower flag merges free and is named
+- [ ] B (#761): the `.pcr` writer frees the restated hexagonal a and c where
+      the rhombohedral cell was free, coordinates held; with a_r free and
+      α_r held, a_h and c_h stay held and `FULLPROF_RHOMBOHEDRAL_RESTATED`
+      names the fixed c/a; `GSAS2_CIF_RHOMBOHEDRAL_RESTATED` is reworded.
+      *Decided 2026-10-13 (the maintainer, through the issue triage),* both
+      readings as the reporter agreed them; it waits on the `free=` task above.
 - [ ] **Decision (maintainer):** #723 as one package in the reporter's order,
       and whether the unlisted refusals join
 - [ ] C1: `Zero`, `SyCos`, `Occ` (reader and writer), each sign and unit
@@ -296,20 +500,39 @@ land alone before the transform exists.
 - [ ] C3: extinction and March–Dollase, FullProf's conventions measured
 - [ ] C4: origin choice 1, through the shared transform (restated as choice
       2), or explicit operators if FullProf's operator input is measured
+- [ ] C5 (#723): sample transparency, both capillary offsets, absorption,
+      surface roughness and extra components, after the eight and under the
+      same rule: each a FullProf sign-and-unit measurement before it is code,
+      refused by name until then. *Decided 2026-10-13 (the maintainer,
+      through the issue triage):* the unlisted refusals join, as the reporter
+      answered; the package's order is still the decision task's.
 - [ ] **Decision (maintainer):** #721's items 2-4, and their order, after
       PR #713 lands
 - [ ] D: `nuclear_group` on rietx's own magCIF: either `to_cif` writes
       `_parent_space_group.name_H-M_alt` for a magnetic phase, or
       `structure_from_cif` says when the option cannot act (`"parent"` raises
       or reports)
-- [ ] D: the family-group refusal tests what its message claims (orbits), or
-      the message says groups
+- [x] D: the family-group refusal tests what its message claims (orbits), or
+      the message says groups.
+      *2026-11-03: the test stays the groups. The message now counts each
+      site's positions under both groups and names the sites the magnetic
+      operators split ("'Fe1' (4 of 8)"). Where none is split it says so,
+      and names the site symmetry as what would differ. Lifting the refusal
+      where no orbit splits would change the model TOPAS refines, so it is
+      not done.*
 - [ ] D: a non-standard BNS setting restated at its standard one through the
       transform, so `mag_space_group N` can be written
 - [ ] D: ties in the TOPAS writer (`prm` per tied group), and the reader
       keeping the forms the writer emits, if decided
-- [ ] `src/rietx/io/CLAUDE.md` § Project writers: the oracle rule, stated as
-      a rule (no findings)
+- [x] `src/rietx/io/CLAUDE.md` § Project writers: the oracle rule, stated as
+      a rule (no findings) *(2026-11-03)*
+- [ ] #732 step 2: the Chebyshev fit domain stored on `BackgroundChebyshev`,
+      so a coefficient list read or written without its pattern can be
+      evaluated (a stored-format change, so the maintainer's)
+- [ ] #732 step 4: the GSAS-I `ZERO` unit, once a GSAS-I run can measure it
+      (`write_gsas_prm` refuses a non-zero `zero_shift` until then)
+- [ ] #732 items 7 and 9: the TOPAS writer's hkl-table output, and a
+      March-Dollase preferred orientation, which it names and does not write
 - [ ] Tests: per writer and per fact, an oracle reading the written file the
       target's way, held to its measurement table first
 - [ ] Skill: `references/api.md`'s "All four formats write back" passage
@@ -354,6 +577,297 @@ land alone before the transform exists.
   keywords (specification only, per ATTRIBUTION.md).
 
 ## Handover log
+
+- **2026-11-03** — Part A's remaining reader and writer items are done, and
+  the `.pcr` reader now says when it reads a file differently from FullProf.
+  A test now reads a written R phase the way FullProf does, and it fails on
+  the writer before PR #733. A `.pcr` with a bare R symbol beside a
+  rhombohedral cell still reads on rhombohedral axes, and it now carries a
+  warning that FullProf would refine the same file as a hexagonal cell. Yue
+  ruled that direction on 2026-11-03. The TOPAS writer refuses a tie group
+  whose members disagree, which its own reader would refuse. The magnetic
+  family-group refusal now counts what each site loses. Part B, C and D's
+  decisions and the GSAS-I measurement are untouched. PR #1370 (ghostshift
+  runner, one session across a pause).
+  - Done:
+    - FullProf oracle `_fullprof_r_cell` (`tests/test_projects_fullprof.py`),
+      held to the reporter's table first, mutation-checked against the
+      pre-#733 writer.
+    - `GSAS2_CIF_SETTING_IN_OPERATORS` no longer fires for an R axis
+      choice: GSAS-II 5.8.4's `SpcGroup`, run as a black box, reads a bare R
+      symbol on hexagonal axes, as gemmi does.
+    - The TOPAS writer refuses a `tie_equal` group stated at two values
+      (`topas_refined.render_slots`, at the reader's 1e-6 bar);
+      `docs/docs/reference/foreign-writers.md` says so.
+    - The `.EXP` writer's docstring says the setting suffix is not measured
+      (`gsas.py` ~1868); the GSAS-I measurement task stays open.
+    - The family-group refusal counts each site's positions under both
+      groups and names the split sites, or says none is split.
+    - `src/rietx/io/CLAUDE.md` § Project writers states the oracle rule.
+    - Ruling (Yue, 2026-11-03), "read but notify": `to_structure` reports
+      `FULLPROF_RHOMBOHEDRAL_AXES_ASSUMED` (warning) for a bare R symbol read
+      on rhombohedral axes from the cell. `FULLPROF_ORIGIN_CHOICE` now covers
+      the origin choice alone. Audit row tier 3 approved 2026-11-03, help
+      entry, skill row, GUI help-key fixture.
+  - Review: `/code-review high --fix` ran before the pause and landed two
+    fixes (887e996bc). Declined: reusing `cell_volume` in the oracle, since
+    an oracle shares nothing with the package. The fast suite then found two
+    reds this branch caused, both fixed in 9d3b9346f: a warning code needs a
+    silence pair (`tests/silence.py`), and the oracle rule took
+    `src/rietx/io/CLAUDE.md` seven lines over its 565-line cap.
+  - Measured: fast suite on the final tree (macOS arm64, `[dev]`, run alone through
+    the serial lock): 13626 passed, 319 skipped, 34 xfailed. An earlier run
+    on the tree before 9d3b9346f had 2 failed and 13623 passed; the one
+    passed+skipped added since is the new silence pair. The branch adds 11
+    cases (8 functions, 10 cases, plus that pair); no main baseline was
+    measured here.
+    `tests.added_test_times` (local junit, this run): 0.20 s over the 8
+    added functions, none in the slow tail.
+    `python -m tests.reader_output`: unchanged against the merge-base
+    (e7f04f02a). `tests.audit_delta`: 1 added, 0 new at unaudited.
+  - Generality (the judge's sections, condensed; its full tables are in
+    the PR body):
+    - `FULLPROF_RHOMBOHEDRAL_AXES_ASSUMED` (added code row: tier 3,
+      ambiguity 1, response `warning`, approved 2026-11-03). **Verdict:
+      weak.** The evidence for acting is stronger: reading the file on the
+      axes its cell states keeps the crystal the file's author meant, and the
+      maintainer ruled for it. The row's weakness is in what it certifies. It
+      labels the ambiguity kind 1 (every competent refiner would act the same
+      way), yet its own `evidence` names the opposite reading as FullProf's
+      practice. It also never states a mechanical ground (which families of
+      data the firing rule was checked on). Questions 1, 4, 5 and 7 hold;
+      question 2 "disagrees with its own evidence" (one argument could carry
+      kind 1: FullProf's reading is a parser rule, and it produces a different
+      crystal, not an alternative reading of this one; the row does not make
+      that argument); question 3 "real, and partly answered by the warning"
+      (GSAS-II 5.8.4 and gemmi also read a bare R as hexagonal, so no measured
+      program takes the cell's word for a bare symbol); question 6 "missing"
+      (two synthetic `.pcr` phases; the rare-feature clause asks `grounds` and
+      the help text to name the one family). Evidence that would change the
+      verdict: a sentence in `grounds` explaining why FullProf's reading and
+      the refusal rule are not competent dissents, or `ambiguity` changed;
+      plus a stated family count, or the rare-feature wording in `grounds`
+      and the help entry.
+      *Author: `grounds` now says why it is kind 1 (FullProf's rule imposes
+      other angles, and the refusal was ruled against) and that it was tested
+      on two synthetic R -3 c phases only (79f821f79). The help entry is left
+      without test-coverage wording, since it is text a user reads.*
+    - `topas_ties.SHARED_NAME_RTOL = 1e-6` (a module-level number added under
+      `io`, which `NOT_WALKED` declares out of the audit walk). **Verdict:
+      fails**, as a claim that no number there decides anything. The number
+      decides whether rietx's TOPAS reader refuses a file, and now also
+      whether the writer refuses a structure; `NOT_WALKED["io"]`'s reason
+      ("byte offsets, field widths, unit factors and size caps") does not
+      describe a refusal threshold. The value looks sound: unchanged from the
+      two inline literals it replaces, and on the writer side the margin is
+      large. No file has tested the bar. Evidence that would change the
+      verdict: `topas_ties.py` and `topas_refined.py` added to `WALKED` with a
+      row, or a `NOT_WALKED` reason that covers a refusal threshold.
+      *Author: the hoist was an optional tidy, so it is reverted (6d682876c)
+      and the two inline literals are back. The finding stands for whoever
+      next widens the walk: a refusal threshold sits in an unwalked `io`
+      file.*
+  - Next: the maintainer's decision on #722's options (Part B), which the
+    `free=` task and #761 wait on; then #723's package order (Part C); then
+    #721's items 2-4 (Part D). The `.EXP` measurement waits on a GSAS-I
+    binary.
+
+- **2026-10-12** — a P 1 file now refines as the model does. PR #912 (head
+  `2c31b2c5`) merged as `a8960f79` after two rounds. It is #721's proposed
+  item 3 for the P 1 route, entry 4 of #732, and the showcase rows M1, M2, M5
+  and M10.
+  *Done.* `write_topas_inp(p1_expand=True)` beside `free=`, `scale=`,
+  `instrument=` or `pattern=` writes every copy of a site as an equation over
+  the parameter it copies. That lifts #815's refusal of the combination.
+  `p1_expand="auto"` restates only a phase whose magnetic group TOPAS cannot
+  name (a k ≠ 0 supercell, an untabulated family group, a non-standard
+  setting), and reports `TOPAS_PHASE_RESTATED_IN_P1`. A bare `"auto"` with no
+  such phase writes the plain form. `p1_expand` accepts only `False`, `True`
+  and `"auto"`. A whole input with `instrument=` writes a magnetic-only width
+  as two `str`, the nuclear part and a `mag_only` magnetic part. That lifts
+  #815's other refusal.
+  *Gotchas.* The two-`str` split is refused when extinction is non-zero or
+  free. rietx applies one Sabine factor, from the summed |F|², to both
+  components, and TOPAS computes `scale_pks` from one `str`'s own A01..B11.
+  `_GroupIdentityRefusal` separates the refusals P 1 answers from the two it
+  does not: a magnetic group with no site moment, and a phase's own
+  propagation vector. The P 1 expansion now exists twice, in `topas_input.py`
+  (`_image_maps`, `_aniso_image_matrix`) and in
+  `crystallography/magnetic/p1.py`. Labels were the first drift between them,
+  fixed by `_p1_labels` copying `_unique`'s rule. One shared expansion is a
+  follow-up on the PR. This entry also corrects the PR's 1.9.0 note, which
+  compared against 1.7.0 where 1.8.0 is the base.
+  *Gate:* stacked with #903 on `main` `a7e71bf7` as `d41a7932`, macOS arm64,
+  `[dev,jax]`, nothing else running: fast 9357 passed, 113 skipped, 2 xfailed;
+  `-m slow` 306 passed, 14 skipped. `main` after both merges (`a8960f79`) is
+  content-identical to that tree.
+  *Next:* the maintainer decision on the rest of #721: item 2's setting
+  transform, and item 4 against what #771 landed.
+
+- **2026-10-08 (2nd session)** — the whole TOPAS input now writes an X-ray
+  extinction. PR #839 (head `fb34a211`) merged as `3b9aad52`.
+  *Done.* The refusal #815 shipped is gone, because a TOPAS 6 run measured the unit
+  it was waiting for. On `case_nacl_xray` at extinction 20, TOPAS's
+  `A01^2 + B01^2 + A11^2 + B11^2` is rietx's |F|² in electrons² (1.0008 per
+  reflection on average), so the X-ray `scale_pks` term carries factor 1. The
+  neutron term keeps its 100. `tests/data/topas_export_nacl_xray_ext20_ycalc.txt`
+  is the new oracle (README row checked: size, sha256, CRLF). Re-measured here on
+  the merged tree, `predict()` misses it by 2.6e-3 of rietx's peak, against 0.243
+  at extinction 0 and 3.75 with the neutron factor. The PR also moves every TOPAS
+  citation to the printed v6 Technical Reference by section and page (§ 9 for the
+  magnetic keywords, which earlier text called § 13). Nothing now cites a macro body,
+  and `ATTRIBUTION.md` names the web page only for what v6 lacks.
+  *Gotchas.* The term uses the first emission line's λ for every line, while
+  rietx's forward model passes each line its own. Kα₂'s x is 0.5 % larger, inside
+  the 2.6e-3 match, and the docstring says so. Part B's "state what the other
+  program reads" may want it recorded rather than only documented. The
+  `_extinction_items` docstring's "misses by 0.79" is the same factor-100 miss over
+  TOPAS's peak, where the test's 3.7 is over rietx's. Both were raised as
+  follow-ups on the PR.
+  *Gate:* stacked with #841 on `main` `63af9e1b` as `5c82b0c2`, macOS arm64,
+  `[dev,jax]`: fast 8944 passed, 109 skipped, 1 xfailed, 1 failed (the
+  `test_indexing_reduce` reduction-map row, failing on `main` alone); `-m slow`
+  290 passed, 14 skipped.
+
+- **2026-10-08** — `write_topas_inp` can now write a whole input TOPAS runs as it
+  stands, from #732's `### Inherited` item. PR #815 (head `49225d22`) merged as
+  `4f64a0e6` after two rounds.
+  *Done.* `instrument=` and `pattern=` write the data beside the file as
+  `<stem>.xye`, the wavelength, `neutron_data`, `LP_Factor`, zero and
+  displacement, the background (a P-spline as `fit_obj` pieces), the TCHZ widths
+  as `pv_fwhm`/`pv_lor`, FCJ as `Finger_et_al` and Sabine extinction as
+  `scale_pks`. Three TOPAS 6 Y_calc files back it. Round 1 asked for five things,
+  all done: journals on the physics, an X-ray extinction refused by name (its unit
+  is unmeasured; the ×100 is the neutron conversion measured on
+  `case_nacl_neutron`), the `TOPAS_FIELD_NOT_WRITTEN` row split into its two
+  cases, `Dispersion()` declared on `case_nacl_xray` (on 2.4e-3 against off
+  4.4e-2), and a refused `xdd` name holding a quote or line break.
+  *Gate:* stacked with the run's other merges (#829, #825, #809, #754, #749, #815)
+  on `main` `a3f9140a` as `166d362e`, macOS 26.6.2 arm64, `[dev,jax]`. The full
+  suite, fast and slow together, gave 9231 passed, 116 skipped, 1 xfailed and 2
+  failed. Both failures also fail on `main` alone on that machine: `toy_anomalous`
+  (#760, which open PR #828 fixes) and a hypothesis counterexample in
+  `test_indexing_reduce.py`. `main` after the merges is content-identical to that
+  tree.
+  *Gotchas.* `api.md` sat at its cap on `main`, so the PR cut `write_topas_inp`'s
+  summary line to "Write.". The next PR adding a verb meets the same cap. #732's
+  reader half is WP-1455's.
+  *Next:* #721's decision, as before.
+
+- **2026-10-07 (2nd session)** — Two more of this WP's PRs merged from the
+  reporter's fork. They were gated together on a four-PR stack replayed onto
+  `main` at `57aa2c1` (stack `5af37056`, Linux, 4 cores, `[dev,jax]`):
+  - ruff is clean;
+  - the fast suite gave 8795 passed, 118 skipped and 1 xfailed;
+  - the slow tier, run in two halves, gave 287 passed, 9 skipped and 1 failed.
+    `test_pair_diagnostic_class.py::test_every_pair_on_a_solution_names_a_class_whose_rows_carry_it`
+    fails identically on bare `main`.
+
+  After the last merge, `main` at `9a3955b` is content-identical to the gated
+  tree.
+  - PR #770 (#722) as `9a3955b`. `write_topas_inp(free=, scale=, instrument=)`
+    writes the fit's free set and ties:
+    - a free parameter goes under a name derived from its path;
+    - a `tie_equal` group is one shared name;
+    - any other affine tie is an equation over its source, with `prm` where no
+      written value carries the source;
+    - finite bounds are written as `min`/`max`.
+
+    `free=` takes a `Refinement` (ties included), a `RefinementResult` or a
+    list of paths. For a result, the symmetry ties are rederived from the
+    structure's own table and written from their source, and a user tie's
+    copy is written as its own parameter. `scale="topas"` writes × 100 for
+    neutrons, held by `topas_export_nacl_neutron_ycalc.txt`. It writes × K
+    for X-rays, which is the Technical Reference's definition with no TOPAS
+    output in the tree yet. Without the new keywords the file is byte for byte
+    what 1.6.0 wrote. Without `free=`, the stored flags are written.
+  - This is Part B's writer half for TOPAS only. The B tasks stay unticked:
+    the `.pcr`, `.EXP` and GSAS-II writers take neither keyword, and the
+    FullProf constants and the X-ray TOPAS constant are not committed.
+    `test_a_free_moment_is_read_back` is a strict xfail with
+    `raises=TopasInpError`. It still xfails with #771 on `main`, because
+    #771's reader does not read `mlx = …;`. The marker flips when that read
+    lands.
+  - Gotcha, checked in review: a result's coordinate DOFs are steps from the
+    fit's start. Written beside a fitted structure, they still read back to
+    the fitted coordinates exactly, under both `free=ref` and
+    `free=ref.result_`. That was probed on a displaced Pnma, so there is no
+    double count.
+  - PR #755 (#723 item 1) as `0ce4b9a`. `write_fullprof_pcr(...,
+    write_zero_shift=True)` writes `instrument.zero_shift` as `Zero`, with
+    its codeword held. The default still refuses a non-zero zero shift, and
+    the default file is pinned byte for byte. The convention (degrees 2θ,
+    rietx's sign) was measured by the contributor against FullProf 8.20 as a
+    black box. That run's output is not committed, so the tree holds the sign
+    only in prose. C1 stays unticked: `SyCos` and `Occ` remain.
+  - Next: the maintainer decision on #721's items 2-4. #723's package
+    decision is still open, beyond its first item.
+
+- **2026-10-07** — Two more of this WP's PRs merged from the reporter's fork.
+  Gated together on a nine-PR stack replayed onto `main` at `f99fab05` (stack
+  `16a95cef`, macOS arm64, `[dev,jax]`). The whole suite gave 8912 passed, 113
+  skipped and 2 failed. Both failures fail identically on bare `main`: the
+  `toy_anomalous` golden (#760) and
+  `test_the_reduction_map_takes_a_to_f_where_the_reduction_does`. After the
+  last merge, `main` at `a65dca1a` is content-identical to the gated tree.
+  - PR #771 (#721 item 4, #722's reader half) as `712367bb`.
+    `to_structure(constraints=TopasConstraints())` reads a TOPAS file's shared
+    names and affine equations back as ties, and `apply_ties` declares them. A
+    held path lands in `constraints.skipped` instead of aborting the call. A
+    name stated at two values is refused, moment components included, to 1e-6
+    of the larger value with no absolute floor, since a TOPAS scale sits near
+    1e-6. `to_structure(scale="rietx")` converts TOPAS's scale. A `"<name>
+    magnetic part"` `str` merges back into its phase where it equals the
+    nuclear `str`, and `read_topas_inp` no longer lists that `mag_only` as
+    refused. This is the reader half of Part D's ties task and Part B's scale;
+    the writer half is #770.
+  - PR #782 (#781) as `a075740e`. `write_topas_inp`'s `str` states the size
+    and strain widths and the Stephens block as `lor_fwhm`/`gauss_fwhm`
+    equations. TOPAS's `Y_calc` agrees with rietx to 2e-3 of the peak, against
+    3e-2 for the isotropic block. `TOPAS_FIELD_NOT_WRITTEN` names the
+    magnetic-only widths, extinction and preferred orientation, each by its
+    parameter-table path. The size widths are written in degrees, so they hold
+    only at the file's one wavelength.
+  - Still open from the same fork. #770 (Part B, `free=` and `scale=`) answers
+    round 2, including the symmetry-tied rows, and conflicts with #771 and
+    #782; a rebase is requested. Its X-ray `× K` constant and the moment
+    equations' radians are not yet checked against a TOPAS run. #755 (C1's
+    zero shift) is a draft.
+  - Next: the maintainer decision on #721's items 2-4.
+
+- **2026-10-06 (2nd session)** — Three more of this WP's inherited
+  fixes merged from the reporter's fork. Gated together on a seven-PR stack replayed onto `main` at `7c8a0316` (stack `ee39adb9`, macOS arm64, `[dev,jax]`). The fast suite gave 8523 passed, 103 skipped and 2 failed. Both failures fail identically on bare `main`: the `toy_anomalous` golden (#760) and a hypothesis case in `test_indexing_reduce.py`. The whole slow tier gave 291 passed and 12 skipped. After the last merge, `main` at `0cbb1b70` is content-identical to the gated tree.
+  - PR #710 (#706, #707) as `e99cc10b`. `write_topas_inp` writes origin
+    choice 1 as TOPAS's `S` suffix (`Fd-3mS`). It writes a site within 1e-4
+    of a special position on that position, so TOPAS generates the atoms
+    rietx computes with. The stored coordinate is unchanged.
+  - PR #733 (#716) as `0063397d`. `write_fullprof_pcr` and
+    `write_gsas2_phase_cif` restate an `R … :R` phase in hexagonal axes,
+    through `crystallography.symmetry.restate_in_hexagonal_axes`, which cites
+    ITA Vol. A Part 5. The scale is divided by 9, and
+    `FULLPROF_RHOMBOHEDRAL_RESTATED` and `GSAS2_CIF_RHOMBOHEDRAL_RESTATED`
+    report the restatement. This is Part A's writer half for those two
+    formats. The transform covers rhombohedral to hexagonal only, so the
+    general shared-transform task stays open. The A tasks stay unticked
+    until each is checked against its wording; the `.EXP` and `.pcr`-reader
+    tasks are untouched. #761 is the follow-up: write the hexagonal cell
+    free while the coordinates stay held.
+  - PR #713 (#709) as `f75f6b89`. `restate_phase_in_p1` and
+    `write_topas_inp(p1_expand=True)` write a phase as its cell's atom list
+    in `P 1`, with every flag held. That unblocks the maintainer decision on
+    #721's items 2-4, which waited for this PR. One gotcha: the expansion
+    uses the unsnapped coordinates. On 83 MAGNDATA entries that lights
+    absent rows at ≤ 4.5e-4 of the pattern maximum (the contributor's
+    measurement). #710's snap does not reach the P1 path, since nothing is
+    special in `P 1`.
+  - Still open from the same fork. #770 (Part B, `free=` and `scale=`) is
+    reviewed at round 2. Its blocker is that a result's symmetry-tied rows
+    are written as free parameters, so a cubic `b` and `c` refine
+    independently in TOPAS. It also needs a rebase over #713. #771 (Part D,
+    the TOPAS reader's ties and the magnetic-part merge) is reviewed at
+    round 2 with four items and needs a rebase over #710. #755 (C1's zero
+    shift) is a draft.
+  - Next: the maintainer decision on #721's items 2-4.
 
 - **2026-10-06** — Two of this WP's inherited TOPAS-writer fixes merged
   from the reporter's fork, gated together on a six-PR stack (macOS arm64,

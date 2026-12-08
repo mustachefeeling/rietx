@@ -28,6 +28,9 @@ Event kinds (closed set, versioned with the schema):
   vocabulary), where ``status`` says only whether it converged.  Since WP-1301
   both carry ``held`` — the paths the stage held because the data could not see
   their phase — and ``stage_end`` also ``released``, the ones it let go again.
+  Since WP-2047 ``stage_end`` carries ``window_loss``,
+  ``StageResult.window_loss`` as soon as the stage ends, so a stream sees a
+  stale stage before the fit does.
   A stage that releases **emits a second** ``stage_start`` before it re-solves,
   with the same ``stage``/``index`` and the longer ``free_paths``: ``values``
   aligns with the *most recent* ``stage_start``, the way an indexing run's
@@ -73,8 +76,38 @@ Event kinds (closed set, versioned with the schema):
   unit whose ``stage_end`` carries the graded shortlist in the WP-1043
   evidence shape — added fields and added *units*, no new kind;
 
+**A joint fit** (``multi.MultiHistogramRefinement``, WP-1341) is one solve
+over several histograms, so it emits each kind once per fit, stage or
+evaluation, never once per histogram.  A series stamps its index on every
+event because each event there is about one pattern; here none is.  What is
+about one histogram rides in a ``histograms`` list on ``fit_start``,
+``stage_start``, ``stage_end`` and ``fit_end``, one row each stamped with its
+``histogram_index``, beside ``n_histograms``.  An ``eval``'s ``values`` align
+with combined free paths, ``hist.<h>.``-scoped where a row is one histogram's.
+Added keys on existing kinds, so the version does not move.
+
 Every line carries ``t`` (Unix seconds) so a tail of the file doubles as a
 progress bar; ``rietx watch`` renders it as the console pane.
+
+**Where one run ends** (WP-1322, #223).  A stream that opens a file writes one
+``record: "run"`` line first — :class:`RunHeader`, carrying a fresh ``run`` id
+and the open time — and nothing else in the file is one.  The file is still
+opened for append, because two things depend on it: a series forwards every
+pattern's events through one stream, and ``rietx watch`` tails the file.  What
+append cost was a run boundary: a re-run into the same path merged into the
+previous log, and a duration derived across the seam was a mixture (10.3 s
+reported as 459.0 s, on a timing study).  The header is what a reader
+partitions on (:func:`rietx.history.aggregate.summarize_events`); a log
+written before it has none and reads as one run.
+
+It is a **record**, not a kind, for three reasons.  ``EventKind`` is closed and
+a run's state is deliberately not an event (``runs.py``), and an opened file is
+a fact about the file rather than about the fit.  It is **never emitted**: it
+goes to the file and to no callback, so ``progress=``, the run recorder, a
+series' stamp and the GUI receive exactly what they did before.  And the tag is
+the history log's own convention, whose first line is a header record beside
+its node records (``history/store.py``).  :func:`read_events` returns events
+only, as it always did.
 
 **Adding a field to an existing kind does not bump**
 :data:`EVENT_SCHEMA_VERSION`.  ``data`` is an open dict on both sides: readers
@@ -88,7 +121,12 @@ reflex is to bump, and a version that moves for additive changes stops being
 usable as a compatibility signal.  A cancelled run's ``fit_end`` carries
 ``status="cancelled"`` and *omits* ``rwp``/``gof`` — there is no fitted result
 to report — which is the same rule seen from the reader's side: a consumer
-reads ``data`` with ``.get``, never by unpacking a fixed shape.
+reads ``data`` with ``.get``, never by unpacking a fixed shape.  The same rule
+took ``fit_end.stage_report_seconds`` (WP-1335): the wall seconds a
+``fit(stage_reports=True)`` spent building its rungs.  A rung is built after
+one stage's ``stage_end`` and before the next ``stage_start``, so no stage span
+holds it, and a field on ``fit_end`` makes it countable without a span kind of
+its own.  It is absent from a fit that built no rung.
 
 **Version 2** (WP-1024) is the rule's other half made real:
 ``index_start``/``index_end`` are new *kinds*, so the constant moves.  WP-1006
@@ -97,12 +135,19 @@ untested guess about a loop that did not exist; now the loop exists
 (``index_pattern``) and emits them.  The per-engine progress inside the run
 deliberately reuses ``stage_start``/``stage_end`` with extra ``data`` keys, which
 is additive and would not have bumped anything on its own.
+
+**Version 3** (WP-1322): the run header.  Not a kind, but a reader that
+validates every line as an :class:`EventRecord` — this module's own
+``read_events`` before 1322 — refuses the line, so it is a change a consumer
+can observe and the constant moves for it.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Literal
 
@@ -115,7 +160,12 @@ from ..schemas.common import Base
 #: ``data`` is an open dict by declaration (module docstring), so a new key in
 #: it is not an observable change of the contract; a new kind is.
 #: "2" since WP-1024 added the ``index_start``/``index_end`` kinds.
-EVENT_SCHEMA_VERSION = "2"
+#: "3" since WP-1322 added the run header, a ``record: "run"`` line an
+#: ``EventRecord``-validating reader of version 2 refuses.
+EVENT_SCHEMA_VERSION = "3"
+
+#: The ``record`` tag of the one line a stream writes when it opens a file.
+RUN_RECORD = "run"
 
 EventKind = Literal["fit_start", "stage_start", "eval", "stage_end", "fit_end",
                     "index_start", "index_end"]
@@ -131,10 +181,41 @@ class EventRecord(Base):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class RunHeader(Base):
+    """The line a stream writes when it opens a file: where a run begins.
+
+    ``run`` is fresh per opened stream, so two runs appended to one path are
+    two headers with two ids.  ``data`` is open, as an event's is.
+    """
+
+    record: Literal["run"] = RUN_RECORD
+    v: str = EVENT_SCHEMA_VERSION
+    t: float
+    run: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+def run_header(run_id: str) -> dict:
+    """The header line as a plain dict, for a writer that opens its own file.
+
+    Plain, like :meth:`EventStream.emit`'s events: no pydantic on the writing
+    side.  ``pid`` tells apart two processes appending to one path.
+    """
+    return {"record": RUN_RECORD, "v": EVENT_SCHEMA_VERSION, "t": time.time(),
+            "run": run_id, "data": {"pid": os.getpid()}}
+
+
+def new_run_id() -> str:
+    """A run id: twelve hex digits, unique enough to tell appended runs apart."""
+    return uuid.uuid4().hex[:12]
+
+
 class EventStream:
     """Append-only JSONL sink (and/or a callback) for refinement events.
 
-    ``path`` — file to append to (created; parent must exist).
+    ``path`` — file to append to (created; parent must exist).  Opening one
+    writes a :class:`RunHeader` line first, so a reader can tell this run
+    from any run appended before it; a callback never receives it.
     ``callback`` — called with each event dict after it is written; exceptions
     in the callback are the caller's problem (they propagate — a monitoring
     hook that crashes the refinement is a bug you want to see, not swallow).
@@ -148,6 +229,22 @@ class EventStream:
         self._fh = (open(self.path, "a", encoding="utf-8", newline="\n")
                     if self.path else None)
         self.n_written = 0
+        #: The id this stream's header carries; ``None`` until a header is
+        #: written, so a callback-only stream has none.  Not the id
+        #: ``rietx watch`` lists a run directory under (``runs.run_id_for``).
+        self.header_id: str | None = None
+        if self._fh is not None:
+            self._write_header()
+
+    def _write_header(self) -> None:
+        """Mark where this run begins in the file (WP-1322).
+
+        Written straight to the file, never through :meth:`emit`: it is not an
+        event, ``n_written`` does not count it, and no callback sees it.
+        """
+        self.header_id = new_run_id()
+        self._fh.write(json.dumps(run_header(self.header_id)) + "\n")
+        self._fh.flush()
 
     def emit(self, kind: str, **data: Any) -> None:
         event = {"record": "event", "v": EVENT_SCHEMA_VERSION,
@@ -181,14 +278,69 @@ def as_event_stream(events) -> EventStream | None:
 
 
 def read_events(path: str | Path) -> list[EventRecord]:
-    """Read an event log back, validating each line."""
+    """Read an event log back, validating each line.
+
+    Events only, of every run in the file, in file order: a run header
+    (:class:`RunHeader`) is skipped, so this returns what it returned before
+    there were headers.  To read a log per run, use
+    :func:`rietx.history.aggregate.summarize_events`.
+    """
     out: list[EventRecord] = []
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
-            if line:
-                out.append(EventRecord.model_validate_json(line))
+            if not line:
+                continue
+            record = json.loads(line)
+            if record.get("record") == RUN_RECORD:
+                RunHeader.model_validate(record)
+                continue
+            out.append(EventRecord.model_validate(record))
     return out
+
+
+class StageClock:
+    """A named stage's elapsed time, from the event stream (WP-2031).
+
+    The one rule both readers of a stage's wall clock call:
+    :func:`~rietx.history.aggregate.summarize_events` and
+    :func:`progress_writer`.  A stage is timed from its ``stage_start`` to
+    its ``stage_end``.  A WP-1301 phase release emits a second
+    ``stage_start`` before re-solving, marked by its ``released`` field
+    (``resumed=True`` here), and that one keeps the first start, so the
+    stage's time includes both solves.  Any other ``stage_start`` replaces an
+    open start of its name: a stage that raised or was abandoned emitted no
+    ``stage_end``, and its start must not time the next run of that name.
+    ``fit_start`` alone cannot say so, because ``Refinement.run_stage`` emits
+    none and one stream may carry several of its calls.  Every ``fit_start``
+    still forgets the open starts.  One progress writer serves a whole
+    series, so without these rules a stale start crossed patterns.
+    """
+
+    def __init__(self) -> None:
+        self._open: dict[str, float] = {}
+
+    def observe(self, kind: str | None, stage: str | None,
+                t: float | None, *, resumed: bool = False) -> float | None:
+        """Feed one event; a ``stage_end`` returns its stage's seconds.
+
+        ``resumed`` marks a ``stage_start`` that continues an open stage of
+        its name: the one a release emits, whose ``data`` has ``released``.
+        """
+        if kind == "fit_start":
+            self._open.clear()
+        elif stage is None:
+            return None
+        elif kind == "stage_start":
+            if t is not None and resumed:
+                self._open.setdefault(stage, t)
+            elif t is not None:
+                self._open[stage] = t
+        elif kind == "stage_end":
+            start = self._open.pop(stage, None)
+            if start is not None and t is not None:
+                return t - start
+        return None
 
 
 def progress_writer(sink) -> Any:
@@ -217,24 +369,18 @@ def progress_writer(sink) -> Any:
     # own stream owns its newline translation, as they own its encoding.
     fh = (open(sink, "a", encoding="utf-8", newline="\n")
           if owns_fh else sink)
-    #: the *first* stage_start seen for a name, not the most recent — a
-    #: WP-1301 phase release emits a second stage_start before re-solving,
-    #: and the elapsed time a caller reads on the stage_end wants the whole
-    #: named stage's wall clock, both solves included, not just the second's
-    #: (unlike ``values``, which does want the most recent alignment; see
-    #: this module's docstring — a different question, a different answer).
-    first_start: dict[str, float] = {}
+    #: a release's second stage_start keeps the first one's time (unlike
+    #: ``values``, which wants the most recent alignment; see this module's
+    #: docstring — a different question, a different answer)
+    clock = StageClock()
 
     def _write(event: dict) -> None:
         kind = event.get("kind")
         data = event.get("data", {})
         stage = data.get("stage")
-        if stage is None:
-            return
-        if kind == "stage_start":
-            first_start.setdefault(stage, event["t"])
-            return
-        if kind != "stage_end":
+        elapsed = clock.observe(kind, stage, event.get("t"),
+                                resumed="released" in data)
+        if stage is None or kind != "stage_end":
             return
         parts = []
         if "series_index" in data and "series_n" in data:
@@ -245,9 +391,8 @@ def progress_writer(sink) -> Any:
         parts.append(str(data.get("status", "?")))
         if data.get("rwp") is not None:
             parts.append(f"Rwp {data['rwp']:.4f}")
-        start_t = first_start.pop(stage, None)
-        if start_t is not None:
-            parts.append(f"{event['t'] - start_t:.0f}s")
+        if elapsed is not None:
+            parts.append(f"{elapsed:.0f}s")
         fh.write(" ".join(parts) + "\n")
         fh.flush()
 

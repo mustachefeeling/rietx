@@ -216,6 +216,41 @@ def test_carry_fits_the_next_pattern_warm(eight_patterns, fail_on_pattern):
 
 
 # ----------------------------------------------------------------------
+# steps: a run of failed patterns is a gap, never one step (WP-1524)
+# ----------------------------------------------------------------------
+FAIL_RUN = (3, 4, 5)
+
+
+@pytest.mark.parametrize("policy", ["skip", "carry"])
+def test_a_run_of_failed_patterns_is_never_bridged_by_a_step(
+        eight_patterns, monkeypatch, policy):
+    """Three consecutive patterns on which every rung raised are
+    ``SeriesFailure``s with no ``SeriesEntry``, so ``entries`` holds 2 and 6
+    side by side.  Bridged, ``steps`` would carry a 2 → 6 row spanning four of
+    the ramp's steps (WP-1524 shape 1); by series index, only the pairs either
+    side of the gap remain.  The fix landed with WP-2003 (c9c59b3fc) and this
+    is its test."""
+    import rietx.refine  # noqa: F401  (registers rietx.refine in sys.modules)
+
+    refine_mod = sys.modules["rietx.refine"]
+    orig_fit = refine_mod.Refinement.fit
+    targets = [eight_patterns[k] for k in FAIL_RUN]
+
+    def patched_fit(self, data, *args, **kwargs):
+        if any(data is t for t in targets):
+            raise np.linalg.LinAlgError("SVD did not converge for slice = 0")
+        return orig_fit(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(refine_mod.Refinement, "fit", patched_fit)
+    result = _series().fit(eight_patterns, on_error=policy)
+
+    assert [f.index for f in result.failures] == list(FAIL_RUN)
+    assert [e.index for e in result.entries] == [0, 1, 2, 6, 7]
+    assert result.steps, "the ramp's cell must step somewhere"
+    assert {s.indices for s in result.steps} == {(0, 1), (1, 2), (6, 7)}
+
+
+# ----------------------------------------------------------------------
 # bit-identity: a chain that never fails is untouched by any of this
 # ----------------------------------------------------------------------
 def test_a_chain_with_no_failures_is_unaffected_by_the_new_parameter(
@@ -391,12 +426,11 @@ def test_a_backward_raise_keeps_the_complete_forward_chain(
     assert len(forward.entries) == N_PATTERNS
     assert forward.backward is None and series.backward_ is None
     not_run = [d for d in forward.diagnostics
-               if d.code == "SEQUENTIAL_PATH_CHECK_INCOMPLETE"]
+               if d.code == "SEQUENTIAL_PATH_CHECK_NOT_RUN"]
     assert len(not_run) == 1 and not_run[0].level == "warning"
     assert "did not run: the backward chain raised" in not_run[0].message
     assert f"on pattern {FAIL_INDEX}" in not_run[0].message
-    assert not any(d.code == "SEQUENTIAL_PATH_DEPENDENT"
-                   for d in forward.diagnostics)
+    assert forward.direction_gaps is None
 
 
 def test_a_backward_failure_is_recorded_and_narrows_the_comparison(
@@ -442,10 +476,9 @@ def test_a_cancelled_backward_chain_reports_the_comparison_as_not_run(
                         cancel=token)
 
     assert len(result.entries) == N_PATTERNS
-    codes = [d.code for d in result.diagnostics]
-    assert "SEQUENTIAL_PATH_DEPENDENT" not in codes
+    assert result.direction_gaps is None
     not_run = [d for d in result.diagnostics
-               if d.code == "SEQUENTIAL_PATH_CHECK_INCOMPLETE"]
+               if d.code == "SEQUENTIAL_PATH_CHECK_NOT_RUN"]
     assert len(not_run) == 1 and not_run[0].level == "warning"
     assert "backward chain was cancelled after 3 of 8 patterns" in not_run[0].message
 
@@ -457,6 +490,8 @@ def test_a_clean_both_way_series_reports_the_check_as_run(eight_patterns):
     named on every run."""
     series = _series()
     result = series.fit(eight_patterns, direction="both")
-    assert not any(d.code == "SEQUENTIAL_PATH_CHECK_INCOMPLETE"
+    assert not any(d.code in ("SEQUENTIAL_PATH_CHECK_INCOMPLETE",
+                              "SEQUENTIAL_PATH_CHECK_NOT_RUN")
                    for d in result.diagnostics)
+    assert result.direction_gaps
     assert result.backward is not None and result.backward.n_failed == 0

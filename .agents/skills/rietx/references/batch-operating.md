@@ -69,12 +69,25 @@ each closed by its tag; `tests/test_skill.py` refuses a row without one, and
 
 **9c.5 Budget a job from what a converged job costs on this batch, and read a
 job past its budget as a diagnosis.** §8.13: a stage that takes minutes is
-telling you it is degenerate. On a chain the rung budget is a factor times the
-dearest *converged* first rung, never a fixed wall (WP-1127); a job several
-times the median converged job is a flat direction or a degeneracy to read in
-its trajectory, not a fit to wait for. *(Hypothesis: the mechanism is measured
-on a chain, WP-1127, and on the ramp run's 27 %; the factor for independent
-jobs is not.)*
+telling you it is degenerate. On a chain `first_rung_factor` (yours, off by
+default) is a factor times the dearest *converged* first rung, never a fixed
+wall (WP-1127); a job several times the median converged job is a flat
+direction or a degeneracy to read in its trajectory, not a fit to wait for.
+Time the jobs that raise as well, in a `finally`, and count them beside the
+ones that returned. For runs the package recorded, `rietx runs --label
+'screen-1/*'` prints that count by state, the wall from first start to last
+end, and the slowest run against the median of every timed run, failed ones
+included rather than converged ones alone
+(`rietx.runs.job_summary` in Python; 9c.32 names the runs). Run mid-screen,
+it adds the longest a live run has gone against that median, so a runaway
+shows before it ends. One screen of 204 independent cold fits on 10 worker
+processes had a median job of 54 s and a slowest of 4559 s, 84× the median,
+and that job was a cell runaway. 43 jobs raised and carried no time, so the
+agent's summary printed a `nan` median, it never saw the 4559 s job, and it
+reported the 89-minute screen as about 15 minutes. *(Measured: WP-1464, that
+screen's timeline, one point for independent jobs; WP-1127 and the ramp run's
+27 % measured the chain. Hypothesis: the factor for independent jobs, which
+one screen does not set.)*
 
 **9c.6 Cost tracks solver iteration count and almost nothing else, so predict
 a batch from iterations rather than from the model.** Stratified by pattern
@@ -134,7 +147,9 @@ durations.** Inter-stage bookkeeping belongs to no stage, so stage-level
 totals are **systematically** low: fit-level agreed with an independent wall
 clock to **0.62 %** while stage-level undercounted by **19.9 %** on one batch
 and **~27 %** on another. Anyone budgeting a batch from summed stage durations
-is 20–27 % low before any other error. *(Measured: archive screening campaign
+is 20–27 % low before any other error. A fit run with `stage_reports=True`
+also carries `stage_report_seconds` on its `fit_end`, the rungs' share, which
+no stage span holds. *(Measured: archive screening campaign
 R3 — YBaCo₄O₇ at −19.9 % and the CuO/Cu₂O tranche at ~27 %, both audited
 against an external clock, fit-level agreeing to 0.62 %.)*
 
@@ -151,15 +166,16 @@ on every unit of the batch — it is the only check that caught any of this.
 *(Measured: archive screening campaign R3, the (La,Sr)FeO₃ chemical-looping
 series and its segmented-recovery audit.)*
 
-**9c.13 Rotate or re-path the event log before every run.** `EventStream`
-opens its file in **append mode unconditionally** and writes no run marker, so
-re-running a batch silently interleaves two runs into one file and every
-derived duration is a mixture. It corrupted timings on two independent
-batches, once reporting a **10.276 s calibration as 458.995 s — 44.67×**.
-Truncate or re-path before every write, and note concurrent load on the
-machine as a confound to state rather than to absorb. *(Measured: archive
-screening campaign R3, the (La,Sr)FeO₃ series among two affected batches;
-`history/events.py` opens with mode `"a"` on current main.)*
+**9c.13 Read a re-used event log per run: `rietx events <log>`.** `EventStream`
+opens its file in **append mode**, so re-running a batch into the same path adds
+a second run to the file. Since event schema 3 each opened stream writes a run
+header first and `rietx events` (or `rietx.history.aggregate.summarize_events`)
+reports every run apart. A log written before that has no header: it reads as
+one run, and any duration derived from it mixes the runs. That once reported a
+**10.276 s calibration as 458.995 s — 44.67×**. For such a log, or a reader of
+your own, re-path per run, and note concurrent load on the machine as a
+confound to state rather than to absorb. *(Measured: archive screening campaign
+R3, the (La,Sr)FeO₃ series among two affected batches.)*
 
 **9c.14 Pilot the model on a dozen patterns before multiplying it by N.** The
 dominant failure at scale is not a bad fit but a *good* fit to a wrong model,
@@ -260,7 +276,8 @@ list, and the reader tells the runs apart by start time alone. `label=` is on
 every verb that records a run (`fit`, `run_stage`, `refine`,
 `refine_sequential`, `Project.fit`) and costs one keyword at the call. Pass the
 candidate, the phase, the specimen: the fact that makes this fit the one you
-will want to reopen. It is telemetry, so it changes no number the fit produces
+will want to reopen. Put the job first, `screen-1/zincite`, so
+`rietx runs --label 'screen-1/*'` gathers the job (9c.5). It is telemetry, so it changes no number the fit produces
 and appears in no result. On a chain `label=` names the job while `labels=`
 names the patterns, and the list shows the pattern. *(Hypothesis: the limit it
 removes is measured, WP-1424 having made the rows tell apart by start second
@@ -269,3 +286,38 @@ has yet run with labels on, so whether a named list is read faster than a
 timestamped one is undecided. What would decide it: a batch operator asked to
 reopen a named candidate from the watcher list, against the same task on a
 timestamped one.)*
+
+**9c.33 Run separate fits side by side in processes, never threads, and
+leave each process's kernel pool at its default.** A fit's per-pattern work is
+short python stretches between short numpy and kernel calls, so threads queue
+on the GIL rather than sharing the cores: four threads ran a joint fit's
+per-pattern Jacobians at **0.49×** the speed of one, and holding BLAS and the
+kernel pool to one thread each left that unchanged. One process per fit is the
+parallel unit. Set the `*_NUM_THREADS` variables in each process (9c.31), and do not set
+`RIETX_COMPILED_THREADS=1`: the kernel pool, `min(8, cores)` threads by
+default, splits only a call large enough to repay it. A screen of 26 cold
+fits on 10 worker processes and 10 cores ran
+**1.9-2.8×** slower with the pool pinned to one thread, in all four interleaved
+pairs, and 104 such fits ran 2.0× slower in both of two pairs. The screen took six
+patterns (four CPD round-robin single-phase patterns, the GSAS-II fluorapatite
+and 11-BM NAC) and fitted each alone and with each other CPD phase added, every
+cell free. Every fit did the same
+iterations to the same Rwp either way. Most of the gap is the slowest job, which
+the default pool spreads over the cores the finished workers leave idle.
+*(Measured: WP-1325, the per-pattern closures of a 60-pattern joint fit on 4
+CPUs; WP-1464, the screen above on an arm64 Mac at load 9-84 from other work.
+Hypothesis: whole fits behave the same on threads, not timed; and on a machine
+the screen has to itself, the summed job time, 1.17× in the one pair run at
+load 9-13, bounds the gap when every worker stays busy.)*
+
+**9c.34 A screening batch runs without a closing stage, the default since
+1.13; ask for one on the fits you report, with `plan.closing_window_tol =
+CLOSING_WINDOW_TOL` (1e-3, from `rietx.schemas.plan`).** It refines
+everything again on windows dropping 1e-3 of each peak, at **1.2-1.9×** the
+fit. Without it, answers land 0.16-2.0 esd from the closing one and can
+depend on the start values. Refit with it on the units a screen keeps and
+those near its cut, which a shift that size can carry across it, and say
+which setting each number came from: `result.stages[-1].name == "closing"`
+when it ran. *(Measured: WP-2222 on 11-BM NAC, CPD cpd-1a and cpd-2 and the
+bench's simulated trigger case, one fit each; WP-2002 on SRM 660c LaB6 and the
+GSAS-II fluorapatite; no batch has timed it.)*

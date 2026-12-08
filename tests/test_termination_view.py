@@ -84,12 +84,19 @@ def test_str_result_diagnostics_line_present_even_at_zero():
 
 
 def test_str_result_names_every_diagnostic_by_substring():
+    """No deliverable, so an error prints in full and every other row as one
+    line naming its code (WP-2037); the reading rule closes the section."""
+    from rietx.schemas.results import DIAGNOSTICS_READING_RULE
+
     _ref, result = _fit()
     assert result.diagnostics, "fixture stopped producing any — pick another"
     text = str(result)
     for d in result.diagnostics:
-        assert f"{d.level.upper()} {d.code}: " in text
-        assert d.message in text
+        if d.level == "error":
+            assert f"{d.level}[{d.code}]: {d.message}" in text
+        else:
+            assert f"\n    {d.code}" in text and d.message not in text
+    assert f"    {DIAGNOSTICS_READING_RULE}\n" in text
 
 
 def test_str_result_ends_with_provenance_then_agreement():
@@ -117,7 +124,7 @@ def test_summary_default_prints_the_three_stop_conditions_only():
     ref, _result = _fit()
     text = ref.summary()
     assert "diagnostics:" in text
-    assert "layer0/1:" in text
+    assert "  report:" in text
     assert _next_line(text)
     assert "deliverable:" not in text
 
@@ -127,7 +134,7 @@ def test_summary_the_three_stop_condition_lines_survive_zero_diagnostics():
     assert not result.diagnostics
     text = ref.summary()
     assert "diagnostics: none" in text
-    assert "layer0/1:" in text
+    assert "  report:" in text
     assert _next_line(text)
 
 
@@ -225,6 +232,44 @@ def test_summary_refuses_a_plan_beside_a_report():
         ref.summary(plan=rx.RefinementPlan.mccusker_default(), report=report)
 
 
+def test_summary_leaves_the_result_as_it_found_it(tmp_path):
+    """The evidence behind the ``Refinement.summary`` seat's answer-invariant
+    rows in ``rietx._audit``: every option of the view reads a finished fit
+    and moves nothing in it.  The one field it writes is the report's
+    declared cross-document write, ``Statistics.identifiability_clause``
+    (WP-1108), a sentence and no fitted number."""
+    def answer(res):
+        return res.model_dump(mode="json", exclude={"statistics": {"identifiability_clause"}})
+
+    ref, result = _fit()
+    before = answer(result)
+    # any code will do for the override; the fit need raise no warning
+    first = next((d.code for d in result.diagnostics), "FLOOR_HIT")
+    ref.summary(deliverable="qpa", plot=str(tmp_path / "fit.png"),
+                plan=rx.RefinementPlan.mccusker_default(), levels={first: "deny"})
+    ref.summary(report=ref.report())
+    assert answer(ref.result_) == before
+
+
+def test_summary_levels_denies_a_warning_and_says_who_set_it():
+    """WP-2037 clause 4: a caller's ``deny`` prints a warning in full as an
+    error, and the header says the caller set it."""
+    ref, result = _fit()
+    warned = [d.code for d in result.diagnostics if d.level == "warning"]
+    assert warned, "the fixture fit must raise a warning for deny to act on"
+    first = warned[0]
+    text = ref.summary(levels={first: "deny"})
+    assert f"error[{first}]" in text
+    assert "1 set by levels=" in text
+
+
+def test_summary_levels_refuses_an_unknown_code_before_building_the_report(monkeypatch):
+    ref, _result = _fit()
+    monkeypatch.setattr(ref, "report", lambda **_: pytest.fail("the report was built"))
+    with pytest.raises(ValueError, match="unknown diagnostic code"):
+        ref.summary(levels={"FLOOR_HITT": "allow"})
+
+
 def test_summary_protocol_names_the_plan_and_held_reasons():
     ref, _result = _fit()
     text = ref.summary()
@@ -309,47 +354,15 @@ def _series_result(**kw) -> rx.SeriesResult:
 def test_series_deliverable_prints_every_deciding_row():
     text = _series_result().summary(deliverable="series")
     assert "deliverable: series" in text
-    for row in ("ordering artefact:", "persistent findings:",
-                "widths grown with a worsening fit:", "steps:",
+    for row in ("ordering artefact:", "steps:",
                 "phase support:", "2θ-scale anchor:", "precision vs accuracy:",
                 "good enough:"):
         assert row in text, row
 
 
-def test_series_deliverable_quotes_a_width_that_grew_with_the_misfit():
-    """WP-1465: the finding's own message, under its count, never a
-    paraphrase of it."""
-    from rietx.schemas.results import Diagnostic
-
-    growth = Diagnostic(
-        level="warning", code="SEQUENTIAL_WIDTH_GROWTH",
-        where=["phases.0.lor_strain"], value=3.6,
-        message="phases.0.lor_strain grew 3.6× from p0 to p2")
-    text = _series_result(diagnostics=[growth]).summary(deliverable="series")
-    assert "widths grown with a worsening fit: 1" in text
-    assert "phases.0.lor_strain grew 3.6× from p0 to p2" in text
-    assert ("widths grown with a worsening fit: 0"
-            in _series_result().summary(deliverable="series"))
-
-
-def test_a_series_that_predates_the_width_check_says_not_measured():
-    """A series stamped before thresholds 1.9 never ran the check, so its zero
-    would read as "checked, none" — the ordering-artefact row's rule."""
-    from rietx.schemas.common import Provenance
-
-    old = _series_result(provenance=Provenance(
-        package_version="1.5.0", report_thresholds_version="1.8"))
-    text = old.summary(deliverable="series")
-    assert "widths grown with a worsening fit: NOT measured" in text
-    new = _series_result(provenance=Provenance(
-        package_version="1.6.0", report_thresholds_version="1.9"))
-    assert ("widths grown with a worsening fit: 0"
-            in new.summary(deliverable="series"))
-
-
 def test_series_deliverable_says_a_one_way_chain_did_not_measure_ordering():
-    """The absence of a SEQUENTIAL_PATH_DEPENDENT row is not evidence: a
-    forward-only chain never ran the comparison that produces one."""
+    """An empty ``direction_gaps`` is not evidence.  A forward-only chain
+    never ran the comparison that fills it."""
     assert "NOT measured" in _series_result().summary(deliverable="series")
     both = _series_result(direction="both", backward=_series_result())
     assert "measured both ways" in both.summary(deliverable="series")
@@ -357,8 +370,9 @@ def test_series_deliverable_says_a_one_way_chain_did_not_measure_ordering():
 
 def test_series_deliverable_will_not_call_a_cancelled_both_run_measured():
     """`direction` is what was asked for, not what ran.  A cancel takes the
-    reverse chain out — never started, or started and never compared — and an
-    empty SEQUENTIAL_PATH_DEPENDENT list then means silence, not agreement."""
+    reverse chain out, never started or started and never compared.  An empty
+    ``direction_gaps`` then means silence, and the row must not read it as
+    agreement."""
     never_started = _series_result(direction="both")
     assert "NOT measured" in never_started.summary(deliverable="series")
 
@@ -373,13 +387,24 @@ def test_series_deliverable_reads_the_comparisons_own_record():
     """WP-1333: a backward pass that *raised* is not a cancel, and the row
     quotes the record's reason rather than guessing one; a comparison that ran
     on less than the series says so beside the count."""
-    raised = _series_result(direction="both", diagnostics=[rx.Diagnostic(
-        level="warning", code="SEQUENTIAL_PATH_CHECK_INCOMPLETE",
-        message="the forward/backward path-dependence comparison did not run: "
-                "the backward chain raised ValueError('x') on pattern 1 (p1)")])
+    message = ("the forward/backward path-dependence comparison did not run: "
+               "the backward chain raised ValueError('x') on pattern 1 (p1)")
+    raised = _series_result(direction="both", backward=_series_result(),
+                            diagnostics=[rx.Diagnostic(
+                                level="warning",
+                                code="SEQUENTIAL_PATH_CHECK_NOT_RUN",
+                                message=message)])
     text = raised.summary(deliverable="series")
     assert "NOT measured" in text and "backward chain raised" in text
     assert "cancelled" not in text
+    # a series stored before WP-2003 split the code carries the same finding
+    # as INCOMPLETE at warning, and reads the same
+    stored = _series_result(direction="both", backward=_series_result(),
+                            diagnostics=[rx.Diagnostic(
+                                level="warning",
+                                code="SEQUENTIAL_PATH_CHECK_INCOMPLETE",
+                                message=message)])
+    assert "backward chain raised" in stored.summary(deliverable="series")
 
     partial = _series_result(
         direction="both", backward=_series_result(),
@@ -392,15 +417,39 @@ def test_series_deliverable_reads_the_comparisons_own_record():
 
 
 def test_series_deliverable_reads_a_steps_verification_state():
-    unverified = _series_result(diagnostics=[rx.Diagnostic(
-        level="info", code="SEQUENTIAL_DISCONTINUITY",
-        where=["phases.0.cell.a"], message="m")])
-    assert "not verified" in unverified.summary(deliverable="series")
+    """The row reads ``SeriesResult.steps`` (WP-2003): a step's
+    ``cold_ratio`` is the verification, and no step is called a jump."""
+    from rietx.schemas.sequential import SeriesStep
 
-    verified = _series_result(diagnostics=[rx.Diagnostic(
-        level="info", code="SEQUENTIAL_DISCONTINUITY",
-        where=["phases.0.cell.a"], message="m", value=0.05)])
-    assert "reproduces 0.05×" in verified.summary(deliverable="series")
+    def step(cold_ratio=None):
+        return SeriesStep(path="phases.0.cell.a", labels=("p1", "p2"),
+                          indices=(1, 2), step=1e-4, size_esd=10.0,
+                          cold_ratio=cold_ratio)
+
+    assert "steps: NOT recorded" in _series_result().summary(deliverable="series")
+    unverified = _series_result(steps=[step()])
+    assert "none re-measured cold" in unverified.summary(deliverable="series")
+    verified = _series_result(steps=[step(0.05)])
+    text = verified.summary(deliverable="series")
+    assert "phases.0.cell.a p1→p2: an independent cold pair reproduces 0.05×" in text
+
+
+def test_series_summary_names_the_largest_step_in_its_trajectory_block():
+    """One line, read off the field's first numbered row, and no diagnostic
+    (WP-2037's mock-up, § 5); a series with no numbered step prints none."""
+    from rietx.schemas.sequential import SeriesStep
+
+    steps = [SeriesStep(path="phases.0.cell.a", labels=("p1", "p2"),
+                        indices=(1, 2), step=1e-4, size_esd=-4.1),
+             SeriesStep(path="phases.0.cell.b", labels=("p0", "p1"),
+                        indices=(0, 1), step=1e-4, size_esd=None)]
+    lines = _series_result(steps=steps).summary().splitlines()
+    k = next(i for i, line in enumerate(lines) if line.startswith("  trajectory"))
+    assert lines[k + 1] == ("    largest step phases.0.cell.a -4.1σ at p1→p2 "
+                            "(series.steps)")
+    assert not any("SEQUENTIAL_" in line for line in lines)
+    bare = _series_result(steps=steps[1:]).summary()
+    assert "largest step" not in bare
 
 
 def test_series_deliverable_refuses_a_per_pattern_purpose_by_name():
@@ -418,3 +467,47 @@ def test_refinement_summary_series_deliverable_points_one_rank_up():
     text = ref.summary(deliverable="series")
     assert "SeriesResult.summary(deliverable='series')" in text
     assert "2θ-scale anchor" in text
+
+
+# ------------------------------------------- parametric coefficients (WP-1325)
+def _coefficients() -> list:
+    """Two terms of one declaration, in user units at T = 750 K: the shape
+    ``MultiHistogramRefinement._build_result`` writes, built by hand because
+    these rows are a projection of the field."""
+    from rietx import ParametricCoefficient
+
+    common = dict(equation="a_T", target="phases.0.cell.a", vary=True,
+                  reference={"T": 750.0})
+    return [
+        ParametricCoefficient(term="1", path="vars.a_T_0", value=4.17531,
+                              esd=1.6e-6, unit="Å", **common),
+        ParametricCoefficient(term="T", path="vars.a_T_1", value=2.0783e-5,
+                              esd=2.1e-9, unit="Å/K", **common),
+    ]
+
+
+def test_str_result_prints_parametric_coefficients_at_the_reference():
+    _ref, result = _fit()
+    assert "parametric coefficients" not in str(result)  # None: none declared
+    text = str(result.model_copy(update={"parametric": _coefficients()}))
+    assert "a_T: phases.0.cell.a at T=750" in text
+    assert "[1] 4.1753100(16) Å" in text
+    assert "[T] " in text and "Å/K" in text
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    assert lines[-2].strip().startswith("provenance:")
+
+
+def test_series_deliverable_says_the_functional_form_was_not_measured():
+    text = _series_result().summary(deliverable="series")
+    assert "functional form: NOT measured" in text
+    assert "parametric=" in text
+
+
+def test_series_summary_prints_a_joint_fits_coefficients_beside_the_trajectory():
+    _ref, result = _fit()
+    joint = result.model_copy(update={"parametric": _coefficients()})
+    text = _series_result().summary(deliverable="series", parametric=joint)
+    assert text.index("trajectory") < text.index("parametric coefficients")
+    assert "functional form: measured jointly (a_T; coefficients above)" in text
+    with pytest.raises(ValueError, match="declared none"):
+        _series_result().summary(parametric=result)

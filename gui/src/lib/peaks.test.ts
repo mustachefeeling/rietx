@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import {
   INTENSITY_UNMEASURED_FLAGS,
   POSITION_ESD_MAX_DEG,
+  absentText,
   caveatTone,
   confidenceTone,
   cellText,
@@ -27,6 +28,8 @@ import {
   intensityScale,
   joinCurves,
   nearestPeak,
+  RELATION_KINDS,
+  searchCoverage,
   type Candidate,
   type GroupCurve,
 } from "./peaks";
@@ -233,6 +236,15 @@ describe("the candidate table's shape", () => {
     expect(fomOf(CANDIDATE, "coverage")).toBeNull();
   });
 
+  it("reads the absent column off the lines screened, with the windowed count", () => {
+    const fitted = CANDIDATE.lebail!;
+    expect(absentText(fitted)).toBe("0/28");
+    const screened = { ...fitted, predicted_but_absent: 6, n_reflections: 87,
+      absent_source: "line_screen" as const, n_lines_screened: 23,
+      predicted_but_absent_uncancellable_in_window: 0 };
+    expect(absentText(screened)).toBe("6/23 lines · 0 in window");
+  });
+
   it("summarises a cell as lengths and angles", () => {
     expect(cellText(CANDIDATE.cell)).toBe("4.7594 4.7594 12.9920 Å · 90.00 90.00 120.00°");
   });
@@ -256,5 +268,31 @@ describe("writing a reflection (WP-1213)", () => {
     expect(formatHkl([1, 0, -4])).toBe("(1 0 −4)");
     expect(formatHkl([12, 0, 10])).toBe("(12 0 10)");
     expect(formatHkl([0, 0, 0])).toBe("(0 0 0)");
+  });
+});
+
+describe("what the search covered (WP-1042, WP-2130)", () => {
+  it("reads the searched systems and the incomplete ones off the result", () => {
+    // FAP's default search as the workshop measured it: trigonal stopped at
+    // the ceiling, the three lower systems never reached
+    const result = {
+      systems_searched: ["cubic", "hexagonal", "trigonal"],
+      search_complete: { cubic: true, hexagonal: true, trigonal: false },
+    };
+    expect(searchCoverage(result)).toEqual({
+      searched: ["cubic", "hexagonal", "trigonal"], incomplete: ["trigonal"] });
+  });
+
+  it("says nothing was searched rather than failing on an empty result", () => {
+    expect(searchCoverage(null)).toEqual({ searched: [], incomplete: [] });
+    expect(searchCoverage({})).toEqual({ searched: [], incomplete: [] });
+  });
+});
+
+describe("the candidate table's relations (WP-2240, the third look)", () => {
+  it("open a corpus entry python wrote, one per relation the table names", () => {
+    for (const kind of RELATION_KINDS) expect(HELP_KEYS).toContain(`cell_relations:${kind}`);
+    expect(HELP_KEYS.filter((k) => k.startsWith("cell_relations:")).length)
+      .toBe(RELATION_KINDS.length);
   });
 });

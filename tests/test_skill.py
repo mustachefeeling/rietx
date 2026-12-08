@@ -116,10 +116,29 @@ def test_every_reference_file_is_within_its_cap(path: Path):
     assert size <= cap, (
         f"{path.name} is {size} B (cap {cap}); "
         + ("the generator renders one signature per public name, so this is "
-           "the public API outgrowing the file: narrow what "
-           "make_api_index.py renders, or split the index."
+           "the public API outgrowing the file: move a task shape's names to "
+           "an api-<shape>.md (make_api_index.py's TECHNIQUES), on the "
+           "criterion tests/skill_caps.py's API_INDEX_MAX_BYTES records."
            if generated else "split it.")
     )
+
+
+def test_no_name_has_an_entry_row_in_two_api_indexes():
+    """A split moves a name; it never copies one.  Two rows for one name are
+    two signatures that a later edit to `SECTIONS` can let drift apart, and
+    the reader routed to either file cannot tell which is current."""
+    seen: dict[str, str] = {}
+    twice = []
+    for path in API_INDEXES:
+        for name in re.findall(r"^- `((?:rx|rietx)\.[A-Za-z0-9_.]+)",
+                               path.read_text(encoding="utf-8"), re.M):
+            # One object, two spellings: `rietx.X` is `rx.X`.
+            name = "rx." + name.split(".", 1)[1]
+            if name in seen:
+                twice.append(f"{name}: {seen[name]} and {path.name}")
+            seen[name] = path.name
+    assert len(seen) > 100, f"only {len(seen)} entry rows found — the regex broke"
+    assert not twice, twice
 
 
 # --- the budgets (#247) -----------------------------------------------------
@@ -388,7 +407,7 @@ def test_every_row_of_an_evidence_tagged_reference_carries_its_tag(path: Path):
 # them either grows with every new phrasing or starts refusing honest tags.
 # Requiring instead that every `Measured` tag opens with `WP-` **or** with the
 # declared corpus gives up on validating repo tags -- which the WP files and
-# `test_every_dotted_name_in_the_api_index_resolves` already cover from the
+# `test_every_dotted_name_in_the_api_indexes_resolves` already cover from the
 # other side -- and spends the whole budget on the private case, which has no
 # other guard.  A per-row marker would make the classification trivial and #239
 # ruled it out, on the ground that declaring once costs no row an edit; that is
@@ -521,14 +540,115 @@ def test_the_corpus_gate_fails_each_broken_shape():
     assert _corpus_problems("x", doc("**A** and **B**.", "A, run 1"))        # ambiguous
 
 
-def test_every_dotted_name_in_the_api_index_resolves():
-    """The API index cannot name something the package does not have."""
-    text = API_INDEX.read_text(encoding="utf-8")
+# --- an evidence tag's WP, read against the index (WP-1907) ---------------
+#
+# A `(Measured: WP-NNNN …)` tag carries no date, so a measurement a later WP
+# overturned reads as current.  The WP it names is the date: that WP must be a
+# row of the index, and when another WP file says it **supersedes** it, the
+# tag must name the superseder too, which is the re-read the row needs.  The
+# grammar is the phrase the WP files already use for an overturned claim
+# ("supersedes WP-1023"), never a "superseded in part" note, which records a
+# finding that *earlier* work had overtaken (`/wp-start` step 5).
+
+WP_DIR = ROOT / "docs" / "wp"
+_ANY_TAG = re.compile(r"\*\((Measured|Hypothesis): (.+?)\)\*", re.S)
+_WP_REF = re.compile(r"WP-(\d{4})\b")
+_SUPERSEDES = re.compile(r"\b[Ss]upersedes WP-(\d{4})\b")
+#: Every file whose tags are read: the generated `api*.md` carry none.
+_TAG_FILES = [SKILL, *(p for p in REFERENCES if p not in API_INDEXES)]
+
+
+def _tagged_wps(text: str) -> list[tuple[str, set[str]]]:
+    """``(tag body, the WPs it names)`` for every evidence tag in ``text``."""
+    return [(" ".join(m.group(2).split()), set(_WP_REF.findall(m.group(2))))
+            for m in _ANY_TAG.finditer(text)]
+
+
+def _index_rows() -> set[str]:
+    index = (WP_DIR / "README.md").read_text(encoding="utf-8")
+    return set(re.findall(r"^\| \[(\d{4})\]\(", index, re.M))
+
+
+def _superseders(texts: dict[str, str]) -> dict[str, set[str]]:
+    """``{superseded WP: the WPs whose files say they supersede it}``."""
+    out: dict[str, set[str]] = {}
+    for number, text in texts.items():
+        for old in _SUPERSEDES.findall(text):
+            if old != number:
+                out.setdefault(old, set()).add(number)
+    return out
+
+
+def _tag_problems(name: str, text: str, index: set[str],
+                  superseders: dict[str, set[str]]) -> list[str]:
+    problems = []
+    for body, wps in _tagged_wps(text):
+        for wp in sorted(wps - index):
+            problems.append(f"{name}: a tag names WP-{wp}, which is not a row of "
+                            f"docs/wp/README.md (renumbered?): {body[:100]!r}")
+        for wp in sorted(wps & superseders.keys()):
+            missing = superseders[wp] - wps
+            if missing:
+                later = ", ".join(f"WP-{n}" for n in sorted(missing))
+                problems.append(
+                    f"{name}: a tag rests on WP-{wp}, which {later} says it "
+                    f"supersedes; re-read the row and name {later} in its tag: "
+                    f"{body[:100]!r}")
+    return problems
+
+
+#: A WP not started (⬜) or stopped (🛑) has overturned nothing yet, so its
+#: "supersedes" is a plan and asks no tag to name it.
+_STATUS = re.compile(r"Status: (\S+)")
+
+
+def _wp_texts() -> dict[str, str]:
+    texts = {p.name[:4]: p.read_text(encoding="utf-8")
+             for p in sorted(WP_DIR.glob("[0-9][0-9][0-9][0-9]-*.md"))}
+    return {n: t for n, t in texts.items()
+            if (m := _STATUS.search(t)) is None or m.group(1) not in ("⬜", "🛑")}
+
+
+def test_the_tag_gate_has_tags_and_a_supersession_to_read():
+    """Collector liveness for both halves: tags naming a WP exist, and the
+    supersession grammar has at least one real instance in the WP files."""
+    named = [wps for p in _TAG_FILES for _, wps in _tagged_wps(p.read_text(encoding="utf-8"))
+             if wps]
+    assert named, "no evidence tag in the skill names a WP; the index check reads nothing"
+    assert _superseders(_wp_texts()), (
+        "no WP file says it 'supersedes WP-NNNN'; the supersession half reads "
+        "nothing, so its grammar has drifted from what the WP files write")
+
+
+@pytest.mark.parametrize("path", _TAG_FILES, ids=lambda p: p.name)
+def test_every_wp_an_evidence_tag_names_is_indexed_and_not_superseded(path: Path):
+    problems = _tag_problems(path.name, path.read_text(encoding="utf-8"),
+                             _index_rows(), _superseders(_wp_texts()))
+    assert not problems, "\n".join(problems)
+
+
+def test_the_tag_gate_fails_each_broken_shape():
+    index, sup = {"1403", "1500"}, {"1403": {"1500"}}
+    assert not _tag_problems("x", "*(Measured: WP-1500 — a run)*", index, sup)
+    assert not _tag_problems("x", "*(Measured: WP-1403, re-read in WP-1500)*", index, sup)
+    assert _tag_problems("x", "*(Measured: WP-1403 — a run)*", index, sup)   # superseded
+    assert _tag_problems("x", "*(Measured: WP-9999 — a run)*", index, sup)   # no such WP
+    assert _superseders({"1500": "This supersedes WP-1403.",
+                         "1403": "Superseded in part, 2026-09-15: WP-1300"}) == {
+        "1403": {"1500"}}
+
+
+@pytest.mark.parametrize("path", API_INDEXES, ids=lambda p: p.name)
+def test_every_dotted_name_in_the_api_indexes_resolves(path: Path):
+    """No API index can name something the package does not have, so a name
+    a split moves out of `api.md` keeps its guard."""
+    text = path.read_text(encoding="utf-8")
     names = {m.rstrip(".") for m in DOTTED.findall(text)}
-    assert len(names) > 60, f"only {len(names)} names found — the regex broke"
+    floor = 60 if path == API_INDEX else 0
+    assert len(names) > floor, f"{path.name}: only {len(names)} names found — the regex broke"
     for name in sorted(names):
         dotted = name if name.startswith("rietx.") else "rietx." + name[len("rx."):]
-        resolve_dotted(dotted, API_INDEX.name)
+        resolve_dotted(dotted, path.name)
 
 
 def _generator():
@@ -539,6 +659,54 @@ def _generator():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_every_technique_field_is_a_field_and_deferred():
+    """`make_api_index.TECHNIQUE_FIELDS` keeps a technique's fields out of
+    `api.md` (WP-1805).  Each name must be a live field of its model, or a
+    rename leaves a dead skip behind, and each must be deferred from the
+    manual too, since nothing documents it until its technique index lands,
+    unless the manual already names it (`Phase.distortion_modes`, which the
+    reference documents while `api-magnetic.md` carries its verb): the
+    partition test then holds it, and deferring it as well would grow the
+    bucket past its ceiling for a name that is documented."""
+    import rietx as rx
+
+    deferred = set((ROOT / "tests" / "api_surface_deferred.txt")
+                   .read_text(encoding="utf-8").split())
+    skips = _generator().TECHNIQUE_FIELDS
+    assert skips
+    for dotted, names in skips.items():
+        cls = getattr(rx, dotted[len("rx."):])
+        for name in names:
+            assert name in cls.model_fields, (dotted, name)
+            dotted_name = f"{cls.__name__}.{name}"
+            assert dotted_name in deferred or any(
+                dotted_name in md.read_text(encoding="utf-8")
+                for md in (ROOT / "docs" / "docs" / "reference").glob("*.md")
+            ), (dotted, name)
+            assert f"`{name}:" not in API_INDEX.read_text(encoding="utf-8").split(
+                f"- `{dotted}`")[1].split("\n- ")[0], (dotted, name)
+
+
+def test_every_technique_member_is_a_deferred_name():
+    """`make_api_index.TECHNIQUE_MEMBERS` elides a technique's union members
+    from `api.md` (WP-1809); each must be a live export and deferred from the
+    manual (deferred, or documented in a Part 1 chapter once the deferred
+    ceiling is full), and absent from the rendered index."""
+    import rietx as rx
+    from tests.test_manual_api import documented_names
+
+    deferred = set((ROOT / "tests" / "api_surface_deferred.txt")
+                   .read_text(encoding="utf-8").split())
+    documented = documented_names()
+    members = _generator().TECHNIQUE_MEMBERS
+    assert members
+    text = API_INDEX.read_text(encoding="utf-8")
+    for name in members:
+        assert hasattr(rx, name), name
+        assert name in deferred or name in documented, name
+        assert name not in text, name
 
 
 def test_the_api_indexes_are_what_the_generator_renders():
@@ -669,8 +837,25 @@ def _assigned_on_self(cls: type, name: str) -> bool:
     return re.search(rf"self\.{re.escape(name)}\s*[:=]", source) is not None
 
 
+def _union_arms(obj: object, step: str) -> list[type]:
+    """The rietx classes a pydantic field's union annotation admits, in
+    declaration order — more than one only for a discriminated union such as
+    ``Instrument.source``, where a name is real if *any* arm carries it."""
+    import typing
+
+    fields = getattr(obj, "model_fields", None) or {} if isinstance(obj, type) else {}
+    if step not in fields:
+        return []
+    return [a for a in typing.get_args(fields[step].annotation)
+            if isinstance(a, type) and a.__module__.startswith("rietx")]
+
+
 def _first_missing_step(obj: object, steps: list[str]) -> str | None:
-    for step in steps:
+    for i, step in enumerate(steps):
+        arms = _union_arms(obj, step)
+        if len(arms) > 1:
+            rest = [_first_missing_step(arm, steps[i + 1:]) for arm in arms]
+            return None if any(m is None for m in rest) else rest[0]
         ok, nxt = attr_step(obj, step)
         if ok:
             obj = nxt
@@ -709,9 +894,10 @@ def test_every_dotted_name_in_an_authored_file_resolves(path: Path):
         "them to what the type carries now, or delete the claim")
 
 
-#: ```StageResult` carries no `rwp` `` — the one negative claim the tree makes
+#: ```SeriesEntry` carries no `stages` `` — the one negative claim the tree makes
 #: about a field, and the kind a walk cannot see: nothing resolves, so a field
-#: added later falsifies it silently (WP-1334 proposes exactly that one).  This
+#: added later falsifies it silently (WP-1334 added ``StageResult.rwp`` and
+#: falsified the claim this pin was written for).  This
 #: is a phrasing, not a grammar, so a claim worded another way is unpinned.
 NEGATIVE_FIELD_CLAIM = re.compile(r"`([A-Z][A-Za-z0-9_]*)` (?:carries|has) no `([a-z_][a-z0-9_]*)`")
 
@@ -758,8 +944,8 @@ def test_the_dotted_walk_visits_the_tree_and_fails_a_broken_name():
 # GFM splits a table row on every unescaped `|`, code spans included, so
 # `scale × |F|² × profile` in a cell opens a span the cell never closes and
 # the backticks print literally.  The manual's HTML scan caught that one only
-# because `using/skill.md` includes the body whole; no reference file reaches
-# that build.  So the check runs on the Markdown: split each table row where
+# because the old tree's `using/skill.md` included the body whole; the manual
+# renders neither the body nor a reference file now.  So the check runs on the Markdown: split each table row where
 # GFM does, and require every code span to close inside its own cell.
 
 _UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
@@ -848,6 +1034,52 @@ def test_the_body_carries_the_judgement_core():
                    "## 10."):
         assert anchor in text, f"the body no longer carries {anchor}"
     assert "stop condition" in text.lower()
+
+
+# § 10's block is the one an agent copies, so `examples/skill_worked_default.py`
+# runs it (`tests/test_examples.py`).  The body cannot `{literalinclude}` the
+# script, because an agent reads SKILL.md raw, so the two are two copies and
+# this holds them equal.  Each side drops only the lines naming its files.
+WORKED_DEFAULT = ROOT / "examples" / "skill_worked_default.py"
+_WORKED_DEFAULT_FENCE = re.compile(r"^## 10\..*?^```python\n(.*?)^```", re.S | re.M)
+
+
+def _body_worked_default(text: str) -> list[str]:
+    block = _WORKED_DEFAULT_FENCE.search(text)
+    assert block, "SKILL.md has no ```python fence under its § 10 heading"
+    return [line for line in block.group(1).splitlines()
+            if not line.startswith("PATTERN, CIF =")]
+
+
+def _example_worked_default(text: str) -> list[str]:
+    lines = text.splitlines()
+    return [line for line in lines[lines.index("import numpy as np"):]
+            if not line.startswith(("DATA =", "PATTERN, CIF ="))]
+
+
+def _worked_default_drift(body: str, example: str) -> list[str]:
+    a, b = _body_worked_default(body), _example_worked_default(example)
+    return [f"line {n}: body {x!r} / example {y!r}"
+            for n, (x, y) in enumerate(zip(a, b), 1) if x != y] + (
+        [f"body has {len(a)} lines, example {len(b)}"] if len(a) != len(b) else [])
+
+
+def test_the_worked_default_is_the_example_that_runs():
+    drift = _worked_default_drift(SKILL.read_text(encoding="utf-8"),
+                                  WORKED_DEFAULT.read_text(encoding="utf-8"))
+    assert not drift, (
+        "SKILL.md § 10 and examples/skill_worked_default.py have drifted apart: "
+        f"{drift[:5]}. Edit both in the same change: the body is what an agent "
+        "copies, the example is what tests/test_examples.py runs")
+
+
+def test_the_worked_default_check_catches_the_drift_it_was_written_for():
+    body = SKILL.read_text(encoding="utf-8")
+    example = WORKED_DEFAULT.read_text(encoding="utf-8")
+    assert not _worked_default_drift(body, example)
+    assert _worked_default_drift(body, example.replace("[:12]", "[:10]"))
+    assert _worked_default_drift(body, example + "print(result.statistics)\n")
+    assert _worked_default_drift(body.replace("import rietx as rx\n", ""), example)
 
 
 def test_the_api_index_resolves_through_a_field_hop():
@@ -1002,7 +1234,7 @@ def test_the_verb_exclusions_are_live_and_reasoned():
 #: share, so its codes fire from either and carry neither suffix.
 FOREIGN_FILE_PREFIXES = ("RECIPE_", "TOPAS_", "FULLPROF_", "GSAS_PRM_",
                           "GSAS_EXP_", "GSAS_FIELD_", "GSAS2_GPX_",
-                          "GSAS2_INSTPRM_", "GSAS2_CIF_")
+                          "GSAS2_INSTPRM_", "GSAS2_CIF_", "GSAS_IPARM_")
 
 _CODE_ROW = re.compile(r"^\| `([A-Z][A-Z0-9_]+)`")
 

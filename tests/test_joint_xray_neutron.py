@@ -191,6 +191,12 @@ def test_a_mixed_joint_fit_runs_at_all():
     kinds = [i.source.kind for i in ref.fitted_instruments]
     assert kinds == ["xray_cw", "neutron_cw"], (
         f"the two histograms did not keep their own radiation: {kinds}")
+    # No background value is pinned.  The data are flat at 1, and the
+    # profile_w stage broadens the peaks until the phase stands in for the
+    # background, so its scale reads as measured and the closing stage frees
+    # every column on a fit with no peaks.  Where the background lands is
+    # then where the solver stops: 1.0 on macOS arm64, 2931 on Linux x86-64
+    # (WP-2003 sixth session; the defect is the WP's to fix).
 
     # `HistogramResult` carries no instrument, so the radiation each histogram
     # was fitted under is not readable from the result at all -- only from the
@@ -262,10 +268,20 @@ def test_each_histogram_scatters_off_its_own_amplitude():
 
 
 # ------------------------------------------------------- the audit table ---
+#: Source kinds an ``Instrument`` can carry that no fit takes in this build: a
+#: time-of-flight bank is read and never refined (issue #193's first cut), so
+#: there is no joint fit for the table to probe.  Held to that by
+#: :func:`test_a_kind_left_out_of_the_table_is_one_no_fit_takes`, which fails
+#: the day a fit accepts it, and the kind then needs its line below.
+NOT_REFINED_KINDS = {"neutron_tof"}
+
+
 def _source_kinds() -> set[str]:
-    """Every radiation an ``Instrument`` can carry, read off its union."""
+    """Every radiation an ``Instrument`` can carry and a fit takes, read off
+    its union."""
     union = rx.Instrument.model_fields["source"].annotation
-    return {arm.model_fields["kind"].default for arm in typing.get_args(union)}
+    return ({arm.model_fields["kind"].default for arm in typing.get_args(union)}
+            - NOT_REFINED_KINDS)
 
 
 #: One instrument per source kind, each declaring a capillary so the
@@ -429,6 +445,17 @@ def test_every_row_answers_for_every_source_kind():
         assert set(row.expect) == kinds, row.name
 
 
+def test_a_kind_left_out_of_the_table_is_one_no_fit_takes():
+    """``NOT_REFINED_KINDS`` is an exemption only while it is true: a joint
+    fit refuses a bank by name, so the table has nothing to ask it yet."""
+    assert NOT_REFINED_KINDS == {"neutron_tof"}
+    with pytest.raises(ValueError, match="time-of-flight"):
+        rx.MultiHistogramRefinement(
+            rx.Structure(phases=[corundum()]),
+            [INSTRUMENT_FOR_KIND["xray_cw"](),
+             rx.Instrument.tof_neutron_bank(5000.0, two_theta_bank_deg=90.0)])
+
+
 def test_the_magnetic_row_is_the_forward_models_own_dispatch():
     """The row's column is ``MAGNETIC_SOURCE_KINDS``, not a second copy of it."""
     row = next(r for r in RADIATION_KEYED if r.name.startswith("magnetic"))
@@ -518,7 +545,7 @@ def test_the_structure_is_shared_and_the_instruments_are_not():
     xd, nd = _flat(20.0, 80.0), _flat(20.0, 80.0)
     ref = rx.MultiHistogramRefinement(rx.Structure(phases=[corundum()]),
                                       [_xray(), _neutron()])
-    ref.fit([xd, nd], plan="profile_only")
+    result = ref.fit([xd, nd], plan="profile_only")
     assert ref.n_histograms == 2
 
     cells = [s.phases[0].cell.a.value for s in ref.fitted_structures]
@@ -526,10 +553,15 @@ def test_the_structure_is_shared_and_the_instruments_are_not():
         "the shared cell differs between histograms — the structure is not "
         "shared")
 
-    ws = [i.profile.w.value for i in ref.fitted_instruments]
-    assert ws[0] != ws[1], (
-        "both histograms carry the same profile width; the instruments are "
+    # On flat data every width ends on its floor (WP-1938), so the two values
+    # agree and cannot tell two instruments from one.  The columns can.  Flat
+    # data shows no phase, so each width is held at the answer (WP-2049) and
+    # its column is named in the hold's record rather than among the results.
+    paths = {p.path for p in result.parameters} | set(result.stages[-1].held)
+    assert {f"hist.{h}.instrument.profile.w" for h in (0, 1)} <= paths, (
+        "the profile width is not a column per histogram; the instruments are "
         "supposed to be per-histogram")
+    assert "instrument.profile.w" not in paths
 
 
 # ----------------------------------------------- the weighting, measured ---

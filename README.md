@@ -12,8 +12,7 @@
 ## Installation
 
 ```sh
-pip install rietx            # Python >= 3.11; numpy/scipy core, compiled kernels on
-pip install "rietx[viz]"     # + matplotlib figures
+pip install rietx            # Python >= 3.11; numpy/scipy core, compiled kernels, matplotlib figures
 ```
 
 ## Example refinement
@@ -43,51 +42,64 @@ result.plot(path="fit.png")                          # obs/calc/diff/ticks
 Output of the full script (trimmed at the `…`):
 
 ```text
-Le Bail:  status=converged  Rwp=0.1435  GoF=5.44  a=10.251214 A
-Rietveld: status=converged  Rwp=0.0933  GoF=3.54
-          a = 10.251216 +/- 0.000040 A (COD reference 10.257(1); high-accuracy powder ~10.2497-10.2506)
-          [warning] BOUND_HIT: phases.1.atoms.0.biso refined to its bound (ρ=+0.187, …)
-          [info] CAPILLARY_OFFSET_UNAVAILABLE: this capillary geometry declares no goniometer radius, …
+Le Bail:  status=converged  Rwp=0.1436  GoF=5.44  a=10.251213 A
+Rietveld: status=converged  Rwp=0.0930  GoF=3.53
+          a = 10.251216 +/- 0.000039 A (COD reference 10.257(1); high-accuracy powder ~10.2497-10.2506)
+          warning[FLOOR_HIT]: phases.1.atoms.0.biso refined to its floor (ρ=+0.188).
+          info[CAPILLARY_OFFSET_UNAVAILABLE]: This capillary geometry declares no goniometer radius, …
 
-FitReport: Rwp=0.0933 GoF=3.54; 53 regions, top 15 shown (74% of χ²); 53 unmatched observed peak(s); …
-  region  14.22- 14.54 deg  localRwp=0.154  chi2share=13.6%  max|d/sig|=49.5
+FitReport: 53 misfit regions. The top 15 carry 74% of χ² and the other 38 carry 15%.
+  region  14.22- 14.54 deg  localRwp=0.154  chi2share=13.7%  max|d/sig|=49.6
   …
 
 Refinement history (every stage is a restorable checkpoint):
-t5544a638  13 nodes  data=11BM_NAC.fxye
+t5544a638  15 nodes  data=11BM_NAC.fxye
  n0000  root                   —
-└─  n0001  stage:bkg              Rwp 3.1772
-   …
-                                 └─ *n0012  stage:biso             Rwp 0.0933
+ n0001  stage:bkg              Rwp 3.1796
+ …
+*n0014  stage:closing          Rwp 0.0930
 ```
 
 ## Current features
 
 - Multi-phase Rietveld, Le Bail and Pawley
-- X-ray and constant-wavelength [neutron](https://rietx.org/using/data.html#a-neutron-source) data
-- Preset [staged plans](https://rietx.org/using/concepts.html#refinement-plans)
-- Extensively documented [forward model](https://rietx.org/forward-model.html)
-- [Multiple solvers](https://rietx.org/estimation.html#solvers)
-- Optional [JAX & torch differentiable backends](https://rietx.org/using/install.html#optional-extras) 
-- [Readers](https://rietx.org/using/files.html) for many standard formats including
+- X-ray and constant-wavelength [neutron](https://rietx.org/docs/stable/reference/instrument.html#neutron-source) data
+- [Magnetic refinement](https://rietx.org/docs/stable/reference/magnetic.html) (in progress)
+- [Joint refinement](https://rietx.org/docs/stable/reference/joint.html) of several patterns
+- Preset [staged plans](https://rietx.org/docs/stable/reference/plans.html)
+- Extensively documented [forward model](https://rietx.org/docs/stable/theory/forward-model.html)
+- [Corrections](https://rietx.org/docs/stable/theory/corrections.html): axial divergence, displacement and
+  transparency, absorption, preferred orientation, anisotropic displacement and strain,
+  anomalous dispersion
+- [Constraints and restraints](https://rietx.org/docs/stable/reference/parameter-table.html#ties)
+- [Quantitative phase analysis](https://rietx.org/docs/stable/reference/qpa.html)
+- [Multiple solvers](https://rietx.org/docs/stable/theory/estimation.html)
+- Optional [JAX & torch differentiable backends](https://rietx.org/docs/stable/start/install.html#optional-extras) 
+- [Readers](https://rietx.org/docs/stable/reference/pattern-files.html) for many standard formats including
   `.xy`/`.xye`, GSAS raw, pdCIF, `.chi`, Rigaku `.ras`/`.rasx`, Bruker
   `.uxd`/`.brml`/`.raw`, PANalytical `.xrdml`/`.udf` and Philips `.rd`/`.sd`
-- [Another program's refinement, read in](https://rietx.org/using/files.html#refinement-files-another-program-wrote):
+- [Another program's refinement, read in](https://rietx.org/docs/stable/reference/foreign-models.html):
   `read_project_model` opens a TOPAS `.inp` or a FullProf `.pcr` by content,
   refine flags included
-- The [`FitReport`](https://rietx.org/using/report.html), an output bundle designed for agentic consumption. 
-- A git-style branchable [refinement history](https://rietx.org/using/history.html)
-- [Sequential refinements](https://rietx.org/using/series.html)
-- [Indexing](https://rietx.org/using/indexing.html), and
-  [peaks fitted on their own](https://rietx.org/using/indexing.html#fitting-peaks-you-name)
+- [Writers](https://rietx.org/docs/stable/reference/foreign-writers.html) for TOPAS, FullProf, GSAS and GSAS-II files
+- The [`FitReport`](https://rietx.org/docs/stable/reference/report.html), an output bundle designed for agentic consumption. 
+- A git-style branchable [refinement history](https://rietx.org/docs/stable/reference/history.html)
+- [Sequential refinements](https://rietx.org/docs/stable/reference/series.html)
+- [Indexing](https://rietx.org/docs/stable/reference/indexing.html), and
+  [peaks fitted on their own](https://rietx.org/docs/stable/reference/peaks.html)
   at positions you name, with no structure at all
-- [Declared extra peaks and humps](https://rietx.org/using/model.html#declared-extra-peaks):
+- [Declared extra peaks and humps](https://rietx.org/docs/stable/reference/instrument.html#extra-components):
   a sample holder or an unidentified line stays in the fit instead of being
   excluded along with the sample peaks underneath it
-- [Extensive agentic surface](https://rietx.org/using/agents.html)
-- [PowderLine recipe interchange](https://rietx.org/using/recipe.html): read a
+- [Extensive agentic surface](https://rietx.org/docs/stable/reference/agents.html)
+- [PowderLine recipe interchange](https://rietx.org/docs/stable/reference/recipe.html): read a
   pipeline's recipe, write its four tables back
-- [GUI mode](https://rietx.org/using/gui-quickstart.html) `rietx gui`
+- [GUI mode](https://rietx.org/docs/stable/start/gui-quickstart.html) `rietx gui`
+- [Live run viewer](https://rietx.org/docs/stable/reference/cli.html#rietx-watch) `rietx watch`
+- [Settings comparison](https://rietx.org/docs/stable/reference/cli.html#rietx-compare) `rietx compare`
+- [Structure figures](https://rietx.org/docs/stable/reference/figures.html) `rx.viz.render_structure`
+- [Jupyter display](https://rietx.org/docs/stable/reference/result.html#objects-in-a-notebook-or-a-terminal)
+  and [tutorial notebooks](https://github.com/yue-here/rietx/tree/main/examples/tutorials)
 
 ## Validation
 
@@ -95,7 +107,7 @@ Validation suites are run in CI against real data. Details here: [docs/VALIDATIO
 
 ## Documentation
 
-- HTML manual: https://rietx.org/manual.html (https://rietx.org/ is the project page)
+- HTML manual: https://rietx.org/docs/ (https://rietx.org/ is the project page)
 - Driving instructions for agents: the [agent skill](https://rietx.org/skill/rietx/SKILL.md)
   (`rietx skill --install` puts it where your harness looks)
 
@@ -104,7 +116,7 @@ Validation suites are run in CI against real data. Details here: [docs/VALIDATIO
 ```sh
 git clone https://github.com/yue-here/rietx && cd rietx
 uv venv --python 3.12 && uv pip install -e ".[dev]"
-.venv/bin/python -m pytest -n auto --dist loadgroup -m "not slow"   # ~1-3 min
+.venv/bin/python -m pytest -n auto --dist loadgroup -m "not slow"   # ~3-5 min
 .venv/bin/python -m pytest -n auto --dist loadgroup                 # + real-data acceptance, ~15-30 min
 .venv/bin/python -m ruff check src tests examples
 ```
@@ -117,7 +129,7 @@ contributor is an agent.
 ## License and credits
 
 MIT. Algorithms are independently implemented from the published literature, with sources cited in the manual. A full list of sources is also provided in
-[ATTRIBUTION.md](https://github.com/yue-here/rietx/blob/main/ATTRIBUTION.md).
+[ATTRIBUTION.md](https://github.com/yue-here/rietx/blob/main/ATTRIBUTION.md),
 and test-data provenance is listed in
 [tests/data/README.md](https://github.com/yue-here/rietx/blob/main/tests/data/README.md).
 CIF and symmetry handling uses

@@ -1,7 +1,7 @@
 """The parameter table as data: one row per refinable scalar.
 
 ``params.vector.Entry`` is the ground truth of what a parameter *is* — path,
-value, vary flag, bounds, transform, affine tie, locked flag — but it is a
+value, vary flag, bounds, affine tie, locked flag — but it is a
 dataclass inside the optimiser's translation layer, and the hot loop is
 deliberately free of pydantic.  :class:`ParameterRow` is its serializable twin
 for the cold paths: a listing for a caller (``Refinement.parameters()``), a GUI
@@ -22,7 +22,9 @@ reasons make a row un-refinable and they are distinguishable on purpose:
 * ``mode_fixed`` — refinable in principle, but force-fixed by the intensity
   mode currently in force;
 * ``held`` — the caller declared it does not move, with ``Refinement.hold``
-  (WP-1435).  The only one a caller both created and can lift;
+  (WP-1435), or through ``Phase.floating_origin``, which holds one
+  coordinate per floating-origin direction (WP-1912; ``origin_axis`` says
+  which).  The only one a caller both created and can lift;
 * ``needs_held_cell`` — a wavelength this histogram's free cell makes
   degenerate.  The only *dynamic* one: another parameter's state decides it.
 
@@ -35,13 +37,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from .common import Base, TransformKind
+from .common import Base
 
 
 class TieSpec(Base):
-    """Serializable form of ``params.vector.AffineTie``: value = Σ c·src + k.
+    """The JSON form of ``params.vector.AffineTie``, value = Σ c·src + k.
 
     :attr:`user` separates the two populations that share this shape.  A
     **symmetry** tie is derived: ``ParameterTable`` rebuilds it from the space
@@ -51,11 +53,41 @@ class TieSpec(Base):
     back with ``untie``.  Both hold a row the same way, so ``held_because``
     reads the same for either; the flag is what lets a client tell a row it may
     release from one it may not, without having to try.
+
+    :attr:`expression` is the third form (WP-2118): a user tie declared as a
+    formula, ``Refinement.tie(path, expression="B0 * debye(thD / 300)")``.
+    Its text is the whole tie, so :attr:`terms` stays empty and :attr:`const`
+    at zero, and the names it reads are named variables (``vars.<name>``).
+    ``None`` on every linear tie, symmetry or user, and on every tie stored
+    before schema 0.61.  One writer, ``Refinement.tie``; a formula always runs
+    as a formula, even when it is linear, so a linear tie is never stored as
+    text (the maintainer's ruling of 2026-11-07).
     """
 
     terms: list[tuple[str, float]] = Field(default_factory=list)
     const: float = 0.0
     user: bool = False
+    expression: str | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "TieSpec":
+        """Refuse a stored tie that is a formula and a linear tie at once.
+
+        ``Refinement.tie(path, expression=...)`` writes the text alone, so a
+        document carrying ``expression`` beside ``terms`` (or beside a nonzero
+        ``const``) was written by something else, and either reading would
+        drop half of what it says.  The maintainer's ruling of 2026-11-07.
+        """
+        if self.expression is not None:
+            if self.terms:
+                raise ValueError(
+                    "a tie carries both 'expression' and 'terms'; a formula tie's "
+                    "text is the whole tie, so store one or the other")
+            if self.const:
+                raise ValueError(
+                    "a tie carries both 'expression' and a nonzero 'const'; a "
+                    "formula tie's text is the whole tie, so store one or the other")
+        return self
 
     @classmethod
     def _from_tie(cls, tie: Any, *, user: bool = False) -> "TieSpec":
@@ -73,11 +105,23 @@ class TieSpec(Base):
 
     @property
     def sources(self) -> list[str]:
-        """The paths this value follows — what to edit instead of this row."""
+        """The paths this value follows — what to edit instead of this row.
+
+        For a formula, the variables it reads, first use first.
+        """
+        if self.expression is not None:
+            from ..params.expression import Expression
+            from ..params.vector import VAR_PREFIX
+            return [f"{VAR_PREFIX}{n}" for n in Expression(self.expression).names]
         return [p for p, _ in self.terms]
 
     def describe(self) -> str:
-        """Human-readable right-hand side, e.g. ``0.1993 + 1·phases.0.atoms.1.dof.0``."""
+        """Human-readable right-hand side, e.g. ``0.1993 + 1·phases.0.atoms.1.dof.0``.
+
+        A formula reads as the text it was declared with.
+        """
+        if self.expression is not None:
+            return self.expression
         parts = [f"{c:g}·{p}" for p, c in self.terms]
         if self.const or not parts:
             parts.insert(0, f"{self.const:g}")
@@ -85,7 +129,7 @@ class TieSpec(Base):
 
 
 class ParameterRow(Base):
-    """One row of the parameter table — the mirror of ``params.vector.Entry``.
+    """One row of the parameter table, mirroring ``params.vector.Entry``.
 
     ``.value``/``.esd`` are the numbers; the whole table, held rows included,
     comes from ``Refinement.parameters()``, never from re-deriving one here.
@@ -104,7 +148,7 @@ class ParameterRow(Base):
         "what is this worth, and how well is it known".
     ``mode_fixed``
         ``True`` when ``lebail``/``pawley`` mode force-fixes this path (every
-        ``.atoms.`` path, the phase scale, the emission-line weights — see
+        ``.atoms.`` path, the phase scale, a texture coefficient — see
         ``Refinement._run_stage``).  It is not ``locked``: nothing about the
         parameter is structurally fixed, and switching back to ``rietveld``
         frees it again.  The distinction matters most for a Le Bail-only phase,
@@ -117,7 +161,6 @@ class ParameterRow(Base):
     vary: bool = False
     lo: float = float("-inf")
     hi: float = float("inf")
-    transform: TransformKind = "identity"
     tie: TieSpec | None = None
     locked: bool = False
     #: The caller declared that this parameter does not move (WP-1435),
@@ -143,6 +186,20 @@ class ParameterRow(Base):
     #: be false while ``held_because`` said nothing (the defaulted-``False``
     #: failure WP-1076 removes).
     needs_held_cell: bool = False
+    #: The rigid body whose map writes this row (WP-1805), or ``None``.  A
+    #: body atom's x, y, z are locked like a symmetry-fixed coordinate, and
+    #: this says which of the two holds it: the remedy differs (refine the
+    #: body's origin and rotation), so ``held_because`` names it first.
+    body: str | None = None
+    #: The direction this row holds a polar group's floating origin along
+    #: (WP-1912), as the integer axis ``wyckoff.floating_origin_basis``
+    #: returns, or ``None``.  Set only beside ``held``: the hold is
+    #: ``ParameterTable``'s, derived from ``Phase.floating_origin``, so this
+    #: says which of the two holds a ``held`` row and ``held_because`` gives
+    #: that reason.  Written by ``Refinement.parameters`` from
+    #: ``ParameterTable.origin_holds`` for every row, so ``None`` means "not
+    #: holding an origin", never "not checked".
+    origin_axis: tuple[int, int, int] | None = None
     #: The :data:`rietx.help.PARAMETER_HELP` glob whose entry describes this
     #: path, or ``None`` when no family claims it.  The only extra that is not
     #: a held-reason: it says what the parameter *is*, and it is a key rather
@@ -159,6 +216,12 @@ class ParameterRow(Base):
         return (not self.locked and self.tie is None and not self.mode_fixed
                 and not self.held and not self.needs_held_cell)
 
+    def __str__(self) -> str:
+        """``path  value(esd)  state`` on one line, so a list of rows reads as
+        a table (WP-1544)."""
+        from .._display import parameter_cells
+        return "  ".join(parameter_cells(self))
+
     @property
     def held_because(self) -> str:
         """Why this row cannot be freed, or ``""`` when it can be.
@@ -167,14 +230,27 @@ class ParameterRow(Base):
         reasons come first, because no verb lifts them.  A hold comes next,
         being the caller's own and liftable with ``unhold``; it is reported
         after ``mode_fixed`` so that a Le Bail phase's held atom names the
-        mode, which is the reason that would still hold if the hold went.
+        mode, which is the reason that would still hold if the hold went.  The
+        same rule puts the mode before a body: under Le Bail or Pawley the
+        body's origin and rotation are force-fixed too, so "refine them
+        instead" would send the caller to a refusal (#801).
         """
+        if self.body is not None:
+            if self.mode_fixed:
+                return "force-fixed by the intensity mode (lebail/pawley)"
+            return (f"placed by rigid body {self.body!r}: refine its origin "
+                    "and rotation instead")
         if self.locked:
             return "structurally fixed by symmetry or by the model"
         if self.tie is not None:
             return f"tied: = {self.tie.describe()}"
         if self.mode_fixed:
             return "force-fixed by the intensity mode (lebail/pawley)"
+        if self.held and self.origin_axis is not None:
+            return (f"holds the phase's floating origin along "
+                    f"{list(self.origin_axis)}: shifting every atom that way "
+                    "changes no intensity, so one coordinate is held "
+                    "(Phase.floating_origin); unhold() releases it")
         if self.held:
             return ("held by this refinement: declared with hold(), so no "
                     "stage's turn_on frees it until unhold()")

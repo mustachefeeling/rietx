@@ -40,8 +40,8 @@ from rietx.schemas.structure import Atom, Cell, MagneticSymmetry, Moment, Phase
 from rietx.sequential import (
     _angle_difference,
     _angle_paths,
-    _discontinuity_steps,
-    _path_dependence_diagnostics,
+    _direction_gaps,
+    _series_steps,
 )
 
 BASE = "phases.0.atoms.0"
@@ -272,7 +272,7 @@ def _series(path, values, sd=0.01) -> SeriesResult:
                        n_points=100, n_free_parameters=3)
     return SeriesResult(x_label="T (K)", entries=[
         SeriesEntry(index=k, label=f"p{k}", x=10.0 * (k + 1), status="converged",
-                    rwp_fence=None if k == 0 else 0.1, statistics=stats,
+                    rwp_over_median=None if k == 0 else 1.0, statistics=stats,
                     parameters=[RefinedParameter(path=path, value=v, stderr=sd)])
         for k, v in enumerate(values)])
 
@@ -282,57 +282,63 @@ def _series(path, values, sd=0.01) -> SeriesResult:
 ON_THE_CUT = [3.130, 3.136, 3.133, 3.139, -3.140, -3.137, -3.140]
 
 
-def test_a_series_sitting_on_the_cut_is_not_a_discontinuity():
+def test_a_series_sitting_on_the_cut_takes_no_large_step():
     series = _series(AZIMUTH_2D, ON_THE_CUT)
-    # the defect, as the fence read it before #604
-    assert [s.record.path for s in _discontinuity_steps(series)] == [AZIMUTH_2D]
-    assert _discontinuity_steps(series, angles=frozenset({AZIMUTH_2D})) == []
+    # the defect, as the scan read it before #604: a 2π step in value
+    assert abs(_series_steps(series)[0].step) > 6.0
+    wrapped = _series_steps(series, angles=frozenset({AZIMUTH_2D}))
+    assert max(abs(s.step) for s in wrapped) < 0.02
 
 
-def test_a_real_rotation_across_the_cut_still_fires_with_its_own_size():
+def test_a_real_rotation_across_the_cut_still_steps_by_its_own_size():
     """The positive arm: 1 rad of rotation through φ = π reads as −5.28 in
     value, and is reported as the +1.0 it is."""
     values = [3.00, 3.01, 3.02, 3.02 + 1.0 - 2 * np.pi, 4.03 - 2 * np.pi,
               4.02 - 2 * np.pi, 4.03 - 2 * np.pi]
-    (s,) = _discontinuity_steps(_series(AZIMUTH_2D, values),
-                                angles=frozenset({AZIMUTH_2D}))
-    assert s.record.labels == ("p2", "p3")
-    assert s.record.step == pytest.approx(1.0, abs=1e-9)
+    s = _series_steps(_series(AZIMUTH_2D, values),
+                      angles=frozenset({AZIMUTH_2D}))[0]
+    assert s.labels == ("p2", "p3")
+    assert s.step == pytest.approx(1.0, abs=1e-9)
 
 
-def test_a_spin_flip_is_the_largest_step_an_angle_can_take_and_fires():
+def test_a_spin_flip_is_the_largest_step_an_angle_can_take():
     values = [0.10, 0.11, 0.10, 0.10 + np.pi, 0.11 + np.pi, 0.10 + np.pi, 3.25]
-    (s,) = _discontinuity_steps(_series(AZIMUTH_2D, values),
-                                angles=frozenset({AZIMUTH_2D}))
-    assert s.record.labels == ("p2", "p3")
-    assert abs(s.record.step) == pytest.approx(np.pi, abs=1e-9)
+    s = _series_steps(_series(AZIMUTH_2D, values),
+                      angles=frozenset({AZIMUTH_2D}))[0]
+    assert s.labels == ("p2", "p3")
+    assert abs(s.step) == pytest.approx(np.pi, abs=1e-9)
 
 
-def test_a_two_pi_step_on_a_parameter_that_is_not_an_angle_still_fires():
+def test_a_two_pi_step_on_a_parameter_that_is_not_an_angle_is_not_wrapped():
     values = [v + (2 * np.pi if k >= 3 else 0.0)
               for k, v in enumerate([4.0, 4.001, 4.002, 4.003, 4.004, 4.005, 4.006])]
-    (s,) = _discontinuity_steps(_series("phases.0.cell.a", values, sd=1e-4),
-                                angles=frozenset({AZIMUTH_2D}))
-    assert s.record.step == pytest.approx(2 * np.pi + 0.001, abs=1e-9)
+    s = _series_steps(_series("phases.0.cell.a", values, sd=1e-4),
+                      angles=frozenset({AZIMUTH_2D}))[0]
+    assert s.step == pytest.approx(2 * np.pi + 0.001, abs=1e-9)
+
+
+def _largest_gap_esd(forward, backward, angles=frozenset()):
+    gaps, _ = _direction_gaps(forward, backward, frozenset(), angles)
+    return max(abs(g.gap_esd) for g in gaps if g.gap_esd is not None)
 
 
 def test_two_chains_either_side_of_the_cut_are_not_path_dependent():
     forward = _series(AZIMUTH_2D, ON_THE_CUT)
     backward = _series(AZIMUTH_2D, [-v for v in ON_THE_CUT[:4]] + [
         v + 0.002 for v in ON_THE_CUT[4:]])
-    assert [d.code for d in _path_dependence_diagnostics(forward, backward)] == [
-        "SEQUENTIAL_PATH_DEPENDENT"]
-    assert _path_dependence_diagnostics(
-        forward, backward, angles=frozenset({AZIMUTH_2D})) == []
+    # read as a plain number the two sides of the cut are 2π apart
+    assert _largest_gap_esd(forward, backward) > 100
+    # read as an angle the widest pair is 0.023 rad apart (3.130 and -3.130)
+    assert _largest_gap_esd(forward, backward, angles=frozenset({AZIMUTH_2D})) \
+        == pytest.approx((2 * np.pi - 6.26) / (0.01 * 2 ** 0.5), abs=1e-6)
 
 
 def test_two_chains_a_real_half_radian_apart_across_the_cut_are():
     forward = _series(AZIMUTH_2D, [3.0] * 7)
     backward = _series(AZIMUTH_2D, [3.0 + 0.5 - 2 * np.pi] * 7)
-    (d,) = _path_dependence_diagnostics(forward, backward,
-                                        angles=frozenset({AZIMUTH_2D}))
-    assert d.code == "SEQUENTIAL_PATH_DEPENDENT"
-    assert "35.4σ" in d.message      # 0.5 / (0.01·√2), not 5.78 / it
+    # 0.5 / (0.01·√2), not 5.78 / it
+    assert _largest_gap_esd(forward, backward, angles=frozenset({AZIMUTH_2D})) \
+        == pytest.approx(35.36, abs=0.01)
 
 
 # ============================================================ fitted
@@ -369,11 +375,11 @@ def _pattern(m, seed, scale=None):
                           sigma=np.sqrt(np.maximum(y, 1.0)).tolist()), s
 
 
-def _plan():
+def _plan(**kw):
     base = ["phases.*.scale", "instrument.background.c*"]
     return rx.RefinementPlan(stages=[
         rx.Stage("scale", base),
-        rx.Stage("moment", base + ["phases.*.atoms.*.moment.dof*"])])
+        rx.Stage("moment", base + ["phases.*.atoms.*.moment.dof*"])], **kw)
 
 
 def _along_minus_a(m):
@@ -394,12 +400,19 @@ def test_a_fit_that_winds_its_azimuth_reports_it_in_the_chart_with_the_same_esds
     other value is bit-identical, every esd agrees, and the angle differs by
     whole turns.  Rwp is evaluated at the moved angle, whose cos and sin round
     differently, so it agrees to rounding and not to the bit (1 ulp on Linux
-    x86-64, bit-identical on darwin/arm64, measured)."""
+    x86-64, bit-identical on darwin/arm64, measured).
+
+    Both fits run TRF, the driver the issue's fit wound under.  The LM driver
+    ends this pattern at φ = 3.065 rad, inside the chart, so nothing would be
+    moved and the test would not reach the code it is about (WP-1938)."""
     data, scale = _pattern(_along_minus_a(3.5), 700)
-    fitted = rx.Refinement(_start(scale), INS).fit(data, plan=_plan())
+    # the declared stages' last commit; the closing stage is tests/test_closing_stage.py's
+    fitted = rx.Refinement(_start(scale), INS, solver="trf").fit(
+        data, plan=_plan(closing_window_tol=None))
     monkeypatch.setattr(ParameterTable, "_canonicalise_moment_dofs",
                         lambda self: None)
-    unmoved = rx.Refinement(_start(scale), INS).fit(data, plan=_plan())
+    unmoved = rx.Refinement(_start(scale), INS, solver="trf").fit(
+        data, plan=_plan(closing_window_tol=None))
     a = {p.path: p for p in fitted.parameters}
     b = {p.path: p for p in unmoved.parameters}
     assert a.keys() == b.keys()
@@ -414,13 +427,28 @@ def test_a_fit_that_winds_its_azimuth_reports_it_in_the_chart_with_the_same_esds
     assert fitted.statistics.rwp == pytest.approx(unmoved.statistics.rwp, rel=1e-12)
 
 
+#: The moment directions this pattern cannot tell from φ: reversing every
+#: moment (φ + π), the b mirror of P m m m (π − φ), and both together (−φ).
+_POWDER_TWINS = (lambda p: p, lambda p: p + np.pi, lambda p: np.pi - p,
+                 lambda p: -p)
+
+
 @pytest.mark.slow
-def test_a_series_on_the_cut_gives_no_finding_and_every_angle_in_the_chart(
+def test_a_series_on_the_cut_gives_no_finding_from_the_cut_and_every_angle_in_the_chart(
         compiled_path):
     """The issue's reproduction end to end, both directions: the moment along
-    −a only shrinks, and nothing about it may read as a jump, a path
-    dependence or a persistent finding.  Before #604: "dof1 steps by 50.2",
-    "1167.3σ"."""
+    −a only shrinks, and nothing about it may read as a jump or a persistent
+    finding.  Before #604: "dof1 steps by 50.2", "1167.3σ".
+
+    A path dependence on the azimuth is allowed, as long as the two chains'
+    directions are powder twins (WP-1938 D13).  The moment sits on **a**, where
+    the azimuth is stationary, and in the middle patterns its esd runs to 10²
+    to 10⁴.  A chain crossing them comes out on whichever twin its last step
+    reached.  The backward chain ends p000 at φ = 0.077 under LM and −0.077
+    under TRF, against the forward chain's 3.065, at equal χ² (macOS arm64).  The
+    fences cannot tell a twin from a different moment, so they report up to
+    97σ.  Under the softplus coordinates both chains stayed on one branch,
+    which was luck: at p004 they already stood at ±3.104, a mirror pair."""
     temps = [10, 20, 30, 40, 50, 60, 70]
     patterns, scale = [], None
     for i, m in enumerate(np.linspace(3.5, 2.5, len(temps))):
@@ -432,7 +460,28 @@ def test_a_series_on_the_cut_gives_no_finding_and_every_angle_in_the_chart(
     moment = [d for d in series.diagnostics
               if d.code.startswith("SEQUENTIAL_") and any(".moment." in w
                                                            for w in d.where)]
-    assert moment == []
+    # the twin gap (the azimuth sitting at the stationary direction) is a fact
+    # about the symmetry and not about the cut; since WP-2003 it is a row of
+    # `series.direction_gaps`, and no series code names a moment path
+    assert moment == [], [d.message for d in moment]
+    assert AZIMUTH_2D in {g.path for g in series.direction_gaps}
+    back = {e.label: e for e in series.backward.entries}
+    for entry in series.entries:
+        f = next(p for p in entry.parameters if p.path == AZIMUTH_2D)
+        b = next(p for p in back[entry.label].parameters if p.path == AZIMUTH_2D)
+        # since WP-1929 an azimuth at the stationary direction has no esd, and
+        # the pattern's own diagnostic says why; a twin gap is judged in σ
+        # only where both chains measured one
+        missing = [e for p, e in ((f, entry), (b, back[entry.label]))
+                   if p.stderr is None]
+        for e in missing:
+            assert any(d.code == "MOMENT_ANGLE_STATIONARY" and AZIMUTH_2D in d.where
+                       for d in e.diagnostics), (e.label, [d.code for d in e.diagnostics])
+        if missing:
+            continue
+        gap = min(abs(float(_angle_difference(f.value - twin(b.value))))
+                  for twin in _POWDER_TWINS)
+        assert gap <= 3.0 * np.hypot(f.stderr, b.stderr), (entry.label, f, b)
     for chain in (series, series.backward):
         for entry in chain.entries:
             by = {p.path: p.value for p in entry.parameters}

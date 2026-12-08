@@ -52,11 +52,13 @@ from rietx.crystallography.magnetic.form_factor import (
 )
 from rietx.crystallography.magnetic.operators import (
     MagneticGroup,
+    MagneticOperator,
     in_span,
     magnetic_group,
     moment_magnitude,
 )
 from rietx.schemas.common import Parameter
+from rietx.schemas.plan import CLOSING_WINDOW_TOL
 from rietx.schemas.structure import (
     MOMENT_MODEL_FIELDS,
     Atom,
@@ -1148,6 +1150,125 @@ def test_a_black_white_lattice_keeps_the_rows_its_anti_centring_lights():
     assert [1, 0, 0] in rows and [1, 1, 1] in rows
 
 
+def _explicit_p1(name, cell, sites):
+    """The same structure as an explicit list: ``P 1``, magnetic group 1.1.
+
+    The oracle for the two tests below, independent of the orbit and lattice
+    bookkeeping under test: every atom of the cell written out with its own
+    moment, so ``predict()`` sums the cell directly.
+    """
+    import rietx as rx
+
+    atoms = [rx.Atom(label=f"M{i}", species="Mn", x=Parameter(value=x),
+                     y=Parameter(value=y), z=Parameter(value=z),
+                     biso=Parameter(value=0.4),
+                     moment=Moment.from_values(m, "Mn2+"))
+             for i, ((x, y, z), m) in enumerate(sites)]
+    return rx.Phase(name=name, space_group="P 1", cell=cell, atoms=atoms,
+                    magnetic_symmetry=MagneticSymmetry(operations=["x,y,z,+1"]))
+
+
+def _cubic_cell(a, c=None):
+    import rietx as rx
+
+    c = a if c is None else c
+    return rx.Cell(a=Parameter(value=a), b=Parameter(value=a),
+                   c=Parameter(value=c), alpha=Parameter(value=90.0),
+                   beta=Parameter(value=90.0), gamma=Parameter(value=90.0))
+
+
+def _neutron_predict(phase):
+    import rietx as rx
+
+    grid = np.arange(5.0, 120.0, 0.05)
+    ref = rx.Refinement(rx.Structure(phases=[phase]),
+                        rx.Instrument.constant_wavelength_neutron(1.5),
+                        history=False)
+    return np.asarray(ref.predict(grid))
+
+
+def _primed_for_mz(xyz_ops):
+    """Each operation with the ε that keeps a moment along c: ε = sign of (det R·R)_zz."""
+    out = []
+    for xyz in xyz_ops:
+        op = MagneticOperator.from_xyz(xyz + ",+1")
+        axial = op.determinant * op.matrix
+        out.append(f"{xyz},{'+1' if axial[2, 2] > 0 else '-1'}")
+    return out
+
+
+def test_a_kept_translation_the_parent_point_group_moves_keeps_every_lit_orbit():
+    """The fcc type-I antiferromagnet: (½,½,0) kept, (½,0,½) and (0,½,½) primed.
+
+    |F_m|² lives at h + k even with h + l odd, and that condition is not the
+    same across a Laue orbit of the cubic parent: (1 0 2) fails it, (2 0 1)
+    passes.  The row is the orbit, so it must be kept; testing the listed
+    representative alone dropped every orbit whose representative failed, and
+    the pattern lost magnetic intensity a P 1 statement of the same cell has.
+    """
+    import gemmi
+
+    import rietx as rx
+
+    point = [o.triplet() for o in gemmi.SpaceGroup("P 4/m m m").operations()]
+    group = MagneticSymmetry(
+        operations=_primed_for_mz(point),
+        centerings=["x,y,z,+1", "x+1/2,y+1/2,z,+1",
+                    "x+1/2,y,z+1/2,-1", "x,y+1/2,z+1/2,-1"])
+    m = (0.0, 0.0, 4.0)
+    cell = _cubic_cell(4.4)
+    symmetric = rx.Phase(
+        name="fcc", space_group="F m -3 m", cell=cell,
+        atoms=[rx.Atom(label="M0", species="Mn", x=Parameter(value=0.0),
+                       y=Parameter(value=0.0), z=Parameter(value=0.0),
+                       biso=Parameter(value=0.4),
+                       moment=Moment.from_values(m, "Mn2+"))],
+        magnetic_symmetry=group)
+    down = (0.0, 0.0, -4.0)
+    explicit = _explicit_p1("fcc", cell, [
+        ((0.0, 0.0, 0.0), m), ((0.5, 0.5, 0.0), m),
+        ((0.5, 0.0, 0.5), down), ((0.0, 0.5, 0.5), down)])
+    a, b = _neutron_predict(symmetric), _neutron_predict(explicit)
+    assert np.max(np.abs(a - b)) / np.max(a) < 1e-9
+
+
+def test_a_primitive_magnetic_lattice_in_a_centred_parent_keeps_its_rows():
+    """No centring at all: the body centre is reached by a primed operation with a rotation.
+
+    I 4/m m m with the atom at the origin and its body-centred image, related
+    by (−x+½,−y+½,−z+½)′ — an inversion through (¼,¼,¼) with time reversal —
+    so the moment reverses there and |F_m|² lives at h + k + l odd, every row
+    the I centring forbids.  The magnetic group holds no translation
+    (½,½,½), primed or not, so the parent's centring condition is not one the
+    magnetic structure factor obeys.  Applying it dropped the whole magnetic
+    pattern.
+    """
+    import rietx as rx
+
+    rotations = ["x,y,z", "-y,x,z", "-x,-y,z", "y,-x,z"]
+    inverted = ["-x+1/2,-y+1/2,-z+1/2", "y+1/2,-x+1/2,-z+1/2",
+                "x+1/2,y+1/2,-z+1/2", "-y+1/2,x+1/2,-z+1/2"]
+    group = MagneticSymmetry(
+        operations=[f"{o},+1" for o in rotations] + [f"{o},-1" for o in inverted])
+    m = (0.0, 0.0, 4.0)
+    cell = _cubic_cell(3.0, 6.0)
+    symmetric = rx.Phase(
+        name="bct", space_group="I 4/m m m", cell=cell,
+        atoms=[rx.Atom(label="M0", species="Mn", x=Parameter(value=0.0),
+                       y=Parameter(value=0.0), z=Parameter(value=0.0),
+                       biso=Parameter(value=0.4),
+                       moment=Moment.from_values(m, "Mn2+"))],
+        magnetic_symmetry=group)
+    explicit = _explicit_p1("bct", cell, [
+        ((0.0, 0.0, 0.0), m), ((0.5, 0.5, 0.5), (0.0, 0.0, -4.0))])
+    a, b = _neutron_predict(symmetric), _neutron_predict(explicit)
+    nuclear = _neutron_predict(symmetric.model_copy(update={
+        "magnetic_symmetry": None,
+        "atoms": [x.model_copy(update={"moment": None}) for x in symmetric.atoms]}))
+    assert np.max(b - nuclear) > 0.05 * np.max(b)        # a real magnetic signal
+    assert np.max(np.abs(a - b)) / np.max(a) < 1e-9
+
+
 def test_the_nuclear_term_is_exactly_zero_on_a_magnetic_only_row():
     """The mask is the absence condition, not a tolerance.
 
@@ -1542,19 +1663,23 @@ def _cubic_phase(moment, *, vary=True, biso=0.3) -> Phase:
         magnetic_symmetry=MagneticSymmetry(operations=["x,y,z,+1"]))
 
 
-def _fit(truth_phase, start_phase, *, background=20.0, stages=None):
+def _fit(truth_phase, start_phase, *, background=20.0, stages=None,
+         solver=None):
     import rietx as rx
+    from rietx.optimize.least_squares import DEFAULT_SOLVER
 
     model, _t, values, *_ = _compiled(truth_phase)
     y = np.asarray(model.evaluate(values), dtype=np.float64) + background
     structure = rx.Structure(phases=[start_phase])
     instrument = rx.Instrument.constant_wavelength_neutron(LAMBDA_CW)
     data = rx.PatternData(two_theta=_grid().tolist(), intensity=y.tolist())
-    ref = rx.Refinement(structure, instrument)
+    ref = rx.Refinement(structure, instrument, solver=solver or DEFAULT_SOLVER)
+    # declared, not inherited: off by default since WP-2222.  The truth is
+    # drawn on compile_model's closing windows, so a noise-free fit closes on them.
     result = ref.fit(data, plan=rx.RefinementPlan(stages=stages or [
         rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
         rx.Stage("moment", ["phases.*.atoms.*.moment.dof*"]),
-    ]))
+    ], closing_window_tol=CLOSING_WINDOW_TOL))
     return ref, result
 
 
@@ -1731,8 +1856,21 @@ def test_a_flat_rotation_across_two_angles_is_held_and_named():
 
 
 
-@pytest.mark.parametrize("eps, released", [(1e-6, False), (1e-9, True)])
-def test_a_flat_combination_found_at_the_answer_is_turned_too(eps, released):
+#: The LM row stopped falsely converged until WP-1953.  After the turn λ
+#: climbed to 1e11 and three tiny accepted steps ended the solve on
+#: ``ftol_runs`` at χ²_red 11.03 with the moment on [111], a point a fresh LM
+#: solve left for χ² 4e-16 in 17 evaluations (WP-1938).  The tag v1.8.0 stops
+#: the same start at χ²_red 35.5, the number 1.9.0's notes quote, since the
+#: driver changed between the two measurements (WP-1953).  The vanishing angle
+#: column had been re-scaled to unit norm at every iteration; held at its
+#: largest norm this stage, it converges, and the row was a strict xfail
+#: until then.
+@pytest.mark.parametrize("eps, released, solver", [
+    (1e-6, False, "trf"),
+    (1e-6, False, "lm"),
+    (1e-9, True, None)])
+def test_a_flat_combination_found_at_the_answer_is_turned_too(eps, released,
+                                                              solver):
     """Review of #624, item 1: every hold of a combination turns first.
 
     A start at a vanishing modulus is the stage-start probe's blind spot, and
@@ -1751,8 +1889,11 @@ def test_a_flat_combination_found_at_the_answer_is_turned_too(eps, released):
     """
     truth = (1.5, 2.0, 3.0)
     start = tuple(eps * np.array([3.0, 0.2, 0.2]))
-    ref, result = _fit(_rhombohedral(truth), _rhombohedral(start))
-    stage = result.stages[-1]
+    ref, result = _fit(_rhombohedral(truth), _rhombohedral(start),
+                       solver=solver)
+    # both checks run in the stage that starts at the vanishing modulus; the
+    # closing stage starts at the answer, where nothing is left to release
+    stage = next(s for s in result.stages if s.name == "moment")
     base = "phases.0.atoms.0.moment"
     assert stage.held == [f"{base}.dof2"], stage.held
     assert (f"{base}.dof1" in stage.released) is released, stage.released
@@ -1818,6 +1959,32 @@ def test_the_flat_rotation_probe_holds_nothing_a_powder_can_see():
     assert ref.report().magnetic[0].unmeasured_directions == []
     assert ref.fitted_structure.phases[0].atoms[0].moment.values() == (
         pytest.approx(truth, abs=1e-3))
+
+
+def test_an_azimuth_the_caller_holds_is_never_turned():
+    """#599's turn moves only a direction the fit was asked to find.
+
+    A refiner who knows the in-plane direction from another probe holds the
+    azimuth, and the turn must leave it where it was stated: the combination
+    needs both angles live (``refine._flat_moment_scan``).  The fixture is the
+    turn's own, on rhombohedral axes, with the azimuth left out of the stage
+    (WP-2002, from the second read of its batch on PR #1050, B2.1).
+    """
+    import rietx as rx
+
+    base = "phases.0.atoms.0.moment"
+    start = _rhombohedral((3.0, 0.2, 0.2))
+    stated = rx.Refinement(rx.Structure(phases=[start.model_copy(deep=True)]),
+                           rx.Instrument.constant_wavelength_neutron(LAMBDA_CW),
+                           history=False)
+    azimuth = next(r.value for r in stated.parameters() if r.path == f"{base}.dof2")
+    ref, result = _fit(_rhombohedral((1.5, 2.0, 3.0)), start, stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("moment", [f"{base}.dof0", f"{base}.dof1"]),
+    ])
+    assert result.stages[-1].moment_turned == []
+    assert next(r.value for r in ref.parameters()
+                if r.path == f"{base}.dof2") == pytest.approx(azimuth, abs=1e-12)
 
 
 def test_the_null_test_reports_the_moment_unsupported_rather_than_small():
@@ -1989,8 +2156,28 @@ def test_the_capability_flag_is_derived_from_the_fields():
     # WP-1343's two ``Phase`` magnetic widths 0.37, WP-1329's
     # ``SeriesEntry.magnetic`` 0.38, #599's moment flat axes 0.39, and
     # WP-1534's ``StageResult.scale_b_held`` 0.40, and WP-1323's
-    # ``PlanSpec.lebail_passes`` 0.41.
-    assert caps.schema_version == "0.41"
+    # ``PlanSpec.lebail_passes`` 0.41, #788's ``RefinementState.free_declared``
+    # 0.42, WP-1805's ``Phase.rigid_bodies`` 0.43, WP-1930's
+    # ``StageResult.seeded`` and ``.floor_unseeded`` 0.44, WP-1808's
+    # ``RigidBody.torsions`` 0.45, WP-1938's removal of
+    # ``Parameter.transform`` and ``StageResult.floor_unseeded`` 0.46,
+    # WP-1931's ``BackgroundSelection.diagnostics`` 0.47, and WP-1929's
+    # ``ParameterInterval``, a new answer type, 0.48, and its
+    # ``StageResult.moment_angle_tests`` 0.49, and WP-1809's one-sided
+    # distance restraints (``TetherRestraint``, ``AntiBumpRestraint``) 0.50, and
+    # WP-1317's ``SeriesResult.relative_paths`` and ``.angle_paths`` 0.51,
+    # WP-1912's ``Phase.floating_origin`` and ``ParameterRow.origin_axis``
+    # 0.52, and the time-of-flight axis and ``TOFSource`` (issue #193) 0.53,
+    # and the floating origin's ``"centroid"`` member 0.54, and WP-1325's
+    # ``RefinementResult.parametric`` 0.55 and ``.parametric_form`` 0.56, and
+    # WP-1960's ``Phase.texture`` 0.57, WP-1810's ``RigidBody.riding``
+    # 0.58, and WP-1325's ``RefinedParameter.equations`` 0.59, which indexing C4's
+    # ``CellCandidate.n_search_unindexed`` and ``.unindexed_two_theta`` share,
+    # WP-2042's ``RefinementResult.radiation`` 0.60, and WP-1419's
+    # ``Phase.distortion_modes``, in the same number, and WP-1944's optional
+    # ``Phase.extinction`` 0.61, which WP-1419 C2's ``Phase.parent_cell`` shares,
+    # and WP-2107's ``Phase.peak_equations`` and ``Instrument.peak_equations`` 0.62.
+    assert caps.schema_version == "0.62"
 
 
 def test_every_moment_dof_has_a_help_entry():
@@ -2073,14 +2260,25 @@ def test_the_flat_direction_probe_reads_curvature_and_not_only_a_gradient():
 
 
 def test_a_determined_in_plane_angle_at_its_own_optimum_is_not_held():
-    """The same statement through the refinement, which is where it matters."""
+    """The same statement through the refinement, which is where it matters.
+
+    The angle stays free and refines.  Along **a** it sits at a direction the
+    symmetry fixes, so its column vanishes there, and since WP-1929 the
+    covariance leaves that column out: the row has a value and no esd, and
+    the stage's own record says why.  Before, the row carried an esd set by
+    how far from **a** the solver stopped.
+    """
     ref, result = _fit(_trirutile((3.0, 0.0, 0.0)), _trirutile((2.5, 0.0, 0.0)))
     held = set(result.stages[-1].held)
-    assert "phases.0.atoms.0.moment.dof1" not in held, held
+    angle = "phases.0.atoms.0.moment.dof1"
+    assert angle not in held, held
     report = ref.report()
     assert report.magnetic[0].unmeasured_directions == []
     rows = {p.path: p for p in result.parameters}
-    assert rows["phases.0.atoms.0.moment.dof1"].stderr is not None
+    assert rows[angle].vary and rows[angle].stderr is None
+    (passed,) = [t for t in result.stages[-1].moment_angle_tests if t.zeroed]
+    assert passed.paths == [angle]
+    assert rows["phases.0.atoms.0.moment.dof0"].stderr is not None
 
 
 def test_the_structure_factor_against_an_independent_expression():

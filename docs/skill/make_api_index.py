@@ -3,8 +3,8 @@
     .venv/bin/python docs/skill/make_api_index.py
     .venv/bin/rietx skill --install . --copy      # then re-sync the committed copies
 
-The index is **generated and committed**, the way Part 1's figures are
-(``docs/manual/make_figures.py``): committed so that it ships in the wheel and
+The index is **generated and committed**, the way the manual's figures are
+(``docs/docs/make_figures.py``): committed so that it ships in the wheel and
 in the two committed copies with no build step, generated so that no signature
 in it was typed by hand.  WP-1304's brief for this file is the document three
 "explore the library" runs (114 calls) wrote from source during the 2026-08
@@ -38,6 +38,23 @@ context rather than the byte cap, and the authored heuristics for the same
 technique live in `references/<technique>.md` under the shape rule (root
 CLAUDE.md § skill), which is an authored file and not a generated one.
 
+**A task shape the body already routes gets one too, and `api.md` is split by
+shape, never by size.**  `api-io.md` holds the readers and writers for another
+program's file (TOPAS, FullProf, GSAS, GSAS-II, a PowderLine recipe): a session
+reaches them only with such a file in front of it, and the body's routing table
+named that situation before the file existed.  It took `api.md` from 39 789 to
+33 292 B (WP-1920, issue #808).  The cap history in `tests/skill_caps.py` had
+run out of raises.  An alphabetical or per-module split was measured and declined: no
+session knows which half or module holds a name it has not met, so it loads
+them all.  **Where a name lands** is decided once, by whoever adds it to
+``SECTIONS`` or to a ``TECHNIQUES`` entry (the coverage gate in
+`tests/test_skill.py` refuses a verb placed nowhere, and another refuses one
+placed twice); a new keyword or field lands in whichever file already holds
+its name, with no decision at all.  A technique's own classes go to its index
+beside its verbs, and a reader of another program's file goes to `api-io.md`
+whatever technique it serves.  The first pull request that documents a
+technique creates its index.
+
 **Rendering is deliberately its own.**  ``str(inspect.signature(f))`` quotes
 every annotation under ``from __future__ import annotations`` and pydantic's
 evaluated annotations print differently across Python versions
@@ -65,86 +82,18 @@ TARGET = HERE / "rietx" / "references" / "api.md"
 #: paragraph is the authored part; every name is rendered from the package.
 SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
-        "In",
+        "Reading data",
         "Readers and constructors. `rx.read_pattern` opens every format "
         "`rx.capabilities()` lists and takes the file's esd column when it has "
         "one; a wavelength comes from the instrument preset or the file, never "
         "from memory (§1). **A file extension does not name a format here**: "
         "dispatch is on content, and a declined `.raw` names the six vendors "
         "who write one and picks none, so read the refusal rather than the "
-        "suffix (Measured: WP-1407). **Handed another program's input "
-        "file** — a "
-        "PowderLine `GSASII_Rietveld` recipe — read it with `rx.read_recipe` "
-        "rather than parsing it yourself: it returns the model, the instrument "
-        "and a plan together, and a unit it could not carry says so as a "
-        "`RECIPE_*` diagnostic. "
-        "`rx.read_gsas_prm` reads a GSAS-I `.prm` instrument-parameter file "
-        "(the dominant one-bank, constant-wavelength case; a neutron "
-        "time-of-flight file and every other GSAS profile function are "
-        "refused by name). A Kα1/Kα2 doublet there comes back as two "
-        "emission lines, the second weighted by the file's own `KRATIO`, so "
-        "do not add a Kα2 line yourself after reading one "
-        "(Measured: WP-1118). `rx.write_gsas_prm` is its inverse, and the one "
-        "writer here whose payload is *not* the refine flags: an "
-        "instrument-parameter file is a calibration, so it goes out frozen. It "
-        "refuses a non-zero `zero_shift` — `ICONS`' `ZERO` has no established "
-        "unit here and a guess is wrong by 100× — so zero it and let the "
-        "receiving program refine it. "
-        "`rx.read_gsas2_instprm`/`rx.write_gsas2_instprm` are that pair one "
-        "program over, for GSAS-II's text calibration: `PXC` and `PNC` banks, "
-        "and a **negative** width "
-        "coefficient refused rather than clamped, which 2 of the 4 "
-        "constant-wavelength files in GSAS-II's own tutorial corpus trip "
-        "(Measured: WP-1118). "
-        "**Handed another program's whole refinement** — a "
-        "TOPAS `.inp`, a FullProf `.pcr`, a GSAS `.EXP` — call "
-        "`rx.read_project_model`, which "
-        "dispatches on content and returns what the file stated plus a "
-        "`.to_structure()` carrying the file's **own refine flags**, the half "
-        "nobody can rebuild from a CIF plus a pattern (Measured: WP-1118 — six "
-        "agents handed a hand-transcribed series all named the transcription as "
-        "the hardest part of the work). Read `.format.reports_at` to know which "
-        "call takes your `diagnostics=` list: a `.inp` reports at read, a `.pcr` "
-        "at `to_structure`, a `.EXP` at both. A GSAS `.EXP` carries the whole "
-        "experiment rather than one phase, so read the wavelengths, excluded "
-        "regions and refined profile terms off `model.stated` — a `Structure` "
-        "cannot hold them. **A blank field there "
-        "is not a zero**: `ka2_ratio` is `None` where the file states no "
-        "Ka2/Ka1 ratio, and the 0.5 one field earlier is the polarization — "
-        "both are conventionally 0.5 (Measured: WP-1118). A GSAS-II `.gpx` reads through the same door and "
-        "carries two things the older formats cannot: the constraints, and the "
-        "`vary_list` naming every variable the run refined. It is a **pickle**, so "
-        "the reader resolves an allow-list and refuses any other global by name "
-        "without reading the file (Measured: WP-1118). "
-        "`to_structure` refuses a phase with no sites and keeps a negative "
-        "`Uiso`, both of which real projects contain. **Two codes, two goodness-of-fit "
-        "conventions**: a `.gpx`’s `gof` is the square root of reduced χ² and a "
-        "`.EXP`’s `reduced_chi2` is not a root at all, so comparing your fit with "
-        "either file’s figure means knowing which one it quoted (Measured: "
-        "WP-1118). "
-        "**All four formats write back**: `rx.write_topas_inp`, "
-        "`rx.write_fullprof_pcr` and `rx.write_gsas_exp` are each format's "
-        "`to_structure` inverse, a file "
-        "whose refine flags reproduce the `Structure`'s `vary` exactly and "
-        "whose space group is `get_spacegroup(...).xhm()`, never the phase's "
-        "stored spelling. FullProf's grammar has no origin/axis suffix at all, so "
-        "`write_fullprof_pcr` refuses a phase whose resolved setting a bare "
-        "symbol cannot reach — most often origin choice 1 (Measured: WP-1118). "
-        "A `.EXP` is the one written by **column**, so it reports what narrowed "
-        "to fit a field and which merged refine flags it freed; pass "
-        "`diagnostics=[]` for both (a `Biso` always narrows, the file storing "
-        "`Uiso`). GSAS-II has no project file to write, so it takes the pair it "
-        "imports: `rx.write_gsas2_phase_cif` for the phases and "
-        "`rx.write_gsas2_instprm` for the machine. That CIF states the setting "
-        "three ways, because GSAS-II reads a bare `F d -3 m` as origin choice 2 "
-        "where gemmi reads choice 1 (Measured: WP-1118).",
-        ("rx.read_pattern", "rx.read_pdcif", "rx.read_recipe",
-         "rx.read_gsas_prm", "rx.write_gsas_prm", "rx.read_project_model",
-         "rx.identify_project_format", "rx.read_topas_inp", "rx.write_topas_inp",
-         "rx.read_fullprof_pcr", "rx.write_fullprof_pcr",
-         "rx.read_gsas_exp", "rx.write_gsas_exp", "rx.read_gsas2_gpx",
-         "rx.write_gsas2_phase_cif",
-         "rx.read_gsas2_instprm", "rx.write_gsas2_instprm",
+        "suffix (Measured: WP-1407). **Handed another program's file** — a "
+        "TOPAS `.inp`, a FullProf `.pcr`, a GSAS `.EXP` or `.prm`, a GSAS-II "
+        "`.gpx` or `.instprm`, a PowderLine recipe — or writing one for it: "
+        "the readers and writers are in `api-io.md`.",
+        ("rx.read_pattern", "rx.read_pdcif",
          "rx.Structure.from_cif",
          "rx.Instrument.bragg_brentano", "rx.Instrument.debye_scherrer",
          "rx.estimate_mu_r", "rx.auto_background", "rx.diagnose",
@@ -152,7 +101,7 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
          "rx.capabilities", "rx.help_for"),
     ),
     (
-        "The model objects",
+        "Model objects",
         "Every refinable quantity is a `rx.Parameter` (`value`, `vary`, "
         "bounds), addressed by a dot-path such as `phases.0.cell.a` or "
         "`instrument.profile.w`; `rx.help_for(path)` says what any of them is. "
@@ -165,7 +114,7 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
          "rx.BackgroundFixedPlusChebyshev", "rx.Dispersion", "rx.PatternData"),
     ),
     (
-        "Refining",
+        "Refinement",
         "`rx.Refinement` is the stateful entry point and `rx.refine` the "
         "one-shot function form. Plans are named in `rx.PLAN_INFO` or built as "
         "a `rx.RefinementPlan` of `rx.Stage`s; `ref.parameters()` lists every "
@@ -189,7 +138,7 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
          "rx.ParameterRow"),
     ),
     (
-        "The four answers are four different types",
+        "Results",
         "None nests inside another. An `rx.IndexingResult` "
         "carries no `cell` key by design: `best_or_none()` is the only way to "
         "one cell, and it returns `None` more often than not (§6). "
@@ -203,7 +152,7 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
          "rx.CandidateGroup"),
     ),
     (
-        "The report",
+        "Fit report",
         "`ref.report()` or `rx.build_report` gives the three-layer "
         "`rx.FitReport` §5 reads. `compare_rivals` and `predict_then_verify` "
         "are the two experiments §4 step 14 and §4b call for, and "
@@ -220,14 +169,15 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "(§9); a `Project` owns a `.rex` directory; a `CancelToken` cancels "
         "cooperatively, between residual evaluations.",
         ("rx.refine_sequential", "rx.SequentialRefinement", "rx.refine_multi",
-         "rx.MultiHistogramRefinement", "rx.Refinement.checkout",
+         "rx.MultiHistogramRefinement", "rx.MultiHistogramRefinement.report",
+         "rx.Refinement.checkout",
          "rx.Refinement.branch", "rx.Refinement.merge",
          "rx.Refinement.cherry_pick", "rx.replay", "rx.Project",
          "rx.Project.create", "rx.Project.open", "rx.Project.save",
          "rx.CancelToken"),
     ),
     (
-        "An unknown phase",
+        "Peaks and indexing",
         "Peaks, then a cell, then the extinction symbol — the closed loop of "
         "§7b-7f, each step returning a ranked list and never a singleton. "
         "`rx.fit_peaks` leaves that loop: it fits the positions *you* name, for "
@@ -236,18 +186,16 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
          "rx.determine_extinction_symbol"),
     ),
     (
-        "Out",
+        "Export and plots",
         "Files and figures. `rx.format_su` renders a value with its esd as "
         "`1.2345(12)`; `plot_for_vlm` is the montage §5 allows as a check on a "
-        "conclusion already reached from numbers. `rx.write_recipe_tables` is "
-        "the return leg of `rx.read_recipe` — a finished refinement as "
-        "PowderLine's four tables, for a pipeline that dispatched the job here. "
-        "A picture of the structure is `rx.viz.render_structure`, and of a "
+        "conclusion already reached from numbers. A file for another program "
+        "is written by `api-io.md`'s writers. A picture of the structure is `rx.viz.render_structure`, and of a "
         "pattern before any model `rx.viz.plot_pattern`, both in "
         "`api-figure.md`.",
         ("rx.write_refinement_cif", "rx.write_qpa_table",
          "rx.write_reflection_table", "rx.reflection_table",
-         "rx.write_recipe_tables", "rx.format_su",
+         "rx.format_su",
          "rx.viz.plot_result", "rx.viz.plot_for_vlm",
          "rietx.viz.html.write_html"),
     ),
@@ -256,6 +204,26 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 #: A technique's own index, ``api-<name>.md``: its title, the load
 #: condition the body's routing row names, and its sections, as above.
 TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ...]]] = {
+    "batch": (
+        "The batch index",
+        "Load it when you hold many results fitted as separate jobs and want "
+        "their diagnostics read as one table rather than one fit at a time.",
+        (
+            (
+                "Diagnostics over a batch",
+                "`rx.diagnostics_summary(results)` counts a batch's "
+                "diagnostics: each code's count of results fired on, the "
+                "warning rows a result carries per purpose, and the codes "
+                "ranked by their share of the warnings. Every level is taken "
+                "from the view `summary()` prints, so `deliverable=` and "
+                "`levels=` mean what they mean there. A code that fires on "
+                "most of a batch is a statement about the model or plan the "
+                "batch shares (`references/batch.md`, 9c.18).",
+                ("rx.diagnostics_summary", "rx.DiagnosticsSummary",
+                 "rietx.report.batch.CodeTally", "rietx.report.batch.ParetoRow"),
+            ),
+        ),
+    ),
     "figure": (
         "The figure index",
         "Load it when you want a picture of a structure: a refined model to "
@@ -263,10 +231,12 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
         "pattern drawn before any model exists.",
         (
             (
-                "Drawing it",
+                "Drawing a structure",
                 "`rx.viz.render_structure(ref.structure)` draws one phase as the "
                 "GUI's structure viewer draws it, with no browser: an RGBA array "
-                "in `.image`, a PNG when `path=` is given. Look at the picture "
+                "in `.image`, a PNG when `path=` is given, and with `path=\"x.svg\"` "
+                "the same picture as vector shapes classed by site (Hypothesis: "
+                "WP-1536, its parity with the PNG not yet measured). Look at the picture "
                 "you drew. `view=` takes `\"a\"`, `\"b\"`, `\"c\"`, `[u, v, "
                 "w]`, `{\"hkl\": (h, k, l)}`, `\"auto\"` or a rotation; `.rotation` is the "
                 "view drawn, and passing it back redraws the same picture. "
@@ -274,7 +244,11 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "yourself. `fig.to_px(points)` carries Cartesian Å into the "
                 "image's pixels, so a legend from `.palette`, an axis triad and a "
                 "scale bar from `.pixels_per_angstrom` are drawn in matplotlib as "
-                "`examples/structure_furniture.py` draws them. For a site's colour (`#rrggbb`, `white` or `black`; "
+                "`examples/structure_furniture.py` draws them; a polyhedron's "
+                "swatch takes `.polyhedron_palette[formula]`. `pad=0` crops the "
+                "picture to its ink with every map kept; never cut `.image` "
+                "yourself (Measured: WP-1468, YBa₂Cu₃O₇ at 1000 px 3 px of "
+                "margin against 35-53). For a site's colour (`#rrggbb`, `white` or `black`; "
                 "anything else raises) or radius, edit the dict "
                 "`rietx.gui.structure3d.build` returns and pass that. "
                 "Another program's picture: `Structure.to_cif` writes the "
@@ -283,7 +257,7 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 ("rx.viz.render_structure", "rietx.viz.figure3d.StructureFigure"),
             ),
             (
-                "Reading the figure before looking",
+                "Figure report",
                 "`fig.report` holds the numbers a look would give, so read it "
                 "first. `hidden` is the share of atoms covered over 80 % by one "
                 "in front, and `hidden_atoms` names them. `dangling_bonds` "
@@ -294,15 +268,20 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "bond. `empty` is the share of "
                 "the frame with nothing drawn. `cut` counts what `keep` and "
                 "`build`'s atom cap dropped, `atoms` the cell's images the cap "
-                "left out, and `warnings` says when the cap trimmed the cell "
-                "or a tensor was drawn flat. A cell past `max_atoms` (400) "
+                "left out, and `warnings` says when the cap trimmed the cell, "
+                "a tensor was drawn flat, or `mode=\"ellipsoid\"` drew sites "
+                "as spheres, counted. A CIF read with the default `aniso=False` "
+                "has none anisotropic and its reader says "
+                "`CIF_ANISO_COLLAPSED`; pass `aniso=True` (Measured: #1056, "
+                "COD 2104364 paracetamol, 0 of 20 sites, 11 with `aniso=True`, "
+                "the nine hydrogens staying spheres). A cell past `max_atoms` (400) "
                 "raises from a structure, so pass the count it names "
                 "(Measured: #665, HKUST-1 648). "
                 "There is no quality score, so the judgement is yours. Iterate "
                 "at `size=400` and render the final size once. A look costs "
                 "about width × height / 750 tokens, 213 at 400 px and 1333 at "
                 "1000 px, and a turn besides (Hypothesis: WP-1503, the usual "
-                "image-token rule; WP-1504 measures it with agents). "
+                "image-token rule; WP-1504 logged each look's size but priced none). "
                 "`stacked` is the part of `hidden` behind a copy of the same "
                 "site, which a view down an axis does by construction; "
                 "`hidden - stacked` is what the view occludes. Keep a view the "
@@ -316,7 +295,16 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "`hidden=` takes the atom at its far end; `keep` "
                 "counts what it cuts in `cut` instead (Measured: WP-1503, NAC "
                 "cell 158 dangling with `boundary=False`, 0 after a `keep`). "
-                "`outline=True` for print. `cell=False` drops the frame and "
+                "`outline=True` for print. `depth_cue=True` fades the far "
+                "side toward an opaque background and raises on `None` "
+                "(Measured: WP-1548, viewer parity 0.81 levels). "
+                "`planar_rings=True` fills five- and six-rings within 0.1 Å "
+                "of a plane, never a claim of aromaticity, and needs a block "
+                "to close a ring a cell edge cuts (Measured: WP-1548, flat "
+                "rings ≤ 0.025 Å, chairs ≥ 0.226 Å, paracetamol 0 rings in "
+                "one cell, 16 in 2×2×2). `faces=[mask]` fills the masked "
+                "atoms, its `warnings` naming any not drawn (Hypothesis: "
+                "WP-1548). `cell=False` drops the frame and "
                 "its a, b, c, and the view then fits the atoms; never clear "
                 "`g[\"edges\"]` by hand (Measured: WP-1533, a 22 Å sphere of "
                 "HKUST-1 8.5 px/Å framed, 16.4 bare). `stick=0.5` halves the "
@@ -327,12 +315,12 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "`render_structure(g, **fig.recipe)`. Save the geometry "
                 "yourself with `json.dump`, since 5000 atoms is megabytes. The "
                 "search runs about a hundred id passes "
-                "(Measured: WP-1503, NAC cell 92 ms and 3143 atoms 565 ms, "
-                "against renders of 19-21 ms and 213-221 ms).",
+                "(Measured: WP-1940, NAC cell 90-107 ms and 3143 atoms "
+                "530-548 ms, against renders of 27-34 ms and 175-209 ms).",
                 ("rietx.viz.figure3d.FigureReport",),
             ),
             (
-                "Part of the structure",
+                "Selecting part of a structure",
                 "A site is left out, or a slab or a motif kept, by a mask over "
                 "the dict's `atoms`: `g = build(structure)`, then "
                 "`rx.viz.keep(g, ~rx.viz.select(g, label=\"F2\"))`. `hidden=` "
@@ -355,19 +343,123 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "`max_atoms`; each atom's `image` says which atom of the cell it "
                 "is, and `periodicity(g, mask)` reads 0 to 3 for a motif "
                 "(Measured: WP-1502, NAC 3x3x3 in 44-62 ms). On a dark "
-                "`background`, `recolour` C, whose default #383838 reads at "
-                "1.56:1 against #151515 (Measured: WP-1533).",
+                "`background` C draws #666666, 3.18:1 against #151515, and a "
+                "light one keeps #383838; a `recolour` stays yours (Measured: "
+                "WP-1468).",
                 ("rx.viz.keep", "rx.viz.select", "rx.viz.plane", "rx.viz.sphere",
                  "rx.viz.component", "rx.viz.periodicity", "rx.viz.recolour"),
             ),
             (
-                "The pattern before a model",
+                "Plotting a pattern",
                 "`data.plot()` on a `PatternData` just read draws it in the "
                 "result panel's style, keywords shared with `result.plot()`. "
                 "It shows the file, not a fit: judge a fit from the result's "
                 "figure and its numbers. `title=` names either figure; the "
                 "default draws none.",
                 ("rx.viz.plot_pattern",),
+            ),
+        ),
+    ),
+    "io": (
+        "The other programs' files index",
+        "Load it when another program's file is in front of you — a TOPAS "
+        "`.inp`, a FullProf `.pcr`, a GSAS `.EXP` or `.prm`, a GSAS-II `.gpx` "
+        "or `.instprm`, a PowderLine recipe — or when you are to write one "
+        "for that program. A pattern file is `rx.read_pattern`'s, in `api.md`.",
+        (
+            (
+                "Recipes and instrument files",
+                "**Handed another program's input "
+                "file** — a "
+                "PowderLine `GSASII_Rietveld` recipe — read it with `rx.read_recipe` "
+                "rather than parsing it yourself: it returns the model, the instrument "
+                "and a plan together, and a unit it could not carry says so as a "
+                "`RECIPE_*` diagnostic. `rx.write_recipe_tables` is "
+                "the return leg of `rx.read_recipe` — a finished refinement as "
+                "PowderLine's four tables, for a pipeline that dispatched the job here. "
+                "`rx.read_gsas_prm` reads a GSAS-I `.prm` instrument-parameter file "
+                "(one constant-wavelength bank, profile type 3, `profile_set=` "
+                "choosing among several; time-of-flight is refused by name: a "
+                "time-of-flight `.iparm` is `rx.read_gsas_tof_iparm`'s, one frozen "
+                "`Instrument` per bank, and a GSAS-II `Type: PNT` file reads the same "
+                "way. This build refines no bank, so every fit refuses one by name). A "
+                "Kα1/Kα2 doublet there comes back as two "
+                "emission lines, the second weighted by the file's own `KRATIO`, so "
+                "do not add a Kα2 line yourself after reading one "
+                "(Measured: WP-1118). `rx.write_gsas_prm` is its inverse, and the one "
+                "writer here whose payload is *not* the refine flags: an "
+                "instrument-parameter file is a calibration, so it goes out frozen. It "
+                "refuses a non-zero `zero_shift` — `ICONS`' `ZERO` has no established "
+                "unit here and a guess is wrong by 100× — so zero it and let the "
+                "receiving program refine it. "
+                "`rx.read_gsas2_instprm`/`rx.write_gsas2_instprm` are that pair one "
+                "program over, for GSAS-II's text calibration: `PXC` and `PNC` banks, "
+                "and a **negative** width "
+                "coefficient refused rather than clamped, which 2 of the 4 "
+                "constant-wavelength files in GSAS-II's own tutorial corpus trip "
+                "(Measured: WP-1118).",
+                ("rx.read_recipe", "rx.write_recipe_tables",
+                 "rx.read_gsas_prm", "rx.write_gsas_prm", "rx.read_gsas_tof_iparm",
+                 "rx.read_gsas2_instprm", "rx.write_gsas2_instprm"),
+            ),
+            (
+                "Other programs' projects",
+                "**Handed another program's whole refinement** — a "
+                "TOPAS `.inp`, a FullProf `.pcr`, a GSAS `.EXP` — call "
+                "`rx.read_project_model`, which "
+                "dispatches on content and returns what the file stated plus a "
+                "`.to_structure()` carrying the file's **own refine flags**, the half "
+                "nobody can rebuild from a CIF plus a pattern (Measured: WP-1118 — six "
+                "agents handed a hand-transcribed series all named the transcription as "
+                "the hardest part of the work). **A parametric TOPAS input often "
+                "raises** `TopasInpError` (a `ValueError`) at the first construct it "
+                "cannot place, and lists nothing past it, so port it from the text: "
+                "expand `#list`, `#define`, `macro` and `for xdds` (TOPAS writes the "
+                "expansion to `TOPAS.LOG`), translate each line with the table in the "
+                "manual's Coming from TOPAS page (https://rietx.org/docs/stable/"
+                "switching/topas.html), check `preview_equations` against the input's "
+                "stated cells, and compare a refined cell in ppm with both esds beside it, never Rwp alone "
+                "(Measured: WP-2101, three Durham tutorial inputs). "
+                "Read `.format.reports_at` to know which "
+                "call takes your `diagnostics=` list: a `.pcr` reports at `to_structure`, "
+                "a `.inp`, `.EXP` and `.gpx` at both. A GSAS `.EXP` carries the whole "
+                "experiment rather than one phase, so read the wavelengths, excluded "
+                "regions and refined profile terms off `model.stated` — a `Structure` "
+                "cannot hold them. **A blank field there "
+                "is not a zero**: `ka2_ratio` is `None` where the file states no "
+                "Ka2/Ka1 ratio, and the 0.5 one field earlier is the polarization — "
+                "both are conventionally 0.5 (Measured: WP-1118). A GSAS-II `.gpx` reads through the same door and "
+                "carries two things the older formats cannot: the constraints, and the "
+                "`vary_list` naming every variable the run refined. It is a **pickle**, so "
+                "the reader resolves an allow-list and refuses any other global by name "
+                "without reading the file (Measured: WP-1118). "
+                "`to_structure` refuses a phase with no sites and keeps a negative "
+                "`Uiso`, both of which real projects contain. **Two codes, two goodness-of-fit "
+                "conventions**: a `.gpx`’s `gof` is the square root of reduced χ² and a "
+                "`.EXP`’s `reduced_chi2` is not a root at all, so comparing your fit with "
+                "either file’s figure means knowing which one it quoted (Measured: "
+                "WP-1118). "
+                "**All four formats write back**: `rx.write_topas_inp`, "
+                "`rx.write_fullprof_pcr` and `rx.write_gsas_exp` are each format's "
+                "`to_structure` inverse, a file "
+                "whose refine flags reproduce the `Structure`'s `vary` exactly and "
+                "whose space group is `get_spacegroup(...).xhm()`, never the phase's "
+                "stored spelling. FullProf's grammar has no origin/axis suffix at all, so "
+                "`write_fullprof_pcr` refuses a phase whose resolved setting a bare "
+                "symbol cannot reach — most often origin choice 1 (Measured: WP-1118). "
+                "A `.EXP` is the one written by **column**, so it reports what narrowed "
+                "to fit a field and which merged refine flags it freed; pass "
+                "`diagnostics=[]` for both (a `Biso` always narrows, the file storing "
+                "`Uiso`). GSAS-II has no project file to write, so it takes the pair it "
+                "imports: `rx.write_gsas2_phase_cif` for the phases and "
+                "`rx.write_gsas2_instprm` for the machine. That CIF states the setting "
+                "three ways, because GSAS-II reads a bare `F d -3 m` as origin choice 2 "
+                "where gemmi reads choice 1 (Measured: WP-1118).",
+                ("rx.read_project_model", "rx.identify_project_format",
+                 "rx.read_topas_inp", "rx.write_topas_inp",
+                 "rx.read_fullprof_pcr", "rx.write_fullprof_pcr",
+                 "rx.read_gsas_exp", "rx.write_gsas_exp", "rx.read_gsas2_gpx",
+                 "rx.write_gsas2_phase_cif"),
             ),
         ),
     ),
@@ -383,11 +475,11 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "converged **neutron** fit and proposes a propagation vector, "
                 "candidate models per k, one trial refinement per class the "
                 "powder cannot separate, and a ranked list with a stated "
-                "criterion: ΔBIC against a nuclear reference, then a "
-                "magnetic-only R, then parsimony, and never Rwp, since more "
-                "amplitudes always fit better. Classes inside the tie width that "
-                "neither the magnetic-only R nor parsimony separates "
-                "abstain together rather than name a winner, and a class with no "
+                "criterion: ΔBIC against a nuclear reference, which charges "
+                "each extra amplitude, and never Rwp, since more "
+                "amplitudes always fit better. Classes inside the tie width "
+                "abstain together rather than name a winner, listed fewest "
+                "moment parameters first, and a class with no "
                 "supported moment cannot win. A non-neutron histogram is refused "
                 "by name; everything else, \"nothing to solve\" included, is "
                 "reported. Read `MagneticSolution.verdict` before `.best`, and "
@@ -396,9 +488,127 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 ("rx.solve_magnetic", "rx.MagneticSolution", "rx.MagneticTrial",
                  "rx.MomentRow"),
             ),
+            (
+                "Displacive mode amplitudes",
+                "`mode_amplitudes(parent, child, (P, p))` from "
+                "`rietx.crystallography.representation.distortion` decomposes a "
+                "distorted child `Phase` (r_parent = P·r_child + p) into its "
+                "parent's irreps, in Å: AMPLIMODES's unit, Σ mult·|ε|² = 1 over "
+                "the child's primitive cell, in the unstrained reference metric "
+                "Pᵀ·G_parent·P (`reference=\"average\"` takes the "
+                "parent-symmetric part of the child's cell, `\"parent\"` the "
+                "parent's own). Every irrep the child admits is returned, "
+                "secondary and Γ-point ones included, with the uniform "
+                "translation removed, so Σ A_τ² is the field's squared norm and "
+                "Σ `n_modes` its free coordinates. `irrep` is this package's "
+                "small-irrep label: compare a published table on "
+                "`isotropy_group`. `distortion_basis` returns the modes alone, "
+                "per irrep. To **refine** on them, `displacive_statement(parent, "
+                "child, (P, p))` returns the child with `Phase.distortion_modes`: "
+                "one absolute amplitude per mode (Å, "
+                "`phases.*.distortion_modes.modes.*.amplitude`), its atoms' "
+                "coordinates derived as base + Σ A·v, freed by "
+                "`mccusker_structural`'s coordinates stage. A child at its parent "
+                "is seeded (`DISTORTION_SEED`), since the gradient there is "
+                "exactly zero; the driving mode's sign is a domain label. Apply "
+                "its `biso_ties` with `Refinement.tie`. Provisional: the record "
+                "and the reported A_τ may still move.",
+                ("rietx.crystallography.representation.distortion.mode_amplitudes",
+                 "rietx.crystallography.representation.distortion.ModeDecomposition",
+                 "rietx.crystallography.representation.distortion.ModeAmplitude",
+                 "rietx.crystallography.representation.distortion.distortion_basis",
+                 "rietx.crystallography.representation.distortion.displacive_statement",
+                 "rietx.crystallography.representation.distortion.DisplaciveStatement"),
+            ),
+            (
+                "What a fit on mode amplitudes reports",
+                "A fit of a phase carrying `Phase.distortion_modes` returns "
+                "`RefinementResult.distortion_totals`: one `DistortionTotal` per "
+                "irrep block (every mode of one irrep, k and isotropy group), "
+                "with A_τ in Å, its esd from the block's covariance (linearised; "
+                "undefined at A_τ = 0, Rice-biased below about 2 esd) and "
+                "Hotelling's T² with m and no p. "
+                "`ref.distortion_block_tests(data, hold=None, "
+                "detectability_bar=None, detectability_probe=None)` refits with each named block, or set of "
+                "blocks, held at 0 and returns ΔBIC at N/f², Λ and its p, both χ² "
+                "and, with a bar and your probe amplitude, A_det; a restricted fit below the full one "
+                "restarts the full fit and is recorded. Numbers only, no verdict; "
+                "readings in `references/magnetic.md`.",
+                ("rietx.schemas.results.DistortionTotal",
+                 "rietx.report.DistortionBlockTests",
+                 "rietx.report.DistortionBlockTest",
+                 "rietx.report.block_comparison",
+                 "rietx.report.detectability_amplitude"),
+            ),
+            (
+                "Displacive candidates of a parent",
+                "`distortion_candidates(parent, k, sites=None)` from "
+                "`rietx.crystallography.magnetic.isotropy` lists every child a "
+                "displacement at `k` can give: one per (irrep, direction) of "
+                "`candidates(kind=\"displacive\")` over the named sites (all "
+                "by default), the child `Phase` in a standard setting with "
+                "(P, p), and its `distortion_basis`, every irrep the child "
+                "admits, in Å. `driving` is the candidate's own irrep, "
+                "`rest` the others. The k fence (2k in the reciprocal "
+                "lattice) is `candidates`'. A candidate whose child the probe "
+                "refuses still comes back, with `child` `None` and `refusal` "
+                "set (its `code`, `message` and each draw's operation count): "
+                "`DISTORTION_CHILD_LARGER` (the atoms cannot realise the "
+                "group), `_SMALLER` (a tolerance miss) or `_UNIDENTIFIED`.",
+                ("rietx.crystallography.magnetic.isotropy.distortion_candidates",
+                 "rietx.crystallography.magnetic.isotropy.DistortionCandidate"),
+            ),
+            (
+                "The cell of a child, through its parent's",
+                "A child phase with `parent_cell` set (`rx.ParentCell`: the "
+                "parent's `space_group`, the parent → child `transform`, the "
+                "parent's `cell`, one `strain` per Γ strain the child's group "
+                "allows) refines the parent's cell under the parent's "
+                "constraints, and its own a, b, c, α, β, γ are derived and "
+                "locked: G′ = Pᵀ·(G_parent + 2·L·E·L)·P, E the dimensionless "
+                "Green–Lagrange strain in the parent's axes. "
+                "`magnetic_supercell` states a child this way wherever its "
+                "group names no tabulated type in the child's axes (a C-centred "
+                "type in a primitive doubled cell, refused before), and for "
+                "every child with `parent_cell=True`; `False` keeps the old "
+                "refusal. `phases.*.cell.*` frees the parent's edges, never a "
+                "strain: free `phases.*.parent_cell.strain.*` by name, and "
+                "seed it off zero first with `set_values`, since zero is a "
+                "stationary point while the child's atoms and moments keep "
+                "the parent's symmetry (a distortion gives the strain a small "
+                "gradient there). The sign of a strain the "
+                "parent's symmetry reverses is a domain; the sign of one it "
+                "does not (a tetragonal strain of a cubic parent) is physical.",
+                ("rietx.crystallography.magnetic.supercell.magnetic_supercell",
+                 "rx.ParentCell"),
+            ),
         ),
     ),
 }
+
+#: Fields a technique owns, kept out of ``api.md``'s field lists.  A field
+#: renders automatically wherever its model does, so a technique's field on an
+#: everyday type (``rx.Phase``) would land in the everyday index by the back
+#: door that the technique-index rule above closes for its verbs.  Each one
+#: belongs in the technique's own ``api-<technique>.md``; rigid bodies get that
+#: index from the first pull request that documents them (WP-1920's rule;
+#: WP-1812 plans it), and until then their fields are deferred here exactly as
+#: ``tests/api_surface_deferred.txt`` defers them from the manual (WP-1805: no
+#: raised cap).  ``tests/test_skill.py`` holds every name here to a real field.
+TECHNIQUE_FIELDS: dict[str, frozenset[str]] = {
+    "rx.Phase": frozenset({"rigid_bodies", "distortion_modes", "parent_cell"}),
+    "rx.RefinementResult": frozenset({"distortion_totals"}),
+    "rx.ParameterRow": frozenset({"body"}),
+}
+
+#: Union members a technique owns, elided from a field's rendered annotation
+#: for the same reason: ``Phase.restraints`` is an everyday field, but the
+#: tether, anti-bump, planarity and torsion kinds are the rigid-body track's,
+#: and their verbs get their own index in WP-1812 (WP-1809, WP-1815: no raised
+#: cap).  The manual documents them in the restraints guide.
+TECHNIQUE_MEMBERS: frozenset[str] = frozenset({"TetherRestraint", "AntiBumpRestraint",
+                                               "PlanarityRestraint",
+                                               "TorsionRestraint"})
 
 HEADER = """# The API index
 
@@ -577,33 +787,63 @@ def _doc_line(obj) -> str:
     return text
 
 
-def _model_fields(cls) -> list[str]:
+def model_field_parts(cls, skip: frozenset[str] = frozenset()) -> list[tuple[str, str, str | None]]:
+    """(name, annotation, default or None) per field: what `_model_fields`
+    prints, and what the manual's API reference renders as attributes."""
     from pydantic_core import PydanticUndefined
 
     out = []
+    # a factory a caller cannot reach (HumpComponent.position) prints as required
+    required = set(getattr(cls, "_required_of_a_caller", ()))
     for name, info in cls.model_fields.items():
-        text = f"{name}: {_ann(info.annotation)}"
-        if info.default_factory is not None:
-            text += f" = {_default(info.default_factory())}"
+        if name in skip:
+            continue
+        ann = _ann(info.annotation)
+        for member in TECHNIQUE_MEMBERS:
+            ann = ann.replace(f" | {member}", "")
+        if name in required:
+            default = None
+        elif info.default_factory is not None:
+            default = _default(info.default_factory())
         elif info.default is not PydanticUndefined:
-            text += f" = {_default(info.default)}"
-        out.append(f"`{text}`")
+            default = _default(info.default)
+        else:
+            default = None
+        out.append((name, ann, default))
     return out
+
+
+def dataclass_field_parts(cls) -> list[tuple[str, str, str | None]]:
+    """`model_field_parts` for a dataclass."""
+    out = []
+    for f in dataclasses.fields(cls):
+        if f.name.startswith("_"):
+            # private, as a pydantic private attribute is, which model_fields omits
+            continue
+        if f.default_factory is not dataclasses.MISSING:
+            default = _default(f.default_factory())
+        elif f.default is not dataclasses.MISSING:
+            default = _default(f.default)
+        else:
+            default = None
+        out.append((f.name, _ann(f.type), default))
+    return out
+
+
+def _field_spans(parts) -> list[str]:
+    return [f"`{name}: {ann}" + (f" = {default}`" if default is not None else "`")
+            for name, ann, default in parts]
+
+
+def _model_fields(cls, skip: frozenset[str] = frozenset()) -> list[str]:
+    return _field_spans(model_field_parts(cls, skip))
 
 
 def _dataclass_fields(cls) -> list[str]:
-    out = []
-    for f in dataclasses.fields(cls):
-        text = f"{f.name}: {_ann(f.type)}"
-        if f.default_factory is not dataclasses.MISSING:
-            text += f" = {_default(f.default_factory())}"
-        elif f.default is not dataclasses.MISSING:
-            text += f" = {_default(f.default)}"
-        out.append(f"`{text}`")
-    return out
+    return _field_spans(dataclass_field_parts(cls))
 
 
-def _entry(dotted: str) -> str:
+def _entry(dotted: str, technique: str | None = None) -> str:
     from pydantic import BaseModel
 
     obj = _resolve(dotted)
@@ -613,7 +853,8 @@ def _entry(dotted: str) -> str:
         keys = ", ".join(f"`{k}`" for k in obj)
         return f"- `{dotted}` — keys: {keys}"
     if inspect.isclass(obj) and issubclass(obj, BaseModel):
-        fields = ", ".join(_model_fields(obj))
+        skip = TECHNIQUE_FIELDS.get(dotted, frozenset()) if technique is None else frozenset()
+        fields = ", ".join(_model_fields(obj, skip))
         return f"- `{dotted}`{tail}\n  Fields: {fields}"
     if inspect.isclass(obj) and dataclasses.is_dataclass(obj):
         fields = ", ".join(_dataclass_fields(obj))
@@ -647,7 +888,7 @@ def render(technique: str | None = None) -> str:
         parts = [_technique_header(title, load)]
     for title, prose, names in sections:
         parts += [f"## {title}", "", prose, ""]
-        parts += [_entry(n) for n in names]
+        parts += [_entry(n, technique) for n in names]
         parts.append("")
     text = "\n".join(parts)
     assert " at 0x" not in text and "PydanticUndefined" not in text, text

@@ -43,7 +43,7 @@ from .test_acceptance_qpa_roundrobin import (
     qpa_plan,
     zincite_phase,
 )
-from .test_acceptance_srm660c import build_srm_inputs
+from .test_acceptance_srm660c import _nist_calibrated_plan, build_srm_inputs
 
 DATA_DIR = QARR_DATA.parent
 
@@ -90,6 +90,10 @@ def test_srm660c_standard_matches_the_acceptance_builder():
     assert _dump(inputs.structure) == _dump(structure)
     assert _dump(inputs.instrument) == _dump(instrument)
     assert np.allclose(inputs.data.two_theta, data.two_theta)
+    assert [(s.name, list(s.turn_on), s.seed, s.strain_seed)
+            for s in inputs.plan.stages] == \
+           [(s.name, list(s.turn_on), s.seed, s.strain_seed)
+            for s in _nist_calibrated_plan().stages]
     # the calibrated-goniometer plan: zero_shift must never be freed
     freed = {g for s in inputs.plan.stages for g in s.turn_on}
     assert "instrument.zero_shift" not in freed
@@ -266,6 +270,20 @@ def test_stephens_variant_frees_strain_inside_the_broadening_stage():
     assert "phases.*.microstrain.dof.*" in stage.turn_on
     assert stage.strain_seed > 0.0
     assert inputs.structure.phases[0].microstrain is not None
+
+
+def test_texture_variant_declares_order_four_and_frees_it_last():
+    """WP-1960: no axis to guess, and a stage of its own after the structure,
+    the place the March-Dollase variant frees r."""
+    if not QARR_DATA.exists():
+        pytest.skip("IUCr QPA round-robin dataset not present")
+    inputs = cmp.STANDARD_BY_KEY["brucite"].build(DATA_DIR)
+    cmp.VARIANT_BY_KEY["texture"].apply(inputs)
+    assert inputs.plan.stages[-1].name == "texture"
+    assert inputs.plan.stages[-1].turn_on == ["phases.*.texture.*"]
+    (phase,) = inputs.structure.phases
+    assert phase.texture.order == 4
+    assert phase.preferred_orientation is None
 
 
 # ----------------------------------------------------------------------
@@ -682,9 +700,9 @@ def test_the_only_colours_the_page_still_declares_are_the_ten_variant_hues():
     hues at one lightness and chroma cannot clear the 0.13 floor those five
     were chosen for.  Inventing a ten-colour palette is a WP of its own.
 
-    One other, and it is not a colour this page chose: `#fff` is the ink on a
-    filled accent button, which `app.css` writes the same way and for the same
-    reason — it is white in both themes.
+    The `#fff` that inked the filled button left with WP-2200: white on the
+    orange accent is 2.06:1 on the dark theme, so the button takes `app.css`'s
+    `--accent-ink` fill and `--panel` ink.
     """
     script = (compare_app.STATIC_DIR / "compare.mjs").read_text(encoding="utf-8")
     variant_hues = set(re.findall(r'"(#[0-9a-fA-F]{6})"',
@@ -695,7 +713,7 @@ def test_the_only_colours_the_page_still_declares_are_the_ten_variant_hues():
     for name in compare_app.STATIC_FILES:
         found |= set(literal.findall(
             (compare_app.STATIC_DIR / name).read_text(encoding="utf-8")))
-    assert found - variant_hues == {"#fff"}, sorted(found - variant_hues)
+    assert found - variant_hues == set(), sorted(found - variant_hues)
 
 
 def test_server_runs_caches_and_reports(server):

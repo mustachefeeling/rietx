@@ -615,18 +615,21 @@ def _nacl_pattern(tmp_path, *, cell_error=0.0):
 # max_iter x NFEV_PER_ITERATION rather than max_iter x n_params (WP-1109): the
 # constant multiplier *loosens* the cap below four free parameters and tightens
 # it above, and this stage frees exactly one.  The row is about the status, not
-# the number — either exit must still report MODEL_FAR_FROM_DATA.
-@pytest.mark.parametrize("max_iter, expect_status",
-                         [(1, "max_iter"), (50, "converged")])
+# the number — either exit must still report MODEL_FAR_FROM_DATA.  The
+# truncated row runs TRF: the scale is linear, and the LM driver solves it in
+# two evaluations, inside any budget (WP-1938).
+@pytest.mark.parametrize("max_iter, expect_status, solver",
+                         [(1, "max_iter", "trf"), (50, "converged", None)])
 def test_a_fit_nowhere_near_the_data_is_reported_however_the_solver_exited(
-        tmp_path, max_iter, expect_status):
+        tmp_path, max_iter, expect_status, solver):
     # the defect is the *converged* row: the refinement does not error, it
     # returns status="converged" and a batch caller believes it
     from rietx import Refinement
+    from rietx.optimize.least_squares import DEFAULT_SOLVER
     from rietx.strategy.staged import Stage
 
     start, ins, pattern = _nacl_pattern(tmp_path, cell_error=0.03)
-    ref = Refinement(start, ins)
+    ref = Refinement(start, ins, solver=solver or DEFAULT_SOLVER)
     result = ref.run_stage(pattern, Stage(name="scale",
                                           turn_on=["phases.*.scale"],
                                           max_iter=max_iter))
@@ -638,7 +641,7 @@ def test_a_fit_nowhere_near_the_data_is_reported_however_the_solver_exited(
     # the cause is *measured*, not asserted: with every reflection outside its
     # frozen window the calculated pattern is nearly all background
     assert "above-background intensity" in far[0].message
-    assert "frozen" in far[0].suggestion
+    assert "2θ range" in far[0].suggestion
 
 
 def test_the_bar_sits_below_the_zero_scale_attractor_not_above_it():
@@ -654,13 +657,17 @@ def test_the_bar_sits_below_the_zero_scale_attractor_not_above_it():
 
 def test_a_fit_on_the_data_reports_neither_robustness_diagnostic(tmp_path):
     from rietx import Refinement
+    from rietx.schemas.plan import CLOSING_WINDOW_TOL
     from rietx.strategy.staged import Stage
 
     start, ins, pattern = _nacl_pattern(tmp_path)          # exact cell
     ref = Refinement(start, ins)
+    # the pattern is simulated at near-complete tails, so the fit declares
+    # them too: the declared stages' 2 % windows alone leave Rwp 0.025 (WP-2222)
     result = ref.run_stage(pattern, Stage(name="scale",
                                           turn_on=["phases.*.scale"],
-                                          max_iter=20))
+                                          max_iter=20),
+                           window_area_tol=CLOSING_WINDOW_TOL)
 
     assert result.statistics.rwp < 0.01
     codes = {d.code for d in result.diagnostics}
@@ -669,23 +676,8 @@ def test_a_fit_on_the_data_reports_neither_robustness_diagnostic(tmp_path):
 
 
 # ----------------------------------------------------------------------
-# (e) March-Dollase r cannot underflow to zero and divide the residual
+# (e) March-Dollase r cannot reach zero and divide the residual
 # ----------------------------------------------------------------------
-
-
-def test_a_zero_lower_bound_lets_softplus_underflow_to_exactly_zero():
-    # the mechanism, asserted where it lives: min=0.0 maps to an internal
-    # bound of −∞, and log(1+e^u) is exactly 0.0 below u ≈ −745
-    from rietx.params.transforms import internal_bounds, to_physical
-    from rietx.schemas.structure import MARCH_R_MIN
-
-    assert internal_bounds(0.0, np.inf, "softplus")[0] == -np.inf
-    assert to_physical(-800.0, "softplus") == 0.0
-
-    # a positive bound makes it finite, and the floor is then unreachable
-    lo, _ = internal_bounds(MARCH_R_MIN, 6.0, "softplus")
-    assert np.isfinite(lo)
-    assert to_physical(lo, "softplus") == pytest.approx(MARCH_R_MIN)
 
 
 def test_the_march_factor_is_what_a_zero_r_destroys():
@@ -706,12 +698,13 @@ def test_a_zero_bound_is_repaired_even_when_it_comes_from_a_stored_document():
     # the broken bound outlives the default: a project or history node written
     # before the fix carries min=0.0 explicitly
     from rietx import Parameter
-    from rietx.schemas.structure import MARCH_R_MAX, MARCH_R_MIN, PreferredOrientation
+    from rietx.schemas.structure import MARCH_R_MIN, PreferredOrientation
 
     po = PreferredOrientation(
         axis=(0, 0, 1),
         r=Parameter(value=0.8, vary=True, min=0.0, transform="softplus"))
-    assert (po.r.min, po.r.max) == (MARCH_R_MIN, MARCH_R_MAX)
+    # the pole floor, and no ceiling (WP-2002)
+    assert (po.r.min, po.r.max) == (MARCH_R_MIN, np.inf)
     assert po.r.value == pytest.approx(0.8)      # the value is not disturbed
 
     back = PreferredOrientation.model_validate_json(po.model_dump_json())
@@ -741,12 +734,28 @@ def test_the_march_bound_holds_through_the_parameter_table():
 
     lo, hi = table.bounds()
     k = table.free_paths.index("phases.0.preferred_orientation.r")
-    # the solver sees a finite lower bound, so it can no longer reach a zero r
-    assert np.isfinite(lo[k]) and np.isfinite(hi[k])
+    # the solver sees a finite lower bound, so it can no longer reach a zero r;
+    # nothing bounds it above (WP-2002)
+    assert np.isfinite(lo[k]) and hi[k] == np.inf
     x = table.x0().copy()
     x[k] = lo[k]
     assert table.decode(x)["phases.0.preferred_orientation.r"] == \
         pytest.approx(MARCH_R_MIN)
+
+
+def test_the_march_factor_and_its_column_are_finite_on_the_floor():
+    """The floor is a pole guard: at ``MARCH_R_MIN`` the factor and its
+    r-derivative are finite at every angle, so LM landing exactly on the bound
+    (WP-1938) meets a defined model and a live column."""
+    from rietx.model.preferred_orientation import march_term_and_dr
+    from rietx.schemas.structure import MARCH_R_MIN
+
+    cos2 = np.linspace(0.0, 1.0, 10001)
+    term, dterm = march_term_and_dr(cos2, MARCH_R_MIN)
+    assert np.all(np.isfinite(term)) and np.all(np.isfinite(dterm))
+    assert np.all(term > 0.0) and np.all(dterm != 0.0)
+    # with a margin of more than a hundred decades below fp64's overflow
+    assert np.abs(dterm).max() < 1e30
 
 
 # ----------------------------------------------------------------------
@@ -884,7 +893,7 @@ def test_an_unseeded_background_hands_the_pedestal_to_the_reflections():
     y = peaks + 5.0 * peaks.max()          # background 5× the strongest peak
     pattern = PatternData(two_theta=tt.tolist(), intensity=y.tolist())
 
-    ins.background = auto_background(pattern)
+    ins.background = auto_background(pattern).background
     assert all(c.value == 0.0 for c in ins.background.coefficients)
 
     model = compile_model(s, ins, pattern, mode="lebail")
@@ -959,8 +968,7 @@ def test_the_missing_qpa_arrives_as_a_diagnostic_naming_the_dead_scales(
     diags = _qpa_unavailable_diagnostics(structure, values)
     assert [d.code for d in diags] == ["QPA_UNAVAILABLE"]
     assert diags[0].where == ["phases.0.scale", "phases.1.scale"]
-    # a statement about the fit, not the specimen
-    assert "not the specimen" in diags[0].suggestion
+    assert "belongs in the model" in diags[0].suggestion
 
 
 def test_a_stage_that_stopped_on_its_budget_is_surfaced_as_a_diagnostic():
@@ -979,10 +987,10 @@ def test_a_stage_that_stopped_on_its_budget_is_surfaced_as_a_diagnostic():
     one = _max_iter_diagnostics([stage("scale", "converged"),
                                  stage("profile", "max_iter")])
     assert [d.code for d in one] == ["STAGE_MAX_ITER"]
-    assert "'profile'" in one[0].message and "budget rather" in one[0].message
+    assert "'profile'" in one[0].message and "iteration budget" in one[0].message
 
     both = _max_iter_diagnostics([stage("scale", "max_iter"),
                                   stage("profile", "max_iter")])
     assert "'scale', 'profile'" in both[0].message
-    assert "budgets rather" in both[0].message
+    assert "iteration budgets" in both[0].message
 

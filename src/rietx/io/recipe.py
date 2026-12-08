@@ -108,10 +108,16 @@ import numpy as np
 from ..crystallography.dispersion import dispersion
 from ..crystallography.lattice import cell_volume
 from ..model.forward import seed_phase_scales
-from ..model.profiles.caglioti import gaussian_fwhm, lorentzian_fwhm
+from ..model.profiles.caglioti import (
+    GAUSSIAN_VARIANCE_TO_FWHM_SQUARED,
+    gaussian_fwhm,
+    lorentzian_fwhm,
+    lorentzian_negative_above,
+)
 from ..params.vector import background_parameters, extra_component_parameters
 from ..schemas.common import Diagnostic, Parameter
 from ..schemas.instrument import (
+    TCHZ_BOUNDS,
     BackgroundChebyshev,
     EmissionLine,
     Geometry,
@@ -123,6 +129,7 @@ from ..schemas.instrument import (
 )
 from ..schemas.pattern import PatternData
 from ..schemas.structure import (
+    BISO_SEED,
     Atom,
     Cell,
     Phase,
@@ -137,12 +144,12 @@ __all__ = ["Recipe", "RecipeError", "read_recipe", "write_recipe_tables"]
 #
 # Each is one number and it is written once.  The measurement that fixed it is
 # in this module's docstring and in ``tests/data/README.md``; the test that
-# keeps it true is ``test_recipe.py::test_conventions_reproduce_the_reference``,
+# keeps it true is ``test_recipe.py::test_conventions_reproduce_the_reference_peak_list``,
 # which recomputes the reference peak list's own columns from the recipe.
 
 #: GSAS-II Gaussian variance (centideg²) → a Caglioti FWHM² term (deg²).
 #: 8·ln2 turns a variance into a FWHM², 1e-4 turns centideg² into deg².
-GAUSS_CENTIDEG2_TO_DEG2 = 8.0 * math.log(2.0) * 1e-4
+GAUSS_CENTIDEG2_TO_DEG2 = GAUSSIAN_VARIANCE_TO_FWHM_SQUARED * 1e-4
 
 #: GSAS-II Lorentzian FWHM (centideg) → deg.
 CENTIDEG_TO_DEG = 1e-2
@@ -258,10 +265,8 @@ def _apply(param: Parameter, entry: Any, path: str, *,
         diagnostics.append(Diagnostic(
             level="info", code="RECIPE_BOUND_HONOURED",
             message=(
-                f"{path} declares min/max, which PowderLine documents as not "
-                f"implemented in GSAS-II; this refinement honours them, so a "
-                f"bound hit here is a difference from the reference engine, "
-                f"not a bug"),
+                f"{path} declares min/max, and this refinement applies "
+                f"them."),
             where=[path]))
     return param
 
@@ -287,7 +292,7 @@ def read_recipe(source: str | Path | dict,
 
     ``diagnostics`` is the same opt-in channel
     :func:`~rietx.io.read_pattern` and
-    :func:`~rietx.structure_from_cif` take: pass a list to receive every
+    :func:`~rietx.crystallography.cif.structure_from_cif` take: pass a list to receive every
     dropped field, honoured bound and assumed convention.  The returned
     :class:`Recipe` carries them too, so the argument is for a caller
     accumulating across several reads.
@@ -314,11 +319,9 @@ def read_recipe(source: str | Path | dict,
         diags.append(Diagnostic(
             level="warning", code="RECIPE_SCHEMA_UNTESTED",
             message=(
-                f"recipe declares schema_version {version!r}; this reader was "
-                f"checked against {', '.join(KNOWN_SCHEMA_VERSIONS)}. Reading "
-                f"it anyway — PowderLine's models allow extra fields on "
-                f"purpose — but a field whose meaning moved will be read with "
-                f"its old meaning"),
+                f"The recipe declares schema_version {version!r}, and this "
+                f"reader was checked against "
+                f"{', '.join(KNOWN_SCHEMA_VERSIONS)}."),
             where=["schema_version"]))
 
     payload = doc.get("payload")
@@ -399,10 +402,8 @@ def _read_pattern(payload: dict,
         diags.append(Diagnostic(
             level="info", code="RECIPE_ZERO_WEIGHT_EXCLUDED",
             message=(
-                f"{int(zero.sum())} channel(s) carry weight 0, which is how a "
-                f"recipe excludes a point; they are carried as "
-                f"{len(excluded)} excluded region(s) rather than as an "
-                f"infinite sigma"),
+                f"{int(zero.sum())} channel(s) carry weight 0 and became "
+                f"{len(excluded)} excluded region(s)."),
             value=float(zero.sum())))
     else:
         sigma = 1.0 / np.sqrt(w)
@@ -464,10 +465,11 @@ def _report_fitted_channels(tth: np.ndarray, w: np.ndarray,
         message=(
             f"fit_range {list(limits)} selects {n} of {tth.size} channels, "
             f"{inside[0]:.6f} to {inside[-1]:.6f} deg, on an inclusive mask at "
-            f"both ends. A recipe states angles and an engine fits channels, "
-            f"and the two need not agree to the channel — check this count "
-            f"against the reference engine's before comparing any Rwp"),
-        where=["payload.fit_range"], value=float(n)))
+            f"both ends."),
+        where=["payload.fit_range"],
+        suggestion=("Check this count against the reference engine's before "
+                    "you compare any Rwp."),
+        value=float(n)))
 
 
 def _runs(x: np.ndarray, mask: np.ndarray) -> list[tuple[float, float]]:
@@ -498,13 +500,14 @@ RECIPE_TYPES: dict[str, str] = {
 _REFUSED_TYPES: dict[str, str] = {
     "PNT": ("time-of-flight neutron: its histogram axis is flight time in "
             "microseconds and its peak shape a different profile function, "
-            "and PatternData holds 2θ in degrees"),
+            "and this reader builds a 2θ pattern only"),
     "PNB": ("pink-beam neutron: its peak shape is a different profile "
             "function from the constant-wavelength one ProfileTCHZ fits"),
     "PXB": ("pink-beam X-ray: its peak shape is a different profile function "
             "from the constant-wavelength one ProfileTCHZ fits"),
     "PXE": ("energy-dispersive X-ray: its histogram axis is photon energy, "
-            "and PatternData holds 2θ in degrees"),
+            "and PatternData holds 2θ in degrees or a flight time, never an "
+            "energy"),
 }
 
 
@@ -544,9 +547,8 @@ def _drop_neutron_polarization(iparm: dict, par: dict,
             level="info", code="RECIPE_FIELD_DROPPED",
             message=(
                 "Polariz. on a 'PNC' (constant-wavelength neutron) instrument "
-                "is inert: GSAS-II applies the polarization factor only to an "
-                "X-ray type, and NeutronSource pins K = 1, the bare Lorentz "
-                "factor"),
+                "was dropped. GSAS-II applies the polarization factor to an "
+                "X-ray type only, and NeutronSource pins K = 1."),
             where=["payload.instrument.initialization[0].Polariz."]))
 
 
@@ -622,28 +624,33 @@ def _read_instrument(payload: dict, pattern: PatternData,
         if declared is None and raw is not None:
             declared = float(raw)
         if declared is not None:
-            _refuse_negative_width(letter, attr, param, declared, scale)
+            _refuse_negative_width(letter, attr, declared, scale)
             param.min = min(param.min, declared * scale)
             param.value = declared * scale
         _apply(param, broadening.get(letter), path, diagnostics=diags,
                scale=scale)
-        _widen(param, f"instrument.profile.{attr}")
+        _widen(param, f"instrument.profile.{attr}",
+               width=TCHZ_BOUNDS[attr][0] >= 0.0)
 
     _refuse_constant_lorentzian(iparm, broadening, diags)
+    top = limits[1] if limits is not None else float(np.max(pattern.two_theta))
+    _refuse_negative_lorentzian(profile.x.value, profile.y.value, top)
+    # validated again for W's floor (ProfileTCHZ._w_floor_is_reachable): a W
+    # or a declared min under the Γ_G² clamp is raised to it, as the schema
+    # raises a stored one, and the writes above do not re-run that validator
+    profile = ProfileTCHZ.model_validate(profile.model_dump())
 
     geometry = Geometry(kind="debye_scherrer")
     shl = _iparm(iparm, "SH/L")
     if shl:
         half = 0.5 * float(shl)
-        geometry.axial_sl = Parameter(value=half, min=0.0, max=0.2)
-        geometry.axial_hl = Parameter(value=half, min=0.0, max=0.2)
+        geometry.axial_sl = Parameter(value=half, min=0.0)
+        geometry.axial_hl = Parameter(value=half, min=0.0)
         diags.append(Diagnostic(
             level="info", code="RECIPE_CONVENTION_ASSUMED",
             message=(
-                f"SH/L = {float(shl):g} is GSAS-II's combined (S+H)/L; it is "
-                f"split evenly into axial_sl = axial_hl = {half:g}, the "
-                f"symmetric Finger-Cox-Jephcoat reading. No committed recipe "
-                f"can distinguish that from an uneven split"),
+                f"SH/L = {float(shl):g} is GSAS-II's combined (S+H)/L. It was "
+                f"split evenly into axial_sl = axial_hl = {half:g}."),
             where=["instrument.geometry.axial_sl",
                    "instrument.geometry.axial_hl"],
             value=half))
@@ -669,10 +676,14 @@ def _decline_dispersion_off_table(instrument: Instrument, structure: Structure,
     ``Source.dispersion`` is on by default since v1.0 because species and λ are
     all it needs — but the bundled Cromer-Liberman tabulation covers the 3-70
     keV powder band, and a PDF-beamline recipe is outside it: λ = 0.1665 Å is
-    74.5 keV.  Declining it there is not a loss.  f′ and f″ are edge effects and
-    every edge of every element in these recipes is more than an order of
-    magnitude below 74 keV, so f → f₀ is the correct limit rather than a
-    concession; what would be wrong is extrapolating a table past its band.
+    74.5 keV.  f′ and f″ are edge effects.  For a light element every edge sits
+    more than an order of magnitude below 74 keV (a K edge reaches 7.4 keV only
+    past Fe), so f → f₀ is the correct limit there.  The closer an element's K
+    edge climbs towards the beam, the worse the approximation: La's is 38.9
+    keV, and W's is 69.5 keV, 5 keV below the beam, where f′ and f″ are not
+    small.
+    Extrapolating the table past its band would still be wrong, so the reader
+    declines and says so.
 
     Declined **only** on the exception the table itself raises, and only for the
     species this structure actually has — a recipe inside the band keeps
@@ -690,12 +701,8 @@ def _decline_dispersion_off_table(instrument: Instrument, structure: Structure,
         diags.append(Diagnostic(
             level="info", code="RECIPE_DISPERSION_DECLINED",
             message=(
-                f"anomalous scattering is declined for this recipe and f = f0 "
-                f"is used: {exc}. Every absorption edge of these species is far "
-                f"below this energy, so f' and f'' are negligible there and the "
-                f"table's band is the limit rather than the physics — but the "
-                f"result carries DISPERSION_NEGLECTED, as any dispersion=None "
-                f"fit does"),
+                f"Anomalous scattering was declined and f = f0 is used: "
+                f"{exc}."),
             where=["instrument.source.dispersion"]))
 
 
@@ -720,38 +727,55 @@ def _iparm(iparm: dict, key: str):
     return entry
 
 
-def _refuse_negative_width(letter: str, attr: str, param: Parameter,
-                           declared: float, scale: float) -> None:
-    """A width this package transforms through softplus cannot start negative.
+def _refuse_negative_width(letter: str, attr: str, declared: float,
+                           scale: float) -> None:
+    """A width this package bounds at zero cannot start negative.
 
-    ``ProfileTCHZ``'s W, X and Y are softplus-bounded at zero because a
-    Lorentzian or Gaussian FWHM contribution is a width, and a negative one is
-    not a shape.  GSAS-II bounds none of them, and it matters here rather than
-    hypothetically: **both** committed LaB6 reference outputs converge to a
-    negative Y (GSAS-II −15.81 centideg, TOPAS −8.97), so a recipe seeded from
-    a previous fit will carry one.
-
-    The failure it would cause is the silent kind.  ``to_internal`` clamps a
-    non-positive value to 1e-12 before taking the inverse softplus, so a
-    declared −15.81 would arrive as ~0 and the fit would answer from a model
-    the recipe did not describe.  Refused by name instead.
+    ``ProfileTCHZ``'s W and X are bounded below at zero (W at the Γ_G²
+    clamp), because at θ → 0 each is the whole of its width.  Which terms
+    those are is read off :data:`TCHZ_BOUNDS`.  GSAS-II bounds none of them.
+    U, V and Y have no floor of their own since 2026-10-23, so a negative one
+    is read: **both** committed LaB6 reference outputs converge to a negative
+    Y (GSAS-II −15.81 centideg, TOPAS −8.97).  A negative W or X is refused
+    by name, so the fit never answers from a model the recipe did not
+    describe.
     """
-    if param.transform != "softplus" or declared >= 0.0:
+    if TCHZ_BOUNDS[attr][0] < 0.0 or declared >= 0.0:
         return
     raise RecipeError(
         f"instrument {letter} = {declared:g} converts to "
         f"instrument.profile.{attr} = {declared * scale:g}, and this package's "
         f"{'Gaussian variance' if attr == 'w' else 'Lorentzian FWHM'} term is "
-        f"softplus-bounded at zero — a width is not a shape when it is "
+        f"bounded below at zero — a width is not a shape when it is "
         f"negative. GSAS-II bounds none of U V W X Y Z, so a recipe seeded "
-        f"from a converged GSAS-II or TOPAS fit can carry a negative one (both "
-        f"committed LaB6 references converge to a negative Y). Reading it "
-        f"would silently give ~0 rather than the declared value, so it is "
-        f"refused: start from a non-negative width, or refine X and Y from "
-        f"this package's own zero")
+        f"from a converged GSAS-II or TOPAS fit can carry a negative one, so "
+        f"it is refused: start from a non-negative width, or refine {letter} "
+        f"from this package's own zero")
 
 
-def _widen(param: Parameter, path: str) -> None:
+def _refuse_negative_lorentzian(x: float, y: float, top: float) -> None:
+    """A stated X and Y whose Lorentzian width goes negative in the fitted range.
+
+    Y has no floor of its own since 2026-10-23 (WP-2002), so a recipe seeded
+    from a GSAS-II or TOPAS fit with a negative Y is read.  What cannot be
+    read is the width X/cosθ + Y·tanθ going below zero under the fitted range:
+    GSAS-II clamps it at a floor there, this package has no such clamp, and a
+    negative Lorentzian width is not a peak shape.  So the width is checked,
+    not the sign of Y.
+    """
+    edge = lorentzian_negative_above(x, y)
+    if edge >= top:
+        return
+    raise RecipeError(
+        f"instrument X and Y convert to instrument.profile.x = {x:g} and "
+        f"instrument.profile.y = {y:g}, whose Lorentzian FWHM X/cosθ + Y·tanθ "
+        f"is negative above 2θ = {edge:.3f}°, inside the fitted range up to "
+        f"{top:g}°. GSAS-II clamps that width at a floor and this package has "
+        f"no such clamp, so the recipe is refused: start from an X and Y whose "
+        f"width stays at or above zero over the range")
+
+
+def _widen(param: Parameter, path: str, *, width: bool) -> None:
     """Let a recipe's starting value sit outside this package's default bounds.
 
     ``ProfileTCHZ`` seeds its bounds for a *lab* pattern; a 28-ID-1 recipe
@@ -761,14 +785,14 @@ def _widen(param: Parameter, path: str) -> None:
     default box is widened to admit the declared value rather than the value
     being clipped to the box.
 
-    A softplus parameter's **lower** bound is never lowered past zero — that
-    bound is the transform's own domain, not a seeded guess, and
+    A ``width``'s **lower** bound is never lowered past zero — that bound is
+    the width's own domain, not a seeded guess, and
     :func:`_refuse_negative_width` has already refused anything that would want
     it moved.
     """
     if param.value < param.min:
         floor = param.value - abs(param.value) - 1.0
-        param.min = max(floor, 0.0) if param.transform == "softplus" else floor
+        param.min = max(floor, 0.0) if width else floor
     if param.value > param.max:
         param.max = param.value + abs(param.value) + 1.0
 
@@ -812,20 +836,16 @@ def _refuse_constant_lorentzian(iparm: dict, broadening: dict,
         diags.append(Diagnostic(
             level="warning", code="RECIPE_FLAG_DROPPED",
             message=(
-                "instrument Z is flagged for refinement and this package's "
-                "Lorentzian width has no constant term (X/cosθ + Y·tanθ), so "
-                "the flag is not honoured: this fit runs one free parameter "
-                "short of the reference engine's and whatever Z would have "
-                "absorbed lands in X and Y. Z = 0 is the identity, so the "
-                "starting model is unchanged"),
+                "Instrument Z is flagged for refinement, and this package's "
+                "Lorentzian width (X/cosθ + Y·tanθ) has no constant term, so "
+                "the flag was not honoured."),
             where=["instrument.profile.x", "instrument.profile.y"]))
     else:
         diags.append(Diagnostic(
             level="info", code="RECIPE_FIELD_DROPPED",
             message=(
-                "instrument Z = 0 fixed is no constant Lorentzian term at all, "
-                "so it is dropped rather than translated; this package's "
-                "Lorentzian width is X/cosθ + Y·tanθ with no constant"),
+                "Instrument Z = 0 fixed states no constant Lorentzian term, "
+                "so it was dropped."),
             where=["payload.instrument.initialization[0].Z"]))
 
 
@@ -871,10 +891,8 @@ def _read_background(payload: dict, pattern: PatternData,
         diags.append(Diagnostic(
             level="info", code="RECIPE_BACKGROUND_RESEEDED",
             message=(
-                f"the recipe's {n} Chebyshev coefficients are carried as a "
-                f"count and a refine flag, not as values: the two codes scale "
-                f"the polynomial's domain differently, so the numbers are not "
-                f"the same numbers. They start at zero and refine"),
+                f"The recipe's {n} Chebyshev coefficients came across as a "
+                f"count and a refine flag. Their values start at zero."),
             where=["instrument.background"], value=float(n)))
 
     peaks = bg.get("single_peaks")
@@ -935,30 +953,27 @@ def _read_extra_components(peaks: dict, pattern: PatternData,
             diags.append(Diagnostic(
                 level="info", code="RECIPE_FIELD_DROPPED",
                 message=(
-                    f"background peak {i}'s Lorentzian gamma is a FWHM of "
+                    f"Background peak {i}'s Lorentzian gamma is a FWHM of "
                     f"{gam_fwhm:.3g} deg, under the pattern's {step:.3g} deg "
-                    f"step, so it is dropped: this package's background peak "
-                    f"is Gaussian and nothing narrower than a channel could "
-                    f"be seen anyway"),
+                    f"step, so it was dropped."),
                 where=[f"instrument.extra_components.{i}"], value=gam_fwhm))
         if g_vary:
             diags.append(Diagnostic(
                 level="warning", code="RECIPE_FLAG_DROPPED",
                 message=(
-                    f"background peak {i}'s Lorentzian gamma is flagged for "
-                    f"refinement and has no counterpart here, so that flag is "
-                    f"not honoured; the Gaussian fwhm carries the width"),
+                    f"Background peak {i}'s Lorentzian gamma is flagged for "
+                    f"refinement and has no counterpart here, so the flag was "
+                    f"not honoured."),
                 where=[f"instrument.extra_components.{i}.fwhm"]))
 
         fwhm = (5.0 if sig is None
-                else max(abs(sig) * math.sqrt(8.0 * math.log(2.0))
+                else max(abs(sig) * math.sqrt(GAUSSIAN_VARIANCE_TO_FWHM_SQUARED)
                          * CENTIDEG_TO_DEG, 1e-3))
         peak = HumpComponent(
             position=Parameter(value=0.0 if pos is None else float(pos),
                                vary=pos_vary, unit="deg"),
             height=Parameter(value=0.0 if height is None else abs(float(height)),
-                             vary=h_vary, min=0.0, unit="counts",
-                             transform="softplus"),
+                             vary=h_vary, min=0.0, unit="counts"),
             label=f"recipe background peak {i}")
         peak.fwhm.value = max(fwhm, peak.fwhm.min)
         peak.fwhm.vary = s_vary
@@ -994,15 +1009,11 @@ def _warn_peak_is_a_polynomial(i: int, peak: HumpComponent, span: float,
     diags.append(Diagnostic(
         level="warning", code="RECIPE_BACKGROUND_PEAK_DEGENERATE",
         message=(
-            f"background peak {i} starts at a FWHM of {peak.fwhm.value:.3g} "
-            f"deg over a fitted range of {span:.3g} deg, so it never reaches "
-            f"half height inside the window and carries no curvature the "
-            f"Chebyshev terms have not got. Expect it to correlate with the "
-            f"low-order background at |rho| = 1 and the stage to spend its "
-            f"whole budget walking that valley — both reference engines did, "
-            f"in opposite directions. A background peak is a substitute for "
-            f"polynomial terms, not an addition to them"),
+            f"Background peak {i} starts at a FWHM of {peak.fwhm.value:.3g} "
+            f"deg over a fitted range of {span:.3g} deg."),
         where=[f"instrument.extra_components.{i}.fwhm"],
+        suggestion=("Use a background peak or extra Chebyshev terms, not "
+                    "both."),
         value=peak.fwhm.value))
 
 
@@ -1053,6 +1064,11 @@ def _read_phase(key: str, block: dict, lam: float,
 
     atoms = _read_atoms(key, st, par, diags)
     phase = Phase(name=name, space_group=str(sg), cell=cell, atoms=atoms)
+    from ..crystallography.symmetry import check_phase_cell_ties
+    try:
+        check_phase_cell_ties(phase, prefix=None)
+    except ValueError as exc:
+        raise RecipeError(f"payload.phases.{key}.structure.unit_cell: {exc}") from exc
 
     scale_entry = (par.get("scale"))
     _, scale_vary, _, _ = _spec(scale_entry,
@@ -1089,13 +1105,13 @@ def _read_atoms(key: str, st: dict, par: dict,
                 f"{base}.ADP = {adp!r}: PowderLine's vocabulary is 'Uiso' or "
                 f"'Uaniso'")
         uiso = site.get("Uiso")
-        b_iso = 0.5 if uiso is None else EIGHT_PI_SQ * float(uiso)
+        b_iso = BISO_SEED if uiso is None else EIGHT_PI_SQ * float(uiso)
         atom = Atom(label=str(label), species=str(element),
                     x=Parameter(value=float(site.get("x", 0.0))),
                     y=Parameter(value=float(site.get("y", 0.0))),
                     z=Parameter(value=float(site.get("z", 0.0))),
                     occ=Parameter(value=float(site.get("occupancy", 1.0)),
-                                  min=0.0, max=1.5),
+                                  min=0.0),
                     biso=Parameter(value=b_iso, unit="A^2"))
         spec = atom_par.get(label) or {}
         pbase = f"payload.phases.{key}.parameterization.atoms.{label}"
@@ -1158,20 +1174,20 @@ def _split(key: str, spec: dict | None, block_key: str, magnitude_key: str,
            diags) -> None:
     """One GSAS-II (magnitude, ``LG_eta``) pair → this package's two halves.
 
-    The dead-column question, and why the answer is not a seed.  Both halves
-    are softplus-bounded with ``min=0``, and softplus's slope *is* its value
-    (dp/du = 1 − e⁻ᵖ ≈ p), so a coefficient at exactly zero has a gradient of
-    1e-12 and TRF cannot move it — a free parameter nothing can change, which
-    is the shape WP-1076 exists to keep out of a result.  ``Stage.seed`` would
-    lift it, but only to a number this reader would have to invent, and the two
-    reference engines disagree about η by more than any seed would decide (one
-    returns η = 0.078, the other 1.5e4, outside [0, 1] entirely).
-
-    So a half that starts at its off state is left **fixed and said**, not
-    freed: the recipe's own η stands, the magnitude refines, and the fit runs
-    one parameter short of the reference with a ``warning`` naming it.  A
-    caller who wants the split explored sets the coefficient themselves — it is
-    an ordinary parameter on the phase.
+    A half that starts at its off state is left **fixed and said**, not freed:
+    the recipe's own η stands, the magnitude refines, and the fit runs one
+    parameter short of the reference with a ``warning`` naming it.  The split
+    is the reason.  The two reference engines disagree about η by more than
+    any fit here would settle (one returns η = 0.078, the other 1.5e4, outside
+    [0, 1] entirely), and on the one bundled recipe with such a half the data
+    did not resolve it either.  Freed on DRX_33 (WP-1938, macOS arm64), three
+    of the four zero halves stayed at 0, and phase 0's strain divided into
+    0.27 Lorentzian and 0.46 Gaussian with esds of 1.2 and 1.3.  Rwp moved
+    0.073280 → 0.073077, and the two cells 0.07 and 0.10 esd.
+    Until WP-1938 the reason was a dead column: in softplus coordinates the
+    half's gradient at 0 was 1e-12.  A caller who wants the split explored
+    frees the coefficient themselves, since it is an ordinary parameter on the
+    phase.
     """
     if spec is None:
         return
@@ -1211,21 +1227,16 @@ def _split(key: str, spec: dict | None, block_key: str, magnitude_key: str,
                 level="warning", code="RECIPE_FLAG_DROPPED",
                 message=(
                     f"{base} is flagged for refinement, but LG_eta = {share:g} "
-                    f"puts phases.*.{attr} at exactly its off state, where a "
-                    f"softplus parameter's gradient is its own value and TRF "
-                    f"cannot move it. It is held rather than declared free and "
-                    f"left standing still; the other half refines, so this fit "
-                    f"has one free parameter fewer than the reference engine's"),
+                    f"puts phases.*.{attr} at its off state, so it is held "
+                    f"fixed."),
                 where=[f"phases.*.{attr}"]))
     if eta_vary and lor.vary and gauss.vary:
         diags.append(Diagnostic(
             level="info", code="RECIPE_FLAG_TRANSLATED",
             message=(
-                f"{base}.LG_eta is flagged for refinement; this package has no "
-                f"single mixing parameter, so the recipe's (magnitude, eta) "
-                f"pair becomes two free coefficients — phases.*.{lor_attr} and "
-                f"phases.*.{gauss_attr} — which is the same two degrees of "
-                f"freedom written differently"),
+                f"{base}.LG_eta is flagged for refinement, so the recipe's "
+                f"(magnitude, eta) pair became two free coefficients: "
+                f"phases.*.{lor_attr} and phases.*.{gauss_attr}."),
             where=[f"phases.*.{lor_attr}", f"phases.*.{gauss_attr}"]))
 
 
@@ -1256,12 +1267,9 @@ def _seed_scales(structure: Structure, instrument: Instrument,
     diags.append(Diagnostic(
         level="info", code="RECIPE_SCALE_RESEEDED",
         message=(
-            f"the recipe's phase scale(s) are re-seeded to match the summed "
+            f"The recipe's phase scale(s) were re-seeded to match the summed "
             f"calculated intensity to the data (factor {ratio:.4g}, split "
-            f"evenly): a scale factor's normalisation is each code's own — on "
-            f"the committed fixtures GSAS-II and TOPAS converge four orders of "
-            f"magnitude apart for the same specimen — so a recipe's scale is a "
-            f"start, never a value to carry across"),
+            f"evenly)."),
         where=["phases.*.scale"], value=ratio))
 
 
@@ -1298,26 +1306,28 @@ def _report_engine_default(base: str, magnitude_key: str, mag_vary: bool,
     diags.append(Diagnostic(
         level="info", code="RECIPE_ENGINE_DEFAULT_DECLINED",
         message=(
-            f"{base}.{magnitude_key} is present but null, which GSAS-II fills "
-            f"with its own project default of {default:g} {unit} (measured off "
-            f"the committed LaB6 reference peak list). This package reads a "
-            f"null as silence and leaves the sample broadening at zero rather "
-            f"than adopting another engine's default — so this fit's model has "
-            f"no sample broadening where the reference engine's has some, and "
-            f"the instrument terms will differ by however much that was"
-            + ("; the recipe also flags it for refinement, which needs a "
-               "non-zero start" if mag_vary else "")),
-        where=[base], value=default))
+            f"{base}.{magnitude_key} is present but null, and GSAS-II fills "
+            f"that with its own project default of {default:g} {unit}. This "
+            f"fit leaves the sample broadening at zero."),
+        where=[base],
+        suggestion=("Give the block a non-zero start, because the recipe "
+                    "flags it for refinement." if mag_vary else None),
+        value=default))
 
 
 def _read_plan(payload: dict, structure: Structure, instrument: Instrument,
                diags: list[Diagnostic]) -> RefinementPlan:
-    """One stage freeing every flagged path — the recipe's own semantics.
+    """The flagged paths, freed stage by stage in the McCusker order.
 
-    PowderLine runs a single refinement pass over everything flagged, so the
-    faithful translation is a one-stage plan, and a one-stage plan is all
-    endpoint: :meth:`RefinementPlan.stage_ftols` loosens nothing, which is the
-    right reading of a recipe that declares no order.
+    PowderLine runs a single refinement pass over everything flagged.  This
+    plan frees the same set, but stage by stage in :data:`_RECIPE_STAGE_ORDER`:
+    one stage for each of its nine groups the recipe flags, plus a ``rest``
+    stage for a path no group claims.  Staging is cumulative, so the last stage
+    frees exactly the recipe's set.  Where there is more than one stage,
+    ``RECIPE_PLAN_STAGED`` names them.  A recipe that flags nothing gets one
+    stage that frees nothing.  The plan carries the
+    package's closing stage like any plan a caller runs (WP-2002), which
+    recompiles at the answer and solves once more with the same globs.
 
     ``refinement_cycles`` is **not** translated.  It is GSAS-II's cycle count,
     and this package's :attr:`Stage.max_iter` is a runaway guard rather than a
@@ -1330,10 +1340,9 @@ def _read_plan(payload: dict, structure: Structure, instrument: Instrument,
         diags.append(Diagnostic(
             level="info", code="RECIPE_FIELD_DROPPED",
             message=(
-                f"refinement_controls.refinement_cycles = {cycles} is not "
-                f"translated: it is GSAS-II's cycle count, while a Stage's "
-                f"max_iter here is a runaway guard and the stopping rule is "
-                f"the solver's ftol. The fit converges rather than counting"),
+                f"refinement_controls.refinement_cycles = {cycles} was not "
+                f"translated, because a Stage's max_iter here is a runaway "
+                f"guard and the solver's ftol stops the fit."),
             where=["payload.refinement_controls.refinement_cycles"],
             value=float(cycles)))
     algorithm = controls.get("refinement_algorithm")
@@ -1341,20 +1350,20 @@ def _read_plan(payload: dict, structure: Structure, instrument: Instrument,
         diags.append(Diagnostic(
             level="warning", code="RECIPE_FIELD_DROPPED",
             message=(
-                f"refinement_controls.refinement_algorithm = {algorithm!r} is "
-                f"not read; this fit runs the package's own solver "
-                f"(scipy TRF by default, `solver=\"lm\"` for the bounded "
-                f"Levenberg-Marquardt)"),
-            where=["payload.refinement_controls.refinement_algorithm"]))
+                f"refinement_controls.refinement_algorithm = {algorithm!r} "
+                f"was not read, and this fit runs the package's own solver "
+                f"(bounded Levenberg-Marquardt by default)."),
+            where=["payload.refinement_controls.refinement_algorithm"],
+            suggestion=("Set solver=\"trf\" for scipy's Trust Region "
+                        "Reflective.")))
 
     flagged = _flagged_paths(structure, instrument)
     if not flagged:
         diags.append(Diagnostic(
             level="warning", code="RECIPE_NOTHING_REFINED",
             message=(
-                "no parameter in this recipe is flagged for refinement, so the "
-                "plan has one stage that frees nothing — a simulation. The "
-                "answer is the model evaluated at its declared values"),
+                "No parameter in this recipe is flagged for refinement, so "
+                "the plan has one stage that frees nothing."),
             where=["payload"]))
         return RefinementPlan(stages=[Stage("recipe", [])])
 
@@ -1371,16 +1380,9 @@ def _read_plan(payload: dict, structure: Structure, instrument: Instrument,
         diags.append(Diagnostic(
             level="info", code="RECIPE_PLAN_STAGED",
             message=(
-                f"the recipe's {len(flagged)} flagged parameters are freed over "
-                f"{len(stages)} stages ({', '.join(s.name for s in stages)}) "
-                f"in the McCusker (1999) turn-on order, not all at once. "
-                f"Staging here is cumulative — every stage keeps what the "
-                f"earlier ones freed — so the last stage *is* the recipe's "
-                f"single pass over everything flagged, reached by a route that "
-                f"survives a cold start. A recipe declares which parameters "
-                f"refine; the order is the engine's, and this one measured a "
-                f"two-phase recipe walk a monoclinic cell to a = 4 231 A when "
-                f"freed in one step"),
+                f"The recipe's {len(flagged)} flagged parameters are freed "
+                f"over {len(stages)} stages ({', '.join(s.name for s in stages)}) "
+                f"in the McCusker (1999) turn-on order."),
             where=["payload.refinement_controls"], value=float(len(stages))))
     return RefinementPlan(stages=stages)
 
@@ -1390,8 +1392,10 @@ def _read_plan(payload: dict, structure: Structure, instrument: Instrument,
 #: Nothing here is a *selection* — every flagged path is freed by the end and
 #: staging is cumulative, so the final free set is exactly the recipe's.  The
 #: order is `RefinementPlan.mccusker_structural`'s, minus the corrections no
-#: recipe carries; keeping it in one table rather than in the function body is
-#: so the two can be read against each other.
+#: recipe carries.  It adds one stage the preset does not have:
+#: ``sample_broadening``, for the size and strain a recipe can flag, placed
+#: before the coordinates.  Keeping the order in one table rather than in the
+#: function body is so the two can be read against each other.
 _RECIPE_STAGE_ORDER: tuple[tuple[str, frozenset[str]], ...] = (
     ("scale_bkg", frozenset({"scale", "background"})),
     ("zero", frozenset({"zero"})),
@@ -1755,9 +1759,12 @@ def _gsas_widths(instrument: Instrument, phase: Phase,
     fwhm_g = float(gaussian_fwhm(theta, p.u.value, p.v.value, p.w.value,
                                  phase.gauss_size.value,
                                  phase.gauss_strain.value)[0])
+    # a Stephens block replaces lor_strain (WP-1467,
+    # CompiledModel.lor_strain_term), so its stored value is no width here
+    lor_strain = 0.0 if phase.microstrain is not None else phase.lor_strain.value
     fwhm_l = float(lorentzian_fwhm(theta,
                                    p.x.value + phase.lor_size.value,
-                                   p.y.value + phase.lor_strain.value)[0])
+                                   p.y.value + lor_strain)[0])
     sig2 = (fwhm_g / CENTIDEG_TO_DEG) ** 2 * 1e-4 / GAUSS_CENTIDEG2_TO_DEG2
     return sig2, fwhm_l / CENTIDEG_TO_DEG
 

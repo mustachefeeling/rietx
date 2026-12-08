@@ -33,25 +33,28 @@ from pathlib import Path
 import gemmi
 import numpy as np
 
-from ..crystallography.cif import format_su, write_structure_block
+# format_su is imported from here by the manual's export chapter
+from ..crystallography.cif import format_su  # noqa: F401
 from ..crystallography.lattice import d_spacings
-from ..crystallography.symmetry import resolve_group
 from ..model.components import COMPONENT_AGGREGATE
 from ..model.forward import CompiledModel
-from ..model.geometry import symmetry_operations
+from ..optimize.qpa import unmeasured_reason
 from ..schemas.instrument import (
     BackgroundChebyshev,
     BackgroundFixedPlusChebyshev,
     BackgroundPSpline,
     Instrument,
 )
+from ..schemas.pattern import PatternData, require_two_theta
 from ..schemas.results import (
-    GeometryTable,
     PhaseAgreement,
     QuantitativePhaseAnalysis,
     RefinementResult,
 )
 from ..schemas.structure import Structure
+from .cif.blocks import block_name, write_document, write_structure_block
+from .cif.numbers import LINE_MAX, number, text
+from .cif.powder import write_pattern_block, write_reflection_loop
 
 _CELL_KEYS = ("a", "b", "c", "alpha", "beta", "gamma")
 
@@ -61,7 +64,8 @@ def _cell(values: dict[str, float], ip: int) -> tuple[float, ...]:
 
 
 def _g(x: float) -> str:
-    """A compact, round-trippable float string for column files."""
+    """A compact float string for the CSV tables; a CIF's numbers go through
+    :func:`rietx.io.cif.numbers.number` instead."""
     return f"{x:.8g}"
 
 
@@ -123,12 +127,21 @@ class ReflectionRow:
     #: built, one row of each per (line, reflection) rather than one row
     #: silently carrying the nuclear share alone (WP-1343).
     component: str = "total"
+    #: the phase's index in the structure: a link that holds where two phases
+    #: share a name (WP-1933, the refinement CIF's ``_pd_refln_phase_id``)
+    phase_index: int = 0
+    #: Pawley only: the phase's group number for a reflection whose d agrees
+    #: with others' in every cell of its space group (WP-2315, ruling R5 (b)).
+    #: The rows of one group share one refined intensity.  Their summed
+    #: ``intensity`` is measured; each row's own is its share by multiplicity
+    #: (equal F²) and is **not** a measurement.  ``None`` for every other row.
+    merged_group: int | None = None
 
 
 REFLECTION_COLUMNS = (
     "phase", "line", "wavelength", "h", "k", "l", "d",
     "two_theta", "multiplicity", "f_squared", "intensity", "satellite_order",
-    "component",
+    "component", "merged_group",
 )
 
 
@@ -163,6 +176,7 @@ def reflection_table(model: CompiledModel, values: dict[str, float],
         # must be computed from
         order = cp.reflections.satellite_order
         d = d_spacings(cp.reflections.index, *cell)
+        group_of = _merged_group_numbers(model, ip, len(hkl))
 
         def _emit(peaks, f2, component: str) -> None:
             for il, (pos, _gamma, _eta, intensity) in enumerate(peaks):
@@ -178,7 +192,8 @@ def reflection_table(model: CompiledModel, values: dict[str, float],
                         f_squared=None if f2 is None else float(f2[j]),
                         intensity=float(intensity[j]),
                         satellite_order=0 if order is None else int(order[j]),
-                        component=component,
+                        component=component, phase_index=ip,
+                        merged_group=group_of[j],
                     ))
 
         if model.mag_split(ip):
@@ -203,6 +218,23 @@ def reflection_table(model: CompiledModel, values: dict[str, float],
     return rows
 
 
+def _merged_group_numbers(model: CompiledModel, ip: int, n: int) -> list[int | None]:
+    """Each reflection's lattice-merged group number in phase ``ip``, 0-based
+    in the order of the groups' first members, or ``None`` (WP-2315)."""
+    out: list[int | None] = [None] * n
+    pb = model.pawley
+    if pb is None or not pb.merged:
+        return out
+    r0, r1 = pb.refl_slices[ip]
+    number = 0
+    for g in pb.merged:
+        if r0 <= g[0] < r1:
+            for r in g:
+                out[r - r0] = number
+            number += 1
+    return out
+
+
 def write_reflection_table(rows: list[ReflectionRow], path: str | Path, *,
                            delimiter: str | None = None) -> None:
     """Write reflection rows to CSV/TSV (delimiter inferred from suffix)."""
@@ -218,6 +250,7 @@ def write_reflection_table(rows: list[ReflectionRow], path: str | Path, *,
                 _g(r.two_theta), r.multiplicity,
                 "" if r.f_squared is None else _g(r.f_squared), _g(r.intensity),
                 r.satellite_order, r.component,
+                "" if r.merged_group is None else r.merged_group,
             ])
 
 
@@ -242,6 +275,12 @@ def _qpa_caveats(qpa: QuantitativePhaseAnalysis) -> list[str]:
         "sum to 1.",
         f"method={qpa.method} crystalline_only={qpa.crystalline_only}",
     ]
+    if qpa.unmeasured_phases:
+        lines.append(
+            "Fractions are relative to the phases measured; "
+            + "; ".join(f"{n} not measured ({unmeasured_reason(qpa, n)}, so "
+                        "no weight_fraction)" for n in qpa.unmeasured_phases)
+            + ".")
     if qpa.microabsorption is not None:
         m = qpa.microabsorption
         lines.append(
@@ -275,7 +314,7 @@ def qpa_table_csv(qpa: QuantitativePhaseAnalysis, *, delimiter: str = ",") -> st
     w.writerow(QPA_COLUMNS)
     for q in qpa.phases:
         w.writerow([
-            q.name, _g(q.weight_fraction),
+            q.name, "" if q.weight_fraction is None else _g(q.weight_fraction),
             "" if q.weight_fraction_stderr is None else _g(q.weight_fraction_stderr),
             "" if q.weight_fraction_corrected is None else _g(q.weight_fraction_corrected),
             _g(q.scale), _g(q.cell_mass), _g(q.cell_volume), _g(q.zmv),
@@ -307,14 +346,78 @@ def write_qpa_table(qpa: QuantitativePhaseAnalysis, path: str | Path, *,
 # ======================================================================
 
 
-def _profile_description(instrument: Instrument) -> str:
-    prof = instrument.profile
-    return ("TCHZ pseudo-Voigt (Thompson-Cox-Hastings) with Finger-Cox-Jephcoat "
-            "axial divergence; Caglioti Gaussian U,V,W = "
-            f"{prof.u.value:.6g},{prof.v.value:.6g},{prof.w.value:.6g} deg^2(2theta), "
-            f"Lorentzian X,Y = {prof.x.value:.6g},{prof.y.value:.6g} deg; "
-            f"FCJ S/L,H/L = {instrument.geometry.axial_sl.value:.4g},"
-            f"{instrument.geometry.axial_hl.value:.4g}")
+#: Each per-phase sample-broadening parameter the profile text names; its
+#: unit is the parameter's own (the Gaussian pair are variances, deg²).
+_SAMPLE_BROADENING = (("gauss_size", "Gaussian size"), ("gauss_strain", "Gaussian strain"),
+                      ("lor_size", "Lorentzian size"), ("lor_strain", "Lorentzian strain"))
+
+
+def _wrapped(paragraphs: list[str]) -> str:
+    """CIF text lines no longer than 80 characters with the field's ";" (PLAT802)."""
+    import textwrap
+
+    return "\n".join(textwrap.fill(p, width=LINE_MAX - 1, break_long_words=False)
+                     for p in paragraphs)
+
+
+def _value(p, tag: str = "_pd_proc_ls_profile_function", *,
+           unknown: bool = False) -> str:
+    """A parameter's value with its su in parentheses where it has one, and
+    ``(su unknown)`` after a refined one whose su the fit could not determine
+    (WP-2219): in text a bare number reads as a fixed one."""
+    out = number(tag, p.value, p.stderr)
+    return f"{out} (su unknown)" if unknown and p.stderr is None else out
+
+
+def _profile_description(instrument: Instrument, structure: Structure | None = None,
+                         no_su: frozenset[str] = frozenset()) -> str:
+    """The profile function as CIF text, every value with its su.
+
+    The shape is the one the fit computed (``ProfileTCHZ.shape``), and each
+    phase's sample broadening is stated beside the instrument's, since the
+    widths add (Gaussian variances, Lorentzian FWHMs).  ``no_su`` holds the
+    paths of refined values with no esd (:func:`_value`).
+    """
+    prof, geom = instrument.profile, instrument.geometry
+
+    def v(p, path: str) -> str:
+        return _value(p, unknown=path in no_su)
+
+    shape = ("Voigt (exact convolution)" if prof.shape == "voigt" else
+             "TCHZ pseudo-Voigt (Thompson, Cox & Hastings 1987)")
+    lines = [
+        f"{shape} with Finger, Cox & Jephcoat (1994) axial divergence.",
+        f"Caglioti Gaussian FWHM^2 in deg^2: U={v(prof.u, 'instrument.profile.u')}, "
+        f"V={v(prof.v, 'instrument.profile.v')}, W={v(prof.w, 'instrument.profile.w')}.",
+        f"Lorentzian FWHM in deg: X={v(prof.x, 'instrument.profile.x')}, "
+        f"Y={v(prof.y, 'instrument.profile.y')}.",
+        f"Axial divergence: S/L={v(geom.axial_sl, 'instrument.geometry.axial_sl')}, "
+        f"H/L={v(geom.axial_hl, 'instrument.geometry.axial_hl')}.",
+    ]
+    for ip, phase in enumerate(structure.phases if structure is not None else []):
+        # a Stephens block replaces lor_strain (WP-1467,
+        # CompiledModel.lor_strain_term): its stored value is no width the
+        # fit drew, so stating it would describe a broadening that is not there
+        terms = [f"{label}={v(getattr(phase, name), f'phases.{ip}.{name}')} "
+                 f"{getattr(phase, name).unit}"
+                 for name, label in _SAMPLE_BROADENING
+                 if not (name == "lor_strain" and phase.microstrain is not None)
+                 and (getattr(phase, name).vary or getattr(phase, name).value != 0.0)]
+        if terms:
+            lines.append(f"Phase {phase.name}, sample broadening: "
+                         + ", ".join(terms) + ".")
+        # peak equations (WP-2107) state their own term, as written
+        for eq in phase.peak_equations:
+            lines.append(f"Phase {phase.name}, peak equation {_peak_equation_text(eq)}.")
+    for eq in instrument.peak_equations:
+        lines.append(f"Instrument peak equation {_peak_equation_text(eq)}.")
+    return _wrapped(lines)
+
+
+def _peak_equation_text(eq) -> str:
+    """``target = expression`` with each coefficient's value (WP-2107)."""
+    coefs = ", ".join(f"{name}={_value(p)}" for name, p in eq.coefficients.items())
+    return f"{eq.target} = {eq.expression}" + (f", with {coefs}" if coefs else "")
 
 
 def _background_description(instrument: Instrument) -> str:
@@ -361,39 +464,195 @@ def _background_description(instrument: Instrument) -> str:
     return base
 
 
-def _write_refinement_metadata(block, result: RefinementResult,
-                               instrument: Instrument) -> None:
+#: ``_pd_calc_method`` per fit mode (``cif_pd.dic`` gives it as free text).
+_CALC_METHOD = {"rietveld": "Rietveld Refinement",
+                "lebail": "Le Bail profile decomposition",
+                "pawley": "Pawley profile decomposition"}
+
+#: ``_pd_instr_geometry`` per ``Geometry.kind``.
+_INSTR_GEOMETRY = {"bragg_brentano": "Bragg-Brentano, flat-plate reflection",
+                   "debye_scherrer": "Debye-Scherrer, capillary transmission",
+                   "flat_plate_transmission": "flat-plate transmission"}
+
+#: ``_exptl_absorpt_correction_type`` per ``AbsorptionCorrection.method``: the
+#: dictionary's enumeration, and the source of each expression.
+_ABSORPTION = {
+    "rouse_cylinder": ("cylinder", "Rouse, Cooper, York & Chakera (1970) cylinder"),
+    "flat_plate_reflection": ("analytical", "flat plate in reflection, ITC C Table "
+                              "6.3.3.1 case (2)"),
+    "flat_plate_transmission": ("analytical", "flat plate in transmission, ITC C "
+                                "Table 6.3.3.1 case (3a)"),
+}
+
+
+def _wavelengths(instrument: Instrument) -> list[tuple[str, str]]:
+    """Each line's wavelength and relative weight, through the number rule."""
+    source = instrument.source
+    if source.kind == "neutron_cw":
+        return [(_value(source.wavelength, "_diffrn_radiation_wavelength"),
+                 "1.0")]
+    return [(_value(line.wavelength, "_diffrn_radiation_wavelength"),
+             _value(line.weight, "_diffrn_radiation_wavelength_wt"))
+            for line in source.lines]
+
+
+def _special_details(result: RefinementResult, structure: Structure) -> list[str]:
+    """``_pd_proc_ls_special_details``: what no item states, one sentence each.
+
+    The esd method, McCusker et al. (1999) § 10: "In any publication, the
+    method used to calculate the e.s.d.'s should be stated."  The inflation
+    factor alone does not state it, so the base estimator is named first and
+    the factor second.  Written only when the result carries esds: describing
+    a method nothing used is a claim.  A March-Dollase correction, whose items
+    ``cif_pd.dic`` 2.5 defines only in dotted form (``_pd_pref_orient_March_
+    Dollase.*``) and whose flat ``_pd_proc_ls_pref_orient_corr`` it deprecates
+    (issue #756 § 3).  And the Rwp with the background removed, which no item
+    holds.
+    """
     st = result.statistics
-    lam = instrument.source.primary_wavelength
-    block.set_pair("_diffrn_radiation_wavelength", _g(lam))
-    # R-factors (Toby 2006); pdCIF profile-fit tags so a powder reader picks
-    # them up, and the plain _refine_ls tags for the rest.
-    block.set_pair("_pd_proc_ls_prof_wR_factor", _g(st.rwp))
-    block.set_pair("_pd_proc_ls_prof_R_factor", _g(st.rp))
-    block.set_pair("_pd_proc_ls_prof_wR_expected", _g(st.rexp))
-    block.set_pair("_refine_ls_goodness_of_fit_all", _g(st.gof))
-    block.set_pair("_refine_ls_number_parameters", str(st.n_free_parameters))
-    block.set_pair("_pd_proc_number_of_points", str(st.n_points))
-    # McCusker et al. (1999) §10: "In any publication, the method used to
-    # calculate the e.s.d.'s should be stated."  The inflation factor alone
-    # does not state it — a reader cannot tell what it multiplied — so the base
-    # estimator is named first and the factor second, in that order.  Written
-    # only when the result actually carries esds: a replay or evaluate-only
-    # result has none, and describing a method nothing used is a claim.
+    out = []
     if any(p.stderr is not None for p in result.parameters):
-        esd_method = ("esds are the square roots of the diagonal of "
-                      "chi^2_red * (J^T J)^-1, J the Jacobian of the weighted "
-                      "residual at convergence")
-        if st.esd_inflation is not None:
-            esd_method += (", then multiplied by the Berar-Lelann "
-                           f"serial-correlation factor {st.esd_inflation:.3g} "
-                           "(Berar & Lelann, 1991, J. Appl. Cryst. 24, 1, "
-                           "homogeneous correction, eqs 10-12)")
-        block.set_pair("_pd_proc_ls_special_details", gemmi.cif.quote(esd_method))
-    block.set_pair("_pd_proc_ls_profile_function",
-                   gemmi.cif.quote(_profile_description(instrument)))
-    block.set_pair("_pd_proc_ls_background_function",
-                   gemmi.cif.quote(_background_description(instrument)))
+        esd = ("Standard uncertainties are the square roots of the diagonal of "
+               "chi^2_red (J^T J)^-1, J the Jacobian of the weighted residual at "
+               "convergence")
+        # the factor the written su carry, read off the rows: it can differ
+        # from ``Statistics.esd_inflation`` (0.07-4 %, WP-2002), and a reader
+        # dividing by the quoted factor must land on the uncorrected su
+        # (one solve's rows share one factor to an ulp, so compare unrounded:
+        # rounding first split a factor on a 3-digit boundary into a range)
+        carried = [p.stderr / p.stderr_uncorrected for p in result.parameters
+                   if p.stderr is not None and p.stderr_uncorrected]
+        if carried:
+            lo, hi = min(carried), max(carried)
+            factor = (f"{lo:.3g}" if hi - lo <= 1e-9 * hi
+                      or f"{lo:.3g}" == f"{hi:.3g}" else f"{lo:.3g} to {hi:.3g}")
+        else:
+            factor = (None if st.esd_inflation is None
+                      else f"{st.esd_inflation:.3g}")
+        if factor is not None:
+            esd += (", multiplied by the Berar-Lelann serial-correlation factor "
+                    f"{factor} (Berar & Lelann 1991, J. Appl. Cryst. 24, 1, eqs "
+                    "10-12). Divided by it, they are the uncorrected su, as "
+                    "GSAS-II prints them and FullProf prints them beside its "
+                    "SCOR; the TOPAS Technical Reference describes no such "
+                    "factor")
+        out.append(esd + ".")
+    # a refined value with no esd says so, as the profile text does (WP-2219)
+    no_su = {p.path for p in result.parameters if p.stderr is None}
+    tag = "_pd_proc_ls_special_details"
+    for ip, phase in enumerate(structure.phases):
+        po = phase.preferred_orientation
+        if po is not None and (po.r.vary or po.r.value != 1.0):
+            hkl = " ".join(str(i) for i in po.axis)
+            r = _value(po.r, tag,
+                       unknown=f"phases.{ip}.preferred_orientation.r" in no_su)
+            out.append(f"Preferred orientation of {phase.name}: March-Dollase "
+                       f"(Dollase 1986), axis the normal to ({hkl}), r={r}.")
+        tex = phase.texture
+        terms = [name + "=" + _value(c, tag,
+                                     unknown=f"phases.{ip}.texture.{name}" in no_su)
+                 for name, c in (tex.coefficients.items() if tex else ())
+                 if c.vary or c.value != 0.0]
+        if terms:
+            out.append(f"Preferred orientation of {phase.name}: spherical "
+                       f"harmonics (Von Dreele 1997) to order {tex.order}, "
+                       f"cylindrical sample symmetry, {', '.join(terms)}.")
+    if st.rwp_background_subtracted is not None:
+        out.append("Rwp with the background subtracted: "
+                   f"{st.rwp_background_subtracted:.4f}.")
+    return out
+
+
+def _write_refinement_metadata(block, result: RefinementResult,
+                               instrument: Instrument,
+                               structure: Structure) -> None:
+    """The refinement's scalars and the experiment's, on the pattern block.
+
+    R factors per Toby (2006), the pdCIF profile tags so a powder reader finds
+    them.  Every value is formatted before the first is set, so a refused value
+    leaves the block as it was.
+    """
+    from .._about import DIST_NAME
+    from ..refine import _VERSION
+
+    st = result.statistics
+    pairs = [(tag, number(tag, value)) for tag, value in (
+        ("_pd_proc_ls_prof_wR_factor", st.rwp),
+        ("_pd_proc_ls_prof_R_factor", st.rp),
+        ("_pd_proc_ls_prof_wR_expected", st.rexp),
+        ("_refine_ls_goodness_of_fit_all", st.gof))]
+    pairs += [
+        ("_refine_ls_number_parameters", str(st.n_free_parameters)),
+        ("_refine_ls_number_restraints",
+         str(result.restraints.n_restraints
+             if result.restraints is not None and result.restraints.n_restraints
+             else 0)),
+    ]
+    if st.max_shift_over_esd is not None:
+        pairs.append(("_refine_ls_shift/su_max",
+                      number("_refine_ls_shift/su_max", st.max_shift_over_esd)))
+    pairs += [
+        ("_computing_structure_refinement",
+         text("_computing_structure_refinement", f"{DIST_NAME} {_VERSION}")),
+        ("_pd_calc_method", text("_pd_calc_method", _CALC_METHOD[result.mode])),
+        ("_pd_instr_geometry",
+         text("_pd_instr_geometry", _INSTR_GEOMETRY[instrument.geometry.kind])),
+        ("_diffrn_radiation_probe", "neutron" if instrument.source.kind == "neutron_cw"
+         else "x-ray"),
+    ]
+    absorption = result.absorption
+    if absorption is not None and absorption.skipped is None:
+        kind, source = _ABSORPTION[absorption.method]
+        pairs += [("_exptl_absorpt_correction_type", kind),
+                  ("_exptl_absorpt_process_details", text(
+                      "_exptl_absorpt_process_details",
+                      f"{source}, mu*length = {absorption.mu_r:.4g} "
+                      f"({absorption.mu_r_source})"))]
+    else:
+        pairs.append(("_exptl_absorpt_correction_type", "none"))
+    details = _special_details(result, structure)
+    if details:
+        pairs.append(("_pd_proc_ls_special_details",
+                      text("_pd_proc_ls_special_details", _wrapped(details))))
+    pairs += [
+        ("_pd_proc_ls_profile_function",
+         text("_pd_proc_ls_profile_function",
+              _profile_description(instrument, structure, frozenset(
+                  p.path for p in result.parameters if p.stderr is None)))),
+        ("_pd_proc_ls_background_function",
+         text("_pd_proc_ls_background_function",
+              _wrapped([_background_description(instrument)]))),
+    ]
+    lines = _wavelengths(instrument)
+    for tag, value in pairs:
+        block.set_pair(tag, value)
+    if len(lines) == 1:
+        block.set_pair("_diffrn_radiation_wavelength", lines[0][0])
+    else:
+        loop = block.init_loop("_diffrn_radiation_wavelength", ["", "_id", "_wt"])
+        for i, (lam, wt) in enumerate(lines, start=1):
+            loop.add_row([lam, str(i), wt])
+
+
+def _write_extinction(block, phase) -> None:
+    """``_refine_ls_extinction_*`` on a phase's block, when its fit used one.
+
+    The coefficient is :attr:`~rietx.schemas.structure.Phase.extinction`, the
+    squared mosaic-block size in µm² of Sabine's (1988) primary-extinction
+    model (``model/extinction.py``), and the method text says so, since the
+    dictionary leaves a coefficient's meaning to its method.  Nothing is
+    written for a phase that neither refined it nor set it off zero.
+    """
+    ext = phase.extinction
+    if ext is None or (not ext.vary and ext.value == 0.0):
+        return
+    pairs = [("_refine_ls_extinction_method", text(
+                 "_refine_ls_extinction_method",
+                 "Sabine (1988) primary extinction; coefficient D^2 in um^2")),
+             ("_refine_ls_extinction_coef",
+              _value(ext, "_refine_ls_extinction_coef"))]
+    for tag, value in pairs:
+        block.set_pair(tag, value)
 
 
 def _write_phase_agreement(block, row: PhaseAgreement | None) -> None:
@@ -420,16 +679,17 @@ def _write_phase_agreement(block, row: PhaseAgreement | None) -> None:
     if row is None:
         return
     if row.r_bragg is not None:
-        block.set_pair("_refine_ls_R_I_factor", _g(row.r_bragg))
+        block.set_pair("_refine_ls_R_I_factor",
+                       number("_refine_ls_R_I_factor", row.r_bragg))
     if row.r_f is not None:
-        block.set_pair("_refine_ls_R_factor_all", _g(row.r_f))
+        block.set_pair("_refine_ls_R_factor_all",
+                       number("_refine_ls_R_factor_all", row.r_f))
     if row.n_reflections:
         block.set_pair("_refine_ls_number_reflns", str(row.n_reflections))
 
 
-def _write_geometry_loops(block, geometry: GeometryTable | None, ip: int,
-                          space_group) -> None:
-    """``_geom_bond`` / ``_geom_contact`` / ``_geom_angle`` for one phase.
+def _write_geometry_loops(block, result: RefinementResult, ip: int) -> None:
+    """``_geom_bond`` / ``_geom_contact`` / ``_geom_angle`` / ``_geom_torsion``.
 
     Tag names are the COMCIFS core dictionary's, checked rather than
     remembered (as WP-1069 did for the R factors): the ``_geom_bond.*``,
@@ -438,6 +698,19 @@ def _write_geometry_loops(block, geometry: GeometryTable | None, ip: int,
     "both bonding and nonbonding" distances, which is exactly the split
     between the first two categories; ``_geom_angle`` carries only the bonded
     ones, because an angle between two contacts is not a shape anybody reads.
+    A bonded row and an angle carry ``publ_flag yes`` and a contact ``no``,
+    the dictionary's default (ITC Vol. G ch. 4.1, pp. 236-238).
+
+    ``_geom_torsion`` (WP-1815) writes
+    :attr:`~rietx.schemas.results.GeometryTable.torsions` as the table holds
+    them: each torsion once, over a bonded chain, in Klyne and Prelog's sign
+    and the dictionary's own range (``_enumeration.range -180.0:180.0``).
+    A torsion carries ``publ_flag no``, the dictionary's default: the table
+    lists every bonded chain up to a cap, coordination contacts of an ionic
+    solid included, and a paper tabulates the few torsions its argument
+    needs (SHELXL lists torsions only on request, ``CONF``).  Its value tag is the bare ``_geom_torsion``, the
+    alias of ``_geom_torsion.angle``, for the reason the angle's is.  A table
+    from before schema 0.60 holds ``None`` there and writes no loop.
 
     :class:`~rietx.schemas.results.GeometryTable` lists every atom's whole
     environment, so a bond between two sites is in it twice, once from each
@@ -448,80 +721,137 @@ def _write_geometry_loops(block, geometry: GeometryTable | None, ip: int,
     two different bonds rather than one bond twice.
 
     A ``_geom_*_site_symmetry_*`` code is an index into a **listed** operation
-    order, so this writes ``_space_group_symop_operation_xyz`` beside it.
-    Without that loop the codes would point at whatever order a reader's own
-    expansion of the Hermann-Mauguin symbol happened to produce — a silent
-    reindexing, which is worse than no code at all.  ``space_group`` is
-    therefore the group :func:`~rietx.crystallography.symmetry.resolve_group`
-    returns for the phase, never its label: for a phase carrying its own
-    operation list that is the list, in the order the bond search indexed.  ``?`` appears where an
-    image needs a lattice shift the one-digit code cannot express; the
-    distance is unaffected (:mod:`rietx.model.geometry`).
+    order.  The structure block (:func:`rietx.io.cif.blocks.write_structure_block`)
+    writes that list on every block, in
+    :func:`~rietx.model.geometry.symmetry_operations`' order over the group
+    :func:`~rietx.crystallography.symmetry.resolve_group` returns, which is the
+    order the bond search indexed.  So this writes no second loop.  The codes
+    are part of each category's key in ``cif_core.dic``, and a key cannot be
+    unknown, so a row whose image needs a lattice shift the one-digit code
+    cannot express is left out of the loop and counted in
+    ``_geom_special_details`` (issue #756 § 6), where it was ``?`` before.
 
     Standard uncertainties ride in the value as ``1.8548(12)``, the notation
     :func:`~rietx.crystallography.cif.format_su` writes for every other
     refined number here — never a separate ``_su`` column that a reader may or
     may not pick up.  A row whose esd is ``None`` (nothing it depends on was
-    refined) is written as a plain number rather than an invented zero.
+    refined, or symmetry fixes it) is written as a plain number rather than an
+    invented zero, its shortest ``repr`` (:func:`rietx.io.cif.numbers.number`),
+    and ``_geom_special_details`` says so with the method (McCusker et al. 1999
+    § 10).
     """
+    geometry = result.geometry
     if geometry is None:
         return
     distances = [d for d in geometry.distances
                  if d.phase_index == ip and d.atom_index_1 <= d.atom_index_2]
     angles = [a for a in geometry.angles if a.phase_index == ip]
-    if not distances and not angles:
+    torsions = [t for t in geometry.torsions or () if t.phase_index == ip]
+    if not distances and not angles and not torsions:
         return
-    symops = symmetry_operations(space_group)
-    loop = block.init_loop("_space_group_symop_", ["id", "operation_xyz"])
-    for idx, triplet in enumerate(symops):
-        loop.add_row([str(idx + 1), gemmi.cif.quote(triplet)])
-    for tag, rows in (("_geom_bond_", [d for d in distances if d.bonded]),
-                      ("_geom_contact_", [d for d in distances if not d.bonded])):
-        if not rows:
-            continue
-        loop = block.init_loop(tag, ["atom_site_label_1", "atom_site_label_2",
-                                     "distance", "site_symmetry_1",
-                                     "site_symmetry_2"])
-        for d in rows:
-            loop.add_row([d.atom_1, d.atom_2, format_su(d.distance, d.stderr,
-                                                        decimals=4),
-                          d.symmetry_1 or "?", d.symmetry_2 or "?"])
-    if angles:
-        # the angle *value* is the one tag here whose flat DDL1 alias is not
-        # ``<category>_<object>``: ``_geom_angle.value`` aliases to a bare
-        # ``_geom_angle``, so this loop cannot share a prefix with its columns
-        loop = block.init_loop("", [
-            "_geom_angle_atom_site_label_1", "_geom_angle_atom_site_label_2",
-            "_geom_angle_atom_site_label_3", "_geom_angle",
-            "_geom_angle_site_symmetry_1", "_geom_angle_site_symmetry_2",
-            "_geom_angle_site_symmetry_3"])
-        for a in angles:
-            loop.add_row([a.atom_1, a.atom_2, a.atom_3,
-                          format_su(a.angle, a.stderr, decimals=3),
-                          a.symmetry_1 or "?", a.symmetry_2 or "?",
-                          a.symmetry_3 or "?"])
+
+    def coded(rows, n: int):
+        return [r for r in rows
+                if all(getattr(r, f"symmetry_{k}") for k in range(1, n + 1))]
+
+    codable = coded(distances, 2)
+    angles_codable = coded(angles, 3)
+    torsions_codable = coded(torsions, 4)
+    dropped = (len(distances) - len(codable) + len(angles) - len(angles_codable)
+               + len(torsions) - len(torsions_codable))
+    loops = []
+    for tag, rows, flag in (("_geom_bond_", [d for d in codable if d.bonded], "yes"),
+                            ("_geom_contact_", [d for d in codable if not d.bonded],
+                             "no")):
+        if rows:
+            loops.append((tag, ["atom_site_label_1", "atom_site_label_2", "distance",
+                                "site_symmetry_1", "site_symmetry_2", "publ_flag"],
+                          [[text(f"{tag}atom_site_label_1", d.atom_1),
+                            text(f"{tag}atom_site_label_2", d.atom_2),
+                            number(f"{tag}distance", d.distance, d.stderr),
+                            d.symmetry_1, d.symmetry_2, flag] for d in rows]))
+    # the angle *value* is the one tag here whose flat DDL1 alias is not
+    # ``<category>_<object>``: ``_geom_angle.value`` aliases to a bare
+    # ``_geom_angle`` and ``_geom_torsion.angle`` to a bare ``_geom_torsion``,
+    # so neither loop can share a prefix with its columns
+    for cat, n, rows, flag in (("_geom_angle", 3, angles_codable, "yes"),
+                               ("_geom_torsion", 4, torsions_codable, "no")):
+        if rows:
+            loops.append(("", [
+                *(f"{cat}_atom_site_label_{k}" for k in range(1, n + 1)), cat,
+                *(f"{cat}_site_symmetry_{k}" for k in range(1, n + 1)),
+                f"{cat}_publ_flag"],
+                [[*(text(f"{cat}_atom_site_label_{k}", getattr(r, f"atom_{k}"))
+                    for k in range(1, n + 1)),
+                  number(cat, r.angle, r.stderr),
+                  *(getattr(r, f"symmetry_{k}") for k in range(1, n + 1)), flag]
+                 for r in rows]))
+    # each sentence only where a written row is what it describes: stating
+    # a method no row used is a claim (_special_details' rule), so the su
+    # sentence names only the kinds a written su belongs to
+    kinds = [(name, [r.stderr for r in rows]) for name, rows in (
+        ("distances", codable), ("angles", angles_codable),
+        ("torsion angles", torsions_codable))]
+    sus = [su for _, column in kinds for su in column]
+    with_su = [name for name, column in kinds
+               if any(su is not None for su in column)]
+    details = []
+    if with_su:
+        named = (with_su[0] if len(with_su) == 1
+                 else ", ".join(with_su[:-1]) + " and " + with_su[-1])
+        details.append(
+            f"Standard uncertainties of {named} are propagated "
+            "through the full covariance of the refined parameters, cell "
+            "included (McCusker et al. 1999, J. Appl. Cryst. 32, 36, section 10)"
+            + (", with the Berar-Lelann factor" if result.statistics.esd_inflation
+               is not None else "") + ".")
+    if any(su is None for su in sus):
+        details.append("A value written without su depends on nothing refined, "
+                       "or is fixed by symmetry.")
+    if dropped:
+        details.append(f"{dropped} row{'s' if dropped > 1 else ''} whose image "
+                       "needs a lattice translation beyond the one-digit symmetry "
+                       f"code {'are' if dropped > 1 else 'is'} left out.")
+    special = text("_geom_special_details", _wrapped(details)) if details else None
+    for tag, columns, rows in loops:
+        loop = block.init_loop(tag, columns)
+        for row in rows:
+            loop.add_row(row)
+    if special is not None:
+        block.set_pair("_geom_special_details", special)
 
 
-def _write_pattern_loop(block, result: RefinementResult) -> None:
-    """The observed/calculated pattern as a pdCIF loop ``read_pdcif`` reads."""
-    tt = result.two_theta
-    if not tt:
-        return
-    n = len(tt)
-    yb = result.y_background or [0.0] * n
-    sig = result.sigma or [0.0] * n
-    loop = block.init_loop("", [
-        "_pd_proc_2theta_corrected",
-        "_pd_proc_intensity_total",
-        "_pd_proc_intensity_total_su",
-        "_pd_calc_intensity_total",
-        "_pd_proc_intensity_bkg_calc",
-    ])
-    for i in range(n):
-        loop.add_row([
-            _g(tt[i]), _g(result.y_obs[i]), _g(sig[i]),
-            _g(result.y_calc[i]), _g(yb[i]),
-        ])
+#: ``_atom_type_scat_dispersion_source`` for the bundled table and for a
+#: caller's measured pair (``Dispersion.overrides``).  Author and year, for
+#: :data:`~rietx.io.cif.blocks.SCAT_SOURCE_MAX`'s reason.
+_DISPERSION_SOURCE = "Cromer & Liberman (1981)"
+_DISPERSION_GIVEN = "given (Dispersion.overrides)"
+
+
+def _dispersion(instrument: Instrument, phase) -> dict[str, tuple[float, float, str]] | None:
+    """{species: (f′, f″, source)} at the source's wavelength, as the fit used them.
+
+    :func:`~rietx.crystallography.dispersion.resolve` is the forward model's own
+    call, so the file states the numbers the fit computed with.  ``None`` where
+    the fit applied no dispersion: a neutron source, or ``dispersion=None``.
+    Rounded to the four decimals the table states.  Cromer & Liberman (1970,
+    1981) for the table.
+    """
+    from ..crystallography.dispersion import normalize_element, resolve
+
+    source = instrument.source
+    if source.kind == "neutron_cw" or source.dispersion is None or not phase.atoms:
+        return None
+    overrides = source.dispersion.overrides or {}
+    species = [a.species for a in phase.atoms]
+    values = resolve(species, tuple(line.wavelength.value for line in source.lines),
+                     overrides)
+    # four decimals, the table's own precision: an interpolation has no su to
+    # state, and its seventeen-digit repr pushed a type row past 80 columns
+    return {sp: (round(f.real, 4), round(f.imag, 4),
+                 _DISPERSION_GIVEN if normalize_element(sp) in overrides
+                 else _DISPERSION_SOURCE)
+            for sp, f in values.items()}
 
 
 def _moment_esds(result: RefinementResult, ip: int,
@@ -555,45 +885,64 @@ def _moment_esds(result: RefinementResult, ip: int,
 
 
 def refinement_cif_doc(result: RefinementResult, structure: Structure,
-                       instrument: Instrument) -> gemmi.cif.Document:
+                       instrument: Instrument, *,
+                       pattern: PatternData | None = None,
+                       reflections: list[ReflectionRow] | None = None
+                       ) -> gemmi.cif.Document:
     """Build the refinement CIF as a gemmi document (see :func:`write_refinement_cif`)."""
-    import re
-
+    require_two_theta(pattern, "refinement_cif_doc()", instrument=instrument)
     doc = gemmi.cif.Document()
     agreement = {row.name: row for row in result.phase_agreement}
+    probe = "neutron" if instrument.source.kind == "neutron_cw" else "xray"
+    taken: set[str] = set()
+    volume_su = {row.phase_index: row.stderr for row in result.cell_volumes or []}
+    # every row of ``parameters`` refined (WP-1999), so one with no esd is a
+    # refined value whose su is unknown, never a fixed one (WP-2219)
+    no_su = [p.path for p in result.parameters if p.stderr is None]
     for ip, phase in enumerate(structure.phases):
-        block = doc.add_new_block(re.sub(r"\W+", "_", phase.name) or f"phase_{ip}")
-        write_structure_block(block, phase,
-                              moment_magnitude_esds=_moment_esds(result, ip, phase))
+        block = doc.add_new_block(block_name(phase.name, ip, taken))
+        # the structure block, its operation loop included: the geometry
+        # loops' symmetry codes below index it
+        # outside rietveld the atoms are a scaffold, so the block states no
+        # composition read off them
+        write_structure_block(block, phase, kind="refinement", probe=probe,
+                              moment_magnitude_esds=_moment_esds(result, ip, phase),
+                              composition=result.mode == "rietveld",
+                              cell_volume_su=volume_su.get(ip),
+                              dispersion=_dispersion(instrument, phase),
+                              undetermined=frozenset(
+                                  p.removeprefix(f"phases.{ip}.") for p in no_su
+                                  if p.startswith(f"phases.{ip}.")))
         # Structure-sensitive R factors, on the phase's *own* block: both tags
         # are core-dictionary `_refine_ls` items, whose scope is the structure
         # in the block, not the pattern.  So a multi-phase export gives each
         # phase its own pair, which is how they are read.
         _write_phase_agreement(block, agreement.get(phase.name))
+        _write_extinction(block, phase)
         # Bonding geometry, on the phase's own block for the same reason the R
         # factors are: the labels a _geom_ loop names are that block's
         # _atom_site labels, and a code is resolved against that block's symop
         # loop.  Nothing is written when the fit produced no table.
-        # ``resolve_group``, never the label: the symmetry codes index the
-        # operation order the bond search used, which is the phase's own list
-        # when it carries one, and a bracketed label names no tabulated group
-        # at all (review of #433, finding 3)
-        _write_geometry_loops(
-            block, result.geometry, ip,
-            resolve_group(phase.space_group, phase.symmetry_operations))
+        _write_geometry_loops(block, result, ip)
         if ip == 0:
             # refinement scalars + the pattern loop live on the first block, so
             # a single-phase export is one self-contained block that both
             # read_pdcif (pattern) and structure_from_cif (structure) re-read
-            _write_refinement_metadata(block, result, instrument)
-            _write_pattern_loop(block, result)
+            _write_refinement_metadata(block, result, instrument, structure)
+            write_pattern_block(block, result,
+                                instrument.source.primary_wavelength, pattern)
+            if reflections:
+                write_reflection_loop(block, reflections, structure)
     return doc
 
 
 def write_refinement_cif(result: RefinementResult, structure: Structure,
-                         instrument: Instrument, path: str | Path) -> None:
-    """Write a refinement CIF: structure (values + esds), R-factors, wavelength,
-    profile/background description, and the observed/calculated pattern loop.
+                         instrument: Instrument, path: str | Path, *,
+                         pattern: PatternData | None = None) -> None:
+    """Write a refinement CIF: structure, fit and pattern.
+
+    The structure carries its esds.  The fit is its R factors, wavelength,
+    and profile and background models.
 
     ``structure`` must carry the refined values and their ``stderr`` (a fit
     leaves them on ``Refinement.fitted_structure``).  The pattern loop uses the
@@ -604,5 +953,14 @@ def write_refinement_cif(result: RefinementResult, structure: Structure,
     writes one block per phase and each re-reads as a structure, but the
     pattern loop and refinement scalars live on the first block only, and
     nothing reassembles N blocks into one refinement.
+
+    ``pattern`` is the pattern the fit was given.  With it the profile loop
+    carries every measured point, a weight of 0 marking each the fit did not
+    use; without it, only the fitted points (:mod:`rietx.io.cif.powder`).
+    :meth:`~rietx.Refinement.write_cif` also writes the ``_refln`` loop, from
+    the reflection table only a fit's compiled model can build
+    (:func:`refinement_cif_doc`'s ``reflections``).
     """
-    refinement_cif_doc(result, structure, instrument).write_file(str(path))
+    require_two_theta(pattern, "write_refinement_cif()", instrument=instrument)
+    write_document(refinement_cif_doc(result, structure, instrument,
+                                      pattern=pattern), path)

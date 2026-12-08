@@ -74,6 +74,12 @@ ALLOWED = {
     # the WP index's row for WP-1062, whose title is its subject; generated
     # from that file's heading since WP-1507 moved the rows out of ROADMAP
     "docs/wp/README.md",
+    # the TiO₂ phase, not the old package: a vendored COMCIFS dictionary's
+    # _pd_prep example names an anatase specimen (WP-1319)
+    "tests/data/cif_dictionaries/cif_pd.dic",
+    # not a name at all: Hunspell affix flags, as in `black/PXTGMDNRYS`, in the
+    # vendored en_GB dictionary Vale spell-checks the manual with (WP-1982)
+    "docs/vale/config/dictionaries/en_GB.dic",
 }
 
 
@@ -85,6 +91,14 @@ def _tracked_hits() -> dict[str, list[str]]:
     hits: dict[str, list[str]] = {}
     for line in out.splitlines():
         path, _, rest = line.partition(":")
+        # A committed notebook's figure is one base64 line, and a three-letter
+        # token matched without case turns up in it by chance, about twice in
+        # 70 kB (WP-1545).  The light and dark pair carries the same base64
+        # inline, as one HTML line (WP-1970).  Its prose and code are still read.
+        body = rest.partition(":")[2].lstrip()
+        if path.endswith(".ipynb") and (body.startswith('"image/')
+                                        or "data:image/png;base64," in body):
+            continue
         hits.setdefault(path, []).append(rest)
     return hits
 
@@ -132,7 +146,7 @@ def test_the_citation_records_quote_the_current_name():
     cff = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
     assert re.search(rf"^title: {re.escape(DIST_NAME)}\s*$", cff, re.MULTILINE), (
         "CITATION.cff's title is not the distribution name")
-    bib = (ROOT / "docs" / "manual" / "references.bib").read_text(encoding="utf-8")
+    bib = (ROOT / "docs" / "docs" / "references.bib").read_text(encoding="utf-8")
     entry = re.search(r"@software\{.*?\n\}", bib, re.DOTALL)
     assert entry is not None, "references.bib has no @software entry"
     assert DIST_NAME in entry.group(0), (

@@ -394,14 +394,36 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "instrument.geometry.surface_roughness.b": 4,
   "instrument.geometry.surface_roughness.c": 4,
   "instrument.geometry.surface_roughness.tau": 5,
+  // WP-2107: see the phase's peak equation family below
+  "instrument.peak_equations.*.*": "exp",
   "instrument.polarization": 4,
   "instrument.profile.u": 6,
   "instrument.profile.v": 6,
   "instrument.profile.w": 6,
   "instrument.profile.x": 6,
   "instrument.profile.y": 6,
+  // A time-of-flight bank's calibration (µs/Å, µs/Å², µs, µs·Å): DIFC runs to
+  // tens of thousands, so three places show a ppm move in it; DIFA is of order
+  // one.  The profile rates and the incident-spectrum coefficients span orders
+  // of magnitude between banks and have no natural place count, like a phase
+  // scale.  The σ² and γ terms are µs² and µs, of order 1-1000.
+  "instrument.source.difa": 4,
+  "instrument.source.difb": 3,
+  "instrument.source.difc": 3,
+  "instrument.source.incident_spectrum.p*": "exp",
   "instrument.source.lines.*.wavelength": 6,
   "instrument.source.lines.*.weight": 4,
+  "instrument.source.profile_tof.alpha0": "exp",
+  "instrument.source.profile_tof.alpha1": "exp",
+  "instrument.source.profile_tof.beta0": "exp",
+  "instrument.source.profile_tof.beta1": "exp",
+  "instrument.source.profile_tof.gam0": 3,
+  "instrument.source.profile_tof.gam1": 3,
+  "instrument.source.profile_tof.gam2": 3,
+  "instrument.source.profile_tof.sig0": 3,
+  "instrument.source.profile_tof.sig1": 3,
+  "instrument.source.profile_tof.sig2": 3,
+  "instrument.source.tzero": 3,
   "instrument.zero_shift": 5,
   "phases.*.atoms.*.adp.*": 5,
   "phases.*.atoms.*.biso": 3,
@@ -428,6 +450,8 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "phases.*.cell.beta": 5,
   "phases.*.cell.c": 5,
   "phases.*.cell.gamma": 5,
+  // WP-1419: a mode amplitude is in Å, the scale of a bond-length shift
+  "phases.*.distortion_modes.modes.*.amplitude": 4,
   "phases.*.extinction": "exp",
   "phases.*.gauss_size": 6,
   "phases.*.gauss_strain": 6,
@@ -439,8 +463,26 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "phases.*.magnetic_lor_strain": 5,
   "phases.*.microstrain.dof.*": 3,
   "phases.*.microstrain.s*": 3,
+  // WP-1419: a parent-cell strain is a dimensionless amplitude of 1e-4 to 1e-2
+  "phases.*.parent_cell.strain.*": 5,
+  // WP-2107: a peak equation's coefficient takes whatever unit its expression
+  // gives it, so, like a named variable, it has no natural place count
+  "phases.*.peak_equations.*.*": "exp",
   "phases.*.preferred_orientation.r": 4,
+  "phases.*.texture.*": 4,
+  // WP-1805: a rigid body's origin is fractional like an atom's x, y, z, and
+  // its rotation increment is radians, which four places write to 0.006°
+  "phases.*.rigid_bodies.*.origin.dof.*": 5,
+  "phases.*.rigid_bodies.*.origin.x": 5,
+  "phases.*.rigid_bodies.*.origin.y": 5,
+  "phases.*.rigid_bodies.*.origin.z": 5,
+  "phases.*.rigid_bodies.*.rotation.*": 4,
+  // WP-1808: a torsion's increment is degrees, like a cell angle
+  "phases.*.rigid_bodies.*.torsions.*.twist": 3,
   "phases.*.scale": "exp",
+  // WP-1981: a named variable is whatever quantity its caller declared, a Biso
+  // or a cell edge, so it has no natural place count
+  "vars.*": "exp",
 };
 
 /**

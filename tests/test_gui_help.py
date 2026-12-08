@@ -35,11 +35,13 @@ ARMS = (
     "stage_fields",
     "plans",
     "peak_flags",
-    "peak_diagnostics",
+    "diagnostics",
     "peak_origins",
+    "cell_relations",
     "reader_options",
     "instrument_fields",
     "search_fields",
+    "result_fields",
 )
 
 

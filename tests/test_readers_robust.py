@@ -21,8 +21,10 @@ network-mounted instrument share drive all produce for real.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import rietx as rx
@@ -38,6 +40,7 @@ REAL_FIXTURES = [
     ("FAP.XRA", "gsas"),                  # GSAS STD, fixed-format, Poisson
     ("mg090.Cu311.gsas", "gsas"),         # GSAS ESD, 8-char positional fields
     ("nist_srm660c_100a.cif", "pdcif"),   # pdCIF through gemmi, two blocks
+    ("cod_2242872.cif", "pdcif"),         # pdCIF, a net column + weights, 173 kB
     ("qarr/corundum.prn", "xy"),          # two-column ASCII
     ("rigaku_nims.ras", "ras"),           # Rigaku text, marked sections
     ("panalytical_powder.xrdml", "xrdml"),      # XRDML 1.6, one scan, counts
@@ -77,8 +80,8 @@ REAL_FIXTURES = [
 #: vendored and truncated above, but **no V5 file exists anywhere**, and V5's
 #: header is 810 bytes against V3's 250 — so a cut lands at depths the V3 file
 #: cannot reach, and this arm is the only truncation coverage that version has.
-SYNTHETIC_FIXTURES = ["uxd", "rasx", "brml", "raw4", "raw3", "gsas_esd", "udf",
-                      "philips_v5"]
+SYNTHETIC_FIXTURES = ["uxd", "rasx", "brml", "raw4", "raw3", "raw2", "gsas_esd",
+                      "udf", "philips_v5"]
 
 
 def _synthesize(kind: str, path: Path) -> Path:
@@ -92,6 +95,7 @@ def _synthesize(kind: str, path: Path) -> Path:
     from tests.writers_xrd import (
         CORUNDUM_HEAD,
         write_philips_rd,
+        write_raw2,
         write_raw3,
         write_raw4,
     )
@@ -118,6 +122,9 @@ def _synthesize(kind: str, path: Path) -> Path:
                  intensity=[500.0 + i % 7 for i in range(200)]),
             dict(start=40.0, step=0.02, extras=[(100, 40), (110, 32)],
                  intensity=[300.0 + i % 5 for i in range(200)])])
+    if kind == "raw2":
+        # the real file is local-only, so this arm is v2's truncation coverage
+        return write_raw2(path, [500.0 + i % 7 for i in range(200)])
     if kind == "raw4":
         return write_raw4(path, [
             dict(start=10.0, step=0.02,
@@ -434,12 +441,12 @@ def test_a_comment_that_mentions_a_bank_does_not_claim_an_ascii_file(tmp_path):
 _PAST_180 = {
     "xy": "5000.0 1000.0\n6000.0 1010.0\n7000.0 990.0\n8000.0 1005.0\n",
     "gsas": "past\nBANK 1 8 1 CONST 17000.0 200.0 0 0 STD\n"
-            "  100  110  120  130  140  150  160  170\n",
+            "     100     110     120     130     140     150     160     170\n",
 }
 _AT_OR_BELOW_0 = {
     "xy": "-2.0 100.0\n-1.0 110.0\n0.0 120.0\n1.0 130.0\n",
     "gsas": "through zero\nBANK 1 4 1 CONST -200.0 100.0 0 0 STD\n"
-            "  100  110  120  130\n",
+            "     100     110     120     130\n",
 }
 _SUFFIX = {"xy": ".xy", "gsas": ".gsas"}
 
@@ -548,6 +555,161 @@ def test_a_tied_column_count_goes_to_the_last_row(tmp_path):
     assert rx.read_pattern(path).two_theta == [10.0, 10.1]
 
 
+# --- WP-1952: what the xy reader skips inside the data, and what it refuses
+
+def _read_xy(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    found = []
+    return rx.read_pattern(path, diagnostics=found), found
+
+
+def test_a_text_line_inside_the_data_is_reported_by_line(tmp_path):
+    """``10.2 n/a`` between data rows was a lost point with no word (#897)."""
+    pat, found = _read_xy(tmp_path, "na.xy", "# 2theta counts\n10.0 100\n"
+                          "10.1 110\n10.2 n/a\n10.3 130 spike\n10.4 140\n")
+    assert pat.two_theta == [10.0, 10.1, 10.4]
+    assert [d.code for d in found] == ["PATTERN_ROWS_DROPPED"]
+    assert found[0].where == ["line 4", "line 5"]
+    assert found[0].value == 2.0
+    assert "'10.2 n/a'" in found[0].message and "(lines 2-6)" in found[0].message
+    assert "do not read as a row of numbers" in found[0].message
+
+
+def test_a_header_and_a_footer_around_the_data_are_skipped_without_a_word(tmp_path):
+    """22 repository files open with text; reporting it would fire on all.  A
+    footer below the last row cannot be a point lost between two."""
+    pat, found = _read_xy(tmp_path, "head.xy", "Sample: quartz\n2theta intensity\n"
+                          "10.0 100\n10.1 110\n10.2 120\nEnd of data\n")
+    assert pat.two_theta == [10.0, 10.1, 10.2]
+    assert found == []
+
+
+def test_a_semicolon_comment_line_is_a_comment_and_not_a_row(tmp_path):
+    """``;`` separates columns now, so a ``;``-led line would read as a row."""
+    pat, found = _read_xy(tmp_path, "semi_comment.xy",
+                          "; 10 80\n10.0 100\n10.1 110\n")
+    assert pat.two_theta == [10.0, 10.1]
+    assert found == []
+
+
+def test_a_nan_row_is_reported_by_its_angle_and_not_as_text(tmp_path):
+    """``nan`` parses as a number, so the finite-row drop (WP-2079) names it."""
+    _, found = _read_xy(tmp_path, "nan.xy", "10.0 100\n10.1 nan\n10.2 120\n")
+    assert [d.code for d in found] == ["PATTERN_ROWS_DROPPED"]
+    assert "10.1°" in found[0].message
+    assert "line" not in found[0].where[0]
+
+
+@pytest.mark.parametrize("step", [1.0, 0.02])
+def test_a_decimal_comma_file_is_refused_naming_the_separator(step, tmp_path):
+    """At 1° the file read as 2θ = 10, 11… with y = 0 and σ the counts; at 0.02°
+    the duplicate-2θ refusal fired and named the wrong cause."""
+    rows = "".join(f"{10 + step * i:.2f}".replace(".", ",") + f"\t{100 + 10 * i}\n"
+                   for i in range(30))
+    path = tmp_path / "comma.xy"
+    path.write_text("2Theta\tCounts\n" + rows, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"comma\.xy: 30 of the file's 30 rows "
+                                         r".*comma inside a number.*decimal "
+                                         r"separator \(10,02\)"):
+        rx.read_pattern(path)
+
+
+def test_a_decimal_comma_under_semicolons_is_refused_too(tmp_path):
+    path = tmp_path / "euro.csv"
+    path.write_text("".join(f"{10 + 0.02 * i:.2f};{100 + i}.5\n".replace(".", ",")
+                            for i in range(10)), encoding="utf-8")
+    with pytest.raises(ValueError, match="comma inside a number"):
+        rx.read_pattern(path)
+
+
+def test_a_decimal_comma_in_a_minority_of_rows_is_refused(tmp_path):
+    """An exporter that drops trailing zeros writes ``10`` beside ``10,5``: at a
+    0.5° step and an odd row count the comma rows are one short of half, lost
+    the column-count vote and were dropped under the wrong cause."""
+    rows = "".join((f"{10 + i // 2}" if i % 2 == 0 else f"{10 + i // 2},5")
+                   + f"\t{100 + i}\n" for i in range(21))
+    path = tmp_path / "half.xy"
+    path.write_text(rows, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"half\.xy: 10 of the file's 21 rows"):
+        rx.read_pattern(path)
+
+
+def test_a_thousands_separator_is_refused_rather_than_split(tmp_path):
+    """``10.00 1,234`` on every row read as y = 1, σ = 234, with no word."""
+    rows = "".join(f"{10 + 0.02 * i:.2f} 1,{200 + i}\n" for i in range(10))
+    path = tmp_path / "thousands.xy"
+    path.write_text(rows, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"the field '1,200'.*thousands separator"):
+        rx.read_pattern(path)
+
+
+@pytest.mark.parametrize("text", [
+    "10.0,100\n10.1,110\n10.2,120\n",            # comma-separated, decimal point
+    "10.0, 100\n10.1, 110\n10.2, 120\n",         # with a space after the comma
+    "10, 100\n11, 110\n12, 120\n",               # integers
+])
+def test_a_comma_separated_file_is_not_taken_for_a_decimal_comma(text, tmp_path):
+    pat, found = _read_xy(tmp_path, "csv.xy", text)
+    assert len(pat.two_theta) == 3 and pat.intensity[0] == 100.0
+    assert found == []
+
+
+def test_a_trailing_comment_is_dropped_and_its_row_kept(tmp_path):
+    """JulesOpp's file (#897): one ``# spike`` row was dropped in silence."""
+    rows = "".join(f"{10 + 0.01 * i:.2f} {150 + i}" + ("  # spike" if i == 6 else "")
+                   + "\n" for i in range(10))
+    pat, found = _read_xy(tmp_path, "spike.xy", rows)
+    assert len(pat.two_theta) == 10 and pat.intensity[6] == 156.0
+    assert found == []
+
+
+def test_a_trailing_comment_on_every_row_reads(tmp_path):
+    pat, found = _read_xy(tmp_path, "every.xy", "10.0 100 ! a\n10.1 110 ! b\n"
+                          "10.2 120 # c\n")
+    assert pat.intensity == [100.0, 110.0, 120.0]
+    assert found == []
+
+
+def test_semicolon_separated_columns_read_as_commas_do(tmp_path):
+    pat, found = _read_xy(tmp_path, "semi.xy",
+                          "10.0;100;10\n10.1;110;10.5\n10.2;120;11\n")
+    assert pat.sigma == [10.0, 10.5, 11.0]
+    assert found == []
+
+
+def test_quoted_fields_are_refused_by_name(tmp_path):
+    path = tmp_path / "quoted.csv"
+    path.write_text('"2theta","counts"\n"10.0","100"\n"10.1","110"\n',
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match=r"quoted\.csv: its fields are quoted "
+                                         r"\(line 2"):
+        rx.read_pattern(path)
+
+
+def test_prose_with_quotes_is_not_called_quoted_fields(tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text('A file "about" nothing\nno numbers here\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"no line reads as a row of numbers; the "
+                                         r"first line that is not a comment is line 1"):
+        rx.read_pattern(path)
+
+
+def test_a_file_of_comments_says_so(tmp_path):
+    path = tmp_path / "comments.xy"
+    path.write_text("# one\n! two\n' three\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="every non-blank line starts with a "
+                                         "comment marker"):
+        rx.read_pattern(path)
+
+
+def test_an_xydata_heading_with_no_rows_names_the_heading(tmp_path):
+    path = tmp_path / "empty.dat"
+    path.write_text("XYDATA\nINTER 1 1 0 0\nTEMP 300\nx\nx\nx\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no line of text below its XYDATA heading"):
+        rx.read_pattern(path)
+
+
 #: Issue #266's second file, and the same constant σ under a reader whose
 #: format *declares* the column.  The check is on the hook, so both say it.
 _CONSTANT_SIGMA = {
@@ -587,3 +749,370 @@ def test_no_real_fixture_trips_a_check_on_what_its_reader_hands_back(
     found = []
     rx.read_pattern(DATA / fixture, diagnostics=found)
     assert not {d.code for d in found} & _WP1332_CODES
+
+
+# ------------------------------------------------- non-finite rows (WP-2079)
+#: Twelve points, and the bad value goes at index 5.
+_NF_N, _NF_AT = 12, 5
+_NF_TT = [10.0 + 0.02 * i for i in range(_NF_N)]
+_NF_Y = [500.0 + i % 7 for i in range(_NF_N)]
+_NF_S = [22.0 + i % 3 for i in range(_NF_N)]
+_NF_BAD = (float("nan"), float("inf"), float("-inf"))
+
+#: Each reader that can carry a float, with the columns its file can hold one
+#: in: ``x`` the 2θ, ``y`` the count, ``s`` the σ.  A reader whose 2θ is built
+#: from a start and a step has no ``x``.
+_NF_COLUMNS = {"xy": "xys", "chi": "xy", "gsas_fxye": "xys", "gsas_esd": "ys",
+               "ras": "xy", "uxd": "xy", "xrdml": "y", "udf": "y", "rasx": "xy",
+               "brml": "xy", "pdcif": "xys"}
+#: Bruker RAW stores float32 counts, and a non-finite one is its evidence that
+#: the stride is wrong: the reader refuses the file, and that refusal stays.
+_NF_REFUSED = {"raw4": "y", "raw3": "x"}
+#: Philips ``.rd`` stores √-packed uint16 counts, which cannot be NaN or ±inf.
+_NF_CANNOT_CARRY = {"philips_rd"}
+
+
+def _nonfinite_file(kind: str, column: str, bad: float, d: Path) -> Path:
+    from tests.test_readers import (
+        _write_pdcif,
+        write_brml,
+        write_chi,
+        write_gsas,
+        write_gsas_esd,
+        write_ras,
+        write_rasx,
+        write_udf,
+        write_uxd,
+        write_xrdml,
+        write_xy,
+    )
+    from tests.writers_xrd import write_raw3, write_raw4
+
+    def put(seq, col):
+        return [bad if (i == _NF_AT and col == column) else v
+                for i, v in enumerate(seq)]
+
+    tt, y, s = put(_NF_TT, "x"), put(_NF_Y, "y"), put(_NF_S, "s")
+    if kind == "xy":
+        return write_xy(d / "a.xye", tt, y, s)
+    if kind == "chi":
+        return write_chi(d / "a.chi", "2-Theta Angle (Degrees)", tt, y)
+    if kind == "gsas_fxye":
+        body = "".join(f"  {a * 100}  {b}  {c}\n" for a, b, c in zip(tt, y, s))
+        return write_gsas(d / "a.fxye", bintype="CONST", flag="FXYE", body=body,
+                          nchan=_NF_N, nrec=_NF_N, coeffs=(1000.0, 2.0, 0, 0))
+    if kind == "gsas_esd":
+        return write_gsas_esd(d / "a.gsas", y, s, start=1000.0, step=2.0)
+    if kind == "ras":
+        return write_ras(d / "a.ras", [(a, b, 1.0) for a, b in zip(tt, y)])
+    if kind == "uxd":
+        return write_uxd(d / "a.uxd", [dict(drive="COUPLED", marker="_2THETACOUNTS",
+                                           steptime=1.0, rows=list(zip(tt, y)))])
+    if kind == "xrdml":
+        return write_xrdml(d / "a.xrdml", start=_NF_TT[0], end=_NF_TT[-1], counts=y)
+    if kind == "udf":
+        return write_udf(d / "a.udf", y, lo=_NF_TT[0], step=0.02)
+    if kind == "rasx":
+        return write_rasx(d / "a.rasx", [dict(rows=[(a, b, 1.0)
+                                                    for a, b in zip(tt, y)])])
+    if kind == "brml":
+        return write_brml(d / "a.brml", [dict(rows=[(1, 1, a, 5.0, b)
+                                                    for a, b in zip(tt, y)])])
+    if kind == "pdcif":
+        return _write_pdcif(d / "a.cif", {"_pd_meas_2theta_scan": tt,
+                                          "_pd_meas_counts_total": y,
+                                          "_pd_meas_counts_total_su": s})
+    if kind == "raw4":
+        return write_raw4(d / "a.raw", [dict(start=10.0, step=0.02, intensity=y)])
+    assert kind == "raw3"
+    return write_raw3(d / "a.raw", [dict(start=10.0, step=0.02, intensity=y,
+                                         two_theta=tt)])
+
+
+@pytest.mark.parametrize("kind,column,bad", [
+    (k, c, b) for k, cols in _NF_COLUMNS.items() for c in cols for b in _NF_BAD])
+def test_a_non_finite_value_drops_its_row_and_says_where(kind, column, bad,
+                                                         tmp_path):
+    path = _nonfinite_file(kind, column, bad, tmp_path)
+    found = []
+    pat = rx.read_pattern(path, diagnostics=found)
+    assert len(pat.intensity) == _NF_N - 1
+    assert all(map(math.isfinite, pat.tt()))
+    assert all(map(math.isfinite, pat.intensity))
+    assert pat.sigma is None or all(map(math.isfinite, pat.sigma))
+    # nothing else moves: a NaN count once withheld σ from the whole scan
+    assert [d.code for d in found] == ["PATTERN_ROWS_DROPPED"]
+    (d,) = found
+    assert d.value == 1.0 and d.level == "warning"
+    # CIF has no infinity, and gemmi reads ``inf`` as a null, which is NaN
+    what = "a NaN" if math.isnan(bad) or kind == "pdcif" else "an infinite"
+    name = {"x": "2θ", "y": "count", "s": "σ"}[column]
+    assert f"1 of {_NF_N} points has {what} {name} " in d.message
+    if column == "x":
+        # a row with no finite 2θ has no position to name
+        assert d.where == ["two_theta"]
+        assert d.message.endswith(f"{name} and was not read as data.")
+    else:
+        assert d.where == [f"{_NF_TT[_NF_AT]:.3f}-{_NF_TT[_NF_AT]:.3f}"]
+        assert d.message.endswith(f"was not read as data, at 2θ {_NF_TT[_NF_AT]:g}°.")
+
+
+def test_a_row_with_no_finite_2theta_is_counted_beside_the_named_ones(tmp_path):
+    from tests.test_readers import write_xy
+
+    nan = float("nan")
+    found = []
+    pat = rx.read_pattern(write_xy(tmp_path / "mixed.xy",
+                                   [10.0, 10.1, nan, 10.3, 10.4],
+                                   [1.0, nan, 3.0, 4.0, 5.0]),
+                          diagnostics=found)
+    assert pat.two_theta == [10.0, 10.3, 10.4]
+    (d,) = found
+    assert d.where == ["10.100-10.100"]
+    assert d.message == (
+        "mixed.xy: 2 of 5 points have a NaN 2θ or count and were not read as "
+        "data, at 2θ 10.1°, and 1 with no finite 2θ.")
+
+
+@pytest.mark.parametrize("kind", sorted(_NF_REFUSED))
+def test_bruker_raw_refuses_a_non_finite_value_as_a_wrong_stride(kind, tmp_path):
+    path = _nonfinite_file(kind, _NF_REFUSED[kind], float("nan"), tmp_path)
+    assert identify_format(path).name == "bruker_raw"
+    with pytest.raises(ValueError, match="not finite numbers") as exc:
+        rx.read_pattern(path)
+    assert path.name in str(exc.value)
+
+
+def test_every_reader_is_classified_for_non_finite_values():
+    """A new reader fails here until it is tested for NaN rows or says why not."""
+    from rietx.io.readers import PATTERN_FORMATS
+
+    readers = {f.name for f in PATTERN_FORMATS if f.refuses is None}
+    covered = ({k.removesuffix("_fxye").removesuffix("_esd") for k in _NF_COLUMNS}
+               | {"bruker_raw"} | _NF_CANNOT_CARRY)
+    assert covered == readers
+
+
+def test_separate_runs_are_named_three_at_a_time(tmp_path):
+    from tests.test_readers import write_xy
+
+    tt = [10.0 + 0.1 * i for i in range(20)]
+    y = [float("nan") if i in (2, 3, 7, 11, 15, 18) else 100.0
+         for i in range(20)]
+    found = []
+    pat = rx.read_pattern(write_xy(tmp_path / "runs.xy", tt, y),
+                          diagnostics=found)
+    assert len(pat.intensity) == 14
+    (d,) = found
+    assert d.where == ["10.200-10.300", "10.700-10.700", "11.100-11.100",
+                       "11.500-11.500", "11.800-11.800"]
+    assert d.message.endswith(
+        "at 2θ 10.2-10.3°, 10.7°, 11.1°, and 2 more range(s).")
+
+
+def test_a_descending_scan_drops_its_nan_row_before_it_is_reversed(tmp_path):
+    from tests.test_readers import write_xy
+
+    tt = [12.0 - 0.5 * i for i in range(5)]
+    found = []
+    pat = rx.read_pattern(write_xy(tmp_path / "down.xy", tt,
+                                   [1.0, 2.0, float("nan"), 4.0, 5.0]),
+                          diagnostics=found)
+    assert pat.two_theta == [10.0, 10.5, 11.5, 12.0]
+    assert [d.code for d in found] == ["PATTERN_ROWS_DROPPED",
+                                       "PATTERN_SCAN_REVERSED"]
+    assert found[0].where == ["11.000-11.000"]
+
+
+def test_an_xydata_file_under_multipliers_drops_its_nan_row_and_scales_the_rest(
+        tmp_path):
+    """The ``XYDATA`` heading's ``INTER`` multipliers (#1064) are applied before
+    the order checks, so the NaN row they leave NaN is dropped there and the
+    finite rows carry the product.  Issue #1187's file is this format."""
+    rows = [f"{10 + 0.1 * i:.3f} {'nan' if i == 3 else f'{100.0 + i:.1f}'} "
+            f"{10.0 + 0.1 * i:.1f}"
+            for i in range(8)]
+    path = tmp_path / "d1b.xys"
+    path.write_text("\n".join(["XYDATA", "TITLE synthetic", "COND: neutrons",
+                               "FILE: d1b.xys", "TEMP 4.25", "INTER 1.0 2.0 0 0.05",
+                               *rows]) + "\n", encoding="utf-8")
+    found = []
+    pat = rx.read_pattern(path, diagnostics=found)
+    assert len(pat.intensity) == 7
+    assert pat.intensity[0] == 200.0 and pat.sigma[0] == 20.0
+    assert sorted(d.code for d in found) == ["PATTERN_ROWS_DROPPED",
+                                             "XYDATA_INTER_APPLIED"]
+    (d,) = [d for d in found if d.code == "PATTERN_ROWS_DROPPED"]
+    assert d.message.endswith("was not read as data, at 2θ 10.3°.")
+
+
+def test_a_declared_flight_time_bank_names_its_dropped_row_in_microseconds(
+        tmp_path):
+    """``axis="tof"`` (#1064) reaches the drop, which names the row by its
+    flight time rather than calling it a 2θ."""
+    rows = [f"{2000.0 + 16.0 * i:.1f} {'nan' if i == 4 else '100.0'} "
+            f"{10.0 + 0.1 * i:.1f}"
+            for i in range(10)]
+    path = tmp_path / "bank.dat"
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    found = []
+    pat = rx.read_pattern(path, axis="tof", diagnostics=found)
+    assert pat.axis == "tof" and len(pat.tof) == 9
+    (d,) = found
+    assert d.code == "PATTERN_ROWS_DROPPED"
+    assert d.message.endswith("was not read as data, at flight time 2064 µs.")
+
+
+def test_a_file_with_no_finite_row_is_refused_by_name(tmp_path):
+    from tests.test_readers import write_xy
+
+    path = write_xy(tmp_path / "void.xy", [10.0, 10.1, 10.2], [float("nan")] * 3)
+    with pytest.raises(ValueError, match="every one of its 3 points") as exc:
+        rx.read_pattern(path)
+    assert "void.xy" in str(exc.value)
+
+
+def test_a_reader_that_skips_the_check_is_refused_at_the_schema(tmp_path):
+    """``pattern_data`` is the backstop for a reader that never called
+    ``ascending``: it refuses rather than hand the fit a NaN."""
+    from rietx.io.formats.base import pattern_data
+
+    with pytest.raises(ValueError, match="skipped.cif: a NaN or infinite"):
+        pattern_data(tmp_path / "skipped.cif", [10.0, 10.1, 10.2],
+                     [1.0, float("nan"), 3.0])
+
+
+def test_a_non_finite_absorber_drops_its_row_rather_than_the_file(tmp_path):
+    """A NaN in a column a reader reads *before* ``ascending`` (here the
+    ``.brml`` absorber that σ is derived through) drops its row like any other."""
+    from tests.test_readers import write_brml
+
+    rows = [(1, float("nan") if i == 2 else 1.0, a, 5.0, b)
+            for i, (a, b) in enumerate(zip(_NF_TT[:6], _NF_Y[:6]))]
+    found = []
+    pat = rx.read_pattern(write_brml(tmp_path / "a.brml", [dict(rows=rows)]),
+                          diagnostics=found)
+    assert len(pat.intensity) == 5
+    assert [d.code for d in found] == ["PATTERN_ROWS_DROPPED"]
+
+
+def test_a_finite_count_on_a_dropped_row_still_votes_on_the_unit(tmp_path):
+    """Only a non-finite *value* is left out of the counts test.  A finite
+    count is evidence about its column's unit whatever its 2θ, and 84.3047 is
+    the rate a real ``.ras`` stored under a "counts" label."""
+    from tests.test_readers import write_ras
+
+    y = [100.0, 101.0, 84.3047, 103.0, 104.0, 105.0]
+    tt = [float("nan") if i == 2 else a for i, a in enumerate(_NF_TT[:6])]
+    found = []
+    rx.read_pattern(write_ras(tmp_path / "a.ras",
+                              [(a, b, 1.0) for a, b in zip(tt, y)]),
+                    diagnostics=found)
+    assert [d.code for d in found] == ["PATTERN_INTENSITY_SCALED",
+                                       "PATTERN_ROWS_DROPPED"]
+
+
+# --------------------------------------------- a σ of zero or below (WP-1952)
+def _sigma_file(kind: str, s: list[float], d: Path) -> Path:
+    """A twelve-point file of ``kind`` whose σ column is ``s``."""
+    from tests.test_readers import _write_pdcif, write_gsas, write_gsas_esd, write_xy
+
+    if kind == "xy":
+        return write_xy(d / "a.xye", _NF_TT, _NF_Y, s)
+    if kind == "gsas_fxye":
+        body = "".join(f"  {a * 100}  {b}  {c}\n" for a, b, c in zip(_NF_TT, _NF_Y, s))
+        return write_gsas(d / "a.fxye", bintype="CONST", flag="FXYE", body=body,
+                          nchan=_NF_N, nrec=_NF_N, coeffs=(1000.0, 2.0, 0, 0))
+    if kind == "gsas_esd":
+        return write_gsas_esd(d / "a.gsas", _NF_Y, s, start=1000.0, step=2.0)
+    assert kind == "pdcif"
+    return _write_pdcif(d / "a.cif", {"_pd_meas_2theta_scan": _NF_TT,
+                                      "_pd_meas_counts_total": _NF_Y,
+                                      "_pd_meas_counts_total_su": s})
+
+
+#: σ = 0 at index 5 and σ = -1 at index 7, on every reader whose σ is a column.
+_NONPOS_S = [-1.0 if i == 7 else (0.0 if i == 5 else v) for i, v in enumerate(_NF_S)]
+
+
+@pytest.mark.parametrize("kind", ["xy", "gsas_fxye", "gsas_esd", "pdcif"])
+def test_a_nonpositive_sigma_leaves_the_fit_and_is_reported(kind, tmp_path):
+    """#897's file gave one σ = 0 a weight about 10⁶ times its neighbours',
+    in silence. Now the point takes no weight, and the reader says which."""
+    found = []
+    pat = rx.read_pattern(_sigma_file(kind, _NONPOS_S, tmp_path), diagnostics=found)
+    assert pat.sigma == _NONPOS_S                    # the file's numbers kept
+    assert pat.nonpositive_sigma == "exclude"
+    mask = pat.in_range_mask()
+    assert np.flatnonzero(~mask).tolist() == [5, 7]
+    (d,) = [d for d in found if d.code == "PATTERN_SIGMA_NONPOSITIVE"]
+    assert d.level == "warning" and d.value == 2.0
+    assert ("2 of 12 points have a σ of zero or below (1 zero and 1 negative)"
+            in d.message)
+    assert "at 2θ 10.1°, 10.14°" in d.message
+    # the number the suggestion's condition turns on: none of the two counted 0
+    assert "0 of them record an intensity of zero" in d.message
+    assert d.where == ["10.100-10.100", "10.140-10.140"]
+    # the placeholder σ is finite and never a weight the fit reads
+    assert np.all(pat.sig() > 0)
+
+
+@pytest.mark.parametrize("kind", ["xy", "pdcif"])
+def test_the_poisson_option_keeps_such_points_at_one_count(kind, tmp_path):
+    found = []
+    pat = rx.read_pattern(_sigma_file(kind, _NONPOS_S, tmp_path), diagnostics=found,
+                          nonpositive_sigma="poisson")
+    assert pat.nonpositive_sigma == "poisson"
+    assert pat.in_range_mask().all()
+    assert pat.sig()[5] == pytest.approx(np.sqrt(_NF_Y[5]))
+    assert "PATTERN_SIGMA_NONPOSITIVE" not in {d.code for d in found}
+    rule = pat.sigma_rule()
+    assert (rule.n_file_sigma, rule.n_poisson_sigma,
+            rule.n_nonpositive_excluded) == (10, 2, 0)
+
+
+def test_an_unknown_nonpositive_sigma_value_is_refused_by_name(tmp_path):
+    with pytest.raises(ValueError, match="nonpositive_sigma= takes one of"):
+        rx.read_pattern(_sigma_file("xy", _NONPOS_S, tmp_path),
+                        nonpositive_sigma="floor")
+
+
+def test_a_format_with_a_derived_sigma_reports_the_option_unused(tmp_path):
+    from tests.test_readers import write_udf
+
+    found = []
+    rx.read_pattern(write_udf(tmp_path / "a.udf", _NF_Y, lo=10.0, step=0.02),
+                    diagnostics=found, nonpositive_sigma="poisson")
+    assert "READER_OPTION_IGNORED" in {d.code for d in found}
+
+
+@pytest.mark.parametrize("kind", ["xy", "chi", "gsas_esd"])
+def test_a_column_with_no_positive_sigma_is_not_read(kind, tmp_path):
+    """Every σ ≤ 0 states no weight anywhere: excluding every point would leave
+    nothing to fit, so the column is declined, and said to be. The xy and chi
+    readers declined one in silence until WP-1952."""
+    if kind == "chi":
+        from tests.test_readers import write_chi
+
+        path = write_chi(tmp_path / "a.chi", "2-Theta Angle (Degrees)", _NF_TT, _NF_Y)
+        text = path.read_text(encoding="utf-8").splitlines()
+        n_head = len(text) - _NF_N
+        text[n_head:] = [f"{line}  0.0" for line in text[n_head:]]
+        path.write_text("\n".join(text) + "\n", encoding="utf-8")
+    else:
+        path = _sigma_file(kind, [0.0] * _NF_N, tmp_path)
+    found = []
+    pat = rx.read_pattern(path, diagnostics=found)
+    assert pat.sigma is None
+    (d,) = [d for d in found if d.code == "PATTERN_SIGMA_NONPOSITIVE"]
+    assert ("every one of its 12 σ values is zero or negative (12 zero)"
+            in d.message)
+    # and the constant-σ report does not fire on a column that was not read
+    assert "PATTERN_SIGMA_CONSTANT" not in {d.code for d in found}
+
+
+@pytest.mark.parametrize("fixture,_reader", REAL_FIXTURES)
+def test_no_real_fixture_carries_a_nonpositive_sigma(fixture, _reader):
+    found = []
+    rx.read_pattern(DATA / fixture, diagnostics=found)
+    assert "PATTERN_SIGMA_NONPOSITIVE" not in {d.code for d in found}

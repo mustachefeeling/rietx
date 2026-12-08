@@ -356,6 +356,264 @@ def test_the_real_wavelength_beats_a_made_up_one():
     assert worst <= 4                       # the number the bar was set above
 
 
+# ----------------------------------------------------------------------
+# WP-1447: a control each pattern draws for itself
+# ----------------------------------------------------------------------
+_EIGHT = np.array([28.44, 33.00, 37.60, 42.10, 47.30, 51.80, 56.12, 62.40])
+
+
+def _companion(two_theta, ratio):
+    return 2.0 * np.degrees(np.arcsin(np.sin(np.radians(two_theta / 2.0)) * ratio))
+
+
+@pytest.mark.parametrize("anode", ["CuKa", "CoKa", "MoKa"])
+def test_the_control_keeps_clear_of_every_line_the_anode_puts_there(anode):
+    """No control ratio can match a line the parent really makes.
+
+    Five positions per parent are real: the parent, its Kα partner either
+    side, its Kβ image and its W Lα image, all read off the anode.  Every
+    control ratio's companion must sit at least one matching window from each
+    of them, for every parent, and the ratios must be the same on every call.
+    The exclusions move with the anode, so W Lα is cut at 0.958 for Cu and at
+    0.825 for Co (its ratio to each Kα1), and a ratio Co forbids Cu keeps.
+    """
+    from rietx.background.diagnostics import (
+        _KBETA,
+        _W_LA1,
+        GHOST_TOL_DEG,
+        _ghost_control_ratios,
+    )
+    from rietx.schemas.instrument import _KA_DOUBLETS
+
+    lam, ka2 = _KA_DOUBLETS[anode]
+    inten = np.linspace(100.0, 30.0, len(_EIGHT))
+    span = (0.70, 1.0)
+    r = _ghost_control_ratios(_EIGHT, inten, None, lam, k=199, span=span)
+    assert len(r) == 199
+    assert np.all((r > span[0]) & (r < span[1])) and np.all(np.diff(r) > 0)
+    np.testing.assert_array_equal(
+        r, _ghost_control_ratios(_EIGHT, inten, None, lam, k=199, span=span))
+    real = (1.0, ka2 / lam, lam / ka2, _KBETA[anode] / lam, _W_LA1 / lam)
+    for p in _EIGHT:
+        for r_real in real:
+            if np.sin(np.radians(p / 2.0)) * r_real >= 1.0:
+                continue
+            gap = np.abs(_companion(p, r) - _companion(p, r_real))
+            assert gap.min() >= GHOST_TOL_DEG - 1e-9, (anode, p, r_real)
+
+    # the exclusions are the anode's: Co's W Lα ratio is a gap, Cu's is not
+    co_lam, cu_lam = _KA_DOUBLETS["CoKa"][0], _KA_DOUBLETS["CuKa"][0]
+    co = _ghost_control_ratios(_EIGHT, inten, None, co_lam, k=199, span=span)
+    cu = _ghost_control_ratios(_EIGHT, inten, None, cu_lam, k=199, span=span)
+    co_wla = _W_LA1 / co_lam
+    assert np.abs(co - co_wla).min() > 0.005
+    assert np.abs(cu - co_wla).min() < 0.002
+
+
+def test_the_control_degenerates_to_nothing_not_to_a_guess():
+    """An unrecognised wavelength draws no control, and a span the
+    exclusions swallow whole draws none either — never a ratio inside them."""
+    from rietx.background.diagnostics import _ghost_control_ratios
+
+    inten = np.linspace(100.0, 30.0, len(_EIGHT))
+    assert _ghost_control_ratios(_EIGHT, inten, None, 1.2345, k=50,
+                                 span=(0.8, 1.0)).size == 0
+    assert _ghost_control_ratios(_EIGHT, inten, None, 1.5405929, k=50,
+                                 span=(0.999, 1.0)).size == 0
+    with pytest.raises(ValueError):
+        _ghost_control_ratios(_EIGHT, inten, None, 1.5405929, k=0, span=(0.8, 1.0))
+    with pytest.raises(ValueError):
+        _ghost_control_ratios(_EIGHT, inten, None, 1.5405929, k=5, span=(1.0, 0.8))
+
+
+@pytest.mark.parametrize("host", ["corundum.prn", "cpd-1c.prn", "zincite.prn"])
+def test_the_control_has_no_wall_near_unity(host):
+    """WP-1442's trap, closed on these patterns (not in general).
+
+    On the fitted list a made-up ratio just under 1 lands its companion in
+    the parent's own neighbourhood, and the chance consensus climbs: swept
+    naively at 0.9900, 0.9925, 0.9950 and 0.9975 they reach 5 or more (the positive arm,
+    so this row can fail).  The control's admitted ratios at or above 0.95
+    gather no more than 2, the bulk's own level (WP-1447, 16 patterns).
+    What feeds the wall here is weak flank lines 0.11-0.18° below their
+    parents, which the parent's own exclusion happens to cover; a list whose
+    flank lines sit further out reopens it (the narrow-band row below).
+    """
+    from rietx.background.diagnostics import (
+        GHOST_MATCH_K,
+        GHOST_TOL_DEG,
+        _ghost_candidates,
+        _ghost_consensus,
+        _ghost_control_ratios,
+    )
+    from rietx.indexing.pick import pick_peaks
+    from tests.test_acceptance_qpa_roundrobin import DATA as QARR
+
+    if not (QARR / host).exists():
+        pytest.skip("IUCr QPA round-robin dataset not present")
+    data = rx.read_pattern(QARR / host)
+    peaks = pick_peaks(data, rx.Instrument.bragg_brentano(radiation="CuKa")).peaks
+    tt = np.array([p.two_theta for p in peaks])
+    inten = np.array([p.intensity for p in peaks])
+    esd = np.array([p.two_theta_esd for p in peaks])
+    lo, hi = float(data.two_theta[0]), float(data.two_theta[-1])
+
+    def support(r):
+        cands, _ = _ghost_candidates(tt, inten, esd, None, r, lo, hi,
+                                     tol_deg=GHOST_TOL_DEG, k_sigma=GHOST_MATCH_K)
+        return _ghost_consensus(cands)[0]
+
+    naive = max(support(r) for r in np.arange(0.990, 0.9995, 0.0025))
+    assert naive >= 5, f"{host}: the wall this row guards is gone ({naive})"
+    ratios = _ghost_control_ratios(tt, inten, esd, 1.54056, k=199, span=(0.80, 1.0))
+    assert max(support(r) for r in ratios if r >= 0.95) <= 2
+
+
+def test_the_p_value_counts_the_observation_as_a_draw():
+    """North, Curtis & Sham (2002): p = (1 + #{control ≥ observed}) / (1 + K),
+    ties against the observation, never 0, and 1 for an empty control."""
+    from rietx.background import ghost_p_value
+
+    assert ghost_p_value(5, [0, 1, 2, 3]) == pytest.approx(1 / 5)
+    assert ghost_p_value(3, [0, 3, 4, 1]) == pytest.approx(3 / 5)
+    assert ghost_p_value(0, [0, 0]) == pytest.approx(1.0)
+    assert ghost_p_value(4, []) == 1.0
+    assert ghost_p_value(9, np.zeros(199, dtype=int)) == pytest.approx(0.005)
+
+
+def test_the_control_is_silent_where_the_screen_is():
+    """No anode, a monochromated beam or neutrons: no control, as no flag."""
+    from rietx.background import ghost_control
+
+    inten = np.linspace(100.0, 30.0, len(_EIGHT))
+    assert ghost_control(_EIGHT, inten, None, 1.2345, k=19, span=(0.8, 1.0)) == []
+    mono = rx.Instrument.bragg_brentano(radiation="CuKa").source.model_copy(
+        update={"kbeta": "monochromator"})
+    assert ghost_control(_EIGHT, inten, None, 1.5405929, k=19, span=(0.8, 1.0),
+                         source=mono) == []
+    from rietx.schemas.instrument import NeutronSource
+
+    # 1.5405929 Å is CuKα1 to identify_anode, so only the source can say neutron
+    assert ghost_control(_EIGHT, inten, None, 1.5405929, k=19, span=(0.8, 1.0),
+                         source=NeutronSource(wavelength=1.5405929)) == []
+    found = ghost_control(_EIGHT, inten, None, 1.5405929, k=19, span=(0.8, 1.0))
+    assert [g.kind for g in found] == ["kbeta", "tungsten_la"]
+    # one control, each search reading the ratios that asked as many parents
+    for g in found:
+        assert 0 < len(g.ratios) == len(g.control) <= 19
+
+
+def test_the_real_wavelength_is_unremarkable_against_its_own_control():
+    """The negative arm, per pattern: at the real Kβ and W Lα ratios every
+    round-robin pattern's count is one its own coincidences reach often.
+    Measured (census pool, k=199, span 0.80-1.0): smallest p 0.145 (Kβ) and
+    0.210 (W Lα); the fitted lists' smallest is 0.125 (WP-1447)."""
+    from rietx.background import ghost_control
+
+    for path in _monochromated():
+        tt, net, sigma, keep = _ghost_pool(rx.read_pattern(path))
+        for g in ghost_control(tt[keep], net[keep], None, 1.54056, k=199,
+                               span=(0.80, 1.0), intensity_esd=sigma[keep],
+                               tt_range=(float(tt[0]), float(tt[-1]))):
+            assert g.p_value >= 0.1, f"{path.name} {g.kind}: p = {g.p_value}"
+            assert not g.decide(alpha=0.05, floor=1)
+
+
+@pytest.mark.parametrize("host", ["corundum.prn", "zincite.prn"])
+def test_a_leak_is_the_least_likely_count_its_pattern_draws(host):
+    """The positive arm: a Kβ image at 10 % beats every control ratio, so p is
+    the smallest ``k=199`` can return, and the clean pattern does not."""
+    from rietx.background import ghost_control
+    from tests.test_acceptance_qpa_roundrobin import DATA as QARR
+
+    if not (QARR / host).exists():
+        pytest.skip("IUCr QPA round-robin dataset not present")
+    base = rx.read_pattern(QARR / host)
+    doped, _ = _dope_ghost(base, 1.54056, 1.3922340, height=0.10)
+
+    def kbeta(data):
+        tt, net, sigma, keep = _ghost_pool(data)
+        return ghost_control(tt[keep], net[keep], None, 1.54056, k=199,
+                             span=(0.80, 1.0), intensity_esd=sigma[keep],
+                             tt_range=(float(tt[0]), float(tt[-1])))[0]
+
+    leak, clean = kbeta(doped), kbeta(base)
+    assert leak.kind == "kbeta" and leak.observed >= 5
+    assert leak.p_value == pytest.approx(1 / 200)
+    assert leak.decide(alpha=0.01, floor=5)
+    assert not clean.decide(alpha=0.01, floor=1)
+
+
+def test_a_quiet_control_is_why_the_floor_exists():
+    """Zircon with a Kβ image at 10 %: the *W Lα* search gathers 3 parents and
+    its control never more than 2, so p = 0.005 on a line that is not there.
+    A floor of 5 (today's bar) keeps it silent; a floor of 3 would report it."""
+    from rietx.background import ghost_control
+    from rietx.indexing.pick import pick_peaks
+    from tests.test_acceptance_qpa_roundrobin import DATA as QARR
+
+    if not (QARR / "zircon.prn").exists():
+        pytest.skip("IUCr QPA round-robin dataset not present")
+    base = rx.read_pattern(QARR / "zircon.prn")
+    doped, _ = _dope_ghost(base, 1.54056, 1.3922340, height=0.10)
+    peaks = pick_peaks(doped, rx.Instrument.bragg_brentano(radiation="CuKa")).peaks
+    w = [g for g in ghost_control(
+        np.array([p.two_theta for p in peaks]), np.array([p.intensity for p in peaks]),
+        np.array([p.two_theta_esd for p in peaks]), 1.54056, k=199, span=(0.80, 1.0),
+        tt_range=(float(doped.two_theta[0]), float(doped.two_theta[-1])))
+        if g.kind == "tungsten_la"][0]
+    assert 3 <= w.observed < 5 and max(w.control) < w.observed   # measured 3, 2
+    assert w.p_value == pytest.approx(1 / 200)
+    assert not w.decide(alpha=0.01, floor=5)
+    assert w.decide(alpha=0.01, floor=3)
+
+
+def test_flank_lines_outside_the_exclusions_reopen_the_wall():
+    """The known limit, pinned: the near-unity wall is closed on the 16
+    round-robin patterns, not in general (WP-1447 review).
+
+    Eight strong lines between 24° and 33°, each with a weak line (10 %)
+    0.20° below it, then a real Kβ image of every one at 10 %.  The flank
+    lines sit outside each parent's own exclusion, and over so narrow a 2θ
+    band the companion's tan θ scaling barely spreads them, so several
+    admitted control ratios gather all eight parents.  The fixed bar reports
+    the leak; ``decide(alpha=0.01, floor=5)`` does not, p = 3/200 = 0.015.
+    A loss of power, not a false alarm.  If this row starts failing, the
+    control has learned to exclude such lines: update WP-1447 and #1615.
+    """
+    from rietx.background import contamination_flags_from_peaks, ghost_control
+    from rietx.background.diagnostics import _KBETA
+
+    lam = 1.5405929
+    parents = np.array([24.0, 25.3, 26.5, 27.6, 28.9, 30.1, 31.4, 32.6])
+    inten = np.linspace(100.0, 93.0, len(parents))
+    flank = parents - 0.20
+    image = _companion(parents, _KBETA["CuKa"] / lam)
+
+    def kbeta(tt, i):
+        o = np.argsort(tt)
+        return [g for g in ghost_control(tt[o], i[o], None, lam, k=199,
+                                         span=(0.80, 1.0), tt_range=(10.0, 80.0))
+                if g.kind == "kbeta"][0]
+
+    clean = kbeta(np.concatenate([parents, flank]),
+                  np.concatenate([inten, 0.10 * inten]))
+    assert clean.n_parents_searched == 8
+    assert max(clean.control) == 8                    # the wall, at admitted ratios
+    assert sum(c >= 5 for c in clean.control) == 9    # measured: 9 of 199
+
+    tt = np.concatenate([parents, flank, image])
+    i = np.concatenate([inten, 0.10 * inten, 0.10 * inten])
+    o = np.argsort(tt)
+    flags = contamination_flags_from_peaks(tt[o], i[o], None, lam,
+                                           tt_range=(10.0, 80.0))
+    assert any(f.kind == "kbeta" for f in flags)      # the fixed bar finds it
+    leak = kbeta(tt, i)
+    assert leak.observed == 8 and max(leak.control) == 8
+    assert leak.p_value == pytest.approx(3 / 200)
+    assert not leak.decide(alpha=0.01, floor=5)       # the control does not
+
+
 @pytest.mark.parametrize("host", ["corundum.prn", "zincite.prn"])
 def test_an_injected_leak_comes_back_with_its_ratio(host):
     """The other half: the screen still finds a leak that is really there.
@@ -451,7 +709,11 @@ def test_a_line_with_no_position_never_reaches_a_consumer():
 
     # and nothing merely *imprecise* was caught with them: the bar is the axis,
     # not the peak's width, so a line uncertain by a degree still counts
-    kept = [p for p in peaks.usable() if p.two_theta_esd > p.fwhm]
+    # (the one such line on this pattern, at 65.69 deg with intensity 0.39 of its
+    # own esd, is now unusable for the other reason, PEAK_NO_INTENSITY_SIGMA, so
+    # the test looks at the components, not at what is still usable)
+    kept = [p for p in peaks.peaks
+            if p.two_theta_esd > p.fwhm and "position_unmeasured" not in p.flags]
     assert kept, (
         "every line whose esd exceeds its own width went, which is a wider "
         "rule than this one and needs its own measurement")
@@ -881,6 +1143,60 @@ def test_chebyshev_selection_minimises_bic():
     assert sel.selected == min(sel.scores, key=lambda s: s.bic).complexity
 
 
+def _at_cap(sel):
+    return [d for d in sel.diagnostics if d.code == "BACKGROUND_ORDER_AT_CAP"]
+
+
+def test_a_scan_that_returns_its_cap_says_so():
+    """Issue #833 / WP-1931's acceptance line: on 11-BM Si 640c at the default
+    cap the scan never meets the Durbin-Watson stop and returns 16, so the code
+    fires, naming the cap and the last d.  On ``main`` it returned 16 in
+    silence."""
+    data = rx.read_pattern(Path(__file__).parent / "data" / "11BM_Si640c.xy").crop(8.0, 30.0)
+    sel = select_chebyshev_order(data)
+    assert sel.selected == 16 and not sel.stopped_by_whiteness
+    (hit,) = _at_cap(sel)
+    d_last = sel.scores[-1].durbin_watson
+    assert hit.value == d_last and d_last < 1.8
+    assert "16 terms" in hit.message and f"{d_last:.3f}" in hit.message
+
+    # a synthetic hump the scan needs 15 terms for, capped at 6: the same code
+    humpy = _peaky_pattern(background=_hump_bkg)
+    capped = select_chebyshev_order(humpy, max_order=6)
+    assert capped.selected == 6 and not capped.stopped_by_whiteness
+    assert _at_cap(capped)
+
+
+def test_an_order_the_scan_chose_carries_no_cap_code():
+    """The two ways a scan chooses: the whiteness stop ends it (the synthetic
+    hump at the default cap stops at 15 of 16), or BIC turns over inside the
+    cap without it (11-BM LaB₆ 660a, 4-30°, picks 31 of 32, #833's table)."""
+    stopped = select_chebyshev_order(_peaky_pattern(background=_hump_bkg))
+    assert stopped.stopped_by_whiteness and stopped.selected < 16
+    assert not stopped.diagnostics
+
+    lab6 = rx.read_pattern(Path(__file__).parent / "data" / "11BM_LaB6_660a.fxye").crop(4.0, 30.0)
+    interior = select_chebyshev_order(lab6, max_order=32)
+    assert not interior.stopped_by_whiteness and interior.selected < 32
+    assert not interior.diagnostics
+
+
+def test_auto_background_hands_the_cap_code_to_its_caller():
+    """``auto_background`` returns a background, so the selection's code
+    reaches the caller as a warning that starts with it, and a chosen order
+    raises none."""
+    humpy = _peaky_pattern(background=_hump_bkg)
+    with pytest.warns(UserWarning, match=r"^info\[BACKGROUND_ORDER_AT_CAP\]: "):
+        auto_background(rx.read_pattern(
+            Path(__file__).parent / "data" / "11BM_Si640c.xy"), kind="chebyshev",
+            two_theta_limits=(8.0, 30.0))
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cheb = auto_background(humpy, kind="chebyshev").background
+    assert len(cheb.coefficients) == 15
+
+
 def test_arpls_lambda_selection_returns_evidence():
     sel = select_arpls_lambda(_peaky_pattern(background=_hump_bkg))
     assert sel.method == "arpls_lambda"
@@ -888,17 +1204,81 @@ def test_arpls_lambda_selection_returns_evidence():
     assert sel.scores and all(s.durbin_watson >= 0 for s in sel.scores)
 
 
+def test_an_arpls_scan_that_falls_back_says_so():
+    """WP-1931, the cap code's sibling.  On the synthetic hump the default grid
+    reaches the floor at 1e7 (d 1.86) and says nothing.  Cut to its two
+    stiffest candidates no strength gets there (d 0.03 and 0.04), and the
+    return is the grid's flexible end by the fallback line: the code names the
+    strength returned and carries the best d as ``value``."""
+    humpy = _peaky_pattern(background=_hump_bkg)
+    chosen = select_arpls_lambda(humpy)
+    assert chosen.selected == 1e7
+    assert chosen.stopped_by_whiteness and not chosen.diagnostics
+
+    fell_back = select_arpls_lambda(humpy, candidates=(1e10, 1e9))
+    assert fell_back.selected == 1e9 and not fell_back.stopped_by_whiteness
+    (hit,) = fell_back.diagnostics
+    d_best = max(s.durbin_watson for s in fell_back.scores)
+    assert hit.code == "BACKGROUND_SMOOTHING_AT_FLEXIBLE_END" and hit.level == "info"
+    assert hit.value == d_best and d_best < 1.2
+    assert "1e+09" in hit.message and f"{d_best:.3f}" in hit.message
+
+
 def test_auto_background_shapes_to_pattern():
-    flat = auto_background(_peaky_pattern(background=_flat_bkg), wavelength=WAVELENGTH)
+    flat = auto_background(_peaky_pattern(background=_flat_bkg), wavelength=WAVELENGTH).background
     assert isinstance(flat, BackgroundPSpline)
     assert flat.air_scatter is None, "a declined air term is absent, not zero (WP-1454)"
 
-    air = auto_background(_peaky_pattern(background=_air_scatter_bkg), wavelength=WAVELENGTH)
+    air = auto_background(_peaky_pattern(background=_air_scatter_bkg), wavelength=WAVELENGTH).background
     assert air.air_scatter.vary, "1/x term should switch on for air scatter"
 
-    cheb = auto_background(_peaky_pattern(background=_hump_bkg), kind="chebyshev")
+    cheb = auto_background(_peaky_pattern(background=_hump_bkg), kind="chebyshev").background
     assert isinstance(cheb, BackgroundChebyshev)
     assert len(cheb.coefficients) >= 4
+
+
+def test_auto_background_returns_the_scores_beside_its_pick():
+    """The pick travels with the scores it was made on (WP-2002, B12).
+
+    Each choice is the one its score and trigger name, and the model is the
+    one the verb built before it returned the scores: the knots
+    ``for_range`` lays at that step, and the air term only past its trigger.
+    """
+    from rietx.background.auto import (
+        _KNOT_STEP_HUMPY_DEG,
+        _KNOT_STEP_SMOOTH_DEG,
+        AIR_SCATTER_TRIGGER,
+        HUMP_TRIGGER,
+    )
+
+    for shape in (_flat_bkg, _air_scatter_bkg, _hump_bkg):
+        data = _peaky_pattern(background=shape)
+        diag = diagnose(data, wavelength=WAVELENGTH)
+        choice = auto_background(data, diagnostics=diag)
+        assert choice.kind == "pspline"
+        assert choice.amorphous_hump_score == diag.amorphous_hump_score
+        assert choice.hump_trigger == HUMP_TRIGGER
+        assert choice.air_scatter_gain == diag.air_scatter_gain
+        assert choice.air_scatter_trigger == AIR_SCATTER_TRIGGER
+        humpy = diag.amorphous_hump_score > HUMP_TRIGGER
+        assert choice.knot_step_deg == (_KNOT_STEP_HUMPY_DEG if humpy
+                                        else _KNOT_STEP_SMOOTH_DEG)
+        assert choice.air_scatter == (diag.air_scatter_gain > AIR_SCATTER_TRIGGER)
+        assert choice.air_scatter == (choice.background.air_scatter is not None)
+        built = BackgroundPSpline.for_range(diag.two_theta_min, diag.two_theta_max,
+                                            knot_step_deg=choice.knot_step_deg,
+                                            lambda_smooth=1.0)
+        assert choice.background.breakpoints == built.breakpoints
+        assert choice.selection is None and choice.seed_level is None
+
+    humpy = _peaky_pattern(background=_hump_bkg)
+    cheb = auto_background(humpy, kind="chebyshev")
+    scan = select_chebyshev_order(humpy)
+    assert cheb.kind == "chebyshev"
+    assert cheb.selection == scan
+    assert len(cheb.background.coefficients) == int(scan.selected)
+    assert cheb.amorphous_hump_score is None and cheb.knot_step_deg is None
+    assert cheb.air_scatter is None
 
 
 def test_auto_background_knots_span_the_fitted_range():
@@ -906,11 +1286,11 @@ def test_auto_background_knots_span_the_fitted_range():
     others (WP-1454): a coefficient past the fitted range has no data, only
     the penalty, and extends the curve wherever its slope points."""
     data = _peaky_pattern(background=_flat_bkg)
-    whole = auto_background(data, wavelength=WAVELENGTH)
+    whole = auto_background(data, wavelength=WAVELENGTH).background
     assert whole.breakpoints[0] == pytest.approx(data.two_theta[0])
     assert whole.breakpoints[-1] == pytest.approx(data.two_theta[-1])
 
-    limited = auto_background(data, wavelength=WAVELENGTH, two_theta_limits=(30.0, 70.0))
+    limited = auto_background(data, wavelength=WAVELENGTH, two_theta_limits=(30.0, 70.0)).background
     tt = np.asarray(data.two_theta)
     fitted = tt[(tt >= 30.0) & (tt <= 70.0)]
     assert limited.breakpoints[0] == pytest.approx(fitted[0])
@@ -918,7 +1298,7 @@ def test_auto_background_knots_span_the_fitted_range():
 
     # caller-supplied diagnostics over the whole file: the knots still stop at the limits
     kept = auto_background(data, diagnostics=diagnose(data, wavelength=WAVELENGTH),
-                           two_theta_limits=(30.0, 70.0))
+                           two_theta_limits=(30.0, 70.0)).background
     assert kept.breakpoints[0] >= 30.0 and kept.breakpoints[-1] <= 70.0
 
 
@@ -1109,7 +1489,7 @@ def test_pspline_refines_a_curved_background():
     ins = rx.Instrument.bragg_brentano(monochromator_two_theta=26.6)
     ins.profile.w.value = 2e-3
     ins.profile.x.value = 4e-3
-    ins.background = auto_background(data, wavelength=WAVELENGTH)
+    ins.background = auto_background(data, wavelength=WAVELENGTH).background
 
     ref = rx.Refinement(structure, ins, history=False)
     result = ref.fit(data, plan="lab_bragg_brentano")
@@ -1171,7 +1551,7 @@ def test_background_absorption_guard_fires_on_slack_background():
     codes = {d.code for d in result.diagnostics}
     assert "BACKGROUND_ABSORPTION" in codes, f"guard silent; got {codes}"
     msg = next(d for d in result.diagnostics if d.code == "BACKGROUND_ABSORPTION")
-    assert "biased" in (msg.suggestion or "")
+    assert "R²=" in msg.message
     assert msg.where and msg.where[0].endswith((".biso", ".scale"))
 
 
@@ -1235,7 +1615,7 @@ def _plot(result, stem):
     _OUT.mkdir(exist_ok=True)
     plot_result(result, path=str(_OUT / f"{stem}.png"))
     plot_result(result, path=str(_OUT / f"{stem}_zoom.png"),
-                two_theta_range=(15.0, 40.0))
+                two_theta_limits=(15.0, 40.0))
 
 
 def _biso_rms_error(result, truth=0.5):
@@ -1331,7 +1711,7 @@ def test_stiff_background_reports_the_misfit_between_the_peaks():
     # to imitate anything, which is the whole point of measuring both
     assert bg.worst_absorption < 0.1, bg
 
-    assert "systematic, not noise" in report.summary
+    assert "the residual is systematic" in report.summary
     action = report.action("increase_background_flexibility")
     assert action.active and 0.0 < action.confidence <= 0.6
     assert "amorphous hump" in action.rationale

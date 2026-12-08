@@ -8,9 +8,9 @@ Two synthetic series carry these tests, both built from the LaB6 model that
     is known, so it is where the trajectory machinery is actually validated.
 ``jump_series``
     a nearly flat series with one step far larger than its own scatter, which
-    is what the discontinuity fence exists to find.
+    ``SeriesResult.steps`` ranks first.
 
-The chain's fences (reseed, discontinuity, path dependence) never alter a
+The chain's fences (reseed, path dependence) never alter a
 fitted value, so every test here asserts on the reported diagnostics and on
 values that were fitted independently of them.
 """
@@ -25,23 +25,24 @@ import rietx as rx
 from rietx.model.forward import compile_model
 from rietx.optimize.cancel import CancelToken
 from rietx.params.vector import AffineTie, ParameterTable
-from rietx.schemas.common import Parameter
+from rietx.schemas.common import Diagnostic, Parameter
 from rietx.schemas.instrument import BackgroundChebyshev
 from rietx.schemas.results import RefinedParameter, Statistics
-from rietx.schemas.sequential import SeriesEntry, SeriesResult, SeriesStep
+from rietx.schemas.sequential import SeriesEntry, SeriesResult, SeriesStep, _rejected
 from rietx.schemas.structure import Atom
 from rietx.sequential import (
-    FIRST_RUNG_FACTOR,
     SequentialRefinement,
     _better,
     _carry_into,
     _collapse,
-    _discontinuity_steps,
+    _direction_gaps,
     _entry_from_result,
     _labels_for,
-    _path_dependence_diagnostics,
+    _PatternRaised,
+    _reseed_diagnostics,
     _reseed_needed,
-    _width_growth_diagnostics,
+    _series_steps,
+    _unrecovered_diagnostics,
     refine_sequential,
 )
 from rietx.strategy import staged
@@ -64,9 +65,11 @@ TEMPERATURES = [300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0]
 
 
 def _simulate(a: float, *, seed: int, biso: float = 0.4,
-              scale: float = TRUE_SCALE) -> rx.PatternData:
+              scale: float = TRUE_SCALE, tt_max: float = 24.0) -> rx.PatternData:
     """One pattern of the series at cell edge ``a``, with Poisson noise.
-    ``scale=0`` is a blank frame: the background and its noise alone."""
+    ``scale=0`` is a blank frame: the background and its noise alone.
+    ``tt_max`` ends the 0.005° grid begun at 3°: 18.0 gives the 3 000 points a
+    synthetic library uses (WP-1325's solver measurements)."""
     structure = make_lab6()
     for name in ("a", "b", "c"):
         getattr(structure.phases[0].cell, name).value = a
@@ -79,7 +82,7 @@ def _simulate(a: float, *, seed: int, biso: float = 0.4,
     ins.background = BackgroundChebyshev(
         coefficients=[Parameter(value=v) for v in TRUE_BKG])
 
-    tt = np.arange(3.0, 24.0, 0.005)
+    tt = np.arange(3.0, tt_max, 0.005)
     blank = rx.PatternData(two_theta=tt.tolist(),
                            intensity=np.zeros_like(tt).tolist())
     model = compile_model(structure, ins, blank, mode="rietveld")
@@ -112,11 +115,7 @@ def thermal_patterns():
 
 @pytest.fixture(scope="module")
 def thermal_series(thermal_patterns):
-    structure, ins = _start_models()
-    return refine_sequential(thermal_patterns, structure, ins,
-                             x=TEMPERATURES, x_label="T (K)",
-                             labels=[f"{int(t)}K" for t in TEMPERATURES],
-                             plan="mccusker_default")
+    return _thermal_series(thermal_patterns)
 
 
 @pytest.fixture(scope="module")
@@ -124,8 +123,8 @@ def jump_patterns():
     """Six patterns at one cell, then a step 20× the series' own scatter.
 
     The step (2e-3 Å) is far below the peak capture range, so *both* the warm
-    and the cold fit find it easily — the discontinuity fence is about the
-    trajectory, not about whether an individual fit succeeded.
+    and the cold fit find it easily — the steps are about the trajectory,
+    not about whether an individual fit succeeded.
     """
     flat = [_simulate(A0, seed=31 + k) for k in range(3)]
     stepped = [_simulate(A0 + 2e-3, seed=41 + k) for k in range(3)]
@@ -286,6 +285,27 @@ def test_carry_globs_move_only_matching_paths():
     assert cell.a.value == pytest.approx(A0 * 1.02)
     assert cell.b.value == pytest.approx(cell.a.value)
     assert cell.c.value == pytest.approx(cell.a.value)
+
+
+def test_carrying_every_entry_equals_carrying_the_refined_ones(thermal_patterns,
+                                                               thermal_series):
+    """``carry=("*",)`` against the plan's own globs, value for value.
+
+    An entry no stage frees comes back from every fit at the value it went in
+    with, which is the start model's, so carrying it moves nothing. This pins
+    that, because the warm start was ruled tier 3 on the condition that the
+    two agree (WP-2003, C9 q1, ruled by the maintainer 2026-11-03). A path
+    that ever differs goes back to the maintainer rather than into a
+    tolerance.
+    """
+    plan = staged.RefinementPlan.mccusker_default()
+    refined = sorted({g for stage in plan.stages for g in stage.turn_on})
+    narrow = _thermal_series(thermal_patterns, carry=refined)
+    assert len(narrow) == len(thermal_series)
+    for wide_entry, narrow_entry in zip(thermal_series, narrow):
+        assert narrow_entry.rung == wide_entry.rung
+        assert ([(p.path, p.value) for p in narrow_entry.parameters]
+                == [(p.path, p.value) for p in wide_entry.parameters])
 
 
 # -- a refined coordinate crosses the boundary (WP-1333) ------------------
@@ -500,7 +520,7 @@ def test_a_tie_declared_in_constrain_holds_on_every_pattern(thermal_patterns):
     for k, result in enumerate(runner.results_):
         plot_result(result, path=str(out / f"sequential_tied_biso_p{k}.png"))
         plot_result(result, path=str(out / f"sequential_tied_biso_p{k}_zoom.png"),
-                    two_theta_range=(3.0, 10.0))
+                    two_theta_limits=(3.0, 10.0))
 
 
 def test_a_hold_declared_in_constrain_reaches_every_pattern(thermal_patterns):
@@ -541,7 +561,126 @@ def test_a_hold_declared_in_constrain_reaches_every_pattern(thermal_patterns):
     for k, result in enumerate(runner.results_):
         plot_result(result, path=str(out / f"sequential_held_cell_p{k}.png"))
         plot_result(result, path=str(out / f"sequential_held_cell_p{k}_zoom.png"),
-                    two_theta_range=(3.0, 10.0))
+                    two_theta_limits=(3.0, 10.0))
+
+
+class _ColdOnFrame(SequentialRefinement):
+    """A runner whose warm rungs raise on one pattern, so its cold rung is kept.
+
+    Issue #224's runaway neighbour, which made every warm rung raise, is what
+    sends a real pattern there; this forces it on WP-2081's four-pattern ramp.
+    """
+
+    cold_index = 2
+
+    def _fit_one(self, data, label, previous, previous_hkl, plan, mode,
+                 two_theta_limits, position, previous_tag, prepare, constrain,
+                 index, *args, **kw):
+        if index == self.cold_index and previous is not None:
+            raise _PatternRaised(RuntimeError("forced to the cold rung"))
+        return super()._fit_one(data, label, previous, previous_hkl, plan, mode,
+                                two_theta_limits, position, previous_tag,
+                                prepare, constrain, index, *args, **kw)
+
+
+def _hold_zero_after_the_first(index, ref):
+    if index > 0:
+        ref.hold("instrument.zero_shift")
+
+
+def test_a_hold_keeps_its_value_across_the_cold_rung(thermal_patterns):
+    """A held zero shift reads the last accepted pattern's value on the cold
+    rung, as on a warm one (WP-2081 question 4, series rule 6).
+
+    Before, the cold rung held the caller's 0.0: the cell absorbed the missing
+    zero shift 546 ppm short, and the next pattern carried 0.0 on.  The
+    acceptance row "a fixed value stays fixed" asks the cell within 2 ppm of
+    the truth on every pattern.
+    """
+    from pathlib import Path
+
+    from rietx.viz.plots import plot_result
+
+    runner = _ColdOnFrame(*_start_models())
+    series = runner.fit(thermal_patterns[:4], plan="mccusker_default",
+                        constrain=_hold_zero_after_the_first)
+
+    assert [e.rung for e in series.entries] == ["cold", "warm", "cold", "warm"]
+    calibrated = runner.fitted_instruments[0].zero_shift.value
+    assert abs(calibrated - TRUE_ZERO) < 1e-4
+    for k, ins in enumerate(runner.fitted_instruments):
+        assert ins.zero_shift.value == calibrated, k
+        a = runner.fitted_structures[k].phases[0].cell.a.value
+        truth = A0 * (1.0 + RAMP * k)
+        # the script reads 1.9-2.0 ppm, the acceptance row's "within 2 ppm";
+        # 3 leaves room for the platform's last digits
+        assert abs(a - truth) / truth < 3e-6, k
+    assert series.entries[0].held_values is None
+    assert [e.held_values for e in series.entries[1:]] == [
+        {"instrument.zero_shift": calibrated}] * 3
+
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    plot_result(runner.results_[2], path=str(out / "sequential_cold_hold_p2.png"))
+    plot_result(runner.results_[2], path=str(out / "sequential_cold_hold_p2_zoom.png"),
+                two_theta_limits=(3.0, 10.0))
+
+
+class _FailOnFrame(_ColdOnFrame):
+    """Every rung of one pattern raises, so ``on_error`` decides its successor."""
+
+    def _fit_one(self, data, label, previous, previous_hkl, plan, mode,
+                 two_theta_limits, position, previous_tag, prepare, constrain,
+                 index, *args, **kw):
+        if index == self.cold_index:
+            raise _PatternRaised(RuntimeError("every rung raises"))
+        return SequentialRefinement._fit_one(
+            self, data, label, previous, previous_hkl, plan, mode,
+            two_theta_limits, position, previous_tag, prepare, constrain,
+            index, *args, **kw)
+
+
+def test_a_skip_fits_the_successor_cold_and_keeps_the_held_value(thermal_patterns):
+    """``on_error="skip"`` distrusts the warm state, and a held value is the
+    caller's rather than the warm state's, so the cold successor keeps it."""
+    runner = _FailOnFrame(*_start_models())
+    series = runner.fit(thermal_patterns[:4], plan="mccusker_default",
+                        on_error="skip", constrain=_hold_zero_after_the_first)
+    assert [e.index for e in series.entries] == [0, 1, 3]
+    assert series.entries[-1].rung == "cold" and series.entries[-1].seeded_from is None
+    calibrated = runner.fitted_instruments[0].zero_shift.value
+    assert series.entries[-1].held_values == {"instrument.zero_shift": calibrated}
+
+
+def test_a_value_a_hook_sets_on_the_cold_rung_wins_over_the_kept_hold(
+        thermal_patterns):
+    """``prepare`` writing a held value for one pattern on purpose keeps it:
+    the cold rung writes the kept value only over the caller's own, and
+    ``held_values`` shows where the value changed.  The pattern after it
+    warm-starts from it, so it carries the hook's value on."""
+
+    def prepare(index, data, structure, instrument):
+        if index == 2:
+            instrument.zero_shift.value = 0.005
+
+    runner = _ColdOnFrame(*_start_models())
+    series = runner.fit(thermal_patterns[:4], plan=_CHEAP, prepare=prepare,
+                        constrain=_hold_zero_after_the_first)
+
+    held = [(e.held_values or {}).get("instrument.zero_shift")
+            for e in series.entries]
+    assert held == [None, 0.0, 0.005, 0.005]
+
+
+def test_a_hold_the_carry_globs_exclude_restarts_on_every_rung(thermal_patterns):
+    """The kept value is limited by ``carry`` as the warm start is: a path no
+    glob carries holds the caller's value on the cold rung too."""
+    structure, instrument = _start_models()
+    runner = _ColdOnFrame(structure, instrument, carry=["phases.*"])
+    series = runner.fit(thermal_patterns[:4], plan=_CHEAP,
+                        constrain=_hold_zero_after_the_first)
+    assert [e.held_values for e in series.entries[1:]] == [
+        {"instrument.zero_shift": 0.0}] * 3
 
 
 def test_an_untied_series_leaves_the_same_pair_free_and_unequal(thermal_patterns):
@@ -707,8 +846,51 @@ def test_collapse_unions_the_plans_turn_on_globs():
     for stage in plan.stages:
         for glob in stage.turn_on:
             assert glob in single.stages[0].turn_on
-    # seeds survive the compression, so the protocol is the same one
-    assert single.stages[0].seed == max(s.seed for s in plan.stages)
+
+
+def test_collapse_keeps_every_plan_level_setting():
+    """The collapsed warm refit is the plan compressed, not another protocol,
+    so every plan-level field crosses it: one dropped here runs a series at
+    its default, as the absent-phase hold's threshold would (WP-2002, B1)."""
+    import dataclasses
+
+    plan = dataclasses.replace(
+        rx.RefinementPlan.mccusker_structural(), correlation_guard=0.9,
+        intermediate_ftol=1e-4, lebail_passes=3, phase_support_sigma=None)
+    single = _collapse(plan)
+    for f in dataclasses.fields(plan):
+        if f.name != "stages":
+            assert getattr(single, f.name) == getattr(plan, f.name), f.name
+
+
+def test_a_warm_refit_lifts_no_carried_floor_value():
+    """WP-1938: the collapsed warm refit carries no ``Stage.seed``.
+
+    ``seed_floored`` lifts every freed row sitting exactly on its floor, and
+    on a warm start those rows are the neighbour's converged zeros.  Carrying
+    the plan's 0.3 lifted pattern 1's converged ``profile.y`` and
+    ``extinction`` to 0.3 on the LaB₆ ramp and ended at χ²_red 1.05828
+    against 1.05145.  ``strain_seed`` still carries, since an all-zero
+    Stephens block cannot move without it and ``seed_stephens`` touches no
+    other."""
+    plan = rx.RefinementPlan.mccusker_structural()
+    assert max(s.seed for s in plan.stages) > 0.0     # the plan does seed
+    assert _collapse(plan).stages[0].seed == 0.0
+    stephens = rx.RefinementPlan.lab_sample_refine()
+    assert max(s.strain_seed for s in stephens.stages) > 0.0
+    assert _collapse(stephens).stages[0].strain_seed == max(
+        s.strain_seed for s in stephens.stages)
+
+    # and the table: a converged zero stays where the neighbour left it,
+    # where the plan's own largest seed would have lifted it
+    structure, ins = _start_models()
+    structure.phases[0].extinction = 0.0  # opt-in since WP-1944
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    freed = table.set_vary(_collapse(plan).stages[0].turn_on, True)
+    assert table.seed_floored(freed, _collapse(plan).stages[0].seed) == []
+    assert "phases.0.extinction" in table.seed_floored(
+        freed, max(s.seed for s in plan.stages))
 
 
 def test_refit_single_agrees_with_refit_stages(thermal_patterns):
@@ -739,6 +921,21 @@ def test_reseed_decision_uses_the_median_not_the_previous():
     assert _reseed_needed(_fake_result(0.30), [0.09, 0.10, 0.11, 0.90], 1.25)
     # divergence always reseeds, whatever the Rwp
     assert _reseed_needed(_fake_result(0.01, status="diverged"), [0.10], 1.25)
+    # …and is the only default trigger: no factor, no Rwp fence (WP-2003, C1)
+    assert not _reseed_needed(_fake_result(0.90), [0.10], None)
+    assert _reseed_needed(_fake_result(0.01, status="diverged"), [0.10], None)
+
+
+@pytest.mark.parametrize("factor", [True, 0.0, -1.25, float("inf"), float("nan")])
+def test_a_reseed_factor_is_finite_and_positive_or_refused(factor):
+    """The caller's own fence (WP-2003, C1): ``None`` is none, and a bool, a
+    non-finite or a non-positive factor is refused by name before any fit."""
+    with pytest.raises(ValueError, match="reseed_factor"):
+        SequentialRefinement(*_start_models()).fit(
+            [_simulate(A0, seed=1)], reseed_factor=factor)
+    with pytest.raises(TypeError, match="reseed_factor"):
+        SequentialRefinement(*_start_models()).fit(
+            [_simulate(A0, seed=1)], reseed_factor="1.25")
 
 
 def test_better_prefers_convergence_then_rwp():
@@ -765,7 +962,7 @@ def test_reseed_records_both_fits_and_emits_a_diagnostic(thermal_patterns):
     codes = [d.code for d in series.diagnostics]
     assert codes.count("SEQUENTIAL_RESEED") == len(reseeded)
     if reseeded:
-        assert all("did not come from its neighbour" in d.suggestion
+        assert all("was refitted from the initial model" in d.message
                    for d in series.diagnostics if d.code == "SEQUENTIAL_RESEED")
 
 
@@ -773,13 +970,12 @@ def test_a_well_behaved_series_reseeds_nothing(thermal_series):
     assert not any(e.reseeded for e in thermal_series)
     codes = [d.code for d in thermal_series.diagnostics]
     assert "SEQUENTIAL_RESEED" not in codes
-    # WP-1469's new half fires nothing on it: every fence recorded, none left
-    # a pattern above it, and the record of flagged steps is empty, not absent
-    assert "SEQUENTIAL_RWP_OUTLIER" not in codes
-    assert thermal_series[0].rwp_fence is None
-    assert all(e.rwp_fence is not None and not e.above_fence
-               for e in thermal_series.entries[1:])
-    assert thermal_series.discontinuities == []
+    # every ratio recorded but the first walked, which has no median, all near
+    # 1 on a clean ramp; and the steps are written, none re-measured cold
+    assert thermal_series[0].rwp_over_median is None
+    assert all(0.5 < e.rwp_over_median < 2.0 for e in thermal_series.entries[1:])
+    assert thermal_series.steps
+    assert all(s.cold_ratio is None for s in thermal_series.steps)
     # ... and no pattern climbed past its first rung: the first is cold because
     # it has no predecessor, every other one is the collapsed warm refit
     assert [e.rung for e in thermal_series] == ["cold"] + ["warm"] * 6
@@ -801,12 +997,12 @@ def test_the_ladder_is_the_rungs_in_order_and_never_repeats_one():
     base = rx.RefinementPlan.mccusker_default()
     collapsed = _collapse(base)
 
-    single = _ladder(base, collapsed)
+    single = _ladder(base, collapsed, staged=False)
     assert [name for name, _, _ in single] == ["warm", "warm_staged", "cold"]
     assert [plan for _, plan, _ in single] == [collapsed, base, base]
     assert [warm for _, _, warm in single] == [True, True, False]
 
-    stages = _ladder(base, base)
+    stages = _ladder(base, base, staged=True)
     assert [name for name, _, _ in stages] == ["warm_staged", "cold"]
     assert [plan for _, plan, _ in stages] == [base, base]
 
@@ -814,12 +1010,43 @@ def test_the_ladder_is_the_rungs_in_order_and_never_repeats_one():
     assert set(RUNGS) == {name for name, _, _ in single}
 
 
-def _dictate(runner, script):
+def test_a_warm_rung_seeds_nothing_and_the_cold_one_keeps_the_plans_seeds():
+    """Every warm rung starts from the neighbour's answer, so it takes no
+    ``seed``: the roughness stage's 0.3 would lift a converged b = 0 off its
+    floor.  The cold rung is the plan as written, and so is the first pattern.
+    ``strain_seed`` survives everywhere (WP-1938 D11)."""
+    from rietx.sequential import _ladder, _unseeded
+
+    base = rx.RefinementPlan.mccusker_structural()
+    assert any(s.seed for s in base.stages)
+    strain = [s.strain_seed for s in base.stages]
+    for staged_refit in (False, True):
+        warm = _unseeded(base) if staged_refit else _collapse(base)
+        for name, plan, is_warm in _ladder(base, warm, staged=staged_refit):
+            if not is_warm:
+                assert plan is base, name
+                continue
+            assert not any(s.seed for s in plan.stages), name
+            if len(plan.stages) == len(base.stages):
+                assert [s.strain_seed for s in plan.stages] == strain, name
+            else:
+                assert plan.stages[0].strain_seed == max(strain), name
+    # a plan with nothing to drop comes back as itself
+    unseeded = _unseeded(base)
+    assert _unseeded(unseeded) is unseeded
+
+
+def _dictate(runner, script, stages=None):
     """Force what each attempt *reports*, leaving the fits themselves real.
 
     ``script`` maps a pattern label to the ``(status, rwp)`` its successive
-    rungs will come back with; the last pair repeats if the ladder climbs
-    further.  Every model, tree and node in the series is still the real one —
+    rungs will come back with, or ``(status, rwp, code)`` to have the rung
+    also carry ``code`` at level ``error``; the last entry repeats if the
+    ladder climbs further.  ``stages`` maps a label to one ``{stage name:
+    status}`` per rung, the same way, for a verdict read off a rung's own
+    stages (the first-rung bound's, WP-2003 C3).  A dictated rung's own
+    error-level diagnostics are dropped: since WP-2003 C2 q5 they are part of
+    the verdict too.  Every model, tree and node in the series is still the real one —
     what is stubbed is the verdict the chain reasons about, which is the only
     way to make "which rung ran" a deterministic assertion: with real Rwps two
     patterns of the same material differ by Poisson noise, so whether the fence
@@ -827,15 +1054,33 @@ def _dictate(runner, script):
     """
     real = runner._fit_one
     seen: dict[str, int] = {}
+    stages = stages or {}
 
     def dictated(*args, **kw):
         ref, result = real(*args, **kw)
         label = args[1]
+        n = seen.get(label, 0)
+        seen[label] = n + 1
+        if label in stages:
+            told = stages[label][min(n, len(stages[label]) - 1)]
+            for stage in result.stages:
+                stage.status = told.get(stage.name, stage.status)
         if label in script:
             attempts = script[label]
-            k = min(seen.get(label, 0), len(attempts) - 1)
-            seen[label] = seen.get(label, 0) + 1
-            result.status, result.statistics.rwp = attempts[k]
+            status, rwp, *code = attempts[min(n, len(attempts) - 1)]
+            result.status, result.statistics.rwp = status, rwp
+            # the full cost the ladder ranks by (WP-2003, C2 q3), dictated to
+            # agree with the Rwp: on one objective with no penalty or
+            # restraint rows S = Rwp² · Σ(y/σ)² / 2
+            if result.stages and result.y_obs:
+                y, sig = np.asarray(result.y_obs), np.asarray(result.sigma)
+                result.stages[-1].cost_final = 0.5 * rwp ** 2 * float(
+                    np.sum((y / sig) ** 2))
+            result.diagnostics = [d for d in result.diagnostics
+                                  if d.level != "error"]
+            result.diagnostics += [Diagnostic(
+                level="error", code=c, where=[], message=f"dictated {c}")
+                for c in code]
         return ref, result
 
     runner._fit_one = dictated
@@ -866,8 +1111,12 @@ def test_the_ladder_stops_at_the_first_rung_that_works(thermal_patterns):
     assert rescued.statistics.rwp == pytest.approx(0.10)
     # no fence fires: the chain was never broken, only re-walked
     assert "SEQUENTIAL_RESEED" not in [d.code for d in series.diagnostics]
-    # both attempts are charged to the pattern (the n_iterations contract)
-    assert rescued.n_iterations > series[0].n_iterations
+    # both attempts are charged to the pattern (the n_iterations contract):
+    # more than the kept attempt's own stages.  Read against pattern 0's cold
+    # fit until WP-2317 R6, whose shift test makes each warm attempt cost 6
+    # iterations to the cold fit's 12 (2026-11-28)
+    kept = sum(s.n_iterations for s in runner.results_[1].stages)
+    assert rescued.n_iterations > kept
 
 
 def test_the_cold_rung_is_reached_only_when_the_warm_ones_fail(thermal_patterns):
@@ -943,8 +1192,7 @@ def test_the_bound_caps_evaluations_and_never_raises_a_stage():
 
     The solver caps evaluations at ``max_iter × NFEV_PER_ITERATION``, so the
     budget divides before it is applied — and a stage already tighter than the
-    bound is left alone, as the *same object*, which is what keeps
-    ``_ladder``'s ``warm_plan is base_plan`` identity readable.
+    bound is left alone, as the *same object*.
     """
     from rietx.optimize.least_squares import NFEV_PER_ITERATION
     from rietx.sequential import _bounded_plan
@@ -963,46 +1211,176 @@ def test_the_bound_caps_evaluations_and_never_raises_a_stage():
     assert _bounded_plan(plan, 1).stages[0].max_iter == 1
 
 
+#: the bound's default before WP-2003 C3 made it the caller's; every test
+#: that bounds a first rung names its factor, this one
+_FACTOR = 3.0
+
+#: ``_CHEAP`` with room for the bound to cut: at ``max_iter=5`` a budget of
+#: 3 × a converged rung's dearest stage is already wider than the stage, so
+#: ``_bounded_plan`` lowers nothing and no ``max_iter`` is the bound's
+_CHEAP_WIDE = staged.RefinementPlan(stages=[
+    staged.Stage("quick", ["phases.*.scale", "phases.*.cell.*"], max_iter=100)])
+
+#: five patterns, because the bound needs `FIRST_RUNG_SAMPLES` converged
+#: first rungs before it exists at all: p001-p003 supply them, p004 is cut
+_SAMPLED = {"p000": [("converged", 0.10)], "p001": [("converged", 0.10)],
+            "p002": [("converged", 0.10)], "p003": [("converged", 0.10)]}
+
+
+def _record_plans(runner):
+    """Each ``_fit_one`` call's plan, by label: the plans the ladder ran."""
+    real, plans = runner._fit_one, {}
+
+    def recording(*args, **kw):
+        plans.setdefault(args[1], []).append(args[4])
+        return real(*args, **kw)
+
+    runner._fit_one = recording
+    return plans
+
+
 def test_a_bounded_first_rung_that_spends_its_bound_escalates(thermal_patterns):
     """The clause the bound makes necessary, and the default that does not.
 
-    A rung that hits its evaluation cap comes back ``"max_iter"``, which
-    :func:`_better` reads as merely not-diverged and :func:`_reseed_needed`
-    does not test at all — so the fence, asked about a *good* Rwp, would keep
-    it. Without forcing the escalation the bound would not make a failing rung
-    cheap, it would make a **truncated fit acceptable**, which is the one way
-    this could reach an answer.
+    A rung the cap stopped has a stage at ``"max_iter"``, which ``_rejected``
+    leaves out — so without forcing the escalation the bound would not make a
+    failing rung cheap, it would make a **truncated fit acceptable**, which
+    is the one way this could reach an answer.
 
-    The second half is what pins the escalation to the bound rather than to a
-    change of policy on ``max_iter``: the identical script with the bound
-    switched off keeps the truncated rung, because a rung that spends the
-    *plan's* own budget is not this WP's business and the ladder's behaviour
-    there is what it always was.  ``first_rung_factor=None`` is that way back,
-    and what a test pinning a pre-WP-1127 number declares.
-
-    Five patterns, because the bound needs `FIRST_RUNG_SAMPLES` converged first
-    rungs before it exists at all: p001-p003 supply them and p004 is the one
-    that hits it.
+    The second half pins the escalation to the bound rather than to a change
+    of policy on ``max_iter``: the identical script with no factor (the
+    default since WP-2003 C3) keeps the rung, because a rung that spends the
+    *plan's* own budget is not this WP's business.
     """
-    script = {"p000": [("converged", 0.10)],
-              "p001": [("converged", 0.10)],
-              "p002": [("converged", 0.10)],
-              "p003": [("converged", 0.10)],
-              "p004": [("max_iter", 0.10), ("converged", 0.10)]}
+    script = {**_SAMPLED, "p004": [("max_iter", 0.10), ("converged", 0.10)]}
+    cut = {"p004": [{"warm_refit": "max_iter", "closing": "max_iter"}, {}]}
 
     structure, ins = _start_models()
-    runner = _dictate(SequentialRefinement(structure, ins), dict(script))
-    bounded = runner.fit(thermal_patterns[:5], plan=_CHEAP,
-                         first_rung_factor=FIRST_RUNG_FACTOR)
+    runner = _dictate(SequentialRefinement(structure, ins), dict(script), cut)
+    bounded = runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE,
+                         first_rung_factor=_FACTOR)
     assert bounded[4].rungs_tried == ["warm", "warm_staged"]
     assert bounded[4].status == "converged"
 
     structure, ins = _start_models()
-    runner = _dictate(SequentialRefinement(structure, ins), dict(script))
-    unbounded = runner.fit(thermal_patterns[:5], plan=_CHEAP,
-                           first_rung_factor=None)
+    runner = _dictate(SequentialRefinement(structure, ins), dict(script), cut)
+    unbounded = runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE)
     assert unbounded[4].rungs_tried == ["warm"]
     assert unbounded[4].status == "max_iter"
+
+
+def test_a_cut_warm_stage_under_a_converged_closing_stage_is_truncated(
+        thermal_patterns):
+    """WP-2003 C3's first defect: the truncation is read off the rung's stages.
+
+    ``RefinementResult.status`` is the closing stage's verdict, so a warm stage
+    the cap stopped and a closing stage that then converged read
+    ``"converged"`` and the bitten rung was kept unescalated (clash X1, outcome
+    1: three patterns at a factor of 0.5 on the thermal ramp).  Here p004's
+    first rung reports ``"converged"`` with its warm stage at ``max_iter``, and
+    it escalates; with the warm stage converged too it is kept.
+    """
+    def run(warm_status):
+        structure, ins = _start_models()
+        runner = _dictate(
+            SequentialRefinement(structure, ins), dict(_SAMPLED),
+            {"p004": [{"warm_refit": warm_status, "closing": "converged"}, {}]})
+        return runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE,
+                          first_rung_factor=_FACTOR)
+
+    cut = run("max_iter")
+    assert cut[4].rungs_tried == ["warm", "warm_staged"]
+    assert cut[4].rung == "warm_staged"
+    assert run("converged")[4].rungs_tried == ["warm"]
+
+
+def test_the_truncation_counts_only_a_stage_the_bound_capped():
+    """``_cut_by_bound``'s cases, on stage records alone.
+
+    The closing stage takes the last declared stage's ``max_iter``, so it is
+    capped with it; a stage the bound left at its own declaration ran out of
+    the *plan's* budget, which is no truncation of the ladder's.
+    """
+    from rietx.schemas.results import StageResult
+    from rietx.sequential import _bounded_plan, _cut_by_bound
+
+    def result(**statuses):
+        fit = _fake_result(0.10)
+        fit.stages = [StageResult(name=n, status=v, n_iterations=8,
+                                  cost_initial=1.0, cost_final=1.0)
+                      for n, v in statuses.items()]
+        return fit
+
+    plan = staged.RefinementPlan(stages=[
+        staged.Stage("warm_refit", ["phases.*.scale"], max_iter=100)])
+    bounded = _bounded_plan(plan, 32)
+    # the whole rung reads converged, its warm stage was cut: truncated
+    assert _cut_by_bound(result(warm_refit="max_iter", closing="converged"),
+                         plan, bounded)
+    # the closing stage carries the cap too
+    assert _cut_by_bound(result(warm_refit="converged", closing="max_iter"),
+                         plan, bounded)
+    assert not _cut_by_bound(result(warm_refit="converged", closing="converged"),
+                             plan, bounded)
+    # nothing was lowered, so a max_iter is the plan's own
+    assert not _cut_by_bound(result(warm_refit="max_iter"), plan, plan)
+    two = staged.RefinementPlan(stages=[
+        staged.Stage("tight", ["phases.*.scale"], max_iter=2),
+        staged.Stage("wide", ["phases.*.cell.*"], max_iter=100)])
+    two_bounded = _bounded_plan(two, 32)
+    assert two_bounded.stages[0].max_iter == 2
+    assert not _cut_by_bound(result(tight="max_iter", wide="converged"),
+                             two, two_bounded)
+    assert _cut_by_bound(result(tight="converged", wide="max_iter"),
+                         two, two_bounded)
+
+
+def test_no_first_rung_is_capped_unless_a_factor_is_asked_for(thermal_patterns):
+    """WP-2003 C3: ``first_rung_factor=None`` is the default and bounds nothing.
+
+    Read off the plans the ladder hands each fit: by default every warm first
+    rung runs at the plan's own ``max_iter``; with a factor, the first rung of
+    the pattern past the sample runs capped.
+    """
+    def plans(**kw):
+        structure, ins = _start_models()
+        runner = SequentialRefinement(structure, ins)
+        seen = _record_plans(runner)
+        runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE, **kw)
+        return seen
+
+    default = plans()
+    assert all(p.stages[0].max_iter == 100
+               for label in default for p in default[label])
+    bounded = plans(first_rung_factor=_FACTOR)
+    assert bounded["p004"][0].stages[0].max_iter < 100
+
+
+def test_reseed_false_bounds_no_first_rung(thermal_patterns):
+    """WP-2003 clash X2: with the ladder off, a factor is inert.
+
+    A bitten first rung could then only escalate against the switch or be kept
+    truncated, so no budget is computed: p004's first rung runs uncapped, and
+    a ``max_iter`` warm stage forces nothing.
+    """
+    structure, ins = _start_models()
+    runner = _dictate(
+        SequentialRefinement(structure, ins), dict(_SAMPLED),
+        {"p004": [{"warm_refit": "max_iter", "closing": "converged"}]})
+    seen = _record_plans(runner)
+    series = runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE, reseed=False,
+                        first_rung_factor=_FACTOR)
+    assert all(p.stages[0].max_iter == 100
+               for label in seen for p in seen[label])
+    assert series[4].rungs_tried == ["warm"]
+
+
+@pytest.mark.parametrize("bad", [True, 0.0, -1.0, float("inf"), float("nan")])
+def test_a_first_rung_factor_is_finite_and_positive(thermal_patterns, bad):
+    structure, ins = _start_models()
+    with pytest.raises(ValueError, match="first_rung_factor"):
+        SequentialRefinement(structure, ins).fit(
+            thermal_patterns[:2], plan=_CHEAP, first_rung_factor=bad)
 
 
 def test_a_truncated_attempt_loses_to_one_that_ran_to_completion():
@@ -1038,13 +1416,11 @@ def test_the_bound_is_inert_under_refit_stages(thermal_patterns):
     """
     structure, ins = _start_models()
     runner = _dictate(SequentialRefinement(structure, ins),
-                      {"p000": [("converged", 0.10)],
-                       "p001": [("converged", 0.10)],
-                       "p002": [("converged", 0.10)],
-                       "p003": [("converged", 0.10)],
-                       "p004": [("max_iter", 0.10), ("converged", 0.10)]})
-    series = runner.fit(thermal_patterns[:5], plan=_CHEAP, refit="stages",
-                        first_rung_factor=FIRST_RUNG_FACTOR)
+                      {**_SAMPLED,
+                       "p004": [("max_iter", 0.10), ("converged", 0.10)]},
+                      {"p004": [{"quick": "max_iter"}, {}]})
+    series = runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE, refit="stages",
+                        first_rung_factor=_FACTOR)
     assert series[4].rungs_tried == ["warm_staged"]
 
 
@@ -1067,9 +1443,10 @@ def test_only_a_converged_first_rung_becomes_evidence(thermal_patterns):
                            "p001": [("converged", 0.10)],
                            "p002": [("converged", 0.10)],
                            "p003": [(p003_status, 0.10), ("converged", 0.10)],
-                           "p004": [("max_iter", 0.10), ("converged", 0.10)]})
-        return runner.fit(thermal_patterns[:5], plan=_CHEAP,
-                          first_rung_factor=FIRST_RUNG_FACTOR)
+                           "p004": [("max_iter", 0.10), ("converged", 0.10)]},
+                          {"p004": [{"warm_refit": "max_iter"}, {}]})
+        return runner.fit(thermal_patterns[:5], plan=_CHEAP_WIDE,
+                          first_rung_factor=_FACTOR)
 
     # p003 converged on its first rung, so the sample is complete and p004's
     # truncated rung escalates
@@ -1084,6 +1461,180 @@ def test_only_a_converged_first_rung_becomes_evidence(thermal_patterns):
     none = run("max_iter")
     assert none[3].rungs_tried == ["warm"] and none[3].status == "max_iter"
     assert none[4].rungs_tried == ["warm"] and none[4].status == "max_iter"
+
+
+def chain_answer(series):
+    """Every number a chain reports, and which rung each pattern kept: per
+    pattern its values, esds, rungs, fence and codes, then the series' own
+    codes and steps.  The tree and node ids a history writes are names, not
+    answers, and are left out."""
+    entries = [(e.label, e.status, e.rung, tuple(e.rungs_tried), e.reseeded,
+                e.rwp_warm, e.rwp_over_median, e.statistics.rwp,
+                [(p.path, p.value, p.stderr) for p in e.parameters],
+                [d.code for d in e.diagnostics])
+               for e in series.entries]
+    return entries, [d.code for d in series.diagnostics], series.steps
+
+
+def first_rung_ratios(series, results):
+    """Each kept first rung's dearest stage over the dearest one before it.
+
+    Replays :func:`~rietx.sequential._first_rung_budget`'s sample from the
+    chain's own results (``results``, series index → the kept fit, as
+    ``on_result`` hands them): the quantity is a rung's dearest *stage*, what
+    the cap bounds (WP-2003 C3), and only a warm pattern that kept a first rung
+    whose every stage converged joins the sample.  Once the sample holds
+    :data:`~rietx.sequential.FIRST_RUNG_SAMPLES` (the point the bound arms)
+    every kept first rung gets a ratio, a ``max_iter`` one included: that is
+    the rung a bound would cut.
+    """
+    from rietx.sequential import FIRST_RUNG_SAMPLES, _stage_peak
+
+    sample, ratios = [], []
+    for e in series.entries[1:]:
+        if e.rungs_tried == ["warm"]:
+            fit = results[e.index]
+            if len(sample) >= FIRST_RUNG_SAMPLES:
+                ratios.append(_stage_peak(fit) / max(sample))
+            if all(s.status == "converged" for s in fit.stages):
+                sample.append(_stage_peak(fit))
+    return ratios
+
+
+def _thermal_series(patterns, **kw):
+    structure, ins = _start_models()
+    return refine_sequential(patterns, structure, ins,
+                             x=TEMPERATURES, x_label="T (K)",
+                             labels=[f"{int(t)}K" for t in TEMPERATURES],
+                             plan="mccusker_default", **kw)
+
+
+@pytest.fixture(scope="module")
+def thermal_series_bounded(thermal_patterns):
+    """``thermal_series`` with the first-rung bound at ``_FACTOR``, and the
+    kept fits by series index."""
+    results = {}
+    series = _thermal_series(thermal_patterns, first_rung_factor=_FACTOR,
+                             on_result=results.__setitem__)
+    return series, results
+
+
+def test_the_first_rung_bound_moves_no_accepted_value(thermal_series,
+                                                      thermal_series_bounded):
+    """A bound at 3.0 is answer-invariant here, and by how much (WP-2003).
+
+    Invariance is a measured margin, not a construction: a bound that cut a
+    *winning* first rung would keep the next rung's answer instead, which is
+    why the bound is the caller's since WP-2003 C3 (planted T087 moved 6.06
+    esd).  So two things are asserted on the default plan's chain, the bound
+    on and off (the default): every accepted value, esd, rung and code is
+    equal, and every first rung kept cost less than the budget the bound set
+    at that point.  The equality makes the two chains' kept first rungs the
+    same fits, so the margin is read off the bounded one's.  The CPD chain's
+    twin is in `test_acceptance_sequential.py`.
+    """
+    series, results = thermal_series_bounded
+    assert chain_answer(series) == chain_answer(thermal_series)
+    ratios = first_rung_ratios(series, results)
+    assert ratios, "the bound armed on no pattern, so nothing was tested"
+    assert max(ratios) < _FACTOR
+
+
+#: `_CHEAP_WIDE` at twice its budget, so that `_CRAWL_FACTOR` times a first rung
+#: of about 9 evaluations lowers the budget and stays above the crawl's stop
+_CHEAP_ROOMY = staged.RefinementPlan(stages=[
+    staged.Stage("quick", ["phases.*.scale", "phases.*.cell.*"], max_iter=200)],
+    # declared, not inherited: off by default since WP-2222, and the test
+    # below crawls this plan's closing stage
+    closing_window_tol=staged.CLOSING_WINDOW_TOL)
+_CRAWL_FACTOR = 40.0
+
+
+def _crawl_the_closing_stage(runner, label, monkeypatch):
+    """Make ``label``'s closing stage crawl for nothing, in the real driver.
+
+    The start is moved by 1e-5 of each parameter, and the driver is handed a
+    Jacobian 100 times too large, the device of ``test_slow_descent.py``.  The
+    stage then recovers the small gap so slowly that the rule stops it at 204
+    evaluations, Rwp 0.543699 against 0.543697 for the unforged stage (macOS
+    arm64, ``[dev]`` venv, 2026-11-05).  At a factor of 300 it stops at 342,
+    18 short of the cap the test sets.
+
+    ``monkeypatch`` holds one forgery.  A second over it would call the first,
+    whose own label is stale, so a chain takes a fresh one.
+    """
+    from rietx.optimize import least_squares
+
+    current = {"label": None}
+    real_fit, real_outcome = runner._fit_one, least_squares._lm_outcome
+
+    def fit_one(*args, **kw):
+        current["label"] = args[1]
+        return real_fit(*args, **kw)
+
+    def outcome(residual, jacobian, x0, lo, hi, *, stage, **kw):
+        if current["label"] == label and stage == staged.CLOSING_STAGE_NAME:
+            return real_outcome(residual, lambda x: 100.0 * jacobian(x),
+                                x0 * (1.0 + 1e-5), lo, hi, stage=stage, **kw)
+        return real_outcome(residual, jacobian, x0, lo, hi, stage=stage, **kw)
+
+    runner._fit_one = fit_one
+    monkeypatch.setattr(least_squares, "_lm_outcome", outcome)
+
+
+def test_a_slow_descent_stop_below_the_bound_truncates_nothing(thermal_patterns,
+                                                               monkeypatch):
+    """The route WP-1334's series check could not reach on any fixture.
+
+    A bounded first rung's closing stage is stopped by the slow-descent rule
+    below the bound.  It reads ``converged`` by the ruling of 2026-11-03, so it
+    is no truncation: nothing forces an escalation and :func:`_prefer` ranks
+    it as complete.  Below the budget the rule reads only evaluations, so a
+    bound above the stop moves nothing and the chain with the bound answers
+    bit for bit as the chain without it.
+
+    The rung joins the bound's sample at its dearest stage, as any converged
+    first rung does (:func:`_first_rung_budget`).  Here 40 × 204 is past the
+    plan's budget, so p005 runs uncapped where a sample of 9-evaluation
+    stages would cap it.
+    """
+    from pathlib import Path
+
+    from rietx.optimize.least_squares import NFEV_PER_ITERATION
+    from rietx.viz.plots import plot_result
+
+    def chain(**kw):
+        runner = SequentialRefinement(*_start_models())
+        seen = _record_plans(runner)
+        results = {}
+        with monkeypatch.context() as patch:
+            _crawl_the_closing_stage(runner, "p004", patch)
+            series = runner.fit(thermal_patterns[:6], plan=_CHEAP_ROOMY,
+                                on_result=results.__setitem__, **kw)
+        return series, results, seen
+
+    bounded, results, seen = chain(first_rung_factor=_CRAWL_FACTOR)
+    unbounded, _, _ = chain()
+
+    budget = _CHEAP_ROOMY.stages[0].max_iter
+    cap = seen["p004"][0].stages[0].max_iter
+    closing = results[4].stages[-1]
+    assert closing.name == staged.CLOSING_STAGE_NAME
+    assert (closing.status, closing.termination) == ("converged", "slow_descent")
+    assert closing.n_iterations < cap * NFEV_PER_ITERATION
+    assert cap < budget, "the bound lowered nothing, so nothing was tested"
+
+    assert bounded[4].rungs_tried == ["warm"]
+    assert bounded[4].status == "converged"
+    assert "STAGE_SLOW_DESCENT" in [d.code for d in bounded[4].diagnostics]
+    assert chain_answer(bounded) == chain_answer(unbounded)
+
+    assert seen["p005"][0].stages[0].max_iter == budget
+
+    # house convention: obs/calc/diff PNGs to tests/output/ (gitignored)
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    plot_result(results[4], path=str(out / "sequential_slow_descent_p4.png"))
 
 
 def test_an_unrecovered_pattern_seeds_nothing_and_joins_no_median(
@@ -1115,6 +1666,10 @@ def test_an_unrecovered_pattern_seeds_nothing_and_joins_no_median(
     assert unrecovered[0].level == "warning"
     assert unrecovered[0].where == ["p001"]
     assert "seeded no successor" in unrecovered[0].message
+    # the re-routing is on the record, with history off as with it (WP-2003)
+    assert [e.seeded_from for e in series] == [None, 0, 0]
+    assert ("Pattern 2 (p002) warm-started from pattern 0 (p000) instead."
+            in unrecovered[0].message)
 
     # the median never saw it: pattern 2 fitted once, against a median of 0.10
     assert series[2].rungs_tried == ["warm"]
@@ -1128,50 +1683,137 @@ def test_an_unrecovered_pattern_seeds_nothing_and_joins_no_median(
     assert len(series) == 3 and failed.statistics is not None
 
 
-# -- a kept rung still above the fence (WP-1469, issue #481) ---------------
+# -- an error-level code rejects a fit like a divergence (WP-2003, C2 q5) ---
 
-def test_a_pattern_every_rung_left_above_the_fence_says_so(thermal_patterns,
-                                                           tmp_path):
-    """Gap 1: the Rwp leg of the fence was a trigger and never a verdict.
-
-    Pattern 1 is dictated above the fence on every rung, the cold one least
-    so, which is issue #481's blank frame: kept cold, reseeded, and until
-    WP-1469 reported only by a ``SEQUENTIAL_RESEED`` calling it a good fit.
-    """
+def test_an_error_level_kept_attempt_climbs_and_is_quarantined(
+        thermal_patterns, tmp_path):
+    """Pattern 1 converges on every rung, at an Rwp *below* the series, under
+    an error-level ``MODEL_FAR_FROM_DATA``: the path guide's 800 K warm fit
+    once C1 removed the Rwp fence.  The code says not to read the values for
+    any purpose, and a warm start reads them, so the ladder climbs at the
+    default (no ``reseed_factor``) and the kept attempt is quarantined exactly
+    as a diverged one: it seeds no successor, joins no median and no step
+    starts or ends on it, and ``SEQUENTIAL_UNRECOVERED`` says it converged
+    and names the code.  The low Rwp makes the median half testable, as in
+    the divergence case above: joined, the median would fall to 0.075."""
     structure, ins = _start_models()
     runner = _dictate(
         SequentialRefinement(structure, ins, history=tmp_path / "h"),
         {"p000": [("converged", 0.10)],
-         "p001": [("converged", 0.30), ("converged", 0.29), ("converged", 0.28)],
-         "p002": [("converged", 0.10)]})
+         "p001": [("converged", 0.05, "MODEL_FAR_FROM_DATA")],
+         "p002": [("converged", 0.10)],
+         "p003": [("converged", 0.10)]})
+    series = runner.fit(thermal_patterns[:4], plan=_CHEAP)
+
+    rejected = series[1]
+    assert rejected.status == "converged"
+    assert rejected.rungs_tried == ["warm", "warm_staged", "cold"]
+    assert _rejected(rejected) and not _rejected(series[0])
+    unrecovered = [d for d in series.diagnostics
+                   if d.code == "SEQUENTIAL_UNRECOVERED"]
+    assert [d.where for d in unrecovered] == [["p001"]]
+    message = unrecovered[0].message
+    assert "after every rung of the ladder (warm, warm_staged, cold)" in message
+    assert "converged but carries MODEL_FAR_FROM_DATA at level error" in message
+    assert "Pattern 2 (p002) warm-started from pattern 0 (p000) instead." in message
+
+    # seeds no successor ...
+    assert [e.seeded_from for e in series] == [None, 0, 0, 2]
+    roots = [t.root for t in runner.trees_]
+    assert roots[2].notes["series_warm_start_node"] == series[0].node_id
+    # ... joins no median ...
+    assert series[2].rwp_over_median == pytest.approx(1.0)
+    assert series[2].rungs_tried == ["warm"]
+    # ... and no step starts or ends on it: p002 → p003 is the only pair left
+    assert series.steps
+    assert {tuple(s.labels) for s in series.steps} == {("p002", "p003")}
+
+    # derived from the entry, so a series read back reports the same
+    back = SeriesResult.model_validate_json(series.model_dump_json())
+    assert _rejected(back[1])
+    walk = sorted(back.entries, key=lambda e: e.index)
+    assert [d.message for d in _unrecovered_diagnostics(back[1], walk)] == [message]
+    assert _series_steps(back, frozenset(back.relative_paths),
+                         frozenset(back.angle_paths)) == series.steps
+
+
+def test_a_rung_that_clears_the_error_is_kept_and_seeds(thermal_patterns):
+    """The ladder stops at the first rung with no error-level code, and that
+    rung is an ordinary accepted pattern.  ``max_iter`` is not a rejection
+    (C2 question 3): a plan's own budget can stop a closing stage at a good
+    answer, so pattern 2 keeps its warm rung."""
+    structure, ins = _start_models()
+    runner = _dictate(
+        SequentialRefinement(structure, ins),
+        {"p000": [("converged", 0.10)],
+         "p001": [("converged", 0.95, "MODEL_FAR_FROM_DATA"), ("converged", 0.10)],
+         "p002": [("max_iter", 0.10)]})
+    series = runner.fit(thermal_patterns[:3], plan=_CHEAP)
+
+    assert series[1].rungs_tried == ["warm", "warm_staged"]
+    assert series[1].rung == "warm_staged" and not series[1].reseeded
+    assert not any(d.level == "error" for d in series[1].diagnostics)
+    assert series[2].seeded_from == 1
+    assert series[2].rungs_tried == ["warm"] and series[2].status == "max_iter"
+    assert "SEQUENTIAL_UNRECOVERED" not in [d.code for d in series.diagnostics]
+
+
+def test_both_series_codes_say_why_a_kept_cold_rung_was_rejected():
+    """A cold rung kept as the least bad of three rejected attempts is called
+    a failed fit, and each code's clause names the error code it carries."""
+    entry = SeriesEntry(index=3, label="p3", status="converged", reseeded=True,
+                        rung="cold", rungs_tried=["warm", "warm_staged", "cold"],
+                        rwp_warm=0.97,
+                        statistics=Statistics(rwp=0.96, rp=0.96, rexp=0.04, chi2=1.0,
+                                              gof=24.0, n_points=100,
+                                              n_free_parameters=3),
+                        diagnostics=[Diagnostic(level="error",
+                                                code="MODEL_FAR_FROM_DATA",
+                                                where=[], message="")])
+    (reseed,) = _reseed_diagnostics(entry)
+    assert ("rejected too (converged but carries MODEL_FAR_FROM_DATA"
+            in reseed.message)
+    assert "SEQUENTIAL_UNRECOVERED" in reseed.suggestion
+    (unrecovered,) = _unrecovered_diagnostics(entry)
+    assert ("the attempt kept, the cold rung, converged but carries "
+            "MODEL_FAR_FROM_DATA" in unrecovered.message)
+
+
+# -- a high Rwp is a recorded ratio, never a trigger (WP-2003, C1) ----------
+
+def test_a_high_rwp_is_recorded_and_climbs_no_rung(thermal_patterns, tmp_path):
+    """Pattern 1 is dictated at three times the median on every rung, issue
+    #481's blank frame.  Under the default it keeps its warm rung, fires no
+    code and says how high it sat; only a caller's factor climbs the ladder."""
+    structure, ins = _start_models()
+    script = {"p000": [("converged", 0.10)],
+              "p001": [("converged", 0.30), ("converged", 0.29), ("converged", 0.28)],
+              "p002": [("converged", 0.10)]}
+    runner = _dictate(SequentialRefinement(structure, ins, history=tmp_path / "h"),
+                      script)
     series = runner.fit(thermal_patterns[:3], plan=_CHEAP)
 
     kept = series[1]
-    assert kept.rungs_tried == ["warm", "warm_staged", "cold"]
-    assert kept.rung == "cold" and kept.reseeded
-    assert series[0].rwp_fence is None               # no median yet
-    assert kept.rwp_fence == pytest.approx(1.25 * 0.10)
-    assert kept.above_fence
-    (outlier,) = [d for d in series.diagnostics
-                  if d.code == "SEQUENTIAL_RWP_OUTLIER"]
-    assert outlier.level == "warning" and outlier.where == ["p001"]
-    assert outlier.value == pytest.approx(0.28 / 0.125)
-    # the evidence that separates the causes, against the pattern before it
-    assert "against p000, the last pattern before it inside the fence: GoF " in \
-        outlier.message
-    assert "Rexp" in outlier.message
-    # …and the reseed text stops calling it a good fit
-    (reseed,) = [d for d in series.diagnostics if d.code == "SEQUENTIAL_RESEED"]
-    assert "good fit" not in reseed.suggestion
-    assert "SEQUENTIAL_RWP_OUTLIER" in reseed.suggestion
-    assert "SEQUENTIAL_UNRECOVERED" not in [d.code for d in series.diagnostics]
-
+    assert kept.rungs_tried == ["warm"] and not kept.reseeded
+    assert series[0].rwp_over_median is None               # no median yet
+    assert kept.rwp_over_median == pytest.approx(0.30 / 0.10)
+    assert {d.code for d in series.diagnostics}.isdisjoint(
+        {"SEQUENTIAL_RESEED", "SEQUENTIAL_UNRECOVERED"})
     # not quarantined: it seeds its successor and joins the median, so a
-    # lasting change can become the chain's new normal (the WP's measurement)
+    # lasting change can become the chain's new normal (WP-1469's measurement)
     roots = [t.root for t in runner.trees_]
     assert roots[2].notes["series_warm_start_node"] == kept.node_id
-    assert series[2].rwp_fence == pytest.approx(1.25 * np.median([0.10, 0.28]))
-    assert not series[2].above_fence
+    assert series[2].rwp_over_median == pytest.approx(
+        0.10 / np.median([0.10, 0.30]))
+
+    # the caller's own fence climbs it, on the same ratio
+    fenced = _dictate(SequentialRefinement(structure, ins), script).fit(
+        thermal_patterns[:3], plan=_CHEAP, reseed_factor=1.25)
+    assert fenced[1].rungs_tried == ["warm", "warm_staged", "cold"]
+    assert fenced[1].rung == "cold" and fenced[1].reseeded
+    assert fenced[1].rwp_over_median == pytest.approx(0.28 / 0.10)
+    (reseed,) = [d for d in fenced.diagnostics if d.code == "SEQUENTIAL_RESEED"]
+    assert "specimen or the model changed" in reseed.suggestion
 
 
 @pytest.mark.slow
@@ -1195,63 +1837,53 @@ def test_a_blank_frame_no_longer_reads_as_a_point_or_hides_a_step():
                                   first.fitted_instrument).fit(
         patterns, labels=[f"ramp_{k:03d}" for k in range(24)],
         plan="mccusker_default", refit="stages", on_error="carry",
-        verify_discontinuities=True)
+        verify_steps=3)
 
-    # gap 1: the blank carries a warning that does not call it a good fit,
-    # and it is the only pattern that does
-    outliers = [d for d in series.diagnostics
-                if d.code == "SEQUENTIAL_RWP_OUTLIER"]
-    assert [d.where for d in outliers] == [["ramp_007"]]
-    assert outliers[0].level == "warning"
+    # gap 1: the blank's Rwp is the chain's highest over its median, a record
+    # with no threshold and no code (WP-2003, C1), and it climbed no rung
+    blank_entry = series[blank]
+    assert blank_entry.rwp_over_median == max(
+        e.rwp_over_median for e in series.entries[1:])
+    assert blank_entry.rungs_tried == ["warm_staged"]
     assert all("good fit" not in d.suggestion for d in series.diagnostics
                if d.where == ["ramp_007"])
-    # gap 2: the planted step is flagged, verified, and nothing touches the blank
-    jumps = {d.where[0]: d for d in series.diagnostics
-             if d.code == "SEQUENTIAL_DISCONTINUITY"}
-    assert jumps["phases.0.cell.a"].value == pytest.approx(1.0, abs=0.05)
+    # gap 2: the planted step is the cell's largest, re-measured cold, and no
+    # cell step touches the blank, whose unseen phase held its cell
+    # (WP-1301; WP-2003: a row of SeriesResult.steps, no flag)
+    cell = [s for s in series.steps if s.path == "phases.0.cell.a"]
+    assert cell[0].labels == ("ramp_011", "ramp_012")
+    assert cell[0].cold_ratio == pytest.approx(1.0, abs=0.05)
     # gap 3: …and the pair is read from a field
-    pairs = {s.path: s.labels for s in series.discontinuities}
-    assert pairs["phases.0.cell.a"] == ("ramp_011", "ramp_012")
-    assert not [p for p in pairs.values() if "ramp_007" in p]
+    assert not [s for s in cell if "ramp_007" in s.labels]
 
 
-def test_the_outlier_verdict_is_read_off_the_entry():
-    """Derived, like every fence here, so a reloaded series says the same."""
-    from rietx.sequential import _inside_before, _rwp_outlier_diagnostics
+def test_the_rwp_ratio_is_over_the_accepted_median():
+    """``rwp_over_median`` against the patterns accepted before it, ``None``
+    until one was; a document written before WP-2003 carries ``rwp_fence`` on
+    each entry and still opens, the old limit dropped as "not recorded"."""
+    from rietx.sequential import _rwp_over_median
 
-    def entry(k, rwp, fence, status="converged"):
-        return SeriesEntry(index=k, label=f"p{k}", status=status, rwp_fence=fence,
-                           statistics=Statistics(rwp=rwp, rp=rwp, rexp=0.04,
-                                                 chi2=1.0, gof=rwp / 0.04,
-                                                 n_points=100,
-                                                 n_free_parameters=3))
+    assert _rwp_over_median(_fake_result(0.30), []) is None
+    assert _rwp_over_median(_fake_result(0.30), [0.10]) == pytest.approx(3.0)
+    # a median of one or two for the first patterns (batch X8)
+    assert _rwp_over_median(_fake_result(0.30), [0.30, 0.10]) == pytest.approx(1.5)
+    assert _rwp_over_median(_fake_result(0.30), [0.09, 0.10, 0.11, 0.90]) == \
+        pytest.approx(0.30 / 0.105)
 
-    assert not entry(0, 0.30, None).above_fence          # no fence applied
-    assert not entry(0, 0.05, 0.0625).above_fence        # inside it
-    assert not entry(0, 0.30, 0.0625, "diverged").above_fence   # UNRECOVERED's
-    assert entry(0, 0.30, 0.0625).above_fence
-    assert _rwp_outlier_diagnostics(entry(0, 0.05, 0.0625), None) == []
-
-    # "before" is in walk order: a backward chain reached p1 from p2
-    chain = [entry(0, 0.04, None), entry(1, 0.30, 0.05), entry(2, 0.04, 0.05)]
-    assert _inside_before(chain, "forward")[1].label == "p0"
-    assert _inside_before(chain, "backward")[1].label == "p2"
-    reloaded = SeriesEntry.model_validate_json(chain[1].model_dump_json())
-    assert reloaded.above_fence and reloaded.rwp_fence == 0.05
-
-    # a ladder stopped short of its cold rung (reseed=False, or a cancel)
-    # does not claim every start was tried
-    climbed = entry(1, 0.30, 0.05)
-    climbed.rungs_tried, climbed.rung = ["warm", "warm_staged", "cold"], "cold"
-    (d,) = _rwp_outlier_diagnostics(climbed, None)
-    assert "every rung the chain tried" in d.message
-    assert "no starting point" in d.suggestion
-    short = entry(1, 0.30, 0.05)
-    short.rungs_tried, short.rung = ["warm"], "warm"
-    (d,) = _rwp_outlier_diagnostics(short, None)
-    assert "every rung" not in d.message and "cold rung" in d.message
-    assert "no starting point" not in d.suggestion
-    assert d.value == pytest.approx(6.0) and "6.00× the fence" in d.message
+    entry = SeriesEntry(index=1, label="p1", rwp_over_median=3.0,
+                        statistics=Statistics(rwp=0.30, rp=0.30, rexp=0.04, chi2=1.0,
+                                              gof=7.5, n_points=100,
+                                              n_free_parameters=3))
+    assert SeriesEntry.model_validate_json(
+        entry.model_dump_json()).rwp_over_median == 3.0
+    old = json.loads(entry.model_dump_json())
+    del old["rwp_over_median"]
+    old["rwp_fence"] = 0.125
+    opened = SeriesEntry.model_validate(old)
+    assert opened.rwp_over_median is None
+    assert "rwp_fence" not in opened.model_dump()
+    reloaded = SeriesResult.model_validate({"entries": [old]})
+    assert reloaded.entries[0].rwp_over_median is None
 
 
 def test_a_diverged_cold_rung_is_not_called_a_good_fit():
@@ -1262,7 +1894,7 @@ def test_a_diverged_cold_rung_is_not_called_a_good_fit():
 
     e = SeriesEntry(index=1, label="p1", status="diverged", reseeded=True,
                     rung="cold", rungs_tried=["warm", "warm_staged", "cold"],
-                    rwp_warm=0.5, rwp_fence=0.05,
+                    rwp_warm=0.5,
                     statistics=Statistics(rwp=0.3, rp=0.3, rexp=0.04, chi2=1.0,
                                           gof=7.5, n_points=100,
                                           n_free_parameters=3))
@@ -1356,48 +1988,38 @@ def test_a_cancel_mid_ladder_keeps_the_best_complete_attempt(thermal_patterns):
     assert "SEQUENTIAL_CANCELLED" in [d.code for d in series.diagnostics]
 
 
-# -- the discontinuity fence ---------------------------------------------
+# -- the steps between patterns (WP-2003) ------------------------------
 
-def test_discontinuity_is_flagged_and_the_value_is_left_alone(jump_patterns):
+def test_the_step_ranks_first_and_the_value_is_left_alone(jump_patterns):
+    """The planted step is the cell's largest row, no diagnostic names it,
+    and no row is re-measured unless the caller asks: ``cold_ratio`` stays
+    ``None`` (WP-1003's absent-for-cause rule)."""
     structure, ins = _start_models()
     series = refine_sequential(jump_patterns, structure, ins)
-    jumps = [d for d in series.diagnostics
-             if d.code == "SEQUENTIAL_DISCONTINUITY"
-             and d.where == ["phases.0.cell.a"]]
-    assert len(jumps) == 1
-    assert "either the specimen genuinely changed" in jumps[0].suggestion
+    assert "SEQUENTIAL_DISCONTINUITY" not in [d.code for d in series.diagnostics]
+    cell = [s for s in series.steps if s.path == "phases.0.cell.a"]
+    assert len(cell) == 5                       # every consecutive pair
+    assert cell[0].indices == (2, 3)
+    assert cell[0].step == pytest.approx(2e-3, abs=3e-4)
+    assert abs(cell[0].size_esd) > 3 * max(abs(s.size_esd) for s in cell[1:])
+    assert all(s.cold_ratio is None for s in series.steps)
 
     # nothing was smoothed: the fitted step is still the injected one
     value = np.asarray(series.trajectory("phases.0.cell.a").value)
     assert value[3] - value[2] == pytest.approx(2e-3, abs=3e-4)
 
 
-def test_discontinuity_verification_is_off_by_default(jump_patterns):
-    """The flag is the caller's decision, and its absence must not look like a
-    measured answer: ``value`` stays ``None`` (WP-1003's absent-for-cause rule,
-    the one ``Diagnostic.value`` is documented under)."""
-    structure, ins = _start_models()
-    series = refine_sequential(jump_patterns, structure, ins)
-    jump = next(d for d in series.diagnostics
-                if d.code == "SEQUENTIAL_DISCONTINUITY")
-    assert jump.value is None
-    assert "refitted cold" not in jump.message
-
-
 @pytest.mark.slow
-def test_verified_discontinuity_reproduces_a_real_step(jump_patterns):
+def test_verified_step_reproduces_a_real_step(jump_patterns):
     """WP-1305 (c): a step that is in the data survives two fits that never
     saw each other.  The fixture's step is injected into the *specimen*, so
     the honest answer is a ratio of 1."""
     structure, ins = _start_models()
-    series = refine_sequential(jump_patterns, structure, ins,
-                               verify_discontinuities=True)
-    jump = next(d for d in series.diagnostics
-                if d.code == "SEQUENTIAL_DISCONTINUITY"
-                and d.where == ["phases.0.cell.a"])
-    assert jump.value == pytest.approx(1.0, abs=0.1)
-    assert "refitted cold and independently" in jump.message
-    assert "a ratio near 1.0" in jump.suggestion
+    series = refine_sequential(jump_patterns, structure, ins, verify_steps=3)
+    step = next(s for s in series.steps
+                if s.path == "phases.0.cell.a" and s.indices == (2, 3))
+    assert step.cold_ratio == pytest.approx(1.0, abs=0.1)
+    assert sum(s.cold_ratio is not None for s in series.steps) <= 3
 
 
 @pytest.mark.slow
@@ -1413,12 +2035,12 @@ def test_verified_step_renders_for_inspection(jump_patterns):
     structure, ins = _start_models()
     runner = SequentialRefinement(structure, ins)
     series = runner.fit(jump_patterns, labels=[f"p{k}" for k in range(6)],
-                        verify_discontinuities=True)
+                        verify_steps=1)
     out = Path(__file__).parent / "output"
     out.mkdir(exist_ok=True)
-    plot_trajectory(series, ["phases.0.cell.a"],
+    plot_trajectory(series, [series.steps[0].path],
                     path=str(out / "sequential_verified_step.png"))
-    for k in (2, 3):                       # the pair the verification refitted
+    for k in series.steps[0].indices:      # the pair the verification refitted
         plot_result(runner.results_[k],
                     path=str(out / f"sequential_verified_step_p{k}.png"))
     assert (out / "sequential_verified_step.png").exists()
@@ -1430,13 +2052,50 @@ def test_verification_moves_no_fitted_value(jump_patterns):
     ladder rung, and the module docstring says why this cannot be one."""
     structure, ins = _start_models()
     plain = refine_sequential(jump_patterns, structure, ins)
-    checked = refine_sequential(jump_patterns, structure, ins,
-                                verify_discontinuities=True)
+    checked = refine_sequential(jump_patterns, structure, ins, verify_steps=3)
     for a, b in zip(plain.entries, checked.entries, strict=True):
         assert a.rung == b.rung and a.status == b.status
         assert a.n_iterations == b.n_iterations
         assert [(p.path, p.value) for p in a.parameters] == \
                [(p.path, p.value) for p in b.parameters]
+    assert [(s.path, s.indices, s.step) for s in plain.steps] == \
+           [(s.path, s.indices, s.step) for s in checked.steps]
+
+
+class _RecordedVerify(SequentialRefinement):
+    """A runner that records which rows the walk hands its verification."""
+
+    def _verify_steps(self, steps, *args, **kw):
+        self.handed = list(steps)
+
+
+def test_verify_steps_hands_the_k_largest_rows_to_the_check(thermal_patterns):
+    """``verify_steps=k`` is the caller's k over the sorted list, and 0 runs
+    no check at all (WP-2003, the ruling's option (ii))."""
+    runner = _RecordedVerify(*_start_models())
+    series = runner.fit(thermal_patterns[:3], plan=_CHEAP, verify_steps=2)
+    assert runner.handed == series.steps[:2]
+    assert all(a is b for a, b in zip(runner.handed, series.steps[:2], strict=True))
+
+    runner = _RecordedVerify(*_start_models())
+    runner.fit(thermal_patterns[:3], plan=_CHEAP)
+    assert not hasattr(runner, "handed")
+
+
+@pytest.mark.parametrize("bad, error, match", [
+    (True, TypeError, "verify_discontinuities"),
+    (False, TypeError, "count"),
+    (-1, ValueError, "0 or more"),
+    (2.0, TypeError, "int count"),
+])
+def test_verify_steps_refuses_a_flag_or_a_negative_count(thermal_patterns, bad,
+                                                         error, match):
+    """``True`` meant "the flagged pairs" under the old keyword; read as 1 it
+    would refit a pair nobody chose, so a bool is refused by name."""
+    runner = SequentialRefinement(*_start_models())
+    with pytest.raises(error, match=match):
+        runner.fit(thermal_patterns[:2], plan=_CHEAP, verify_steps=bad)
+    assert runner.results_ == []
 
 
 class _StubColdFits(SequentialRefinement):
@@ -1455,28 +2114,27 @@ class _StubColdFits(SequentialRefinement):
         self._values = values
         self.refits: list[str] = []
         self.hooks: list[object] = []
+        self.hold_sources: list[object] = []
+        self.hold_vars: list[object] = []
 
     def _fit_one(self, data, label, previous, previous_hkl, plan, mode,
                  two_theta_limits, position, previous_tag, prepare, constrain,
                  index, history_suffix="", *, previous_vars=None, stream=None,
-                 stamp=None, cancel=None):
+                 stamp=None, cancel=None, hold_source=None, hold_vars=None):
         assert previous is None and previous_hkl == []   # cold, by construction
         assert history_suffix == ".verify"
         self.refits.append(label)
         self.hooks.append(constrain)
+        self.hold_sources.append(hold_source)
+        self.hold_vars.append(hold_vars)
         return None, _fake_result(0.1, parameters=[
             RefinedParameter(path=p, value=v)
             for p, v in self._values[label].items()])
 
 
-def _flagged(path: str, step: float, labels=("p2", "p3")):
-    from rietx.sequential import _FlaggedStep
-
-    return _FlaggedStep(
-        record=SeriesStep(path=path, labels=labels, step=step,
-                          indices=tuple(int(label[1:]) for label in labels)),
-        diagnostic=rx.Diagnostic(level="info", code="SEQUENTIAL_DISCONTINUITY",
-                                 where=[path], message="m", suggestion="s"))
+def _flagged(path: str, step: float, labels=("p2", "p3")) -> SeriesStep:
+    return SeriesStep(path=path, labels=labels, step=step,
+                      indices=tuple(int(label[1:]) for label in labels))
 
 
 def test_verification_reports_a_chain_made_step_as_a_small_ratio():
@@ -1485,23 +2143,24 @@ def test_verification_reports_a_chain_made_step_as_a_small_ratio():
     runner = _StubColdFits({"p2": {"phases.0.cell.a": 4.1566},
                             "p3": {"phases.0.cell.a": 4.1567}})
     steps = [_flagged("phases.0.cell.a", 2e-3)]
-    runner._verify_discontinuities(steps, [None] * 6, [f"p{i}" for i in range(6)],
-                                   "rietveld", _CHEAP, None, None, None)
-    d = steps[0].diagnostic
-    assert d.value == pytest.approx(0.05, rel=1e-6)
-    assert "0.05× the chain's" in d.message
+    runner._verify_steps(steps, [None] * 6, [f"p{i}" for i in range(6)],
+                         "rietveld", _CHEAP, None, None, None)
+    assert steps[0].cold_ratio == pytest.approx(0.05, rel=1e-6)
     assert runner.refits == ["p2", "p3"]
 
 
-def test_verification_refits_each_pattern_once_for_all_its_flagged_paths():
-    """Two paths flagged at the same step is one pair of refits, not two."""
+def test_verification_refits_each_pattern_once_for_all_its_paths():
+    """Two paths stepping between the same pair is one pair of refits, and a
+    third step sharing one of its patterns adds one refit, not two."""
     runner = _StubColdFits({"p2": {"phases.0.cell.a": 4.0, "phases.0.cell.b": 4.0},
                             "p3": {"phases.0.cell.a": 4.002, "phases.0.cell.b": 4.002}})
-    steps = [_flagged("phases.0.cell.a", 2e-3), _flagged("phases.0.cell.b", 2e-3)]
-    runner._verify_discontinuities(steps, [None] * 6, [f"p{i}" for i in range(6)],
-                                   "rietveld", _CHEAP, None, None, None)
-    assert runner.refits == ["p2", "p3"]
-    assert all(s.diagnostic.value == pytest.approx(1.0, rel=1e-6) for s in steps)
+    runner._values["p4"] = {"phases.0.cell.a": 4.004}
+    steps = [_flagged("phases.0.cell.a", 2e-3), _flagged("phases.0.cell.b", 2e-3),
+             _flagged("phases.0.cell.a", 2e-3, labels=("p3", "p4"))]
+    runner._verify_steps(steps, [None] * 6, [f"p{i}" for i in range(6)],
+                         "rietveld", _CHEAP, None, None, None)
+    assert runner.refits == ["p2", "p3", "p4"]
+    assert all(s.cold_ratio == pytest.approx(1.0, rel=1e-6) for s in steps)
 
 
 def test_verification_ratio_is_signed_so_the_other_way_is_not_a_reproduction():
@@ -1511,21 +2170,19 @@ def test_verification_ratio_is_signed_so_the_other_way_is_not_a_reproduction():
     runner = _StubColdFits({"p2": {"phases.0.cell.a": 4.002},
                             "p3": {"phases.0.cell.a": 4.0}})
     steps = [_flagged("phases.0.cell.a", 2e-3)]
-    runner._verify_discontinuities(steps, [None] * 6, [f"p{i}" for i in range(6)],
-                                   "rietveld", _CHEAP, None, None, None)
-    assert steps[0].diagnostic.value == pytest.approx(-1.0, rel=1e-6)
-    assert "-1.00× the chain's" in steps[0].diagnostic.message
+    runner._verify_steps(steps, [None] * 6, [f"p{i}" for i in range(6)],
+                         "rietveld", _CHEAP, None, None, None)
+    assert steps[0].cold_ratio == pytest.approx(-1.0, rel=1e-6)
 
 
 def test_verification_says_so_when_a_cold_fit_determines_nothing():
     """A ratio needs both ends; a path a cold fit did not measure is not a
-    zero, so no ``value`` is written at all."""
+    zero, so no ``cold_ratio`` is written at all."""
     runner = _StubColdFits({"p2": {"phases.0.cell.a": 4.0}, "p3": {}})
     steps = [_flagged("phases.0.cell.a", 2e-3)]
-    runner._verify_discontinuities(steps, [None] * 6, [f"p{i}" for i in range(6)],
-                                   "rietveld", _CHEAP, None, None, None)
-    assert steps[0].diagnostic.value is None
-    assert "could not be re-measured" in steps[0].diagnostic.message
+    runner._verify_steps(steps, [None] * 6, [f"p{i}" for i in range(6)],
+                         "rietveld", _CHEAP, None, None, None)
+    assert steps[0].cold_ratio is None
 
 
 def test_verification_refits_carry_the_callers_constraints():
@@ -1538,10 +2195,25 @@ def test_verification_refits_carry_the_callers_constraints():
     runner = _StubColdFits({"p2": {"phases.0.cell.a": 4.0},
                             "p3": {"phases.0.cell.a": 4.002}})
     steps = [_flagged("phases.0.cell.a", 2e-3)]
-    runner._verify_discontinuities(steps, [None] * 6, [f"p{i}" for i in range(6)],
-                                   "rietveld", _CHEAP, None, None,
-                                   _tie_the_two_biso)
+    runner._verify_steps(steps, [None] * 6, [f"p{i}" for i in range(6)],
+                         "rietveld", _CHEAP, None, None, _tie_the_two_biso)
     assert runner.hooks == [_tie_the_two_biso, _tie_the_two_biso]
+
+
+def test_verification_refits_hold_what_the_chain_held_on_their_pattern():
+    """Each cold refit reads its held values from that pattern's own fitted
+    models (WP-2081), so a held zero shift is the chain's on that pattern and
+    never the caller's start."""
+    runner = _StubColdFits({"p2": {"phases.0.cell.a": 4.0},
+                            "p3": {"phases.0.cell.a": 4.002}})
+    fitted = {2: ("models of p2",), 3: ("models of p3",)}
+    held_vars = {2: {"t": 1.0}, 3: {"t": 2.0}}
+    runner._verify_steps([_flagged("phases.0.cell.a", 2e-3)], [None] * 6,
+                         [f"p{i}" for i in range(6)], "rietveld", _CHEAP, None,
+                         None, None, fitted=fitted, fitted_vars=held_vars)
+    assert runner.hold_sources == [fitted[2], fitted[3]]
+    # a held named variable is not in the models, so it rides beside them
+    assert runner.hold_vars == [held_vars[2], held_vars[3]]
 
 
 def _synthetic_series(path: str, values, stderr) -> SeriesResult:
@@ -1563,35 +2235,52 @@ def _series_missing(path: str, values, stderr, absent) -> SeriesResult:
         for k, (v, e) in enumerate(zip(values, stderr, strict=True))])
 
 
-def test_an_inert_parameter_cannot_carry_a_discontinuity():
-    """Regression for a measured false positive, and for why the σ test alone
-    cannot catch it: a softplus coefficient dying on its floor has dp/du → 0,
-    so its esd collapses *with* its value and every step is formally
-    astronomically significant.  ``instrument.profile.y`` on the synthetic ramp
-    came back with a median step of 4e-16, one step of 1.3e-11 and σ ≈ 4e-55."""
+def test_an_inert_parameter_steps_by_zero_esds():
+    """Regression for a measured false positive: a softplus coefficient dying
+    on its floor has dp/du → 0, so its esd collapses *with* its value and
+    every step is formally astronomically many σ.  ``instrument.profile.y`` on
+    the synthetic ramp came back with a median step of 4e-16, one step of
+    1.3e-11 and σ ≈ 4e-55; under the noise floor its steps have size 0."""
     inert = _synthetic_series(
         "instrument.profile.y",
         [1e-16, 2e-16, 1.3e-11, 1.4e-11, 1.5e-11, 1.6e-11],
         [4e-55] * 6)
-    assert _discontinuity_steps(inert) == []
+    assert [s.size_esd for s in _series_steps(inert)] == [0.0] * 5
 
-    # the same shape at a physical magnitude is still reported
+    # the same shape at a physical magnitude is measured
     real = _synthetic_series(
         "phases.0.cell.a",
         [4.1566, 4.15661, 4.15962, 4.15963, 4.15964, 4.15965],
         [1e-5] * 6)
-    flagged = _discontinuity_steps(real)
-    assert [s.diagnostic.code for s in flagged] == ["SEQUENTIAL_DISCONTINUITY"]
+    steps = _series_steps(real)
     # the signed step the verification ratio divides by (WP-1305)
-    assert flagged[0].record.step == pytest.approx(4.15962 - 4.15661)
+    assert steps[0].step == pytest.approx(4.15962 - 4.15661)
+    assert steps[0].size_esd == pytest.approx((4.15962 - 4.15661) / 1e-5)
     # …and the pair it is between, as fields (WP-1469, issue #481)
-    assert flagged[0].record.labels == ("p1", "p2")
-    assert flagged[0].record.indices == (1, 2)
+    assert steps[0].labels == ("p1", "p2")
+    assert steps[0].indices == (1, 2)
+
+
+def test_steps_sort_largest_first_and_an_unmeasured_size_last():
+    """Every consecutive pair is a row, sized by the *later* fit's esd, in
+    descending magnitude whatever its sign, and a step against no esd has no
+    size rather than an infinite one."""
+    series = _synthetic_series("phases.0.cell.a",
+                               [4.0, 4.001, 4.0, 4.0005, 4.0035],
+                               [1e-4, 1e-4, 2e-4, None, 1e-3])
+    steps = _series_steps(series)
+    assert [s.indices for s in steps] == [(0, 1), (1, 2), (3, 4), (2, 3)]
+    assert steps[0].size_esd == pytest.approx(0.001 / 1e-4)
+    assert steps[1].size_esd == pytest.approx(-0.001 / 2e-4)
+    assert steps[2].size_esd == pytest.approx(0.003 / 1e-3)
+    assert steps[3].size_esd is None and steps[3].step == pytest.approx(5e-4)
+    # one pattern is no step at all
+    assert _series_steps(_synthetic_series("phases.0.cell.a", [4.0], [1e-4])) == []
 
 
 def _fenced_series(path: str, values, stderr, *, above=(), diverged=()):
-    """A hand-built chain whose ``above`` patterns sit over a fence of 0.05
-    and whose ``diverged`` ones diverged; every other one is inside it."""
+    """A hand-built chain whose ``above`` patterns sit at four times the median
+    Rwp and whose ``diverged`` ones diverged; every other one is at it."""
     def stats(rwp):
         return Statistics(rwp=rwp, rp=rwp, rexp=0.04, chi2=1.0, gof=rwp / 0.04,
                           n_points=100, n_free_parameters=3)
@@ -1599,7 +2288,7 @@ def _fenced_series(path: str, values, stderr, *, above=(), diverged=()):
     return SeriesResult(entries=[
         SeriesEntry(index=k, label=f"p{k}",
                     status="diverged" if k in diverged else "converged",
-                    rwp_fence=None if k == 0 else 0.05,
+                    rwp_over_median=None if k == 0 else (4.0 if k in above else 1.0),
                     statistics=stats(0.16 if k in above else 0.04),
                     parameters=[RefinedParameter(path=path, value=v, stderr=s)])
         for k, (v, s) in enumerate(zip(values, stderr, strict=True))])
@@ -1613,85 +2302,130 @@ _RAMP_SD = [6.6e-6] * 10
 _RAMP_SD[3] = 1.6e-3
 
 
-def test_a_rejected_frame_no_longer_takes_the_paths_one_flag():
-    """Gap 2: the blank's step was the largest passing both legs, so the
-    argmax kept it and the planted step behind it went unreported."""
+def test_a_quarantined_frame_has_no_step():
+    """A diverged pattern's two steps are not rows, and the planted one behind
+    it ranks first.  A high Rwp alone drops nothing since WP-2003 removed the
+    fence it was keyed on: the blank's steps lead, to be read beside its GoF
+    and Rexp."""
     path = "phases.0.cell.a"
-    # as a measurement (the pre-WP-1469 reading), the blank takes the flag
-    (s,) = _discontinuity_steps(_fenced_series(path, _RAMP_A, _RAMP_SD))
-    assert set(s.record.labels) & {"p3"}
-    # above the fence, its two steps are left out and the planted one is found
-    for rejected in ({"above": {3}}, {"diverged": {3}}):
-        (s,) = _discontinuity_steps(_fenced_series(path, _RAMP_A, _RAMP_SD,
-                                                   **rejected))
-        assert s.record.labels == ("p5", "p6")
-        assert s.record.indices == (5, 6)
-        assert s.record.step == pytest.approx(2.27e-3)
-        assert "between p5 and p6" in s.diagnostic.message
+    for kept in ({}, {"above": {3}}):
+        steps = _series_steps(_fenced_series(path, _RAMP_A, _RAMP_SD, **kept))
+        assert "p3" in steps[0].labels
+    steps = _series_steps(_fenced_series(path, _RAMP_A, _RAMP_SD, diverged={3}))
+    assert not [s for s in steps if "p3" in s.labels]
+    assert len(steps) == 7
+    assert steps[0].labels == ("p5", "p6")
+    assert steps[0].indices == (5, 6)
+    assert steps[0].step == pytest.approx(2.27e-3)
 
 
-def test_a_non_finite_rejected_value_does_not_take_the_flag():
-    """A diverged pattern whose value is NaN: its steps are dropped, and the
-    argmax must not pick them back up (NaN × False is NaN, not 0)."""
+def test_a_non_finite_rejected_value_has_no_step():
+    """A diverged pattern whose value is NaN: its steps are dropped, and no
+    row carries the NaN."""
     values = list(_RAMP_A)
     values[3] = float("nan")
-    (s,) = _discontinuity_steps(_fenced_series("phases.0.cell.a", values,
-                                               _RAMP_SD, diverged={3}))
-    assert s.record.labels == ("p5", "p6")
-    assert np.isfinite(s.record.step)
+    steps = _series_steps(_fenced_series("phases.0.cell.a", values, _RAMP_SD,
+                                         diverged={3}))
+    assert steps[0].labels == ("p5", "p6")
+    assert all(np.isfinite(s.step) for s in steps)
 
 
-def test_a_run_of_rejected_patterns_is_never_bridged():
-    """A clean ramp whose counts fell for four patterns: those four sit over
-    the fence with good values.  Bridged, the step from p1 to p6 spans five of
-    the ramp's steps and read as a 5× discontinuity; dropped, nothing fires."""
+def test_a_run_of_quarantined_patterns_is_never_bridged():
+    """A clean ramp with four diverged patterns in a row.  Bridged, the step
+    from p1 to p6 spans five of the ramp's steps; dropped, only the pairs
+    either side remain."""
     ramp = [4.1566 + 2.7e-4 * k for k in range(10)]
-    assert _discontinuity_steps(_fenced_series(
-        "phases.0.cell.a", ramp, [6.6e-6] * 10, above={2, 3, 4, 5})) == []
+    steps = _series_steps(_fenced_series(
+        "phases.0.cell.a", ramp, [6.6e-6] * 10, diverged={2, 3, 4, 5}))
+    assert sorted(s.indices for s in steps) == [(0, 1), (6, 7), (7, 8), (8, 9)]
 
 
-def test_the_flagged_pair_is_a_field_beside_the_diagnostic():
-    """Gap 3: one record per SEQUENTIAL_DISCONTINUITY, in the same order, the
-    path its key, and it survives JSON."""
-    series = _fenced_series("phases.0.cell.a", _RAMP_A, _RAMP_SD, above={3})
-    steps = _discontinuity_steps(series)
-    series.diagnostics = [s.diagnostic for s in steps]
-    series.discontinuities = [s.record for s in steps]
+def test_a_path_with_two_planted_steps_lists_both():
+    """Two transitions on one ramp (WP-1524 shape 2).  The removed scan kept
+    one flag per path, the argmax, so the smaller transition went unreported;
+    every step is a row since WP-2003, so both lead the list, larger first."""
+    ramp = [4.1566 + 2.7e-4 * k + (2e-3 if k >= 3 else 0.0)
+            + (3e-3 if k >= 7 else 0.0) for k in range(10)]
+    steps = _series_steps(_fenced_series("phases.0.cell.a", ramp, [6.6e-6] * 10))
+    assert len(steps) == 9
+    assert [s.indices for s in steps[:2]] == [(6, 7), (2, 3)]
+    assert [s.step for s in steps[:2]] == pytest.approx([3.27e-3, 2.27e-3])
+    assert all(abs(s.step) == pytest.approx(2.7e-4) for s in steps[2:])
+
+
+@pytest.mark.parametrize("above", [{3}, set()])
+def test_a_pattern_the_path_is_absent_from_is_not_bridged(above):
+    """A pattern whose phase was held carries no row for its cell, so the
+    trajectory skips it; the pair either side of it is two steps apart and is
+    not a row, whether the pattern's Rwp sits high (tutorial 05's 5 % jump
+    read 600 K → 800 K before) or at the median (the planted blank frame)."""
+    series = _fenced_series("phases.0.cell.a", _RAMP_A, _RAMP_SD, above=above)
+    series.entries[3].parameters = []
+    steps = _series_steps(series)
+    assert sorted(s.indices for s in steps) == [
+        (0, 1), (1, 2), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9)]
+
+
+def test_the_steps_are_a_field_that_survives_json():
+    """Gap 3: the pair is fields, not prose, and survives JSON; a document
+    written before WP-2003 carries ``discontinuities`` and still opens."""
+    series = _fenced_series("phases.0.cell.a", _RAMP_A, _RAMP_SD, diverged={3})
+    series.steps = _series_steps(series)
+    series.steps[0].cold_ratio = 0.98
     reloaded = SeriesResult.model_validate_json(series.model_dump_json())
-    flagged = [d for d in reloaded.diagnostics
-               if d.code == "SEQUENTIAL_DISCONTINUITY"]
-    assert [s.path for s in reloaded.discontinuities] == \
-        [d.where[0] for d in flagged]
-    assert reloaded.discontinuities[0].labels == ("p5", "p6")
+    assert reloaded.steps == series.steps
+    assert reloaded.steps[0].labels == ("p5", "p6")
     # a document written before the record says "not recorded", not "none"
-    assert SeriesResult().discontinuities is None
+    assert SeriesResult().steps is None
+
+    old = json.loads(series.model_dump_json())
+    del old["steps"]
+    old["discontinuities"] = [{"path": "phases.0.cell.a", "labels": ["p5", "p6"],
+                               "indices": [5, 6], "step": 2.27e-3}]
+    opened = SeriesResult.model_validate(old)
+    assert opened.steps is None
+    assert "discontinuities" not in opened.model_dump()
 
 
-def test_the_plot_shades_the_step_the_record_names():
-    """The trajectory plot re-derived the flagged step as the largest one,
-    which is the blank's here: it shaded a step no diagnostic named."""
+def test_the_plot_shades_only_a_step_re_measured_cold():
+    """No step is called a jump, so an unverified one is not shaded; the one
+    ``verify_steps`` re-measured is, between the pair its record names."""
     import matplotlib.pyplot as plt
 
     from rietx.viz.plots import plot_trajectory
 
     path = "phases.0.cell.a"
-    series = _fenced_series(path, _RAMP_A, _RAMP_SD, above={3})
-    steps = _discontinuity_steps(series)
-    series.diagnostics = [s.diagnostic for s in steps]
-    series.discontinuities = [s.record for s in steps]
+    series = _fenced_series(path, _RAMP_A, _RAMP_SD, above={1}, diverged={3})
+    series.steps = _series_steps(series)
+    fig = plot_trajectory(series, [path])
+    (ax,) = fig.get_axes()
+    assert not ax.patches
+    plt.close(fig)
+
+    series.steps[0].cold_ratio = 1.0
     fig = plot_trajectory(series, [path])
     (ax,) = fig.get_axes()
     (span,) = ax.patches
     xs = ax.transData.inverted().transform(
         span.get_transform().transform(span.get_path().vertices))[:, 0]
     assert (xs.min(), xs.max()) == pytest.approx((5.0, 6.0))
-    # …and the pattern above the fence is boxed, the one mark it carries
-    boxed = [line for line in ax.get_lines() if line.get_marker() == "s"]
-    assert [tuple(line.get_xdata()) for line in boxed] == [(3.0,)]
+    # …and a high Rwp is not marked, there being no threshold to draw
+    # (WP-2003), while the diverged pattern is crossed out
+    assert not [line for line in ax.get_lines() if line.get_marker() == "s"]
+    crossed = [line for line in ax.get_lines() if line.get_marker() == "x"]
+    assert [tuple(line.get_xdata()) for line in crossed] == [(3.0,)]
     plt.close(fig)
 
 
-def test_a_relative_dof_is_judged_by_neither_fence():
+def _largest_gap(forward, backward, relative=frozenset(), angles=frozenset()):
+    """The comparison's largest gap in combined esds, signed, and the coverage
+    diagnostics beside it: ``(None, [...])`` where no gap has a size."""
+    gaps, coverage = _direction_gaps(forward, backward, relative, angles)
+    sized = [g for g in gaps if g.gap_esd is not None]
+    return (sized[0] if sized else None), coverage
+
+
+def test_a_relative_dof_is_judged_by_neither_fence_nor_stepped():
     """A coordinate DOF's value is the step its fit took, not a position.
 
     Since WP-1333 each pattern starts where its predecessor ended, so a DOF's
@@ -1699,19 +2433,19 @@ def test_a_relative_dof_is_judged_by_neither_fence():
     either way: a jump by construction.  The backward chain takes the same
     steps from the other side, so the two differ in sign by construction too.
     Both fences fired on exactly that, on a clean seven-pattern ramp whose
-    coordinate agreed between the chains to 1e-9.
+    coordinate agreed between the chains to 1e-9, and its first step leads
+    ``SeriesResult.steps`` unless the path is named relative.
     """
     steps = [0.0096, -0.0005, 0.0003, -0.0002, 0.0003, -0.0001]
     forward = _synthetic_series(B_DOF, steps, [4e-4] * 6)
     backward = _synthetic_series(B_DOF, [-s for s in steps], [4e-4] * 6)
-    assert [s.diagnostic.code for s in _discontinuity_steps(forward)] == [
-        "SEQUENTIAL_DISCONTINUITY"]
-    assert [d.code for d in _path_dependence_diagnostics(forward, backward)] == [
-        "SEQUENTIAL_PATH_DEPENDENT"]
+    assert _series_steps(forward)[0].indices == (0, 1)
+    top, _ = _largest_gap(forward, backward)
+    assert abs(top.gap_esd) > 30, top     # 0.0192 over 5.7e-4
 
     relative = frozenset({B_DOF})
-    assert _discontinuity_steps(forward, relative) == []
-    assert _path_dependence_diagnostics(forward, backward, relative) == []
+    assert _series_steps(forward, relative) == []
+    assert _direction_gaps(forward, backward, relative) == ([], [])
 
 
 def test_a_chained_coordinate_is_judged_on_its_coordinate(thermal_patterns):
@@ -1728,8 +2462,11 @@ def test_a_chained_coordinate_is_judged_on_its_coordinate(thermal_patterns):
         thermal_patterns[:5], structure, instrument, direction="both",
         plan=_coordinate_plan("phases.*.atoms.*.dof.*"))
     assert {B_X, B_DOF} <= set(series.paths(varied_only=False))
-    judged = {"SEQUENTIAL_DISCONTINUITY", "SEQUENTIAL_PATH_DEPENDENT"}
-    assert [d.where for d in series.diagnostics if d.code in judged] == []
+    gapped = {g.path for g in series.direction_gaps}
+    assert B_X in gapped and B_DOF not in gapped
+    stepped = {s.path for s in series.steps}
+    assert B_X in stepped and B_DOF not in stepped
+    assert {s.path for s in series.backward.steps} == stepped
 
 
 def test_path_dependence_ignores_numerically_identical_chains():
@@ -1738,14 +2475,16 @@ def test_path_dependence_ignores_numerically_identical_chains():
                                 [2.2e-74, 1e-60, 1e-60], [1e-70] * 3)
     backward = _synthetic_series("instrument.profile.y",
                                  [2.1e-60, 1e-60, 1e-60], [1e-70] * 3)
-    assert _path_dependence_diagnostics(forward, backward) == []
+    top, coverage = _largest_gap(forward, backward)
+    assert (top.gap_esd, coverage) == (0.0, [])
 
     moved = _synthetic_series("phases.0.cell.a", [4.1566, 4.1570, 4.1574],
                               [1e-5] * 3)
     shifted = _synthetic_series("phases.0.cell.a", [4.1576, 4.1570, 4.1574],
                                 [1e-5] * 3)
-    assert [d.code for d in _path_dependence_diagnostics(moved, shifted)] == [
-        "SEQUENTIAL_PATH_DEPENDENT"]
+    top, _ = _largest_gap(moved, shifted)
+    assert top.gap_esd == pytest.approx(-1e-3 / (2 ** 0.5 * 1e-5))
+    assert (top.label, top.forward, top.backward) == ("p0", 4.1566, 4.1576)
 
 
 def test_path_dependence_needs_an_esd_from_both_chains():
@@ -1771,17 +2510,19 @@ def test_path_dependence_needs_an_esd_from_both_chains():
         [None, None, None, None, esd, esd, esd, esd])
     # nothing is judged — and since WP-1333 that is said, rather than being
     # the same empty list an agreed path returns (issue #269)
-    assert _unjudged(_path_dependence_diagnostics(held_late, held_early)) == [
+    assert _unjudged(_direction_gaps(held_late, held_early)) == [
         ["phases.1.cell.b"]]
 
 
-def _unjudged(diagnostics) -> list[list[str]]:
+def _unjudged(compared) -> list[list[str]]:
     """Every diagnostic must be the #269 finding; return what each names.
 
-    The shape these tests pin is that the comparison judged nothing: no
-    ``SEQUENTIAL_PATH_DEPENDENT`` at all, and one ``info``
-    ``SEQUENTIAL_PATH_CHECK_INCOMPLETE`` naming the paths it could not reach.
+    The shape these tests pin is that the comparison judged nothing: no gap
+    with a size at all, and one ``info`` ``SEQUENTIAL_PATH_CHECK_INCOMPLETE``
+    naming the paths it could not reach.
     """
+    gaps, diagnostics = compared
+    assert all(g.gap_esd is None for g in gaps), gaps
     assert all(d.code == "SEQUENTIAL_PATH_CHECK_INCOMPLETE" and d.level == "info"
                for d in diagnostics), [d.code for d in diagnostics]
     return [d.where for d in diagnostics]
@@ -1802,14 +2543,18 @@ def test_path_dependence_keeps_the_patterns_both_chains_measured():
         "phases.1.cell.b",
         [5.4001, 5.4011, 5.4019, 5.4031, 5.4039, 5.4051, 5.4130, 5.4140],
         [esd] * 6 + [None, None])
-    assert _path_dependence_diagnostics(forward, backward) == []
+    gaps, coverage = _direction_gaps(forward, backward)
+    assert coverage == []
+    assert [g.label for g in gaps if g.gap_esd is None] == ["p6", "p7"]
+    top, _ = _largest_gap(forward, backward)
+    assert abs(top.gap_esd) == pytest.approx(1e-4 / (2 ** 0.5 * esd))
 
-    # …and a real disagreement inside the comparable patterns still fires,
-    # with the one-sided pair present and ignored: the two channels are
+    # …and a real disagreement inside the comparable patterns leads the list,
+    # with the one-sided pair present and unsized: the two channels are
     # separable, and only one of them is an artefact.
     backward.entries[5].parameters[0].value = 5.4060
-    assert [d.code for d in _path_dependence_diagnostics(forward, backward)] == [
-        "SEQUENTIAL_PATH_DEPENDENT"]
+    top, _ = _largest_gap(forward, backward)
+    assert (top.label, round(top.gap_esd, 2)) == ("p5", -7.07)
 
 
 def test_path_dependence_pairs_the_two_chains_by_pattern():
@@ -1834,16 +2579,16 @@ def test_path_dependence_pairs_the_two_chains_by_pattern():
     assert len(f) == len(b) == 7          # the length gate lets this through
     assert f.labels != b.labels           # and they are not the same patterns
 
-    assert _path_dependence_diagnostics(forward, backward) == []
+    gaps, coverage = _direction_gaps(forward, backward)
+    assert coverage == [] and {g.gap_esd for g in gaps} == {0.0}
+    assert [g.label for g in gaps] == [f"p{k}" for k in range(1, 7)]
 
     # The positive arm: a real disagreement on a pattern both chains *did*
-    # measure still fires, and the label in the message is the pattern the
-    # two values actually come from.
+    # measure leads the list, and its label is the pattern the two values
+    # actually come from.
     backward.entries[3].parameters[0].value = 4.1600
-    fired = _path_dependence_diagnostics(forward, backward)
-    assert [d.code for d in fired] == ["SEQUENTIAL_PATH_DEPENDENT"]
-    assert "at p3:" in fired[0].message
-    assert "4.153 vs 4.16" in fired[0].message
+    top, _ = _largest_gap(forward, backward)
+    assert (top.label, top.forward, top.backward) == ("p3", pytest.approx(4.153), 4.16)
 
 
 def test_path_dependence_judges_the_overlap_of_unequal_chains():
@@ -1861,15 +2606,14 @@ def test_path_dependence_judges_the_overlap_of_unequal_chains():
 
     assert len(forward.trajectory("phases.1.cell.a")) == 7
     assert len(backward.trajectory("phases.1.cell.a")) == 8
-    fired = _path_dependence_diagnostics(forward, backward)
-    assert [d.code for d in fired] == ["SEQUENTIAL_PATH_DEPENDENT"]
-    assert "at p4:" in fired[0].message
+    top, _ = _largest_gap(forward, backward)
+    assert top.label == "p4" and abs(top.gap_esd) > 100
 
 
 def test_the_abstention_row_recipe_counts_the_patterns_actually_judged():
     """The skill row's own remedy, run on the two shapes it exists to catch.
 
-    ``abstention.md``'s ``SEQUENTIAL_PATH_DEPENDENT`` row told an agent to
+    ``abstention.md``'s path-dependence row told an agent to
     compare ``len(series.trajectory(path))`` against the backward chain's
     before reading silence as clearance.  @yue-here measured both states in
     which that returns "fine": two chains whose held stretches sit at opposite
@@ -1904,7 +2648,7 @@ def test_the_abstention_row_recipe_counts_the_patterns_actually_judged():
     fa, ba = a.trajectory(path), a.backward.trajectory(path)
     assert len(fa) == len(ba) == 4          # the old check: EQUAL -> clearance
     assert set(fa.labels) & set(ba.labels) == set()
-    assert _unjudged(_path_dependence_diagnostics(a, a.backward)) == [[path]]
+    assert _unjudged(_direction_gaps(a, a.backward)) == [[path]]
     assert patterns_judged(a, path) == 0
 
     # B — the esd half.  Identical labels, identical lengths, and the
@@ -1917,7 +2661,8 @@ def test_the_abstention_row_recipe_counts_the_patterns_actually_judged():
     # the two chains' values are *identical*, which the comparison's noise
     # floor calls agreement whatever the esds say, so there is nothing an esd
     # could have changed and nothing to name (WP-1333)
-    assert _path_dependence_diagnostics(b, b.backward) == []
+    gaps, coverage = _direction_gaps(b, b.backward)
+    assert coverage == [] and all(g.gap_esd is None for g in gaps)
     assert patterns_judged(b, path) == 0
 
     # B' — the same esd pattern over values that differ: now the silence
@@ -1925,7 +2670,7 @@ def test_the_abstention_row_recipe_counts_the_patterns_actually_judged():
     shifted = [v + 2e-3 for v in ramp]
     b2 = both(_series_missing(path, ramp, [None] * 8, absent=set()),
               _series_missing(path, shifted, [esd] * 8, absent=set()))
-    assert _unjudged(_path_dependence_diagnostics(b2, b2.backward)) == [[path]]
+    assert _unjudged(_direction_gaps(b2, b2.backward)) == [[path]]
     assert patterns_judged(b2, path) == 0
 
     # The positive arm, because a count that only ever answers 0 is not
@@ -1943,12 +2688,14 @@ def test_the_abstention_row_recipe_counts_the_patterns_actually_judged():
     assert patterns_judged(partial, path) == 5      # p2..p6, neither length
 
 
-def test_a_uniform_ramp_is_not_a_discontinuity(thermal_series):
-    """A steady trend has every step at the median step, so the robust test
-    passes it — which is the point of measuring against the series' own scatter
-    rather than against the esds (in a real ramp every step is many σ)."""
+def test_a_uniform_ramp_steps_one_way(thermal_series):
+    """A steady trend: every cell step is the same sign, and nothing in the
+    series reads any of them as a finding (WP-2003)."""
     assert "SEQUENTIAL_DISCONTINUITY" not in [d.code
                                               for d in thermal_series.diagnostics]
+    cell = [s for s in thermal_series.steps if s.path == "phases.0.cell.a"]
+    assert len(cell) == len(thermal_series) - 1
+    assert all(s.step > 0 and s.size_esd > 0 for s in cell)
 
 
 # -- the path-dependence fence -------------------------------------------
@@ -1961,13 +2708,17 @@ def test_forward_and_backward_chains_agree_on_a_clean_series(thermal_patterns):
     series = refine_sequential(thermal_patterns[:5], structure, ins,
                                direction="both")
     assert series.direction == "both"
-    assert [d.code for d in series.diagnostics
-            if d.code == "SEQUENTIAL_PATH_DEPENDENT"] == []
+    # every gap is recorded, the cell's under the 3 esds the removed code read
+    cell = [g for g in series.direction_gaps if g.path == "phases.0.cell.a"]
+    assert len(cell) == 5 and all(abs(g.gap_esd) < 3 for g in cell), cell
+    assert {(g.forward_rung, g.backward_rung) for g in cell} <= {
+        ("warm", "warm"), ("cold", "warm"), ("warm", "cold")}
+    assert series.backward.direction_gaps is None
     # the backward chain is kept, and reported in series order
     assert [e.index for e in series.entries] == [0, 1, 2, 3, 4]
 
-    # …and the one-shot API hands it back, so the trajectory the
-    # path-dependence diagnostics are about is reachable (WP-1076).  Before
+    # …and the one-shot API hands it back, so the trajectory the gaps are
+    # about is reachable (WP-1076).  Before
     # that WP it lived only on `SequentialRefinement.backward_`, which
     # `refine_sequential` never returns.
     assert series.backward is not None
@@ -2078,6 +2829,43 @@ def test_plot_trajectory_titles_the_figure_only_when_asked(thermal_series):
     plt.close("all")
 
 
+@pytest.mark.parametrize("style", ["light", "dark"])
+def test_plot_trajectory_draws_every_mark_in_its_styles_role(style):
+    """WP-1970: ``style=`` reaches the series figure, so every figure call has
+    a dark form.  Each mark takes its role from the style's palette, and the
+    ground is the style's, so no light-palette ink is left on a dark page."""
+    import matplotlib.pyplot as plt
+
+    from rietx.viz.plots import PALETTES
+
+    def entry(i, value, **kw):
+        return SeriesEntry(
+            index=i, label=f"p{i}", x=float(i),
+            statistics=Statistics(rwp=0.1, rp=0.1, rexp=0.05, chi2=1.0, gof=1.0,
+                                  n_points=10, n_free_parameters=1),
+            parameters=[RefinedParameter(path="phases.0.cell.a", value=value,
+                                         stderr=1e-3)], **kw)
+
+    series = SeriesResult(entries=[
+        entry(0, 4.00), entry(1, 4.01, reseeded=True, rung="cold"),
+        entry(2, 4.02, status="diverged"), entry(3, 4.03, rwp_over_median=4.0)])
+    hue = PALETTES[style]
+    fig = series.plot(["phases.0.cell.a"], style=style)
+    lines = fig.axes[0].lines
+    by_marker = {line.get_marker(): line for line in lines if line.get_marker() in "xs"}
+    assert "s" not in by_marker   # a high Rwp carries no mark (WP-2003)
+    rings = [line for line in lines
+             if line.get_marker() == "o" and line.get_markerfacecolor() == "none"]
+    assert lines[0].get_color() == hue["series"]
+    assert [ring.get_markeredgecolor() for ring in rings] == [hue["reseeded"]]
+    assert by_marker["x"].get_color() == hue["unrecovered"]
+    from matplotlib.colors import to_hex
+    assert to_hex(fig.get_facecolor()) == hue["ground"]
+    plt.close("all")
+    with pytest.raises(ValueError, match="style must be one of"):
+        series.plot(["phases.0.cell.a"], style="sepia")
+
+
 def test_qpa_trajectory(thermal_series):
     traj = thermal_series.qpa_trajectory("LaB6")
     assert len(traj) == len(thermal_series)
@@ -2133,6 +2921,23 @@ def test_the_backward_pass_writes_its_own_logs(thermal_patterns, tmp_path):
         assert rx.RefinementTree.load(forward).header.tree_id
 
 
+def test_a_rerun_into_a_used_history_directory_is_refused_before_any_fit(
+        thermal_patterns, tmp_path):
+    """A log holds one tree (WP-2031), and a rung's log exists only where a
+    run escalated, so a rerun is refused up front rather than mid-chain."""
+    structure, ins = _start_models()
+    hist = tmp_path / "h"
+    hist.mkdir()
+    (hist / "b.cold.jsonl").write_text('{"record": "header"}\n', encoding="utf-8")
+    (hist / "bb.jsonl").write_text('{"record": "header"}\n', encoding="utf-8")  # not ours
+    (hist / "a.jsonl").write_text("\n", encoding="utf-8")       # empty: holds no tree
+    series = SequentialRefinement(structure, ins, history=hist)
+    with pytest.raises(FileExistsError, match=r"\(b\.cold\.jsonl\)") as caught:
+        series.fit(thermal_patterns[:2], labels=["a", "b"])
+    assert str(hist) in str(caught.value)
+    assert sorted(f.name for f in hist.iterdir()) == ["a.jsonl", "b.cold.jsonl", "bb.jsonl"]
+
+
 # -- Le Bail --------------------------------------------------------------
 
 @pytest.mark.slow
@@ -2158,9 +2963,9 @@ def test_argument_validation(thermal_patterns):
     seq = SequentialRefinement(structure, ins)
     with pytest.raises(ValueError, match="at least one pattern"):
         seq.fit([])
-    with pytest.raises(ValueError, match="refit must be"):
+    with pytest.raises(ValueError, match="unknown refit .nope.; refit takes"):
         seq.fit(thermal_patterns[:1], refit="nope")
-    with pytest.raises(ValueError, match="direction must be"):
+    with pytest.raises(ValueError, match="unknown direction .sideways.; direction takes"):
         seq.fit(thermal_patterns[:1], direction="sideways")
     with pytest.raises(ValueError, match="x has 2 entries"):
         seq.fit(thermal_patterns[:1], x=[1.0, 2.0])
@@ -2191,11 +2996,15 @@ def test_series_entry_lookup_helpers():
 # ----------------------------------------------------------------------
 # telemetry and cancellation (WP-1016)
 # ----------------------------------------------------------------------
-#: A one-stage plan freeing the one parameter these tests care about.  The
+#: A one-stage plan freeing the parameters these tests care about.  The
 #: chain's *answers* are the tests above; what is under test here is the stream
-#: and the token, so the fits are as cheap as they can be.
+#: and the token, so the fits are as cheap as they can be — but no cheaper
+#: than reaching the data: a scale alone came back at Rwp 0.85-0.99 under an
+#: error-level ``MODEL_FAR_FROM_DATA``, which the chain quarantines (WP-2003,
+#: C2 q5), so every pattern started cold.  The cell with it lands near 0.54
+#: in the same evaluations, the forward-pass suite's choice.
 _CHEAP = staged.RefinementPlan(stages=[
-    staged.Stage("quick", ["phases.*.scale"], max_iter=5)])
+    staged.Stage("quick", ["phases.*.scale", "phases.*.cell.*"], max_iter=5)])
 
 
 def test_unique_labels_disambiguates_by_position():
@@ -2316,16 +3125,14 @@ def test_a_cancelled_chain_does_not_run_the_verification_pass():
 
     assert set(passes) == {"forward"}
     assert runner.backward_ is None
-    # the comparison that never ran says so (WP-1333): zero
-    # SEQUENTIAL_PATH_DEPENDENT findings is what a clean series reports too
+    # the comparison that never ran says so (WP-1333), and records no gap
     assert [d.code for d in series.diagnostics] == [
-        "SEQUENTIAL_CANCELLED", "SEQUENTIAL_PATH_CHECK_INCOMPLETE"]
+        "SEQUENTIAL_CANCELLED", "SEQUENTIAL_PATH_CHECK_NOT_RUN"]
     not_run = series.diagnostics[1]
     assert not_run.level == "warning"
     assert "did not run" in not_run.message
     assert "forward chain was cancelled" in not_run.message
-    assert not any(d.code == "SEQUENTIAL_PATH_DEPENDENT"
-                   for d in series.diagnostics)
+    assert series.direction_gaps is None
 
 
 # ------------------------------------------------ agreement trajectories ---
@@ -2572,10 +3379,18 @@ def test_pawley_chain_carried_intensities_refit_as_far_as_cleared():
     the Rwp of the same chain re-seeded.  ``carry_hkl_intensities=False`` is
     the re-seeded chain; the two must agree to 1e-3 relative on every pattern
     (measured: identical to five digits), and the switch must actually clear
-    what the carried chain hands on."""
+    what the carried chain hands on.
+
+    Both chains declare the closing stage.  A carried Pawley chain runs it by
+    default since WP-2222 and a re-seeded one does not, so without the
+    declaration the two would compare different windows."""
+    from rietx.schemas.plan import CLOSING_WINDOW_TOL
+    from rietx.strategy.staged import PLAN_PRESETS
     from tests.test_pawley import FAP_CIF, _fap_instrument, fap_series
 
     patterns = fap_series(4)
+    plan = PLAN_PRESETS["pawley_default"]()
+    plan.closing_window_tol = CLOSING_WINDOW_TOL
     seen: dict[bool, list[int]] = {True: [], False: []}
     rwp = {}
     for carry in (True, False):
@@ -2585,7 +3400,7 @@ def test_pawley_chain_carried_intensities_refit_as_far_as_cleared():
         sr = SequentialRefinement(rx.Structure.from_cif(str(FAP_CIF)),
                                   _fap_instrument(False),
                                   carry_hkl_intensities=carry)
-        series = sr.fit(patterns, mode="pawley", plan="pawley_default",
+        series = sr.fit(patterns, mode="pawley", plan=plan,
                         reseed=False, constrain=hook)
         assert all(e.status == "converged" for e in series.entries)
         rwp[carry] = [e.statistics.rwp for e in series.entries]
@@ -2594,248 +3409,201 @@ def test_pawley_chain_carried_intensities_refit_as_far_as_cleared():
     np.testing.assert_allclose(rwp[True], rwp[False], rtol=1e-3)
 
 
-# -- a width that grew while the fit got worse (WP-1465, issue #451) -------
 
-def _width_series(path: str, values, stderr, gof, *, diverged=()) -> SeriesResult:
-    """A hand-built series carrying one width path and each pattern's GoF.
+def test_a_carried_pawley_chain_runs_the_closing_stage(monkeypatch):
+    """WP-2222, ruled 2026-11-19: a chain that carries Pawley intensities runs
+    the closing stage when its plan has none; a chain that re-seeds does not,
+    and a plan's own value is kept.  The drift it answers comes from a
+    reflection centred past the data's end (WP-2228), whose fix replaces it."""
+    from rietx.refine import Refinement
+    from rietx.schemas.plan import CLOSING_WINDOW_TOL
+    from rietx.strategy.staged import PLAN_PRESETS
+    from tests.test_pawley import FAP_CIF, _fap_instrument, fap_series
 
-    Rwp is GoF × 1 %, so the message's Rwp pair is checkable too; only GoF
-    enters the test."""
-    return SeriesResult(entries=[
-        SeriesEntry(index=k, label=f"p{k}",
-                    status="diverged" if k in diverged else "converged",
-                    statistics=Statistics(rwp=0.01 * g, rp=0.01 * g, rexp=0.01,
-                                          chi2=990.0 * g * g, gof=g,
-                                          n_points=1000, n_free_parameters=10),
-                    parameters=[RefinedParameter(path=path, value=v, stderr=s)])
-        for k, (v, s, g) in enumerate(zip(values, stderr, gof, strict=True))])
+    ran: list[float | None] = []
+    real_fit = Refinement.fit
 
+    def spy(self, data, *args, plan=None, **kw):
+        ran.append(plan.closing_window_tol)
+        return real_fit(self, data, *args, plan=plan, **kw)
 
-_GROWING = [0.020, 0.021, 0.070, 0.100, 0.150]
-_WORSENING = [1.0, 1.02, 2.0, 3.0, 4.0]
+    monkeypatch.setattr(Refinement, "fit", spy)
+    patterns = fap_series(2)
+    loose = PLAN_PRESETS["pawley_default"]()
+    loose.closing_window_tol = 5e-3
+    for carry, plan, want in ((True, "pawley_default", CLOSING_WINDOW_TOL),
+                              (False, "pawley_default", None),
+                              (True, loose, 5e-3)):
+        ran.clear()
+        SequentialRefinement(rx.Structure.from_cif(str(FAP_CIF)), _fap_instrument(False),
+                             carry_hkl_intensities=carry).fit(
+            patterns, mode="pawley", plan=plan, reseed=False)
+        assert ran and set(ran) == {want}
+    assert loose.closing_window_tol == 5e-3  # the caller's plan is not written to
 
+# --------------------------------------------------------------------------- #
+# SeriesResult.direction_gaps (WP-2003, C5): the gaps recorded, no threshold
+# --------------------------------------------------------------------------- #
 
-def test_a_width_that_grows_while_the_fit_worsens_is_named_at_its_onset():
-    path = "phases.0.lor_strain"
-    found = _width_growth_diagnostics(
-        _width_series(path, _GROWING, [1e-3] * 5, _WORSENING))
-    assert [d.code for d in found] == ["SEQUENTIAL_WIDTH_GROWTH"]
-    (d,) = found
-    assert d.level == "warning" and d.where == [path]
-    # the onset is p2, the first pattern past 3× *and* past 1.5× in GoF
-    assert d.value == pytest.approx(0.070 / 0.020)
-    assert "from p0 to p2" in d.message and "GoF rose 2.0×" in d.message
-    assert "Rwp 1.00% → 2.00%" in d.message
-    assert "2 of the 2 patterns after it" in d.message
-    assert "reaching 7.5× at p4" in d.message
-
-
-def test_a_width_that_grows_under_a_flat_fit_is_not_named():
-    """The misfit half is what keeps a real broadening silent: the same
-    growth, GoF flat."""
-    assert _width_growth_diagnostics(_width_series(
-        "phases.0.lor_strain", _GROWING, [1e-3] * 5,
-        [1.0, 1.1, 1.05, 1.2, 1.1])) == []
-
-
-def test_the_reference_is_the_first_width_the_series_measured():
-    """The round-robin chain's first ``lor_strain`` is 5.85e-5 with an esd of
-    3e3, which makes any later width "946×" it.  The reference is the first
-    width over WIDTH_GROWTH_SIGMA of its own esds, here p1 at 0.02; against
-    that p3 is 2.5×, under the factor, so nothing is named."""
-    assert _width_growth_diagnostics(_width_series(
-        "phases.0.lor_strain", [5.85e-5, 0.020, 0.030, 0.050],
-        [3043.8, 1e-3, 1e-3, 1e-3], [1.0, 1.0, 2.0, 3.0])) == []
+def _gapped_pair():
+    """A hand-built pair whose chains part at p2, with different kept rungs."""
+    forward = _synthetic_series("phases.0.cell.a", [4.1560, 4.1570, 4.1580],
+                                [1e-4] * 3)
+    backward = _synthetic_series("phases.0.cell.a", [4.1560, 4.1570, 4.1600],
+                                 [1e-4] * 3)
+    forward.entries[2].rung = "cold"
+    backward.entries[2].rung = "warm_staged"
+    forward.direction, forward.backward = "both", backward
+    forward.direction_gaps, coverage = _direction_gaps(forward, backward)
+    assert coverage == []
+    return forward
 
 
-def test_a_growth_within_its_esds_is_not_named():
-    assert _width_growth_diagnostics(_width_series(
-        "phases.0.lor_size", [0.02, 0.03, 0.07, 0.10],
-        [6e-3, 0.02, 0.02, 0.03], [1.0, 1.2, 2.0, 3.0])) == []
+def test_a_gap_carries_each_chains_kept_rung_and_no_verdict():
+    series = _gapped_pair()
+    top = series.direction_gaps[0]
+    assert (top.label, top.forward_rung, top.backward_rung) == (
+        "p2", "cold", "warm_staged")
+    assert top.gap == pytest.approx(-0.002)
+    assert top.gap_esd == pytest.approx(-0.002 / (2 ** 0.5 * 1e-4))
+    # rows past 3 esds and under it sit in one list, and nothing fires
+    assert [abs(g.gap_esd) > 3 for g in series.direction_gaps] == [
+        True, False, False]
+    assert series.diagnostics == []
 
 
-def test_a_gaussian_width_is_judged_on_its_square_root():
-    """``gauss_strain`` is a variance coefficient: 4× in it is 2× in width,
-    under the factor, and 16× is 4×, over it."""
-    path = "phases.0.gauss_strain"
-    assert _width_growth_diagnostics(_width_series(
-        path, [0.001, 0.004], [1e-5, 1e-5], [1.0, 2.0])) == []
-    (d,) = _width_growth_diagnostics(_width_series(
-        path, [0.001, 0.016], [1e-5, 1e-5], [1.0, 2.0]))
-    assert d.value == pytest.approx(4.0)
-    assert "square root" in d.message
+def test_the_summary_names_the_largest_gap_and_the_field():
+    series = _gapped_pair()
+    text = series.summary()
+    line = [ln for ln in text.splitlines() if "forward-backward gaps" in ln]
+    assert line == ["    largest forward-backward gaps: phases.0.cell.a 14.1σ "
+                    "at p2 (cold/warm_staged) (series.direction_gaps)"], text
+    row = [ln for ln in series.summary(deliverable="series").splitlines()
+           if "ordering artefact" in ln]
+    assert row == ["    ordering artefact: measured both ways, largest gap "
+                   "phases.0.cell.a 14.1σ at p2 (series.direction_gaps)"]
 
 
-def test_a_quarantined_pattern_neither_references_nor_fires():
-    path = "phases.0.lor_strain"
-    assert _width_growth_diagnostics(_width_series(
-        path, [0.02, 0.5, 0.021], [1e-3] * 3, [1.0, 9.0, 1.0],
-        diverged={1})) == []
-    # and a diverged *first* pattern is no reference: p1 is, and p3 fires
-    (d,) = _width_growth_diagnostics(_width_series(
-        path, [0.001, 0.02, 0.03, 0.08], [1e-4, 1e-3, 1e-3, 1e-3],
-        [0.5, 1.0, 1.2, 2.0], diverged={0}))
-    assert "from p1 to p3" in d.message
+def test_a_one_way_or_old_series_has_no_gaps_rather_than_an_empty_list():
+    """``None`` is "not compared" and ``[]`` is "compared, nothing to size";
+    a document written before the field reads ``None`` and keeps its
+    removed verdicts as written."""
+    one_way = _synthetic_series("phases.0.cell.a", [4.156, 4.157], [1e-4] * 2)
+    assert one_way.direction_gaps is None
+    assert "forward-backward" not in one_way.summary()
+
+    stored = _gapped_pair().model_dump(mode="json")
+    del stored["direction_gaps"]
+    stored["diagnostics"] = [{"level": "warning", "code": "SEQUENTIAL_PATH_DEPENDENT",
+                              "message": "phases.0.cell.a: 14.1σ at p2",
+                              "where": ["phases.0.cell.a"]}]
+    old = SeriesResult.model_validate(stored)
+    assert old.direction_gaps is None
+    row = [ln for ln in old.summary(deliverable="series").splitlines()
+           if "ordering artefact" in ln]
+    assert row == ["    ordering artefact: measured both ways, before "
+                   "SeriesResult.direction_gaps; 1 parameter(s) past the "
+                   "removed 3σ test"]
 
 
-def test_a_pattern_above_the_rwp_fence_is_still_read():
-    """WP-1465's handover asked for such a pattern to join the quarantine skip.
-    Declined, measured: every soaked pattern of the chain below is over the
-    fence, since a phase standing in for a missing one is what lifts it there,
-    so the skip would leave the finding nothing to fire on (WP-1469)."""
-    series = _width_series("phases.0.lor_strain", _GROWING, [1e-3] * 5,
-                           _WORSENING)
-    for entry in series.entries[1:]:
-        entry.rwp_fence = 0.0125
-    assert [e.above_fence for e in series.entries][2:] == [True] * 3
-    (d,) = _width_growth_diagnostics(series)
-    assert "from p0 to p2" in d.message
-
-
-def test_widths_tied_to_one_column_share_one_finding():
-    """``tie_equal("phases.*.lor_strain")`` makes two paths one trajectory; a
-    finding each would say one fact twice (the code review's catch)."""
-    one = _width_series("phases.0.lor_strain", _GROWING, [1e-3] * 5, _WORSENING)
-    for entry in one.entries:
-        (row,) = entry.parameters
-        entry.parameters.append(row.model_copy(
-            update={"path": "phases.1.lor_strain"}))
-    (d,) = _width_growth_diagnostics(one)
-    assert d.where == ["phases.0.lor_strain", "phases.1.lor_strain"]
-
-
-def test_a_path_that_is_not_a_phase_width_is_never_judged():
-    """The instrument's own widths and a Stephens block are not screened (the
-    constant's docstring says why)."""
-    for path in ("instrument.profile.y", "phases.0.microstrain.dof.0",
-                 "phases.0.cell.a"):
-        assert _width_growth_diagnostics(_width_series(
-            path, _GROWING, [1e-3] * 5, _WORSENING)) == []
-
-
-SOAK_WAVELENGTH = 0.4139
-SOAK_BKG = [3000.0, -400.0, 100.0]
-SOAK_SCALE = 1e-3
-#: phase B's fraction along the series: the issue's first five patterns
-SOAK_FRACTIONS = [0.0, 0.05, 0.10, 0.15, 0.20]
-
-
-def _soak_instrument(background):
-    ins = rx.Instrument.debye_scherrer(wavelength=SOAK_WAVELENGTH)
-    ins.profile.w.value = 4e-3
-    ins.background = background
-    return ins
-
-
-def _soak_pattern(fb: float, *, seed: int, strain: float = 0.02) -> rx.PatternData:
-    """Issue #451's synthetic: phase B, the LaB6 model with its cell 0.4 %
-    larger, at weight fraction ``fb`` beside phase A, both at ``strain``."""
-    structure = make_lab6()
-    b = structure.phases[0].model_copy(deep=True)
-    b.name = "LaB6_expanded"
-    for name in "abc":
-        getattr(b.cell, name).value = A0 * 1.004
-    structure.phases[0].scale.value = SOAK_SCALE * (1 - fb)
-    b.scale.value = SOAK_SCALE * fb
-    for phase in (structure.phases[0], b):
-        phase.lor_strain.value = strain
-        for atom in phase.atoms:
-            atom.biso.value = 0.4
-    structure.phases.append(b)
-    ins = _soak_instrument(BackgroundChebyshev(
-        coefficients=[Parameter(value=v) for v in SOAK_BKG]))
-    tt = np.arange(3.0, 30.0, 0.01)
-    blank = rx.PatternData(two_theta=tt.tolist(),
-                           intensity=np.zeros_like(tt).tolist())
-    model = compile_model(structure, ins, blank, mode="rietveld")
-    table = ParameterTable(structure, ins)
-    y = model.evaluate(table.decode(table.x0()))
-    y = np.random.default_rng(seed).poisson(np.maximum(y, 1.0)).astype(float)
-    return rx.PatternData(two_theta=model.tt.tolist(), intensity=y.tolist())
-
-
-def _soak_models(two_phase: bool):
-    structure = make_lab6()
-    structure.phases[0].scale.value = SOAK_SCALE
-    structure.phases[0].lor_strain.value = 0.03
-    if two_phase:
-        b = structure.phases[0].model_copy(deep=True)
-        b.name = "B"
-        for name in "abc":
-            getattr(b.cell, name).value = A0 * 1.004
-        b.scale.value = SOAK_SCALE * 0.3
-        structure.phases.append(b)
-    ins = _soak_instrument(BackgroundChebyshev.with_terms(13))
-    ins.background.coefficients[0].value = 2500.0
-    return structure, ins
-
-
-_SOAK_PLAN = staged.RefinementPlan(stages=[
-    staged.Stage("bkg", ["instrument.background.*"]),
-    staged.Stage("cell", ["phases.*.cell.*"]),
-    staged.Stage("width", ["phases.*.lor_strain"]),
-])
-
-
-def _soak_pngs(runner, stem):
+def test_the_trajectory_plot_quotes_the_largest_gap_as_a_number():
+    pytest.importorskip("matplotlib")
     from pathlib import Path
 
-    from rietx.viz.plots import plot_result
-
+    series = _gapped_pair()
+    series.x_label = "pattern"
+    for k, e in enumerate(series.entries):
+        e.x = float(k)
     out = Path(__file__).parent / "output"
     out.mkdir(exist_ok=True)
-    for k, result in enumerate(runner.results_):
-        plot_result(result, path=str(out / f"{stem}_p{k}.png"))
-        plot_result(result, path=str(out / f"{stem}_p{k}_zoom.png"),
-                    two_theta_range=(20.0, 30.0))
+    fig = series.plot("phases.0.cell.a", path=str(out / "wp2003_direction_gap.png"))
+    title = fig.axes[0].get_title(loc="left")
+    assert title == "phases.0.cell.a  [largest forward-backward gap 14.1σ]"
+    one_way = _synthetic_series("phases.0.cell.a", [4.156, 4.157], [1e-4] * 2)
+    for k, e in enumerate(one_way.entries):
+        e.x = float(k)
+    assert one_way.plot("phases.0.cell.a").axes[0].get_title(loc="left") == (
+        "phases.0.cell.a")
 
 
-def test_a_phase_standing_in_for_a_missing_one_is_named_from_its_onset():
-    """Issue #451's synthetic as a chain: a one-phase model over a specimen
-    growing a second phase 0.4 % larger.  The width takes the second phase
-    (measured 2.3×, 3.65×, 5.15×, 6.8× the first pattern's over the soaked
-    four, GoF 1.9×, 3.1×, 4.2×, 5.1×) and nothing per-pattern says so.  The
-    finding names the width at fB = 0.10, the first pattern past both
-    thresholds, and the two-phase control names nothing."""
-    patterns = [_soak_pattern(fb, seed=100 + k)
-                for k, fb in enumerate(SOAK_FRACTIONS)]
-    labels = [f"fB={fb:.2f}" for fb in SOAK_FRACTIONS]
+# --------------------------------------------------------------------------- #
+# The kept attempt's order (WP-2003, C2 q2 and q3)
+# --------------------------------------------------------------------------- #
 
-    one = SequentialRefinement(*_soak_models(two_phase=False))
-    soaked = one.fit(patterns, labels=labels, mode="pawley", plan=_SOAK_PLAN)
-    found = [d for d in soaked.diagnostics
-             if d.code == "SEQUENTIAL_WIDTH_GROWTH"]
-    assert [d.where for d in found] == [["phases.0.lor_strain"]]
-    assert "from fB=0.00 to fB=0.10" in found[0].message
-    assert found[0].value > 3.0
-    # nothing warning-level fires on the soaked patterns themselves
-    for entry in soaked.entries:
-        assert not [d for d in entry.diagnostics
-                    if d.level in ("warning", "error")], entry.label
+def _attempt(rwp: float, cost: float, *, status: str = "converged",
+             sigma=(1.0, 1.0, 2.0), mode: str = "rietveld", restraints=None):
+    """``_fake_result`` with a last stage's cost and the result's σ."""
+    from rietx.schemas.results import StageResult
 
-    two = SequentialRefinement(*_soak_models(two_phase=True))
-    control = two.fit(patterns, labels=labels, mode="pawley", plan=_SOAK_PLAN)
-    assert not [d for d in control.diagnostics
-                if d.code == "SEQUENTIAL_WIDTH_GROWTH"]
-
-    _soak_pngs(one, "wp1465_soak_one_phase")
-    _soak_pngs(two, "wp1465_soak_two_phase")
+    result = _fake_result(rwp, status=status)
+    result.mode = mode
+    result.sigma = list(sigma)
+    result.stages = [StageResult(name="closing", status=status, n_iterations=4,
+                                 cost_initial=2 * cost, cost_final=cost)]
+    result.restraints = restraints
+    return result
 
 
-def test_a_width_that_grows_for_real_is_not_named():
-    """The clean series the suite had none of: one phase, a correct model,
-    and a strain that grows 5× along the series.  The width passes the
-    factor and GoF stays flat, so the finding stays silent — the
-    "microstrain evolves" rule the skill keeps."""
-    strains = [0.02, 0.04, 0.06, 0.08, 0.10]
-    patterns = [_soak_pattern(0.0, seed=200 + k, strain=s)
-                for k, s in enumerate(strains)]
-    runner = SequentialRefinement(*_soak_models(two_phase=False))
-    series = runner.fit(patterns, mode="pawley", plan=_SOAK_PLAN)
-    _, value, _ = series.trajectory("phases.0.lor_strain").arrays()
-    assert value[-1] / value[0] > 4.0          # the width half is met
-    gof = [e.statistics.gof for e in series.entries]
-    assert max(gof) / gof[0] < 1.2, gof        # the misfit half is not
-    assert not [d for d in series.diagnostics
-                if d.code == "SEQUENTIAL_WIDTH_GROWTH"]
-    _soak_pngs(runner, "wp1465_real_growth")
+def test_a_diverged_attempt_loses_to_a_truncated_finite_one():
+    """C2 q2, ruled 2026-11-03: rejected is asked before truncated.
+
+    Asked the other way round, a diverged ``warm_staged`` rung that ran to
+    completion beat a first rung the bound cut, and the pattern was
+    quarantined with a usable fit discarded.
+    """
+    from rietx.sequential import _prefer
+
+    cut = _fake_result(0.12, status="max_iter")
+    diverged = _fake_result(0.05, status="diverged")
+    assert _prefer(diverged, False, cut, True) is False
+    assert _prefer(cut, True, diverged, False) is True
+    # an error-level code is rejected the same way (C2 q5)
+    flagged = _fake_result(0.05)
+    flagged.diagnostics = [Diagnostic(level="error", code="MODEL_FAR_FROM_DATA",
+                                      message="far")]
+    assert _prefer(cut, True, flagged, False) is True
+
+
+def test_the_full_cost_ranks_two_attempts_of_one_objective():
+    """C2 q3: the lower S wins where Rwp would pick the other attempt.
+
+    Rwp sees the data rows alone, and S adds the penalty and restraint rows
+    the solver minimised beside them.  So the two disagree only where such
+    rows exist, which these numbers stand in for.
+    """
+    from rietx.sequential import _better, _prefer
+
+    low_s = _attempt(rwp=0.101, cost=50.0)
+    low_rwp = _attempt(rwp=0.100, cost=51.0)
+    assert _better(low_s, low_rwp) is True
+    assert _better(low_rwp, low_s) is False
+    # max_iter ties converged and the cost decides
+    assert _prefer(_attempt(0.101, 50.0, status="max_iter"), False,
+                   low_rwp, False) is True
+
+
+@pytest.mark.parametrize("change", ["sigma", "pawley", "restraints", "no_curves"])
+def test_two_attempts_of_different_objectives_fall_back_to_rwp(change):
+    """S compares nothing across two objectives, so Rwp decides there."""
+    from rietx.schemas.results import RestraintReport
+    from rietx.sequential import _better, _same_objective
+
+    low_s = _attempt(rwp=0.101, cost=50.0)
+    low_rwp = _attempt(rwp=0.100, cost=51.0)
+    assert _same_objective(low_s, low_rwp)
+    if change == "sigma":
+        # a measured background widens σ by its own scale at compile
+        low_s.sigma = [1.0, 1.0, 2.5]
+    elif change == "pawley":
+        low_s.mode = low_rwp.mode = "pawley"
+    elif change == "restraints":
+        # the collapsed warm rung runs its restraints at c_w = 1
+        low_s.restraints = RestraintReport(rows=[], restraint_chi2=0.0,
+                                           n_restraints=2, weight_scale=1.0)
+        low_rwp.restraints = RestraintReport(rows=[], restraint_chi2=0.0,
+                                             n_restraints=2, weight_scale=0.5)
+    else:
+        low_s.sigma = []
+    assert not _same_objective(low_s, low_rwp)
+    assert _better(low_s, low_rwp) is False
+    assert _better(low_rwp, low_s) is True

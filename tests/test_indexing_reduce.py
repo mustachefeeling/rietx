@@ -19,7 +19,7 @@ import sys
 
 import numpy as np
 import pytest
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
 from rietx.crystallography.lattice import cell_volume
@@ -257,6 +257,43 @@ def test_the_spglib_fallbacks_survive_a_process_that_imported_spgrep():
     assert done.stdout.strip().endswith("OK")
 
 
+#: A candidate whose cell esd is NaN reached ``bravais_screen`` from the
+#: consensus on a synthetic hR pattern with three impurity lines, and the floor
+#: ``max(esd, 1e-6)`` let the NaN through, since ``max(nan, x)`` is nan.
+#: spglib 2.8 answers ``symprec=nan`` with a segmentation fault, so the probe
+#: runs in its own process: a regression fails this test instead of killing the
+#: worker that runs it.
+_NAN_ESD_PROBE = """
+import numpy as np
+from rietx.indexing.consensus import bravais_opinion
+from rietx.indexing.reduce import bravais_screen
+
+cell = (4.0, 4.0, 4.0, 90.0, 90.0, 90.0)
+for esd in (np.array([np.nan, 1e-3, 1e-3, 0.0, 0.0, 0.0]), float("inf")):
+    try:
+        bravais_screen(cell, cell_esd=esd)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"no refusal for cell_esd={esd!r}")
+    assert bravais_opinion(cell, "P", cell_esd=esd) is None
+print("OK")
+"""
+
+
+def test_a_non_finite_cell_esd_is_refused_before_spglib():
+    """A NaN or infinite esd is refused before it becomes spglib's ``symprec``.
+
+    ``bravais_opinion`` already declines a screen that raises, so the refusal
+    turns a crash of the whole indexing run into a candidate with no Bravais
+    opinion.
+    """
+    done = subprocess.run([sys.executable, "-c", _NAN_ESD_PROBE],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+    assert done.stdout.strip().endswith("OK")
+
+
 # ----------------------------------------------------------------------
 # Dedup
 # ----------------------------------------------------------------------
@@ -266,6 +303,38 @@ def test_same_lattice_sees_through_a_setting_change():
     equal, chi2 = same_lattice(af_from_cell(cell), af_from_cell(other))
     assert equal
     assert np.isnan(chi2)          # the covariance-free fallback ran
+
+
+def test_symmetry_zero_components_at_rounding_level_do_not_split_a_lattice():
+    """A monoclinic reduced D, E is zero; M·G·Mᵀ returns it as ~1e-18 noise of
+    either sign (WP-2035), which a purely relative test calls a difference —
+    the two settings of one prior lattice then dedup apart on some platforms
+    (CI, Linux, py3.11 and 3.14: ``test_two_settings_of_one_prior_lattice``)."""
+    red = np.array([1.9720631506620304e-02, 1.2753091867002138e-02,
+                    3.7144002961060477e-03, -9.0e-19, -1.12e-18,
+                    2.1241323203985479e-03])
+    noisy = red.copy()
+    noisy[3], noisy[4] = 4e-19, 2e-19
+    assert equal_reduced(red, noisy)[0]
+    # a real difference in the same slots still separates
+    real = red.copy()
+    real[3] = 1e-4
+    assert not equal_reduced(red, real)[0]
+
+
+def test_boundary_path_floors_symmetry_zero_noise_like_the_as_given_path():
+    """`_equal_across_boundaries` compares a monoclinic image's D, F against
+    each other too: noise of either sign at rounding level, with no floor,
+    splits the pair there as it did in `_equal_as_given` (WP-2035, Yue's
+    round 2 on #1136)."""
+    from rietx.indexing.reduce import _equal_across_boundaries
+    red = np.array(reduced_af(af_from_cell((6.0, 9.0, 5.5, 90.0, 91.0, 90.0))))
+    a, b = red.copy(), red.copy()
+    a[[3, 5]] = [3.0e-17, 1.1e-19]
+    b[[3, 5]] = [-4.0e-17, 7.4e-17 / 3]
+    assert _equal_across_boundaries(a, b, None, None) is not None
+    b[3] = 1e-4                      # a real difference in the slot still separates
+    assert _equal_across_boundaries(a, b, None, None) is None
 
 
 def test_same_lattice_separates_genuinely_different_cells():
@@ -297,6 +366,9 @@ def test_cell_equality_respects_the_measured_precision():
 @settings(max_examples=60, deadline=None,
           suppress_health_check=[HealthCheck.filter_too_much])
 @given(lengths, lengths, lengths, angles, angles, angles)
+# issue #797 (and #843, the same cell): gemmi's reduction gave η the sign of
+# the ε-sized value it treats as zero, so the reduced cell sat 1.2e-5 off T·af
+@example(3.0, 11.0, 14.197202585325392, 65.0, 65.0, 65.0)
 def test_the_reduction_map_takes_a_to_f_where_the_reduction_does(a, b, c, al,
                                                                   be, ga):
     """WP-1518: T·af is the reduced A..F, so T·cov·Tᵀ is its covariance.
@@ -323,15 +395,286 @@ def test_the_reduction_map_takes_a_to_f_where_the_reduction_does(a, b, c, al,
     (10.1736, 10.1736, 7.2114, 90.0, 89.99999996617657, 90.0),
     (4.9378, 3.3955, 4.4419, 90.0, 89.99999877161947, 90.0),
     (11.2545, 7.4719, 8.663, 90.0, 89.99999996944449, 89.99998580312608),
+    (3.0, 11.0, 14.197202585325392, 65.0, 65.0, 65.0),           # issue #797
 ])
-def test_the_map_carries_a_sign_the_reduction_snapped(cell):
-    """Within ε of 90° gemmi flips a near-zero D, E or F's sign and the triplet
-    does not say so.  Hypothesis's generic cells never land there, and without
-    the flip these four disagreed with red by 1.7e-9 to 6.6e-7 of its scale."""
+def test_the_map_needs_no_sign_the_reduction_chose(cell):
+    """Within ε gemmi gives a near-zero ξ, η or ζ either sign and the triplet
+    does not say so.  Hypothesis's generic cells never land there.  Unmapped,
+    the first four disagreed with red by 1.7e-9 to 6.6e-7 of its scale; a row
+    flip of T then hid the sign and left the metric one ε away (the fifth,
+    1.2e-5).  Since WP-1923 the reduced cell is the exact image, so the
+    triplet's map alone takes af to red."""
     af = af_from_cell(cell)
     red, t = reduction(af)
     mapped = af if t is None else t @ af
     assert np.allclose(mapped, red, rtol=0.0, atol=1e-14 * np.max(np.abs(red)))
+
+
+@pytest.mark.parametrize("centring", ["P", "C", "I", "F", "R"])
+@settings(max_examples=40, deadline=None,
+          suppress_health_check=[HealthCheck.filter_too_much])
+@given(lengths, lengths, lengths, angles, angles, angles)
+@example(3.0, 11.0, 14.197202585325392, 65.0, 65.0, 65.0)           # #797
+@example(3.4481, 3.4481, 7.9668, 90.0, 89.9999997, 90.0)
+@example(3.2, 16.0, 23.602486327493914, 81.0, 66.0, 65.0)           # WP-2035
+@example(3.0, 4.0, 5.0, 89.99999, 70.0, 80.0)                       # WP-2035
+def test_the_reduced_cell_is_the_exact_image_of_its_input(centring, a, b, c,
+                                                          al, be, ga):
+    """WP-1923: M·G·Mᵀ of the input under the recorded change of basis *is*
+    the reduced metric, and it meets the Niggli conditions at the reduction's
+    own ε.  Not ``is_niggli``: that predicate tests the normalisation without
+    ε, and it fails gemmi's own output on fp ties (``ReducedCell``'s note).
+
+    WP-2035's cell (found by WP-1930) left gemmi's vector with every sign
+    agreeing and ξ 2|η| off the image, G₂₃ at 1.1e-7 of max|G| on F and
+    5.4e-8 on C, so a check of the signs alone kept it.  The primitive cell
+    one angle 1e-5° from a right angle does the same through ξ (2.9e-7 on
+    P): hypothesis's angles almost never land within ε of 90°."""
+    cell = (a, b, c, al, be, ga)
+    assume(_valid(cell))
+    _assert_exact_image(cell, centring)
+
+
+def _assert_exact_image(cell, centring):
+    import gemmi
+
+    from rietx.crystallography.lattice import direct_metric_tensor
+    from rietx.indexing.reduce import NIGGLI_EPS_RELATIVE, _basis_change
+
+    r = reduce_cell(cell, centring)
+    m = _basis_change(r.change_of_basis)
+    image = m @ np.asarray(direct_metric_tensor(*cell)) @ m.T
+    got = np.asarray(direct_metric_tensor(*r.cell))
+    assert np.allclose(got, image, rtol=0.0, atol=1e-12 * np.max(np.abs(image)))
+    eps = NIGGLI_EPS_RELATIVE * gemmi.UnitCell(*cell).volume ** (1.0 / 3.0)
+    assert _niggli_violation(got, eps) <= 0.0
+
+
+def _niggli_violation(g, eps):
+    """By how much the metric ``g`` breaks a Niggli condition at ``eps``; at
+    most 0 when it breaks none.
+
+    The conditions are Gruber (1973), *Acta Cryst.* A29, 433, eq. (3) (the
+    normalisation) and Křivý & Gruber (1976), *Acta Cryst.* A32, 297, steps
+    5-8, each with ε placed as gemmi places it (Grosse-Kunstleve, Sauter &
+    Adams 2004, *Acta Cryst.* A60, 1).  Issue #1252: the property once
+    compared the cell with gemmi's own reduced G6 vector to within ε, but that
+    vector is not the image of anything.  ``normalize`` sets the sign of a
+    parameter within ε of zero and records no change of basis for it, and the
+    later steps carry the error, so the vector drifts from the image under
+    its own recorded basis by up to 1.65 ε (P) and 1.99 ε (I) on cells one
+    angle within 1e-5° of 90°.  These conditions ask what the reference was
+    meant to ask, whether the cell is reduced, without that drift.
+    """
+    A, B, C = g[0, 0], g[1, 1], g[2, 2]
+    xi, eta, zeta = 2 * g[1, 2], 2 * g[0, 2], 2 * g[0, 1]
+    s = A + B + xi + eta + zeta
+    v = [A - B - eps, B - C - eps,
+         # every sign alike within ε: all ≥ −ε (type I) or all ≤ ε (type II)
+         min(max(-xi, -eta, -zeta), max(xi, eta, zeta)) - eps,
+         abs(xi) - B - eps, abs(eta) - A - eps, abs(zeta) - A - eps, -s - eps,
+         # a special condition breaks when both of its halves hold
+         min(xi - B + eps, zeta - 2 * eta - eps), min(-xi - B + eps, -zeta - eps),
+         min(eta - A + eps, zeta - 2 * xi - eps), min(-eta - A + eps, -zeta - eps),
+         min(zeta - A + eps, eta - 2 * xi - eps), min(-zeta - A + eps, -eta - eps),
+         min(eps - s, 2 * (A + eta) + zeta - eps)]
+    if abs(A - B) <= eps:
+        v.append(abs(xi) - abs(eta) - eps)
+    if abs(B - C) <= eps:
+        v.append(abs(eta) - abs(zeta) - eps)
+    return max(v)
+
+
+_NEAR_RIGHT = st.one_of(
+    st.just((0.0, 1.0)),                     # exactly 90°: the metric's zero entries
+    st.tuples(st.floats(min_value=1e-7, max_value=1e-5),
+              st.sampled_from([-1.0, 1.0])))
+
+
+@pytest.mark.parametrize("centring", ["P", "C", "I", "F", "R"])
+@settings(max_examples=40, deadline=None,
+          suppress_health_check=[HealthCheck.filter_too_much])
+@given(lengths, lengths, lengths, angles, angles, angles,
+       st.integers(0, 2), _NEAR_RIGHT)
+@example(3.0, 4.0, 5.0, 90.0, 100.0, 90.0, 0, (0.0, 1.0))   # monoclinic: two exact 90°
+# issue #1252: gemmi's ε-vector sat 1.65 ε (P), 1.14 ε (P) and 1.05 ε (P, where
+# gemmi at ε = 1e-12 picks another setting) from the reduced cell
+@example(3.0, 3.0, 21.0, 65.0, 65.0, 65.0, 0, (1e-5, -1.0))
+@example(3.0, 3.0, 21.0, 65.0, 65.0, 65.0, 0, (6.90495131727726e-06, -1.0))
+@example(21.0, 3.0, 3.0, 65.0, 65.0, 111.0, 0, (1e-5, 1.0))
+@example(14.493029429286063, 12.642787865540104, 19.232480172270797,  # 1.99 ε (I)
+         102.37322057598564, 74.00551499794184, 65.0, 2, (1.54173736e-06, 1.0))
+def test_the_exact_image_holds_with_one_angle_within_epsilon_of_90(
+        centring, a, b, c, al, be, ga, which, offset):
+    """WP-2035's sweep: one angle 1e-7–1e-5° either side of 90° (or exactly
+    90°, where a metric zero carries rounding noise of either sign) puts a
+    Niggli parameter within the reduction's ε of zero, where gemmi's
+    ``normalize`` and Křivý–Gruber steps disagree on a sign.  On ``main``'s
+    sign-gated path about 30 % of such P cells left the exact image.  Such a
+    cell is also where gemmi's own reduced vector leaves the image by more
+    than ε, which is why the reduction is judged by its conditions
+    (:func:`_niggli_violation`)."""
+    angs = [al, be, ga]
+    angs[which] = 90.0 + offset[1] * offset[0]
+    cell = (a, b, c, *angs)
+    assume(_valid(cell))
+    _assert_exact_image(cell, centring)
+
+
+_SETTING_STEPS = st.sampled_from([(1, 0, 0, 1), (1, 0, 1, 1), (1, 0, -2, 1),
+                                   (1, 2, 0, 1), (1, -2, 1, -1), (-1, 0, 0, 1),
+                                   (1, 0, 3, 1), (3, -4, 2, -3)])
+
+
+@pytest.mark.parametrize("centring", ["P", "C"])
+@settings(max_examples=40, deadline=None,
+          suppress_health_check=[HealthCheck.filter_too_much])
+@given(lengths, lengths, lengths, st.floats(min_value=90.5, max_value=125.0),
+       _SETTING_STEPS, st.booleans())
+@example(4.541, 4.884, 10.198, 98.22, (-1, 0, 0, 1), False)      # issue #779
+def test_a_monoclinic_cell_is_re_set_to_the_conventional_setting(
+        centring, a, b, c, beta, step, swap):
+    """WP-1923: whatever (a, c) basis an engine arrived at, the re-set lands
+    on b unique, β obtuse, a and c the shortest translations normal to b,
+    and on the cell spglib's ``std_lattice`` standardises the lattice to."""
+    from rietx.indexing.qspace import cell_from_af
+    from rietx.indexing.reduce import af_map, conventional_setting
+
+    truth = (a, b, c, 90.0, beta, 90.0)
+    assume(_valid(truth))
+    p, q, r, s_ = step
+    if centring == "C" and q % 2:
+        q += 1
+    assume(p * s_ - q * r in (1, -1))
+    rows = [(p, 0, q), (0, p * s_ - q * r, 0), (r, 0, s_)]
+    if swap and centring == "P":
+        rows = [rows[2], (0, -rows[1][1], 0), rows[0]]
+    engine_af = af_map(rows) @ af_from_cell(truth)
+    engine_cell = cell_from_af(engine_af)
+    assume(min(engine_cell[:3]) > 1.0 and max(engine_cell[:3]) < 200.0)
+
+    change = conventional_setting(engine_af, "monoclinic", centring)
+    got = engine_cell if change is None else cell_from_af(
+        af_map(change) @ engine_af)
+    if change is not None:
+        m = np.asarray(change)
+        assert round(np.linalg.det(m)) == 1
+        if centring == "C":
+            assert m[0, 2] % 2 == 0 and m[0, 0] % 2 == 1   # (a+b)/2 survives
+    assert got[3] == pytest.approx(90.0, abs=1e-9)
+    assert got[5] == pytest.approx(90.0, abs=1e-9)
+    assert got[4] >= 90.0 - 1e-9
+    if centring == "P":
+        assert got[0] <= got[2] + 1e-9
+        assert got[4] <= 120.0 + 1e-9               # a Gauss-reduced pair
+
+    lat = lattice_vectors(truth)
+    if centring == "C":                              # spglib reads a P basis
+        lat = np.array([(lat[0] - lat[1]) / 2, (lat[0] + lat[1]) / 2, lat[2]])
+    std, _, symbol = conventional_cell(cell_from_vectors(lat), symprec=1e-5)
+    assume(symbol in ("P2/m", "C2/m"))               # not a higher lattice
+    assert got == pytest.approx(std, rel=1e-7, abs=1e-6)
+
+
+@pytest.mark.parametrize("centring", ["P", "C"])
+@pytest.mark.parametrize("cell", [
+    (4.541, 4.884, 10.198, 90.0, 90.0, 90.0),       # a right angle's rounding
+    (10.8253, 22.1482, 10.8253, 90.0, 90.0, 90.0),  # and an a = c tie
+])
+def test_rounding_is_not_a_setting_to_re_set(centring, cell):
+    """A right angle or a tie reached through a change of basis is re-set to
+    the identity on the second pass, never flipped on its last bit."""
+    from rietx.indexing.reduce import af_map, conventional_setting
+
+    rows = [(0, 0, 1), (0, -1, 0), (1, 0, 4)] if centring == "P" \
+        else [(1, 0, -6), (0, -1, 0), (0, 0, 1)]
+    engine_af = af_map(rows) @ af_from_cell(cell)
+    change = conventional_setting(engine_af, "monoclinic", centring)
+    af = engine_af if change is None else af_map(change) @ engine_af
+    assert conventional_setting(af, "monoclinic", centring) is None
+
+
+@pytest.mark.parametrize("a, b, c, beta", [
+    (12.3, 6.1, 9.5, 115.0),        # #1258's monoclinic list, a > c
+    (10.2, 3.9, 7.4, 104.0),        # its control
+    (4.541, 4.884, 10.198, 98.22),
+])
+def test_a_monoclinic_a_cell_is_re_set_to_the_c_cell_of_its_lattice(a, b, c, beta):
+    """WP-2066: a↔c turns the A description of a C lattice into C, and the
+    result is the conventional C cell, the one a C description of the same
+    lattice re-sets to."""
+    from rietx.indexing.qspace import cell_from_af
+    from rietx.indexing.reduce import af_map, conventional_setting
+
+    truth = af_from_cell((a, b, c, 90.0, beta, 90.0))
+    want_change = conventional_setting(truth, "monoclinic", "C")
+    want = truth if want_change is None else af_map(want_change) @ truth
+    a_cell = af_map(((0, 0, 1), (0, -1, 0), (1, 0, 0))) @ truth   # A setting
+    change = conventional_setting(a_cell, "monoclinic", "A")
+    m = np.asarray(change)
+    assert round(np.linalg.det(m)) == 1
+    got = af_map(change) @ a_cell
+    assert cell_from_af(got) == pytest.approx(cell_from_af(want), rel=1e-9)
+    assert conventional_setting(got, "monoclinic", "C") is None
+
+
+@pytest.mark.parametrize("letter, cell, want", [
+    ("A", (4.2, 5.9, 12.9), (5.9, 12.9, 4.2)),
+    ("A", (4.2, 12.9, 5.9), (5.9, 12.9, 4.2)),
+    ("B", (4.2, 5.9, 12.9), (4.2, 12.9, 5.9)),
+    ("B", (12.9, 5.9, 4.2), (4.2, 12.9, 5.9)),
+])
+def test_an_orthorhombic_a_or_b_cell_is_re_set_to_c(letter, cell, want):
+    """WP-2066: the centred face's axes become a and b, shorter first, and the
+    change stays right-handed; a C cell is left as found."""
+    from rietx.indexing.qspace import cell_from_af
+    from rietx.indexing.reduce import af_map, conventional_setting
+
+    af = af_from_cell((*cell, 90.0, 90.0, 90.0))
+    change = conventional_setting(af, "orthorhombic", letter)
+    assert round(np.linalg.det(np.asarray(change))) == 1
+    got = cell_from_af(af_map(change) @ af)
+    assert got == pytest.approx((*want, 90.0, 90.0, 90.0), rel=1e-12)
+    assert conventional_setting(af, "orthorhombic", "C") is None
+
+
+def test_a_metric_that_is_no_lattice_has_no_setting():
+    from rietx.indexing.reduce import conventional_setting
+
+    assert conventional_setting(np.full(6, np.nan), "monoclinic") is None
+    assert conventional_setting(np.array([0.05, 0.04, -0.01, 0.0, 0.001, 0.0]),
+                                "monoclinic") is None
+
+
+def test_a_re_set_carries_the_covariance_with_the_metric():
+    """The fit's esds come from the re-set covariance, not the engine's: a
+    sign flip of a and b leaves every esd alone, a c ← c + a step does not."""
+    from rietx.indexing.engines import conventional_fit
+    from rietx.indexing.qspace import CandidateFit, cell_esds, cell_from_af
+
+    def fit_of(cell):
+        af = af_from_cell(cell)
+        cov = np.diag((1e-5 * np.abs(af) + 1e-9) ** 2)
+        cov[0, 4] = cov[4, 0] = 0.3 * np.sqrt(cov[0, 0] * cov[4, 4])
+        return CandidateFit(af=af, cov_af=cov, cell=cell_from_af(af),
+                            cell_esd=cell_esds(af, cov), system="monoclinic",
+                            n_lines=20, chi2_red=1.0, residual_q=np.zeros(20))
+
+    acute = fit_of((4.541, 4.884, 10.198, 90.0, 81.78, 90.0))
+    new, change = conventional_fit(acute, "monoclinic", "P")
+    assert change == ((-1, 0, 0), (0, -1, 0), (0, 0, 1))
+    assert new.cell[4] == pytest.approx(98.22)
+    assert np.allclose(new.cell_esd, acute.cell_esd, rtol=1e-9)
+    assert np.allclose(new.af, af_from_cell(new.cell), rtol=1e-12)
+
+    long_c = fit_of((4.541, 4.884, 11.0, 90.0, 120.0, 90.0))
+    new, change = conventional_fit(long_c, "monoclinic", "P")
+    assert change == ((1, 0, 0), (0, 1, 0), (1, 0, 1))
+    assert not np.allclose(new.cell_esd, long_c.cell_esd, rtol=1e-3)
+    assert np.allclose(new.cell_esd, cell_esds(new.af, new.cov_af), rtol=0.0)
+
+    tetragonal = fit_of((4.0, 4.0, 9.0, 90.0, 90.0, 90.0))
+    assert conventional_fit(tetragonal, "tetragonal", "P") == (tetragonal, None)
 
 
 def _own_frame_covariance(af: np.ndarray, rel: float, slots) -> np.ndarray:
@@ -671,10 +1014,23 @@ def test_a_monoclinic_truths_phantom_supercells_are_never_supported():
             verdicts[verdict] += 1
             assert verdict != "supported", (name, child, ev.n_seen, ev.n_extra)
             if verdict == "undecided":
-                # power runs out only where chance fills most windows, and
-                # only for the smallest supercells, which add the fewest extras
-                assert ev.p0 > 0.5 and index == 2, (name, child, ev.p0)
-    assert verdicts["refuted"] >= 0.95 * sum(verdicts.values()), verdicts
+                # two ways in (thresholds 1.12, three bands): power runs out
+                # where chance fills most windows, only for the smallest
+                # supercells, which add the fewest extras; or the extras are
+                # seen above chance but not significantly, which a two-band
+                # rule called refuted and a non-significant test cannot
+                if ev.p_floor >= 0.01:
+                    assert ev.p0 > 0.5 and index == 2, (name, child, ev.p0)
+                else:
+                    assert ev.n_seen > ev.n_extra * ev.p0 and ev.p_value >= 0.01, \
+                        (name, child, ev.n_seen, ev.n_extra, ev.p0)
+    # these four sets x 55 cells, under the three bands (thresholds 1.12), measured
+    # 2026-10-14: 142 refuted, 78 undecided, 0 supported (Aa 21/34, Ba 40/15, E 46/9,
+    # F 35/20 refuted/undecided).  The two-band rule's 544 of 550 was all ten sets.
+    # The bar sits two under the count, so a fall toward half (110) is caught.
+    assert verdicts["refuted"] >= 140, verdicts
+    assert sum(verdicts.values()) == 220
+    assert verdicts["supported"] == 0
 
 
 def test_a_true_superstructures_extras_are_present():
@@ -761,7 +1117,13 @@ def test_the_uncancellable_extras_answer_without_the_class():
     assert by_default.n_seen == by_class.n_seen == 9
     assert all(h and k for h, k, _l in by_default.extra_hkl)   # off every zone
     assert by_default.verdict() == "supported"
-    assert by_lattice.verdict() == "refuted"
+    # asked of the whole lattice the true cell is not supported: it read
+    # *refuted* under the two-band rule and reads *undecided* under 1.12's
+    # three (its 9 seen of the lattice's extras sit above chance, not
+    # significantly), which is the right reading of a truth asked the wrong
+    # question
+    assert by_lattice.verdict() != "supported"
+    assert by_lattice.n_seen > by_lattice.n_extra * by_lattice.p0
 
 
 @pytest.mark.parametrize("cell, centring, index", [

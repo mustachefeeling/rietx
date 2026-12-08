@@ -65,6 +65,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import platform
 import re
 import select
 import subprocess
@@ -77,7 +78,42 @@ if _HOOKS not in sys.path:  # loose script here must not shadow a stdlib module
     sys.path.append(_HOOKS)
 import wp_claim  # noqa: E402  (sibling hook, not a package)
 
-VENV_FIX = 'uv venv --python 3.12 && uv pip install --python .venv/bin/python -e ".[dev]"'
+
+def host_arch() -> str:
+    """The hardware's architecture, which a translated process misreports.
+
+    ``platform.machine()`` answers for the running process, so a hook started
+    under Rosetta would call an arm64 Mac x86_64; the kernel's
+    ``hw.optional.arm64`` answers for the machine.
+    """
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["sysctl", "-n", "hw.optional.arm64"],
+                                 capture_output=True, encoding="utf-8", errors="replace", timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        if out.strip() == "1":
+            return "arm64"
+    return platform.machine()
+
+
+def python_request(host: str) -> str:
+    """The ``uv venv --python`` request that builds a native venv on *host*.
+
+    A bare ``3.12`` takes the newest *managed* 3.12 whatever its architecture.
+    One x86_64 interpreter installed for a wheel probe (WP-1940, 2026-10-11)
+    therefore made every later worktree venv on that arm64 Mac run under
+    Rosetta, where the bench cases ran 1.6-2.0x slower and took a different
+    evaluation path.  Naming the architecture on an arm64 Mac closes that.
+    """
+    if sys.platform == "darwin" and host == "arm64":
+        return "cpython-3.12-macos-aarch64-none"
+    return "3.12"
+
+
+HOST_ARCH = host_arch()
+VENV_FIX = (f'uv venv --python {python_request(HOST_ARCH)} '
+            '&& uv pip install --python .venv/bin/python -e ".[dev]"')
 REPAIR_HINT = "repair first (/wp-handover, repair mode)"
 SHARED_HINT = "one session per tree: EnterWorktree before editing (/wp-start step 3)"
 CLAIM_HINT = "pick another WP, or /wp-start step 2 to see the whole table"
@@ -85,8 +121,8 @@ CLAIM_HINT = "pick another WP, or /wp-start step 2 to see the whole table"
 # never from the tree, so its two keys in .git/config are the scan's one write.
 # The second half gives git its own conflict markers when the script declines
 # a merge, or when the checkout predates the script.  The check reads only
-# .git/config, because the /pr-review bench overrides the driver in its own
-# worktree config and the scan must not rewrite .git/config on every start there.
+# .git/config.  The /pr-review bench overrides the driver per command, with
+# `git -c`, so nothing it does ever makes the scan rewrite .git/config.
 MERGE_DRIVER = (
     "python3 .claude/hooks/wp_index.py --merge %O %A %B || git merge-file %A %O %B"
 )
@@ -120,7 +156,7 @@ class Finding(NamedTuple):
 def _git(root: Path, *args: str) -> Optional[str]:
     try:
         proc = subprocess.run(
-            ["git", *args], cwd=root, capture_output=True, text=True, timeout=10
+            ["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors="replace", timeout=10
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -193,7 +229,7 @@ class Session(NamedTuple):
 
 def _run(*args: str) -> Optional[str]:
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        proc = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.returncode == 0 else None
@@ -321,28 +357,76 @@ def venv_flag(root: Path) -> Optional[str]:
     for target in targets:
         try:
             if Path(target).resolve().is_relative_to(resolved_root):
-                return None
+                return arch_flag(venv, HOST_ARCH)
         except OSError:
             continue
     return f"venv resolves rietx to {targets[0]}, not this tree — fix: {VENV_FIX}"
 
 
+_MACHO_CPU = {0x01000007: "x86_64", 0x0100000C: "arm64"}
+
+
+def macho_arch(path: Path) -> Optional[str]:
+    """The CPU a thin 64-bit Mach-O binary is built for.
+
+    ``None`` for anything else, a universal binary included, since that one
+    runs natively on either machine.  Eight bytes of header answer it without
+    starting the interpreter, which a translated one makes slow.
+    """
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return None
+    if len(head) < 8 or head[:4] != b"\xcf\xfa\xed\xfe":  # MH_MAGIC_64, little-endian
+        return None
+    return _MACHO_CPU.get(int.from_bytes(head[4:8], "little"))
+
+
+def arch_flag(venv: Path, host: str) -> Optional[str]:
+    """Flag a venv whose interpreter runs translated on *host*.
+
+    The pointer check above cannot see this: a Rosetta venv imports the right
+    tree and passes every test, only slower and down a different evaluation
+    path, so every timing taken in it is wrong (``python_request``).
+    """
+    built = macho_arch((venv / "bin" / "python").resolve())
+    if built is None or built == host:
+        return None
+    return (f"venv runs {built} Python on this {host} machine, translated — fix: "
+            f"{VENV_FIX.replace('uv venv ', 'uv venv --clear ', 1)}")
+
+
 class Commit(NamedTuple):
     sha: str
     date: str  # YYYY-MM-DD, author date
-    wp: str  # four-digit WP number from the ``WP-NNNN:`` subject prefix
+    wp: str  # four-digit WP number from the ``WP-NNNN:`` subject prefix, else ""
     is_merge: bool
     files: tuple[str, ...]
 
 
-def wp_commits(root: Path, limit: int = 50) -> list[Commit]:
-    """The recent ``WP-NNNN:``-prefixed commits, newest first, with their files.
+# The handover scan reads the commits of the WINDOW_DAYS before HEAD's own
+# commit date.  It read the last 50 commits until 2026-10-10, when main took 88
+# commits in one day.  Two WPs whose logs were a day behind then sat 99 and 101
+# commits back, and the scan was quiet.  A window in days keeps its reach as
+# the commit rate grows.  It ends at HEAD rather than today so that a dormant
+# branch is scanned over its own last fortnight, and so are the test fixtures.
+WINDOW_DAYS = 14
 
-    One ``git log`` pass: a per-commit ``git show`` would be a subprocess per
-    commit, and this runs before every session.
+
+def window_commits(root: Path, days: int = WINDOW_DAYS) -> list[Commit]:
+    """Every commit of the ``days`` before HEAD's commit, newest first, with files.
+
+    One ``git log`` pass, because this runs before every session.  A merge
+    lists no files.
     """
+    head = _git(root, "log", "-1", "--format=%cs")
+    if head is None:
+        return []
+    since = dt.date.fromisoformat(head) - dt.timedelta(days=days)
     out = _git(
-        root, "log", f"-{limit}", "--name-only", "--format=%x00%H\t%as\t%P\t%s"
+        root, "log", f"--since={since.isoformat()}", "--name-only",
+        "--format=%x00%H\t%as\t%P\t%s",
     )
     commits: list[Commit] = []
     for chunk in (out or "").split("\x00")[1:]:
@@ -352,11 +436,16 @@ def wp_commits(root: Path, limit: int = 50) -> list[Commit]:
             continue
         sha, date, parents, subject = parts
         m = _WP_COMMIT_RE.match(subject)
-        if not m:
-            continue
         files = tuple(f for f in body.split("\n") if f.strip())
-        commits.append(Commit(sha, date, m.group(1), len(parents.split()) > 1, files))
+        commits.append(
+            Commit(sha, date, m.group(1) if m else "", len(parents.split()) > 1, files)
+        )
     return commits
+
+
+def wp_commits(root: Path, days: int = WINDOW_DAYS) -> list[Commit]:
+    """The window's ``WP-NNNN:``-prefixed commits, newest first."""
+    return [c for c in window_commits(root, days) if c.wp]
 
 
 def _is_ritual(commit: Commit) -> bool:
@@ -393,22 +482,29 @@ def wp_file_state(root: Path, wp: str) -> tuple[Optional[Path], Optional[str], O
     return matches[0], glyph, max(dates) if dates else None
 
 
-def handover_findings(root: Path, limit: int = 50) -> list[Finding]:
+def handover_findings(root: Path, days: int = WINDOW_DAYS) -> list[Finding]:
     """Every WP whose handover log is behind its commits, by either rule."""
-    commits = wp_commits(root, limit)
+    window = window_commits(root, days)
     newest_commit: dict[str, Commit] = {}
     newest_work: dict[str, Commit] = {}
-    for c in commits:  # newest first
+    for c in window:  # newest first
+        if not c.wp:
+            continue
         newest_commit.setdefault(c.wp, c)
         if not _is_ritual(c):
             newest_work.setdefault(c.wp, c)
-    # Position of each sha in the log, so "the WP file was touched at or after
-    # this commit" is a comparison rather than an ancestry walk.  A sha outside
-    # the window ranks as older than everything in it, which is the honest
-    # reading: the file has not been touched in the last ``limit`` commits.
-    log = (_git(root, "log", f"-{limit}", "--format=%H") or "").splitlines()
-    rank = {sha: i for i, sha in enumerate(log)}
-    OLDEST = len(log) + 1
+    # Position of each sha in the window, so "the WP file was touched at or
+    # after this commit" is a comparison rather than an ancestry walk.  A sha
+    # outside the window ranks as older than everything in it, which is the
+    # honest reading: the file has not been touched within the window.  The
+    # newest touch of each file comes off the same pass, because a
+    # ``git log -1 -- <file>`` per WP grows with the window.
+    rank = {c.sha: i for i, c in enumerate(window)}
+    OLDEST = len(window) + 1
+    last_touch: dict[str, str] = {}
+    for c in window:
+        for f in c.files:
+            last_touch.setdefault(f, c.sha)
 
     findings = []
     for wp, commit in sorted(newest_commit.items()):
@@ -420,7 +516,7 @@ def handover_findings(root: Path, limit: int = 50) -> list[Finding]:
         work = newest_work.get(wp)
         if work is not None:
             rel = path.relative_to(root).as_posix()
-            touched = _git(root, "log", "-1", "--format=%H", "--", rel) or ""
+            touched = last_touch.get(rel, "")
             if rank.get(touched, OLDEST) > rank.get(work.sha, OLDEST):
                 basis, commit = "order", work
         if basis is None:
@@ -533,7 +629,7 @@ def hook_cwd() -> Optional[Path]:
     try:
         if sys.stdin.isatty() or not select.select([sys.stdin], [], [], 0.2)[0]:
             return None
-        text = sys.stdin.read().strip()
+        text = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
         cwd = json.loads(text).get("cwd") if text else None
         return Path(cwd) if cwd else None
     except Exception:

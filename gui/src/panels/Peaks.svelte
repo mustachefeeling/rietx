@@ -12,8 +12,11 @@
    * **primary** view and the singleton a badge on it — `best_or_none()`
    * returning nothing is the *expected* first outcome on real lab data, so a
    * "here is your cell" happy path would look broken most of the time. And the
-   * Adopt button's enabled-ness is the **server's** `adopt` arm, never a local
-   * reading of `confidence`: the button and the route must be one answer.
+   * gate's pick is the **server's** `adopt` arm, never a local reading of
+   * `confidence`. Every row can be adopted (Yue's ruling B, 2026-11-08,
+   * WP-2124); a row the gate did not pick shows the arm's `why` under its
+   * grade, the sentence its history node records. What the search covered is said
+   * above the list whatever it found (WP-1042, WP-2130).
    */
   import { untrack } from "svelte";
 
@@ -28,11 +31,14 @@
     parsePriorCell,
     priorCellText,
     searchHelp,
+    setFormula,
+    textOrNull,
     type IndexingControls,
   } from "../lib/controls";
   import { labelFor, type HelpCorpus } from "../lib/help";
   import { clone } from "../lib/model";
   import {
+    absentText,
     caveatTone,
     cellText,
     collectTo,
@@ -44,6 +50,8 @@
     formatIntensity,
     formatPosition,
     intensityScale,
+    searchCoverage,
+    type AdoptVerdict,
     type Candidate,
     type PeaksPayload,
   } from "../lib/peaks";
@@ -265,16 +273,19 @@
   const screening = $derived(busy && run?.run?.kind === "extinction");
   const candidates = $derived<Candidate[]>(indexAnswer?.result?.candidates ?? []);
   const refuting = $derived<string[]>(indexAnswer?.refuting_caveats ?? []);
-  const verdicts = $derived<Array<{ allowed: boolean; why: string }>>(
-    indexAnswer?.adopt ?? []);
+  const verdicts = $derived<AdoptVerdict[]>(indexAnswer?.adopt ?? []);
   const columns = $derived(fomColumns(candidates));
-  const best = $derived(verdicts.findIndex((v) => v.allowed));
+  /** the Z column shows when the run read a formula: every candidate then
+   *  carries its formula units, and none does otherwise (WP-2030) */
+  const zColumn = $derived(indexAnswer?.result?.formula != null);
+  /** the gate's pick, a badge on one row of the list and never the list's
+   *  answer: every row can be adopted (Yue's ruling B, 2026-11-08) */
+  const best = $derived(verdicts.findIndex((v) => v.picked));
   const quality = $derived(indexAnswer?.result?.quality ?? null);
+  /** what the search tried and what it did not finish, said whatever it found
+   *  (WP-1042: a system not reached is said loudly, WP-2130) */
+  const coverage = $derived(searchCoverage(indexAnswer?.result));
   const screen = $derived(extinction?.result ?? null);
-  /** may the screened candidate be adopted?  The server's verdict, reused —
-   *  it decides whether a space-group chip is a button or a fact */
-  const screenAdoptable = $derived(
-    extinction !== null && Boolean(verdicts[extinction.candidate]?.allowed));
 
   /**
    * Selecting a candidate is one act with two effects (WP-1211): the detail row
@@ -362,11 +373,11 @@
 
 <section>
   <div class="controls">
-    <button onclick={pick} disabled={busy}
+    <button class="ghost" onclick={pick} disabled={busy}
       title="fit every detectable line; replaces the stored list, edits included">
       {rows.length ? "Re-pick peaks" : "Pick peaks"}
     </button>
-    <button onclick={startIndex} disabled={busy || !rows.length}
+    <button class="ghost" onclick={startIndex} disabled={busy || !rows.length}
       title="run every indexing engine on the usable lines; agreement is the confidence">
       Index
     </button>
@@ -507,6 +518,32 @@
               onchange={(ev) => setSearch("max_volume",
                 numOrNull((ev.currentTarget as HTMLInputElement).value))} />
           </label>
+          <!-- the specimen's formula sits beside the volume limits it would
+               set (WP-2030); a temperature without one is refused, so its
+               box waits for a formula -->
+          <label class="num">
+            <Help for={searchHelp(field("formula"))}>{field("formula").label}</Help>
+            <input type="text" spellcheck="false" disabled={busy}
+              placeholder="e.g. CuSO4·5H2O"
+              value={draft.formula ?? ""}
+              onchange={(ev) => {
+                setFormula(draft!,
+                  (ev.currentTarget as HTMLInputElement).value);
+                commit();
+              }} />
+          </label>
+          <label class="num">
+            <Help for={searchHelp(field("temperature"))}
+              >{field("temperature").label}</Help>
+            <input type="text" inputmode="decimal"
+              disabled={busy || draft.formula === null}
+              value={draft.temperature ?? ""}
+              onchange={(ev) => {
+                draft!.temperature =
+                  numOrNull((ev.currentTarget as HTMLInputElement).value);
+                commit();
+              }} />
+          </label>
         </div>
 
         <div class="row">
@@ -553,7 +590,7 @@
           <input class="add" type="text" disabled={busy}
             placeholder="a b c α β γ…" bind:value={priorText}
             onkeydown={(ev) => ev.key === "Enter" && addPriorCell()} />
-          <button disabled={busy || !priorText.trim()}
+          <button class="ghost" disabled={busy || !priorText.trim()}
             onclick={addPriorCell}>add</button>
         </div>
 
@@ -571,7 +608,7 @@
           <input class="add" type="text" disabled={busy}
             placeholder="e.g. R -3 c" bind:value={sgText}
             onkeydown={(ev) => ev.key === "Enter" && addPriorSg()} />
-          <button disabled={busy || !sgText.trim()}
+          <button class="ghost" disabled={busy || !sgText.trim()}
             onclick={addPriorSg}>add</button>
         </div>
       </div>
@@ -610,7 +647,7 @@ can rise when validation and ambiguity run, never fall">
       {peaks.n_usable} of {peaks.n_total} lines usable for indexing
       {#if peaks.source === "positions"}
         · <span class="chip warn"
-          ><Help for="peak_diagnostics:PEAK_SIGMA_ASSUMED">σ assumed</Help></span>
+          ><Help for="diagnostics:PEAK_SIGMA_ASSUMED">σ assumed</Help></span>
       {/if}
     </p>
 
@@ -629,7 +666,7 @@ can rise when validation and ambiguity run, never fall">
           {#each diagnostics as d (d.code + d.message)}
             <li class={d.level}>
               <span class="mono">
-                <Help for="peak_diagnostics:{d.code}">{d.code}</Help>
+                <Help for="diagnostics:{d.code}">{d.code}</Help>
               </span> {d.message}
             </li>
           {/each}
@@ -703,16 +740,31 @@ can rise when validation and ambiguity run, never fall">
 
   {#if indexAnswer}
     <h2>Indexing</h2>
+    <!-- What the search covered, above any answer: a run stopped at its
+         ceiling reads like a finished one unless this is said (WP-1042).
+         Shown whether or not there are candidates (WP-2130). -->
+    <div class="coverage">
+      <p class="muted">Searched: {coverage.searched.join(", ") || "none"}</p>
+      {#if coverage.incomplete.length}
+        <p class="warn">Search incomplete in {coverage.incomplete.join(", ")}:
+          a negative result there is not evidence.</p>
+      {/if}
+      <ul class="strip">
+        {#each indexAnswer.result?.diagnostics ?? [] as d (d.code + d.message)}
+          <li class={d.level}><span class="mono"><Help for="diagnostics:{d.code}">{d.code}</Help></span>
+            {d.message}
+            <!-- keyed by position: two `where` entries can be one string
+                 (INDEX_MULTIPLE_SOLUTIONS names each high cell by system,
+                 centring and volume to 0.1 Å³) -->
+            {#each d.where ?? [] as w, j (j)}<span class="where">{w}</span>{/each}</li>
+        {/each}
+      </ul>
+    </div>
     {#if !candidates.length}
       <p class="hint muted">
         No candidate cells.
         {#if quality?.abstained_reason}{quality.abstained_reason}{/if}
       </p>
-      <ul class="strip">
-        {#each indexAnswer.result?.diagnostics ?? [] as d (d.code + d.message)}
-          <li class={d.level}><span class="mono">{d.code}</span> {d.message}</li>
-        {/each}
-      </ul>
     {:else}
       {#if best < 0}
         <p class="hint muted" title="best_or_none() returned None — the expected
@@ -725,9 +777,11 @@ can rise when validation and ambiguity run, never fall">
           <thead>
             <tr>
               <th></th><th>cell</th><th>lattice</th>
+              {#if zColumn}<th><Help for="search_fields:formula">Z</Help></th>{/if}
               {#each columns as name (name)}<th>{name}</th>{/each}
-              <th>Rwp</th><th title="reflections predicted where the pattern has
-                no intensity — the oversized-cell detector">absent</th>
+              <th>Rwp</th><th title="lines predicted where the pattern has no
+                intensity, of the lines screened; 'in window' is the count the
+                predicted_but_absent caveat caps on — the oversized-cell detector">absent</th>
               <th>engines</th><th></th>
             </tr>
           </thead>
@@ -751,29 +805,36 @@ and this cell's predicted lines through the data"
                 <td class="cell">{cellText(c.cell)}
                   <span class="chip {confidenceTone(c.confidence)}">{c.confidence}</span>
                   {#if i === best}<span class="chip ok">best_or_none()</span>{/if}
+                  <!-- a row the gate did not pick says why under its grade, in
+                       the sentence its adoption records (WP-2124); here and not
+                       in the Adopt column, which would widen the table past the
+                       side panel and cut the sentence off (WP-2130) -->
+                  {#if verdicts[i]?.why}<span class="muted why">{verdicts[i].why}</span>{/if}
                 </td>
                 <td>{c.centring} {c.system}<br /><span class="muted">{c.volume.toFixed(1)} Å³</span></td>
+                {#if zColumn}
+                  <td>{c.formula_units == null ? "—" : c.formula_units.toFixed(2)}</td>
+                {/if}
                 {#each columns as name (name)}
                   {@const v = fomOf(c, name)}
                   <td>{v === null ? "—" : v.toFixed(1)}</td>
                 {/each}
                 <td>{c.lebail ? (c.lebail.rwp * 100).toFixed(1) + "%" : "—"}</td>
-                <td>{c.lebail ? `${c.lebail.predicted_but_absent}/${c.lebail.n_reflections}` : "—"}</td>
+                <td>{c.lebail ? absentText(c.lebail) : "—"}</td>
                 <td class="flags">
                   {#each c.found_by as e (e)}<span class="chip note">{e}</span>{/each}
                 </td>
+                <!-- every row can be adopted (Yue's ruling B, 2026-11-08) -->
                 <td>
-                  <button disabled={busy || !(verdicts[i]?.allowed)}
-                    title={verdicts[i]?.allowed
-                      ? "adopt this cell as the model (a Le Bail scaffold; one history node)"
-                      : verdicts[i]?.why ?? ""}
+                  <button class="ghost" disabled={busy}
+                    title="adopt this cell as the model (a Le Bail scaffold; one history node)"
                     onclick={() => adopt(i)}>Adopt</button>
                 </td>
               </tr>
               {#if expanded === i}
                 <tr class="detail">
                   <td></td>
-                  <td colspan={7 + columns.length}>
+                  <td colspan={7 + columns.length + (zColumn ? 1 : 0)}>
                     {#if c.confidence_caveats.length}
                       <p class="flags">
                         {#each c.confidence_caveats as caveat (caveat)}
@@ -797,7 +858,7 @@ and this cell's predicted lines through the data"
                         the measured range</p>
                     {/if}
                     <p>
-                      <button disabled={busy}
+                      <button class="ghost" disabled={busy}
                         title="rank the extinction classes this lattice allows: one shared
 profile fit, then one Le Bail per class — the answer is a ranked list of
 classes, and every class lists all its space groups (WP-1025)"
@@ -877,7 +938,7 @@ an unasked question, so the gate abstains">not screened</span>
                 </td>
                 <td class="flags">
                   {#each cls.space_groups as sg (sg)}
-                    {#if screenAdoptable && !cls.refuted}
+                    {#if !cls.refuted}
                       <button class="ghost" disabled={busy}
                         title="adopt candidate {extinction.candidate} as a Le Bail scaffold
 in {sg} — the class cannot distinguish its members, so this choice is a
@@ -1134,6 +1195,18 @@ convention, not a measurement"
 
   .strip li.warning { color: var(--warn); }
   .strip li.error { color: var(--bad); }
+
+  /* a diagnostic's `where` is the part that names what was not reached */
+  .strip .where::before { content: " · "; }
+
+  .coverage p { margin: 0; }
+
+  /* the gate's sentence wraps under the grade, so a long caveat list makes
+     the row taller and never the table wider */
+  td.cell .why {
+    display: block;
+    overflow-wrap: anywhere;
+  }
 
   .acts {
     display: flex;

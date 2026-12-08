@@ -18,6 +18,7 @@ import pytest
 
 import rietx as rx
 from rietx.model.forward import compile_model
+from rietx.optimize import least_squares
 from rietx.optimize.least_squares import _jacobian_for, _make_residual
 from rietx.params.vector import ParameterTable
 from rietx.schemas.common import Parameter
@@ -62,7 +63,7 @@ def _plot(result, tag: str) -> None:
     OUT.mkdir(exist_ok=True)
     result.plot(path=str(OUT / f"vars_{tag}.png"))
     result.plot(path=str(OUT / f"vars_{tag}_lowangle.png"),
-                two_theta_range=(3.0, 10.0))
+                two_theta_limits=(3.0, 10.0))
 
 
 def four_site_models(*, true: bool, master_max: float = 25.0):
@@ -120,8 +121,7 @@ def variable_arm(*, master_max: float = 25.0) -> rx.Refinement:
     structure, ins = four_site_models(true=False, master_max=master_max)
     ref = rx.Refinement(structure, ins)
     master = structure.phases[0].atoms[0].biso
-    ref.add_variable("B_metal", master.value, min=master.min, max=master.max,
-                     transform=master.transform)
+    ref.add_variable("B_metal", master.value, min=master.min, max=master.max)
     for j, (scale, offset) in enumerate(COEFFS):
         ref.tie(BISOS[j], "vars.B_metal", scale=scale, offset=offset)
     return ref
@@ -141,7 +141,7 @@ def pattern():
 def test_a_variable_is_a_row_like_any_other(ref):
     assert ref.add_variable("A", 0.7, min=0.0, max=25.0) == "vars.A"
     row = {r.path: r for r in ref.parameters()}["vars.A"]
-    assert (row.value, row.lo, row.hi, row.transform) == (0.7, 0.0, 25.0, "identity")
+    assert (row.value, row.lo, row.hi) == (0.7, 0.0, 25.0)
     assert row.tie is None and not row.locked and not row.mode_fixed
     assert row.refinable and not row.vary
     # an ordinary dot-path from there on: the glob frees it, set_values moves it
@@ -151,10 +151,10 @@ def test_a_variable_is_a_row_like_any_other(ref):
 
 
 def test_the_declaration_is_the_parameter_and_the_table_reads_it(ref):
-    """Bounds and transform reach the table, which is what makes it a renaming."""
-    ref.add_variable("S", 3.0, min=0.0, transform="softplus", unit="arb")
+    """Bounds reach the table, which is what makes it a renaming."""
+    ref.add_variable("S", 3.0, min=0.0, unit="arb")
     entry = {e.path: e for e in ref._working_table().entries}["vars.S"]
-    assert (entry.lo, entry.hi, entry.transform) == (0.0, np.inf, "softplus")
+    assert (entry.lo, entry.hi) == (0.0, np.inf)
 
 
 def test_add_variable_refuses_a_name_a_glob_could_not_reach(ref):
@@ -496,8 +496,10 @@ def test_a_variable_survives_a_history_file_round_trip(ref, pattern, tmp_path):
 
 
 def test_a_dependent_that_becomes_symmetry_tied_is_reported_and_dropped(ref):
-    """Symmetry outranks a user tie, and a variable's dependents inherit that."""
-    ref.add_variable("L", 4.16, min=1.5, max=10.0)
+    """Symmetry outranks a user tie, and a variable's dependents inherit that.
+    The variable starts at ``a``, so the cell the edit hands back agrees with
+    the tie ``P m -3 m`` puts on b (WP-2150)."""
+    ref.add_variable("L", ref.structure.phases[0].cell.a.value, min=1.5, max=10.0)
     structure = ref.structure.model_copy(deep=True)
     structure.phases[0].space_group = "P 1"   # b is nobody's dependent here
     ref.edit(structure=structure)
@@ -574,11 +576,14 @@ def test_a_tie_holds_its_source_where_the_dependents_ceiling_is(four_site_patter
     ``bounds()`` the window is applied in, so a source held somewhere it never
     declared comes back as ``BOUND_HIT`` like any other bound a stage imposed.
 
-    Without the window the master reaches 0.6697, the dependent 0.3348, and the
-    first thing to notice is pydantic inside ``apply_to_models`` — measured
-    below, by disabling the window on a copy of the same fit.
+    Without the window the dependent's own row holds it, inside the LM step
+    (WP-1325, ``least_squares.tied_bound_inequalities``, which builds it only
+    where the box does not already hold it), and the fit lands in the same
+    place.  Without either, the master reaches 0.6697, the dependent 0.3348,
+    and the first thing to notice is pydantic inside ``apply_to_models`` —
+    measured below, by disabling both on a copy of the same fit.
     """
-    def run(*, window: bool) -> tuple[object, dict[str, float]]:
+    def run(*, window: bool, rows: bool = True) -> tuple[object, dict[str, float]]:
         structure, instrument = four_site_models(true=False)
         structure.phases[0].atoms[0].biso.value = 0.3    # starts well inside 0.66
         structure.phases[0].atoms[1].biso.value = 0.15   # value first: max validates it
@@ -592,6 +597,9 @@ def test_a_tie_holds_its_source_where_the_dependents_ceiling_is(four_site_patter
             # down under ``-n auto``, in whichever worker ran this one first.
             monkeypatch.setattr(ParameterTable, "_derive_tie_windows",
                                 lambda self, tied, d: {})
+        if not rows:
+            monkeypatch.setattr(least_squares, "tied_bound_inequalities",
+                                lambda table, x0, lo, hi: [])
         result = ref.fit(four_site_pattern, plan=rx.RefinementPlan(stages=[
             rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"],
                      max_iter=30),
@@ -611,9 +619,15 @@ def test_a_tie_holds_its_source_where_the_dependents_ceiling_is(four_site_patter
     assert any(d.code == "BOUND_HIT" and BISOS[0] in d.where
                for d in result.diagnostics)
 
+    result, rows = run(window=False)
+    # the row's face sits TIED_BOUND_MARGIN of its scale inside the ceiling
+    assert rows[BISOS[1]] == pytest.approx(0.33, rel=1e-8)
+    assert rows[BISOS[1]] <= 0.33
+    assert any(d.code == "CONSTRAINT_ACTIVE"
+               and f"{BISOS[1]} bounds" in d.message for d in result.diagnostics)
     with pytest.raises(ValueError, match=r"phases\.0\.atoms\.1\.biso=0\.33.*"
                                          r"0\.5\u00b7phases\.0\.atoms\.0\.biso"):
-        run(window=False)
+        run(window=False, rows=False)
 
 
 # ------------------------------------------ a tie onto a coordinate DOF (1432)

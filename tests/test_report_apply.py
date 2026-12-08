@@ -128,11 +128,37 @@ def test_an_applicable_action_is_one_stage_named_after_its_kind():
     assert line.startswith("ref.run_stage(data, rx.Stage('apply:refine_cell'")
     from rietx.schemas.history import NodeAction
 
-    assert line == NodeAction(kind="stage", name=stage.name,
-                              turn_on=stage.turn_on).api_call()
+    # the node an applied stage writes: since WP-2222 run_stage runs on the
+    # declared stages' windows, so the node records no fraction; and since
+    # WP-2317 R6 it records run_stage's default shift test, 0.1
+    assert line == NodeAction(kind="stage", name=stage.name, turn_on=stage.turn_on,
+                              shift_over_esd_tol=0.1).api_call()
 
     with pytest.raises(ValueError, match="not carried out by a stage"):
         stage_for(_action("collect_better_data"))
+
+
+def test_the_echoed_line_carries_the_plan_settings_the_stage_will_run_at():
+    """A project whose stored plan switches the absent-phase hold off runs an
+    applied stage with it off (``Project.run_stage``), and the node then
+    renders that keyword, so the line echoed before the click names it too
+    (WP-2002, B1).  A default plan echoes the line it always did."""
+    from rietx.schemas.history import NodeAction
+    from rietx.schemas.plan import PlanSpec
+
+    stage = stage_for(_action("refine_cell", ["phases.*.cell.*"]))
+    assert api_call(stage, plan=PlanSpec()) == api_call(stage)
+    plan = PlanSpec(phase_support_sigma=None, correlation_guard=0.9)
+    line = api_call(stage, plan=plan)
+    assert line.endswith("correlation_guard=0.9, phase_support_sigma=None)")
+    assert line == NodeAction(kind="stage", name=stage.name, turn_on=stage.turn_on,
+                              phase_support_sigma=None, correlation_guard=0.9,
+                              shift_over_esd_tol=0.1).api_call()
+    # the shift test run_stage applies by default prints nothing (WP-2317 R6),
+    # and a stored plan that keeps the solver's 1e-9 stop names it
+    assert "shift_over_esd_tol" not in api_call(stage)
+    assert api_call(stage, plan=PlanSpec(shift_over_esd_tol=None)).endswith(
+        "shift_over_esd_tol=None)")
 
 
 def test_advice_kinds_refuse_in_their_own_words_rather_than_silently():
@@ -418,10 +444,10 @@ def test_the_predicted_delta_chi2_is_one_number_for_the_whole_report(narrow):
     """It is not per suggestion, and it is not a bound. Both are measured here.
 
     ``build_report`` computes ``estimate_delta_chi2`` once and stamps it on *every*
-    Layer-1-derived action, so eight mutually-exclusive suggestions carry the
+    Layer-1-derived action, so nine mutually-exclusive suggestions carry the
     identical figure — it cannot rank them, and a strip that printed it per row
     would imply a per-action prediction that does not exist.  Measured on this
-    fixture: 16.19 on all eight, against a total χ² of 16.96, because the fifteen
+    fixture: 16.16 on all nine, against a total χ² of 16.93, because the fifteen
     region entries happen to contain almost the whole misfit of a synthetic
     fifteen-peak pattern.
 
@@ -446,7 +472,7 @@ def test_applying_a_suggestion_runs_one_stage_and_undo_is_a_checkout(fresh):
     """The whole loop: predict, apply, measure, undo.
 
     ``expected_delta_chi2`` is documented as an optimistic upper bound, and on
-    this fit it is **not one**: predicted 16.19 against 16.33 observed, 0.8 % low.
+    this fit it is **not one**: predicted 16.16 against 16.30 observed, 0.9 % low.
     It bounds the misfit the linear model attributes *inside the gated regions*,
     while applying the action also moves regions that failed a gate and stretches
     of pattern no region entry covers.  So what is asserted is that the two agree

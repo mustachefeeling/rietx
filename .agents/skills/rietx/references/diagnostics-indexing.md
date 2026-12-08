@@ -12,26 +12,29 @@ are read on the peak list, not on a `RefinementResult`.
 
 | Code | What it means you must not do |
 |---|---|
-| `PEAK_LIST_TOO_SHORT` | Read the answer as *scored*. Below 20 usable lines the classical figures (M₂₀, F_N, Smith's envelope) are not scored, so the search still runs — over the systems the line count supports — but ranks on the reduced panel, and nothing in the answer is comparable to a published threshold. (Before WP-1043 it refused the search; see §7f) |
-| `INDEX_DATA_INSUFFICIENT` | Spend a search budget. The gate has already decided the data cannot support a search *in any system*, and it names which of the two reasons applies (lines per metric degree of freedom, or σ(Q)/Q) |
-| `INDEX_PANEL_REDUCED` | Treat an absent figure as zero, or compute your own M on fewer lines and quote it as M₂₀. Each absent member is named with its reason on `quality.fom_undefined`; the members that remain rank every candidate alike, so the *order* means what it always does — the `fom_panel_reduced` caveat (capping) is what says the scoring does not |
-| `PEAK_SIGMA_ASSUMED` | Quote a precision, or weight lines by 1/σ² as if that meant something — every σ in the list is the same assumed constant. Re-pick from the pattern if you have it. **You may still index it**: an assumed σ is not grounds for refusing, so the σ(Q)/Q abstention below does not run on such a list (it would be quoting a precision this package invented) |
-| `PEAK_NOT_SEPARABLE` | Treat the flagged component as a line, or as noise. It is neither: the fit believes in it as *shape* and disbelieves it as a *line*, so it stays in `peaks` (removing it from the model displaces the real line beside it) and is excluded from `usable()`. If many fire, suspect a **mis-declared instrument profile** rather than a crowded pattern — undeclared axial divergence reproduces the whole effect |
-| `PEAK_POSITION_PRECISION` | (info/warning) Ignore it when choosing a tolerance: it *is* the resolving power of the list, and it bounds every tolerance downstream |
-| `INDEX_SHIFT_DETECTED` | Absorb the shift into the cell. The named template is the physical cause; correct the instrument (`zero_shift`, `sample_displacement`, `sample_transparency`) rather than the lattice |
-| `INDEX_SHIFT_MODEL_AMBIGUOUS` | Pick one cause from this data. The magnitude is measured and the cell is safe to `prediction_spread_deg`; the *cause* is not identified, and extending the 2θ range is the only fix |
-| `PEAK_KALPHA2_ALIAS` | Assume the dropped candidates were noise — each is at a stronger line's Bragg-predicted Kα2 position, and a genuine coincident line is indistinguishable from an alias in one pattern |
-| `PEAK_AXIAL_TAIL` | (info) Read the flagged components as lattice lines — or exclude them without looking. Each sits on the axial-divergence **tail side** of a much stronger group-mate (low-2θ below 90°, high-2θ above — the one sign flip nothing else has), and they stay *usable* because the side test is evidence, not proof. Measured on SRM 660c (WP-1043): five such components carried 125 ppm of certified-cell bias, and excluding exactly the flagged ones plus measuring the shift took the gate to `high` at −2 ppm — so on a well-aligned Bragg-Brentano pattern, excluding them before indexing is usually right |
-| `PEAK_KALPHA2_RESIDUAL` | (info) Treat it as a line of anything. It sits at a strong group-mate's **predicted** Kα2 maximum at a few per cent of its area — the residual of a *modelled* doublet, re-created by a re-seed pass after detection dropped the alias. Kept usable only because a genuine reflection can coincide with an alias position; exclude it before indexing unless you have a reason to believe one does |
-| `PEAK_UNRESOLVED_SHOULDER` | Quote one of a pair as an independent line. Their σ already carries the correlation |
-| `PEAK_CONTAMINATION_LINE` | Subtract it, or read one flag as the evidence. The finding is joint: it fires only when five of the eight strongest reflections carry a line at their Kβ (or W Lα) position at one common ratio, and `ContaminationFlag.leak_ratio` is that ratio. The peak list carries only the flag, so re-run `rx.background.diagnose(data, wavelength=...)` to read the ratio. An unfiltered tube leaks 0.14 of Kα, so a reported 0.3 is a reflection and not a ghost. Flagged lines leave `usable()` and are never stripped (Measured: WP-1442) |
-| `PEAK_ASYMMETRY_UNMODELLED` | Trust the *positions* of the flagged lines. An unmodelled one-sided aberration biases a centroid in one direction, which σ cannot see — and the low-angle lines are the ones indexing depends on most |
-| `PEAK_WIDTH_LAW_MISMATCH` | Leave `instrument.profile` as declared. A factor near 13 is the `ProfileTCHZ` synchrotron default (W = 1e-3 deg², FWHM ≈ 0.03°) on lab data |
-| `PEAK_SHOULDER_SEEDED` | (info) Read a shoulder-seeded line as a detection. Survival was decided by ΔBIC, not by detection |
-| `INDEX_SEARCH_INCOMPLETE` | Read "no cell found" as "no cell exists". Only a *completed* exhaustive search says that; this one was stopped by its per-system budget, a size cap or the run's ceiling, and `search_complete[system]` says which systems it covered. Raise `budget_seconds` only when the message says "within … s per system" (Measured: WP-1449) |
-| `INDEX_DOMINANT_ZONE` | Conclude the pattern cannot be indexed. The exact-solve engine found nothing at its base-line index table but found a cell with a wider one, which means one axis is long enough (or short enough) that the lowest observed lines carry large indices. Use the dichotomy engine, which bounds the metric instead of assuming indices |
-| `INDEX_SHIFT_ALLOWANCE` | (info) Quote the winning cell without fitting a shift template. The search *assumed* a systematic allowance (no shift had been measured), and a cell found inside a widened window absorbs the shift — measured, +1400 ppm on a certified pattern. Re-fit with `shift_template` and quote that cell |
-| `INDEX_SHIFT_FROM_PAIRS` | (info) Read the reported amplitude as naming a *cause*. It does not: the pair method measures the shift's size from harmonic reflection pairs with no reference, and `constant` and `cos_theta` are collinear over an ordinary range, so `best` is not an attribution. Read `pairs.refuted_templates` for what the data *do* reject, and widen the 2θ range if the cause matters |
+| `PEAK_LIST_TOO_SHORT` | Read the answer as *scored*, or compare it to a published threshold. The search ranks on the reduced panel. |
+| `INDEX_DATA_INSUFFICIENT` | Spend a search budget. The gate has decided for every system, and the message names which reason applies. |
+| `INDEX_PANEL_REDUCED` | Treat an absent figure as zero, or compute your own M on fewer lines and quote it as M₂₀. Each absent member is named with its reason on `quality.fom_undefined`. The `fom_panel_reduced` caveat (capping) is what carries the confidence cap. |
+| `PEAK_SIGMA_ASSUMED` | Quote a precision, or weight lines by 1/σ². Re-pick from the pattern if you have it. **You may still index it**: the σ(Q)/Q abstention does not run on such a list. |
+| `PEAK_NOT_SEPARABLE` | Treat the flagged component as a line, as noise, or remove it from the model (that displaces the real line beside it). It is excluded from `usable()`. If many fire, suspect a **mis-declared instrument profile** (undeclared axial divergence reproduces it). |
+| `PEAK_POSITION_PRECISION` | (info/warning) Ignore it when choosing a tolerance: it bounds every tolerance downstream. |
+| `INDEX_SHIFT_DETECTED` | Absorb the shift into the cell. Free the instrument parameter the named template points to (`zero_shift`, `sample_displacement`, `sample_transparency`). |
+| `INDEX_SHIFT_MODEL_AMBIGUOUS` | Pick one cause from this data. The cell is safe to `prediction_spread_deg`. |
+| `PEAK_KALPHA2_ALIAS` | Assume the dropped candidates were noise. One pattern cannot tell a genuine coincident line from an alias. |
+| `PEAK_AXIAL_TAIL` | (info) Read the flagged components as lattice lines, or exclude them unseen. They stay *usable*. On a well-aligned Bragg-Brentano pattern excluding them before indexing is usually right; the diagnostic's suggestion carries the SRM 660c numbers (Measured: WP-1043). |
+| `PEAK_KALPHA2_RESIDUAL` | (info) Treat it as a line of anything. Exclude it before indexing unless you believe a genuine reflection sits there. |
+| `PEAK_UNRESOLVED_SHOULDER`, `PEAK_UNRESOLVED_SPLIT` | Quote one of a pair as an independent line. |
+| `PEAK_WIDTH_CAPPED`, `PEAK_NO_INTENSITY` | (info) Index on them: a width at 5× the width law is a hump, and a component with no intensity has no position; `PEAK_NO_INTENSITY` is excluded from `usable()` for one of three causes (on the zero bound, under 1σ of its esd, or marked by hand) and kept in peaks so a report can say why |
+| `PEAK_POSITION_AT_BOUND` | (info) Trust the flagged 2θ or its σ(2θ) as a measurement: the fit stopped on its bound, so the 2θ is the bound's, and σ(2θ) is the curvature there, which leaves out how far past the bound the fit would have moved. `value` counts those still usable above the false-discovery bar |
+| `PEAK_CONTAMINATION_LINE` | Subtract it, or read one flag as the evidence. The finding is joint: five of the eight strongest reflections at one common ratio. An unfiltered tube leaks 0.14 of Kα, so a reported 0.3 is a reflection and not a ghost. Flagged lines leave `usable()` and are never stripped (Measured: WP-1442) |
+| `PEAK_ASYMMETRY_UNMODELLED` | Trust the *positions* of the flagged lines. σ cannot see the bias, and the low-angle lines are the ones indexing depends on most. |
+| `PEAK_WIDTH_LAW_MISMATCH` | Leave `instrument.profile` as declared. A factor near 13 is the `ProfileTCHZ` synchrotron default (W = 1e-3 deg², FWHM ≈ 0.03°) on lab data. |
+| `PEAK_SHOULDER_SEEDED` | (info) Read a shoulder-seeded line as a detection. Survival was decided by ΔBIC. |
+| `PEAK_EXPECTED_FALSE_LINES` | (info) Read the kept list as noise-free. `value` is its expected noise lines; `weak_line` marks evidence, not a refusal. |
+| `INDEX_SEARCH_INCOMPLETE` | Read "no cell found" as "no cell exists". `search_complete[system]` says which systems it covered. Raise `budget_seconds` only when the message says "within … s per system" (Measured: WP-1449). |
+| `INDEX_DOMINANT_ZONE` | Conclude the pattern cannot be indexed. |
+| `INDEX_SHIFT_ALLOWANCE` | (info) Quote the winning cell as it stands (Measured: +1400 ppm on a certified pattern). Re-fit with `shift_template` and quote that cell. |
+| `INDEX_SHIFT_FROM_PAIRS` | (info) Read the reported amplitude as naming a *cause*: `constant` and `cos_theta` are collinear over an ordinary range, so `best` is not an attribution. Read `pairs.refuted_templates` for what the data *do* reject. |
 
 ### Peaks you name (`rx.fit_peaks`)
 
@@ -50,7 +53,7 @@ positions.
   `no_intensity` (and usually `position_at_bound`), and it is out of `usable()`.
   Do not read its `two_theta`: a component at zero intensity has no gradient on
   its own position, so the fitter leaves it wherever the solve ended, and the
-  esd says so in the only way it can — 3e+15° on the bundled fluorapatite
+  esd says so in the only way it can — 7e+17° on the bundled fluorapatite
   pattern. Count the flag, quote nothing (WP-1101).
 * **`unnamed_neighbour` means your list is incomplete, and the bias is real.**
   It fires when the window holds a component you did not name, decided by the
@@ -91,19 +94,18 @@ result.
 
 | Code | What it means you must not do |
 |---|---|
-| `INDEX_PREDICTED_BUT_ABSENT` | Keep this candidate. The lattice needs reflections the pattern does not have — the oversized-cell signature, and the one M₂₀ cannot see. Prefer the smaller cell that indexes the same lines: a cell whose extra reflections are systematically absent has a translation it is not using, so the lattice is the sublattice. **Do not check this with Rwp** — measured, an oversized cell scores 0.379 against a correct 0.216, a gap smaller than the spread between specimens |
-| `INDEX_IMPURITY_LINES` | Read it as one thing. A handful of unexplained lines is an impurity; most of the pattern is a wrong metric (measured, 95 of them when the metric was 1 % off). And note the fence: this package does **not** index multi-phase patterns, so a second phase means subtracting the solved one first |
-| `INDEX_BRAVAIS_AMBIGUOUS` | Refine in the higher symmetry because it was reported. The stated system is the conservative one; refine there and *test* the higher one, never the reverse. A disagreement between gemmi and spglib is information, not a bug — their tolerances are different kinds of number (a Le Page obliquity in degrees against a `symprec` in Å) and disagreement is what genuine pseudosymmetry looks like |
-| `INDEX_VOLUME_UNPHYSICAL` | Quote the cell. It is outside what these data can support — below a single atom's exclusion volume, or clear of Smith's (1977) envelope for the number of lines observed |
-| `INDEX_SUPERCELL_REFUTED` | Quote the larger cell, or read its old rank as evidence for it. A smaller reported cell explains the same lines, and the extra lines this one needs that no extinction could remove are seen no more often than chance, so it now sits below that cell (the `supercell_refuted` caveat, refuting). The counts are on `supercell_checks`. Only a real superstructure too weak to pick escapes the test, so look at the pattern at `absent_two_theta` if the chemistry predicts one. (Measured: on the finished acceptance searches it put brucite's and 11-BM NAC's truths first, and it kept every truth tested as a child, the lowest at p = 0.0072) |
-| `INDEX_Z_NOT_INTEGER` | (warning, with `formula=`) Drop the candidate for it. Its volume holds a fractional count of formula units by Hofmann's (2002) volumes, and `value` is that Z. It fires past 8 % from a whole number, twice one crystal's scatter, so a correct cell can fire and Z above 6 never does. Check the formula (solvent, a counter-ion), then suspect a sub- or supercell |
-| `INDEX_NOT_VALIDATED` | Read a `medium` as a near-`high`. No pattern was supplied, so nothing tested any candidate against the whole profile, and the figure-of-merit panel is blind to lines beyond the first twenty, to impurity content and to predicted-but-absent reflections. Pass `data=` and `instrument=` |
-| `INDEX_VALIDATION_FAILED` | (warning — on the candidate's `lebail.diagnostics`) Read this candidate's Le Bail numbers as a judgement, in either direction. The validation *fit* raised (the message names the exception), so `lebail.rwp` is inf and its `status` is `failed`: nothing was measured, which refutes nothing. It is evidence about the candidate, not about the search — but check the instrument before discarding the candidate, because a mis-declared profile or a wavelength on an absorption edge fails every candidate alike, and a run whose validations all fail this way is telling you about the setup, not the cells |
-| `INDEX_BUDGET_EXHAUSTED` | Read the answer as covering the requested search. The ceiling (`quick`'s default, or a declared `total_budget_seconds`) bound, and the result covers what was *reached*: `systems_searched` + `search_complete` distinguish three states — searched (present, `True`), truncated (present, `False`), and not reached (absent; the diagnostic's `where` names them) — and candidates whose validation never ran read `not_validated` (capping), never `validation_failed` (refuting). Units run system-major (WP-1042), so what a binding ceiling cuts is trailing low-symmetry *systems* for every engine equally, never a whole engine — a candidate from a completed system keeps all its finders. The message also distinguishes the slice-only case: the run finished under its ceiling but one or more validation fits exhausted their equal slice of the remaining clock. A user cancellation never writes this code: a stopped run is not a budget statement |
-| `INDEX_SINGLE_ENGINE` | (info) Read `low` as "refuted". One engine ran, and agreement between independent searches is what confidence measures — so every candidate of a one-engine run grades `low` *structurally* (fewer than two finders), which means "unconfirmed by construction". It is a diagnostic rather than a caveat because a capping caveat cannot explain a floor `grade()` produces before caveats are consulted. Re-run with the default engine set for a gradeable answer |
-| `INDEX_CELL_SYSTEMATIC_UNQUANTIFIED` | Quote a Bragg-Brentano cell to its esd. The esd is a *precision* from the line positions; the goniometer radius alone carries **≈ ±85 ppm** that no esd reports, because the data cannot identify it (Rwp moves 0.029 points across 180–320 mm) |
-| `INDEX_CANDIDATES_TRUNCATED` | (info) Read the reported list as everything the search produced. It is the top `max_candidates` of a larger merged set, and the message says how many ranked below it — the cap exists because each reported candidate is priced a Le Bail fit, not because the rest were judged. Its second clause names any (engine × system) unit that returned a **full pool** (five times the reported cap since WP-1046); that clause is a flag rather than a count, because how many distinct lattices sat behind a discarded harvest is not knowable without deduplicating one the search already dropped. Raise `max_candidates` to see further down — it raises the pool with it, and the cost is the validation fits |
-| `INDEX_PRIOR_USED` | (info; a warning when a prior lay outside the axis box, naming the value to pass) Read the answer as unsteered. It *was* steered — this diagnostic names each declared prior and its fate — but steering changed only *when* things were searched and what seeded the stochastic engine, never a range, a system set, or a rank: prior-only candidates are appended **after** the ranked list and never enter the Borda ranking. A candidate whose `found_by` is `["prior"]` alone is stated-and-unconfirmed — the ordinary agreement caveat grades it down, so treat it as your own hypothesis checked against the lines, not as a finding (WP-1045) |
+| `INDEX_PREDICTED_BUT_ABSENT` | Keep this candidate; it caps, never refutes, and at `info` (every such line above the first twenty) it caps nothing. Inside the first twenty lines the lattice predicts lines no extinction could remove where the picker's envelope shows nothing: an oversized cell, which M₂₀ cannot see. `supercell_refuted` is what refutes. **Do not check this with Rwp**; the explanation gives the counts and the case |
+| `INDEX_IMPURITY_LINES` | Read it as one thing. The count says which (Measured: 23 unmatched lines on LaB6 with the metric 1 % off, the table in `indexing/workflow.py`). A multi-phase pattern is not indexed: a second phase means subtracting the solved one first. |
+| `INDEX_BRAVAIS_AMBIGUOUS` | Refine in the higher symmetry because it was reported. Refine in the stated system and *test* the higher one, never the reverse. A disagreement between gemmi and spglib is information, not a bug. |
+| `INDEX_VOLUME_UNPHYSICAL` | Quote the cell. |
+| `INDEX_SUPERCELL_REFUTED` | Quote the larger cell, or read its old rank as evidence for it. A sparser reported cell indexes the same lines (`relation`: a sublattice, or containment only), and the extra lines this one needs that no extinction could remove are seen no more often than chance at the resolution **and** the child's own lines are seen no more often than its parent's, so it sits below that cell (`supercell_refuted`, refuting). A child seen more often than its parent cannot be refuted by containment (the verdict is `undecided`, #1230). The counts are on `supercell_checks`. Only a real superstructure too weak to pick escapes, so look at `absent_two_theta` if the chemistry predicts one |
+| `INDEX_NOT_VALIDATED` | Read a `medium` as a near-`high`. Pass `data=` and `instrument=`. |
+| `INDEX_VALIDATION_FAILED` | (warning — on the candidate's `lebail.diagnostics`) Read this candidate's validation numbers as a judgement, in either direction: `lebail.rwp` is inf and its `status` is `failed`. A run whose validations all fail this way is telling you about the setup, not the cells. |
+| `INDEX_BUDGET_EXHAUSTED` | Read the answer as covering the requested search. `systems_searched` + `search_complete` distinguish three states: searched (present, `True`), truncated (present, `False`) and not reached (absent; the diagnostic's `where` names them). Candidates whose validation never ran read `not_validated` (capping), never `validation_failed` (refuting). Units run system-major (WP-1042), so a binding ceiling cuts trailing low-symmetry *systems* for every engine equally, and a candidate from a completed system keeps all its finders. A user cancellation never writes this code |
+| `INDEX_SINGLE_ENGINE` | (info) Read `low` as "refuted". Re-run with the default engine set for a gradeable answer. |
+| `INDEX_CELL_SYSTEMATIC_UNQUANTIFIED` | Quote a Bragg-Brentano cell to its esd. (Measured: the goniometer radius alone carries **≈ ±85 ppm** that no esd reports, because the data cannot identify it; Rwp moves 0.029 points across 180–320 mm) |
+| `INDEX_CANDIDATES_TRUNCATED` | (info) Read the reported list as everything the search produced. Its second clause is a flag rather than a count. Raising `max_candidates` raises the pool with it, and the cost is the validation fits. |
+| `INDEX_PRIOR_USED` | (info; a warning when a prior lay outside the axis box, naming the value to pass) Read the answer as unsteered. A candidate whose `found_by` is `["prior"]` alone is stated-and-unconfirmed: treat it as your own hypothesis checked against the lines, not as a finding (WP-1045). |
 
 ## 7d. The closed loop: from a pattern of an unknown phase to a refinement
 
@@ -112,15 +114,21 @@ This section closes the loop between `index_pattern` and `refine`.
 **Before the first search, ask for the cell or infer it** (Measured: solution
 case 1: the blind search never found the person's cell).
 Ask for a cell range or candidate cells. When the person has given
-the chemistry (formula, Z or density, solvent), infer a volume window with
-`SearchSpec.from_formula(formula, z=…)`, say so, and pass `formula=` too. Declare a candidate cell in
+the chemistry (formula, Z or density, solvent), infer a volume ceiling with
+`SearchSpec.from_formula(formula, z=…)` and say so; it has no floor, and
+`z=None` narrows nothing. `formula=` records `formula_units` per candidate;
+an inorganic true cell reads 0.4-0.9 of its Z, so never drop a cell for it
+(Measured: WP-2030, 16 inorganic standards at 0.38-0.87).
+A framework written without its pore contents sits above the ceiling
+(Measured: HKUST-1 2.28; `SiO2` meets it at FAU's framework density, 13.3 T/1000 Å³,
+IZA database, and a less dense one lies above). Declare a candidate cell in
 `prior_cells` with `max_d_axis` above its longest axis.
 
 **These names are provisional, and the answers they return are versioned.**
 Indexing is under active development, so everything under `rietx.indexing` and
 every answer type in `rietx.schemas.indexing` may change in any release — the
-[compatibility promise](https://rietx.org/using/compatibility.html#provisional-by-declaration)
-has the detail. Two things do not move with them:
+[compatibility promise](https://rietx.org/docs/stable/reference/compatibility.html#provisional-by-declaration)
+has the detail, § Provisional by declaration. Two things do not move with them:
 `capabilities().indexing_thresholds_version`, which is what the gates below are
 versioned by, and the serialized shape of an `IndexingResult`. So a tool loop
 that *reads* an answer sees any observable change as a version bump; one that
@@ -129,8 +137,8 @@ imports these types should pin an exact version.
 **How long will this take?** The default answers this itself:
 `index_pattern` resolves the **`quick` preset** — every engine, every requested
 system, and a whole-run ceiling (`SEARCH_PRESETS["quick"]`) covering search,
-probe and validation, with each validation fit drawing an equal slice of the
-remaining clock. A run that hits the ceiling says so
+probe and validation, with the validation fits run cheapest first on whatever
+clock remains. A run that hits the ceiling says so
 (`INDEX_BUDGET_EXHAUSTED`, §7c). Progress and a graded shortlist for every *completed* system
 stream on the event ladder as the run goes (`events=`), so a useful answer
 usually arrives seconds in. `preset="full"` is the
@@ -202,7 +210,7 @@ if klass is not None:
         cell, space_group=klass.space_groups[0])
 ```
 
-Five things about that sequence are load-bearing:
+Six things about that sequence are load-bearing:
 
 1. **Pass the pattern, not only the peaks.** It is what turns whole-profile
    validation on, and validation is what catches the oversized cell no figure of
@@ -210,15 +218,13 @@ Five things about that sequence are load-bearing:
    abstains.
 2. **`best_or_none()` returning `None` is the normal first outcome.** With no
    measured systematic shift it is currently unreachable to get `high` on real
-   lab data at all — both engines widen their matching window by an *assumed*
+   lab data at all — the engines widen their matching window by an *assumed*
    allowance and say so — and the fix is evidence (an internal standard, a
    calibrated `shift_allowance_deg`), not a bigger constant.
 3. **Go through `structure_from_candidate`.** It supplies the mandatory dummy
    atom and, more importantly, defaults the space group to the **absence-free
    lattice group**. A plausible-looking space group would hide exactly the
-   reflections whose absence is not yet established — which is also why the
-   indexing gate's `predicted_but_absent` test must keep running against the
-   lattice group even after the screen has named a class.
+   reflections whose absence is not yet established.
 4. **The extinction screen answers the next question, and answers it as a
    class.** `determine_extinction_symbol` ranks the classes the lattice admits,
    each listing its space groups; the powder observable *is* the extinction
@@ -229,6 +235,8 @@ Five things about that sequence are load-bearing:
    follows — they predict the same reflections at the same positions. What
    separates them is what you know about the compound, or which one a structure
    solution works in.
+6. **`cell` is the conventional setting** (monoclinic: b unique, β obtuse);
+   the search's own is `engine_cell`. One lattice? `same_lattice` on `af`.
 
 The reverse direction closes too. When a refinement's Layer 2 emits
 `reindex_or_recheck_cell` — peak offsets beyond the linearisation radius in most
@@ -253,11 +261,11 @@ shows. Same split as §7c: a refutation lives on the class it refutes.
 
 | Code | What it means you must not do |
 |---|---|
-| `EXTINCTION_GROUPS_NOT_SEPARABLE` | (info) Pick one of the listed space groups and call it the answer. They produce **identical** powder patterns by construction — a centre of symmetry, an enantiomorph or a mirror leaves no absence — so this is not weak data and not a tie to be broken by counting longer. Carry the list; `structure_from_candidate(cand, space_group=…)` accepts any member. The arbiters are chemistry (a polar or optically active compound cannot be centrosymmetric) and, eventually, which one a structure solution works in |
-| `EXTINCTION_SYMBOL_AMBIGUOUS` | Read the ranked first class as the answer. It fires for three different reasons and says which: a runner-up inside the decisive ΔBIC margin, a leading class none of whose absences is **testable** here (each is outside the range, coincides with a line the class still allows, or sits where the class's own fit already puts a neighbour's tail), or classes a `max_classes` cap never fitted. Only the first is fixed by better data at the same setting |
-| `EXTINCTION_FORBIDDEN_INTENSITY` | Keep this class. A position it forbids carries intensity its own Le Bail fit cannot account for, and the hkl and 2θ are named so you can look. Two things it is not: a position under a neighbour's tail, which is no longer testable at all (WP-1077), and necessarily a violated absence — one flagged position can be an impurity line, so check it against the indexing result's `unmatched_observed` before concluding. What it *cannot* be excused by is a good ΔBIC: a class asserts absences, so a testable position carrying intensity refutes it however well it scores |
-| `EXTINCTION_CONDITIONS_PARTIAL` | (info) Read `conditions` as the complete condition list for this class. The screen used the absence set itself, which is unaffected; only the human-readable reduction is short. Read `space_groups` |
-| `EXTINCTION_SCREEN_FAILED` | (error) Read the empty ranking, or any class's absence from it, as evidence about the symmetry. The *reference* Le Bail fit of the absence-free lattice group raised (the message names the exception), so no class was screened at all — `screen.status` is `failed` and there is nothing to rank. This is about the cell, the instrument or the data, never about one class: every class would fail the same way. Validate the cell first (`index_pattern` with `data=`, §7d's sequence) and check the wavelength is not on an absorption edge |
+| `EXTINCTION_GROUPS_NOT_SEPARABLE` | (info) Pick one of the listed space groups and call it the answer. Carry the list; `structure_from_candidate(cand, space_group=…)` accepts any member. |
+| `EXTINCTION_SYMBOL_AMBIGUOUS` | Read the ranked first class as the answer. The message says which reason applies. Only a runner-up inside the decisive ΔBIC margin is fixed by better data at the same setting. |
+| `EXTINCTION_FORBIDDEN_INTENSITY` | Keep this class. A position it forbids carries intensity its own fit cannot account for (hkl and 2θ named). A held cell (`refine_cell=False`) off by a few 10⁻⁴ can refute the *true* class; the default refines it first. Two things it is not: a position under a neighbour's tail (untestable, WP-1077), and necessarily a violated absence — it can be an impurity line, so check the indexing result's `unmatched_observed`. A good ΔBIC does not excuse it: a testable position carrying intensity refutes the class however well it scores |
+| `EXTINCTION_CONDITIONS_PARTIAL` | (info) Read `conditions` as the complete condition list for this class. Read `space_groups`. |
+| `EXTINCTION_SCREEN_FAILED` | (error) Read the empty ranking, or any class's absence from it, as evidence about the symmetry. `screen.status` is `failed`. Validate the cell first (`index_pattern` with `data=`, §7d's sequence). |
 
 Three things about the screen that change how you use its answer:
 
@@ -280,12 +288,10 @@ Three things about the screen that change how you use its answer:
 3. **The absence-free class winning is a result, not a failure.** On NAC (I 2₁3)
    it is the *correct* answer: I-centring already extinguishes the very
    reflections the 2₁ screws would, so those screws are invisible in principle.
-   It is a *wrong* answer when the shared profile fit is bad, and
-   `ExtinctionScreen.profile_rwp` is the field that tells the two apart: on
-   certified corundum the screen returns the certified `R - c -` at Rwp 0.149 and
-   the absence-free `R - - -` at 0.270, from the same cell and the same pattern.
-   Give it a range and a width law its profile fit can match before reading a
-   refutation.
+   It is a *wrong* answer when the shared profile fit is bad, which
+   `ExtinctionScreen.profile_rwp` reports; a local misfit can stay under the
+   `EXTINCTION_SCREEN_UNRELIABLE` gate (its explanation gives a case). Give it a
+   range and a width law its profile fit can match before reading a refutation.
 
 **`where` names the paths on every guard code, `HIGH_CORRELATION` included**
 (WP-1007). Read `d.where`; never split a message like `"a ~ b (ρ=+0.994)"`.
@@ -308,14 +314,14 @@ indexer instead of leaving you to try one.
 
 Two of those flags are about **speed rather than capability**, and they are the
 ones to read before reporting that a refinement is slow.
-`features["compiled_kernels"]` says whether the compiled peak kernels can be
-built here (`numba` is a required dependency, but an install may legitimately
-omit it), and `features["compiled_kernels_active"]` says whether the next
-refinement or dichotomy search will use them — `RIETX_COMPILED=0` switches them
-off without a reinstall. Both false on a slow fit is an explanation; both true
-is not, and the answer is somewhere in the stage plan. Nothing else changes:
-numbers agree to the last place or two, and the accumulation and the dichotomy
-search are bit-for-bit identical.
+`features["compiled_kernels"]` says whether the compiled peak kernels loaded
+here (the `rietx-kernels` wheel is required, but a `--no-deps` install may
+lack it), and `compiled_kernels_unavailable` says why not.
+`features["compiled_kernels_active"]` says whether the next refinement will use
+them — `RIETX_COMPILED=0` switches them off without a reinstall. Both false on
+a slow fit is an explanation; both true is not, and the answer is somewhere in
+the stage plan. Nothing else changes: numbers agree to
+the last place or two, and the accumulation is bit-for-bit identical.
 
 ---
 
@@ -336,12 +342,13 @@ the panel members that ranked, with values, beside `fom_undefined` — the
 figures that could not be computed, each *absent with its reason*, never
 silently zero; and the whole-profile numbers together — `lebail_rwp` and both
 detector counts, surfaced so a reader can see when a detector has failed (as
-it measurably does on magnetite's rival, whose fit buys a negative background
-— §7c's row), and never a thing to score on. Result-wide: what the search
+it measurably did on magnetite's rival, whose Le Bail fit bought a negative
+background before the validation became Pawley — §7c's row), and never a
+thing to score on. Result-wide: what the search
 covered (`systems_searched` + `search_complete`) against what the list
 supports (`systems_supported`). The visual check is part of the answer, not
 documentation of it: `rietx.viz.plot_indexing(result, peaks, data=...,
-instrument=...)` draws the ranked tick rows and the Le Bail panel from the
+instrument=...)` draws the ranked tick rows and the validation-fit panel from the
 result alone.
 
 **Worked example — fluorite, why the two reads differ.** Seventeen usable
@@ -349,7 +356,7 @@ lines on certified CaF₂ (Fm-3m, a = 5.4631 Å). The unattended read:
 `best_or_none()` is `None` — correct, and exactly as strict as ever, because
 the `fom_panel_reduced` caveat (capping) holds every below-twenty-line
 candidate at `medium`. The reasoning read: the certified cell at rank 1 at
-−18 ppm, found by every engine that ran, Le Bail-validated `converged`, four
+−18 ppm, found by every engine that ran, validated `converged`, four
 systems searched to completion, and the *only* caveat on it is the reduced
 panel — M₂₀/F_N absent for cause, the coverage and reversed members all
 ranked. A consumer that can weigh that is entitled to adopt the cell with its

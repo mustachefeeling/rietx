@@ -1,8 +1,9 @@
-from .auto import auto_background
+from .auto import BackgroundChoice, auto_background
 from .diagnostics import (
     ContaminationFlag,
     CoverageRegion,
     DeadChannelRun,
+    GhostControl,
     PatternDiagnostics,
     SignalCutoff,
     background_envelope,
@@ -10,6 +11,8 @@ from .diagnostics import (
     counting_coverage,
     dead_channels,
     diagnose,
+    ghost_control,
+    ghost_p_value,
     identify_anode,
     signal_cutoffs,
 )
@@ -29,10 +32,12 @@ from .select import (
 )
 
 __all__ = [
+    "BackgroundChoice",
     "BackgroundSelection",
     "ContaminationFlag",
     "CoverageRegion",
     "DeadChannelRun",
+    "GhostControl",
     "PatternDiagnostics",
     "SignalCutoff",
     "arpls",
@@ -46,6 +51,8 @@ __all__ = [
     "counting_coverage",
     "dead_channels",
     "diagnose",
+    "ghost_control",
+    "ghost_p_value",
     "identify_anode",
     "interpolate_fixed",
     "peak_mask",

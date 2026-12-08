@@ -78,7 +78,7 @@ from .base import (
     pattern_data,
     sigma_from_scaled,
 )
-from .rasx import MAX_MEMBER_BYTES, ZIP_MAGIC
+from .rasx import MAX_MEMBER_BYTES, MEMBER_READ_ERRORS, ZIP_MAGIC
 
 #: The XML-Schema-instance namespace, whose ``type`` attribute is what
 #: distinguishes the four kinds of ``RawDataView``.  Held as a namespace rather
@@ -137,7 +137,7 @@ class _Columns:
 def _archive(path: Path) -> zipfile.ZipFile:
     try:
         return zipfile.ZipFile(path)
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError) as exc:
         raise ValueError(f"{path.name} begins like a zip archive but is not a "
                          f"readable one ({exc}); a .brml that stops early is "
                          "usually a copy that was interrupted") from None
@@ -157,7 +157,7 @@ def _member(zip_archive: zipfile.ZipFile, name: str, *, path: Path) -> bytes:
         raise ValueError(f"{path.name}: its manifest names {name!r}, which the "
                          "archive does not contain, so the file is internally "
                          "inconsistent") from None
-    except (zipfile.BadZipFile, EOFError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise ValueError(f"{path.name}: member {name!r} could not be "
                          f"decompressed ({exc})") from None
     if len(raw) > MAX_MEMBER_BYTES:
@@ -329,12 +329,9 @@ def _scale(columns: _Columns, absorption: np.ndarray | None, *, path: Path,
             level="warning", code="PATTERN_INTENSITY_SCALED",
             message=(f"{Path(path).name} declares its recorded channel's unit as "
                      f"{columns.unit!r}, which this reader does not recognise as "
-                     "counts. No σ was supplied, so the Poisson fallback "
-                     "√max(y,1) is being applied to a quantity that may already "
-                     "be divided by a counting time — in which case the weights "
-                     "are wrong by √t"),
+                     "counts. No σ was supplied."),
             where=["sigma"],
-            suggestion="re-export in counts, or supply the esds yourself"))
+            suggestion="Export the file in counts, or supply the esds."))
     return None
 
 
@@ -343,23 +340,20 @@ def _absorber(absorption: np.ndarray | None, two_theta: np.ndarray, *, path: Pat
     """Say so when the absorber engaged — it did not change y, but it changed σ."""
     if absorption is None or diagnostics is None:
         return
-    off = absorption != 1.0
+    # a row with no finite value is ``ascending``'s to drop and report (WP-2079)
+    off = (absorption != 1.0) & np.isfinite(absorption) & np.isfinite(two_theta)
     if not off.any():
         return
     affected = two_theta[off]
     diagnostics.append(Diagnostic(
         level="info", code="BRML_ABSORBER_ENGAGED",
         message=(f"{Path(path).name} used an automatic absorber over "
-                 f"{int(off.sum())} point(s), 2θ = {affected.min():.4g}–"
-                 f"{affected.max():.4g}°, up to {absorption.max():.6g}×. The "
-                 "stored intensity is **already** corrected for it — measured on "
-                 "the real file: y/a is integral and the stored series is "
-                 "continuous across the transition — so nothing was multiplied. "
-                 "σ was still derived through it, because the counted quantity "
-                 "is y/a: σ = √(y/a)·a, not √y"),
+                 f"{int(off.sum())} point(s) at 2θ = {affected.min():.4g}–"
+                 f"{affected.max():.4g}°, up to {absorption[off].max():.6g}×. The "
+                 "stored intensities already include the correction, and σ was "
+                 "derived through it."),
         where=["sigma"],
-        suggestion=("nothing to do; the note exists because these points carry "
-                    "a factor fewer counts than their height suggests")))
+        suggestion=None))
 
 
 def _axis(columns: _Columns, scan_name: str, *, path: Path,
@@ -469,20 +463,24 @@ def list_brml_scans(path: str | Path) -> list[ScanInfo]:
             x = _data(route, columns, path=p, member=member)[:, columns.two_theta]
             name = _scan_name(route) or ", ".join(columns.stepped)
             out.append(ScanInfo(index=i,
-                                label=f"{name} {x.min():.4g}–{x.max():.4g}°",
+                                label=f"{name} {np.nanmin(x):.4g}–{np.nanmax(x):.4g}°",
                                 n_points=int(x.size),
-                                two_theta_range=(float(x.min()), float(x.max()))))
+                                two_theta_range=(float(np.nanmin(x)), float(np.nanmax(x)))))
     return out
 
 
 def looks_brml(p: Path) -> bool:
-    """Zip magic, then both members this reader needs to read anything at all."""
+    """Zip magic, then both members this reader needs to read anything at all.
+
+    An archive ``zipfile`` cannot open is not claimed, as in
+    ``rasx.looks_rasx`` (issue #1593).
+    """
     if not head(p, n=len(ZIP_MAGIC)).raw.startswith(ZIP_MAGIC):
         return False
     try:
         with zipfile.ZipFile(p) as zip_archive:
             names = zip_archive.namelist()
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, NotImplementedError, OSError):
         return False
     return (any(_MANIFEST.search(n) for n in names)
             and any(_RAW_DATA.search(n) for n in names))

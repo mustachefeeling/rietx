@@ -32,25 +32,37 @@ The chain, and who owns each link:
    a candidate with more free amplitudes always reaches a lower Rwp, so an Rwp
    ordering is a freedom ordering wearing a fit's clothes.
 
-**What the ranking is.**  ΔBIC first (:func:`rietx.report.layer2.delta_bic`,
+**What the ranking is.**  ΔBIC (:func:`rietx.report.layer2.delta_bic`,
 Schwarz 1978 — the package's one BIC form), computed against a nuclear
 reference refined *under the same stage list minus the moment paths*, so the
 only difference between the two models is the moment block and ``n_added`` is
-exactly the moment DOFs that stayed free.  BIC is where parsimony enters:
-``−n_added·ln N`` charges every extra amplitude, which is why a nested triple
-of groups reaching the same profile comes out in the order the smallest group
-first.  Then the **magnetic-only R** (:attr:`MagneticTrial.r_magnetic`), a
-profile R over exactly the channels the nuclear model puts nothing on — WP-1326's
-buckets 2 and 3 — where 1.0 is "explains none of it" and 0 is "explains all of
-it".  Then parsimony as a literal tiebreak, for the case where two classes have
-the same amplitude count and the same χ².  A gap under
-:data:`SOLVE_TIE_DELTA_BIC` is **not** a ΔBIC ranking: the classes inside it
-are tied *on ΔBIC*, and the next two keys decide among them — the
-magnetic-only R when it separates them by more than
-:data:`SOLVE_TIE_R_MAGNETIC` (relative), then the smaller moment-parameter
-count.  The verdict is ``"solved"`` with the reason naming which key decided,
-and :attr:`MagneticSolution.margin` can then be negative.  Only when neither
-key separates them is the verdict an abstention naming all of them.
+exactly the moment DOFs that stayed free.  The observation count is the
+reference's effective one, as :func:`rietx.report.compare_freed` charges it
+(issue #270; WP-2002, B12):
+
+    ΔBIC = N_eff·ln(χ²_nuclear / χ²_trial) − n_added·ln N_eff,
+    N_eff = N / f²,
+
+N the fitted channels and f the Bérar-Lelann factor (Bérar & Lelann, 1991,
+J. Appl. Cryst. 24, 1) the reference's solve multiplied its esds by.
+Neighbouring channels of one peak share their residual's sign, so N counts
+the same misfit several times, and at raw N any χ² gain outvotes the penalty
+(:func:`~rietx.optimize.statistics.effective_sample_size`).  BIC is where
+parsimony enters: ``−n_added·ln N_eff`` charges every extra amplitude, which
+is why a nested triple of groups reaching the same profile comes out in the
+order the smallest group first.  The **magnetic-only R**
+(:attr:`MagneticTrial.r_magnetic`) is reported beside it, a profile R over
+exactly the channels the nuclear model puts nothing on — WP-1326's buckets 2
+and 3 — where 1.0 is "explains none of it" and 0 is "explains all of it".  It
+ranks nothing.  A gap under :data:`SOLVE_TIE_DELTA_BIC` is **not** a ΔBIC
+ranking: the classes inside it are tied *on ΔBIC*, and the verdict is an
+abstention naming every tied class with its R_mag.  The tied classes come
+first in the published list with the fewest moment parameters first, the
+order of the highest-symmetry convention, and the reason says so.  Until 1.10
+two keys broke a tie: an R_mag gap of more than 2 %, a margin chosen and never
+measured, and a smaller moment-parameter count, which counted a cost the ΔBIC
+already charges and declared a winner the data had not chosen.  Both are gone
+(WP-2002, B12 and the ruling of 2026-10-20).
 
 **The null test is a gate, not a column.**  A trial whose every moment comes
 back unsupported (WP-1327 D4: below the floor *or* below
@@ -81,6 +93,9 @@ determines of a moment direction; the degeneracies that make a class.
 Schwarz, G. (1978). *Ann. Stat.* **6**, 461 — the Bayesian information
 criterion the ranking is ordered by.
 
+Bérar, J.-F. & Lelann, P. (1991). *J. Appl. Cryst.* **24**, 1 — the
+serial-correlation factor f behind the effective count N/f².
+
 Kass, R. E. & Raftery, A. E. (1995). *J. Am. Stat. Assoc.* **90**, 773 — the
 evidence scale :data:`SOLVE_TIE_DELTA_BIC` is read off.
 
@@ -100,12 +115,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
+from .._nearmiss import check_choice
 from ..crystallography.magnetic import isotropy as _isotropy
 from ..crystallography.magnetic import moments as _moments
 from ..crystallography.magnetic.form_factor import (
@@ -117,12 +133,14 @@ from ..crystallography.magnetic.form_factor import (
 from ..crystallography.magnetic.isotropy import MagneticCandidate, analyse
 from ..crystallography.magnetic.moments import tilted_seed, warm_seed
 from ..crystallography.magnetic.supercell import (
+    SUPERCELL_NUCLEAR_GROUPS,
     anti_translation_residual,
     anti_translation_ties,
     magnetic_supercell,
 )
 from ..crystallography.symmetry import resolve_group
 from ..schemas.common import Diagnostic
+from ..schemas.plan import CLOSING_WINDOW_TOL
 from ..schemas.structure import MagneticSymmetry, Moment, Structure
 from .staged import RefinementPlan, Stage
 
@@ -132,16 +150,10 @@ from .staged import RefinementPlan, Stage
 #: over: a determination that names a winner on weaker evidence than that is
 #: the confident wrong singleton the indexing rule (WP-1043) exists to stop.
 #: It is the *width of the tie*, quoted in the result, never a threshold a
-#: caller is invited to tune down until an answer appears.
+#: caller is invited to tune down until an answer appears.  The band is Kass
+#: and Raftery's; the ΔBIC it is applied to charges N/f² observations, which is
+#: rietx's own count (WP-2002, B12).
 SOLVE_TIE_DELTA_BIC = 6.0
-
-#: Relative separation in the magnetic-only R below which two ΔBIC-tied classes
-#: are still tied.  A profile R over a few hundred channels of a weak magnetic
-#: signal is not a three-figure quantity, so a small relative gap is not
-#: ordering.  **2 % is a chosen margin, not a measured one**: no run here
-#: establishes where two fits of the same data stop agreeing in R, and it is
-#: open to a measurement that does.
-SOLVE_TIE_R_MAGNETIC = 0.02
 
 #: How many candidate propagation vectors the ranked list is carried down to
 #: when the excess indexes as satellites.  A list, never a singleton: the top
@@ -190,8 +202,8 @@ SOLVE_D_MIN = 1.5
 #: subspace** (:func:`~rietx.crystallography.magnetic.moments.tilted_seed`,
 #: mostly along the allowed basis's first row and, since issue #390's tilt,
 #: with a small nonzero component on every other row too when the basis has
-#: more than one — see :data:`~rietx.crystallography.magnetic.moments.
-#: SEED_TILT`), which is the one thing a seed here must not get wrong.
+#: more than one — see
+#: :data:`~rietx.crystallography.magnetic.moments.SEED_TILT`), which is the one thing a seed here must not get wrong.
 SOLVE_SEED_MU_B = 2.0
 
 #: Alias of :data:`~rietx.crystallography.magnetic.moments.SEED_TILT`, kept
@@ -200,9 +212,30 @@ SOLVE_SEED_MU_B = 2.0
 SOLVE_SEED_TILT = _moments.SEED_TILT
 
 #: The stage list a trial refines under on a **constant-wavelength** histogram,
-#: unless a caller supplies a plan.  Moment + scale + background first — the
-#: block that has to climb out of the noise before anything else is allowed to
-#: move — then the fuller stage.
+#: unless a caller supplies a plan, named by :data:`SOLVE_STAGE_NAMES`.  Moment
+#: + scale + background first — the block that has to climb out of the noise
+#: before anything else is allowed to move — then the fuller stage.
+#:
+#: **The moduli climb before the angles turn** (WP-1938 D12).  A moment's angle
+#: columns scale with its modulus, and vanish at a direction the symmetry fixes,
+#: where only the curvature Gauss-Newton drops determines the angle.  LM scales
+#: each column to unit norm, so such an angle takes the largest step, and λ
+#: grows until every parameter crawls.  Measured on the two-site Pnma set of
+#: ``tests/test_pair_diagnostic_class.py`` (macOS arm64): a site released at
+#: 0.1 μ_B stopped at χ² 454 660 under λ ≈ 1e8, reporting ``converged``, where
+#: TRF reached 2555.8.  Freed modulus-only first, the same start reached
+#: 2556.06 under LM.
+#:
+#: **The widths are the instrument's alone.**  The stage frees U and X and not
+#: the specimen's ``gauss_strain`` and ``lor_size``, which share their angular
+#: shapes, so a pattern sees only each pair's sum.  Freed together they are
+#: what WP-2002's width twin hold holds U and X against, leaving the ranking's
+#: widths on the instrument the caller handed in plus a specimen term floored
+#: at 0; freed alone, the instrument carries the whole width.  GSAS-II leaves
+#: its sample size and microstrain flags off by default (``docs/practice.md``),
+#: so its fits read their widths this way too.  A calibrated instrument is
+#: moved off its calibration here; whether that changes a ranking is
+#: unmeasured (the generality judge, WP-2002 9th session).
 #:
 #: **Coordinates are deliberately absent.**  Freeing them lets each candidate's
 #: *nuclear* model absorb a different amount of the magnetic intensity, which
@@ -211,13 +244,17 @@ SOLVE_SEED_TILT = _moments.SEED_TILT
 #: coordinates are the parameters the magnetic-supercell rung (WP-1327)
 #: measured as the unstable ones.
 SOLVE_STAGE_PATHS: tuple[tuple[str, ...], ...] = (
+    ("phases.*.atoms.*.moment.dof0", "phases.*.scale",
+     "instrument.background.c*"),
     ("phases.*.atoms.*.moment.dof*", "phases.*.scale",
      "instrument.background.c*"),
     ("phases.*.atoms.*.moment.dof*", "phases.*.scale",
      "instrument.background.c*", "phases.*.cell.*", "instrument.zero_shift",
-     "phases.*.atoms.*.biso", "phases.*.gauss_strain", "phases.*.lor_size",
-     "instrument.profile.u", "instrument.profile.x"),
+     "phases.*.atoms.*.biso", "instrument.profile.u", "instrument.profile.x"),
 )
+
+#: The names of :data:`SOLVE_STAGE_PATHS`' stages, in order.
+SOLVE_STAGE_NAMES: tuple[str, ...] = ("moduli", "moment", "all")
 
 #: Fraction of a site's own seed that an *absent* moment is restored at when a
 #: one-site start releases the rest.  Small enough that the released amplitudes
@@ -346,8 +383,7 @@ class MagneticTrial:
     #: amplitudes the **representative site's** family has before any data is
     #: looked at.  On a parent with several magnetic sites this is per site and
     #: is not the model's parameter count — that is
-    #: :attr:`n_moment_parameters`, and it is what the ranking's parsimony key
-    #: reads
+    #: :attr:`n_moment_parameters`, and it is what orders a tie
     free_amplitudes: int
     #: ``None`` on a refused trial: the powder determines nothing about a model
     #: that was never stated, which is not the same as "determines none"
@@ -391,6 +427,10 @@ class MagneticTrial:
     reference_status: str | None = None
     _structure: Structure | None = field(default=None, repr=False, compare=False)
     _result: object | None = field(default=None, repr=False, compare=False)
+    #: the winning start's refinement and the plan it ran, which
+    #: :func:`_close` continues from
+    _refinement: object | None = field(default=None, repr=False, compare=False)
+    _plan: RefinementPlan | None = field(default=None, repr=False, compare=False)
 
     @property
     def supported(self) -> bool:
@@ -476,14 +516,13 @@ class MagneticSolution:
     ``verdict`` is one of:
 
     ``"solved"``
-        one class is ahead of every other by more than :attr:`tie_width`, or
-        the classes inside it are separated by the magnetic-only R or by
-        parsimony (``reason`` says which key decided).
+        one class is ahead of every other by more than :attr:`tie_width`.
     ``"abstained"``
-        the top classes are inside the tie width and neither the magnetic-only
-        R nor parsimony separates them, or the k step could not choose, or a
-        fit that would have mattered stopped on its budget; ``tied`` names the
-        classes and ``reason`` says which it is.
+        the top classes are inside the tie width, or the k step could not
+        choose, or a fit that would have mattered stopped on its budget;
+        ``tied`` names the classes and ``reason`` says which it is, with each
+        tied class's R_mag.  A ΔBIC tie lists the fewest moment parameters
+        first, the highest-symmetry convention's order.
     ``"nothing to solve"``
         the pattern carries no unexplained intensity a magnetic model would
         explain, or no candidate's moment survived the null test.  This is an
@@ -557,12 +596,9 @@ class MagneticSolution:
         """The winner's ΔBIC over the best *other eligible* class, or ``None``.
 
         ``None`` when there is no winner (an abstention) or no second
-        eligible class to compare against.  The winner is ``trials[0]``, which
-        is the top-ΔBIC class unless :func:`_rank`'s second or third key
-        (the magnetic-only R, parsimony) chose among classes inside the tie
-        width; then another eligible class can carry a **higher** ΔBIC than
-        the winner and this is **negative**, by at most :attr:`tie_width`.
-        That is the tiebreak made visible, not a ranking failure.
+        eligible class to compare against.  The winner is ``trials[0]``, the
+        top-ΔBIC class, so the margin is positive and above
+        :attr:`tie_width`.
 
         **Why this exists** (issue #390, measured on two entries of its
         MAGNDATA sweep): a caller diffing
@@ -1153,6 +1189,8 @@ def _descend(parent, winner_trial: "MagneticTrial",
     owners = [label for _j, label, _i in magnetic]
     chi2_winner = _chi2_absolute(winner_trial._result.statistics)
     n_points = int(winner_trial._result.statistics.n_points)
+    # the winner is the restricted model here, so its count is charged
+    n_effective = _effective_count(winner_trial._result)
     audits: list[SubgroupAudit] = []
     beat: list[tuple[float, MagneticCandidate]] = []
     #: subgroups whose refit stopped short of a minimum: their χ² is an upper
@@ -1183,7 +1221,8 @@ def _descend(parent, winner_trial: "MagneticTrial",
         _moments, n_moment, _pair = _moment_rows(ref, result, ref.fitted_structure)
         chi2_sub = _chi2_absolute(result.statistics)
         margin = delta_bic(chi2_winner, chi2_sub, n_points,
-                           n_moment - winner_trial.n_moment_parameters)
+                           n_moment - winner_trial.n_moment_parameters,
+                           n_effective=n_effective)
         audits.append(SubgroupAudit(
             bns_number=candidate.bns_number, label=candidate.label,
             n_moment_parameters=n_moment, delta_bic_over_winner=margin,
@@ -1197,14 +1236,13 @@ def _descend(parent, winner_trial: "MagneticTrial",
         margin, candidate = beat[0]
         diagnostics = (Diagnostic(
             level="warning", code="MAGNETIC_SUBGROUP_PREFERRED",
-            message=(f"the descent audit found {candidate.label} "
+            message=(f"The descent audit found {candidate.label} "
                      f"({candidate.bns_number}), a subgroup of the winner "
                      f"{winner_trial.label} ({winner_trial.bns_number}), "
-                     f"beats it by {margin:.1f} BIC (tie width "
+                     f"that beats it by {margin:.1f} BIC (tie width "
                      f"{tie_width:.1f}) once refit from the winner's own "
-                     f"converged solution -- the ranking above never "
-                     f"considered it a competitor and the data prefers it; "
-                     f"re-rank by hand"),
+                     f"converged solution."),
+            suggestion="Choose between the two groups by hand.",
             value=margin),)
         note = (f"MAGNETIC_SUBGROUP_PREFERRED: {candidate.label} "
                 f"({candidate.bns_number}) beats the winner by {margin:.1f} BIC")
@@ -1307,7 +1345,7 @@ def _supercell(parent, candidate, *, species, ions, magnitude, nuclear_group,
         magnitude=magnitude, nuclear_group="magnetic"), "magnetic")
 
 
-def _fit(structure, instrument, data, plan, ties=None, limits=None):
+def _fit(structure, instrument, data, plan, ties=None, limits=None, hold=()):
     """One trial fit, with the anti-centring ties applied before anything moves.
 
     ``limits`` is the incoming nuclear fit's own 2θ range, and passing it is a
@@ -1317,10 +1355,20 @@ def _fit(structure, instrument, data, plan, ties=None, limits=None):
     be compared with a different N on different data, and the mask would not
     even line up — measured, as a shape error, on a pattern whose first two
     detector channels were excluded.
+
+    ``hold`` is a list of globs the fit may not move, whatever a stage names
+    (``Refinement.hold``): a plan's own spelling of one cannot free it, the
+    continuation fits included.
     """
     from ..refine import Refinement
 
     ref = Refinement(structure, instrument.model_copy(deep=True))
+    # a trial, so no automatic profile interval either (WP-2002): ``_fit``
+    # cannot tell the winner's fit from the rest, and each interval costs
+    # 20-32 refits an angle left out of the covariance
+    ref._auto_intervals = False
+    if hold:
+        ref.hold(list(hold))
     for target, source, scale, offset in (ties or ()):
         ref.tie(target, source, scale=scale, offset=offset)
     # ``telemetry=False`` on every fit here: a fit whose result the package
@@ -1339,10 +1387,60 @@ def _fit(structure, instrument, data, plan, ties=None, limits=None):
     for _n in range(SOLVE_MAX_CONTINUATIONS):
         if result.status != "max_iter":
             break
+        # the plan's absent-phase hold and correlation guard carry into the
+        # continuation, or a trial run with the hold off would be continued
+        # under the default (WP-2002)
         result = ref.fit(data, plan=RefinementPlan(stages=[Stage(
             f"{last.name} (continued)", freed, max_iter=last.max_iter,
-            ftol=last.ftol)]), two_theta_limits=limits, telemetry=False)
+            ftol=last.ftol)], phase_support_sigma=plan.phase_support_sigma,
+            correlation_guard=plan.correlation_guard,
+            # and its closing stage, so a continued trial ends on the windows
+            # every other trial's χ² was measured on (WP-2002)
+            closing_window_tol=plan.closing_window_tol,
+            # and the stop its answer stage ran (WP-2317 R6)
+            shift_over_esd_tol=plan.shift_over_esd_tol),
+            two_theta_limits=limits, telemetry=False)
     return ref, result
+
+
+def _close(trial: MagneticTrial, data, limits, mask) -> MagneticTrial:
+    """The winner, its fit ended in a closing stage (WP-2002, ruled 2026-10-22).
+
+    The trials a package-chosen plan ranks run at the declared stages'
+    windows and stop there, because ΔBIC compares their χ² with a reference's
+    at one precision.  The winner's moments are the answer, and at those
+    windows their esds carry the misfit of the peak tails the windows drop:
+    1.61× the closing stage's on the two-site Pnma test, 0.00242 against
+    0.00151 μ_B.  So the winner continues from its own fit with the closing
+    stage its plan would have run (``RefinementPlan.closing_stage``, every
+    glob the plan freed, at ``CLOSING_WINDOW_TOL``), and its Rwp, GoF, R_mag,
+    moments, held list and status are that fit's.  Its ΔBIC stays the
+    ranking's.
+    """
+    plan = replace(trial._plan, closing_window_tol=CLOSING_WINDOW_TOL)
+    ref = trial._refinement
+    # the model's paths, which a plan that fixes needs (WP-2208)
+    paths = ([r.path for r in ref.parameters()]
+             if any(s.turn_off for s in plan.stages) else None)
+    # the window is named: run_stage's own default is the declared stages' 2 %
+    # since WP-2222, and a closing stage there drops the tails it exists for
+    result = ref.run_stage(data, plan.closing_stage(paths), two_theta_limits=limits,
+                           window_area_tol=plan.closing_window_tol,
+                           correlation_guard=plan.correlation_guard,
+                           phase_support_sigma=plan.phase_support_sigma,
+                           shift_over_esd_tol=plan.shift_over_esd_tol,
+                           telemetry=False)
+    moments, _n, _pairs = _moment_rows(ref, result, ref.fitted_structure)
+    # measured on the moments it is reported beside, where the trial took one
+    drift = (None if trial.anti_translation_drift is None
+             else anti_translation_residual(ref.fitted_structure.phases[0]))
+    return replace(trial, rwp=float(result.statistics.rwp),
+                   gof=float(result.statistics.gof),
+                   r_magnetic=r_magnetic(result, mask), moments=moments,
+                   held=tuple(result.stages[-1].held) if result.stages else (),
+                   anti_translation_drift=drift,
+                   fit_status=result.status, _structure=ref.fitted_structure,
+                   _result=result)
 
 
 def _moment_owner(label: str, owners: Sequence[str]) -> str | None:
@@ -1403,8 +1501,37 @@ def _release(fitted, seeded):
     return Structure(phases=[phase.model_copy(update={"atoms": atoms})])
 
 
+def _parent_site_ties(statement) -> tuple[tuple[str, str, float, float], ...]:
+    """Ties that make every child Biso the Biso of the first child atom of the
+    same parent atom (``SupercellStatement.site_map``), as ``_fit`` takes them.
+
+    The one derivation is ``representation.distortion.parent_site_ties``,
+    which ``displacive_statement`` calls too (Yue, #724: "the derivation should
+    be written once")."""
+    from ..crystallography.representation.distortion import parent_site_ties
+
+    return parent_site_ties([parent_atom for parent_atom, _coset in statement.site_map])
+
+
+def _without_cell(plan: RefinementPlan) -> RefinementPlan:
+    """``plan`` with every ``phases.*.cell.*`` entry left out of every stage.
+
+    Only the exact spelling: a plan naming the cell another way is held by
+    ``_fit(hold=_CELL_HOLD)``, which is what actually keeps it fixed.  Every
+    other field of the plan is kept.
+    """
+    return replace(plan, stages=[
+        replace(stage, turn_on=[p for p in stage.turn_on
+                                if p != "phases.*.cell.*"])
+        for stage in plan.stages])
+
+
+#: the globs a tied (``tie_to_parent``) trial holds, whatever its plan names
+_CELL_HOLD = ("phases.*.cell.*",)
+
+
 def _starts(child_structure, instrument, data, plan, zero: bool,
-            owners: Sequence[str], limits=None):
+            owners: Sequence[str], limits=None, extra_ties=()):
     """Every start for one candidate, converged; the flat one plus one per site.
 
     **Why a sweep at all.**  A moment stage with several magnetic sites is not
@@ -1426,18 +1553,23 @@ def _starts(child_structure, instrument, data, plan, zero: bool,
     A single-site class has one start, because there is nothing to hold out.
     """
     ties = None if zero else anti_translation_ties(child_structure.phases[0], 0)
+    if extra_ties:
+        ties = list(ties or ()) + list(extra_ties)
+    hold = _CELL_HOLD if extra_ties else ()
     out = [("flat", *_fit(child_structure, instrument, data, plan, ties,
-                          limits))]
+                          limits, hold))]
     if len(owners) < 2:
         return out
     for keep in owners:
         reduced = _keep_only(child_structure, owners, keep)
         cut_ties = (None if zero
                     else anti_translation_ties(reduced.phases[0], 0))
-        leg, _first = _fit(reduced, instrument, data, plan, cut_ties, limits)
+        if extra_ties:
+            cut_ties = list(cut_ties or ()) + list(extra_ties)
+        leg, _first = _fit(reduced, instrument, data, plan, cut_ties, limits, hold)
         released = _release(leg.fitted_structure, child_structure)
         out.append((f"{keep} only, then released",
-                    *_fit(released, instrument, data, plan, ties, limits)))
+                    *_fit(released, instrument, data, plan, ties, limits, hold)))
     return out
 
 
@@ -1495,7 +1627,8 @@ def _moment_rows(ref, result, structure
         held=list(result.stages[-1].held) if result.stages else [],
         esd={p.path: p.stderr for p in result.parameters
              if p.stderr is not None},
-        correlations=_moment_correlations(ref, result))
+        correlations=_moment_correlations(ref, result),
+        covariance=_live_covariance(ref, result))
     rows = [
         MomentRow(label=e.atom, ion=e.ion, magnitude=float(e.magnitude),
                   esd=None if e.magnitude_esd is None
@@ -1508,6 +1641,20 @@ def _moment_rows(ref, result, structure
                   paired_magnitude_esd=e.paired_magnitude_esd)
         for e in evidence]
     return tuple(rows), n_moment, tuple(moment_pair_diagnostics(evidence))
+
+
+def _named_for_class(diagnostics, class_index: int, k) -> tuple[Diagnostic, ...]:
+    """``diagnostics`` of one class's moment rows, each message opening with the
+    class (and the propagation vector when it is not Γ) it came from.
+
+    The solution carries the pairs of **every** class of every k tried, and a
+    pair's ``where`` is two parameter paths that two classes share, so without
+    the class a pair found for a rival reads as the winner's (#742)."""
+    where = f"class {class_index}"
+    if any(c != 0 for c in k):
+        where += " (k = (" + ", ".join(str(c) for c in k) + "))"
+    return tuple(d.model_copy(update={"message": f"{where}: {d.message}"})
+                 for d in diagnostics)
 
 
 def _moment_correlations(ref, result):
@@ -1541,19 +1688,29 @@ def _moment_correlations(ref, result):
     degeneracy.  ``None`` when the fit kept no covariance (no esds, or
     ``ref`` holds another result's), exactly as before: a fit whose
     covariance was not measured reports each modulus on its own.
+
+    A free modulus with no esd because a discarded direction touched it
+    (WP-2219) is paired too, its ρ read through the pseudo-inverse's own
+    esds (the kept tuple's discarded subspace, WP-2230): the pair's fold then
+    asks whether the quadrature sum is determined.
     """
     from ..schemas.results import CorrelationPair
 
-    kept = getattr(ref, "_answer_covariance", None)
-    if kept is None or kept[0] is not result or kept[3] is None:
+    kept = _live_covariance(ref, result)
+    if kept is None:
         return None
-    _result, table, theta, stderr_internal, correlation = kept
+    _result, table, theta, stderr_internal, correlation = kept[:5]
+    discarded = kept[5] if len(kept) > 5 else None
+    free = set(getattr(table, "free_paths", ()) or ())
     paths = [p.path for p in result.parameters
-             if p.vary and p.stderr is not None and _MOMENT_GLOB in p.path
-             and p.path.endswith(".dof0")]
+             if p.vary and _MOMENT_GLOB in p.path and p.path.endswith(".dof0")
+             and (p.stderr is not None
+                  or (discarded is not None and p.path in free))]
     if len(paths) < 2:
         return None
-    cov = table.physical_covariance(theta, stderr_internal, correlation, paths)
+    extra = {} if discarded is None else {"discarded": discarded}
+    cov = table.physical_covariance(theta, stderr_internal, correlation, paths,
+                                    **extra)
     var = np.diag(cov)
     pairs = []
     for i in range(len(paths)):
@@ -1563,6 +1720,15 @@ def _moment_correlations(ref, result):
                     path_a=paths[i], path_b=paths[j],
                     rho=float(cov[i, j] / math.sqrt(var[i] * var[j]))))
     return pairs or None
+
+
+def _live_covariance(ref, result):
+    """``ref._answer_covariance`` when it is ``result``'s and carries esds,
+    else ``None``."""
+    kept = getattr(ref, "_answer_covariance", None)
+    if kept is None or kept[0] is not result or kept[3] is None:
+        return None
+    return kept
 
 
 def _values_of(ref):
@@ -1585,6 +1751,36 @@ def _chi2_absolute(stats) -> float:
     from ..indexing.extinction import _chi2_absolute as absolute
 
     return absolute(stats)
+
+
+def _solve_inflation(result) -> float | None:
+    """The Bérar-Lelann factor ``result``'s solve multiplied its esds by.
+
+    Read off a row, because the result carries the solve's factor nowhere
+    else: ``RefinedParameter.stderr_uncorrected`` is ``stderr`` divided by
+    ``LSQOutcome.esd_inflation``, so their ratio on any row is that factor to
+    rounding.  ``Statistics.esd_inflation`` is not it: it is measured again on
+    the result's own compile, and differs by up to 4 % (WP-2002, B4).
+    ``None`` where no row carries both esds, as on a fit with no covariance.
+    """
+    for row in result.parameters:
+        if row.stderr is not None and row.stderr_uncorrected:
+            return row.stderr / row.stderr_uncorrected
+    return None
+
+
+def _effective_count(result) -> float:
+    """N/f², the observation count a ΔBIC against ``result`` charges.
+
+    N is the fitted channel count and f is :func:`_solve_inflation`, the
+    restricted fit's factor, as :func:`rietx.report.compare_freed` takes it.
+    Every trial measured against one nuclear reference therefore charges one
+    count, so their ΔBICs rank on one scale (issue #270; WP-2002, B12).
+    """
+    from ..optimize.statistics import effective_sample_size
+
+    return effective_sample_size(int(result.statistics.n_points),
+                                 _solve_inflation(result))
 
 
 def _within_k_offset_margin(satellite_score: dict, reference_k, candidate_k,
@@ -1705,11 +1901,9 @@ def _score_k_trials(k_runs: list[tuple[tuple, list["MagneticTrial"]]],
                         message=(
                             f"k = {_label(top[0])} (ΔBIC {top[2]:.1f}) and "
                             f"k = {_label(runner[0])} (ΔBIC {runner[2]:.1f}) "
-                            f"are within {k_tie_width:.1f} BIC of each other "
-                            "-- the satellite step could not separate them "
-                            "either (both index the same peaks to within the "
-                            "offset margin) and the moment refinement's "
-                            "intensity does not clearly separate them"),
+                            f"are within {k_tie_width:.1f} BIC of each other, "
+                            "and the satellite step could not separate them "
+                            "either."),
                         where=[f"phases.{phase_name}"], value=gap))
             else:
                 caveats.append(
@@ -1726,18 +1920,25 @@ def _n_k_tried(k_runs) -> int:
                if any(t.status == "refined" for t in ts))
 
 
-def _reported_reference(reference_of, references, kk, ordered):
+def _reported_reference(reference_of, references, kk, ordered, tied=()):
     """The nuclear reference the reported ``nuclear_*`` numbers come from.
 
     The one the **leading trial** was measured against: ``kk`` is the winning
-    k and ``ordered[0]`` the winner (on an abstention, the class ranked
-    first).  Taking the first child cell's reference that was built instead
+    k and ``ordered[0]`` the winner.  On a ΔBIC tie the tied classes lead the
+    list fewest moment parameters first (WP-2002, 2026-10-20), so the lead is
+    the tied class with the highest ΔBIC, the one ``ordered[0]`` was before
+    that order.  Taking the first child cell's reference that was built instead
     reports the losing k's numbers whenever two k's have different child cells
     and the second wins.  Falls back to any reference built at ``kk``, then to
     any at all, and is ``None`` only when none was.
     """
-    reference = (reference_of.get((kk, ordered[0].class_index))
-                 if ordered else None)
+    lead = ordered[0] if ordered else None
+    if len(tied) > 1:
+        lead = max((t for t in ordered if t.class_index in tied
+                    and t.delta_bic is not None),
+                   key=lambda t: t.delta_bic, default=lead)
+    reference = (reference_of.get((kk, lead.class_index))
+                 if lead is not None else None)
     if reference is None:
         reference = next((v for (k_i, _i), v in reference_of.items()
                           if k_i == kk), None)
@@ -1746,10 +1947,15 @@ def _reported_reference(reference_of, references, kk, ordered):
     return reference
 
 
-def _rank(trials: list[MagneticTrial], tie_width: float, tie_r: float):
-    """ΔBIC, then the magnetic-only R, then parsimony — and abstain on a tie.
+def _rank(trials: list[MagneticTrial], tie_width: float):
+    """ΔBIC, and abstain on a tie, the tie listed fewest parameters first.
 
-    Returns ``(ordered trials, tied class indices, verdict, reason)``.  Every
+    Nothing breaks a ΔBIC tie (WP-2002).  The magnetic-only R is reported in
+    an abstention's reason and decides nothing: the 2 % R gap that once broke
+    a tie was chosen, never measured (B12).  Nor does the moment-parameter
+    count, which the ΔBIC already charges at ln N_eff a parameter; it orders
+    the tied classes, the order of the highest-symmetry convention, and the
+    reason names it (ruled 2026-10-20).  Returns ``(ordered trials, tied class indices, verdict, reason)``.  Every
     trial is in the returned order, refusals and unsupported models included,
     because a ranked list is published whole; only the *eligible* ones — a
     refined fit that converged, a supported moment and evidence in favour of
@@ -1772,7 +1978,6 @@ def _rank(trials: list[MagneticTrial], tie_width: float, tie_r: float):
 
     def key(t: MagneticTrial):
         return (-(t.delta_bic if t.delta_bic is not None else -math.inf),
-                t.r_magnetic if t.r_magnetic is not None else math.inf,
                 parsimony(t), t.bns_number)
 
     eligible = _eligible_trials(trials)
@@ -1850,37 +2055,27 @@ def _rank(trials: list[MagneticTrial], tie_width: float, tie_r: float):
                 f"class {best.class_index} ({best.label}) is the only class "
                 f"with a supported moment and evidence in its favour "
                 f"(ΔBIC {best.delta_bic:.1f})")
-    scored = [t for t in tie if t.r_magnetic is not None]
-    if len(scored) == len(tie) and len(tie) > 1:
-        by_r = sorted(scored, key=lambda t: t.r_magnetic)
-        first, second = by_r[0], by_r[1]
-        if second.r_magnetic - first.r_magnetic > tie_r * max(first.r_magnetic,
-                                                             1e-12):
-            ordered = [first] + [t for t in ordered if t is not first]
-            return (tuple(ordered), (first.class_index,), "solved",
-                    f"{len(tie)} classes are inside the ΔBIC tie width of "
-                    f"{tie_width:.1f}; class {first.class_index} "
-                    f"({first.label}) leads them on the magnetic-only R "
-                    f"({first.r_magnetic:.3f} against {second.r_magnetic:.3f})")
-    simplest = sorted(tie, key=parsimony)
-    if len(simplest) > 1 and parsimony(simplest[0]) < parsimony(simplest[1]):
-        first = simplest[0]
-        ordered = [first] + [t for t in ordered if t is not first]
-        return (tuple(ordered), (first.class_index,), "solved",
-                f"{len(tie)} classes are inside the ΔBIC tie width of "
-                f"{tie_width:.1f} and the magnetic-only R does not separate "
-                f"them; class {first.class_index} ({first.label}) is the "
-                f"parsimonious one — {parsimony(first)} free moment "
-                f"parameter(s) against {parsimony(simplest[1])}")
+    spread = best.delta_bic - tie[-1].delta_bic
+    # the convention's order, fewest moment parameters first, ΔBIC after
+    tie = sorted(tie, key=lambda t: (parsimony(t), -t.delta_bic, t.bns_number))
+    in_tie = {id(t) for t in tie}
+    ordered = tie + [t for t in ordered if id(t) not in in_tie]
+
+    def r_mag(t: MagneticTrial) -> str:
+        return "-" if t.r_magnetic is None else f"{t.r_magnetic:.3f}"
+
     names = ", ".join(f"class {t.class_index} ({t.label}, ΔBIC "
-                      f"{t.delta_bic:.1f})" for t in tie)
+                      f"{t.delta_bic:.1f}, {parsimony(t)} moment parameter(s), "
+                      f"R_mag {r_mag(t)})" for t in tie)
     return (tuple(ordered), tuple(t.class_index for t in tie), "abstained",
             f"{len(tie)} classes are tied: {names}. Their ΔBIC spread of "
-            f"{best.delta_bic - tie[-1].delta_bic:.1f} is inside the tie width "
-            f"of {tie_width:.1f}, the magnetic-only R does not separate them "
-            f"and neither is more parsimonious than the others. This powder "
-            f"pattern does not choose between them; a pattern to a smaller d, "
-            f"a single crystal, or a temperature series (WP-1329) would")
+            f"{spread:.1f} is inside the tie width of {tie_width:.1f}, and the "
+            f"ΔBIC already charges each moment parameter, so neither the count "
+            f"nor R_mag ranks them. This powder pattern does not choose between "
+            f"them; a pattern to a smaller d, a single crystal, or a temperature "
+            f"series (WP-1329) would. They are listed fewest moment parameters "
+            f"first, the order of the convention that reports the highest "
+            f"symmetry the data allow")
 
 
 # ---------------------------------------------------------------------------
@@ -1898,10 +2093,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                    nuclear_group: str = "parent",
                    generator=None,
                    tie_width: float = SOLVE_TIE_DELTA_BIC,
-                   tie_r: float = SOLVE_TIE_R_MAGNETIC,
                    k_trials: int = SOLVE_K_TRIALS,
                    k_tie_width: float = SOLVE_K_TIE_DELTA_BIC,
-                   cif_dir=None) -> MagneticSolution:
+                   cif_dir=None,
+                   tie_to_parent: bool = False) -> MagneticSolution:
     """Determine a magnetic structure from a converged nuclear fit, or abstain.
 
     ``refinement`` is a :class:`rietx.Refinement` that has **already fitted**
@@ -1940,7 +2135,20 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
 
     ``plan`` overrides :data:`SOLVE_STAGE_PATHS` for both the trials and the
     nuclear reference; pass one whose stages differ only by the moment paths,
-    or ΔBIC stops meaning what it says.
+    or ΔBIC stops meaning what it says.  Without one, the trials and the
+    reference run no closing stage, and the winner then runs one
+    (:func:`_close`), so its moments and their esds are measured on peaks with
+    their tails; a caller's plan keeps its own ``closing_window_tol`` for every
+    fit, the winner's included.
+
+    ``tie_to_parent=True`` (default ``False``, which is the behaviour above
+    unchanged) takes a k ≠ 0 trial's nuclear freedom from the parent: the child
+    cell is held at the parent-derived cell (``phases.*.cell.*`` leaves every
+    stage) and the child Biso of one parent atom are tied to one another
+    (``SupercellStatement.site_map``), for the trial **and** for the nuclear
+    reference it is scored against, so ΔBIC still compares models that free the
+    same set.  A k = 0 trial is not touched.  Reported as
+    ``SOLVE_B_TIED_PER_PARENT_SITE`` (info) on the solution.  Proposed in #724.
 
     ``cif_dir`` writes one magCIF per refined class (:meth:`
     MagneticSolution.write_magcifs`).  Nothing is written without it.
@@ -1960,9 +2168,13 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     returns a ranked list with a stated criterion and an abstention reason,
     never a confident wrong singleton.
     """
+    check_choice("nuclear_group", nuclear_group, SUPERCELL_NUCLEAR_GROUPS)
     from ..crystallography.satellites import zone_boundary_candidates
     from ..params.vector import ParameterTable
     from ..report.layer2 import delta_bic
+    from ..schemas.pattern import require_two_theta
+
+    require_two_theta(data, "solve_magnetic()")
 
     if refinement.result_ is None or refinement._model is None:
         raise RuntimeError(
@@ -1980,7 +2192,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     # none to key on.  That reasoning does not hold for this engine: M-6
     # (WP-1418) builds every small irrep from the little group's
     # own operators, projectively, with no tabulated-number lookup anywhere
-    # in ``crystallography.magnetic.irreps``/``isotropy`` — measured by
+    # in ``crystallography.representation.irreps``/``crystallography.magnetic.isotropy`` — measured by
     # inspection (grep) and by the tests below, not merely asserted.  What is
     # actually needed is an object exposing the group's operations, which
     # ``resolve_group`` already builds for exactly this case (the same
@@ -2020,11 +2232,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                 where=[f"phases.{phase}.atoms.{_j}.moment.ion"],
                 message=(f"solve_magnetic(): site {label!r} states no "
                          f"oxidation state and this table has no "
-                         f"neutral-atom ⟨j0⟩ for it; its form factor "
-                         f"defaulted to {assumed_ion!r} ({reason})"),
-                suggestion=(f"pass ion={{{label!r}: '<ion>'}} to "
-                            f"solve_magnetic() to state the ion explicitly "
-                            f"and silence this default")))
+                         f"neutral-atom ⟨j0⟩ for it. Its form factor "
+                         f"defaulted to {assumed_ion!r} ({reason})."),
+                suggestion=(f"Pass ion={{{label!r}: '<ion>'}} to "
+                            f"solve_magnetic() to state the ion.")))
         if label in g_assumed:
             g_value = g_assumed[label]
             ion_g_diagnostics.append(Diagnostic(
@@ -2032,11 +2243,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                 where=[f"phases.{phase}.atoms.{_j}.moment.g"],
                 value=g_value,
                 message=(f"solve_magnetic(): site {label!r} states no Landé "
-                         f"g and its ion was not stated by the caller; its "
-                         f"free-ion Hund's-rule g_J = {g_value:g} was used"),
-                suggestion=(f"pass g={{{label!r}: {g_value:g}}} to "
-                            f"solve_magnetic() to state g explicitly and "
-                            f"silence this default")))
+                         f"g and its ion was not stated by the caller. Its "
+                         f"free-ion Hund's-rule g_J = {g_value:g} was used."),
+                suggestion=(f"Pass g={{{label!r}: {g_value:g}}} to "
+                            f"solve_magnetic() to state g.")))
 
     if refinement.result_.status != "converged":
         caveats.append(
@@ -2070,12 +2280,14 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
             ticks = np.asarray([t for positions in
                                 refinement.result_.ticks.values()
                                 for t in positions], dtype=np.float64)
+            resid = _resid_norm(refinement.result_)
+            peak_idx = residual_peak_indices(resid, min_peak_sigma=5.0)
             evidence = analyse_satellites(
                 refinement._model, values,
-                residual_two_theta=tt[residual_peak_indices(
-                    _resid_norm(refinement.result_), min_peak_sigma=5.0)],
+                residual_two_theta=tt[peak_idx],
                 ticks=ticks, structure=structure,
                 generator=generator or zone_boundary_candidates,
+                residual_height_over_sigma=resid[peak_idx],
             )[phase]
         ks, route, reason = _k_from_the_report(evidence, top_k)
     else:
@@ -2122,13 +2334,34 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     skipped: list[str] = []
 
     # --- the candidates, per site, merged into classes -----------------------
-    default = SOLVE_STAGE_PATHS
+    # the trials the package fits and ranks by ΔBIC pay for no closing stage
+    # when it chose the plan, and the winner then runs one (_close); a
+    # caller's plan keeps its own (WP-2002)
+    package_plan = plan is None
     plan = plan or RefinementPlan(stages=[
-        Stage("moment", list(default[0])),
-        Stage("all", list(default[1]))])
-    nuclear_plan = RefinementPlan(stages=[
-        Stage(stage.name, [p for p in stage.turn_on if _MOMENT_GLOB not in p])
-        for stage in plan.stages])
+        Stage(name, list(paths))
+        for name, paths in zip(SOLVE_STAGE_NAMES, SOLVE_STAGE_PATHS, strict=True)],
+        closing_window_tol=None)
+    # A stage that differed from its predecessor only by moment paths repeats
+    # it here, and is dropped: the default's moduli and moment stages would
+    # otherwise refit the reference twice under one free set, and move it.
+    nuclear_stages: list[Stage] = []
+    for stage in plan.stages:
+        turn_on = [p for p in stage.turn_on if _MOMENT_GLOB not in p]
+        # a caller's fixes hold for the reference too (WP-2208), or the ΔBIC
+        # compares trials against a fit with a different free set
+        turn_off = [p for p in stage.turn_off if _MOMENT_GLOB not in p]
+        if (nuclear_stages and turn_on == nuclear_stages[-1].turn_on
+                and turn_off == nuclear_stages[-1].turn_off):
+            continue
+        nuclear_stages.append(Stage(stage.name, turn_on, turn_off=turn_off))
+    # the trials' absent-phase hold and correlation guard, so the reference a
+    # ΔBIC compares them with is fitted under the same rule (WP-2002, B1)
+    nuclear_plan = RefinementPlan(stages=nuclear_stages,
+                                  phase_support_sigma=plan.phase_support_sigma,
+                                  correlation_guard=plan.correlation_guard,
+                                  closing_window_tol=plan.closing_window_tol,
+                                  shift_over_esd_tol=plan.shift_over_esd_tol)
 
     def enumerate_for(k_try):
         """Candidate classes for one k, or a sentence saying why there are none."""
@@ -2178,24 +2411,29 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     #: (``run_k`` extends this) — merged into the result's own diagnostics
     #: below, beside K_VECTOR_UNSEPARATED.
     pair_diagnostics: list[Diagnostic] = []
+    #: the one ``SOLVE_B_TIED_PER_PARENT_SITE`` row, once a trial has been tied
+    tied_note: list[Diagnostic] = []
 
     #: (k, class index) → the reference tuple that class's ΔBIC was measured
     #: against, so the reported nuclear numbers are the winner's, not whichever
     #: child cell happened to be built first
     reference_of: dict[tuple, tuple] = {}
 
-    def reference_for(child_structure) -> tuple:
+    def reference_for(child_structure, extra_ties=()) -> tuple:
         child = child_structure.phases[0]
         key = (child.space_group, tuple(round(v, 9)
                                         for v in child.cell.lengths_angles()),
-               len(child.atoms))
+               len(child.atoms), tuple(extra_ties))
         if key not in references:
             bare = Structure(phases=[child.model_copy(update={
                 "atoms": [a.model_copy(update={"moment": None})
                           for a in child.atoms],
                 "magnetic_symmetry": None})])
-            _r, res = _fit(bare, instrument, data, nuclear_plan,
-                           limits=limits)
+            _r, res = _fit(bare, instrument, data,
+                           _without_cell(nuclear_plan) if extra_ties
+                           else nuclear_plan,
+                           list(extra_ties) or None, limits=limits,
+                           hold=_CELL_HOLD if extra_ties else ())
             if res.status != "converged":
                 caveats.append(
                     f"the nuclear reference of a {len(child.atoms)}-atom "
@@ -2208,7 +2446,9 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                                float(res.statistics.rwp),
                                float(res.statistics.gof),
                                r_magnetic(res, mask),
-                               res.status)
+                               res.status,
+                               _effective_count(res),
+                               int(res.statistics.n_points))
         return references[key]
 
     def run_k(kk, sets, classes):
@@ -2218,6 +2458,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         for index, (members, representative, site_label) in enumerate(classes):
             candidate = representative
             drift = None
+            extra = ()
             try:
                 if zero:
                     child = _state_k0(parent, candidate, magnetic, magnitude,
@@ -2246,19 +2487,33 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                             f"coordinates are correspondingly less constrained; "
                             f"they are held here, as they must be")
                     child_structure = Structure(phases=[statement.phase])
-                reference_of[(kk, index)] = reference_for(child_structure)
+                    if tie_to_parent:
+                        extra = _parent_site_ties(statement)
+                        if not tied_note:
+                            tied_note.append(Diagnostic(
+                                level="info", code="SOLVE_B_TIED_PER_PARENT_SITE",
+                                message=(
+                                    "tie_to_parent: a k != 0 trial holds the "
+                                    "child cell at the parent-derived cell and "
+                                    "ties the child Biso of one parent atom to "
+                                    "one another, in the trial and in its "
+                                    "nuclear reference. Coordinates stay held "
+                                    "as before.")))
+                trial_plan = _without_cell(plan) if extra else plan
+                reference_of[(kk, index)] = reference_for(child_structure, extra)
                 chi2_ref, p_ref = reference_of[(kk, index)][:2]
                 owners = [label for _j, label, _i in magnetic
                           if any(a.moment is not None
                                  and _moment_owner(a.label, [label]) == label
                                  for a in child_structure.phases[0].atoms)]
                 (start, ref, result), n_starts, n_minima = _best_start(
-                    _starts(child_structure, instrument, data, plan, zero, owners,
-                            limits))
+                    _starts(child_structure, instrument, data, trial_plan, zero,
+                            owners, limits, extra))
                 moments, n_moment, pair_diag = _moment_rows(
                     ref, result, ref.fitted_structure)
-                pair_diagnostics.extend(pair_diag)
-                dead = _dead_globs(plan, result)
+                pair_diagnostics.extend(
+                    _named_for_class(pair_diag, index, kk))
+                dead = _dead_globs(trial_plan, result)
                 if dead:
                     caveats.append(
                         f"class {index}: the stage free list names "
@@ -2312,7 +2567,8 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                 rwp=float(result.statistics.rwp),
                 gof=float(result.statistics.gof),
                 delta_bic=delta_bic(chi2_ref, _chi2_absolute(result.statistics),
-                                    int(result.statistics.n_points), n_moment),
+                                    int(result.statistics.n_points), n_moment,
+                                    n_effective=reference_of[(kk, index)][6]),
                 r_magnetic=r_magnetic(result, mask),
                 n_moment_parameters=n_moment, n_free_parameters=n_free,
                 moments=moments,
@@ -2321,7 +2577,8 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                 n_starts=n_starts, n_minima=n_minima, start=start,
                 fit_status=result.status,
                 reference_status=reference_of[(kk, index)][5],
-                _structure=ref.fitted_structure, _result=result))
+                _structure=ref.fitted_structure, _result=result,
+                _refinement=ref, _plan=trial_plan))
             if result.status != "converged":
                 caveats.append(
                     f"class {index}: the trial fit stopped at "
@@ -2384,7 +2641,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         k_runs, satellite_score, k_tie_width, parent.name)
     caveats.extend(k_caveats)
 
-    ordered, tied, verdict, why = _rank(trials, tie_width, tie_r)
+    ordered, tied, verdict, why = _rank(trials, tie_width)
 
     # Issue #390's descent audit: after the winner is chosen, look one step down its
     # own group-subgroup lattice among the classes already enumerated at its
@@ -2406,14 +2663,52 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                 parent, winner_trial, winner_candidate, winner_classes,
                 magnetic, g_map, plan, instrument, data, limits, tie_width,
                 zero)
+    if package_plan and verdict == "solved" and ordered:
+        try:
+            closed = _close(ordered[0], data, limits, mask)
+        except Exception as exc:      # noqa: BLE001 - reported, never swallowed
+            caveats.append(
+                f"class {ordered[0].class_index}, the winner: its closing stage "
+                f"raised {type(exc).__name__}: {exc}, so its Rwp, GoF, R_mag and "
+                f"moments are the ranked fit's, at the declared stages' windows")
+        else:
+            ordered = (closed, *ordered[1:])
+            caveats.append(
+                f"class {closed.class_index}, the winner: its Rwp, GoF, R_mag "
+                f"and moments are from a closing stage at windows dropping "
+                f"{CLOSING_WINDOW_TOL:g} of each peak, run after the ranking; its "
+                f"ΔBIC, the other rows and the nuclear reference are at the "
+                f"declared stages' windows, where every trial was ranked")
+            if closed.fit_status != "converged":
+                caveats.append(
+                    f"class {closed.class_index}, the winner: its closing stage "
+                    f"stopped at {closed.fit_status!r}, so its moments and their "
+                    f"esds measure where the solver stopped rather than a "
+                    f"minimum")
+    # the refinements only the close continues from: a solution that kept
+    # them would hold every trial's compiled model alive
+    ordered = tuple(replace(t, _refinement=None, _plan=None) for t in ordered)
 
-    reference = _reported_reference(reference_of, references, kk, ordered)
-    caveats.append(
-        "ΔBIC's N is the raw channel count, not an effective number of "
-        "independent observations (issue #270): channels inside one peak are "
-        "correlated, so the penalty term is charged against a larger N than "
-        "the data carries and the criterion is generous to the fuller model. "
-        "It is the package's one BIC form and is used unchanged")
+    reference = _reported_reference(reference_of, references, kk, ordered, tied)
+    if reference is not None:
+        n_eff, n_raw = reference[6], reference[7]
+        if n_eff >= n_raw:
+            # f is floored at 1, and ``_effective_count`` reads N unchanged
+            # where the reference carried no row with both esds (issue #270)
+            caveats.append(
+                f"ΔBIC charges the raw {n_raw} fitted channels: the nuclear "
+                f"reference's fit gave no Bérar-Lelann factor above 1, or no "
+                f"esd to measure one on, so the count is not corrected for "
+                f"neighbouring channels sharing their misfit")
+        else:
+            caveats.append(
+                f"ΔBIC charges {n_eff:.0f} observations, not the {n_raw} "
+                f"fitted channels: N/f², with f = "
+                f"{math.sqrt(n_raw / n_eff):.2f} the Bérar-Lelann factor of "
+                f"the nuclear reference's fit (issue #270). Neighbouring "
+                f"channels of one peak share the sign of their misfit, so the "
+                f"raw count would charge the same misfit several times and let "
+                f"any χ² gain outvote the parameter penalty")
     solution = MagneticSolution(
         verdict=verdict, reason=why, criterion=_CRITERION, phase=parent.name,
         space_group=parent.space_group,
@@ -2429,7 +2724,8 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         n_magnetic_channels=int(mask.sum()), caveats=tuple(caveats),
         k_trials=k_trial_rows,
         diagnostics=k_diagnostics + tuple(pair_diagnostics)
-                   + tuple(ion_g_diagnostics) + descent_diagnostics,
+                   + tuple(ion_g_diagnostics) + descent_diagnostics
+                   + tuple(tied_note),
         subgroup_audit=subgroup_audit, subgroup_note=subgroup_note,
         _instrument=instrument)
     if cif_dir is not None:
@@ -2439,11 +2735,12 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
 
 _CRITERION = (
     "ΔBIC against a nuclear reference refined under the same stages minus the "
-    "moment paths (n_added = the moment DOFs left free), then the magnetic-only "
-    "R over the channels the nuclear model puts nothing on, then parsimony; "
-    "a supported moment (WP-1327's null test) is a precondition and classes "
-    "inside the tie width that neither of those two separates are an "
-    "abstention, never a winner. Never Rwp alone")
+    "moment paths (n_added = the moment DOFs left free), charged at the "
+    "reference's N/f² observations; a supported moment (WP-1327's null test) "
+    "is a precondition, and classes inside the tie width are an abstention, "
+    "never a winner, listed fewest moment parameters first. The "
+    "magnetic-only R, over the channels the nuclear model puts nothing on, is "
+    "reported and ranks nothing. Never Rwp alone")
 
 
 def _determinable(sets, site_label, candidate) -> int:

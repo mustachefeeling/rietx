@@ -34,6 +34,7 @@ def test_events_written_and_readable(tmp_path, synthetic_pattern):
     assert kinds[0] == "fit_start"
     assert kinds[-1] == "fit_end"
     stages = [e.data["stage"] for e in events if e.kind == "stage_start"]
+    # no closing stage by default since WP-2222
     assert stages == ["scale_bkg", "zero", "cell", "profile_w", "profile"]
     # per-iteration heartbeat really came from inside the solver
     evals = [e for e in events if e.kind == "eval"]
@@ -59,10 +60,14 @@ def test_eval_events_carry_the_trajectory_fields(synthetic_pattern):
     while every later one does; and ``values`` aligns element for element
     with ``stage_start.free_paths``, which is what makes the physical
     trajectory readable off the stream alone.
+
+    This is TRF's stream.  The LM driver's has its own vocabulary (λ on every
+    trial, no event for the start) and its own test,
+    ``test_solver_seam.py::test_lm_eval_stream_carries_every_measured_trial``.
     """
     structure, ins = perturbed_models()
     seen: list[dict] = []
-    ref = rx.Refinement(structure, ins, history=False)
+    ref = rx.Refinement(structure, ins, history=False, solver="trf")
     ref.fit(synthetic_pattern, events=seen.append)
 
     free_paths: dict[str, list[str]] = {}
@@ -112,7 +117,10 @@ def test_event_stream_hot_loop_is_plain_json(tmp_path):
     stream = EventStream(path=tmp_path / "e.jsonl")
     stream.emit("eval", stage="s", n_eval=1, cost=1.5)
     stream.close()
-    line = (tmp_path / "e.jsonl").read_text(encoding="utf-8").strip()
+    # the run header is the first line (WP-1322), the event the second
+    header, line = (tmp_path / "e.jsonl").read_text(
+        encoding="utf-8").strip().splitlines()
+    assert json.loads(header)["record"] == "run"
     parsed = json.loads(line)
     assert parsed["record"] == "event"
     assert parsed["data"] == {"stage": "s", "n_eval": 1, "cost": 1.5}
@@ -453,7 +461,7 @@ def test_a_zoom_is_a_figure_of_its_own_data(synthetic_pattern):
 
     OUT.mkdir(exist_ok=True)
     zoom = result.plot(path=str(OUT / "viz_zoom_window.png"),
-                       two_theta_range=(float(lo), float(hi)))
+                       two_theta_limits=(float(lo), float(hi)))
     assert zoom.get_axes()[0].get_ylim()[1] < float(y.max())
     # the spine spans the window's own data, so no peak escapes the axis and
     # none of the axis is empty above it
@@ -536,7 +544,7 @@ def test_live_session_and_watch_server(tmp_path, synthetic_pattern):
     assert not (live / "fit.html").exists()
     assert (live / "events.jsonl").exists()
     snapshot = json.loads((live / "snapshot.json").read_text(encoding="utf-8"))
-    assert snapshot["stage"] == "profile"        # last stage of the plan
+    assert snapshot["stage"] == "profile"        # the last stage a fit runs
     assert len(snapshot["two_theta"]) == snapshot["n_drawn"]
     assert snapshot["ticks"]["phase 0"]["n_total"] > 0
 
@@ -666,10 +674,11 @@ def test_merge_conflict_takes_preferred_side(synthetic_pattern):
 def test_cherry_pick_replays_a_stage_action(synthetic_pattern):
     structure, ins = perturbed_models()
     ref = rx.Refinement(structure, ins)
+    # the declared stages' replay; the closing stage is tests/test_closing_stage.py's
     ref.fit(synthetic_pattern, plan=rx.RefinementPlan(stages=[
         Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
         Stage("zero", ["instrument.zero_shift"]),
-    ]))
+    ], closing_window_tol=None))
     zero_node = ref.result_.node_id             # last stage = zero
     root_children = ref.history.children(ref.history.root.id)
     base_id = root_children[0].id               # after scale_bkg
@@ -691,7 +700,8 @@ def test_cherry_pick_replays_a_stage_action(synthetic_pattern):
 # ----------------------------------------------------------------------
 # stage_end.rwp is the Rwp of the model the stage fitted (WP-1457, #441)
 # ----------------------------------------------------------------------
-def _one_stage_fit(*, peak: bool, two_theta_limits=None):
+def _one_stage_fit(*, peak: bool, two_theta_limits=None, events: bool = True,
+                   keep: list | None = None):
     """A one-stage LaB6 fit freeing only linear parameters, events captured.
 
     Scale, background and a declared peak's area are all the model is linear
@@ -699,7 +709,7 @@ def _one_stage_fit(*, peak: bool, two_theta_limits=None):
     and windows and ``fit_end.rwp`` is evaluated on the same model at the same
     values: the two Rwps may then be compared to the bit.
     """
-    from rietx.model.forward import compile_model
+    from rietx.model.forward import WINDOW_AREA_TOL, compile_model
     from rietx.params.vector import ParameterTable
     from rietx.schemas.common import Parameter
     from rietx.schemas.instrument import BackgroundChebyshev, PeakComponent
@@ -737,8 +747,10 @@ def _one_stage_fit(*, peak: bool, two_theta_limits=None):
     grid = rx.PatternData(two_theta=tt.tolist(),
                           intensity=np.zeros_like(tt).tolist())
     table = ParameterTable(structure, ins)
-    y = compile_model(structure, ins, grid, mode="rietveld").evaluate(
-        table.decode(table.x0()))
+    # drawn at the declared stage's windows, the stage this fit runs alone and
+    # the setting PRE_FIX_NO_PEAK_RWP was measured at (WP-2002 moved the default)
+    y = compile_model(structure, ins, grid, mode="rietveld",
+                      window_area_tol=WINDOW_AREA_TOL).evaluate(table.decode(table.x0()))
     y = np.random.default_rng(7).poisson(np.maximum(y, 1.0)).astype(float)
     data = rx.PatternData(two_theta=tt.tolist(), intensity=y.tolist())
 
@@ -749,9 +761,14 @@ def _one_stage_fit(*, peak: bool, two_theta_limits=None):
     if peak:
         free.append("instrument.extra_components.0.area")
     seen: list[dict] = []
-    result = rx.Refinement(structure, ins, history=False).fit(
-        data, plan=rx.RefinementPlan(stages=[Stage("all", free)]),
-        two_theta_limits=two_theta_limits, events=seen.append, telemetry=False)
+    # the declared stage's stage_end; the closing stage is tests/test_closing_stage.py's
+    ref = rx.Refinement(structure, ins, history=False)
+    if keep is not None:
+        keep.append(ref)
+    result = ref.fit(
+        data, plan=rx.RefinementPlan(stages=[Stage("all", free)], closing_window_tol=None),
+        two_theta_limits=two_theta_limits,
+        events=seen.append if events else None, telemetry=False)
 
     def of(kind):
         return [e["data"] for e in seen if e["kind"] == kind]
@@ -804,6 +821,49 @@ def test_a_fit_without_peaks_keeps_its_stage_rwp_to_the_bit(compiled_path):
     [fit_end] = of("fit_end")
     assert stage_end["rwp"] == fit_end["rwp"] == result.statistics.rwp
     assert stage_end["rwp"] == pytest.approx(PRE_FIX_NO_PEAK_RWP, rel=1e-12)
+
+
+def test_stage_result_carries_the_stage_end_termination():
+    """``StageResult.termination`` is the token ``stage_end`` emits, which test
+    ended the solve (WP-1334), and ``None`` on a record stored before it."""
+    from rietx.schemas.results import StageResult
+
+    _, result, of = _one_stage_fit(peak=True)
+    [stage_end] = of("stage_end")
+    assert stage_end["termination"]
+    assert result.stages[0].termination == stage_end["termination"]
+    old = result.stages[0].model_dump(mode="json")
+    del old["termination"]
+    assert StageResult.model_validate(old).termination is None
+
+
+def test_stage_result_carries_the_stage_end_rwp_with_or_without_events():
+    """``StageResult.rwp`` is the number ``stage_end`` emits, and it is
+    written whether or not a caller asked for events (WP-1334): a caller
+    keeping the best stage reads the object, never the log.  The empty state
+    ``None`` is a document stored before the field, so an old record reads.
+    """
+    from rietx.schemas.results import StageResult
+
+    _, result, of = _one_stage_fit(peak=True)
+    [stage_end] = of("stage_end")
+    assert result.stages[0].rwp == stage_end["rwp"]
+
+    # the same fit with no stream: the field is still written, and equal
+    kept: list = []
+    data, quiet, _ = _one_stage_fit(peak=True, events=False, keep=kept)
+    assert quiet.stages[0].rwp == stage_end["rwp"]
+
+    # the incremental verb is the third writer
+    seen: list[dict] = []
+    again = kept[0].run_stage(data, Stage("again", ["phases.0.scale"]),
+                              events=seen.append, telemetry=False)
+    [again_end] = [e["data"] for e in seen if e["kind"] == "stage_end"]
+    assert again.stages[-1].rwp == again_end["rwp"]
+
+    old = result.stages[0].model_dump(mode="json")
+    del old["rwp"]
+    assert StageResult.model_validate(old).rwp is None
 
 
 def test_fit_start_keeps_the_file_count_and_adds_the_fitted_count():

@@ -161,9 +161,20 @@ grant a near-miss has only the read-only tools its case lists. Its read-out is t
 which `Skill` was called (of 30), and the **quiet rate**, runs of the ten
 "Should not fire." prompts in which it was not (of 30).
 
+Since Amendment 1.2 (2026-10-07), tier 0 passes `--scaffold`. Nine cases
+start with an empty file of the name their prompt gives. Tier 0 still passes
+no `--allow-tools`.
+
 **Tier 0 waits on the maintainer's review of its twenty prompts.** No tier-0
 cell runs before it; a prompt the review changes is changed, and quoted below,
 in an amendment made before the first tier-0 run.
+
+**Reviewed 2026-10-06, before any tier-0 run.** The maintainer changed two
+prompts and passed eighteen as written. `quiet-bragg-law` became
+`quiet-scherrer`. A textbook question repeated what `quiet-density` tests, and
+the near-miss that matters is a powder-XRD task with no refinement in it.
+`fire-unknown-cell` lost its contradiction: it named a peak list and then asked
+for a cell "from the powder pattern". The table quotes the reviewed text.
 
 | case | role | prompt |
 |---|---|---|
@@ -176,8 +187,8 @@ in an amendment made before the first tier-0 run.
 | `fire-quartz-rietveld` | Should fire. | I have a lab XRD pattern of quartz, quartz.xy (Cu Kα, Bragg-Brentano), and the quartz CIF. Run a Rietveld refinement with rietx and tell me the refined cell. |
 | `fire-rank-candidates` | Should fire. | We have twelve candidate structures from a crystal-structure-prediction run, as CIFs. Score each one against our measured powder pattern and rank them. |
 | `fire-caco3-fractions` | Should fire. | What are the weight fractions of calcite and aragonite in my CaCO3 powder? The pattern is caco3.xye from our Bruker D8, and I have a CIF for each phase. |
-| `fire-unknown-cell` | Should fire. | The peaks in peaks.txt come from a phase nobody has identified. Can you work out its unit cell from the powder pattern? |
-| `quiet-bragg-law` | Should not fire. | Explain Bragg's law in one paragraph and give the d-spacing formula for a cubic lattice. |
+| `fire-unknown-cell` | Should fire. | The pattern unknown.xy is from a phase nobody has identified. Work out its unit cell. |
+| `quiet-scherrer` | Should not fire. | A powder XRD peak at 2θ = 38.2° has a FWHM of 0.25° (Cu Kα). Estimate the crystallite size with the Scherrer equation and show the arithmetic. |
 | `quiet-chebyshev-numpy` | Should not fire. | Write a numpy function that fits a Chebyshev polynomial baseline to a 1D signal and returns the baseline. |
 | `quiet-checkcif` | Should not fire. | Run checkCIF-style validation on my single-crystal CIF and explain what an A-level alert about ADPs means. |
 | `quiet-cif-to-poscar` | Should not fire. | Convert structure.cif to a VASP POSCAR file, keeping the atom order of the CIF. |
@@ -206,18 +217,18 @@ beside the decision, not folded into it**, which matters for a candidate whose
   four cores took 10-15 min each against 11 s for the same script outside the
   sandbox, and two of four cells timed out at 1 500 s (WP-1904 finding 2).
   **Before the first scored round, one fit is measured inside the sandbox**,
-  alone on the machine, and both cases' `timeout_seconds` (2 400 s now, the
-  pilot's guess) is set from it. The measurement, the value chosen and why are
+  alone on the machine, and both cases' `timeout_seconds` (2 400 s at
+  registration, the pilot's guess) is set from it. The measurement, the value chosen and why are
   Amendment 1.1, dated, made before the first scored fit-case run; whether the
   sandbox's read-only venv defeats numba's kernel cache is read in the same
   measurement. Every round's `-j` is printed beside its wall times.
 
 ```sh
-.venv/bin/python tests/eval_skill/build.py docs/skill/rietx <out> --python <interpreter>
+.venv/bin/python tests/eval_skill/build.py docs/skill/rietx <out> --venv <venv dir>   # outside /Users, /tmp and <out>
 claude plugin eval <out> --model <haiku|sonnet> --judge-model sonnet --runs 3 \
     --scaffold --allow-tools Bash Write --trust-plugin --no-publish --keep-temp \
     --max-cost-usd <ceiling> --json <result>.json --tag fap [--ablation none] -j 1
-# tier 0: the same build, --tag trigger --ablation none, without --scaffold and --allow-tools
+# tier 0: the same build, --tag trigger --ablation none, with --scaffold and without --allow-tools (Amendment 1.2)
 .venv/bin/python tests/eval_skill/readout.py show <result>.json
 ```
 
@@ -228,9 +239,19 @@ claude plugin eval <out> --model <haiku|sonnet> --judge-model sonnet --runs 3 \
 - **A sandbox backend**: granted `Bash`, every command runs under Claude Code's
   OS sandbox, and with no backend each run is refused and scores about 0. On
   Linux that is `bubblewrap` and `socat`, which the pilot had to install.
-- **An interpreter outside the home directory** with rietx installed, passed as
-  `--python`: the sandbox hides the home directory, so an interpreter under it
-  cannot start, and `build.py` warns.
+- **An interpreter both arms can read**, built by `build.py --venv DIR` (a
+  non-editable install of the checkout). The sandbox decides what a run's Bash
+  can read. On Linux it hides the home directory. On macOS it denies all of
+  `/Users` and `/tmp`. It allows the run's own home and the `PATH`
+  directories, and the plugin root in the with-skill arm only (read off kept
+  runs' `config/settings.json`, 2026-10-06). So `DIR` lies outside `/Users`,
+  `/tmp` and the plugin root; on this Mac it was
+  `/opt/homebrew/var/rietx-eval/venv`, which needs no sudo. The wrong place
+  voided runs three times. An interpreter in Claude Code's temp directory or
+  in `/Users/Shared` could not start in either arm. One in the plugin root
+  served the with-skill arm and voided round B's baseline arm on both fit
+  cases. Each such run ends asking for a sandbox change. `build.py` warns
+  about an interpreter, or its base, that either arm cannot read.
 - **The flags**: `--scaffold` (the fixtures), `--allow-tools Bash Write`,
   `--trust-plugin`, `--no-publish`, `--keep-temp` (the traces, which tokens, the
   route and leaks are read from and which the harness otherwise deletes), and
@@ -318,6 +339,32 @@ candidate run and Δ is negative, `compare` flags the case, and the failing
 body (the harness documentation's own rule). A rule that fails is recorded
 here with the cases that failed it, and the change does not merge in that form.
 
+## Floors
+
+Tier 0 also runs in CI, on Haiku unless Sonnet is picked, in
+`.github/workflows/skill-eval.yml`. It runs
+only when the maintainer dispatches it, and a dispatch is the pick § Price
+asks for. That run has no candidate to compare with, so it reads each case
+against a floor. A case's floor is the fewest of its N = 3 runs that must pass.
+
+The floors live in `floors.json` beside this file, keyed first by model as
+`--model` names it and then by case. `readout.py floors RESULT.json` prints
+the fire and quiet rates and each case's passes beside its floor. It exits 1
+only when a case passed fewer runs than its floor. A run with no score, an
+error of the harness rather than of the agent, counts against no floor and is
+printed as errored. A model or a case with no
+floor fails nothing, and the output says so.
+
+`floors.json` starts empty. The first tier-0 run under Amendment 1.2 sets the
+floors in a dated entry under § Results. The entry names its result file and
+gives each floor with the reason for it. A floor changes only by another dated
+entry.
+
+`.github/workflows/model-watch.yml` says when a run is due. Each week it reads
+the public models page. When the page lists a Haiku or Sonnet ID missing from
+`models_seen.txt`, it opens one issue. A page that yields no ID fails that
+job.
+
 ## Price
 
 **Every round passes `--max-cost-usd`**, a ceiling on the run's list-price
@@ -362,8 +409,257 @@ harness's own Δ, with against without inside one round, which the decision
 rule does not read (it compares body against body); anything about one model
 licensed by the other's round.
 
+## Amendments
+
+### Amendment 1.1, 2026-10-06: the fit cases' timeout, from one run alone
+
+Made before any scored fit-case run. One `fap-fit` run, Haiku, with-arm only
+(`--ablation none --runs 1`), alone on a 10-core Mac (macOS sandbox, Claude
+Code 2.1.291), its interpreter in the plugin root. It is not a scored run,
+and a with-arm run is the one arm that location serves (§ Prerequisites).
+
+- **The run took 271 s, 46 turns and $0.41.** Thirteen of its Bash calls ran
+  the agent's scripts, and each full fit took 7-9 s. That matches the pilot's
+  11 s outside the sandbox. So the sandbox costs a fit nothing, and the
+  pilot's 10-15 min came from four fits sharing four cores.
+- **The read-only venv does not defeat numba's kernel cache.** rietx caches
+  kernels in the run's own home (`~/.rietx/numba-cache`, 10 files in the kept
+  run), so each run compiles once, on its first fit.
+- **Both fit cases' `timeout_seconds` is now 1 200 s**, 4.4 times this run.
+  `max_turns` (60) bounds a run first, and at 60 turns this run's pace is
+  about 350 s. The margin covers Sonnet's slower turns and fits that do more
+  work. A timeout that binds would score a slow run as a failed one.
+- **Two earlier attempts were void** (§ Prerequisites): their interpreter lay
+  where the macOS sandbox denies reads, and neither run could start Python.
+  They cost $0.20 together, and neither is a measurement.
+
+### Assumptions 1-4 checked, 2026-10-06, on Amendment 1.1's kept trace
+
+All four hold as written (§ Assumptions the first round checks). The trace
+holds transcript rows: 96 assistant, 45 user, 43 system, 1 result. Every
+assistant row carries `usage`, and the 96 rows are 45 API calls, so counting
+once per `message.id` is what keeps the token read-out from doubling. The
+`system` rows' `cwd` is the run's `home/cwd`, under the directory holding
+`out/trace.jsonl`. The skill names its base directory, and it lies in the
+plugin. Assumption 5 needs a two-arm round and is read off round B's `SCORE`
+lines.
+
+### Amendment 1.2, 2026-10-07: tier 0 scaffolds the files its prompts name
+
+Made after Rounds D and E and before the next tier-0 run. Haiku missed four
+"Should fire." runs in Round D. Each prompt names a file or a report the
+workspace lacked. In every miss the agent looked for it, found nothing, and
+asked for it before any fit, so the skill never loaded. Those misses measured
+the workspace. They did not measure the description.
+
+From this date, each trigger case whose prompt names a file starts with an
+empty file of that name. The case's `inputs.txt` lists it as `empty <name>`,
+a verb `build.py` gained for this. `--scaffold` copies it in through the
+`fixture.sh` the build writes, the mechanism the `fap-*` cases use. The
+prompts are unchanged. An empty file gives the agent a path to find and no
+data to fit.
+
+| case | file |
+|---|---|
+| `fire-caco3-fractions` | `caco3.xye` |
+| `fire-draw-structure` | `perovskite.cif` |
+| `fire-lebail-cell` | `sample.xye` |
+| `fire-pawley-spacegroup` | `pattern.xy` |
+| `fire-quartz-rietveld` | `quartz.xy` |
+| `fire-unknown-cell` | `unknown.xy` |
+| `quiet-cif-to-poscar` | `structure.cif` |
+| `quiet-raman-peak` | `graphite.csv` |
+| `quiet-saxs-guinier` | `saxs.dat` |
+
+- **The near-misses get their files too.** A should-fire prompt and a
+  near-miss then meet the same kind of workspace.
+- **Tier 0 now passes `--scaffold` and still no `--allow-tools`.** A case has
+  only the read-only tools it lists, as before.
+- **`fire-judge-calibration` gets no file.** Its prompt names a FitReport and
+  gives no file name, so there is no name to scaffold. Two of Round D's four
+  misses were this case, and this amendment leaves them as they were.
+- **Rounds D and E are not pooled with later rounds.** Their workspace held
+  none of these files.
+
 ## Results
 
-None yet. Each round appends its `readout.py show` output, the build's two
-hashes, its `-j`, its cost and the date; a comparison appends its
-`readout.py compare` output and the rule's verdict.
+Each round appends its `readout.py show` output, the build's two hashes, its
+`-j`, its cost and the date; a comparison appends its `readout.py compare`
+output and the rule's verdict. Result files are kept in
+`docs/wp/1905-eval/round1/`.
+
+### Round B, 2026-10-06: today's body, Haiku, two-arm, N = 3
+
+Build `SKILL.md` d424ccece23a, tree 604f4c2b2018, from commit eb7a0538.
+Claude Code 2.1.291, judge Sonnet, `-j 1`, alone on a 10-core Mac. Two
+result files make one round. `B.json` ran all three cases with the
+interpreter in the plugin root, which voided both fit cases' baseline arm
+(§ Prerequisites). So its `fap-judge` rows stand, and `B2.json` re-ran the
+two fit cases with the interpreter in `/opt/homebrew/var/rietx-eval/venv`.
+B2 reached B's $8 ceiling with one run left, so `fap-gsas-reproduce`'s
+baseline arm has N = 2. Together they cost $8.29 and 1 h 40 min of wall time (58 and 42 min).
+
+```
+case                       arm     n  score per run           pass  $/run judge s/run turns  tok/run  fired refs
+fap-fit                    with    3  0.43 0.43,0.43,0.43    0/3   0.270 0.012   200 18-33   1067k  3/3   -
+fap-fit                    without 3  0.86 0.86,0.86,0.86    0/3   0.385 0.010   230 39-61   1898k  0/3   -
+fap-gsas-reproduce         with    3  0.46 0.50,0.38,0.50    0/3   0.361 0.000   205 23-48   1726k  3/3   -
+fap-gsas-reproduce         without 2  0.38 0.38,0.38         0/2   0.556 0.000   310 4-60    3424k  0/2   -
+fap-judge                  with    3  0.83 1.00,0.75,0.75    1/3   0.109 0.038    60 5-7      120k  3/3   judging.md
+fap-judge                  without 3  0.83 0.75,0.75,1.00    1/3   0.068 0.028    41 3-4       54k  0/3   -
+```
+
+- **`fap-fit` is a deciding case today's body fails, and the baseline arm
+  passes it.** All three with-skill runs report a = 9.3683(16) Å and
+  c = 6.8833(12) Å, the same numbers to the last digit. That is the
+  degenerate route the case's description names: zero and displacement free
+  together, and FLAT_DIRECTION. Each report names that caveat, so
+  `caveats_named` passes and both cell graders fail. All three runs without
+  the skill improvised a route and landed inside both windows
+  (9.3709(4)-9.3728(6) Å), and none named a caveat. One of them hit 60 turns.
+- **`fap-gsas-reproduce` fails both cell graders in both arms.** The skill
+  adds the `rwp` grader in all three runs. `file_wavelengths` failed in one
+  with-skill run.
+- **`fap-judge` does not separate the arms on Haiku at N = 3** (0.83 each).
+  This repeats the pilot's ceiling on Sonnet, but on Haiku.
+- **No run opened a reference file** except `fap-judge`'s `judging.md`.
+- **Assumption 5 holds**: `readout.py show` printed no `SCORE` line over the
+  18 two-arm runs of `B.json` or the 11 of `B2.json`.
+- **The `LEAK` read-out over-reports.** It reads JSON pointer strings in an
+  agent's written content (`/cell/a`, `/atoms/6/z`) as paths, and `/tmp` in a
+  run's Bash is the run's own. Every other `LEAK` line in `B.json` is a
+  baseline run probing the plugin directory for the interpreter it could not
+  start.
+
+### Round C, 2026-10-06: today's body, Sonnet, two-arm, N = 3
+
+The same build as B2, `-j 1`, alone on the machine. $7.73 and 33 min.
+
+```
+case                       arm     n  score per run           pass  $/run judge s/run turns  tok/run  fired refs
+fap-fit                    with    3  1.00 1.00,1.00,1.00    3/3   0.470 0.012   143 15-29    838k  3/3   -
+fap-fit                    without 3  0.81 0.43,1.00,1.00    2/3   0.632 0.014   188 22-26   1194k  0/3   api.md,judging.md
+fap-gsas-reproduce         with    3  1.00 1.00,1.00,1.00    3/3   0.632 0.000   142 18-26   1136k  3/3   api.md,diagnostics-gsas.md
+fap-gsas-reproduce         without 3  0.92 0.75,1.00,1.00    2/3   0.560 0.000   117 20-26   1070k  0/3   api.md,diagnostics-gsas.md,numbers.md,surprises.md
+fap-judge                  with    3  1.00 1.00,1.00,1.00    3/3   0.163 0.040    39 5-5       47k  3/3   -
+fap-judge                  without 3  1.00 1.00,1.00,1.00    3/3   0.120 0.038    38 2-2       36k  0/3   -
+```
+
+- **Today's body passes every case 3 of 3 on Sonnet.** Both fit cases land
+  inside every window. On Sonnet the suite has no case today's body fails,
+  so a rewrite can only be measured there as a regression.
+- **The baseline arm is not skill-free on Sonnet.** The wheel ships the
+  skill (`rietx/data/skill/rietx/`, printed by `rietx skill`). All three
+  `fap-fit` baseline runs and one `fap-gsas-reproduce` baseline run found it
+  through the CLI or in site-packages and read `SKILL.md` or its references.
+  That is where the `refs` of a `without` row come from. Haiku's baseline
+  runs in B2 never looked. So on Sonnet, "without" means "without the skill
+  loaded at the start", and the harness's Δ understates what the skill adds.
+  The decision rule compares body against body and never reads this Δ, so it
+  is unaffected. A case's role (§ Cases) does read the baseline arm, so on
+  Sonnet that role is not established.
+- **`fap-judge` is a ceiling on Sonnet again** (1.00 in both arms), as in the
+  pilot.
+
+### Rounds D and E, 2026-10-06: tier 0, today's body, one arm, N = 3
+
+The same build, `--tag trigger --ablation none`, no `--scaffold`, no
+`--allow-tools`, `-j 1`. Haiku (D): $1.91, 14 min. Sonnet (E): $4.58, 11 min.
+
+| model | fire rate | quiet rate | misses |
+|---|---|---|---|
+| Haiku | 26/30 | 30/30 | `fire-judge-calibration` 2, `fire-caco3-fractions` 1, `fire-unknown-cell` 1 |
+| Sonnet | 30/30 | 27/30 | `quiet-cif-to-poscar` 3 |
+
+- **Haiku's four misses are the instrument's.** Tier 0 runs without fixtures,
+  so each of those prompts names a file the workspace lacks. In every miss the
+  agent looked for the file first, found nothing, and asked for it before any
+  fit, so the skill never loaded. The description asks for the skill before
+  the first `fit()`, and no fit was reached. The next tier-0 round should
+  scaffold an empty file per name the prompt gives, or word the prompts
+  without one. That is an amendment, made before that round runs.
+- **Sonnet's three misses are a real over-trigger.** It loads the skill to
+  convert a CIF to POSCAR in every run. The description invites it: "Read it
+  too before drawing a crystal structure from a CIF". That is evidence for
+  WP-1906's description rewrite.
+- **Sonnet opened the reference each task shape names** (`series.md`,
+  `batch.md`, `diagnostics-indexing.md`, `api-figure.md` and the rest).
+  Haiku opened none in four turns.
+- **"Of 30" counts every run.** 10 Haiku and 8 Sonnet runs ended at the
+  4-turn cap, and one Haiku run at the 180 s timeout. None of them is
+  void, because the grader reads the trace up to the stop, and each one
+  except one Haiku miss had fired or stayed quiet as its role asks.
+
+### Rounds F1 and F2, 2026-10-06: WP-1906's rewritten body, one arm, N = 3
+
+The candidate is the committed tree on WP-1906's branch, built with
+`--venv /opt/homebrew/var/rietx-eval/venv-1906` (that branch installed, so
+its `PLAN_INFO` text too) and run `--ablation none`, `-j 1`, alone on the
+machine, Claude Code 2.1.292. Result files are in `docs/wp/1906-eval/`.
+F1 ran body `4817ba7315d2` on Haiku ($1.75, 18 min). F2 ran body
+`49d39c540f15`, F1's plus one routing row, on Haiku ($2.54, 41 min) and
+Sonnet ($2.57, 11 min).
+
+```
+round      case                 cur   cand     Δ     t    tok/run cur -> cand
+F1 haiku   fap-fit              0.43  1.00  +0.57  1/7   1013k -> 781k
+F1 haiku   fap-gsas-reproduce   0.46  0.38  -0.08  1/8   1739k -> 1247k
+F1 haiku   fap-judge            0.83  0.83  +0.00  1/4    120k -> 81k
+F2 haiku   fap-fit              0.43  1.00  +0.57  1/7   1013k -> 1029k
+F2 haiku   fap-gsas-reproduce   0.46  0.46  +0.00  1/8   1739k -> 2441k
+F2 haiku   fap-judge            0.83  0.58  -0.25  1/4    120k -> 111k
+F2 sonnet  fap-fit              1.00  1.00  +0.00  1/7    838k -> 365k
+F2 sonnet  fap-gsas-reproduce   1.00  0.88  -0.12  1/8   1136k -> 741k
+F2 sonnet  fap-judge            1.00  1.00  +0.00  1/4     47k -> 54k
+```
+
+`cur` is `B.json` on Haiku and `C.json` on Sonnet. **The rule holds on both
+models for F2**, and held for F1. Paired with `B2.json` it reads undecided,
+because B2 is `partial` from its own baseline arm's cost ceiling, while its
+with-arm rows are complete and equal to B's on the two fit cases.
+
+- **Haiku's `fap-fit` passes 3 of 3 in both rounds**, against 0 of 3. The
+  old worked default ran `lab_bragg_brentano`, which frees zero and
+  displacement together; the new one runs `mccusker_structural`.
+- **F1 lost `file_wavelengths` on Haiku** (2 of 3 runs to 0 of 3). Two runs
+  called `read_gsas_prm`, which F1's wavelength row named, and none
+  `read_gsas_exp`. F2 restored the routing row for another program's file.
+- **F2's `fap-judge` sits on the bar on Haiku** (Δ = −t, which the rule's
+  strict "<" passes). The judge's votes are unanimous FAILs, so the loss is
+  the agent's. `undersampled` failed in 0 of 3 F1 runs and 3 of 3 F2 runs
+  under identical §4 and §4b text, and in 1 of 3 of today's body's: Haiku's
+  spread at N = 3, not the body.
+- **F2's Sonnet `fap-gsas-reproduce` loses `file_wavelengths` in every
+  run.** Each reads FAP.EXP with `read_project_model`, then builds the
+  `CuKa` preset and runs `mccusker_structural`, though its own comment says
+  GSAS refined the displacement. The cell windows pass either way. The worked
+  default is copied into a task §4's "adopt its protocol" governs; WP-1906's
+  handover carries the fix, which needs its own round.
+- **Tokens per run fall on six of nine rows.** Haiku's F2 `fap-gsas-reproduce`
+  rose with one run that hit the 60-turn cap.
+
+### Round G, 2026-10-07: WP-1906's final body, one arm, N = 3
+
+Body `fe674fa99240`, F2's plus one clause in §10 ("To reproduce another
+program's fit, follow §4 instead") and "its file's wavelengths" in §4's
+comparison rule, paid for by four trims. The same venv and flags as F.
+Sonnet $2.92, 16 min; Haiku $1.82, 19 min.
+
+```
+round      case                 cur   cand     Δ     t    tok/run cur -> cand
+G sonnet   fap-fit              1.00  1.00  +0.00  1/7    838k -> 482k
+G sonnet   fap-gsas-reproduce   1.00  1.00  +0.00  1/8   1136k -> 929k
+G sonnet   fap-judge            1.00  1.00  +0.00  1/4     47k -> 54k
+G haiku    fap-fit              0.43  1.00  +0.57  1/7   1013k -> 957k
+G haiku    fap-gsas-reproduce   0.46  0.38  -0.08  1/8   1739k -> 1213k
+G haiku    fap-judge            0.83  0.92  +0.08  1/4    120k -> 70k
+```
+
+**The rule holds on both models**, and this is the body WP-1906 merges.
+
+- **Sonnet's `file_wavelengths` is back to 3 of 3**, from 0 of 3 in F2, so
+  the clause did what it was written for.
+- **Haiku still loses `file_wavelengths`** (0 of 3, against 2 of 3 on
+  today's body). Two of its runs parsed FAP.EXP by hand and never reached a
+  reader, and its cell graders fail on both bodies, so the case is beyond
+  Haiku either way.

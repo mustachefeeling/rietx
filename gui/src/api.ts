@@ -87,8 +87,10 @@ async function upload(kind: string, file: File | null,
  * A route answering float64 arrays rather than JSON (WP-1461, D4): the curves,
  * every channel once. A refusal is still the JSON error envelope.
  */
-async function arrays(path: string): Promise<ArrayBuffer> {
-  const response = await fetch(path);
+async function arrays(path: string, body?: unknown): Promise<ArrayBuffer> {
+  const response = await fetch(path, body === undefined ? undefined : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
   if (response.ok) return response.arrayBuffer();
   const text = await response.text();
   let payload: any = null;
@@ -98,6 +100,22 @@ async function arrays(path: string): Promise<ArrayBuffer> {
     payload = { error: { code: "BAD_RESPONSE", message: text.slice(0, 200) } };
   }
   throw new ApiError(response.status, payload);
+}
+
+/** `PATCH /api/instrument`'s answer: the new instrument, and what the edit
+ *  did to the hold and free registers. `ended` names each path whose old
+ *  parameter the edit removed or redefined (a Chebyshev `c3` under a
+ *  P-spline), where a pending edit no longer applies. */
+export interface InstrumentEdit {
+  node_id: string | null;
+  instrument: any;
+  released: string[];
+  freed: string[];
+  /** built paths the free register still named and the new model fixes */
+  fixed: string[];
+  /** the release ran after the edit: the old model built no table (WP-2212) */
+  release_after?: boolean;
+  ended: string[];
 }
 
 export const api = {
@@ -114,6 +132,9 @@ export const api = {
   spacegroup: (symbol: string) =>
     call("GET", `/api/spacegroup?space_group=${encodeURIComponent(symbol)}`),
   recent: () => call("GET", "/api/recent"),
+  /** Drop one entry from the recent list; the project itself is untouched. */
+  removeRecent: (path: string) => call("POST", "/api/recent/remove", { path }),
+  clearRecent: () => call("POST", "/api/recent/clear"),
 
   /** The example projects shipped in the wheel (WP-1204).  `built` says
    *  whether opening one is a plain open or a build first, which is what lets
@@ -127,6 +148,23 @@ export const api = {
    *  and it persists on the verb rather than on a save. */
   settings: () => call("GET", "/api/settings"),
   patchSettings: (ui: Record<string, unknown>) => call("POST", "/api/settings", { ui }),
+
+  /** The open project's kept unapplied edits (WP-2209): `draft` is `null`
+   *  when there are none; `head` is the node they were made against and
+   *  `head_now` the project's. */
+  recovery: () => call("GET", "/api/recovery"),
+  /** Keep a project's pending edits, or delete the copy with `null`.  The
+   *  write names its project, so the last one for a project just left lands. */
+  putRecovery: (project: string, head: string | null, draft: unknown) =>
+    call("PUT", "/api/recovery", { project, head, draft }),
+  /** The same write from a page being closed: `keepalive` lets it outlive the
+   *  page, and nobody is left to read its answer. */
+  putRecoveryOnHide: (project: string, head: string | null, draft: unknown) => {
+    fetch("/api/recovery", {
+      method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project, head, draft }),
+    }).catch(() => {});
+  },
 
   /** Stage a file and get it back described — phase one of an import. */
   uploadFile: (kind: string, file: File, options: Record<string, string> = {}) =>
@@ -153,9 +191,25 @@ export const api = {
   /** A flush a client may call and never must: every settings verb already
    *  saved and the model was on disk the moment its node was appended. */
   save: () => call("POST", "/api/project/save"),
+  /** The File menu's folder verbs (WP-2133): each refused while a run is in
+   *  flight, and none replaces a folder that is already there. */
+  copyProject: (directory: string, name: string) =>
+    call("POST", "/api/project/copy", { directory, name }),
+  renameProject: (name: string) => call("POST", "/api/project/rename", { name }),
+  moveProject: (directory: string) => call("POST", "/api/project/move", { directory }),
+  closeProject: () => call("POST", "/api/project/close"),
 
   params: () => call("GET", "/api/params"),
-  patchParams: (delta: { values?: Record<string, number>; vary?: Record<string, boolean> }) =>
+  /** Values, vary flags and (WP-2126) holds, limits and value restraints, in
+   *  one call; the server applies limits and restraints first, as one model
+   *  edit, then values, unholds, vary flags and holds. */
+  patchParams: (delta: {
+    values?: Record<string, number>;
+    vary?: Record<string, boolean>;
+    hold?: Record<string, boolean>;
+    limits?: Record<string, [number | null, number | null]>;
+    restraints?: Record<string, { target: number; sigma: number } | null>;
+  } | Record<string, unknown>) =>
     call("PATCH", "/api/params", delta),
   plan: () => call("GET", "/api/plan"),
   /** Either `{preset: name}` or `{plan: spec}` — a preset is stored *expanded
@@ -197,7 +251,8 @@ export const api = {
    *  The arguments are drawing thresholds, not settings, which is why they ride
    *  on the query string and are never persisted. */
   structure3d: (phase = 0, bondTolerance?: number, disorder?: "all" | "major",
-                centres?: string[] | null, ligands?: string[] | null) => {
+                centres?: string[] | null, ligands?: string[] | null,
+                values?: Record<string, number> | null) => {
     const query = new URLSearchParams({ phase: String(phase) });
     if (bondTolerance !== undefined) {
       query.set("bond_tolerance", String(bondTolerance));
@@ -206,14 +261,21 @@ export const api = {
     // present and empty asks for none, so only null leaves the chemistry's
     if (centres != null) query.set("centres", centres.join(","));
     if (ligands != null) query.set("ligands", ligands.join(","));
-    return call("GET", `/api/structure3d?${query}`);
+    // unapplied values ride in a POST body, as `POST /api/preview` takes them
+    // (WP-2218): the Structure graph's preview, which writes nothing
+    return values ? call("POST", `/api/structure3d?${query}`, { values })
+      : call("GET", `/api/structure3d?${query}`);
   },
   instrument: () => call("GET", "/api/instrument"),
   /** A whole validated model, not a field patch — adding a phase or an ADP block
    *  changes what the parameter table *contains* (WP-1008).  One history node. */
   patchStructure: (structure: unknown, label?: string) =>
     call("PATCH", "/api/structure", { structure, label }),
-  patchInstrument: (instrument: unknown, label?: string) =>
+  /** The server works out what the edit asks of the hold and free registers
+   *  and answers it beside the instrument (`GuiSession.instrument_patch`,
+   *  WP-2229): `released`, `freed`, and the `ended` paths whose pending edits
+   *  a client drops. */
+  patchInstrument: (instrument: unknown, label?: string): Promise<InstrumentEdit> =>
     call("PATCH", "/api/instrument", { instrument, label }),
   /** Opt one atom into anisotropic ADPs.  Its own verb because both directions
    *  are physics (the isotropic tensor is not Uiso·δ, and U_eq weights by the
@@ -237,6 +299,15 @@ export const api = {
   /** The pattern's every channel and the fit's curves on the ones it kept, as
    *  `rxplot.mjs`'s `unpack` reads them; before a fit, the pattern alone. */
   curves: () => arrays("/api/result/curves"),
+  /** The background curve, the observed pattern and the curve's esd at each
+   *  fitted channel, packed as the curves are (WP-2129). Writes nothing. */
+  background: (hold: readonly string[] = []) => arrays(hold.length
+    // WP-2218: paths held for this answer alone, a person's pending holds
+    ? `/api/background?hold=${encodeURIComponent(hold.join(","))}` : "/api/background"),
+  /** The curves at values nobody has applied, writing nothing (WP-2125): the
+   *  fitted channels, the model, its background, each phase, the three
+   *  residuals and the ticks, with the Rwp there. */
+  preview: (values: Record<string, number>) => arrays("/api/preview", { values }),
   /** The three layers **plus** an `apply` arm parallel to `suggested_actions`:
    *  whether the server would act on each one, and what it would run.  Idle-only
    *  (Layers 1-2 read the compiled model a stage would be rewriting), so this
@@ -264,6 +335,10 @@ export const api = {
     call("GET", `/api/history/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
   historyCompare: (ids: string[]) =>
     call("GET", `/api/history/compare?ids=${encodeURIComponent(ids.join(","))}`),
+  /** One node's calculated curve, recomputed at its own values on its own
+   *  channels, packed as the curves are (WP-2211). Writes nothing. */
+  historyCurves: (nodeId: string) =>
+    arrays(`/api/history/curves?node=${encodeURIComponent(nodeId)}`),
 
   textdoc: () => call("GET", "/api/textdoc"),
   putTextdoc: (text: string, baseRevision?: string, validateOnly = false) =>
@@ -276,13 +351,19 @@ export const api = {
   /** The stored peak list plus the decimated raw pattern — the one payload the
    *  plot can draw before any fit exists (WP-1027). */
   peaks: () => call("GET", "/api/peaks"),
-  pickPeaks: (body: { shoulders?: boolean } = {}) => call("POST", "/api/peaks", body),
+  /** `pick_peaks`'s three options (WP-2124); an absent one is the default. */
+  pickPeaks: (body: { shoulders?: boolean; flag_contamination?: boolean;
+                      two_theta_range?: [number, number] } = {}) =>
+    call("POST", "/api/peaks", body),
   addPeak: (twoTheta: number) => call("POST", "/api/peaks/add", { two_theta: twoTheta }),
   movePeak: (index: number, twoTheta: number) =>
     call("POST", "/api/peaks/move", { index, two_theta: twoTheta }),
   removePeak: (index: number) => call("POST", "/api/peaks/remove", { index }),
   flagPeak: (index: number, body: { use_for_indexing?: boolean; flags?: string[] }) =>
     call("POST", "/api/peaks/flag", { index, ...body }),
+  /** the peak list as it was before the last edit, and that edit again (WP-2240) */
+  undoPeaks: () => call("POST", "/api/peaks/undo", {}),
+  redoPeaks: () => call("POST", "/api/peaks/redo", {}),
   refitGroup: (group: number, nComponents?: number) =>
     call("POST", "/api/peaks/refit",
          nComponents === undefined ? { group } : { group, n_components: nComponents }),
@@ -298,9 +379,9 @@ export const api = {
    *  at a time.  Over the server's cap it is a sample — read `n_total`. */
   candidateTicks: (candidate: number) =>
     call("GET", `/api/index/ticks?candidate=${candidate}`),
-  adoptCandidate: (candidate: number, spaceGroup?: string) =>
-    call("POST", "/api/index/adopt",
-         spaceGroup ? { candidate, space_group: spaceGroup } : { candidate }),
+  adoptCandidate: (candidate: number, spaceGroup?: string, mode?: "lebail" | "pawley") =>
+    call("POST", "/api/index/adopt", {
+      candidate, ...(spaceGroup ? { space_group: spaceGroup } : {}), ...(mode ? { mode } : {}) }),
   /** Rank one candidate's extinction classes — the same run machine, and a
    *  measurement any candidate may ask for (the gate stays on adopt). */
   screenExtinctions: (candidate: number) =>
@@ -319,17 +400,28 @@ export const api = {
    *  events on the same stream with `series_index` stamped on. */
   runSeries: (plan?: unknown) =>
     call("POST", "/api/series/run", plan ? { plan } : {}),
-  /** Entries, trajectories with esds, and the fences — `path_dependent` hoisted
-   *  to the top level because it is the headline, not a footnote. */
+  /** Entries, trajectories with esds, and the fences. Each trajectory carries
+   *  its largest forward/backward gap in esds (`n_sigma`) and where it sits. */
   seriesResult: () => call("GET", "/api/series/result"),
   /** One member's channels and curves, as `curves` sends the project's: built
    *  by the same function, so the σ and the residuals are the same arithmetic. */
   seriesCurves: (index: number) => arrays(`/api/series/curves?index=${index}`),
+  /** One member by its place in a list, the run's or the staged one, with
+   *  its fit wherever one has landed, mid-run too (WP-2243). */
+  seriesPattern: (pattern: number, of: "run" | "staged") =>
+    arrays(`/api/series/curves?pattern=${pattern}&of=${of}`),
+  /** Every staged pattern's counts on one 2θ grid, and each fitted one's
+   *  difference in esd, packed as the curves are (WP-2243). Before a run too. */
+  seriesMap: () => arrays("/api/series/map"),
   /** That pattern's own history tree — **read-only**: a tree is pinned to its
    *  data fingerprint, so its nodes cannot be checked out into this project. */
   seriesHistory: (index: number) =>
     call("GET", `/api/series/history?index=${index}`),
 
-  export: (kind: string) => call("POST", `/api/export/${kind}`),
+  /** One export kind; with `directory` it is written there rather than into
+   *  `exports/`, and an existing file is refused unless `overwrite` (WP-2133). */
+  export: (kind: string, body: { directory?: string; filename?: string; overwrite?: boolean;
+                                 script?: string } = {}) =>
+    call("POST", `/api/export/${kind}`, body),
   events: (since: number) => call("GET", `/api/events?poll=1&since=${since}`),
 };

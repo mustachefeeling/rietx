@@ -47,18 +47,20 @@ function corpus(): HelpCorpus {
   return {
     parameters: [
       { paths: ["phases.*.cell.a", "phases.*.cell.b", "phases.*.cell.c"],
-        ...entry("Cell edge", { unit: "Å", anchor: "peak-positions.html#lattice" }) },
+        ...entry("Cell edge", { unit: "Å", anchor: "theory/peak-positions.html#lattice" }) },
       { paths: ["instrument.zero_shift"], ...entry("Zero-point shift") },
     ],
     peak_flags: { excluded: entry("Excluded") },
-    peak_diagnostics: { PEAK_LIST_TOO_SHORT: entry("Too few lines") },
+    diagnostics: { PEAK_LIST_TOO_SHORT: entry("Too few lines") },
     peak_origins: { manual: entry("Placed by a person", { label: "manual" }) },
+    cell_relations: { same_cell: entry("Same cell as another candidate") },
     stage_fields: { seed: entry("Stage seed"), max_iter: entry("Iteration cap") },
     reader_options: { block: entry("Data block") },
     instrument_fields: { radiation: entry("Anode") },
     search_fields: { seed: entry("Random seed"), preset: entry("Search preset") },
     plans: { profile_only: entry("Profile only", { modes: ["rietveld"] }) },
-    docs_url: "https://rietx.org",
+    result_fields: { "RefinementResult.status": entry("Solver exit") },
+    docs_url: "https://rietx.org/docs/dev",
   };
 }
 
@@ -104,6 +106,12 @@ describe("a key names its arm", () => {
     expect(resolve(c, "parameters:phases.0.cell.b")).toBeNull();
   });
 
+  it("resolves a result field by its `Type.field` name, dot and all", () => {
+    const c = corpus();
+    expect(resolve(c, "result_fields:RefinementResult.status")!.title).toBe("Solver exit");
+    expect(resolve(c, "result_fields:RefinementResult")).toBeNull();
+  });
+
   it("returns null for an unknown name, an unknown arm and no corpus", () => {
     const c = corpus();
     expect(resolve(c, "stage_fields:no_such_field")).toBeNull();
@@ -122,7 +130,7 @@ describe("the manual link", () => {
   it("joins the served base to the entry's page and heading", () => {
     const c = corpus();
     expect(manualUrl(c, resolve(c, "parameters:phases.*.cell.a")))
-      .toBe("https://rietx.org/peak-positions.html#lattice");
+      .toBe("https://rietx.org/docs/dev/theory/peak-positions.html#lattice");
   });
 
   it("is null where the entry names no chapter", () => {
@@ -132,9 +140,9 @@ describe("the manual link", () => {
   });
 
   it("does not double the slash when the base carries one", () => {
-    const c = { ...corpus(), docs_url: "https://rietx.org/" };
+    const c = { ...corpus(), docs_url: "https://rietx.org/docs/dev/" };
     expect(manualUrl(c, resolve(c, "parameters:phases.*.cell.a")))
-      .toBe("https://rietx.org/peak-positions.html#lattice");
+      .toBe("https://rietx.org/docs/dev/theory/peak-positions.html#lattice");
   });
 });
 
@@ -225,11 +233,14 @@ describe("every key the app writes down names something", () => {
         .map((m) => `${rel}: ${m[1]}`));
     expect(interpolated.sort()).toEqual([
       "panels/Model.svelte: parameters:phases.*.cell.{edge}",
-      // the wizard's typed cell (WP-1206) draws only the parameters the setting
-      // leaves free, so its loop runs over names rather than all six edges
-      "panels/Model.svelte: parameters:phases.*.cell.{name}",
-      "panels/Model.svelte: reader_options:{opt.name}",
-      "panels/Peaks.svelte: peak_diagnostics:{d.code}",
+      // the New project dialog's typed cell (WP-1206, WP-2131) draws only the
+      // parameters the setting leaves free, so its loop runs over names
+      "panels/NewProject.svelte: parameters:phases.*.cell.{name}",
+      "panels/NewProject.svelte: reader_options:{opt.name}",
+      "panels/Peaks.svelte: diagnostics:{d.code}",
+      // the indexing run's own diagnostics, said above the candidate list
+      // whatever it found (WP-2130), name their codes as the picker's do
+      "panels/Peaks.svelte: diagnostics:{d.code}",
       "panels/Peaks.svelte: peak_flags:{f}",
       // the origin chip (WP-1209): `ObservedPeak.origin`'s Literal, keyed both
       // ways from python, so the chip's words are the corpus's
@@ -239,6 +250,9 @@ describe("every key the app writes down names something", () => {
       // words, which are pinned to `StageSpec` from python (WP-1208), so a new
       // schema field arrives in the form already keyed to its corpus entry
       "panels/Plan.svelte: stage_fields:{key}",
+      // the fit's own diagnostics (WP-2037): a folded row keeps its code's
+      // explanation beside it, so collapsing hides nothing
+      "panels/Report.svelte: diagnostics:{d.code}",
     ]);
   });
 });
@@ -255,7 +269,7 @@ describe("`title=` is no longer how this app explains a name", () => {
    * What is left is prose typed into the markup, and it is owed a corpus entry
    * — but the corpus describes *names the package has* (parameters, peak
    * flags, stage fields, reader options, instrument fields, plans, search
-   * controls), and several panels' vocabularies are not among them: a report
+   * controls, result fields), and several panels' vocabularies are not among them: a report
    * statistic, a series setting, an indexing result column, a drawing
    * threshold.  Those arrive with the WPs that own those panels.
    *
@@ -269,7 +283,6 @@ describe("`title=` is no longer how this app explains a name", () => {
     "panels/Console.svelte": 1,      // the event ring's size
     "panels/History.svelte": 4,      // node vocabulary — WP-1217
     "panels/Model.svelte": 3,        // the space-group box, two splitters
-    "panels/Params.svelte": 4,       // the table's own affordances
     // The add-at-2θ box, plus nine on the candidate and extinction tables.
     // **Unowned**, and deliberately not WP-1211's, which this line used to name:
     // 1211 drew a candidate's lines on the plot and added no `title=`, while
@@ -280,19 +293,28 @@ describe("`title=` is no longer how this app explains a name", () => {
     // field names, so an arm over those two `model_fields` is a real live
     // vocabulary — a `peak_origins`-sized commit (help.py, test_help.py
     // `_arms`, test_gui_help.py `ARMS`, lib/help.ts `ARMS` + `HelpCorpus`,
-    // conf.py `_ARMS`, the regenerated help_keys.json), and a WP of its own.
+    // docs/reference_pages.py `_VOCABULARIES`, the regenerated help_keys.json),
+    // and a WP of its own.
     "panels/Peaks.svelte": 10,
-    "panels/Plan.svelte": 2,         // the reorder grip, correlation_guard
+    "panels/Plan.svelte": 7,         // the reorder handle, the two add fields, an unapplied
+                                     // stage, the closing stage, set-aside, correlation_guard
     "panels/Plot.svelte": 3,         // fit-range fields — WP-1212
     "panels/Report.svelte": 4,       // report statistics
     "panels/Series.svelte": 11,      // series settings and status chips
     "panels/Structure3D.svelte": 4,  // drawing thresholds, not physics
+    "next/Console.svelte": 1,        // the event ring's size, as panels/Console's
+    "next/Frame.svelte": 2,          // the two splitters' drag gesture
+    "next/Plan.svelte": 4,           // the reorder handle, the edited mark, an unapplied
+                                     // stage, the closing stage: panels/Plan's, carried (WP-2231)
   };
 
   function markupFiles(): Array<[string, string]> {
+    // the rebuilt page's files too (WP-2215): the budget is per file, and a
+    // second page is not a way around it
     const files = ["App.svelte",
-                   ...readdirSync(`${SRC}panels`).filter((f) => f.endsWith(".svelte"))
-                     .sort().map((f) => `panels/${f}`)];
+                   ...["panels", "next"].flatMap((dir) =>
+                     readdirSync(`${SRC}${dir}`).filter((f) => f.endsWith(".svelte"))
+                       .sort().map((f) => `${dir}/${f}`))];
     return files.map((rel) => [rel, readFileSync(`${SRC}${rel}`, "utf-8")]);
   }
 

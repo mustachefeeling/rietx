@@ -8,6 +8,7 @@ import pickle
 import re
 import types
 import typing
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -57,8 +58,12 @@ def test_parameter_bounds_validated():
         Parameter(value=0.5, min=1.0, max=0.0)
 
 
-def test_parameter_expr_reserved():
-    with pytest.raises(ValidationError):
+def test_a_stored_expr_null_reads_and_a_formula_there_is_refused():
+    """``Parameter.expr`` left at schema 0.61 (WP-1964): every file before
+    stored ``null``, which reads as nothing; text there is refused by name."""
+    old = Parameter.model_validate({"value": 1.0, "vary": False, "expr": None})
+    assert old == Parameter(value=1.0) and "expr" not in old.model_dump()
+    with pytest.raises(ValidationError, match="removed at schema 0.61"):
         Parameter(value=1.0, expr="2*a")
 
 
@@ -90,10 +95,11 @@ def test_atom_bare_biso_parameter_inherits_declared_unit():
 
 
 def test_atom_bare_occ_parameter_inherits_declared_bounds():
-    """Same mechanism as biso, on occ's declared (0, 1.5) range. Fails on
-    the parent commit, where ``a.occ.max`` reads ``inf``."""
+    """Same mechanism as biso, on occ's declared range: a floor of 0 and, since
+    WP-2002's B9 ruling, no ceiling.  Fails on the parent of PR #206, where
+    ``a.occ.min`` reads ``-inf``."""
     a = _atom(occ=Parameter(value=0.8))
-    assert (a.occ.min, a.occ.max) == (0.0, 1.5)
+    assert (a.occ.min, a.occ.max) == (0.0, float("inf"))
 
 
 def test_atom_omitted_biso_still_gets_declared_bounds():
@@ -114,7 +120,7 @@ def test_atom_xyz_have_no_declared_bounds_to_lose():
 
 def test_atom_occ_out_of_declared_bounds_raises():
     """The mechanism issue #204 asked for, on the field that still declares a
-    range: a bare ``Parameter`` outside ``occ``'s [0, 1.5] raises.  ``biso``
+    range: a bare ``Parameter`` below ``occ``'s floor of 0 raises.  ``biso``
     was the issue's case until WP-1534 made it unbounded; its walk is now
     stopped by the scale-B hold, not by a bound."""
     with pytest.raises(ValidationError, match=r"outside bounds"):
@@ -144,7 +150,7 @@ def test_the_always_overwrite_design_would_clobber_an_explicit_bound():
     rejected = a.occ.model_copy()
     for attr in ("min", "max", "unit"):  # the rejected design has no gate here
         setattr(rejected, attr, getattr(default, attr))
-    assert (rejected.min, rejected.max, rejected.unit) == (0.0, 1.5, None)
+    assert (rejected.min, rejected.max, rejected.unit) == (0.0, float("inf"), None)
     assert (rejected.min, rejected.max, rejected.unit) != (a.occ.min, a.occ.max, a.occ.unit)
 
 
@@ -155,7 +161,7 @@ def test_every_bounds_carrying_atom_field_is_inherited():
     ``default_factory`` declares a min/max/unit beyond Parameter's own bare
     defaults, and check each one inherits. A field added later the same way
     is exercised here automatically, with no edit to this test; if
-    ``Atom._inherit_declared_bounds`` ever regresses to naming fields
+    ``Atom``'s inheritance ever regresses to naming fields
     explicitly and misses one, this fails. Fails on the parent commit for
     both fields it currently finds (occ, biso)."""
     bare = Parameter(value=0.0)
@@ -208,12 +214,12 @@ def test_atom_reusing_one_parameter_for_occ_and_biso_gets_each_fields_own_range(
     p = Parameter(value=1.0)
     _atom(biso=p)
     a = _atom(occ=p)
-    assert (a.occ.min, a.occ.max, a.occ.unit) == (0.0, 1.5, None)
+    assert (a.occ.min, a.occ.max, a.occ.unit) == (0.0, float("inf"), None)
 
 
 def test_schema_version_bumped_and_pre_fix_documents_still_load():
     """Review item 2 on PR #206: ``SCHEMA_VERSION`` must move, since the set
-    of legal ``Atom`` constructions shrank — the constant's own changelog
+    of legal ``Atom`` constructions shrank — the constant's changelog
     names this exact bump. Also pins the claim the comment makes and issue
     #209 depends on: a document written *before* this fix, carrying the
     unbounded ``biso`` the bug allowed (explicit ``-Infinity``/``Infinity``,
@@ -228,12 +234,13 @@ def test_schema_version_bumped_and_pre_fix_documents_still_load():
     as though this fix broke (review round 4 on PR #206).  What this test
     is entitled to assert is that the bump for *this* change is recorded
     and has been reached — not that nothing has happened since."""
-    import rietx.schemas.common as common
     from rietx.schemas.common import SCHEMA_VERSION
 
+    # the changelog left the source for docs/contracts/ in WP-2233
+    notes = Path(__file__).resolve().parents[1] / "docs" / "contracts" / "schema.md"
     entry = re.search(
-        r"^#: (\d+\.\d+) \u2192 (\d+\.\d+) \(issue #204\)",
-        inspect.getsource(common),
+        r"^(\d+\.\d+) \u2192 (\d+\.\d+) \(issue #204\)",
+        notes.read_text(encoding="utf-8"),
         re.M,
     )
     assert entry is not None, (
@@ -276,7 +283,7 @@ def _declared_fields():
                 continue
             default = info.default_factory()
             if any(getattr(default, a) != getattr(bare, a)
-                   for a in ("min", "max", "unit", "transform")):
+                   for a in ("min", "max", "unit")):
                 out.append((cls, name, default))
     return out
 
@@ -287,15 +294,15 @@ def test_every_schema_field_that_declares_a_range_passes_it_on():
     holds, so a field *or a class* added later with a declared range is
     exercised with no edit here.  Each must inherit the shared rule, and a
     bare ``Parameter`` at the declared value must come out carrying every
-    declared bound and unit, and the transform wherever it came with them.
-    The sort behind "every" is the WP file's; nothing is excluded."""
+    declared bound and unit.  The sort behind "every" is the WP file's;
+    nothing is excluded."""
     from rietx.schemas.common import _InheritsDeclaredDefaults
 
     found = _declared_fields()
     for cls, name, default in found:
         assert issubclass(cls, _InheritsDeclaredDefaults), (cls.__name__, name)
-        got = cls._inherit_declared_bounds({name: Parameter(value=default.value)})[name]
-        for attr in ("min", "max", "unit", "transform"):
+        got = cls._inherit_declared(name, Parameter(value=default.value))
+        for attr in ("min", "max", "unit"):
             assert getattr(got, attr) == getattr(default, attr), (cls.__name__, name, attr)
     # a guard against a loop that silently matched nothing, not a pin of the set
     names = {cls.__name__ for cls, _, _ in found}
@@ -303,53 +310,85 @@ def test_every_schema_field_that_declares_a_range_passes_it_on():
             "Geometry", "Source"} <= names
 
 
-def test_a_phase_scale_left_bare_is_softplus_from_zero():
+def test_a_phase_scale_left_bare_is_bounded_from_zero():
     """The class the WP's Context called milder, measured: a bare
-    ``Parameter`` dropped the softplus floor *with* the bound, so a scale or
-    a width could refine negative.  Both now arrive as declared."""
+    ``Parameter`` dropped the floor *with* the bound, so a scale or a width
+    could refine negative.  Both now arrive as declared."""
     phase = make_lab6().phases[0]
     got = Phase(**{**phase.model_dump(exclude={"scale", "lor_size"}),
                    "scale": Parameter(value=5e-3, vary=True),
                    "lor_size": Parameter(value=0.01, vary=True)})
-    assert (got.scale.min, got.scale.transform) == (0.0, "softplus")
-    assert (got.lor_size.min, got.lor_size.unit, got.lor_size.transform) == (
-        0.0, "deg", "softplus")
+    assert got.scale.min == 0.0
+    assert (got.lor_size.min, got.lor_size.unit) == (0.0, "deg")
     assert got.scale.vary and got.scale.value == 5e-3
 
 
-def test_a_transform_travels_only_with_the_bounds_it_enforces():
-    """Softplus under a caller's own ``min=-1`` would clamp their value to
-    1e-12 at the first decode, silently; so a caller who states the bound
-    keeps their own transform, and an explicit transform always wins.
-    Logit enforces both ends, so it needs both inherited."""
+def test_a_caller_bound_wins_and_an_omitted_one_inherits():
+    """``min``, ``max`` and ``unit`` are inherited one by one: a caller's own
+    bound wins in either direction, and only a true omission inherits."""
     from rietx.schemas.instrument import PeakComponent
 
     phase = make_lab6().phases[0]
     base = phase.model_dump(exclude={"lor_size", "gauss_size"})
     got = Phase(**base, lor_size=Parameter(value=-0.5, min=-1.0),
-                gauss_size=Parameter(value=0.01, transform="identity"))
-    assert (got.lor_size.min, got.lor_size.transform) == (-1.0, "identity")
-    assert (got.gauss_size.min, got.gauss_size.transform) == (0.0, "identity")
+                gauss_size=Parameter(value=0.01))
+    assert got.lor_size.min == -1.0
+    assert got.gauss_size.min == 0.0
 
-    eta = PeakComponent._inherit_declared_bounds(
-        {"eta": Parameter(value=0.5, max=0.9)})["eta"]
-    assert (eta.min, eta.max, eta.transform) == (0.0, 0.9, "identity")
-    eta = PeakComponent._inherit_declared_bounds({"eta": Parameter(value=0.5)})["eta"]
-    assert (eta.min, eta.max, eta.transform) == (0.0, 1.0, "logit")
+    eta = PeakComponent._inherit_declared("eta", Parameter(value=0.5, max=0.9))
+    assert (eta.min, eta.max) == (0.0, 0.9)
+    eta = PeakComponent._inherit_declared("eta", Parameter(value=0.5))
+    assert (eta.min, eta.max) == (0.0, 1.0)
+
+
+@pytest.mark.parametrize(("kind", "lo", "hi", "want"), [
+    ("softplus", 0.0, math.inf, (0.0, math.inf)),
+    ("softplus", -math.inf, math.inf, (0.0, math.inf)),
+    ("exp", -2.0, 5.0, (0.0, 5.0)),
+    ("logit", -1.0, 2.0, (0.0, 1.0)),
+    ("logit", 0.2, 0.9, (0.2, 0.9)),
+    ("identity", -1.0, 2.0, (-1.0, 2.0)),
+])
+def test_old_python_passing_a_transform_gets_the_box_it_enforced(kind, lo, hi, want):
+    """``Parameter.transform`` left the schema at 0.46 (WP-1938), and python
+    written against it still constructs: the word becomes the bounds it
+    enforced, and the value is untouched."""
+    p = Parameter(value=0.5, min=lo, max=hi, transform=kind)
+    assert (p.min, p.max, p.value) == (*want, 0.5)
+    assert "transform" not in p.model_dump()
+
+
+def test_old_python_passing_a_transform_to_a_declared_field_keeps_its_floor():
+    """The fold's ``min`` counts as stated, as the transform's box did: a
+    ``softplus`` passed to a field declaring a negative floor stays at zero,
+    and the unit still inherits."""
+    from rietx.schemas.instrument import ProfileTCHZ
+
+    prof = ProfileTCHZ(u=Parameter(value=0.01, transform="softplus"))
+    assert (prof.u.min, prof.u.max, prof.u.unit) == (0.0, 180.0 ** 2, "deg^2")
+
+
+def test_an_unknown_transform_is_refused_by_name():
+    with pytest.raises(ValidationError, match="unknown transform 'tanh'"):
+        Parameter(value=0.5, transform="tanh")
 
 
 def test_a_bare_width_outside_the_declared_box_is_refused_by_name():
     """WP-1312's ruling reached a bare *number* and let a bound-less
     ``Parameter`` through unbounded; inheriting the box closes that, and the
-    refusal names the field, the box and ``coarse`` rather than arriving as
-    ``Parameter``'s anonymous bounds error.  An explicit bound still wins."""
+    refusal names the field and the box rather than arriving as
+    ``Parameter``'s anonymous bounds error.  An explicit bound still wins.
+    The box's chosen ceilings went on 2026-10-21 (WP-2002, the fifth round's
+    Q5) and its chosen U, V and Y floors on 2026-10-23, so the refusal is of a
+    value under ``x``'s floor of 0, the Lorentzian floor left."""
     from rietx.schemas.instrument import ProfileTCHZ
 
-    with pytest.raises(ValidationError, match=r"ProfileTCHZ\.u: value 1\.576 lies "
-                       r"outside bounds \[-0\.05, 1\.0\].*ProfileTCHZ\.coarse"):
-        ProfileTCHZ(u=Parameter(value=1.576, vary=True))
-    wide = ProfileTCHZ(u=Parameter(value=1.576, vary=True, min=0.0, max=5.0))
-    assert (wide.u.min, wide.u.max, wide.u.unit) == (0.0, 5.0, "deg^2")
+    with pytest.raises(ValidationError, match=r"ProfileTCHZ\.x: value -0\.1 lies "
+                       r"outside bounds \[0\.0, 180\.0\]"):
+        ProfileTCHZ(x=Parameter(value=-0.1, vary=True))
+    assert ProfileTCHZ(u=Parameter(value=1.576, vary=True)).u.value == 1.576
+    wide = ProfileTCHZ(u=Parameter(value=-0.1, vary=True, min=-0.5, max=5.0))
+    assert (wide.u.min, wide.u.max, wide.u.unit) == (-0.5, 5.0, "deg^2")
 
 
 def test_inheriting_does_not_touch_the_callers_parameter_on_any_class():
@@ -359,14 +398,153 @@ def test_inheriting_does_not_touch_the_callers_parameter_on_any_class():
     from rietx.schemas.instrument import Geometry
 
     p = Parameter(value=0.0)
-    before = (p.min, p.max, p.unit, p.transform, frozenset(p.model_fields_set))
+    before = (p.min, p.max, p.unit, frozenset(p.model_fields_set))
     phase = Phase(**make_lab6().phases[0].model_dump(exclude={"extinction"}),
                   extinction=p)
     geo = Geometry(kind="debye_scherrer", sample_displacement=p)
-    assert (p.min, p.max, p.unit, p.transform, frozenset(p.model_fields_set)) == before
-    assert (phase.extinction.min, phase.extinction.transform) == (0.0, "softplus")
+    assert (p.min, p.max, p.unit, frozenset(p.model_fields_set)) == before
+    assert phase.extinction.min == 0.0
+    # unbounded since WP-2002 (2026-10-20); its unit is still its own
     assert (geo.sample_displacement.min, geo.sample_displacement.max,
-            geo.sample_displacement.unit) == (-1.0, 1.0, "mm")
+            geo.sample_displacement.unit) == (float("-inf"), float("inf"), "mm")
+
+
+def _inheriting_classes():
+    """Every class that inherits declared ranges, found by walking the family."""
+    from rietx.schemas.common import _InheritsDeclaredDefaults
+
+    seen, stack = [], list(_InheritsDeclaredDefaults.__subclasses__())
+    while stack:
+        cls = stack.pop()
+        if cls not in seen:
+            seen.append(cls)
+            stack.extend(cls.__subclasses__())
+    return seen
+
+
+def _minimal_instance(cls):
+    """One valid instance of an inheriting class, built with its defaults."""
+    from rietx.schemas import instrument as ins
+    from rietx.schemas import structure as st
+
+    p = Parameter
+    builds = {
+        st.Phase: lambda: make_lab6().phases[0],
+        st.Atom: _atom,
+        st.Moment: lambda: st.Moment(ion="Fe3"),
+        st.PreferredOrientation: lambda: st.PreferredOrientation(axis=(0, 0, 1)),
+        st.SphericalHarmonicTexture: lambda: st.SphericalHarmonicTexture(order=2),
+        st.AnisoU: lambda: st.AnisoU(u11=p(value=0.01), u22=p(value=0.01),
+                                     u33=p(value=0.01)),
+        ins.Instrument: lambda: Instrument.debye_scherrer(wavelength=0.4139),
+        ins.Source: lambda: Instrument.debye_scherrer(wavelength=0.4139).source,
+        ins.EmissionLine: lambda: ins.EmissionLine(wavelength=p(value=1.54)),
+        ins.Harmonic: lambda: ins.Harmonic(order=3),
+        ins.TOFSource: lambda: ins.TOFSource(difc=p(value=5000.0),
+                                             two_theta_bank_deg=90.0),
+        ins.PeakComponent: lambda: ins.PeakComponent(
+            center=p(value=28.4, min=28.0, max=28.8),
+            fwhm=p(value=0.1, min=0.01, max=0.5)),
+        ins.HumpComponent: lambda: ins.HumpComponent(position=p(value=30.0)),
+        ins.BackgroundFixedPlusChebyshev: lambda: ins.BackgroundFixedPlusChebyshev(
+            fixed_two_theta=[10.0, 20.0], fixed_intensity=[1.0, 1.0]),
+    }
+    return builds.get(cls, cls)()
+
+
+def test_an_assigned_parameter_inherits_its_declared_range_on_every_class():
+    """WP-2088: assignment inherits exactly as construction does.
+
+    ``phase.lor_size = Parameter(value=0.01, vary=True)`` read ``min -inf,
+    unit None`` while the same ``Parameter`` passed to the constructor read
+    ``min 0, unit deg``: the fill lived in a model validator, and an
+    assignment never hands that validator the assigned value.  Every declared
+    field of every inheriting class is assigned a ``Parameter`` and a dict
+    leaving out what the field declares, and each must come out carrying it,
+    with the caller's object left as handed in.  An attribute the field does
+    not declare is stated from the instance, since some classes need a finite
+    one of their own (``PeakComponent.center``).  A class added later is found
+    by the walk; one that cannot be built with its defaults needs a line in
+    ``_minimal_instance``."""
+    bare = Parameter(value=0.0)
+    checked = []
+    for cls in _inheriting_classes():
+        names = [n for n in cls.model_fields if cls._declared_default(n) is not None]
+        if not names:
+            continue
+        obj = _minimal_instance(cls)
+        for name in names:
+            declared = cls._declared_default(name)()
+            current = getattr(obj, name) or declared
+            omitted = {a for a in ("min", "max", "unit")
+                       if getattr(declared, a) != getattr(bare, a)}
+            if not omitted:
+                continue
+            stated = {a: getattr(current, a) for a in ("min", "max", "unit")
+                      if a not in omitted}
+            for given in (Parameter(value=current.value, **stated),
+                          {"value": current.value, **stated}):
+                handed = copy.deepcopy(given)
+                setattr(obj, name, given)
+                got = getattr(obj, name)
+                assert isinstance(got, Parameter), (cls.__name__, name, type(got))
+                for attr in omitted:
+                    assert getattr(got, attr) == getattr(declared, attr), (
+                        cls.__name__, name, attr)
+                assert got.value == current.value
+                if isinstance(given, Parameter):
+                    assert given.model_fields_set == handed.model_fields_set
+                    assert (given.min, given.max, given.unit) == (
+                        handed.min, handed.max, handed.unit)
+                else:
+                    assert given == handed
+            checked.append((cls.__name__, name))
+    # a guard against a walk that silently matched nothing, not a pin of the set
+    assert {("Phase", "lor_size"), ("Atom", "occ"), ("Phase", "extinction"),
+            ("ProfileTCHZ", "x"), ("PeakComponent", "center")} <= set(checked)
+
+
+def test_an_assigned_parameter_keeps_the_bound_it_states():
+    """The issue #204 rule on the assignment path: an explicit bound wins in
+    either direction, and only a true omission inherits."""
+    phase = make_lab6().phases[0]
+    phase.lor_size = Parameter(value=0.01, vary=True)
+    assert (phase.lor_size.min, phase.lor_size.unit, phase.lor_size.vary) == (
+        0.0, "deg", True)
+    phase.lor_size = Parameter(value=-0.5, min=-math.inf)
+    assert (phase.lor_size.min, phase.lor_size.unit) == (-math.inf, "deg")
+    a = _atom()
+    a.occ = Parameter(value=0.5, vary=True, max=1.0)
+    assert (a.occ.min, a.occ.max) == (0.0, 1.0)
+
+
+def test_an_assignment_leaves_the_other_fields_objects_in_place():
+    """WP-2088's code review: pydantic re-runs the construction validator on
+    every assignment, over the model's current fields, and what it returns
+    for a field the assignment never touched lands as it is.  It used to
+    return a fresh copy of every default leaving ``max`` unset, so a
+    ``Parameter`` a caller held stopped being the model's.  Fails on the
+    parent commit."""
+    phase = make_lab6().phases[0]
+    held = {name: getattr(phase, name) for name in ("gauss_size", "scale", "lor_strain")}
+    phase.lor_size = Parameter(value=0.01, vary=True)
+    for name, obj in held.items():
+        assert getattr(phase, name) is obj, name
+    held["gauss_size"].vary = True
+    assert phase.gauss_size.vary
+
+
+def test_an_assigned_parameter_outside_the_declared_range_is_refused_by_name():
+    """The construction refusal, reached by assignment: it names the field and
+    the range, and the model keeps the value it had.  The location is the
+    field: before WP-2088 the same text arrived from the model validator with
+    no location, so the message alone would pass on the parent commit."""
+    a = _atom()
+    with pytest.raises(ValidationError, match=r"Atom\.occ: value -0\.5 lies "
+                       r"outside bounds \[0\.0, inf\]") as refused:
+        a.occ = Parameter(value=-0.5, vary=True)
+    assert [e["loc"] for e in refused.value.errors()] == [("occ",)]
+    assert a.occ.value == 1.0
 
 
 def test_one_parameter_handed_to_many_atoms_becomes_one_per_atom():
@@ -405,7 +583,7 @@ def test_pattern_validation():
 
 
 #: A small esd column in its own units: the shape of a normalised or
-#: per-monitor reduction, with one zero (a gap) that the floor exists for.
+#: per-monitor reduction, with one zero (a gap).
 _SMALL_SIGMA = [5e-4, 2e-4, 8e-4, 0.0, 5e-4]
 
 
@@ -413,36 +591,61 @@ _SMALL_SIGMA = [5e-4, 2e-4, 8e-4, 0.0, 5e-4]
 def test_sig_does_not_depend_on_the_intensitys_units(k):
     """The same pattern in two units is weighted the same (#650).
 
-    The floor was ``max(1e-3, median · 1e-3)``. Its absolute ``1e-3`` never
-    binds on counts and raised every esd of a normalised pattern to 1e-3, so a
-    fit of the k = 1 column below ran with σ doubled and χ²_red a quarter of
-    the ×1000 twin's. Scaling the column must scale the answer and nothing
-    else, the zero included.
+    A floor at an absolute ``1e-3`` once raised every esd of a normalised
+    pattern, and its relative successor gave a zero esd about a million times
+    its neighbours' weight (#897). Scaling the column must scale every weight
+    and nothing else, and the zero leaves the fit at every scale (WP-1952).
     """
     sigma = [s * k for s in _SMALL_SIGMA]
     p = PatternData(two_theta=[1.0, 2.0, 3.0, 4.0, 5.0],
                     intensity=[1.0] * 5, sigma=sigma)
-    got = p.sig()
-    want = np.array(_SMALL_SIGMA) * k
-    want[3] = 5e-4 * 1e-3 * k            # the zero: a thousandth of the median
-    np.testing.assert_allclose(got, want, rtol=1e-12)
+    keep = p.in_range_mask()
+    assert keep.tolist() == [True, True, True, False, True]
+    np.testing.assert_allclose(p.sig()[keep], np.array(_SMALL_SIGMA)[keep] * k,
+                               rtol=1e-12)
 
 
-def test_sig_on_counts_is_unchanged_by_the_relative_floor():
-    """Positive arm: a column whose median esd is ≥ 1 — every counting
-    pattern — gave this answer before #650 too, because the relative term
-    was already the larger one."""
-    p = PatternData(two_theta=[1.0, 2.0, 3.0, 4.0],
-                    intensity=[100.0, 400.0, 900.0, 0.0],
-                    sigma=[10.0, 20.0, 30.0, 0.0])
-    assert p.sig().tolist() == [10.0, 20.0, 30.0, 20.0 * 1e-3]
+def test_a_nonpositive_sigma_is_excluded_or_poisson_weighted():
+    """WP-1952 (WP-2002 B5): a σ ≤ 0 takes no weight by default, and
+    ``nonpositive_sigma="poisson"`` weights it √max(y, 1) instead. Either way
+    ``sig()`` is that Poisson value there, a placeholder when excluded."""
+    p = PatternData(two_theta=[1.0, 2.0, 3.0, 4.0, 5.0],
+                    intensity=[100.0, 400.0, 900.0, 0.0, 25.0],
+                    sigma=[10.0, 20.0, 30.0, 0.0, -5.0])
+    assert p.sig().tolist() == [10.0, 20.0, 30.0, 1.0, 5.0]
+    assert p.in_range_mask().tolist() == [True, True, True, False, False]
+    rule = p.sigma_rule()
+    assert (rule.n_file_sigma, rule.n_poisson_sigma,
+            rule.n_nonpositive_excluded) == (3, 0, 2)
+    kept = p.model_copy(update={"nonpositive_sigma": "poisson"})
+    assert kept.in_range_mask().all()
+    rule = kept.sigma_rule()
+    assert (rule.n_file_sigma, rule.n_poisson_sigma,
+            rule.n_nonpositive_excluded) == (3, 2, 0)
+    # a crop keeps the rule, and a refused spelling is a validation error
+    assert kept.crop(1.0, 5.0).nonpositive_sigma == "poisson"
+    with pytest.raises(ValidationError):
+        PatternData(two_theta=[1.0, 2.0], intensity=[1.0, 1.0],
+                    nonpositive_sigma="floor")
 
 
-def test_a_results_sig_floors_by_the_patterns_rule():
-    """`RefinementResult.sig` is documented as flooring "by `PatternData.sig`'s
-    own rule", and it carried its own copy of the expression, so it had the
-    same absolute floor. One helper now, and the two must agree on a column
-    the old floor would have raised."""
+def test_the_sigma_rule_counts_only_the_channels_a_fit_takes():
+    """An excluded region and the fit's window both narrow the counts, so the
+    record is the fit's, never the file's."""
+    p = PatternData(two_theta=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                    intensity=[1.0] * 6, sigma=[1.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+                    excluded_regions=[(1.5, 2.5)])
+    rule = p.sigma_rule(np.array([True, True, True, True, True, False]))
+    assert (rule.n_file_sigma, rule.n_poisson_sigma,
+            rule.n_nonpositive_excluded) == (3, 0, 1)
+    bare = PatternData(two_theta=[1.0, 2.0, 3.0], intensity=[4.0, 9.0, 16.0])
+    assert bare.sigma_rule().n_poisson_sigma == 3
+
+
+def test_a_results_sig_follows_the_patterns_rule():
+    """`RefinementResult.sig` carried its own copy of the rule once, and drifted
+    from `PatternData.sig`. One helper now, and the two must agree on a column
+    holding a zero."""
     result = _bare_result()
     result.sigma = list(_SMALL_SIGMA)
     result.y_obs = [1.0] * len(_SMALL_SIGMA)
@@ -450,6 +653,52 @@ def test_a_results_sig_floors_by_the_patterns_rule():
                     intensity=[1.0] * 5, sigma=list(_SMALL_SIGMA))
     assert result.sig().tolist() == p.sig().tolist()
     assert result.sig()[0] == pytest.approx(5e-4)
+
+
+def test_one_zero_sigma_on_a_peak_no_longer_holds_the_fit():
+    """#897's case on a synthetic LaB6: one σ = 0 at the strongest channel.
+
+    Under the old floor that point weighed about 10⁶ times its neighbours,
+    and the same fit stopped at max_iter with a = 4.15835 Å, 1.75e-3 Å from
+    the truth and 1.5e-4 Å from its start (WP-1952, measured on main). Left
+    out, the fit converges to the truth, and ``sigma_rule`` says one channel
+    went.
+    """
+    import rietx as rx
+    from rietx.model.forward import compile_model
+    from rietx.params.vector import ParameterTable
+    from rietx.schemas.instrument import Instrument
+
+    truth = make_lab6()
+    truth.phases[0].scale.value = 5e-3
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    ins.profile.w.value = 8e-3
+    tt = np.arange(15.0, 90.0, 0.02)
+    blank = PatternData(two_theta=tt.tolist(), intensity=np.zeros_like(tt).tolist())
+    model = compile_model(truth, ins, blank, mode="rietveld")
+    table = ParameterTable(truth, ins)
+    y = model.evaluate(table.decode(table.x0())) + 40.0
+    counts = np.random.default_rng(3).poisson(y).astype(float)
+    sigma = np.sqrt(np.maximum(counts, 1.0))
+    sigma[int(np.argmax(counts))] = 0.0
+    data = PatternData(two_theta=tt.tolist(), intensity=counts.tolist(),
+                       sigma=sigma.tolist())
+
+    start = make_lab6()
+    start.phases[0].cell.a.value = 4.1585
+    start.phases[0].cell.b.value = start.phases[0].cell.c.value = start.phases[0].cell.a.value  # the cell's ties follow a
+    res = rx.Refinement(start, Instrument.debye_scherrer(wavelength=1.5406),
+                        history=False).fit(data)
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    res.plot(str(out / "sigma_rule_lab6_fit.png"))
+    assert res.status == "converged"
+    rule = res.sigma_rule
+    assert (rule.n_file_sigma, rule.n_poisson_sigma,
+            rule.n_nonpositive_excluded) == (tt.size - 1, 0, 1)
+    assert len(res.two_theta) == tt.size - 1
+    (a,) = [p.value for p in res.parameters if p.path == "phases.0.cell.a"]
+    assert abs(a - 4.1566) < 2e-4
 
 
 # ------------------------------------------------------- the one plan schema
@@ -467,6 +716,35 @@ def test_stage_spec_mirrors_every_stage_field():
     from rietx.schemas.plan import StageSpec
 
     assert set(StageSpec.model_fields) == {f.name for f in dataclasses.fields(rx.Stage)}
+
+
+def test_each_mirror_declares_its_dataclass_defaults():
+    """A mirror's defaults are its dataclass's, field by field (WP-2001).
+
+    The field-set pin above still let the two declare one field with two
+    literals: ``correlation_guard`` was 0.98 in ``PlanSpec``, in
+    ``RefinementPlan`` and in ``run_stage``'s signature, with nothing holding
+    them equal.  An omitted field must mean the same plan whichever type the
+    caller wrote.
+    """
+    import dataclasses
+
+    from rietx.schemas.plan import PlanSpec, StageSpec
+    from rietx.strategy.staged import RefinementPlan
+
+    checked = 0
+    for spec, cls in ((StageSpec, rx.Stage), (PlanSpec, RefinementPlan)):
+        for field in dataclasses.fields(cls):
+            if field.default is not dataclasses.MISSING:
+                default = field.default
+            elif field.default_factory is not dataclasses.MISSING:
+                default = field.default_factory()
+            else:
+                continue
+            mirrored = spec.model_fields[field.name].get_default(call_default_factory=True)
+            assert mirrored == default, (spec.__name__, field.name, mirrored, default)
+            checked += 1
+    assert checked >= 10
 
 
 def test_stage_spec_round_trips_strain_seed():
@@ -524,6 +802,31 @@ def test_the_crossing_is_by_type_not_by_shape():
         PlanSpec.model_validate(LooksLikeAPlan())
 
 
+def test_the_hold_threshold_crosses_the_mirror_and_json_both_ways():
+    """``phase_support_sigma`` (WP-2002, B1): a number, ``None`` for no hold,
+    and the default the one constant every reader quotes.  ``None`` is a value
+    here, so it must survive JSON as itself rather than fall back to 3σ."""
+    from rietx.model.forward import PHASE_SUPPORT_SIGMA as screen_side
+    from rietx.schemas.plan import PHASE_SUPPORT_SIGMA, PlanSpec
+    from rietx.strategy.staged import PHASE_SUPPORT_SIGMA as plan_side
+    from rietx.strategy.staged import resolve_plan
+
+    assert screen_side is PHASE_SUPPORT_SIGMA is plan_side
+    assert rx.RefinementPlan(stages=[]).phase_support_sigma == PHASE_SUPPORT_SIGMA
+    assert PlanSpec().phase_support_sigma == PHASE_SUPPORT_SIGMA
+    for value in (None, 5.0):
+        plan = dataclasses.replace(rx.RefinementPlan.mccusker_default(),
+                                   phase_support_sigma=value)
+        spec = PlanSpec.from_plan(plan)
+        back = PlanSpec.model_validate_json(spec.model_dump_json())
+        assert back.phase_support_sigma == value
+        assert resolve_plan(back, "rietveld").phase_support_sigma == value
+        assert resolve_plan(back, "rietveld") == plan
+    for bad in (0.0, -3.0, float("inf"), float("nan")):
+        with pytest.raises(ValidationError, match="phase_support_sigma"):
+            PlanSpec(phase_support_sigma=bad)
+
+
 def test_a_preset_is_the_builder_and_says_so():
     """``PLAN_PRESETS[name]`` builds a plan; asking it for one names the call.
 
@@ -562,12 +865,54 @@ def test_a_wrong_stage_or_plan_field_gets_the_closest_match():
     with pytest.raises(AttributeError, match=r"its fields are .*'turn_on'.*"
                                                r"what a stage freed is StageResult\.freed"):
         stage.free
-    with pytest.raises(AttributeError, match=r"did you mean 'turn_on'"):
+    # ``turn_off`` (WP-2208) is as close, so both are offered, nearest first
+    with pytest.raises(AttributeError, match=r"did you mean 'turn_on"):
         stage.turnon  # a close typo, not the historical miss above
 
     plan = rx.RefinementPlan.mccusker_default()
     with pytest.raises(AttributeError, match=r"did you mean 'stages'"):
         plan.stagess
+
+
+def test_an_esd_asked_for_under_its_other_spelling_names_the_field():
+    """WP-1913 (#728 item 5): the package spells an esd two ways.
+
+    ``RefinedParameter`` calls it ``stderr`` and ``ParameterRow`` calls it
+    ``esd``.  ``difflib`` alone scores the pair at 0.22, so ``.esd`` listed the
+    fields without naming the one meant.  The answer is a pointer: the
+    attribute still raises, so no reader gains a second name for one field.
+    """
+    from rietx._nearmiss import near_misses
+
+    row = rx.RefinedParameter(path="phases.0.cell.a", value=4.15, stderr=1e-5,
+                              vary=True)
+    with pytest.raises(AttributeError, match=r"no attribute 'esd'; did you mean 'stderr'\?"):
+        row.esd
+    # both directions, one word of a longer name, and case folded
+    assert near_misses("stderr", ["path", "value", "esd"]) == ["esd"]
+    assert near_misses("weight_fraction_esd",
+                       ["weight_fraction", "weight_fraction_stderr"])[0] == (
+        "weight_fraction_stderr")
+    assert near_misses("ESD", ["path", "stderr"]) == ["stderr"]
+
+
+def test_each_synonym_is_spelled_both_ways_by_some_schema_field():
+    """``_nearmiss.SYNONYMS`` claims each pair is two real spellings; a pair
+    naming a word no field uses would point a caller at a name that does not
+    exist, and nothing else would fail."""
+    from rietx._nearmiss import SYNONYMS
+    from rietx.schemas.common import Base
+
+    def subclasses(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from subclasses(sub)
+
+    words = {word for cls in subclasses(Base) for field in cls.model_fields
+             for word in field.split("_")}
+    for word, other in SYNONYMS.items():
+        assert SYNONYMS[other] == word, "a pair is mapped both ways"
+        assert word in words, f"no schema field spells {word!r}"
 
 
 def test_every_public_schema_class_is_a_top_level_export():
@@ -616,6 +961,14 @@ def test_package_getattr_names_where_a_miss_actually_lives():
         rx.identify_format
     with pytest.raises(AttributeError, match=r"no attribute 'not_a_real_export'"):
         rx.not_a_real_export
+    # issue #1837: each suggestion quoted alone, so any one can be copied
+    with pytest.raises(AttributeError, match=r"did you mean 'read_pattern', "
+                                             r"'index_pattern' or 'read_topas_inp'\?"):
+        rx.read_patern
+    # a name defined one module down is answered with that module, not a spelling
+    with pytest.raises(AttributeError,
+                       match=r"import it from rietx\.crystallography\.cif$"):
+        rx.structure_from_cif
 
 
 def test_package_getattr_reports_a_broken_submodule_as_attributeerror():
@@ -922,9 +1275,8 @@ def test_structure_from_candidate_is_the_scaffold_plus_the_symbol_default():
 # ------------------------------------------ the shared form-factor grammar ---
 # The *where* of a bad species — the refusal naming the phase, the atom and the
 # label — is tested at the compile boundary, in test_robustness_external.py,
-# because that is where the lookups fire and ``docs/manual/using/data.md``
-# § Atom promises the check lives ("validated when the model compiles rather
-# than when the object is built").  What stays here is the property one rank
+# because that is where the lookups fire and ``docs/docs/reference/data.md``
+# § Atom promises the check lives ("checked when the model compiles").  What stays here is the property one rank
 # below: the two **X-ray** lookups parse the *same* grammar, which
 # ``cif._CANONICAL_SPECIES`` claims they "share deliberately" — an agreement
 # nothing asserted before, and the divergence class the first attempt fell into

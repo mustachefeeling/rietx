@@ -12,17 +12,33 @@ invariant — they stay frozen *within* a stage).
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import functools
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Literal
 
-from .._nearmiss import did_you_mean
+from .._nearmiss import check_choice, did_you_mean
 from ..schemas.common import Mode
 
-# INTERMEDIATE_FTOL is defined beside the mirror because the pydantic field
-# needs it at class-definition time and this module is the *upper* layer; it is
-# re-exported here, where plan policy is read.
-from ..schemas.plan import INTERMEDIATE_FTOL, PlanSpec
+# INTERMEDIATE_FTOL, CORRELATION_GUARD, PHASE_SUPPORT_SIGMA, SHIFT_OVER_ESD_TOL and
+# CLOSING_WINDOW_TOL are defined beside the mirror because the pydantic fields
+# need them at class-definition time and this module is the *upper* layer;
+# they are re-exported here, where plan policy is read.
+from ..schemas.plan import (
+    CLOSING_WINDOW_TOL,  # noqa: F401  re-exported: the opt-in value, no longer a default here
+    CORRELATION_GUARD,
+    INTERMEDIATE_FTOL,
+    PHASE_SUPPORT_SIGMA,
+    SHIFT_OVER_ESD_TOL,
+    PlanSpec,
+    check_closing_window_tol,
+    check_shift_over_esd_tol,
+)
+
+#: The name of the stage :meth:`RefinementPlan.closing_stage` appends.
+CLOSING_STAGE_NAME = "closing"
 
 #: ``phases.i.atoms.j.u11`` … — the stored anisotropic components, grouped by
 #: site for the positive-definiteness guard.
@@ -99,7 +115,7 @@ def _dataclass_attr_hint(cls: type, name: str) -> AttributeError:
 
 @dataclass
 class Stage:
-    """One turn-on group of a staged plan — a declaration, not a result.
+    """One turn-on group of a staged plan.  It declares what to free and carries no result.
 
     What a stage *did* comes back as a ``StageResult`` (``StageResult.freed``,
     ``.rwp``, ``.n_iterations``, …) on ``RefinementResult.stages``, never on
@@ -109,7 +125,7 @@ class Stage:
     name: str
     turn_on: list[str]  # path globs, e.g. "phases.*.cell.*"
     #: solver iterations this stage may take.  Approximate rather than exact:
-    #: scipy's TRF caps *evaluations*, not iterations, so this becomes
+    #: both drivers cap *evaluations*, not iterations, so this becomes
     #: ``max_iter x optimize.least_squares.NFEV_PER_ITERATION`` — sized from
     #: the measured worst-case trial-point rejection rate so a stage needing
     #: max_iter genuine iterations is never cut short.  A runaway guard, never
@@ -118,25 +134,38 @@ class Stage:
     max_iter: int = 100
     #: this stage's own ftol (relative cost-decrease termination), overriding
     #: whatever schedule the plan sets.  ``None`` = take it from the plan
-    #: (:attr:`RefinementPlan.intermediate_ftol` for every stage but the last,
-    #: the solver's 1e-9 for the last) — which is why the two cannot be told
+    #: (:attr:`RefinementPlan.intermediate_ftol` for every declared stage but
+    #: the last, the solver's 1e-9 for the last declared stage and for the
+    #: closing stage when the plan has one) — which is why the two cannot be told
     #: apart here and a plan is where the schedule is declared.  Set it to say
     #: that *this* stage is different: an early stage whose seed the next one
     #: is unusually sensitive to, or a one-stage validation fit that must
     #: converge as hard as an endpoint.
     ftol: float | None = None
-    lebail_cycles: int = 3  # intensity-partitioning refreshes (lebail mode)
-    #: lift any softplus-bounded parameter this stage frees off the exact-zero
-    #: floor to this value before solving, so TRF sees a live gradient (the
-    #: softplus map's slope at p≈0 is ≈0, so a coefficient starting at 0 would
-    #: never move).  0 = no seed.  The extinction stage uses it; unlike the FCJ
-    #: AXIAL_SIZING_FLOOR (an identity-transform bound, movable off zero on its
-    #: own) a softplus coefficient genuinely needs the value nudge.
+    #: the most intensity-partitioning cycles run before and after the solve
+    #: (lebail mode; a Newton iteration counts as one), and the seed's (pawley mode)
+    lebail_cycles: int = 25000
+    #: the share of the Bragg counts a Newton step may still move and end the
+    #: partition (``CompiledModel.lebail_update``).  0 runs exactly
+    #: ``lebail_cycles`` plain cycles.
+    lebail_tol: float = 1e-7
+    #: start every row this stage frees that sits exactly on a lower bound of
+    #: 0 or above at this value, before solving
+    #: (``ParameterTable.seed_floored``; recorded in ``StageResult.seeded``).
+    #: 0 = no seed.  A row that can go negative is never seeded.  The
+    #: roughness stage is the one shipped stage that seeds, at 0.3.  Suortti
+    #: roughness is the identity at b = 0, so the seed says where its solve
+    #: starts, near the band where the data see it.  The extinction and
+    #: magnetic-width stages seeded too, for the softplus map's slope at zero.
+    #: WP-1938 refines every row in its own units.  Dropping those two seeds
+    #: then moved χ² by at most 1.8e-13 relative and every value by at most
+    #: 2.3e-6 esd.
     seed: float = 0.0
     #: microstrain (ppm of ΔM/M) to put a freed but still all-zero Stephens
     #: block on before solving.  ``seed`` cannot serve: the S_HKL DOFs are
-    #: identity-transform, and their pathology at zero is the *exploding*
-    #: gradient of √Σ rather than the softplus's dead one.  0 = no seed.
+    #: unbounded below, and their pathology at zero is the *exploding*
+    #: gradient of √Σ.  0 = no seed.  ``ParameterTable.seed_stephens``;
+    #: recorded in ``StageResult.seeded``, every DOF of the block at its seed.
     strain_seed: float = 0.0
     #: c_w of McCusker eq (7), S = S_y + c_w·S_G: how heavily this stage weights
     #: the geometric 'observations' (every soft restraint the phases declare)
@@ -160,9 +189,22 @@ class Stage:
     #: is ~0.1°); a fit that *tests a hypothesis it must not walk toward* —
     #: the indexing Le Bail validation, whose candidate may be metrically
     #: wrong by design — declares the capture range its verdict needs
-    #: (``indexing.workflow.VALIDATION_WINDOW_SLACK_DEG``).  ``None`` = the
+    #: (``indexing.workflow.VALIDATION_SLACK_BOUNDS_DEG``).  ``None`` = the
     #: default; frozen at stage compile like every other discrete choice.
     window_slack_deg: float | None = None
+    #: path globs this stage **fixes** after it frees ``turn_on`` (WP-2208,
+    #: ruled 2026-11-09), so ``turn_on=["phases.*"]`` with
+    #: ``turn_off=["phases.*.atoms.*.biso"]`` frees a phase but its
+    #: displacements.  Fixing after freeing is the only order in which a
+    #: narrow fix inside a broad free does anything.  GSAS-II's scripted
+    #: ``set`` and ``clear`` run in the same order (read in its source; its
+    #: docs do not state the order; ``docs/practice.md`` § A stage that
+    #: fixes a parameter).  The flags carry, so a fix lasts until a later stage's
+    #: ``turn_on`` frees the path again, and the closing stage re-solves that
+    #: end state (:func:`fixed_at_end`).  Fixing a held, locked or force-fixed
+    #: row changes nothing: a fix only ever sets ``vary`` to False.  Last of
+    #: the fields, so a stage built positionally reads as it always did.
+    turn_off: list[str] = field(default_factory=list)
 
     def __getattr__(self, name: str):
         if name in _PYDANTIC_SURFACE:
@@ -181,15 +223,39 @@ class Stage:
 #:
 #: The glob matches only instruments that declared a block, so it is safe in
 #: any plan (same property as the preferred-orientation stage).  The seed lifts
-#: the softplus strength parameter (Suortti ``b``, Pitschke ``c``) off the zero
-#: floor where dp/du → 0; 0.3 is chosen from the measured sensitivity peak of
-#: the Suortti model, which sits near b ≈ 0.17 for data from 5° 2θ and b ≈ 0.46
-#: from 20° — not at a token 1e-3, which for ``b`` is not merely a dead
-#: *internal* gradient but a genuinely dead *correction* (see
-#: RoughnessSuortti: both b → 0 and b → ∞ are the identity).
+#: the strength parameter (Suortti ``b``, Pitschke ``c``) off its zero floor;
+#: 0.3 is chosen from the measured sensitivity peak of the Suortti model, which
+#: sits near b ≈ 0.17 for data from 5° 2θ and b ≈ 0.46 from 20° — not at a
+#: token 1e-3, which for ``b`` is a genuinely dead *correction* (see
+#: RoughnessSuortti: both b → 0 and b → ∞ are the identity).  The seed reaches
+#: every freed row sitting exactly on a floor of 0 or above
+#: (``ParameterTable.seed_floored``, WP-1938).  Pitschke's ``tau`` at its 0.05
+#: default is above its floor, so it starts where it is (issue #499).
+#:
+#: The one 0.3 starts both models' strength, and the two are recorded apart
+#: (WP-2002, the sixth round's Q3, ruled (c)).  Suortti's start does not change
+#: the answer (``tests/test_seed_invariance.py``, five patterns, three families).
+#: Pitschke's does: from c = 0 CPD zincite lands in the model's turned-over
+#: regime, which ``ROUGHNESS_OUTSIDE_REGIME`` flags, and from 0.3 it reaches the
+#: switched-off branch inside the valid range.  No program supplies a Pitschke
+#: start, so 0.3 stays, at tier 3.  A per-model value would need a per-path seed
+#: or a second stage, and an inert stage re-solves everything already freed.
+ROUGHNESS_SEED = 0.3
 _ROUGHNESS_STAGE = (
-    Stage("roughness", ["instrument.geometry.surface_roughness.*"], seed=0.3),
+    Stage("roughness", ["instrument.geometry.surface_roughness.*"],
+          seed=ROUGHNESS_SEED),
 )
+
+#: The microstrain, in ppm of ΔM/M, that ``lab_sample_refine`` puts an all-zero
+#: Stephens block at before solving (``Stage.strain_seed``): the width's square
+#: root has unbounded slope at zero, so some start is forced.  1000 ppm is
+#: GSAS-II's isotropic microstrain default, on the isotropic ray.  WP-1467
+#: compared it with a start at the ``lor_strain`` the phase carried, folded onto
+#: the ray: equal on brucite under LM (χ² 7.8943 against 7.8939), and on one
+#: two-phase operando pattern lower under LM (1.112 against 1.170, the phase
+#: fractions swapped) and higher under TRF (1.476 against 1.156).  The
+#: measurements disagree, so the fixed seed stands.
+STRAIN_SEED_PPM = 1000.0
 
 
 #: Additive background peaks (:class:`~rietx.schemas.instrument.HumpComponent`)
@@ -249,13 +315,23 @@ _EXTRA_COMPONENT_STAGE = (
 #: 1. the moment, with both widths held at zero (their default, which *is* the
 #:    off state — the second frozen family is not even built, so the widths
 #:    are not merely fixed but structurally absent from the draw);
-#: 2. the widths, seeded off their floor, **beside** the moment step 1
+#: 2. the widths, freed from their zero floor, **beside** the moment step 1
 #:    converged.  Staging is cumulative, so the moment is not held here: it
 #:    keeps refining with the widths (issue #609).  What the order buys is the
 #:    start, not a hold — the moment enters this stage at its own converged
 #:    value rather than cold, so the pair is not freed together from nothing;
 #: 3. the same free set again, the plan's last stage, so it converges at the
-#:    solver's own ftol rather than the intermediate one and carries no seed.
+#:    solver's own ftol rather than the intermediate one.
+#:
+#: No step seeds.  Until WP-1938, step 2 lifted both widths to 0.05°.  That
+#: seed existed for the softplus map's slope of 1e-12 at zero.  Both widths
+#: now refine in deg with a lower bound of 0, so their column at zero is the
+#: physical one.
+#: Measured on the planted MnF₂ setup of ``tests/test_magnetic_width.py`` in
+#: four cases (magnetic size 0.22° or 0.6°, magnetic strain 0.25°, no width),
+#: seeded and unseeded fits agree in χ² to 1e-14 relative and in both widths
+#: and the moment to 2.3e-6 esd.  Their evaluation counts differ by at most
+#: one.
 #:
 #: Holding the moment through step 2 was measured as the alternative (issue
 #: #609, MnF₂ with planted widths 0.1°, 0.25° and 0.6° from starts 3.0–5.5
@@ -280,36 +356,63 @@ MAGNETIC_WIDTH_STAGE_PATHS: tuple[tuple[str, ...], ...] = (
      "phases.*.magnetic_lor_strain"),
 )
 
-#: The value a freed magnetic width is lifted to before step 2 solves, in
-#: deg 2θ.  **Not a claim about the specimen — a claim about softplus.**  Both
-#: terms are softplus-bounded at zero, where the map's slope is 1e-12, so a
-#: coefficient at its exact default has a column twelve orders below its
-#: neighbours.  TRF's Jacobi scaling keeps such a column live (WP-1463), and
-#: measured on the synthetic k ≠ 0 supercell and on Cr₂WO₆ the answer is the
-#: same to four digits unseeded and seeded at 0.02, 0.05 or 0.15; the seed is
-#: kept so the preset does not rest on a solver equilibrating the column, and
-#: it costs nothing.  It is ``Stage.seed``'s existing job (the extinction
-#: stage seeds 1e-3, the roughness stage 0.3), and 0.05 deg is inside the
-#: range the term is for and below
-#: :data:`~rietx.model.forward.MAGNETIC_SIZING_FLOOR`, which is what the
-#: windows were sized for.
-#:
-#: **The seed reaches the two widths and nothing else**, by construction:
-#: step 2's globs name only them, and after step 1 (which does not free them)
-#: they sit at their zero floor.  So the stage lifts exactly the entries at
-#: the floor — the reading ``Stage.seed``'s own comment gives — whether
-#: ``ParameterTable.seed_softplus`` lifts every softplus entry below the seed
-#: or only those at the floor (issue #499).  Steps 1 and 3 carry no seed: step
-#: 1's job is the moment at the off state, and on step 3 a seed would reach
-#: the moment and the scale beside the widths, which is #499's failure.
-MAGNETIC_WIDTH_SEED_DEG = 0.05
+
+def fixed_at_end(stages: Iterable[Stage],
+                 paths: Iterable[str | tuple[str, ...]]) -> list[str]:
+    """The paths a run of ``stages`` leaves fixed by a ``turn_off``, in ``paths`` order.
+
+    Read stage by stage as the runner applies them: ``turn_on`` frees, then
+    ``turn_off`` fixes, and the flags carry (WP-2208).  A path is in the answer
+    when the last glob to match it, in that order, is a ``turn_off``; a path a
+    later ``turn_on`` freed again is not.  Matching is ``set_vary``'s fnmatch
+    on the path, and nothing else: whether a row is tied, locked or held is
+    the table's to decide when the closing stage fixes these.
+
+    A tuple is one row under several names, the joint table's scoped and bare
+    spellings (``MultiParameterTable.set_vary`` matches either); a glob
+    matching any of them matches the row, and the first is the one returned.
+    """
+    stages = list(stages)
+    out = []
+    for path in paths:
+        names = (path,) if isinstance(path, str) else tuple(path)
+        last = None
+        for stage in stages:
+            if any(fnmatch.fnmatchcase(n, g) for n in names for g in stage.turn_on):
+                last = True
+            if any(fnmatch.fnmatchcase(n, g) for n in names for g in stage.turn_off):
+                last = False
+        if last is False:
+            out.append(names[0])
+    return out
+
+
+def refit_later(path: str, later: Iterable[Stage]) -> bool:
+    """Whether a path free now is free again in one of the ``later`` stages.
+
+    Read as :func:`fixed_at_end` reads a plan: the flags carry, ``turn_on``
+    frees and then ``turn_off`` fixes, so a free path stays free into the next
+    stage unless that stage's ``turn_off`` matches it.  This is the test of
+    "a later stage refits this stage's answer" that sizes a stage's window
+    slack (WP-2317 R7): a stage whose free path no later stage refits has a
+    final answer for it, and keeps the uniform slack.
+    """
+    free = True
+    for stage in later:
+        if any(fnmatch.fnmatchcase(path, g) for g in stage.turn_on):
+            free = True
+        if any(fnmatch.fnmatchcase(path, g) for g in stage.turn_off):
+            free = False
+        if free:
+            return True
+    return False
 
 
 @dataclass
 class RefinementPlan:
     stages: list[Stage]
-    correlation_guard: float = 0.98
-    #: the tolerance every stage but the last runs at, unless that stage
+    correlation_guard: float = CORRELATION_GUARD
+    #: the tolerance every declared stage but the last runs at, unless that stage
     #: declares its own :attr:`Stage.ftol`.  ``None`` = the solver default
     #: (1e-9) everywhere, which is what every fit before WP-1123 did and what
     #: it still does, bit for bit.  See :meth:`stage_ftols` for the rule and
@@ -320,33 +423,156 @@ class RefinementPlan:
     #: converge only by alternating.  ``1`` is the single run every fit made
     #: before this field, bit for bit.  Above 1 under ``mode="lebail"``,
     #: ``Refinement.fit`` repeats the plan, keeps the best pass and records why
-    #: it stopped (:data:`LEBAIL_ALTERNATION_STOPPED`).  Ignored in every
+    #: it stopped (``LEBAIL_ALTERNATION_STOPPED``).  Ignored in every
     #: other mode, where there is nothing to alternate.
     lebail_passes: int = 1
+    #: the absent-phase hold's threshold, in esds of the phase's scale against
+    #: the counting noise (WP-1301, WP-1523; a caller's option since WP-2002
+    #: B1, ruled 2026-10-19).  At each stage start a phase under it has every
+    #: free structural column held, its scale left free; at the answer a held
+    #: phase now above it is released and one that fell under it is put back
+    #: where the stage found it and held, with one more solve.  The default cell
+    #: window (``params.vector.cell_window``) is applied to the same phases.
+    #: Read by ``Refinement._run_stage`` through ``fit``,
+    #: ``MultiHistogramRefinement.fit`` and a series, each through
+    #: :func:`~rietx.schemas.plan.check_phase_support_sigma`.  ``None`` switches
+    #: all of that off: no stage holds, releases or restores a phase for
+    #: support, and no cell is windowed.  ``PHASE_UNCONSTRAINED`` still reports
+    #: a phase under :data:`PHASE_SUPPORT_SIGMA`, whose structural parameters
+    #: then refined without signal.  The default reproduces every fit before
+    #: the field, bit for bit.  A phase with no reflection in the fitted range
+    #: is held whole, scale included, at any value here, ``None`` too
+    #: (WP-1958): that is a count, not a significance call.
+    phase_support_sigma: float | None = PHASE_SUPPORT_SIGMA
+    #: the area fraction the closing stage's peak windows may drop (WP-2002,
+    #: the sixth round's Q1 and Q2).  After the declared stages, one more
+    #: recompiles at the answer with these windows and solves with every glob
+    #: the plan freed (:meth:`closing_stage`); :data:`CLOSING_WINDOW_TOL` says
+    #: what it fixes, what it costs and what other programs do.  ``None``, the
+    #: default since WP-2222, runs the declared stages alone, which reproduces
+    #: every fit before the field, bit for bit; :data:`CLOSING_WINDOW_TOL` is
+    #: the opt-in for an answer to publish.
+    closing_window_tol: float | None = None
+    #: where the last declared stage and the closing stage stop, in esd: at
+    #: the first point where no free parameter's undamped Gauss-Newton shift
+    #: reaches this fraction of its esd, the 1e-9 change in χ² still the
+    #: backstop (WP-2317 R6).  :data:`SHIFT_OVER_ESD_TOL` says what 0.1 is,
+    #: costs and buys.  A stage declaring its own :attr:`Stage.ftol` stops on
+    #: that alone.  ``None`` stops every stage on its ftol, which reproduces
+    #: every fit before the field bit for bit.  :meth:`stage_shift_tols`
+    #: applies it.
+    shift_over_esd_tol: float | None = SHIFT_OVER_ESD_TOL
+
+    def closing_stage(self, paths: Iterable[str | tuple[str, ...]] | None = None) -> Stage | None:
+        """The stage a fit runs after the declared ones, or ``None``.
+
+        It frees every glob any declared stage freed, in first-seen order,
+        and takes the last declared stage's discrete settings (iterations, Le
+        Bail cycles, c_w, window slack, its own ``ftol``), so a schedule's end
+        state is what it re-solves.  It seeds nothing: a row back on its floor
+        at the answer is where the data put it.  Its window fraction is
+        :attr:`closing_window_tol`, which :meth:`stage_window_tols` carries.
+        ``None`` when that is ``None`` or the plan declares no stage.
+
+        **A plan that fixes** (``Stage.turn_off``, WP-2208) leaves some freed
+        paths fixed at its end, and the closing stage fixes them again after
+        its frees: :func:`fixed_at_end` over ``paths``, the model's parameter
+        paths, as literals.  Two globs that overlap cannot be compared without
+        the paths, so a runner passes its table's.  Without ``paths`` the
+        closing stage's ``turn_off`` is every glob a declared stage fixed,
+        which is the end state while no later stage frees again what an
+        earlier one fixed; that reading serves callers that use the stage's
+        name or frees alone.  A plan with no ``turn_off`` builds the closing
+        stage it built before the field, whatever ``paths`` is.
+        """
+        if check_closing_window_tol(self.closing_window_tol) is None or not self.stages:
+            return None
+        last = self.stages[-1]
+        globs = list(dict.fromkeys(g for s in self.stages for g in s.turn_on))
+        fixes: list[str] = []
+        if any(s.turn_off for s in self.stages):
+            fixes = (fixed_at_end(self.stages, paths) if paths is not None
+                     else list(dict.fromkeys(g for s in self.stages for g in s.turn_off)))
+        return Stage(CLOSING_STAGE_NAME, globs, max_iter=last.max_iter, ftol=last.ftol,
+                     lebail_cycles=last.lebail_cycles, lebail_tol=last.lebail_tol,
+                     restraint_weight_scale=last.restraint_weight_scale,
+                     window_slack_deg=last.window_slack_deg, turn_off=fixes)
+
+    def run_stages(self, paths: Iterable[str | tuple[str, ...]] | None = None) -> list[Stage]:
+        """The stages a fit runs, in order: the declared ones, then :meth:`closing_stage`.
+
+        Every runner iterates this, never :attr:`stages`, together with
+        :meth:`stage_ftols` and :meth:`stage_window_tols`, which are parallel
+        to it.  A runner passes its table's ``paths``, which the closing stage
+        of a plan that fixes needs (:meth:`closing_stage`).
+        """
+        closing = self.closing_stage(paths)
+        return [*self.stages, closing] if closing is not None else list(self.stages)
+
+    def stage_window_tols(self) -> list[float | None]:
+        """The window area fraction each of :meth:`run_stages` compiles at.
+
+        ``None`` for a declared stage, which takes ``forward.WINDOW_AREA_TOL``,
+        and :attr:`closing_window_tol` for the closing stage.
+        """
+        tols: list[float | None] = [None] * len(self.stages)
+        if self.closing_stage() is not None:
+            tols.append(self.closing_window_tol)
+        return tols
 
     def stage_ftols(self) -> list[float | None]:
         """The tolerance each stage runs at, in order — the one authority.
 
         Both runners ask this rather than reading ``stage.ftol``
-        (``Refinement._run_stage`` through ``fit``, ``MultiRefinement.fit``),
+        (``Refinement._run_stage`` through ``fit``, ``MultiHistogramRefinement.fit``),
         because the answer needs a fact no stage has: **whether it is the
         last**.  A plan is the only object that knows, so the rule lives here
         and is applied once per fit instead of restated per call site.
 
         Three inputs, in precedence order: a stage's own ``ftol`` wins; the
-        last stage takes the solver default, because it is the one that
-        produces the answer; everything else takes
-        :attr:`intermediate_ftol`.
+        last declared stage takes the solver default, because it produces the
+        answer, and so does the closing stage after it; everything else takes
+        :attr:`intermediate_ftol`.  The list is parallel to
+        :meth:`run_stages`.
 
-        A single-stage plan is therefore all endpoint and nothing is loosened
-        — which is the right reading of a warm series pattern collapsed to one
-        stage, and of the indexing validation fit, neither of which has a
-        successor to seed.
+        **The last declared stage converges even with a closing stage
+        following it** (WP-2045, ruled 2026-10-24).  The closing stage
+        recompiles at whatever it is handed, and a stage stopped at 1e-6 can
+        stop on a plateau of its own frozen windows: on the hostile series'
+        cpd-1b the warm stage ended at ``axial_sl`` 555 under 1e-6, with the
+        windows dropping 73 % of the Bragg intensity a fresh compile computes,
+        and at 0.0139 under 1e-9.  The closing compile at 555 held 1 608× the
+        warm stage's point-nodes and ran for tens of minutes.  On the four
+        acceptance protocols converging this stage costs 1.04-1.07× the
+        evaluations and moves no answer by 0.001 esd
+        (``docs/wp/2045-batch/probe6.py``).
+
+        A single-stage plan is therefore all endpoint and nothing is
+        loosened, with or without a closing stage: the indexing validation fit
+        and a series' collapsed warm refit both read it that way.
         """
-        last = len(self.stages) - 1
+        stages = self.run_stages()
+        endpoints = {len(self.stages) - 1, len(stages) - 1}
         return [s.ftol if s.ftol is not None
-                else (None if i == last else self.intermediate_ftol)
-                for i, s in enumerate(self.stages)]
+                else (None if i in endpoints else self.intermediate_ftol)
+                for i, s in enumerate(stages)]
+
+    def stage_shift_tols(self) -> list[float | None]:
+        """The shift test each stage runs, in esd, in order (WP-2317 R6).
+
+        Parallel to :meth:`run_stages` and :meth:`stage_ftols`, and for the
+        same reason a plan answers it: only the plan knows which stage is
+        last.  The last declared stage and the closing stage take
+        :attr:`shift_over_esd_tol`, unless the stage declares its own
+        :attr:`Stage.ftol`, which it then stops on alone.  Every other stage
+        takes ``None`` and stops on its ftol, since an intermediate stage's
+        job is to seed the next.
+        """
+        tol = check_shift_over_esd_tol(self.shift_over_esd_tol)
+        stages = self.run_stages()
+        endpoints = {len(self.stages) - 1, len(stages) - 1}
+        return [tol if i in endpoints and s.ftol is None else None
+                for i, s in enumerate(stages)]
 
     def __getattr__(self, name: str):
         if name in _PYDANTIC_SURFACE:
@@ -375,7 +601,9 @@ class RefinementPlan:
         position contributes only its allowed directions, a fully fixed one
         contributes none, so the glob is always safe).  The displacement
         stage frees ``biso`` on isotropic sites and the ``adp.*`` patterns on
-        anisotropic ones, whichever each site declares.  Kept separate from
+        anisotropic ones, whichever each site declares.  A child stated on
+        mode amplitudes (``Phase.distortion_modes``, WP-1419) frees its
+        amplitudes in the coordinates stage, since they are its coordinates.  Kept separate from
         :meth:`mccusker_default` so profile-only workflows never free
         structural parameters by accident."""
         return cls(stages=[
@@ -386,33 +614,108 @@ class RefinementPlan:
             Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                               "instrument.profile.x", "instrument.profile.y"]),
             *_EXTRA_COMPONENT_STAGE,
-            Stage("coordinates", ["phases.*.atoms.*.dof.*"]),
+            # a child stated on mode amplitudes (WP-1419) refines them here:
+            # they reparametrise its coordinates, so this is the same stage
+            Stage("coordinates", ["phases.*.atoms.*.dof.*",
+                                  "phases.*.distortion_modes.modes.*.amplitude"]),
             Stage("biso", list(_DISPLACEMENT_GLOBS)),
             # March-Dollase preferred orientation (WP-0307) turns on *after* the
             # displacement stage: r, occupancies and ADPs all rescale intensity
             # in Q-dependent ways, so letting the structure settle first leaves
             # PO with its own axis-angle signature to fit.  The glob matches only
             # phases that declared a PO block; r ≡ 1 is the identity, so a start
-            # from 1.0 perturbs nothing until the data pull it off.
-            Stage("preferred_orientation", ["phases.*.preferred_orientation.r"]),
+            # from 1.0 perturbs nothing until the data pull it off.  The
+            # spherical-harmonics texture (WP-1960) is the same effect and
+            # frees here too: its glob matches only a declared block, and
+            # C = 0 is its identity.
+            Stage("preferred_orientation", ["phases.*.preferred_orientation.r",
+                                            "phases.*.texture.*"]),
             # primary extinction (WP-0506, named secondary until WP-1451)
-            # comes *after* the displacement stage on purpose: ext, Biso and
+            # frees only a phase that declares it (``Phase.extinction``,
+            # opt-in since WP-1944, as PO and roughness are).  It comes
+            # *after* the displacement stage on purpose: ext, Biso and
             # the ADPs all attenuate high-Q intensity, so letting the
             # structure/ADPs settle first leaves extinction with only its
             # (different, low-angle-weighted) signature to fit.  The
-            # coefficient starts at exactly 0 on the softplus floor, so the
-            # stage seeds it to lift TRF off the zero.
-            Stage("extinction", ["phases.*.extinction"], seed=1e-3),
+            # coefficient starts at exactly 0, its floor, and its column there
+            # is the physical one, so the stage carries no seed.  The 1e-3
+            # seed it had was for the softplus map's dead slope at 0.  Measured
+            # on BT-1 X-ray and neutron, the only acceptance fits where it
+            # fired, dropping it moved χ² by at most 1.8e-13 relative and
+            # every refined value by at most 3.4e-8 esd (WP-1938).
+            Stage("extinction", ["phases.*.extinction"]),
             *_ROUGHNESS_STAGE,
+        ])
+
+    @classmethod
+    def magnetic_structural(cls) -> "RefinementPlan":
+        """:meth:`mccusker_structural` with the magnetic moments refined from
+        its second stage on (WP-1418, issue #1082).
+
+        After the scale and background, the moment **moduli** refine alone
+        (``…moment.dof0``), then every moment DOF, moduli and angles; the
+        zero, cell, widths, coordinates and displacement parameters follow in
+        :meth:`mccusker_structural`'s order.  Staging is cumulative, so the
+        moments stay free in every later stage and the closing stage.  The
+        precedent for each part:
+
+        - **the nuclear order** is McCusker, Von Dreele, Cox, Louër & Scardi
+          (1999), *J. Appl. Cryst.* **32**, 36, as in
+          :meth:`mccusker_structural` (no program ships it as a default);
+        - **the moduli before the angles** is the order
+          ``strategy.magnetic.SOLVE_STAGE_PATHS`` refines a trial in, for
+          WP-1938 D12's measurement there: an angle's column scales with its
+          modulus, and freed together from a small modulus LM stopped at χ²
+          454 660 against 2556.06.  Measured for this preset on that two-site
+          P n m a set (WP-1418, macOS arm64): from moduli 20 % high the stage
+          changes no value beyond 1e-6 μ_B; from 0.1 μ_B with the directions
+          0.4 rad off, this preset and the same plan without the
+          ``moment_moduli`` stage (every moment DOF freed together) both
+          converge.  That is start dependence, not an effect of the order:
+          from this cold start the fit can reach either of two minima tied in
+          χ² (planted 3.50 / 0.70 μ_B, or 3.34 / 1.25 at a χ² 0.07 lower),
+          and the moduli stage reached the planted one here.  Freeing every
+          moment DOF together reaches the planted values from another start
+          (``docs/skill/rietx/references/magnetic.md``, WP-1938 and WP-1953).
+          The tie itself is an identifiability finding about the model, not
+          the plan (WP-1418's follow-ups);
+        - **the moments before the coordinates** is the solve's order too
+          (moment, scale and background before anything nuclear).  The reason
+          is the confound the solve leaves coordinates out for: with the
+          moment held, a coordinate or a Biso freed later absorbs the
+          magnetic intensity the held moment misplaces.  Measured on a
+          synthetic k = (0, 0, ½) child, moment started 20 % high and every
+          Biso 0.3 Å² high: under :meth:`mccusker_structural` the moment
+          stays at 3.6 μ_B and the O Biso falls to 0.33 Å² (planted 0.6, esd
+          770); under this plan the moment returns 2.997 ± 0.005 μ_B
+          (planted 3.0) and each Biso is within 1.0 esd of its planted
+          value.
+
+        The last two are rietx's own order.  A refiner may dissent on it,
+        refining the structure first and the moments after; that sequence was
+        not measured, so nothing above is evidence for or against it.  This is
+        a preset a caller chooses and never a default.  The two moment stages
+        free nothing on a phase without a moment.
+        """
+        first, *rest = cls.mccusker_structural().stages
+        return cls(stages=[
+            first,
+            Stage("moment_moduli", ["phases.*.atoms.*.moment.dof0"]),
+            Stage("moments", ["phases.*.atoms.*.moment.dof*"]),
+            *rest,
         ])
 
     @classmethod
     def lab_bragg_brentano(cls) -> "RefinementPlan":
         """Lab flat-plate plan: adds sample displacement (with zero), then the
-        Kα2/Kα1 intensity ratio and FCJ axial-divergence parameters last —
-        the McCusker ordering extended by the v0.2 lab-instrument physics.
+        Kα2/Kα1 intensity ratio and the FCJ axial ratio S/L last — the
+        McCusker ordering extended by the v0.2 lab-instrument physics.
         Sample transparency stays fixed (free it explicitly for low-absorbing
-        samples)."""
+        samples).
+
+        **H/L stays at its declared value** (WP-2012): the FCJ weight is
+        symmetric under S/L ↔ H/L, so two free ratios have two mirrored
+        minima and a fit reports whichever it reached as two measurements."""
         return cls(stages=[
             Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
             Stage("zero_disp", ["instrument.zero_shift",
@@ -422,8 +725,7 @@ class RefinementPlan:
             Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                               "instrument.profile.x", "instrument.profile.y"]),
             Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                  "instrument.geometry.axial_sl",
-                                  "instrument.geometry.axial_hl"]),
+                                  "instrument.geometry.axial_sl"]),
             *_ROUGHNESS_STAGE,
         ])
 
@@ -434,16 +736,32 @@ class RefinementPlan:
         what pins the dispersion axis and decorrelates the otherwise-sloppy
         {zero (const), displacement (cosθ), cell (tanθ)} triple — while zero,
         displacement, the resolution function, the Kα2 ratio and the axial
-        ratios refine.  Export the result with ``save_instrument_profile``;
+        ratio S/L refine.  Export the result with ``save_instrument_profile``;
         refine unknowns against it with the ``lab_sample_refine`` plan.
+
+        **H/L stays at its declared value**, the receiving slit's height over
+        the goniometer radius (WP-2012, the maintainer's ruling of
+        2026-11-01).  The FCJ weight is symmetric under S/L ↔ H/L, so a
+        pattern cannot tell the two apart; left at 0 it gives a one-ratio
+        model, close to GSAS-II's single SH/L.
 
         **No roughness stage here, deliberately.**  A certified line-profile
         standard is a carefully prepared specimen, and this plan's job is to
         measure the *goniometer*; freeing a mount property against a fixed
         certified cell would let specimen preparation contaminate the
         calibration that every later sample inherits.  ``save_instrument_profile``
-        strips any roughness block for the same reason."""
-        return cls(stages=[
+        strips any roughness block for the same reason.
+
+        **It runs the closing stage** (:data:`CLOSING_WINDOW_TOL`), which
+        other plans leave off since WP-2222.  Every later fit holds this
+        result fixed, so its error reaches all of them.  On the simulated
+        pair of ``examples/guides/calibrate.py`` the sample's size and strain
+        land 2.9 and 2.4 esd from the truth with no closing stage anywhere,
+        1.3 and 0.8 esd with it in the calibration alone, and 0.3 and 0.4
+        esd with it in the sample fit too (WP-2222, ruled 2026-11-19).
+        For the same reason its stages stop on the solver's 1e-9 rather than
+        the shift test (``shift_over_esd_tol=None``, WP-2317 R6)."""
+        return cls(closing_window_tol=CLOSING_WINDOW_TOL, shift_over_esd_tol=None, stages=[
             Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
             Stage("zero_disp", ["instrument.zero_shift",
                                 "instrument.geometry.sample_displacement"]),
@@ -451,8 +769,7 @@ class RefinementPlan:
             Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                               "instrument.profile.x", "instrument.profile.y"]),
             Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                  "instrument.geometry.axial_sl",
-                                  "instrument.geometry.axial_hl"]),
+                                  "instrument.geometry.axial_sl"]),
             Stage("biso", list(_DISPLACEMENT_GLOBS)),
         ])
 
@@ -482,7 +799,7 @@ class RefinementPlan:
             Stage("sample_profile", ["phases.*.lor_size", "phases.*.lor_strain",
                                      "phases.*.gauss_size", "phases.*.gauss_strain",
                                      "phases.*.microstrain.dof.*"],
-                  strain_seed=1000.0),
+                  strain_seed=STRAIN_SEED_PPM),
             Stage("biso", list(_DISPLACEMENT_GLOBS)),
             *_ROUGHNESS_STAGE,
         ])
@@ -523,18 +840,12 @@ class RefinementPlan:
         costs.
         """
         names = ("moment", "magnetic_width", "moment_and_width")
-        # Step 2 seeds the width off its exact-zero softplus floor, for the
-        # reason the extinction stage seeds 1e-3: the map's slope there is
-        # 1e-12, and the preset should not rest on the solver equilibrating
-        # that column (``MAGNETIC_WIDTH_SEED_DEG``).  Step 1 must NOT seed it — that stage's whole job is
-        # the moment with the widths at the off state, where the second frozen
-        # family is not even built — and step 3 need not, because step 2 has
-        # already lifted it (``MAGNETIC_WIDTH_SEED_DEG`` says why the seed is
-        # confined to step 2's two globs).
-        seeds = (0.0, MAGNETIC_WIDTH_SEED_DEG, 0.0)
-        return cls(stages=[Stage(name, list(paths), seed=seed)
-                           for name, paths, seed
-                           in zip(names, MAGNETIC_WIDTH_STAGE_PATHS, seeds,
+        # no step seeds: step 2 frees the widths from their zero floor, where
+        # their column is the physical one (``MAGNETIC_WIDTH_STAGE_PATHS``
+        # has the measurement that retired the 0.05° seed, WP-1938)
+        return cls(stages=[Stage(name, list(paths))
+                           for name, paths
+                           in zip(names, MAGNETIC_WIDTH_STAGE_PATHS,
                                   strict=True)])
 
     @classmethod
@@ -597,6 +908,7 @@ PLAN_PRESETS = {
     name: _PlanFactory(build) for name, build in {
         "mccusker_default": RefinementPlan.mccusker_default,
         "mccusker_structural": RefinementPlan.mccusker_structural,
+        "magnetic_structural": RefinementPlan.magnetic_structural,
         "lab_bragg_brentano": RefinementPlan.lab_bragg_brentano,
         "lab_calibrate": RefinementPlan.lab_calibrate,
         "lab_sample_refine": RefinementPlan.lab_sample_refine,
@@ -604,6 +916,14 @@ PLAN_PRESETS = {
         "pawley_default": RefinementPlan.pawley_default,
         "magnetic_width": RefinementPlan.magnetic_width,
     }.items()
+}
+
+#: (preset name, mode) -> the preset :func:`resolve_plan` runs in its place.
+#: Data, so the manual's plan page can say what each name runs as without a
+#: second copy of the mapping (WP-1981).
+_MODE_SUBSTITUTES: dict[tuple[str, str], str] = {
+    ("mccusker_default", "lebail"): "profile_only",
+    ("mccusker_default", "pawley"): "pawley_default",
 }
 
 
@@ -634,11 +954,7 @@ def resolve_plan(plan: "RefinementPlan | PlanSpec | str", mode: Mode) -> Refinem
         return plan.to_plan()
     if not isinstance(plan, str):
         return plan
-    name = plan
-    if name == "mccusker_default" and mode == "lebail":
-        name = "profile_only"
-    elif name == "mccusker_default" and mode == "pawley":
-        name = "pawley_default"
+    name = _MODE_SUBSTITUTES.get((plan, mode), plan)
     try:
         return PLAN_PRESETS[name]()
     except KeyError:
@@ -672,113 +988,166 @@ PLAN_INFO: dict[str, PlanInfo] = {
     "mccusker_default": PlanInfo(
         title="Standard (profile only)",
         description=(
-            "The IUCr-guideline turn-on order (McCusker et al., 1999): scale + "
-            "background, zero shift, cell, then the profile widths. Leaves every "
-            "structural parameter fixed."),
+            "The IUCr guideline's turn-on order (McCusker et al., 1999). It "
+            "frees the scale and background, then the zero shift, then the "
+            "lattice parameters, then the profile widths. Every structural "
+            "parameter stays fixed."),
         modes=("rietveld",),
         when_to_use=(
-            "The default first fit of a known structure, and the plan to reach "
-            "for whenever a structural refinement has gone wrong — it converges "
-            "the parameters everything else depends on."),
+            "The first fit of a known structure. Return to it whenever a "
+            "structural refinement has gone wrong, because it converges the "
+            "parameters everything else depends on."),
     ),
     "mccusker_structural": PlanInfo(
         title="Standard + structure",
         description=(
-            "The standard order continued into the structure: coordinates as "
-            "site-symmetry DOFs, then displacement parameters (biso or the "
-            "anisotropic patterns, whichever each site declares), then preferred "
-            "orientation, extinction and surface roughness where declared."),
+            "The standard order continued into the structure. It frees the "
+            "atomic coordinates along the directions the site symmetry leaves "
+            "free. Displacement parameters follow (Biso, or the anisotropic "
+            "tensor each site declares). Then come preferred orientation "
+            "(March-Dollase or spherical-harmonics texture), extinction and "
+            "surface roughness, where the structure declares them."),
         modes=("rietveld",),
         when_to_use=(
             "A structure worth refining against data good enough to carry it. "
             "Run the profile-only plan first if the fit is not already close."),
     ),
+    "magnetic_structural": PlanInfo(
+        title="Standard + structure + magnetic moments",
+        description=(
+            "The structural order with the magnetic moments refined from the "
+            "start. After the scale and background, the moment moduli refine "
+            "alone, then every moment degree of freedom, moduli and "
+            "directions. The zero shift, lattice parameters, widths, "
+            "coordinates and displacement parameters follow as in "
+            "`mccusker_structural`. The moments keep refining in every later "
+            "stage, because staging is cumulative."),
+        modes=("rietveld",),
+        when_to_use=(
+            "A magnetic phase refined together with its nuclear structure: "
+            "the final joint fit of a stated magnetic structure, or a nuclear "
+            "model that has not converged with the moment present. Freeing "
+            "the moments before the coordinates keeps a coordinate or a "
+            "displacement parameter from absorbing magnetic intensity a held "
+            "moment leaves unexplained. Declare the moments and their symmetry "
+            "first; a supercell statement needs its anti-translation ties."),
+    ),
     "lab_bragg_brentano": PlanInfo(
         title="Lab diffractometer (one pass)",
         description=(
-            "Bragg-Brentano flat-plate order: the sample displacement and "
-            "transparency corrections join the zero shift, and the axial "
-            "(Finger-Cox-Jephcoat) apertures refine with the widths."),
+            "Bragg-Brentano flat-plate order. The specimen displacement joins "
+            "the zero shift. The transparency stays fixed. The axial "
+            "(Finger-Cox-Jephcoat) ratio S/L refines with the emission-line "
+            "weights. H/L stays at the value you set, because swapping the two "
+            "ratios leaves the pattern unchanged."),
         modes=("rietveld",),
         when_to_use=(
-            "A single lab pattern with no instrument calibration to hand — it "
+            "A lab pattern where something outside the fit pins the zero shift "
+            "or the specimen displacement, such as a calibrated goniometer or "
+            "an internal standard. This plan frees both in one stage. Unpinned, "
+            "they are collinear with the lattice parameters. On one "
+            "uncalibrated pattern, use `mccusker_default` or "
+            "`mccusker_structural`, which free the zero shift alone. This plan "
             "refines specimen and instrument effects together, so read the "
             "correlation guards before quoting a width."),
     ),
     "lab_calibrate": PlanInfo(
         title="Lab: calibrate on a standard",
         description=(
-            "Step 1 of the two-step lab workflow. Refines the instrument "
+            "Step 1 of the two-step lab workflow. It refines the instrument "
             "profile and the position corrections on a line-position standard "
-            "**with its certified cell held fixed** — which is what decorrelates "
-            "zero shift, displacement and cell."),
+            "with its certified lattice parameters held fixed. Holding them "
+            "fixed decorrelates the zero shift, the specimen displacement and "
+            "the lattice parameters from one another. Of the two axial ratios "
+            "only S/L refines. Set H/L to the receiving slit's height over the "
+            "goniometer radius first, because swapping the two ratios leaves "
+            "the pattern unchanged. It ends with the closing stage, because "
+            "every later fit inherits the calibration's error."),
         modes=("rietveld",),
         when_to_use=(
-            "On a standard (LaB6, Si, corundum), once per instrument "
-            "configuration. Follow it with save_instrument_profile."),
+            "A standard (LaB6, Si or corundum), once per instrument "
+            "configuration. Follow it with `save_instrument_profile`."),
     ),
     "lab_sample_refine": PlanInfo(
         title="Lab: refine a specimen",
         description=(
-            "Step 2 of the two-step lab workflow. The instrument profile is "
-            "held at its calibrated values and only the sample's own broadening "
-            "(size and strain, isotropic or Stephens-anisotropic) refines, "
-            "instrument ⊕ sample."),
+            "Step 2 of the two-step lab workflow. The instrument profile stays "
+            "at its calibrated values. Only the specimen's own broadening "
+            "refines (size and strain, isotropic or Stephens-anisotropic). It "
+            "combines with the instrument's by adding Gaussian variances and "
+            "Lorentzian widths."),
         modes=("rietveld",),
         when_to_use=(
-            "Any specimen measured on a calibrated instrument, and the only "
-            "plan whose size/strain numbers mean what they say — an "
-            "uncalibrated fit absorbs the instrument into them."),
+            "Any specimen measured on a calibrated instrument. This is the "
+            "only plan whose size and strain values mean what they say, "
+            "because an uncalibrated fit absorbs the instrument into them."),
     ),
     "profile_only": PlanInfo(
         title="Cell + profile, no structure",
         description=(
-            "Background, zero shift, cell and widths only. In Le Bail mode the "
-            "per-hkl intensities are extracted by iterated partitioning instead "
-            "of being computed from a structure."),
+            "Background, zero shift, lattice parameters and widths only. In "
+            "Le Bail mode, the plan extracts the per-hkl intensities by "
+            "iterated partitioning instead of computing them from a "
+            "structure."),
         modes=("lebail", "rietveld"),
         when_to_use=(
-            "A known cell with an unknown or untrusted structure — indexing "
-            "checks, extracted intensities for structure solution, or a "
-            "cell/width measurement you want independent of any structural model."),
+            "A known lattice with an unknown structure, or one you do not trust. Use it "
+            "for indexing checks, for intensities to feed structure solution, "
+            "or for a lattice parameter and width measurement that does not "
+            "depend on any structural model."),
     ),
     "pawley_default": PlanInfo(
         title="Pawley whole-pattern",
         description=(
-            "The same order as the Le Bail plan, but the per-hkl intensities "
-            "are refined *inside* the least squares, so they carry esds. "
-            "Overlapped groups are conditioned by an equal-split restraint and "
-            "come back flagged rather than confidently split."),
+            "The same order as the Le Bail plan. The per-hkl intensities "
+            "refine inside the least squares, so they carry esds. An "
+            "equal-split restraint conditions overlapped groups. The plan "
+            "flags them instead of splitting them with false confidence."),
         modes=("pawley",),
         when_to_use=(
-            "Extracted intensities that need uncertainties — feeding structure "
-            "solution or a peak-shape study. Read PAWLEY_OVERLAP_UNRESOLVED "
-            "before using an intensity from an overlapped group."),
+            "Intensities that need uncertainties, for structure solution or a "
+            "peak-shape study. Read `PAWLEY_OVERLAP_UNRESOLVED` before using "
+            "an intensity from an overlapped group."),
     ),
     "magnetic_width": PlanInfo(
         title="Magnetic broadening (three steps)",
         description=(
             "The turn-on order for a phase whose magnetic peaks are broader "
-            "than its nuclear ones: the moment with the magnetic width held "
-            "at zero, then the width freed beside the converged moment (the "
-            "moment keeps refining; staging is cumulative), then both "
-            "together to the final tolerance. Frees nothing else — the "
-            "confound it stages around is between those two alone, since "
-            "both lower the calculated magnetic peak's height, and the order "
-            "makes the moment enter the width stage converged rather than "
-            "cold."),
+            "than its nuclear peaks. The first stage refines the moment with "
+            "the magnetic width held at zero. The second frees the width "
+            "beside the converged moment, and the moment keeps refining "
+            "because staging is cumulative. The third frees both together and "
+            "runs to the final tolerance. The plan frees nothing else. The "
+            "moment and the width confound each other, since both lower the "
+            "calculated magnetic peak's height. This order brings the moment "
+            "into the width stage already converged."),
         modes=("rietveld",),
         when_to_use=(
             "After a magnetic structure has converged and "
-            "MAGNETIC_WIDTH_UNMODELLED says its magnetic reflections are "
-            "fitted too narrow. It frees both width terms, because which of "
-            "the two carries the effect is a property of the dataset; expect "
-            "the other one back unmeasured, and expect the last stage to "
-            "report max_iter when it is, since a dead direction is what the "
-            "solver walks. Read MAGNETIC_WIDTH_MOVED_MOMENT before dropping "
-            "an 'unmeasured' term: the shift it names is the measurement."),
+            "`MAGNETIC_WIDTH_UNMODELLED` says its magnetic reflections fit too "
+            "narrow. The plan frees both width terms, because the dataset "
+            "decides which of the two carries the effect. Expect the other "
+            "term back unmeasured. Expect the last stage to report `max_iter` "
+            "in that case, since the solver keeps walking a direction the data "
+            "cannot constrain. Read `MAGNETIC_WIDTH_MOVED_MOMENT` before "
+            "dropping an unmeasured term, because the shift it names is the "
+            "measurement."),
     ),
 }
+
+
+def _at_zero_floor(limit: tuple[str, float] | None) -> bool:
+    """Whether a bound finding's limit is a floor no wider bound can lower.
+
+    A lower limit of exactly 0, and Caglioti W's floor at the Γ_G² clamp
+    (``caglioti._MIN_GAMMA_G2``, WP-1938 D7): ``ProfileTCHZ`` raises any W
+    bound under the clamp back to it, so "widen the bound" cannot be acted on
+    there either.  Such a finding is ``FLOOR_HIT`` (WP-1929).
+    """
+    from ..model.profiles.caglioti import _MIN_GAMMA_G2
+
+    return (limit is not None and limit[0] == "lower"
+            and 0.0 <= limit[1] <= _MIN_GAMMA_G2)
 
 
 @dataclass(frozen=True)
@@ -815,12 +1184,23 @@ class GuardFinding:
     #: rendered form, identical to the pre-v1.0 list entry
     message: str
     #: a clause a *diagnostic* appends to its own sentence, already rendered.
-    #: Written only by :meth:`at_bound` and read only where ``BOUND_HIT``
-    #: builds its ``Diagnostic`` (WP-1434 gives that finding evidence to
-    #: carry; WP-1076 wants both ends of a new field named).  It is
-    #: deliberately not part of :meth:`__str__`, which is the pre-v1.0 text
+    #: Three writers, each read only where its own code builds the
+    #: ``Diagnostic`` (WP-1076 wants both ends of a field named):
+    #: :meth:`at_bound` and :meth:`tied_at_bound`, read by ``BOUND_HIT`` and
+    #: ``FLOOR_HIT`` (WP-1434 gives that finding evidence to carry, WP-1325 a
+    #: tied value's), and :meth:`nonpositive_strain`, read by
+    #: ``STEPHENS_STRAIN_NOT_POSITIVE`` (the intensity share, WP-1467).  It
+    #: is deliberately not part of :meth:`__str__`, which is the pre-v1.0 text
     #: byte for byte and is what the other diagnostics are built from.
     detail: str = ""
+    #: the limit that carried load, as ``("lower", 0.0)`` or ``("upper", hi)``
+    #: in the solver's coordinates.  Written only by :meth:`at_bound`, from
+    #: the limit :func:`bound_findings` found the row on, and read there to
+    #: pick the code: a floor (:func:`_at_zero_floor`) is ``FLOOR_HIT``,
+    #: because a scale or width that cannot go negative is no bound to widen
+    #: (WP-1938, WP-1929).  ``None`` on every other finding, which has no
+    #: limit.
+    limit: tuple[str, float] | None = None
 
     def __str__(self) -> str:
         return self.message
@@ -833,18 +1213,38 @@ class GuardFinding:
 
     @classmethod
     def at_bound(cls, path: str, cos: float | None = None,
-                 gap_over_esd: float | None = None) -> "GuardFinding":
+                 gap_over_esd: float | None = None, *,
+                 limit: tuple[str, float] | None = None) -> "GuardFinding":
         """``cos`` is the evidence that the limit carried load, not that the
         value sits near one — see :func:`bound_findings`.  Both are ``None``
         on the fallback path, where no solve stood behind the test, and the
         finding then renders exactly as it did before WP-1434.
+        ``gap_over_esd`` is ``None`` on the active-set path too, where the
+        row sits on the limit.  ``limit`` is which limit that was.  It picks
+        the code and changes no rendered text: a floor is ``FLOOR_HIT``,
+        every other limit ``BOUND_HIT`` (WP-1929).  The finding carries the
+        code the diagnostic will, so the two stay one vocabulary.
         """
+        code = "FLOOR_HIT" if _at_zero_floor(limit) else "BOUND_HIT"
         if cos is None:
-            return cls("BOUND_HIT", (path,), None, path)
+            return cls(code, (path,), None, path, limit=limit)
         gap = ("" if gap_over_esd is None
                else f", {gap_over_esd:.1e} esd from the limit")
-        return cls("BOUND_HIT", (path,), float(cos), path,
-                   detail=f" (ρ={cos:+.3f}{gap})")
+        return cls(code, (path,), float(cos), path,
+                   detail=f" (ρ={cos:+.3f}{gap})", limit=limit)
+
+    @classmethod
+    def tied_at_bound(cls, path: str, gap_over_esd: float, *,
+                      limit: tuple[str, float]) -> "GuardFinding":
+        """A tied value held on its own limit by the row the LM step keeps
+        (:func:`tied_bound_findings`, WP-1325).  The code follows the limit as
+        :meth:`at_bound`'s does, and ``detail`` says the value is tied, since
+        "refined to its bound" alone reads as a free column."""
+        code = "FLOOR_HIT" if _at_zero_floor(limit) else "BOUND_HIT"
+        return cls(code, (path,), None, path,
+                   detail=(f" (a tied value, held there inside the step, "
+                           f"{gap_over_esd:.1e} esd from the limit)"),
+                   limit=limit)
 
     @classmethod
     def background_absorption(cls, path: str, r2: float) -> "GuardFinding":
@@ -863,10 +1263,38 @@ class GuardFinding:
 
     @classmethod
     def nonpositive_strain(cls, path: str, n_bad: int, n_total: int,
-                           worst: float, hkl: str) -> "GuardFinding":
+                           worst: float, hkl: str,
+                           share: float | None = None) -> "GuardFinding":
+        """``share`` is the fraction of the phase's m·|F|² (no Lp, absorption
+        or texture) over the reflections in the fitted range that sits in the reflections the clamp left with no strain width
+        (:func:`stephens_clamp_share`, WP-1467).  It rides in ``detail``, so
+        the rendered finding is the pre-v1.0 text byte for byte."""
+        detail = ("" if share is None else
+                  f" The width law gives those reflections no strain width, "
+                  f"and they carry {100.0 * share:.3g} % of the phase's "
+                  f"m·|F|² over the reflections in the fitted range.")
         return cls("STEPHENS_STRAIN_NOT_POSITIVE", (path,), float(worst),
                    f"{path} ({n_bad} of {n_total} reflections, "
-                   f"worst σ²(M) {worst:+.2e} at {hkl})")
+                   f"worst σ²(M) {worst:+.2e} at {hkl})", detail=detail)
+
+    @classmethod
+    def nonpositive_texture(cls, path: str, n_bad: int, n_total: int,
+                            on_reflections: float, on_sphere: float) -> "GuardFinding":
+        return cls("TEXTURE_NOT_POSITIVE", (path,), float(on_sphere),
+                   f"{path} (P below zero at {n_bad} of {n_total} reflections; "
+                   f"lowest {on_reflections:+.3f} there and {on_sphere:+.3f} "
+                   f"over the sphere)")
+
+    @classmethod
+    def nonpositive_peak_width(cls, paths: tuple[str, ...], component: str,
+                               n_bad: int, n_total: int, worst: float, unit: str,
+                               hkl: str) -> "GuardFinding":
+        """A phase's width equations (``paths``, one per equation) driving
+        ``component`` (Γ_G² or Γ_L) below zero at ``n_bad`` of its ``n_total``
+        fitted reflections (WP-2107, :func:`check_peak_width_positive`)."""
+        return cls("PEAK_WIDTH_NOT_POSITIVE", tuple(paths), float(worst),
+                   f"{' and '.join(paths)} ({component} below zero at {n_bad} of {n_total} "
+                   f"reflections, worst {worst:+.2e} {unit} at {hkl})")
 
     @classmethod
     def unsupported_resolution(cls, freed: tuple[str, ...], share: float,
@@ -903,7 +1331,19 @@ class GuardFinding:
 
     @classmethod
     def nonpositive_resolution(cls, n_bad: int, n_total: int, worst: float,
-                               two_theta: float) -> "GuardFinding":
+                               two_theta: float, *,
+                               width: Literal["gaussian", "lorentzian"] = "gaussian"
+                               ) -> "GuardFinding":
+        """``width="lorentzian"`` is Γ_L's finding: one code for both widths,
+        since the action is the same for either (WP-2002)."""
+        check_choice("width", width, ("gaussian", "lorentzian"))
+        if width == "lorentzian":
+            return cls("RESOLUTION_NOT_POSITIVE",
+                       ("instrument.profile.x", "instrument.profile.y"),
+                       float(worst),
+                       f"the Lorentzian instrument width ({n_bad} of {n_total} "
+                       f"fitted points, worst Γ_L {worst:+.2e}° at "
+                       f"{two_theta:.3f}° 2θ)")
         return cls("RESOLUTION_NOT_POSITIVE",
                    ("instrument.profile.u", "instrument.profile.v",
                     "instrument.profile.w"),
@@ -935,6 +1375,8 @@ class GuardReport:
     :func:`check_resolution_supported` and the correlation loop in
     :func:`check_guards`.  ``negative_biso`` is the twelfth, written by
     :func:`check_biso_negative` since PR #663 let a reader keep a file's B < 0.
+    ``nonpositive_texture`` is written by :func:`check_texture_positive`
+    (WP-1960).
 
     ``measured_background_absorption`` is the one field that is **not**
     findings, and it is here rather than beside them so that the number a
@@ -967,6 +1409,12 @@ class GuardReport:
     nonpositive_adps: list[GuardFinding] = field(default_factory=list)
     # phases whose Stephens strain coefficients have left the physical cone
     nonpositive_strain: list[GuardFinding] = field(default_factory=list)
+    # phases whose spherical-harmonics pole density dips below zero on the
+    # sphere (WP-1960, see check_texture_positive)
+    nonpositive_texture: list[GuardFinding] = field(default_factory=list)
+    # phases whose width peak equations take Γ_G² or Γ_L below zero at a
+    # fitted reflection (WP-2107, see check_peak_width_positive)
+    nonpositive_peak_width: list[GuardFinding] = field(default_factory=list)
     # the instrument resolution function dipping below zero somewhere in the
     # fitted range — a variance the forward model then clamps to a floor
     # (see check_resolution_positive)
@@ -1011,10 +1459,6 @@ class GuardReport:
     measured_top_correlations: list = field(default_factory=list)
     measured_soft_modes: list = field(default_factory=list)
     measured_exchangeability: list = field(default_factory=list)
-    #: free paths sitting on their transform's asymptote, where the bound test
-    #: cannot be asked (:func:`bound_untested`, WP-1463).  Not findings: the
-    #: rows' ``at_bound`` reads ``None`` for these instead of ``False``.
-    bound_untested: list[str] = field(default_factory=list)
 
     def findings(self) -> list[GuardFinding]:
         """Every finding, in the order the diagnostics are emitted in
@@ -1028,7 +1472,8 @@ class GuardReport:
         diagnostics carry it, and only this projection is empty (WP-1076's
         rule, since a declared name whose reader is missing fails no test)."""
         return [*self.high_correlations, *self.at_bounds, *self.nonpositive_adps,
-                *self.nonpositive_strain, *self.unsupported_resolution,
+                *self.nonpositive_strain, *self.nonpositive_texture,
+                *self.nonpositive_peak_width, *self.unsupported_resolution,
                 *self.flat_directions, *self.discarded_directions,
                 *self.large_biso, *self.negative_biso,
                 *self.nonpositive_resolution, *self.narrow_humps,
@@ -1140,6 +1585,14 @@ def check_hump_width(table, model) -> list[GuardFinding]:
     floored *and* no Lorentzian X/Y left to carry a physical width), the peak is
     skipped rather than passed.  The instrument model being unphysical at that
     angle is a separate, more fundamental defect and not this guard's to name.
+
+    Under the LM driver a single-histogram fit holds Γ_G² ≥ ``_MIN_GAMMA_G2``
+    at every reflection, so Γ_G ≥ 1e-4° there (WP-1938 D7,
+    ``optimize.least_squares.gaussian_width_inequalities``).  This guard's
+    floor of 10·√ε, 1e-3°, sits a decade above that, and the inequality also
+    counts the phase's Gaussian terms, which this instrument-only width does
+    not, nor a width peak equation's term (WP-2153).  So the abstention can
+    still happen under LM.
     """
     from ..model.profiles.caglioti import _MIN_GAMMA_G2
 
@@ -1215,10 +1668,11 @@ def check_stephens_positive(table, model) -> list[GuardFinding]:
     unphysical set of coefficients — the width law's √ has nothing to take and
     the model quietly reports zero broadening for that direction.  The
     constraint is a *cone* coupling all fifteen coefficients (like ADP positive
-    definiteness), which is why it cannot be a box bound and has to be a guard
-    under the default TRF driver.  ``solver="lm"`` can carry it as a linear
-    inequality instead (``optimize/lm.py``), and then this guard falls silent
-    because there is nothing left to report — which is the point.
+    definiteness), which is why it cannot be a box bound.  The default LM
+    driver carries it as a linear inequality (``optimize/lm.py``), and then
+    this guard falls silent because there is nothing left to report.  It is
+    the only check under ``solver="trf"``.  A joint fit's LM step holds one
+    cone per histogram (``_joint_positivity_inequalities``, WP-2239).
 
     Zero is *inside* the physical set, and the test is one-sided for that
     reason: an all-zero block is the exact no-broadening identity, and a
@@ -1230,6 +1684,14 @@ def check_stephens_positive(table, model) -> list[GuardFinding]:
     cone condition off the measured directions is unobservable, and flagging it
     would be a claim the data cannot support.  Needs the compiled model for
     that list, so it returns ``[]`` when none is supplied.
+
+    **The finding carries the share of intensity the clamp zeroed** (WP-1467),
+    in ``detail``: the reflections outside the cone get no strain width at all,
+    so a solver can lean on that set as a free hinge, and the count alone
+    cannot say whether it did.  29 of 96 and 1 of 463 fired at one level on
+    one pattern, carrying 25 % and 0.5 % of their phases' intensity.  The share
+    is :func:`stephens_clamp_share`'s, over the reflections whose frozen window
+    reaches the fitted data.  ``str(finding)`` is unchanged.
     """
     import numpy as np
 
@@ -1252,7 +1714,158 @@ def check_stephens_positive(table, model) -> list[GuardFinding]:
             k = int(np.argmin(sigma2))
             hkl = reflection_label(cp.reflections.hklm[k])
             out.append(GuardFinding.nonpositive_strain(
-                base, int(bad.sum()), len(sigma2), float(sigma2[k]), hkl))
+                base, int(bad.sum()), len(sigma2), float(sigma2[k]), hkl,
+                share=stephens_clamp_share(model, ip, table, bad)))
+    return out
+
+
+def stephens_clamp_share(model, ip: int, table, bad) -> float | None:
+    """Phase ip's share of intensity in the reflections ``bad`` marks (WP-1467).
+
+    The weight of a reflection is its own integrated intensity with the scale
+    and every angle-dependent correction left out: m·|F|² in Rietveld mode,
+    the same I_calc :meth:`~rietx.model.forward.CompiledModel.structure_intensity_partition`
+    returns, and the extracted per-hkl intensity (``hkl_intensity``) under Le
+    Bail and Pawley, where no structure factor exists.  Summed over the
+    reflections whose frozen window reaches the fitted data, so a reflection
+    the pattern does not show weighs nothing.
+
+    ``None`` where the phase carries no intensity on the data at all, since a
+    share of nothing is not zero.
+    """
+    import numpy as np
+
+    from ..crystallography.lattice import d_spacings
+
+    cp = model.phases[ip]
+    on = (np.asarray(cp.win[..., 1]) > np.asarray(cp.win[..., 0])).any(axis=0)
+    if model.mode == "rietveld":
+        values = table.decode(table.x0())
+        cell = tuple(values[f"phases.{ip}.cell.{k}"]
+                     for k in ("a", "b", "c", "alpha", "beta", "gamma"))
+        d = d_spacings(cp.reflections.index, *cell)
+        f2 = np.asarray(model._total_f2(ip, d, values, cell), dtype=np.float64)
+        weight = np.asarray(cp.reflections.multiplicity, dtype=np.float64) * f2
+    else:
+        weight = np.asarray(cp.hkl_intensity, dtype=np.float64)
+    weight = np.where(on, np.abs(weight), 0.0)
+    total = float(weight.sum())
+    if not total > 0.0:
+        return None
+    return float(weight[np.asarray(bad, dtype=bool)].sum()) / total
+
+
+def check_texture_positive(table, model) -> list[GuardFinding]:
+    """Phases whose spherical-harmonics P is **negative** somewhere (WP-1960 D4).
+
+    P is a pole density, so a negative value is not a strong texture but a
+    truncated series that has left the physical set.  The bounded-LM driver
+    holds P ≥ 0 at the stage's reflections as a linear inequality, built at
+    the stage's starting cell, so a stage that also frees the cell holds it to
+    first order only.  Between reflections nothing holds it.  So this samples
+    P over the sphere at the answer and fires under any driver.
+
+    Zero is a legal density, so the test is one-sided at
+    :data:`~rietx.model.preferred_orientation.TEXTURE_POSITIVITY_TOL`.  It
+    says the coefficients are not quotable as a pole density.  It says
+    nothing about whether the specimen is textured.
+    """
+    import numpy as np
+
+    from ..model.preferred_orientation import TEXTURE_POSITIVITY_TOL
+
+    if model is None:
+        return []
+    values = {e.path: e.value for e in table.entries}
+    out: list[GuardFinding] = []
+    for ip, cp in enumerate(model.phases):
+        summary = model.texture_summary(ip, values)
+        if summary is None:
+            continue
+        _j, on_reflections, on_sphere = summary
+        if on_sphere < -TEXTURE_POSITIVITY_TOL:
+            p = np.asarray(model._texture_factors(ip, values, tuple(
+                values[f"phases.{ip}.cell.{k}"]
+                for k in ("a", "b", "c", "alpha", "beta", "gamma"))))
+            out.append(GuardFinding.nonpositive_texture(
+                f"phases.{ip}.texture", int((p < -TEXTURE_POSITIVITY_TOL).sum()),
+                len(p), on_reflections, on_sphere))
+    return out
+
+
+def check_peak_width_positive(table, model) -> list[GuardFinding]:
+    """Phases whose width peak equations take a width below zero (WP-2107).
+
+    A peak equation's Gaussian term adds to Γ_G² and its Lorentzian term to
+    Γ_L, and either may be negative: Stinton & Evans's per-phase TCHZ stores a
+    negative v and w.  The total is what must stay positive, and it couples
+    every coefficient with the instrument's and the phase's own terms, so it
+    cannot be a box bound.  The forward model floors Γ_G² at
+    ``caglioti._MIN_GAMMA_G2``, and a negative Γ_L is no peak shape, so below
+    zero the reflection's width is no longer the equation's.
+
+    Tested at the answer on the primary emission line, over the frozen
+    reflections whose Bragg 2θ lies in the fitted range.  Γ_G² is the built-in
+    terms' floored value plus the equation's, so a dip the instrument's own
+    U, V and W cause stays ``RESOLUTION_NOT_POSITIVE``'s.  Zero is a legal Γ_L,
+    so that test is one-sided.  A phase with no width equation is skipped.
+
+    Under the default LM driver the total, the equation's term included, is
+    held inside the step wherever that term is exact at the stage's frozen
+    angles (WP-2153).  So there this fires on a term that function leaves
+    out (``optimize.least_squares._equation_width_rows`` lists the cases), on
+    a start already below zero, which no row can restore, and on what a
+    moving cell or zero shift does between the frozen angles and the answer.
+    Under TRF it is the only check.
+    """
+    import numpy as np
+
+    from ..crystallography.symmetry import reflection_label
+    from ..model.peak_equations import WIDTH_TARGETS
+    from ..model.profiles.caglioti import gaussian_fwhm
+
+    if model is None:
+        return []
+    values = {e.path: e.value for e in table.entries}
+    lo, hi = float(np.min(model.tt)), float(np.max(model.tt))
+    out: list[GuardFinding] = []
+    for ip, cp in enumerate(model.phases):
+        if cp.peq is None or not cp.peq.has(*WIDTH_TARGETS):
+            continue
+        cell = model._phase_cell(ip, values)
+        d, tt_lines = model._cell_block(cp, cell, model.line_lambdas(values))
+        tt = np.asarray(tt_lines[0], dtype=np.float64)
+        on = np.isfinite(tt) & (tt >= lo) & (tt <= hi)
+        if not on.any():
+            continue
+        aniso = model.strain_width(ip, values, d)
+        extra_g2, _ = model._width_terms(ip, values, tt_lines[0], d)
+        _g, gam_l = model._line_fwhms(ip, values, tt_lines[0], aniso, d=d)
+        eqs = cp.peq.equations
+        checks = []
+        if "lor_fwhm" in eqs:
+            checks.append(("Γ_L", "deg", (eqs["lor_fwhm"].prefix,),
+                           np.asarray(gam_l, dtype=np.float64)))
+        if extra_g2 is not None:
+            base = np.asarray(gaussian_fwhm(
+                0.5 * tt, values["instrument.profile.u"],
+                values["instrument.profile.v"], values["instrument.profile.w"],
+                values[f"phases.{ip}.gauss_size"],
+                values[f"phases.{ip}.gauss_strain"]), dtype=np.float64)
+            checks.insert(0, ("Γ_G²", "deg²",
+                              tuple(eqs[t].prefix for t in ("gauss_fwhm",
+                                                            "gauss_fwhm_squared")
+                                    if t in eqs),
+                              base * base + np.asarray(extra_g2, dtype=np.float64)))
+        for component, unit, paths, total in checks:
+            total = np.broadcast_to(total, tt.shape)
+            bad = on & (total < 0.0)
+            if bad.any():
+                k = int(np.argmin(np.where(on, total, np.inf)))
+                out.append(GuardFinding.nonpositive_peak_width(
+                    paths, component, int(bad.sum()),
+                    int(on.sum()), float(total[k]), unit,
+                    reflection_label(cp.reflections.hklm[k])))
     return out
 
 
@@ -1430,12 +2043,20 @@ def check_biso_plausible(table, model) -> list[GuardFinding]:
     those multiplicities feed is weighted by occupancy, since the bound is per
     atom rather than per site.
     """
+    return [GuardFinding.large_biso(p, b, bound)
+            for p, b, bound in biso_over_bound(table, model)]
+
+
+def biso_over_bound(table, model) -> list[tuple[str, float, float]]:
+    """``(path, B, bound)`` for each isotropic B past its cell's Lindemann
+    bound: the numbers :func:`check_biso_plausible` words, kept apart so a
+    joint fit can set one B against several cells' bounds (WP-2028)."""
     from ..crystallography.lattice import cell_volume
 
     if model is None:
         return []
     values = {e.path: e.value for e in table.entries}
-    out: list[GuardFinding] = []
+    out: list[tuple[str, float, float]] = []
     for ip, cp in enumerate(model.phases):
         base = f"phases.{ip}"
         try:
@@ -1460,7 +2081,7 @@ def check_biso_plausible(table, model) -> list[GuardFinding]:
             path = f"{base}.atoms.{j}.biso"
             biso = values.get(path)
             if biso is not None and biso > bound:
-                out.append(GuardFinding.large_biso(path, biso, bound))
+                out.append((path, float(biso), bound))
     return out
 
 
@@ -1490,9 +2111,9 @@ def check_biso_negative(table, model) -> list[GuardFinding]:
 
 #: relative tolerance below which a Γ_G² counts as *on* zero rather than below
 #: it (WP-1311) — the :data:`STEPHENS_CONE_TOL` situation one seam over, and
-#: resolved the same way.  Zero is inside the physical set: U = V = W = 0 is an
-#: instrument with no Gaussian broadening at all, which is the state every
-#: profile starts from before a resolution stage frees anything.  Relative to
+#: resolved the same way.  Zero is inside the physical set: U = V = 0 with W
+#: on its floor, the clamp itself (WP-1938), is an instrument with almost no
+#: Gaussian broadening, and a fit can stop there.  Relative to
 #: the largest |Γ_G²| over the same fitted range, because the quadratic is
 #: evaluated here and inside ``gaussian_fwhm`` in different association orders
 #: and the two disagree in the last bits.
@@ -1500,7 +2121,15 @@ RESOLUTION_CONE_TOL = 1e-9
 
 
 def check_resolution_positive(table, model) -> list[GuardFinding]:
-    """The Caglioti resolution function dipping below zero in the fitted range.
+    """An instrument width going below zero in the fitted range.
+
+    Two widths, one finding each.  The Gaussian one is below.  The Lorentzian
+    one, Γ_L = X/cosθ + Y·tanθ, is a FWHM and must not go negative either.
+    Y has no floor of its own since 2026-10-23 (WP-2002), so a negative Y can
+    take Γ_L below zero at high angle once X is too small to carry it.  The
+    model refuses nothing there: the TCH mixing gives a negative η.  Tested
+    the same way as Γ_G², over the fitted axis, on the instrument alone, at
+    the same relative tolerance.
 
     Γ_G² = U·tan²θ + V·tanθ + W is a **variance**, so the physical constraint
     is on the quadratic as a whole and not on its three coefficients: U, V and
@@ -1535,6 +2164,18 @@ def check_resolution_positive(table, model) -> list[GuardFinding]:
     happens to ask about.  A sample term large enough to lift the total back
     over zero does not make U, V, W quotable.  Read a firing as "this
     resolution function is not quotable", never as a verdict on the sample.
+
+    This is TRF's guard.  The LM driver, on a single histogram and on each
+    histogram of a joint fit, also holds the **total** Γ_G², each phase's
+    Gaussian size and strain included, and a width peak equation's term where
+    that term is exact (WP-2153), at or above ``caglioti._MIN_GAMMA_G2`` at every
+    reflection, as a linear inequality (WP-1938 D7,
+    ``optimize.least_squares.gaussian_width_inequalities``), and the total
+    Γ_L at or above zero (``lorentzian_width_inequalities``).  That keeps the
+    width columns alive, and it does not make this guard redundant.  A phase
+    term can carry the total while the instrument quadratic is negative, the
+    points between reflections are not held, and a stage that starts under
+    the floor builds no rows there.  So the guard can still fire under LM.
     """
     import numpy as np
 
@@ -1551,27 +2192,39 @@ def check_resolution_positive(table, model) -> list[GuardFinding]:
     except KeyError:  # defensive: ParameterTable always adds the five profile
         return []     # entries, so nothing in-tree reaches this
 
-    tan = np.tan(np.radians(0.5 * tt))
+    th = np.radians(0.5 * tt)
+    tan = np.tan(th)
+    out: list[GuardFinding] = []
     g2 = u * tan * tan + v * tan + w
     scale = max(float(np.max(np.abs(g2))), 1.0)
     bad = g2 < -RESOLUTION_CONE_TOL * scale
-    if not bad.any():
-        return []
-    k = int(np.argmin(g2))
-    return [GuardFinding.nonpositive_resolution(
-        int(bad.sum()), int(g2.size), float(g2[k]), float(tt[k]))]
+    if bad.any():
+        k = int(np.argmin(g2))
+        out.append(GuardFinding.nonpositive_resolution(
+            int(bad.sum()), int(g2.size), float(g2[k]), float(tt[k])))
+    x, y = values.get("instrument.profile.x"), values.get("instrument.profile.y")
+    if x is not None and y is not None:
+        gl = x / np.cos(th) + y * tan
+        scale = max(float(np.max(np.abs(gl))), 1.0)
+        bad = gl < -RESOLUTION_CONE_TOL * scale
+        if bad.any():
+            k = int(np.argmin(gl))
+            out.append(GuardFinding.nonpositive_resolution(
+                int(bad.sum()), int(gl.size), float(gl[k]), float(tt[k]),
+                width="lorentzian"))
+    return out
 
 
 #: a free column counts as "on its bound" within this fraction of **the closest
 #: bound's own magnitude**, floored at 1 — scipy's ``rtol`` from
-#: ``optimize._lsq.common.find_active_constraints``, which is the test TRF
+#: ``scipy.optimize._lsq.common.find_active_constraints``, which is the test TRF
 #: itself uses to fill ``OptimizeResult.active_mask``.  Quoted rather than
 #: chosen: the diagnostic and the solver then cannot hold different opinions
 #: about the same column, and the value is calibrated to how far
 #: ``make_strictly_feasible`` pushes an iterate off a bound it is sitting on.
 #:
-#: Relative it must be, because the free vector is *internal*: a softplus width
-#: and an identity-transform cell edge share no scale.  Relative to the **span**
+#: Relative it must be, because the free vector mixes units: a width in deg²
+#: and a cell edge in Å share no scale.  Relative to the **span**
 #: — what this was until WP-1110 — is the version that misfires, and widely: a
 #: caller's ``Parameter(min=1e-14, max=1e14)`` scale gives a span of 1e14, hence
 #: a tolerance of 1e6, so a scale of 1.0 sitting fourteen orders of magnitude
@@ -1605,8 +2258,33 @@ BOUND_HIT_ESD_FRAC = 1e-2
 BOUND_HIT_COS_MIN = 1e-4
 
 
+def _exact_active_bounds(outcome):
+    """The driver's active set where it is exact, else ``None`` (WP-1929).
+
+    :attr:`~rietx.optimize.least_squares.LSQOutcome.active_bounds` is exact
+    under the ``lm`` driver while its step is solved by BVLS, which is while
+    the columns it solves, the table's plus a Pawley block's
+    (:attr:`~rietx.optimize.least_squares.LSQOutcome.n_aux`), number at most
+    :data:`~rietx.optimize.lm.BVLS_MAX_COLUMNS`.  A row in it sits exactly on
+    its bound with the gradient there pointing outward (WP-1937).  Above the
+    cut the step is projected CG's, whose budgeted solve can stop short of a
+    bound the exact one would reach (WP-1953), and
+    TRF's set is scipy's mask, set within ``XTOL`` whatever the gradient.
+    Neither is the multiplier test, so both return ``None`` and
+    :func:`bound_findings` takes its conjunction instead.
+    """
+    from ..optimize.lm import BVLS_MAX_COLUMNS
+
+    active = getattr(outcome, "active_bounds", None)
+    if active is None or getattr(outcome, "solver", None) != "lm":
+        return None
+    if len(outcome.theta) + getattr(outcome, "n_aux", 0) > BVLS_MAX_COLUMNS:
+        return None
+    return active
+
+
 def bound_findings(bounds, free: list[str], theta, *,
-                   cos=None, esd=None, untested=()) -> list[GuardFinding]:
+                   cos=None, esd=None, active=None) -> list[GuardFinding]:
     """Free paths whose bound **carried load** — the one place this happens.
 
     ``bounds`` is the ``(lo, hi)`` pair from a
@@ -1615,7 +2293,7 @@ def bound_findings(bounds, free: list[str], theta, *,
     in column order, ``theta`` the solved internal vector.
 
     Two consumers, and they must not be able to disagree: the ``BOUND_HIT``
-    diagnostics built from these findings, and
+    and ``FLOOR_HIT`` diagnostics built from these findings, and
     :attr:`~rietx.schemas.results.RefinedParameter.at_bound`, which is the same
     list projected onto the result rows (WP-1076).  Before that WP the loop was
     written out twice — here and in ``multi.py`` — which is a duplicate a joint
@@ -1626,25 +2304,47 @@ def bound_findings(bounds, free: list[str], theta, *,
     not-at-a-bound; that is what the flag's third state is for.
 
     **The question is "did the limit change the answer", never "is the value
-    near the limit"** (WP-1434, issue #273).  TRF keeps its iterates strictly
-    feasible, so how close a boundary solution lands is a function of the
-    stage's ``ftol``: on the issue's own fixtures nine of 32 genuinely-binding
-    cases ended 1e-10 to 1.6e-6 inside their limit, ``converged``, with
-    ordinary esds and no flag.  No tolerance fixes that, because the distance
-    it would have to admit is four orders wide across one set of fixtures.
+    near the limit"** (WP-1434, issue #273).  An active set is identified by
+    the multiplier, never by proximity (Nocedal & Wright, *Numerical
+    Optimization* 2nd ed. ch. 12, 16).  Two paths ask it, and which one runs
+    depends on what the driver can say.
 
-    So the test is a **conjunction**, and each half covers what the other
-    cannot.  *Near the limit*, measured in the parameter's own esd
-    (:data:`BOUND_HIT_ESD_FRAC`) — this is what keeps a stage that stopped
-    early while still travelling towards a bound from being reported as
-    having reached one.  *And still pushed into it*: the residual is not
-    orthogonal to that column (:data:`BOUND_HIT_COS_MIN`) and the sign says
-    the solver would leave the feasible set if it could.  At an unconstrained
-    stationary point the normal equations force orthogonality on every free
-    column, so a column that keeps an angle is being held by something, and at
-    a limit that something is the limit (Nocedal & Wright, *Numerical
-    Optimization* 2nd ed. ch. 12, 16 — an active set is identified by the
-    multiplier, never by proximity).
+    **Where the driver's active set is exact, it is the answer** (``active``,
+    WP-1929).  The LM driver lands a row exactly on its bound, and its set
+    holds a row only while the gradient there points outward (WP-1937), so
+    the set is the multiplier test itself.  :func:`_exact_active_bounds` is
+    the one place that decides where it is exact, and it passes ``None``
+    elsewhere.  A row is at its bound iff ``active[k]`` is nonzero and
+    ``theta[k]`` still sits on that limit, and the sign names the limit: −1
+    the lower, +1 the upper.  The second clause is no threshold: it asks only
+    whether a writer moved θ after the solve (a chart change, the
+    cell-runaway clamp), to :data:`BOUND_HIT_RTOL`.  No esd window or angle
+    is read on this path.  The finding still carries ``cos[k]`` as its
+    evidence, and no esd gap, since the row sits on the limit.
+
+    **Elsewhere the test is a conjunction**: under TRF, and under LM above
+    ``lm.BVLS_MAX_COLUMNS``.  TRF keeps its iterates strictly feasible, so
+    how close a boundary solution lands is a function of the stage's
+    ``ftol``: on the issue's own fixtures nine of 32 genuinely-binding cases
+    ended 1e-10 to 1.6e-6 inside their limit, ``converged``, with ordinary
+    esds and no flag.  No tolerance fixes that, because the distance it would
+    have to admit is four orders wide across one set of fixtures.  So each
+    half covers what the other cannot.  *Near the limit*, measured in the
+    parameter's own esd (:data:`BOUND_HIT_ESD_FRAC`) — this is what keeps a
+    stage that stopped early while still travelling towards a bound from
+    being reported as having reached one.  *And still pushed into it*: the
+    residual is not orthogonal to that column (:data:`BOUND_HIT_COS_MIN`) and
+    the sign says the solver would leave the feasible set if it could.  At an
+    unconstrained stationary point the normal equations force orthogonality
+    on every free column, so a column that keeps an angle is being held by
+    something, and at a limit that something is the limit.
+
+    **The esd window is why the exact set wins where it exists.**  It is the
+    loose half, and a parameter the data barely measure carries a window wide
+    enough to reach a limit it is nowhere near: brucite's
+    ``instrument.profile.u`` refined to −0.0016 ± 2359 and was flagged at its
+    bound of −0.05.  An exact set cannot make that claim, so the window is
+    kept only where no driver gives one.
 
     ``cos`` is
     :attr:`~rietx.optimize.least_squares.LSQOutcome.residual_cosine` and
@@ -1657,35 +2357,50 @@ def bound_findings(bounds, free: list[str], theta, *,
     measure has (``ParameterTable.unmeasured_rows``); its cosine is ~0, so the
     conjunction declines it either way.
 
-    Either path keeps the clause making a bound active only when it is the
-    **nearer** of the two: on a narrow interval both thresholds can cover the
-    whole span, and without it which bound gets reported is decided by the
-    order the branches are written in rather than by where the value sits.
+    Both distance paths keep the clause making a bound active only when it is
+    the **nearer** of the two: on a narrow interval both thresholds can cover
+    the whole span, and without it which bound gets reported is decided by
+    the order the branches are written in rather than by where the value
+    sits.
 
-    **A row on its transform's floor is skipped** (``untested``, the list
-    :func:`bound_untested` returns, WP-1463).  There the internal esd is the
-    physical one divided by σ(u), so it grows without limit, and the esd
-    window above admits a *finite* limit many decades away.  A width at zero
-    then read as pressing on its upper bound whenever the cosine came out
-    negative: ``BOUND_HIT`` fired on ``instrument.profile.y`` at its floor on
-    CI's py3.11 Linux leg while the row said ``None``.  Skipping it keeps the
-    two channels one list.
+    **A floor is an ordinary bound** (WP-1938).  Every entry is refined in
+    its own units, so a scale or width declared ``min=0`` has a finite lower
+    limit of 0 and is tested like any other.  Each finding carries the limit
+    it was found against (:attr:`GuardFinding.limit`), and a floor's finding
+    is ``FLOOR_HIT`` (WP-1929), so the diagnostic can tell a quantity that
+    cannot go negative from a bound a caller could widen.
     """
     import numpy as np
 
     lo, hi = bounds
-    skip = set(untested)
     out: list[GuardFinding] = []
+    if active is not None:
+        for k, path in enumerate(free):
+            if active[k] == 0:
+                continue
+            side, limit = ("lower", lo[k]) if active[k] < 0 else ("upper", hi[k])
+            # a set read in another chart (``rechart_outcome`` carries it
+            # unchanged) could name a side the table leaves unbounded
+            if not np.isfinite(limit):
+                continue
+            # the set describes the point the driver returned; a writer that
+            # moved θ after the solve (a chart change, the cell-runaway clamp)
+            # leaves it describing a value the row no longer holds
+            if abs(theta[k] - limit) > BOUND_HIT_RTOL * max(1.0, abs(limit)):
+                continue
+            c = None if cos is None else float(cos[k])
+            out.append(GuardFinding.at_bound(path, c,
+                                             limit=(side, float(limit))))
+        return out
+
     for k, path in enumerate(free):
-        if path in skip:
-            continue
         t = theta[k]
         below, above = t - lo[k], hi[k] - t
         # the nearer limit is the only candidate; ``None`` where it is infinite
         if below <= above:
-            gap, limit, sign = below, lo[k], +1.0
+            gap, limit, sign, side = below, lo[k], +1.0, "lower"
         else:
-            gap, limit, sign = above, hi[k], -1.0
+            gap, limit, sign, side = above, hi[k], -1.0, "upper"
         if not np.isfinite(limit):
             continue
 
@@ -1702,65 +2417,84 @@ def bound_findings(bounds, free: list[str], theta, *,
         if not near:
             continue
 
+        which = (side, float(limit))
         if cos is None:
-            out.append(GuardFinding.at_bound(path))
+            out.append(GuardFinding.at_bound(path, limit=which))
             continue
         c = float(cos[k])
         # ``sign`` is +1 at a lower limit, where a solver still pressing
         # outward would be *lowering* θ, i.e. g > 0; −1 at an upper one
         if sign * c > 0.0 and abs(c) >= BOUND_HIT_COS_MIN:
-            out.append(GuardFinding.at_bound(path, c, scaled))
+            out.append(GuardFinding.at_bound(path, c, scaled, limit=which))
     return out
 
 
-def bound_untested(bounds, free: list[str], theta, transforms: list[str], *,
-                   esd=None) -> list[str]:
-    """Free paths on a limit :func:`bound_findings` cannot see (WP-1463).
+def pressed_tied_paths(truncated_by) -> set[str]:
+    """The tied entries whose bound rows shaped a step, read off the labels
+    :func:`~rietx.optimize.least_squares.tied_bound_inequalities` writes
+    (``"<path> bounds"``, a joint fit's ``"hist.<h> <path> bounds"`` and
+    ``"parametric equation '<name>' (<target> bounds)"``).  A label of any
+    other block (the Stephens cone, the width floors) names no tied entry."""
+    out: set[str] = set()
+    for label, n in (truncated_by or {}).items():
+        if not n:
+            continue
+        m = (re.search(r"\((\S+) bounds\)$", label)
+             or re.fullmatch(r"(?:hist\.\d+ )?(\S+) bounds", label))
+        if m:
+            out.add(m.group(1))
+    return out
 
-    A softplus entry declared ``min=0`` has an internal lower limit of −∞, so
-    :func:`bound_findings` skips it.  Its physical floor is still 0, and a
-    scale can sit there to within 1e-300.  Reporting ``at_bound=False`` for it
-    would be an answer to a question nobody asked (WP-1076).  Asking it would
-    say ``True`` for an absent phase, whose residual cosine is 0.030 and
-    pushes outward. ``BOUND_HIT`` would then advise widening a bound on a
-    quantity that cannot be negative, and do the same for every width
-    that refines to zero.  So the answer is ``None``, and this function names
-    the rows it applies to.
 
-    The asymptote is the physical image of the infinite internal limit, so
-    softplus and ``exp`` give 0 and ``logit`` gives 0 and 1, with no list of
-    transforms kept here.  "On it" is :func:`bound_findings`' distance half
-    asked in physical space: within :data:`BOUND_HIT_ESD_FRAC` of the physical
-    esd, or within :data:`BOUND_HIT_RTOL` where the esd is absent, as it is at
-    exactly 0.0.  Everything else is left to :func:`bound_findings`, so a
-    value an esd or more away from its floor still reads ``False``.
+def tied_bound_findings(table, pressed: set[str], esd: dict[str, float], *,
+                        scope: str = "") -> list[GuardFinding]:
+    """Tied values held on their own limit at the answer (WP-1325).
+
+    :func:`bound_findings` tests free columns only.  A tied entry with a finite
+    bound gets an LM row instead
+    (:func:`~rietx.optimize.least_squares.tied_bound_inequalities`), and the
+    step holds the value on it.  This is that entry's half of the one bound
+    test, so ``BOUND_HIT``/``FLOOR_HIT`` and ``RefinedParameter.at_bound``
+    report a held tied value as they report a free column on its bound
+    (settled by Claude 2026-11-09 under that rule and the guard rule that
+    every diagnostic carries its paths in ``where``).
+
+    It is :func:`bound_findings`' conjunction, read for a row.  *Pushed into
+    the limit*: the row shaped at least one step of the stage (``pressed``,
+    from :func:`pressed_tied_paths`), the driver's own record that the limit
+    carried load.  *And still on it at the answer*: the value sits within
+    :data:`BOUND_HIT_ESD_FRAC` of its own esd of the nearer limit.  The face
+    is :data:`~rietx.optimize.least_squares.TIED_BOUND_MARGIN` of the row's
+    scale inside the bound, far under that window.  A row that pressed and let
+    go leaves the value an ordinary distance away, and no finding.  No esd
+    (no covariance, or a row on a column that measured nothing) declines the
+    entry: a distance alone is the test WP-1434 retired.
+
+    ``esd`` is :meth:`~rietx.params.vector.ParameterTable.stderr_physical`'s
+    map for this table.  ``scope`` prefixes each finding's path, as a joint
+    fit spells a per-histogram row (``"hist.1."``); a joint caller passes
+    ``""`` for a shared entry.
     """
-    import numpy as np
+    import math
 
-    from ..params.transforms import dphys_dinternal, to_physical
-
-    lo, hi = bounds
-    out: list[str] = []
-    for k, path in enumerate(free):
-        kind = transforms[k]
-        value = to_physical(float(theta[k]), kind)
-        e = None if esd is None else float(esd[k])
-        with np.errstate(invalid="ignore", over="ignore"):
-            sigma = abs(dphys_dinternal(float(theta[k]), kind)) * e if e else None
-        for limit in (lo[k], hi[k]):
-            if np.isfinite(limit):
-                continue
-            asymptote = to_physical(float(limit), kind)
-            if not np.isfinite(asymptote):
-                continue
-            gap = abs(value - asymptote)
-            if sigma is not None and np.isfinite(sigma) and sigma > 0.0:
-                near = gap <= BOUND_HIT_ESD_FRAC * sigma
-            else:
-                near = gap <= BOUND_HIT_RTOL * max(1.0, abs(asymptote))
-            if near:
-                out.append(path)
-                break
+    out: list[GuardFinding] = []
+    if not pressed:
+        return out
+    free = set(table.free_paths)
+    for e in table.entries:
+        if e.path not in pressed or e.path in free:
+            continue
+        below, above = e.value - e.lo, e.hi - e.value
+        side, limit, gap = (("lower", e.lo, below) if below <= above
+                            else ("upper", e.hi, above))
+        if not math.isfinite(limit):
+            continue
+        sd = esd.get(e.path)
+        if sd is None or not math.isfinite(sd) or sd <= 0.0:
+            continue
+        if abs(gap) <= BOUND_HIT_ESD_FRAC * sd:
+            out.append(GuardFinding.tied_at_bound(
+                scope + e.path, abs(gap) / sd, limit=(side, float(limit))))
     return out
 
 
@@ -1787,6 +2521,64 @@ def check_discarded_directions(jac, free: list[str],
     return [GuardFinding.discarded_direction(paths, n)]
 
 
+def outcome_discarded_directions(outcome, free: list[str],
+                                 flat: list[GuardFinding]) -> list[GuardFinding]:
+    """:func:`check_discarded_directions` on the directions the solve's own
+    covariance discarded (``LSQOutcome.discarded``, WP-2219).
+
+    Those are the columns whose esds the solve left absent, so the finding
+    and the missing esds name one set.  The test ran on the matrix the
+    covariance cut, a Pawley intensity block and a joint fit's penalty rows
+    included.  Only table paths are named: a touched intensity has no path,
+    and its own reports are ``PAWLEY_OVERLAP_UNRESOLVED`` and the off-data
+    note.  An outcome without the record (a chart matrix moved its columns)
+    is read off its Jacobian as before, which a Pawley solve's omits.
+    """
+    disc = getattr(outcome, "discarded", None)
+    if disc is None or len(outcome.theta) != len(free):
+        if getattr(outcome, "n_aux", 0) or outcome.jac is None:
+            return []
+        from ..optimize.least_squares import covariance_jacobian
+
+        return check_discarded_directions(covariance_jacobian(outcome, free),
+                                          free, flat)
+    n, touched = disc
+    paths = tuple(free[i] for i in touched if i < len(free))
+    if n == 0 or not paths:
+        return []
+    if any(set(paths) <= set(f.paths) for f in flat):
+        return []
+    return [GuardFinding.discarded_direction(paths, n)]
+
+
+def _correlation_findings(corr, free: list[str], threshold: float
+                          ) -> tuple[list["GuardFinding"], list["GuardFinding"]]:
+    """``high_correlations`` and ``flat_directions`` off one correlation matrix.
+
+    One loop for both runners, :func:`check_guards` and the joint fit's
+    ``_top_diagnostics`` (WP-2028 task 7): every pair above ``threshold`` is a
+    correlation, and one at or above ``FLAT_DIRECTION_RHO`` is a flat
+    direction as well.
+    """
+    high: list[GuardFinding] = []
+    flat: list[GuardFinding] = []
+    for i in range(len(free)):
+        for j in range(i + 1, len(free)):
+            if abs(corr[i, j]) > threshold:
+                high.append(GuardFinding.correlation(free[i], free[j], corr[i, j]))
+                # |ρ| = 1.000 is a rank statement, not a strong
+                # correlation, and saying so in the same vocabulary as
+                # ρ = 0.96 undersells it.  Reported *beside* the
+                # correlation rather than instead of it: the
+                # series code-count precedent (WP-1110), where the
+                # sharper finding rides alongside the ones it sharpens,
+                # so no existing consumer loses a row it counts on.
+                if abs(corr[i, j]) >= FLAT_DIRECTION_RHO:
+                    flat.append(GuardFinding.flat_direction(
+                        free[i], free[j], corr[i, j]))
+    return high, flat
+
+
 def check_guards(table, outcome, threshold: float,
                  background_threshold: float = BACKGROUND_ABSORPTION_GUARD,
                  roughness_threshold: float = ROUGHNESS_ABSORPTION_GUARD,
@@ -1810,6 +2602,8 @@ def check_guards(table, outcome, threshold: float,
     report = GuardReport()
     report.nonpositive_adps = check_adp_positive_definite(table)
     report.nonpositive_strain = check_stephens_positive(table, model)
+    report.nonpositive_texture = check_texture_positive(table, model)
+    report.nonpositive_peak_width = check_peak_width_positive(table, model)
     report.nonpositive_resolution = check_resolution_positive(table, model)
     report.large_biso = check_biso_plausible(table, model)
     report.negative_biso = check_biso_negative(table, model)
@@ -1819,22 +2613,23 @@ def check_guards(table, outcome, threshold: float,
 
     if outcome.correlation is not None and len(free) > 1:
         corr = np.asarray(outcome.correlation)
-        for i in range(len(free)):
-            for j in range(i + 1, len(free)):
-                if abs(corr[i, j]) > threshold:
-                    report.high_correlations.append(
-                        GuardFinding.correlation(free[i], free[j], corr[i, j]))
-                    # |ρ| = 1.000 is a rank statement, not a strong
-                    # correlation, and saying so in the same vocabulary as
-                    # ρ = 0.96 undersells it.  Reported *beside* the
-                    # correlation rather than instead of it: the
-                    # SEQUENTIAL_PERSISTENT_FINDING precedent, where the
-                    # sharper finding rides alongside the ones it sharpens,
-                    # so no existing consumer loses a row it counts on.
-                    if abs(corr[i, j]) >= FLAT_DIRECTION_RHO:
-                        report.flat_directions.append(
-                            GuardFinding.flat_direction(
-                                free[i], free[j], corr[i, j]))
+        if outcome.jac is not None and not outcome.n_aux:
+            # a ρ against a direction the Jacobian cannot resolve is rounding
+            # (WP-2050): such a pair is nan here and never crosses a threshold.
+            # It is not shown to a user; the unresolved mask is the developer's
+            # signal, asserted by a nightly test (ruled 2026-11-01)
+            from ..optimize.least_squares import covariance_jacobian
+            from ..optimize.statistics import resolved_correlation
+
+            try:
+                corr, _ = resolved_correlation(
+                    corr, covariance_jacobian(outcome, free))
+            except np.linalg.LinAlgError:
+                # ``soft_modes``' rule below: the stage already said so
+                if getattr(outcome, "covariance_error", None) is None:
+                    raise
+        report.high_correlations, report.flat_directions = (
+            _correlation_findings(corr, free, threshold))
         # measured once (WP-1056): the same matrix the loop above thresholds
         report.measured_top_correlations = top_correlations(corr, free)
 
@@ -1860,11 +2655,13 @@ def check_guards(table, outcome, threshold: float,
         if scan_exchangeability and model is not None:
             report.measured_exchangeability = exchangeability_scan(model, table)
         try:
-            # no esds, nothing to qualify; and a Pawley solve cuts the matrix
-            # augmented by its intensity block, which ``outcome.jac`` omits
-            if outcome.correlation is not None and not outcome.n_aux:
-                report.discarded_directions = check_discarded_directions(
-                    outcome.jac, free, report.flat_directions)
+            # no esds, nothing to qualify.  The matrix is the one the
+            # covariance cut: a moment angle the stationary test left out
+            # (WP-1929) is a zero column here too, and a Pawley solve's
+            # intensity block, which ``outcome.jac`` omits, is in it (WP-2219)
+            if outcome.correlation is not None:
+                report.discarded_directions = outcome_discarded_directions(
+                    outcome, free, report.flat_directions)
         except np.linalg.LinAlgError:
             # ``soft_modes``' rule above: the stage already said so
             if getattr(outcome, "covariance_error", None) is None:
@@ -1881,13 +2678,21 @@ def check_guards(table, outcome, threshold: float,
                 report.roughness_correlations.append(
                     GuardFinding.roughness_absorption(path, r2))
 
-    bounds = table.bounds()
-    esd = getattr(outcome, "stderr_internal", None)
-    report.bound_untested = bound_untested(
-        bounds, free, outcome.theta,
-        [table.entries[table._paths[p]].transform for p in free], esd=esd)
     report.at_bounds = bound_findings(
-        bounds, free, outcome.theta,
-        cos=getattr(outcome, "residual_cosine", None), esd=esd,
-        untested=report.bound_untested)
+        table.bounds(), free, outcome.theta,
+        cos=getattr(outcome, "residual_cosine", None),
+        esd=getattr(outcome, "stderr_internal", None),
+        active=_exact_active_bounds(outcome))
+    # a tied value the LM step held on its own limit (WP-1325): the esds are
+    # built only when a tied bound row pressed, which a default table never has
+    pressed = pressed_tied_paths(getattr(outcome, "truncated_by", None))
+    sd_internal = getattr(outcome, "stderr_internal", None)
+    if pressed and sd_internal is not None:
+        report.at_bounds += tied_bound_findings(
+            table, pressed,
+            # the result's own esds, a tie the data determine included
+            # (WP-2230), as the joint fit's per-histogram build reads them
+            table.stderr_physical(
+                outcome.theta, sd_internal, outcome.correlation,
+                discarded=getattr(outcome, "discarded_subspace", None)))
     return report

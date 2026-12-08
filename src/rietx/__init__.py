@@ -39,6 +39,7 @@ from .io.instrument_profile import (
     write_gsas2_instprm,
     write_gsas_prm,
 )
+from .io.instrument_tof import read_gsas_tof_iparm
 from .io.projects import (
     ProjectFormat,
     ProjectModel,
@@ -72,6 +73,7 @@ from .project import Project
 from .refine import _VERSION as __version__
 from .refine import NoPhasesError, Refinement, estimate_mu_r, refine, replay
 from .report import FitReport, RegionAttribution, SuggestedAction, build_report
+from .report.batch import DiagnosticsSummary, diagnostics_summary
 from .schemas import (
     AnisoU,
     Atom,
@@ -89,17 +91,30 @@ from .schemas.history import HistoryNode, NodeAction, RefinementState
 from .schemas.indexing import (
     CellCandidate,
     ExtinctionCandidate,
+    ExtinctionPrior,
     ExtinctionScreen,
     IndexingResult,
     LeBailValidation,
     PeakList,
 )
+from .schemas.interval import ParameterInterval, ParameterIntervalPoint
+from .schemas.parametric import (
+    CoordinateTable,
+    ParametricCoefficient,
+    ParametricEquation,
+    ParametricFormReading,
+    ParametricFormTest,
+    ParametricValue,
+    RefinedParametricEquation,
+)
 from .schemas.params import ParameterRow, TieSpec
+from .schemas.peak_equation import PeakEquation
 from .schemas.plan import PlanSpec, StageSpec
 from .schemas.project import DataRef, ProjectDoc
 from .schemas.sequential import (
     MagneticOnset,
     MagneticTrajectory,
+    QPATrajectory,
     SeriesEntry,
     SeriesResult,
     Trajectory,
@@ -129,7 +144,9 @@ __all__ = [
     "CandidateGroup",
     "Cell",
     "CellCandidate",
+    "CoordinateTable",
     "DataRef",
+    "DiagnosticsSummary",
     "FitReport",
     "FractionProfile",
     "FractionProfilePoint",
@@ -138,6 +155,7 @@ __all__ = [
     "HistoryNode",
     "Instrument",
     "ExtinctionCandidate",
+    "ExtinctionPrior",
     "ExtinctionScreen",
     "IndexingResult",
     "MultiHistogramRefinement",
@@ -153,7 +171,15 @@ __all__ = [
     "MomentRow",
     "Parameter",
     "ParameterCandidate",
+    "ParameterInterval",
+    "ParameterIntervalPoint",
     "ParameterRow",
+    "ParametricCoefficient",
+    "ParametricEquation",
+    "PeakEquation",
+    "ParametricFormReading",
+    "ParametricFormTest",
+    "ParametricValue",
     "PatternData",
     "PeakList",
     "Phase",
@@ -164,8 +190,10 @@ __all__ = [
     "ProjectFormat",
     "ProjectModel",
     "ProjectDoc",
+    "QPATrajectory",
     "Recipe",
     "RecipeError",
+    "RefinedParametricEquation",
     "Refinement",
     "RefinementCancelled",
     "RefinementPlan",
@@ -189,6 +217,7 @@ __all__ = [
     "build_report",
     "capabilities",
     "diagnose",
+    "diagnostics_summary",
     "format_su",
     "help_for",
     "help_key_for",
@@ -201,6 +230,7 @@ __all__ = [
     "identify_project_format",
     "read_gsas2_instprm",
     "read_gsas_prm",
+    "read_gsas_tof_iparm",
     "read_pattern",
     "read_pdcif",
     "read_fullprof_pcr",
@@ -278,6 +308,27 @@ _TOP_LEVEL_HINTS: dict[str, str] = {
 }
 
 
+def _defined_below(name: str) -> str:
+    """Where a public name the package defines one level down lives, or ``""``.
+
+    A name that exists in an imported submodule but is not exported was
+    answered with the closest *spelling* on the top-level surface:
+    the CIF reader asked for at top level suggested ``MicrostructureTerm`` (issue
+    #1837).  The exact name in the module that defines it is the better
+    answer.  Only modules already imported are read, so this imports nothing.
+    A private module (any ``_`` segment) is never offered as an address.
+    """
+    import sys
+
+    homes = sorted(
+        module.__name__ for module in list(sys.modules.values())
+        if getattr(module, "__name__", "").startswith(__name__ + ".")
+        and not any(part.startswith("_") for part in module.__name__.split("."))
+        and getattr(vars(module).get(name), "__module__", None)
+        == module.__name__)
+    return f"it is not exported at top level; import it from {homes[0]}" if homes else ""
+
+
 def __getattr__(name: str) -> object:
     """PEP 562: a missing top-level name answered with where it actually is.
 
@@ -291,8 +342,8 @@ def __getattr__(name: str) -> object:
     plain ``ImportError``-shaped message untouched.
 
     A submodule that exists but fails to import for its own reason — ``viz``
-    pulls in an optional dependency (``matplotlib``) that a
-    minimal install does not have — raises
+    pulls in ``matplotlib``, which an install made with ``--no-deps`` may not
+    have — raises
     ``AttributeError`` rather than letting the underlying
     ``ModuleNotFoundError`` escape: the two look identical from outside
     (``rietx.viz`` is not there either way), but only ``AttributeError`` is
@@ -319,7 +370,7 @@ def __getattr__(name: str) -> object:
     plain = f"module {__name__!r} has no attribute {name!r}"
     if name.startswith("_"):
         raise AttributeError(plain)
-    extra = _TOP_LEVEL_HINTS.get(name)
+    extra = _TOP_LEVEL_HINTS.get(name) or _defined_below(name)
     if extra:
         raise AttributeError(f"{plain}; {extra}")
     hint = _did_you_mean(name, __all__)

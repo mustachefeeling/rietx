@@ -37,6 +37,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .._about import SERVER_TOKEN, STATE_DIR_ENV, STATE_DIR_NAME
+from ..optimize.least_squares import DEFAULT_SOLVER
 from ..project import Project
 from ..viz.packed import MEDIA_TYPE as PACKED_MEDIA_TYPE
 from ..viz.packed import Packed
@@ -50,6 +51,24 @@ DEFAULT_PORT = 8731
 #: the package never needs node.  Until then the placeholder page below explains
 #: itself and the API is fully usable without it.
 STATIC_DIR = Path(__file__).parent / "static"
+#: The paths that serve the rebuilt GUI's page (WP-2215); ``rietx gui --new``
+#: opens the first. Both pages talk to the same routes, so a project open in
+#: one is the project in the other.
+NEXT_PAGES = ("/next", "/next/")
+
+
+def _page_file(path: str) -> Path | None:
+    """The built page a request path names, or ``None`` when it names none.
+
+    ``/`` is today's GUI; :data:`NEXT_PAGES` the rebuilt one (WP-2214,
+    WP-2215), a second page of the same build over the same session, until it
+    replaces ``index.html``.
+    """
+    if path in ("/", "/index.html"):
+        return STATIC_DIR / "index.html"
+    if path in NEXT_PAGES:
+        return STATIC_DIR / "next.html"
+    return None
 
 _ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
 
@@ -147,7 +166,14 @@ def _compare(s: GuiSession, q: dict, _body: dict) -> dict:
     return s.history_compare(ids)
 
 
-def _structure3d(s: GuiSession, q: dict, _body: dict) -> dict:
+def _history_curves(s: GuiSession, q: dict, _body: dict) -> Packed:
+    node = q.get("node", [""])[0]
+    if not node:
+        raise GuiError("curves needs ?node=<node>", where=["node"])
+    return s.history_curves(node)
+
+
+def _structure3d(s: GuiSession, q: dict, body: dict | None) -> dict:
     """Geometry for one phase.  The knobs are *drawing* thresholds, not physics,
     which is why they ride here rather than in a settings document: the
     probability level an ellipsoid is drawn at, the radius-sum slack a bond is
@@ -159,7 +185,9 @@ def _structure3d(s: GuiSession, q: dict, _body: dict) -> dict:
                          bond_tolerance=_query_float(q, "bond_tolerance"),
                          disorder=(q.get("disorder") or ["all"])[0],
                          centres=_query_list(q, "centres"),
-                         ligands=_query_list(q, "ligands"))
+                         ligands=_query_list(q, "ligands"),
+                         # a POST carries unapplied values to draw (WP-2218)
+                         body=body if isinstance(body, dict) and body else None)
 
 
 def _query_list(q: dict, name: str) -> list[str] | None:
@@ -180,6 +208,12 @@ def _series_index(q: dict, what: str) -> int:
 
 
 def _series_curves(s: GuiSession, q: dict, _body: dict) -> Packed:
+    # ``pattern`` is the place in a list (``of``: the run's or the staged
+    # one), served before, during and after a run; ``index`` is the entry's
+    # position in the last run's record, which today's Series panel reads
+    if q.get("pattern") and q["pattern"][0] != "":
+        of = (q.get("of") or ["run"])[0]
+        return s.series_pattern_curves(_query_int(q, "pattern", 0), of)
     return s.series_curves(_series_index(q, "curves"))
 
 
@@ -213,7 +247,14 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/project"): lambda s, q, b: s.project_doc(),
     ("POST", "/api/project"): lambda s, q, b: s.project_patch(b),
     ("POST", "/api/project/save"): lambda s, q, b: s.project_save(),
+    # the File menu (WP-2133): each acts on the project's folder
+    ("POST", "/api/project/copy"): lambda s, q, b: s.project_copy(b),
+    ("POST", "/api/project/rename"): lambda s, q, b: s.project_rename(b),
+    ("POST", "/api/project/move"): lambda s, q, b: s.project_move(b),
+    ("POST", "/api/project/close"): lambda s, q, b: s.project_close(),
     ("GET", "/api/recent"): lambda s, q, b: {"recent": s.recent()},
+    ("POST", "/api/recent/remove"): lambda s, q, b: s.recent_remove(b),
+    ("POST", "/api/recent/clear"): lambda s, q, b: s.recent_clear(),
     # the "Open…" browser's own listing (WP-1205): read-only, confined to the
     # home directory and the process's cwd — see GuiSession.fs
     ("GET", "/api/fs"): lambda s, q, b: s.fs((q.get("path") or [None])[0]),
@@ -226,6 +267,10 @@ ROUTES: dict[tuple[str, str], Any] = {
     # *person's* rather than a project's (WP-1044)
     ("GET", "/api/settings"): lambda s, q, b: s.settings(),
     ("POST", "/api/settings"): lambda s, q, b: s.settings_patch(b),
+    # the open project's recovery copy of unapplied edits (WP-2209), in the
+    # state directory beside the settings and, like them, not behind the 409
+    ("GET", "/api/recovery"): lambda s, q, b: s.recovery(),
+    ("PUT", "/api/recovery"): lambda s, q, b: s.recovery_put(b),
 
     ("GET", "/api/params"): lambda s, q, b: s.params(),
     ("PATCH", "/api/params"): lambda s, q, b: s.params_patch(b),
@@ -235,6 +280,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/plan/resolve"): lambda s, q, b: s.plan_resolve(),
     ("GET", "/api/structure"): lambda s, q, b: s.structure(),
     ("GET", "/api/structure3d"): _structure3d,
+    ("POST", "/api/structure3d"): _structure3d,
     ("PATCH", "/api/structure"): lambda s, q, b: s.structure_patch(b),
     ("POST", "/api/structure/aniso"): lambda s, q, b: s.structure_aniso(b),
     # a typed coordinate, projected onto the site's DOFs (WP-1215) — a
@@ -264,6 +310,10 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/result"): lambda s, q, b: s.result(),
     # every channel once, as float64 arrays rather than JSON (WP-1461, D4)
     ("GET", "/api/result/curves"): lambda s, q, b: s.result_curves(),
+    # the curves at values nobody has applied, writing nothing (WP-2125)
+    ("POST", "/api/preview"): lambda s, q, b: s.preview(b),
+    # the background curve and its band from the fit's covariance (WP-2129)
+    ("GET", "/api/background"): lambda s, q, b: s.background(_query_list(q, "hold")),
     ("GET", "/api/report"): _report,
     ("POST", "/api/report/apply"): lambda s, q, b: s.report_apply(b),
 
@@ -277,6 +327,8 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/peaks/move"): lambda s, q, b: s.peaks_move(b),
     ("POST", "/api/peaks/flag"): lambda s, q, b: s.peaks_flag(b),
     ("POST", "/api/peaks/refit"): lambda s, q, b: s.peaks_refit(b),
+    ("POST", "/api/peaks/undo"): lambda s, q, b: s.peaks_undo(b),
+    ("POST", "/api/peaks/redo"): lambda s, q, b: s.peaks_redo(b),
     # /api/index rides the one run state machine: same worker, same 409
     ("POST", "/api/index"): lambda s, q, b: s.run({**b, "kind": "index"}),
     ("GET", "/api/index/result"): lambda s, q, b: s.index_result(),
@@ -301,11 +353,15 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/series/run"): lambda s, q, b: s.run({**b, "kind": "series"}),
     ("GET", "/api/series/result"): lambda s, q, b: s.series_result(),
     ("GET", "/api/series/curves"): _series_curves,
+    # every member on one grid, for the Map graph, before a run too (WP-2243)
+    ("GET", "/api/series/map"): lambda s, q, b: s.series_map(),
     ("GET", "/api/series/history"): _series_history,
 
     ("GET", "/api/history"): lambda s, q, b: s.history(),
     ("GET", "/api/history/diff"): _diff,
     ("GET", "/api/history/compare"): _compare,
+    # one node's curve through replay, for the History tab's Compare (WP-2211)
+    ("GET", "/api/history/curves"): _history_curves,
     ("POST", "/api/history/checkout"): lambda s, q, b: s.history_checkout(b),
     ("POST", "/api/history/branch"): lambda s, q, b: s.history_branch(b),
     ("POST", "/api/history/tag"): lambda s, q, b: s.history_tag(b),
@@ -508,10 +564,10 @@ def _handler(session: GuiSession, holder: dict):
 
         # -- static --------------------------------------------------
         def _static(self, path: str) -> None:
-            index = STATIC_DIR / "index.html"
-            if path in ("/", "/index.html"):
-                if index.is_file():
-                    self._send(index.read_bytes(), "text/html; charset=utf-8")
+            page = _page_file(path)
+            if page is not None:
+                if page.is_file():
+                    self._send(page.read_bytes(), "text/html; charset=utf-8")
                 else:
                     self._send(_PLACEHOLDER.encode("utf-8"),
                                "text/html; charset=utf-8")
@@ -533,6 +589,11 @@ def _handler(session: GuiSession, holder: dict):
             if query.get("poll"):
                 self._json(session.events_since(since))
                 return
+            # a reconnecting EventSource re-opens the URL it was first given and
+            # says how far it read in this header, the SSE spec's resume cursor
+            last = self.headers.get("Last-Event-ID", "")
+            if last.isascii() and last.isdigit():  # "²" is a digit int() refuses
+                since = session.resume_at(since, int(last))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -612,7 +673,8 @@ def build_server(session: GuiSession, *, port: int = DEFAULT_PORT):
 
 def serve(session: GuiSession, *, port: int = DEFAULT_PORT,
           open_browser: bool = True, machine: bool = False,
-          block: bool = True, scratch_of: str | Path | None = None):
+          block: bool = True, scratch_of: str | Path | None = None,
+          new: bool = False):
     """Serve ``session``; returns the server when ``block=False`` (tests).
 
     ``scratch_of`` is the project a :func:`scratch_copy` was made *from*, when
@@ -620,10 +682,14 @@ def serve(session: GuiSession, *, port: int = DEFAULT_PORT,
     already the boot line's ``project``, and the source is the fact a path
     cannot carry — that whatever happens in here, the directory the person
     named on the command line is not written to.
+
+    ``new`` points the browser and the banner at the rebuilt page, ``/next``
+    (WP-2215); the server serves both pages either way.
     """
     httpd = build_server(session, port=port)
     actual = httpd.server_address[1]
-    url = f"http://127.0.0.1:{actual}/"
+    route = NEXT_PAGES[0] if new else "/"
+    url = f"http://127.0.0.1:{actual}{route}"
     if machine:
         # one line, first, so a supervising process (Tauri) can read the port
         # without parsing prose
@@ -642,7 +708,7 @@ def serve(session: GuiSession, *, port: int = DEFAULT_PORT,
         if scratch_of is not None:
             print(f"  scratch copy — {scratch_of} is not written to",
                   flush=True)
-        if not (STATIC_DIR / "index.html").is_file():
+        if not _page_file(route).is_file():
             print("  frontend: not built — run `npm --prefix gui run build`; "
                   "the HTTP API is live either way", flush=True)
         print("  Ctrl-C to stop", flush=True)
@@ -706,11 +772,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="print one JSON boot line (url, port, project, pid, scratch_of)")
     parser.add_argument("--backend", default="numpy",
                         help="Jacobian backend (see rietx.capabilities())")
-    parser.add_argument("--solver", default="trf")
+    parser.add_argument("--solver", default=DEFAULT_SOLVER)
     parser.add_argument("--scratch", action="store_true",
                         help="open a throwaway copy of the project; the "
                              "directory named on the command line is never "
                              "written to")
+    parser.add_argument("--new", action="store_true",
+                        help="open the rebuilt GUI, served at /next beside "
+                             "today's page until it replaces it")
     parser.add_argument("--state-dir", default=None, metavar="PATH",
                         help="where the recent list and the theme are kept "
                              f"(default: ${STATE_DIR_ENV}, else "
@@ -737,15 +806,19 @@ def main(argv: list[str] | None = None) -> int:
         try:
             project = Project.open(source, backend=args.backend,
                                    solver=args.solver)
-        except (FileNotFoundError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             # the refusal messages name seven different remedies; printing the
             # one that applies is the whole value of them
             print(f"rietx gui: {exc}")
             return 2
     session = GuiSession(project, backend=args.backend, solver=args.solver,
                          state_dir=args.state_dir)
+    if project is None:
+        # no project named: return to the last one, as VS Code and JetBrains
+        # do, and start on the start screen when there is none (WP-2131)
+        session.reopen_last()
     serve(session, port=args.port, open_browser=args.open_browser,
-          machine=args.machine, scratch_of=scratch_of)
+          machine=args.machine, scratch_of=scratch_of, new=args.new)
     return 0
 
 

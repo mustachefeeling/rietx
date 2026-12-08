@@ -55,6 +55,7 @@ def analyse_moments(model, values, structure=None, *,
                     correlations: list | None = None,
                     flat_axes: dict[str, list[float]] | None = None,
                     turned: list[str] | None = None,
+                    covariance: tuple | None = None,
                     ) -> list[MomentEvidence]:
     """One row per magnetic site of the compiled model, or an empty list.
 
@@ -95,6 +96,14 @@ def analyse_moments(model, values, structure=None, *,
     says the moment was turned only where the fit says it turned it.
     ``None`` reads as "no such site", the state of every result stored
     before the fields.
+
+    ``covariance`` is the live covariance of the fit that produced the
+    result, :attr:`~rietx.Refinement._answer_covariance`'s tuple, or
+    ``None``.  A pair whose moduli lie on a direction the solve discarded has
+    no esd on either (WP-2219), and only that covariance can say whether
+    their quadrature sum is determined (WP-2230,
+    :func:`_estimable_pair_esd`).  It is never serialized, so a result read
+    back without its fit folds such a pair into nothing, as before.
     """
     if model is None:
         return []
@@ -116,12 +125,46 @@ def analyse_moments(model, values, structure=None, *,
                             flat_axes or {}, set(turned or ())))
     if correlations:
         out = _pair_degenerate_moments(
-            out, correlations, {r.path: float(values[r.path]) for r in out})
+            out, correlations, {r.path: float(values[r.path]) for r in out},
+            covariance=covariance)
     return out
 
 
+def _estimable_pair_esd(covariance, path_a: str, path_b: str,
+                        d_a: float, d_b: float) -> float | None:
+    """σ of √(d_a² + d_b²) through the live covariance, when the data
+    determine it, else ``None`` (WP-2230).
+
+    Used where a modulus has no esd because a discarded direction touched
+    it.  The gradient g = (d_a, d_b)/m is asked
+    :meth:`~rietx.params.vector.ParameterTable.unmeasured_functions`: on the
+    powder-degenerate pair the discarded direction is the tangent
+    (d_b, −d_a), g is orthogonal to it, and gᵀ·Cov·g through the
+    pseudo-inverse is the esd a fit on the sum alone would give (Searle
+    1971, p. 169).  ``None`` when the tuple carries no discarded subspace or
+    no correlation, or when the sum is not estimable.
+    """
+    _result, table, theta, stderr_internal, correlation, discarded = covariance
+    if stderr_internal is None or correlation is None or discarded is None:
+        return None
+    m = math.hypot(d_a, d_b)
+    paths = [path_a, path_b]
+    if m <= 0.0 or any(p not in table._paths for p in paths):
+        return None
+    g = np.array([[d_a / m, d_b / m]])
+    rows = [table._paths[p] for p in paths]
+    if table.unmeasured_functions(theta, stderr_internal, rows, g,
+                                  correlation=correlation, discarded=discarded)[0]:
+        return None
+    cov = table.physical_covariance(theta, stderr_internal, correlation, paths,
+                                    discarded=discarded)
+    return math.sqrt(max(float(g[0] @ cov @ g[0]), 0.0))
+
+
 def _pair_degenerate_moments(rows: list[MomentEvidence], correlations: list,
-                             signed: dict[str, float]) -> list[MomentEvidence]:
+                             signed: dict[str, float], *,
+                             covariance: tuple | None = None
+                             ) -> list[MomentEvidence]:
     """Q5: fold a powder-degenerate pair into one measured number.
 
     ``isotropy.analyse`` computes, pre-fit, how many of a candidate's free
@@ -150,6 +193,10 @@ def _pair_degenerate_moments(rows: list[MomentEvidence], correlations: list,
     flipped that cross term and reported √2·σ for a sum the data determines
     well (review of #433, finding 4).  Required rather than defaulted, so no
     caller can reach the unsigned form by leaving it out.
+
+    A row with no esd (its modulus on a discarded direction, WP-2219) folds
+    only through ``covariance`` (:func:`_estimable_pair_esd`), and only when
+    the sum is estimable; the two rows keep their absent esds.
     """
     by_path = {r.path: i for i, r in enumerate(rows) if r.path}
     claimed: set[str] = set()
@@ -164,19 +211,23 @@ def _pair_degenerate_moments(rows: list[MomentEvidence], correlations: list,
             continue
         ia, ib = by_path[c.path_a], by_path[c.path_b]
         a, b = updated[ia], updated[ib]
-        if a.magnitude_esd is None or b.magnitude_esd is None:
-            continue
         d_a, d_b = signed[a.path], signed[b.path]
         m = math.sqrt(d_a ** 2 + d_b ** 2)
         if m <= 0.0:
             continue
-        # rho belongs to (path_a, path_b); the rows are in that order here
-        cov_ab = c.rho * a.magnitude_esd * b.magnitude_esd
-        g_a, g_b = d_a / m, d_b / m
-        var_m = (g_a ** 2 * a.magnitude_esd ** 2
-                 + g_b ** 2 * b.magnitude_esd ** 2
-                 + 2.0 * g_a * g_b * cov_ab)
-        esd_m = math.sqrt(max(var_m, 0.0))
+        if a.magnitude_esd is None or b.magnitude_esd is None:
+            esd_m = (None if covariance is None else
+                     _estimable_pair_esd(covariance, a.path, b.path, d_a, d_b))
+            if esd_m is None:
+                continue
+        else:
+            # rho belongs to (path_a, path_b); the rows are in that order here
+            cov_ab = c.rho * a.magnitude_esd * b.magnitude_esd
+            g_a, g_b = d_a / m, d_b / m
+            var_m = (g_a ** 2 * a.magnitude_esd ** 2
+                     + g_b ** 2 * b.magnitude_esd ** 2
+                     + 2.0 * g_a * g_b * cov_ab)
+            esd_m = math.sqrt(max(var_m, 0.0))
         note = (f"not separately determined: this modulus and {b.atom}'s "
                 f"({b.path}) are correlated at rho={c.rho:.3f} — the powder "
                 f"measures their quadrature sum, sqrt(m_a^2 + m_b^2) = "
@@ -214,12 +265,306 @@ def moment_pair_diagnostics(rows: list[MomentEvidence]) -> list[Diagnostic]:
         out.append(Diagnostic(
             level="info", code="MOMENT_PAIR_DEGENERATE",
             message=(f"{r.path} and {other} are a powder-degenerate moment "
-                     f"pair: the fit determines their quadrature sum, "
+                     f"pair. Only their quadrature sum is determined: "
                      f"sqrt(m_a^2 + m_b^2) = {r.paired_magnitude:.3f} +/- "
-                     f"{r.paired_magnitude_esd:.3f}, and not each modulus "
-                     f"separately"),
+                     f"{r.paired_magnitude_esd:.3f}."),
             where=[r.path, other], value=r.paired_magnitude))
     return out
+
+
+#: Why an interval side has no end, in the words the finding prints
+#: (:data:`~rietx.schemas.interval.IntervalStop`).
+_STOP_WORDS = {
+    "period": "still inside the threshold half a turn away, so not determined",
+    "refits": "its refit budget ran out",
+    "error": "a refit failed",
+}
+
+
+def flagged_moduli(paths) -> list[str]:
+    """The modulus of each site with an angle among ``paths``, in their order.
+
+    A moment block's DOFs are ``…moment.dof0`` (the modulus) and
+    ``…moment.dof1``/``dof2`` (the angles).  The one list the stationary
+    finding and :func:`~rietx.strategy.parameter_interval.attach_stationary_intervals`
+    read, so the moduli profiled are the moduli quoted (WP-2060).
+    """
+    return list(dict.fromkeys(_modulus_of(p) for p in paths))
+
+
+def _modulus_of(path: str) -> str:
+    """The modulus DOF of the moment block ``path`` belongs to."""
+    return path.rsplit(".dof", 1)[0] + ".dof0"
+
+
+def _missing_ends(interval) -> list[str]:
+    """Each side of ``interval`` with no end, in the words the finding prints."""
+    return [f"no {side} end ({_STOP_WORDS.get(stop, stop)})"
+            for side, end, stop in (
+                ("lower", interval.lower, interval.lower_stop),
+                ("upper", interval.upper, interval.upper_stop)) if end is None]
+
+
+def modulus_profile_withheld(interval) -> bool:
+    """Whether a flagged site's modulus profile is withheld (WP-2060).
+
+    Ruled by Mike on #1075 (2026-11-04, condition 2): a profile that found the
+    data χ² below the fit is still quoted, unless the drop reaches the
+    interval's own cut, ``delta_chi2_cut``.  Then the fit is not at its
+    minimum, and an interval measured from it is not the modulus's
+    uncertainty.  A drop under the cut changed little: such intervals covered
+    the truth on 31 of 32 two-site fits.  Withheld, the reader gets the lowest
+    point and the pointer to refit, never the esd (the 2026-11-05 amendment:
+    near zero that esd covered 3 of 20).  A test of the magnetic path, never of
+    :func:`~rietx.strategy.parameter_interval.profile_interval`, which every
+    fit shares (condition 4).
+    """
+    return interval.chi2_fit - interval.chi2_lowest >= interval.delta_chi2_cut
+
+
+def _lowest_point(interval):
+    """The probe that reached ``interval.chi2_lowest``."""
+    return min((p for p in interval.points if p.chi2 is not None),
+               key=lambda p: p.chi2)
+
+
+def _modulus_line(path: str, row, withheld) -> str | None:
+    """A flagged site's modulus in the finding, or ``None`` without a profile.
+
+    Quoted by its interval, withheld with the pointer to refit, and never by
+    its esd, which assumes the angles sit on the direction (WP-2060).
+    """
+    if withheld is not None:
+        low = _lowest_point(withheld)
+        return (f" The profile of {path} found the data chi2 "
+                f"{withheld.chi2_fit - withheld.chi2_lowest:.3g} below the fit, at "
+                f"{low.value:.4g} μ_B, a full cut of {withheld.delta_chi2_cut:.3g} or "
+                f"more. The fit did not reach its minimum, so no interval is quoted "
+                f"for {path}, and its esd is not its uncertainty either. Refit with "
+                f"it started at {low.value:.4g} μ_B before quoting it.")
+    interval = row.interval if row is not None else None
+    if interval is None:
+        return None
+    level = f"{100 * interval.level:g} %"
+    if interval.lower is None or interval.upper is None:
+        found = [f"its {side} end is {end:.4g} μ_B" for side, end in (
+            ("lower", interval.lower), ("upper", interval.upper)) if end is not None]
+        line = (f" {path} is {row.value:.4g} μ_B. Its {level} profile interval has "
+                f"{' and '.join(_missing_ends(interval))}"
+                + (f", and {found[0]}." if found else "."))
+    else:
+        # to three figures of the interval's width, so its ends read apart
+        width = interval.upper - interval.lower
+        places = max(0, 2 - math.floor(math.log10(width))) if width > 0.0 else 4
+        line = (f" {path} is {row.value:.{places}f} μ_B, with the {level} profile "
+                f"interval {interval.lower:.{places}f} to {interval.upper:.{places}f} μ_B.")
+        # a modulus on 0 (or on a declared limit) is one-sided: that end is
+        # the bound, not a measurement, so the other end reads as a limit
+        bounded = [side for side, stop in (("lower", interval.lower_stop),
+                                           ("upper", interval.upper_stop))
+                   if stop == "bound"]
+        if interval.one_sided and bounded:
+            other = "upper" if bounded[0] == "lower" else "lower"
+            line += (f" Its {bounded[0]} end is a bound, so the interval is "
+                     f"one-sided: quote its {other} end as a limit.")
+    if not interval.fit_is_minimum:
+        line += (f" The profile found the data chi2 "
+                 f"{interval.chi2_fit - interval.chi2_lowest:.3g} below the fit, under "
+                 f"the cut of {interval.delta_chi2_cut:.3g}, so the interval is "
+                 f"measured from the fit.")
+    return line
+
+
+def moment_angle_stationary_diagnostics(stage, parameters=None, *,
+                                        withheld=None) -> list[Diagnostic]:
+    """``MOMENT_ANGLE_STATIONARY`` (info): the moment angles a stage's
+    covariance left out at a direction the symmetry fixes (WP-1929).
+
+    Built from ``stage.moment_angle_tests``, the solve's own record, and never
+    re-derived: the test needs the residual closure and the solve's stop, and
+    the record is what survives the fit.  ``stage`` is the answer-producing
+    stage, whose covariance every reported esd is read off.  Silent where no
+    round passed, including where no test ran.  ``value`` is the passing
+    round's statistic, and ``where`` its angles.
+
+    ``parameters`` is the result's rows.  Each left-out angle is quoted with
+    its distance from the direction, the fitted value against the round's
+    ``stationary_at``, and with its profile interval where its row carries one
+    (``RefinedParameter.interval``, WP-2002): the ends, and whether they
+    include the direction.  An angle with no interval on its row says so,
+    since a joint fit, an internal trial and a cancelled run compute none.
+
+    **Each of these sites' moduli is quoted by its interval** (WP-2060, ruled
+    by Mike on #1075).  Its esd assumes the angles sit on the direction, and
+    the modulus printed is the moment's length at the tilt where the fit
+    stopped, so the finding no longer tells a reader to quote the moment
+    along the direction.  ``withheld`` maps a modulus to the profile
+    :func:`modulus_profile_withheld` held back, which the finding quotes by
+    its lowest point and a pointer to refit, never by the esd.  An angle on a
+    site whose modulus is unsupported (:func:`moment_supported`) is not read
+    as a direction: with no moment, an angle points nowhere the data see.
+    """
+    from ..optimize.least_squares import STATIONARY_ANGLE_LEVEL
+
+    tests = getattr(stage, "moment_angle_tests", None) or []
+    passed = next((t for t in tests if t.zeroed), None)
+    if passed is None:
+        return []
+    withheld = withheld or {}
+    k = len(passed.paths)
+    kept = [p for p in dict.fromkeys(q for t in tests for q in t.paths)
+            if p not in passed.paths]
+    message = (
+        f"{', '.join(passed.paths)} {'sits' if k == 1 else 'sit'} at a "
+        f"direction the site symmetry fixes. Moving {'it' if k == 1 else 'them'} "
+        f"onto that direction, the other parameters refitted, changes the data "
+        f"chi2 by {passed.statistic:.3g} x chi2_red x f^2, within the cut of "
+        f"{passed.cut:.3g} for {k} one-sided "
+        f"{'direction' if k == 1 else 'directions'} at "
+        f"{100 * STATIONARY_ANGLE_LEVEL:g} %. "
+        f"{'Its column' if k == 1 else 'Their columns'} left the covariance, "
+        f"so {'it carries' if k == 1 else 'they carry'} no esd. "
+        f"The values are kept.")
+    rows = {r.path: r for r in (parameters or [])}
+    moduli = [m for m in flagged_moduli(passed.paths) if m in rows or m in withheld]
+    unsupported = {m for m in moduli if m in rows
+                   and moment_supported(abs(rows[m].value), rows[m].stderr) is False}
+    without = []
+    for path in passed.paths:
+        row, at = rows.get(path), passed.stationary_at.get(path)
+        if row is None or at is None:
+            without.append(path)
+            continue
+        distance = row.value - at
+        line = (f" {path} is {_rad(abs(distance))} rad "
+                f"({abs(math.degrees(distance)):.2f} deg) from the direction "
+                f"at {_rad(at)}.")
+        interval = row.interval
+        if interval is None:
+            without.append(path)
+        elif interval.lower is None or interval.upper is None:
+            line += (f" Its {100 * interval.level:g} % profile interval has "
+                     f"{' and '.join(_missing_ends(interval))}.")
+        elif _modulus_of(path) in unsupported:
+            # condition 1: no moment, so no direction to include or exclude
+            line += (f" Its {100 * interval.level:g} % profile interval is "
+                     f"{_rad(interval.lower)} to {_rad(interval.upper)}.")
+        else:
+            inside = interval.lower <= at <= interval.upper
+            line += (f" Its {100 * interval.level:g} % profile interval, "
+                     f"{_rad(interval.lower)} to {_rad(interval.upper)}, "
+                     f"{'includes' if inside else 'excludes'} the direction.")
+        message += line
+    if unsupported:
+        names = ", ".join(m for m in moduli if m in unsupported)
+        message += (f" The data do not support the moment of {names} "
+                    f"(MOMENT_UNSUPPORTED), so its angles give no direction.")
+    # the moduli beside them (WP-2060, ruled by Mike on #1075): their esds
+    # are read with these angle columns out, so they hold only if the angles
+    # sit on the direction, and a weak one covered 0.82 at a nominal 0.95
+    quoted = False
+    unprofiled = []
+    for m in moduli:
+        line = _modulus_line(m, rows.get(m), withheld.get(m))
+        if line is None:
+            if rows[m].stderr is not None:
+                unprofiled.append(m)
+                # a tied modulus has no profile of its own: profile_interval
+                # refuses it, so the pointer below would send a reader to a
+                # call that raises
+                if rows[m].vary:
+                    without.append(m)
+            continue
+        quoted = quoted or m not in withheld
+        message += line
+    if quoted:
+        message += (" A modulus keeps its esd, which assumes the angles sit on "
+                    "the direction. Its interval does not assume it.")
+    if unprofiled:
+        message += (f" The esd of {', '.join(unprofiled)} assumes the angles sit "
+                    f"on the direction.")
+    if without:
+        message += (f" No profile interval was computed for "
+                    f"{', '.join(without)}. On a single fit, "
+                    f"Refinement.profile_interval(data, path) computes one.")
+    if kept:
+        message += (f" Tested and kept with an esd, as determined: "
+                    f"{', '.join(kept)}.")
+    return [Diagnostic(
+        level="info", code="MOMENT_ANGLE_STATIONARY", where=list(passed.paths),
+        value=passed.statistic, message=message,
+        suggestion=("Quote each of these angles by its profile interval "
+                    "(RefinedParameter.interval), not by an esd. Where the "
+                    "interval includes the symmetry direction, the data cannot "
+                    "tell the moment from one along it. One angle tested alone "
+                    "nearly always lands here, because it passed the test below "
+                    "the interval's cut. Where an interval excludes the "
+                    "direction, the data measure that tilt, so quote the angle "
+                    "with its interval. Quote each of these sites' moduli by "
+                    "its interval too, not by its esd. Where the message "
+                    "withholds a modulus's interval, refit from the value it "
+                    "gives before quoting the modulus. A modulus with no "
+                    "interval on a single fit gets one from "
+                    "Refinement.profile_interval(data, path)."))]
+
+
+def moment_supported(modulus: float, sigma: float | None) -> bool | None:
+    """Whether the data support a moment of this modulus (WP-1327).
+
+    ``False`` at :data:`~rietx.schemas.structure.MOMENT_FLOOR_MU_B` or under
+    :data:`~rietx.report.schemas.MOMENT_SUPPORT_SIGMA` times the esd, ``None``
+    without an esd.  The one authority for
+    :attr:`~rietx.report.schemas.MomentEvidence.supported` and for
+    ``MOMENT_UNSUPPORTED`` (WP-2060), so the report and the result cannot
+    disagree about a site.
+    """
+    if sigma is None:
+        return None
+    return not (modulus <= MOMENT_FLOOR_MU_B or modulus <= MOMENT_SUPPORT_SIGMA * sigma)
+
+
+def moment_unsupported_diagnostics(parameters) -> list[Diagnostic]:
+    """``MOMENT_UNSUPPORTED`` (warning): the moduli the data do not support (WP-2060).
+
+    The same verdict as the FitReport's moment rows (:func:`moment_supported`),
+    on the result, where a caller reading only ``result.diagnostics`` sees it.
+    The magnetic intensity goes as m², so the modulus's column vanishes at
+    m = 0, and the linearisation an esd rests on fails near it (Hamilton,
+    1965, Acta Cryst. 18, 502): issue #1075 measured value ± 1.96 esd
+    covering a zero moment 74.5 % of the time at a nominal 95 %, and esds of
+    1e4-1e6 μ_B on the fits that ended on m = 0.  ``where`` is the moduli,
+    ``value`` the smallest |m|/esd among them.  Silent where every free
+    modulus is supported, and where none has an esd.
+    """
+    rows = [r for r in parameters
+            if r.path.endswith(".moment.dof0")
+            and moment_supported(abs(r.value), r.stderr) is False]
+    if not rows:
+        return []
+    parts = []
+    for r in rows:
+        modulus = abs(r.value)
+        why = (f"at the floor of {MOMENT_FLOOR_MU_B:g} μ_B" if modulus <= MOMENT_FLOOR_MU_B
+               else f"{modulus / r.stderr:.2g}× its esd")
+        parts.append(f"{r.path} is {r.value:.3g} ± {r.stderr:.3g} μ_B, {why}")
+    return [Diagnostic(
+        level="warning", code="MOMENT_UNSUPPORTED", where=[r.path for r in rows],
+        value=min((abs(r.value) / r.stderr for r in rows if r.stderr > 0.0), default=None),
+        message=(f"{'; '.join(parts)}. The data do not support "
+                 f"{'this moment' if len(rows) == 1 else 'these moments'}: under "
+                 f"{MOMENT_SUPPORT_SIGMA:g} esd or at the floor. The magnetic "
+                 f"intensity goes as m², so where the moment's sign changes no "
+                 f"intensity its column vanishes at m = 0, and near it the esd "
+                 f"is no interval."),
+        suggestion=("Read the moment as unsupported, not as a small moment. For "
+                    "a limit, Refinement.profile_interval(data, path) gives the "
+                    "modulus's likelihood interval, which stays at m ≥ 0 where "
+                    "the data cannot see the moment's sign."))]
+
+
+def _rad(x: float) -> str:
+    """An angle in radians to four decimals, with no negative zero."""
+    return f"{round(x, 4) + 0.0:.4f}"
 
 
 def _row(model, values, ip, j, cp, msites, phase_name, cell, held_set,
@@ -247,11 +592,7 @@ def _row(model, values, ip, j, cp, msites, phase_name, cell, held_set,
     # left the covariance as unmeasured, and in neither case did anything test
     # it — the honest empty state, which a defaulted ``True`` read as an
     # answer (review of #433, finding 5; WP-1076's first shape)
-    supported: bool | None
-    if sigma is None:
-        supported = None
-    else:
-        supported = not (at_floor or modulus <= MOMENT_SUPPORT_SIGMA * sigma)
+    supported = moment_supported(modulus, sigma)
     note = ""
     if supported is None:
         note = ("the modulus has no esd — it was stated and held, or the fit "
@@ -415,9 +756,9 @@ def _sign_split(r: np.ndarray, tt: np.ndarray, rows, pos, fwhm,
     return c_sum, t_sum, c_n, t_n, used
 
 
-#: A magnetic width at or below this (deg 2θ) is on its softplus floor: the
-#: slope there is ≈ the value itself, so a column dropped as gradient-free
-#: with the value this small is the floor's doing and nothing else's.
+#: A magnetic width at or below this (deg 2θ) is on its zero floor, so a
+#: column dropped as gradient-free with the value this small is put down to
+#: the floor.  Before WP-1938 the slope there was ≈ the value itself.
 _MAGNETIC_WIDTH_FLOOR_DEG = 1e-12
 
 
@@ -491,73 +832,62 @@ def _width_support_findings(model, values, esds, free,
                 # need different advice, so each is **checked** before it is
                 # named (WP-1118): the component the term broadens carrying no
                 # intensity (a zero moment zeroes the column at any width),
-                # and the softplus sitting on its floor.  Neither checked
+                # and the width sitting on its floor.  Neither checked
                 # true, the message names no cause rather than guess one
                 if _magnetic_intensity(model, ip, values) <= 0.0:
-                    cause = ("the magnetic component carries no intensity "
-                             "here — every p^2|F_perp|^2 is zero, so the "
-                             "width broadens nothing at any value")
-                    advice = (f"report {path} as not measured; a width needs "
-                              f"a nonzero moment to broaden, so refine the "
-                              f"moment first (plan=\"magnetic_width\")")
+                    cause = ("The magnetic component carries no intensity "
+                             "here, so the width broadens nothing at any "
+                             "value.")
+                    advice = (f"Report {path} as not measured. Refine the "
+                              f"moment first (plan=\"magnetic_width\"), since "
+                              f"a width needs a nonzero moment to broaden.")
                 elif val <= _MAGNETIC_WIDTH_FLOOR_DEG:
-                    cause = ("this softplus term sits on its zero floor, "
-                             "where its slope underflows")
-                    advice = (f"report {path} as not measured; hold it at "
+                    cause = "This term sits on its zero floor."
+                    advice = (f"Report {path} as not measured. Hold it at "
                               f"zero if the partner term carries the "
-                              f"broadening")
+                              f"broadening.")
                 else:
-                    cause = ("the magnetic component carries intensity and "
+                    cause = ("The magnetic component carries intensity and "
                              "the value is off its floor, so the data is "
                              "flat in this direction for a reason this "
-                             "report has not identified")
-                    advice = f"report {path} as not measured"
+                             "report has not identified.")
+                    advice = f"Report {path} as not measured."
                 out.append(Diagnostic(
                     level="info", code="MAGNETIC_WIDTH_UNMEASURED",
                     where=[path], value=None,
                     message=(
                         f"{path} was free and came back at {val:.3g} deg with "
-                        f"**no esd**: its column carried no gradient at the "
-                        f"answer — {cause}. It is **not measured** — not "
-                        f"measured to be zero"),
+                        f"no esd, because its column carried no gradient at "
+                        f"the answer. {cause} The width is not measured, and "
+                        f"that does not make it zero."),
                     suggestion=advice))
                 continue
             if esd <= 0.0 or val >= MOMENT_SUPPORT_SIGMA * esd:
                 continue
             head = (f"{path} refined to {val:.4g} deg with an esd of "
-                    f"{esd:.4g} — {val / esd:.2f}x its own uncertainty, below "
-                    f"the {MOMENT_SUPPORT_SIGMA:g}-sigma bar this package uses "
-                    f"for a moment. **Do not quote it as a magnetic coherence "
-                    f"length.** The term enters the magnetic component alone, "
-                    f"so it is identifiable only where the magnetic/nuclear "
-                    f"intensity ratio differs across reflections: a k != 0 "
-                    f"structure with magnetic-only satellites measures it, a "
-                    f"k = 0 collinear one whose magnetic and nuclear "
-                    f"intensities track each other does not, and a "
-                    f"paramagnetic pattern has no magnetic component at all. ")
+                    f"{esd:.4g}. That is {val / esd:.2f}x its own uncertainty, "
+                    f"below the {MOMENT_SUPPORT_SIGMA:g}-sigma bar this "
+                    f"package uses for a moment. ")
             if path in moved:
                 tail = (
-                    "**But this is not licence to drop the term**: "
                     "MAGNETIC_WIDTH_MOVED_MOMENT fired on it in this same "
-                    "fit, which means releasing it moved the moment by more "
-                    "than the moment's own error bar. Unmeasured here means "
-                    "**correlated with the moment**, not absent — holding it "
-                    "at zero puts the moment back where the off-state stage "
-                    "had it, which is the bias this term exists to remove. "
-                    "Report it as an upper bound (value + esd) and quote the "
-                    "released moment")
+                    "fit: releasing it moved the moment by more than the "
+                    "moment's own error bar. This is not licence to drop the "
+                    "term. Unmeasured here means correlated with the moment, "
+                    "and setting it to zero puts the moment back where the "
+                    "off-state stage had it.")
                 suggestion = (
-                    f"keep {path} free, quote the moment from the stage that "
-                    f"freed it, and report the width as an upper bound; see "
-                    f"MAGNETIC_WIDTH_MOVED_MOMENT for the shift")
+                    f"Keep {path} free, quote the moment from the stage that "
+                    f"freed it, and report the width as an upper bound "
+                    f"(value + esd). See MAGNETIC_WIDTH_MOVED_MOMENT for the "
+                    f"shift.")
             else:
-                tail = ("The measurement this fit made is of the moment; the "
-                        "width is a direction the data is flat in, and the "
-                        "number above is where the solver stopped in it")
+                tail = ("The number above is where the solver stopped in a "
+                        "direction the data is flat in.")
                 suggestion = (
-                    f"hold {path} at zero and quote the moment from that fit, "
+                    f"Hold {path} at zero and quote the moment from that fit, "
                     f"or measure the width on a pattern that carries "
-                    f"magnetic-only reflections")
+                    f"magnetic-only reflections.")
             out.append(Diagnostic(
                 level="info", code="MAGNETIC_WIDTH_UNMEASURED",
                 where=[path], value=float(val / esd),
@@ -588,10 +918,20 @@ def magnetic_width_findings(model, values, *, esds=None, free=(),
     and only the difference is judged: a wrong instrument profile, a wrong
     ``lor_size``, a wrong background and an unmodelled specimen aberration all
     move the two sets together and cancel, and only a *component-specific*
-    width difference survives.  Its noise is estimated from the same channels
-    (the pooled sample s.d. of the weighted residual over the channels read),
-    so a fit whose GoF is 3 is judged against its own scatter and not against
-    an assumed unit variance.
+    width difference survives.  Its noise is the sample s.d. of the weighted
+    residual over the **nuclear-only** channels read, so a fit whose GoF is 3
+    is judged against its own scatter and not against an assumed unit
+    variance.  The magnetic channels are left out of that scatter because the
+    misfit under test lives there: on the synthetic CrSBr arm of
+    ``tests/test_magnetic_width_k_half.py`` a held width put the scatter over
+    all channels read at 2.57 against 0.99 over the nuclear-only ones, so the
+    statistic was divided by its own evidence and stayed at z = 2.99 with the
+    moment 25 % low.  The rule is the F test's: the error variance comes from
+    residuals the tested effect does not enter (Hamilton, W. C. (1965). *Acta
+    Cryst.* 18, 502, eq. (20), where it is the unrestricted model's
+    G₀/(n − m)).  The width terms enter the magnetic component alone, and
+    under the null the two sets differ in nothing component-specific, the
+    assumption the differencing already rests on.
 
     Fires only where **both magnetic width terms are held at zero** — which
     the compiled model states structurally: the second frozen family exists
@@ -634,10 +974,10 @@ def magnetic_width_findings(model, values, *, esds=None, free=(),
             continue
         split_m = t_m / n_tm - c_m / n_cm
         split_n = t_n / n_tn - c_n / n_cn
-        # the pooled scatter of the very channels that were read: the noise
-        # the statistic is compared against is measured, not assumed
+        # the scatter of the nuclear-only channels that were read: measured,
+        # not assumed, and on channels the misfit under test cannot inflate
         chan = np.zeros(len(tt), dtype=bool)
-        for k in (*used_m, *used_n):
+        for k in used_n:
             chan |= np.abs(tt - pos[k]) <= MAGNETIC_WIDTH_TAIL_FWHM * fwhm[k]
         s = float(np.std(r[chan], ddof=1)) if int(chan.sum()) > 2 else 0.0
         noise = s * float(np.sqrt(1.0 / n_tm + 1.0 / n_cm
@@ -658,31 +998,19 @@ def magnetic_width_findings(model, values, *, esds=None, free=(),
                    f"phases.{ip}.magnetic_lor_strain"],
             value=float(z),
             message=(
-                f"the magnetic reflections of phase {ip} are fitted by "
-                f"peaks that are too **narrow**, and the moment has paid for "
-                f"it. "
+                f"The magnetic reflections of phase {ip} are fitted by "
+                f"peaks that are too narrow, so the refined moment is biased "
+                f"low. "
                 f"The weighted residual under {names}{more} is negative at "
                 f"the centre and positive in both tails "
                 f"(centre-vs-tails split {split_m:+.3f}), while the same "
                 f"statistic at this phase's {len(used_n)} nuclear-only "
-                f"reflection(s) is {split_n:+.3f} — a difference of "
-                f"{z:.1f}x its own noise. Only a width that belongs to the "
-                f"magnetic component alone survives that subtraction: a wrong "
-                f"instrument profile, a wrong lor_size or a wrong background "
-                f"moves both sets together. Because p^2|F_perp|^2 goes as "
-                f"m^2, the only way a too-narrow calculated peak matches a "
-                f"broad observed one's height is by taking the moment DOWN, "
-                f"so the refined moment is biased **low** here. Free "
-                f"phases.{ip}.magnetic_lor_size (and its strain partner if "
-                f"the excess grows with angle) after the moment has "
-                f"converged, so the moment enters the width stage at its own "
-                f"answer rather than cold"),
+                f"reflection(s) is {split_n:+.3f}. The difference is "
+                f"{z:.1f}x its noise, measured as the residual's scatter at "
+                f"the nuclear-only reflections."),
             suggestion=(
-                f"fit(data, plan=\"magnetic_width\") — the three-step order "
-                f"(moment, then phases.{ip}.magnetic_lor_size seeded off its "
-                f"softplus floor beside the converged moment, then both to the "
-                f"final tolerance). A "
-                f"single stage freeing the width beside the moment is "
-                f"reported as STAGE_FREES_MAGNETIC_WIDTH_WITH_MOMENT"),
+                f"Run fit(data, plan=\"magnetic_width\"). It frees "
+                f"phases.{ip}.magnetic_lor_size from its zero floor after the "
+                f"moment has converged."),
         ))
     return out

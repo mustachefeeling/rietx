@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -59,7 +60,6 @@ from rietx.report.schemas import (
 from rietx.schemas.common import Parameter
 from rietx.schemas.structure import Moment, Phase
 from rietx.strategy.staged import (
-    MAGNETIC_WIDTH_SEED_DEG,
     MAGNETIC_WIDTH_STAGE_PATHS,
     PLAN_INFO,
     PLAN_PRESETS,
@@ -76,7 +76,8 @@ def numpy_path():
 
     A bit-identity claim is the numpy path's (root ``CLAUDE.md``, compiled
     tier rule 3); under the kernels an ``exp`` bounds it at 1e-13 relative,
-    and which side a process runs is set by the machine's numba, so a test
+    and which ``exp`` a kernel calls, the machine's C library or SLEEF's
+    (the FCJ kernels on x86-64), moves the last bit, so a test
     that inherits it passes on one CI row and fails on the next
     (``tests/CLAUDE.md`` § Quoting numbers).
     """
@@ -103,7 +104,7 @@ def _mnf2(*, size=0.0, strain=0.0, moment=(0.0, 0.0, 4.6), magnetic=True):
     return ph
 
 
-def _state(ph, *, moving=None, step=0.02, lo=8.0, hi=140.0):
+def _state(ph, *, moving=None, step=0.02, lo=8.0, hi=140.0, window_area_tol=None):
     st = rx.Structure(phases=[ph])
     ins = rx.Instrument.constant_wavelength_neutron(LAMBDA_CW)
     ins.profile.u.value, ins.profile.w.value = 0.05, 0.02
@@ -112,7 +113,8 @@ def _state(ph, *, moving=None, step=0.02, lo=8.0, hi=140.0):
     pat = rx.PatternData(two_theta=tt.tolist(),
                          intensity=np.ones_like(tt).tolist())
     model = compile_model(st, ins, pat, mode="rietveld",
-                          moving_paths=None if moving is None else set(moving))
+                          moving_paths=None if moving is None else set(moving),
+                          window_area_tol=window_area_tol)
     table = ParameterTable(st, ins)
     return model, table, table.decode(table.x0())
 
@@ -124,7 +126,7 @@ def test_both_terms_default_to_exactly_off():
     assert ph.magnetic_lor_size.value == 0.0
     assert ph.magnetic_lor_strain.value == 0.0
     for p in (ph.magnetic_lor_size, ph.magnetic_lor_strain):
-        assert p.min == 0.0 and p.transform == "softplus"
+        assert p.min == 0.0
         assert p.unit == "deg" and not p.vary
 
 
@@ -249,9 +251,24 @@ def test_naming_a_width_in_moving_paths_builds_the_family_from_zero():
     assert model.mag_split(0) and cp.batch_mag is not None
     wide = cp.win_mag[0, :, 1] - cp.win_mag[0, :, 0]
     narrow = cp.win[0, :, 1] - cp.win[0, :, 0]
-    live = narrow > 0
+    # the rows the family covers: (2 0 0) and (0 0 2) are forbidden by the
+    # magnetic group and carry no magnetic window at all
+    live = (narrow > 0) & cp.mag_rows
+    assert live.sum() == (narrow > 0).sum() - 2
     assert np.all(wide[live] > narrow[live]), "the family was sized at zero"
     assert MAGNETIC_SIZING_FLOOR > 0.0
+
+
+@pytest.mark.parametrize("size", [0.05, SIZE])
+def test_magnetic_width_pattern_does_not_depend_on_the_free_set(size):
+    """#774, magnetic twin: a width below ``MAGNETIC_SIZING_FLOOR`` (0.1) is
+    floored by value, so freeing it does not change the windows or the
+    pattern; above the floor (SIZE) nothing moved either way."""
+    y = []
+    for moving in (["phases.0.scale"], ["phases.0.magnetic_lor_size"]):
+        model, _t, v = _state(_mnf2(size=size), moving=moving)
+        y.append(np.asarray(model.evaluate(v), dtype=np.float64))
+    assert np.max(np.abs(y[0] - y[1])) <= 1e-12 * np.max(y[0])
 
 
 def test_a_nonzero_value_builds_the_family_even_with_no_claim():
@@ -404,10 +421,12 @@ def test_the_scalar_and_batched_draws_agree_on_the_split_path(kernels):
     builder to the bit, the compiled one to 1e-13 relative, the bar an ``exp``
     in the kernel sets (root ``CLAUDE.md``, compiled tier rule 3).  Inherited,
     this was bit-identity under the kernels and failed on the CI rows whose
-    numba rounds one ``exp`` differently (1.24e-16 relative, Linux x86_64).
+    C library rounds one ``exp`` differently (1.24e-16 relative, Linux x86_64).
+    From ``rietx-kernels`` 1.2.0 the FCJ kernels' SLEEF ``exp`` does so on x86-64.
     """
     if kernels and not compiled.available():
-        pytest.skip("this build has no numba; the compiled tier cannot run")
+        pytest.skip("the rietx-kernels wheel did not load here: "
+                    f"{compiled.unavailable()}")
     was = compiled.set_enabled(kernels)
     try:
         model, _t, v = _state(_mnf2(size=SIZE), moving=None)
@@ -534,18 +553,20 @@ def test_an_intensity_model_force_fixes_the_width(mode):
 
 @pytest.mark.parametrize("mode", ["lebail", "pawley"])
 def test_an_intensity_model_never_seeds_a_width_it_force_fixes(mode):
-    """Round 2, item 1: the preset's step 2 seeds both widths, and the stage
-    runner used to seed ``freed`` *before* dropping the paths the mode
-    force-fixes — so a Le Bail or Pawley run of ``plan="magnetic_width"``
-    left both at ``MAGNETIC_WIDTH_SEED_DEG``, unrefined, and the next
-    Rietveld fit's "widths held at zero" step drew them split at 0.05°."""
+    """Round 2, item 1: the stage runner used to seed ``freed`` *before*
+    dropping the paths the mode force-fixes.  The preset's step 2 then seeded
+    both widths to 0.05° under Le Bail or Pawley, unrefined, and the next
+    Rietveld fit's "widths held at zero" step drew them split at 0.05°.  The
+    preset seeds nothing since WP-1938, so a stage carrying the old seed is
+    what still reaches the runner's order."""
     ph = _mnf2()
     ph.scale.value = 0.02
     ins = rx.Instrument.constant_wavelength_neutron(LAMBDA_CW)
     ins.profile.u.value, ins.profile.w.value = 0.05, 0.03
     data = _neutron_data(ph, ins)
     ref = rx.Refinement(rx.Structure(phases=[_mnf2()]), ins.model_copy(deep=True))
-    res = ref.fit(data, mode=mode, plan=PLAN_PRESETS["magnetic_width"]())
+    res = ref.fit(data, mode=mode, plan=rx.RefinementPlan(stages=[rx.Stage(
+        "magnetic_width", list(MAGNETIC_WIDTH_STAGE_PATHS[1]), seed=0.05)]))
     out = ref.structure.phases[0]
     assert (out.magnetic_lor_size.value, out.magnetic_lor_strain.value) == (
         0.0, 0.0)
@@ -597,16 +618,16 @@ def test_the_preset_is_the_three_step_order():
     assert plan.stages[0].turn_on == list(MAGNETIC_WIDTH_STAGE_PATHS[0])
     # step 1: the moment, with the widths absent from the free list
     assert not any("magnetic_lor" in g for g in plan.stages[0].turn_on)
-    assert plan.stages[0].seed == 0.0
-    # step 2: **both** widths, seeded off the softplus floor.  Both, because
+    # step 2: **both** widths, freed from their zero floor.  Both, because
     # which of the two carries the effect is a property of the dataset, so a
     # size-only step would be blind to an excess that grows with angle.
     assert plan.stages[1].turn_on == ["phases.*.magnetic_lor_size",
                                       "phases.*.magnetic_lor_strain"]
-    assert plan.stages[1].seed == MAGNETIC_WIDTH_SEED_DEG > 0.0
     # step 3: both
     assert any("moment.dof" in g for g in plan.stages[2].turn_on)
     assert any("magnetic_lor" in g for g in plan.stages[2].turn_on)
+    # no step seeds (WP-1938): a width's column at 0 is its physical one
+    assert [s.seed for s in plan.stages] == [0.0, 0.0, 0.0]
 
 
 #: Issue #609: the preset's texts said step 2 holds the moment.  Staging is
@@ -821,7 +842,7 @@ def test_the_diagnostic_fires_on_a_planted_width_and_not_without_one():
             if d.code == "MAGNETIC_WIDTH_UNMODELLED"]
     assert len(hits) == 1, [d.code for d in magnetic_width_findings(narrow, vn)]
     assert hits[0].value > MAGNETIC_WIDTH_SIGMA
-    assert "biased **low**" in hits[0].message
+    assert "too narrow" in hits[0].message
     assert "magnetic_lor_size" in hits[0].where[0]
     assert not _HOLD_CLAIM.search(hits[0].message + hits[0].suggestion)  # #609
 
@@ -830,6 +851,62 @@ def test_the_diagnostic_fires_on_a_planted_width_and_not_without_one():
     narrow.sigma[:] = np.sqrt(np.maximum(y_narrow, 1.0))
     assert not [d for d in magnetic_width_findings(narrow, vn)
                 if d.code == "MAGNETIC_WIDTH_UNMODELLED"]
+
+
+def test_the_width_noise_is_the_nuclear_only_scatter(monkeypatch):
+    """The statistic's noise is the weighted residual's s.d. over the
+    nuclear-only channels read, so a misfit on the magnetic channels cannot
+    inflate it (#943: pooled over every channel read it was 2.57 against
+    0.99, and z sat at 2.99 with the moment 25 % low).
+
+    Pinned on a planted residual, with σ = 1 so r is what is planted: unit
+    noise everywhere, plus A times a centre-negative, tails-positive shape on
+    the magnetic-only channels alone.  z is then (split_m − split_n) over the
+    nuclear-only s.d. times √(Σ 1/n), written out below from the package's
+    own split, and it is **linear in A** with the noise unchanged.  Under the
+    pooled scatter it was neither: the shape entered the denominator too.
+    """
+    import rietx.report.magnetic as rm
+    from rietx.report.schemas import MAGNETIC_WIDTH_TAIL_FWHM, VALIDITY_RADIUS_FWHM
+
+    monkeypatch.setattr(rm, "MAGNETIC_WIDTH_SIGMA", -np.inf)   # read every z
+    model, _t, v = _state(_mnf2(), moving=None)
+    tt = np.asarray(model.tt, dtype=np.float64)
+    y0 = np.asarray(model.evaluate(v), dtype=np.float64)
+    (_ip, mag, nuc, pos, fwhm), = _classified_reflections(model, v)
+    *_, used_m = rm._sign_split(np.zeros_like(tt), tt, mag, pos, fwhm, pos[nuc])
+    *_, used_n = rm._sign_split(np.zeros_like(tt), tt, nuc, pos, fwhm, pos[mag])
+    assert len(used_m) >= 2 and used_n
+    nuc_chan = np.zeros(len(tt), dtype=bool)
+    for k in used_n:
+        nuc_chan |= np.abs(tt - pos[k]) <= MAGNETIC_WIDTH_TAIL_FWHM * fwhm[k]
+    shape = np.zeros(len(tt))
+    for k in used_m:
+        off = np.abs(tt - pos[k])
+        shape[off <= MAGNETIC_WIDTH_TAIL_FWHM * fwhm[k]] = 1.0
+        shape[off <= VALIDITY_RADIUS_FWHM * fwhm[k]] = -1.0
+    shape[nuc_chan] = 0.0
+    noise = np.random.default_rng(943).normal(0.0, 1.0, len(tt))
+    model.sigma[:] = 1.0
+
+    def z_at(a):
+        model.y_obs[:] = y0 + noise + a * shape
+        r = np.asarray(model.y_obs, dtype=np.float64) - y0   # as rounded there
+        hit, = [d for d in magnetic_width_findings(model, v)
+                if d.code == "MAGNETIC_WIDTH_UNMODELLED"]
+        c_m, t_m, n_cm, n_tm, _ = rm._sign_split(r, tt, mag, pos, fwhm, pos[nuc])
+        c_n, t_n, n_cn, n_tn, _ = rm._sign_split(r, tt, nuc, pos, fwhm, pos[mag])
+        expected = ((t_m / n_tm - c_m / n_cm) - (t_n / n_tn - c_n / n_cn)) / (
+            np.std(r[nuc_chan], ddof=1)
+            * np.sqrt(1 / n_tm + 1 / n_cm + 1 / n_tn + 1 / n_cn))
+        assert hit.value == pytest.approx(expected, rel=1e-12)
+        return hit.value
+
+    z0, z1, z2 = z_at(0.0), z_at(1.0), z_at(2.0)
+    print(f"z at A = 0, 1, 2: {z0:.3f}, {z1:.3f}, {z2:.3f}")
+    assert abs(z0) < MAGNETIC_WIDTH_SIGMA        # unit noise alone: silent
+    assert z1 > MAGNETIC_WIDTH_SIGMA
+    assert z2 - z0 == pytest.approx(2.0 * (z1 - z0), rel=1e-9)
 
 
 def test_an_unmeasured_width_is_named_rather_than_quoted():
@@ -936,7 +1013,7 @@ def test_a_planted_magnetic_width_and_moment_are_recovered():
     truth_size, truth_moment = 0.22, 4.60
     # counts chosen so the width's esd is a few 1e-3 rather than 1e-4: at
     # 10^6-count peaks the esd shrinks past the systematic floor this recovery
-    # has (the seeded start, and the window truncation of a Lorentzian tail),
+    # has (the window truncation of a Lorentzian tail),
     # and "within 1 sigma" would then be a statement about the count rate
     ph = _mnf2(size=truth_size)
     ins = rx.Instrument.constant_wavelength_neutron(LAMBDA_CW)
@@ -998,8 +1075,7 @@ def test_run_stage_reports_the_order_before_it_solves():
     ref.structure.phases[0].scale.value = 0.02
     res = ref.run_stage(data, rx.Stage(
         "everything", ["phases.*.atoms.*.moment.dof*",
-                       "phases.*.magnetic_lor_size", "phases.*.scale"],
-        seed=MAGNETIC_WIDTH_SEED_DEG))
+                       "phases.*.magnetic_lor_size", "phases.*.scale"]))
     assert "STAGE_FREES_MAGNETIC_WIDTH_WITH_MOMENT" in {
         d.code for d in res.diagnostics}
 
@@ -1052,7 +1128,7 @@ def test_the_moved_moment_bar_reads_the_tighter_of_the_two_esds():
     assert got[0].value == pytest.approx(0.14 / 0.100, abs=1e-9)
     assert got[0].value > MAGNETIC_WIDTH_MOMENT_SHIFT_SIGMA
     assert 0.14 / 0.150 < MAGNETIC_WIDTH_MOMENT_SHIFT_SIGMA   # the other choice
-    assert "correlated with the moment, not absent" in got[0].message
+    assert "1.40x the tighter" in got[0].message
     assert "2.14" in got[0].message
     assert "0.3" in got[0].message
     # a shift inside the tighter bar says nothing
@@ -1075,10 +1151,10 @@ def test_the_support_row_withholds_its_licence_when_the_moment_moved():
     guarded = next(d for d in magnetic_width_findings(
         model, v, esds={path: 0.05}, free=[path], moved=[path])
         if d.code == "MAGNETIC_WIDTH_UNMEASURED")
-    assert "hold" in plain.suggestion and "at zero" in plain.suggestion
+    assert "Hold" in plain.suggestion and "at zero" in plain.suggestion
     assert "not licence to drop the term" in guarded.message
     assert "MAGNETIC_WIDTH_MOVED_MOMENT" in guarded.message
-    assert "keep" in guarded.suggestion and "free" in guarded.suggestion
+    assert "Keep" in guarded.suggestion and "free" in guarded.suggestion
     assert "at zero" not in guarded.suggestion
     # the ratio itself is the same measurement either way
     assert plain.value == guarded.value
@@ -1141,13 +1217,15 @@ def test_reflection_support_counts_the_magnetic_component():
     assert np.all(sup[mag_rows[live[mag_rows]]] > 0.0)
     assert np.all(sup[nuc_rows[live[nuc_rows]]] > 0.0)
 
-    # the same phase at a width small enough to leave the windows unchanged
-    # reads as its unsplit twin within the width change
+    # the same phase at a width small enough to leave the *profile* unchanged
+    # reads as its unsplit twin within the width change.  The magnetic windows
+    # are sized at the floor by value (#774), so they are wider than the
+    # unsplit phase's and the agreement is to the clipped tails (7e-6 measured)
     tiny, _t2, vt = _state(_mnf2(strain=1e-9), moving=None)
     plain, _t3, vp = _state(_mnf2(), moving=None)
     assert tiny.mag_split(0) and not plain.mag_split(0)
     assert np.allclose(tiny.reflection_support(0, vt)[0],
-                       plain.reflection_support(0, vp)[0], rtol=1e-6, atol=0)
+                       plain.reflection_support(0, vp)[0], rtol=2e-5, atol=0)
 
 
 def test_the_reflection_census_sees_the_magnetic_component():
@@ -1178,34 +1256,6 @@ def test_the_strain_arm_holds_the_magnetic_component_as_drawn():
     model.y_obs[:] = np.asarray(model.evaluate(v), dtype=np.float64)
     d_lambda, _weight = _strain_errors(model, v, 0)
     assert np.max(np.abs(d_lambda)) < 1e-6
-
-
-# ================================ the seed, against issue #499
-
-def test_the_preset_seed_reaches_the_two_widths_and_nothing_else():
-    """Issue #499: ``Stage.seed`` lifts every softplus entry its globs match
-    that sits below the seed, converged or not.  The preset does not depend
-    on that reading: step 2's globs name only the two widths, which step 1
-    left at their zero floor, so the entries it lifts are exactly the ones a
-    floor-only seed would lift too — and steps 1 and 3, whose globs reach the
-    scale and the moment, carry no seed at all."""
-    plan = PLAN_PRESETS["magnetic_width"]()
-    assert plan.stages[0].seed == 0.0 and plan.stages[2].seed == 0.0
-
-    ph = _mnf2()
-    ph.scale.value = 1e-4          # far below the seed, and softplus-bounded
-    st = rx.Structure(phases=[ph])
-    ins = rx.Instrument.constant_wavelength_neutron(LAMBDA_CW)
-    table = ParameterTable(st, ins)
-    table.set_vary(plan.stages[0].turn_on, True)
-    freed = table.set_vary(plan.stages[1].turn_on, True)
-    at_floor = [p for p in freed
-                if table.entries[table._paths[p]].value == 0.0]
-    seeded = table.seed_softplus(freed, plan.stages[1].seed)
-    assert sorted(seeded) == ["phases.0.magnetic_lor_size",
-                              "phases.0.magnetic_lor_strain"]
-    assert sorted(seeded) == sorted(at_floor)
-    assert table.entries[table._paths["phases.0.scale"]].value == 1e-4
 
 
 def test_a_freed_width_with_no_esd_is_named_not_measured():
@@ -1262,3 +1312,135 @@ def test_a_fit_with_no_magnetic_component_pays_no_forward_evaluation():
 
     model.evaluate = _refuse
     assert magnetic_width_findings(model, v, esds={"x": 1.0}) == []
+
+
+# ================================== MAGNETIC_SIZING_FLOOR over its domain (B10)
+#
+# WP-2002, batch item B10: a numerical setting is tier 1 once a test bounds its
+# error over the domain it claims.  A stage freeing a magnetic width from zero
+# draws the magnetic component on windows sized as if the width were
+# MAGNETIC_SIZING_FLOOR (0.1 deg) and solves on them however far the width
+# walks.  The widths in the domain are the ones this file plants, 0.22 and
+# 0.30 deg.  Two readings, measured on 2026-10-21 (macOS arm64, worktree venv
+# [dev], compiled tier on):
+#
+# * the window: at the end of the preset's ``magnetic_width`` stage of the
+#   planted round trip below, the frozen magnetic windows lose 3.0 % (0.22
+#   deg), 4.0 % (0.30) and 7.6 % (0.60) of a magnetic peak's area against the
+#   2 % every window claims, and the frozen model differs from one compiled at
+#   the stage's end by 0.94, 1.20 and 2.04 sigma;
+# * the answer: the preset's last stage recompiles at the reached width, so
+#   the shipped floor and a floor at the planted width give one answer to
+#   0.017, 0.031 and 0.081 esd.  A plan that ends on the stage freeing the
+#   width keeps the clipping: 0.07, 0.17 and 0.57 esd on the moment.  Since
+#   the closing stage, every plan ends recompiled at the reached width, and
+#   the preset's two floors agree to 0.000 esd at 0.30 deg (the seventh
+#   round's Q2).  The package's magnetic default solve runs no closing stage.
+#
+# The whole effect is the window's: with WINDOW_AREA_TOL at 5e-5 every window
+# spans the pattern and the two floors give the same answer to the bit.
+
+def _window_loss(model, values, cp_win):
+    """The largest area a magnetic peak in range loses to its frozen window."""
+    from scipy.special import erf
+    k = 2.0 * np.sqrt(np.log(2.0))
+    tt = np.asarray(model.tt)
+    worst = (0.0, None)
+    # a row the magnetic group forbids is not in the family: its intensity is
+    # zero by symmetry and floating-point residue (~1e-28) is not a peak
+    covered = model.phases[0].mag_rows
+    for il, (pos, gam, eta, inten) in enumerate(model.phase_peaks(0, values, component=1)):
+        for j in np.flatnonzero((np.asarray(inten) > 0.0) & covered):
+            c = float(pos[j])
+            if not (tt[0] <= c <= tt[-1]):
+                continue
+            i0, i1 = int(cp_win[il, j, 0]), int(cp_win[il, j, 1])
+            if i1 <= i0:
+                lost = 1.0
+            else:
+                a = -np.inf if i0 == 0 else tt[i0] - 0.5 * (tt[i0] - tt[i0 - 1])
+                b = np.inf if i1 >= len(tt) else tt[i1 - 1] + 0.5 * (tt[i1] - tt[i1 - 1])
+                ua, ub = (a - c) / gam[j], (b - c) / gam[j]
+                lor = (np.arctan(2.0 * ub) - np.arctan(2.0 * ua)) / np.pi
+                gau = 0.5 * (erf(k * ub) - erf(k * ua))
+                lost = 1.0 - (eta[j] * lor + (1.0 - eta[j]) * gau)
+            worst = max(worst, (float(lost), c), key=lambda t: t[0])
+    return worst
+
+
+@pytest.mark.parametrize("width", [
+    pytest.param(0.1, id="at-floor"),
+    pytest.param(0.22, id="planted", marks=pytest.mark.xfail(strict=True, reason=(
+        "MAGNETIC_SIZING_FLOOR 0.1: a width reaching 0.22 deg loses 3.2 % of a magnetic "
+        "peak's area to windows sized at the floor (bound 2 %)"))),
+    pytest.param(SIZE, id="SIZE", marks=pytest.mark.xfail(strict=True, reason=(
+        "MAGNETIC_SIZING_FLOOR 0.1: a width reaching 0.30 deg loses 4.1 % (bound 2 %)")))])
+def test_the_magnetic_floor_holds_the_area_bound_at_the_widths_a_stage_reaches(width):
+    """Windows frozen at the floor, for a width freed from zero, against the
+    area bound every window claims, at the width the stage ends on.  Made to
+    fail once (2026-10-21) by patching MAGNETIC_SIZING_FLOOR to 0.3 before the
+    compile: both xfail cells turned XPASS(strict)."""
+    from rietx.model.forward import WINDOW_AREA_TOL
+    # a declared stage's windows, where the floor sizes a width freed from
+    # zero: the closing stage recompiles at the width reached
+    model, _t, v = _state(_mnf2(), moving=["phases.0.magnetic_lor_size"], step=0.05,
+                          window_area_tol=WINDOW_AREA_TOL)
+    assert model.mag_split(0)
+    lost, at = _window_loss(model, {**v, "phases.0.magnetic_lor_size": width},
+                            model.phases[0].win_mag)
+    assert lost <= WINDOW_AREA_TOL, (
+        f"a width at {width} deg loses {lost:.4f} of the magnetic peak at {at:.2f} deg to "
+        f"windows sized at the {MAGNETIC_SIZING_FLOOR} deg floor")
+
+
+@pytest.mark.slow
+def test_the_preset_answer_does_not_depend_on_the_magnetic_floor(monkeypatch):
+    """The planted round trip at SIZE under the shipped three-step preset,
+    with the floor shipped and at the planted width: one answer to 0.1 plain
+    esd (the larger of the two) on every row but the background.  Measured
+    0.000 behind the closing stage the preset now ends in, and 0.031 (the width
+    itself) before it, when its last declared stage recompiled at the reached
+    width (WP-2002, 2026-10-21).  Made to fail once (2026-10-21) by running the
+    preset without its last stage, which left 0.17 esd on the moment."""
+    import rietx.model.forward as fwd
+    ph = _mnf2(size=SIZE)
+    ins = rx.Instrument.constant_wavelength_neutron(LAMBDA_CW)
+    ins.profile.u.value, ins.profile.w.value = 0.05, 0.03
+    ins.background = rx.BackgroundChebyshev.with_terms(2)
+    ins.background.coefficients[0].value = 20.0
+    ph.scale.value = 0.02
+    tt = np.arange(8.0, 140.0, 0.05)
+    blank = rx.PatternData(two_theta=tt.tolist(), intensity=np.zeros_like(tt).tolist())
+    was = compiled.set_enabled(True)
+    try:
+        y = np.asarray(rx.Refinement(rx.Structure(phases=[ph]),
+                                     ins.model_copy(deep=True)).predict(blank))
+        rng = np.random.default_rng(1343)
+        data = rx.PatternData(two_theta=tt.tolist(), intensity=(
+            y + rng.normal(0.0, np.sqrt(np.maximum(y, 1.0)))).tolist())
+        rows = []
+        for floor in (MAGNETIC_SIZING_FLOOR, SIZE):
+            monkeypatch.setattr(fwd, "MAGNETIC_SIZING_FLOOR", floor)
+            start = _mnf2()
+            start.scale.value = 0.02
+            res = rx.Refinement(rx.Structure(phases=[start]), ins.model_copy(deep=True),
+                                history=False).fit(data, plan=PLAN_PRESETS["magnetic_width"]())
+            out = Path(__file__).parent / "output"
+            out.mkdir(exist_ok=True)
+            res.plot(path=str(out / f"magnetic_floor_{floor}.png"))
+            rows.append({p.path: (p.value, p.stderr_uncorrected) for p in res.parameters})
+        monkeypatch.undo()
+    finally:
+        compiled.set_enabled(was)
+    import matplotlib.pyplot as plt
+    plt.close("all")
+    worst = (0.0, None)
+    for path, (a, ea) in rows[0].items():
+        if path.startswith("instrument.background."):
+            continue
+        b, eb = rows[1][path]
+        esds = [e for e in (ea, eb) if e]
+        if esds:
+            worst = max(worst, (abs(a - b) / max(esds), path), key=lambda t: t[0])
+    print(f"the floor moves {worst[1]} by {worst[0]:.3f} esd")
+    assert worst[0] <= 0.1, f"the floor moves {worst[1]} by {worst[0]:.3f} esd"

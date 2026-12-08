@@ -46,6 +46,7 @@ import json
 import math
 import os
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -62,7 +63,8 @@ from ..help import help_registry as _help_registry
 from ..history.events import EventStream
 from ..io.readers import read_pattern
 from ..optimize.cancel import CancelToken, RefinementCancelled
-from ..project import Project
+from ..optimize.least_squares import DEFAULT_SOLVER
+from ..project import PROJECT_JSON, Project
 from ..refine import (
     _VERSION,
     NoPhasesError,
@@ -73,11 +75,13 @@ from ..report.apply import api_call, describe_action, refusal, stage_for
 from ..schemas.instrument import Instrument
 from ..schemas.plan import PlanSpec, StageSpec
 from ..schemas.structure import Structure
-from ..strategy.staged import PLAN_PRESETS, resolve_plan
+from ..strategy.refit import REFIT_MODES, WARM_REFIT_STAGE, _collapse
+from ..strategy.staged import CLOSING_STAGE_NAME, PLAN_PRESETS, resolve_plan
 from ..viz import packed as _packed
 from ..viz import theme
 from ..viz.compare import decimation_index
 from ..viz.packed import Packed
+from . import recovery as recovery_mod
 from . import series as series_mod
 from . import symmetry
 from .imports import (
@@ -138,6 +142,7 @@ EXPORT_DEFAULTS = {
     "html": "fit.html",
     "result_json": "result.json",
     "instrument_profile": "instrument_profile.json",
+    "script": "session.py",
 }
 
 #: Exports that describe the **model** rather than a fit, and are therefore
@@ -147,7 +152,10 @@ EXPORT_DEFAULTS = {
 #: calibration is frozen *from* — the file is written to be loaded into the next
 #: sample's project, and the fit that produced it has already been run and its
 #: numbers already stand in the model (WP-1214).
-_EXPORT_MODEL_ONLY = frozenset({"instrument_profile"})
+#: The Console's script (WP-2212) is the third kind of answer: the page holds
+#: the session's calls, so the request carries the text and the server only
+#: writes it, through the same destination rules.
+_EXPORT_MODEL_ONLY = frozenset({"instrument_profile", "script"})
 
 
 def _utcnow() -> str:
@@ -157,7 +165,7 @@ def _utcnow() -> str:
 class GuiError(Exception):
     """A verb refused, carrying what the transport should report.
 
-    Same grammar as :class:`~rietx.schemas.diagnostics.Diagnostic` and the
+    Same grammar as :class:`~rietx.schemas.common.Diagnostic` and the
     agent envelope (WP-0602): a ``code`` to branch on, a message for a human,
     and ``where`` naming the paths at fault.  The HTTP status lives here rather
     than in the router because the reason is what decides it — a run in flight
@@ -172,7 +180,7 @@ class GuiError(Exception):
         self.code = code
         self.status = status
         self.where = list(where or [])
-        #: per-item failures, as ``AgentError.details`` does it — a text document
+        #: per-item failures: a text document
         #: apply reports every bad line at once, because fixing them one HTTP
         #: round trip at a time is not an editing experience
         self.details = list(details or [])
@@ -190,7 +198,7 @@ class GuiSession:
     """
 
     def __init__(self, project: Project | None = None, *, backend: str = "numpy",
-                 solver: str = "trf", state_dir: str | Path | None = None) -> None:
+                 solver: str = DEFAULT_SOLVER, state_dir: str | Path | None = None) -> None:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self.project = project
@@ -213,6 +221,10 @@ class GuiSession:
         self._seq = 0
         self._n_eval = 0
         self._run: dict = _idle_run()
+        #: ``(result, how)``: how the last fit ran (:func:`_how_ran`), beside
+        #: the result it describes, so the result route serves it only while
+        #: that result is the refinement's (WP-2227)
+        self._how: tuple[Any, dict] | None = None
         #: the last completed indexing run's answer.  Session-scoped like
         #: ``refinement.result_``: peaks.json is the durable artifact, an
         #: IndexingResult is a computation over it.
@@ -225,6 +237,12 @@ class GuiSession:
         #: ``(cache key, PeakEditor)`` — the editor holds the lazily built
         #: Detection; the key is everything a detection depends on
         self._peak_ed: tuple[tuple, Any] | None = None
+        #: ``(project, undo, redo)``: ``peaks.json``'s bytes before each edit
+        #: (``None`` before the first pick), so ⌘Z puts the list back byte
+        #: for byte (WP-2240, interaction rule 10). The list lives outside the
+        #: history tree, so this is its own stack, session-local as the Plan
+        #: tab's is (WP-2127), and it belongs to one ``Project`` object
+        self._peak_steps: tuple[Any, list, list] | None = None
         #: the staged series and its chain settings (WP-1016).  Session-scoped
         #: because its patterns are upload tokens, which die with ``close`` —
         #: a *persisted* series would need a document, which is WP-1003's to
@@ -235,8 +253,17 @@ class GuiSession:
         #: serializable ``SeriesResult``.  One object, so "is there an answer"
         #: cannot be two answers.
         self._series_run: dict | None = None
+        #: the series run in flight: its members, their data and each
+        #: reported-chain fit as it lands (``on_result``), so a member's fit is
+        #: served before the run ends. ``None`` between runs (WP-2243).
+        self._series_live: dict | None = None
+        #: each staged member's pattern as the Map last read it, keyed by its
+        #: upload and reader options: a staged file never changes, and reading
+        #: one costs ~27 ms (an .xye of 4200 points), so a coordinate edit on a
+        #: 34-pattern list would otherwise cost the Map a second (WP-2243)
+        self._series_reads: dict[tuple, Any] = {}
         if project is not None:
-            self._remember(project.path)
+            self._remember(project)
 
     # ------------------------------------------------------------------
     # introspection
@@ -256,12 +283,15 @@ class GuiSession:
 
         ``docs_url`` rides beside the arms rather than inside one because it is
         not a name anything is looking up: an entry's ``anchor`` is a manual
-        page and heading (``corrections.html#surface-roughness``), so the one
-        thing a client needs to turn it into a link is where the manual lives —
-        and a frontend that spelled that out would be the second authority on
-        it (root CLAUDE.md's ``_about`` rule).
+        page and heading (``theory/corrections.html#surface-roughness``), so
+        the one thing a client needs to turn it into a link is where the manual
+        lives — and a frontend that spelled that out would be the second
+        authority on it (root CLAUDE.md's ``_about`` rule).  It is the manual
+        of *this* build, ``<DOCS_URL>/docs/<version>`` (WP-1986): ``dev`` for a
+        ``.dev0`` build, ``X.Y`` for a release, so a popover explains the
+        version that is running.
         """
-        return {**_help_registry(), "docs_url": _about.DOCS_URL}
+        return {**_help_registry(), "docs_url": _about.docs_base(_VERSION)}
 
     def spacegroup(self, symbol: str) -> dict:
         """What one space-group symbol *is*, and what it costs the cell.
@@ -467,7 +497,9 @@ class GuiSession:
         path = _need(body, "path")
         try:
             project = Project.open(path, backend=self.backend, solver=self.solver)
-        except (FileNotFoundError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
+            # OSError, not only FileNotFoundError: a folder this user cannot
+            # read is a refusal to report, never a 500 or a failed launch
             raise GuiError(str(exc), code="PROJECT_ERROR") from None
         self._adopt(project)
         return self.project_doc()
@@ -477,7 +509,10 @@ class GuiSession:
         p = self._need_project()
         ref = p.data_ref
         return {
-            "path": str(p.path),
+            # resolved, as the recent list stores it: `rietx gui sample.rex`
+            # opens a relative path, and the File menu derives the folder a
+            # copy or an export starts in from this string (WP-2133)
+            "path": str(Path(p.path).resolve()),
             "doc": p.doc.model_dump(mode="json"),
             "data": {
                 "filename": ref.filename, "reader": ref.reader,
@@ -513,6 +548,20 @@ class GuiSession:
             # it is a summary rather than a second authority — the phases live
             # in the history like every other model fact.
             "n_phases": len(p.refinement.structure.phases),
+            # What the readers repaired or assumed on the read this session
+            # holds (WP-1522): the pattern reader's (a reversed scan, dropped
+            # rows, a scaled intensity) and the history reader's (a declared
+            # range restored or left off, an earlier tree skipped).  A repair
+            # that changes how the next fit moves must be readable where that
+            # fit is started, and these are its only carrier: `Project` keeps
+            # them in memory, never in project.json.  On the document rather
+            # than on the open route's answer alone, so a reload's
+            # `GET /api/project` still says it; in the readers' order, as
+            # `Diagnostic` dumps, the order to show them being the panel's.
+            "data_diagnostics": [d.model_dump(mode="json")
+                                 for d in p.data_diagnostics],
+            "history_diagnostics": [d.model_dump(mode="json")
+                                    for d in p.history_diagnostics],
         }
 
     def project_patch(self, body: dict) -> dict:
@@ -527,6 +576,12 @@ class GuiSession:
         :func:`schemas.project.check_interval`'s words — the same sentence the
         ``.rxt`` document refuses with, because the document's field validators
         are what both routes run into (WP-1033).
+
+        All or nothing (WP-2126): every setting is first written to a copy of
+        the document, whose validators refuse, and only then to the project.
+        Written straight in, a refused ``excluded_regions`` left the ``mode``
+        sent with it in the live document, unsaved, for the next save to
+        persist and the next run to use.
         """
         self._require_idle()
         p = self._need_project()
@@ -536,29 +591,44 @@ class GuiSession:
             raise GuiError(f"unknown setting(s): {sorted(unknown)}; the plan has "
                            "its own route and the model lives in the history",
                            where=sorted(unknown))
+        draft = p.doc.model_copy(deep=True)
         if "mode" in body:
-            p.doc.mode = body["mode"]
+            with self._settings_refusal("mode"):
+                draft.mode = body["mode"]
         if "indexing" in body:
             # whole-object replace, like the plan: the form pushes the block
             # it edited, and a partial merge would let two half-specs disagree
             from ..schemas.indexing import IndexingControls
 
             with self._settings_refusal("indexing"):
-                p.doc.indexing = IndexingControls.model_validate(
+                draft.indexing = IndexingControls.model_validate(
                     body["indexing"] or {})
         if "two_theta_limits" in body:
             limits = body["two_theta_limits"]
             with self._settings_refusal("two_theta_limits"):
-                p.doc.two_theta_limits = None if limits is None else tuple(limits)
+                draft.two_theta_limits = (None if limits is None
+                                          else _pair(limits, "two_theta_limits"))
         if "excluded_regions" in body:
-            regions = [tuple(r) for r in (body["excluded_regions"] or [])]
+            regions = [_pair(r, "excluded_regions")
+                       for r in (body["excluded_regions"] or [])]
             with self._settings_refusal("excluded_regions"):
-                p.set_excluded_regions(regions)
-        for key, value in (body.get("ui") or {}).items():
+                draft.excluded_regions = regions
+        ui = body.get("ui") or {}
+        if not isinstance(ui, dict):
+            raise GuiError("'ui' maps a key to a value, or to null to drop it",
+                           where=["ui"])
+        for key, value in ui.items():
             if value is None:
-                p.doc.ui.pop(key, None)
+                draft.ui.pop(key, None)
             else:
-                p.doc.ui[key] = value
+                draft.ui[key] = value
+        # every setting validated: write the draft's values into the project
+        p.doc.mode = draft.mode
+        p.doc.indexing = draft.indexing
+        p.doc.two_theta_limits = draft.two_theta_limits
+        if "excluded_regions" in body:
+            p.set_excluded_regions(list(draft.excluded_regions))
+        p.doc.ui = draft.ui
         p.save()
         return self.project_doc()
 
@@ -594,6 +664,147 @@ class GuiSession:
         p = self._need_project()
         p.save()
         return {"saved": str(p.path), "updated_utc": p.doc.updated_utc}
+
+    # -- the File menu (WP-2133) -------------------------------------------
+    #
+    # The maintainer's save model A (2026-11-07): work saves itself, so the
+    # menu has no Save, and what it does to a project is done to the *folder*.
+    # Four rules, shared by the verbs below.  Each is idle-only, the 409
+    # outranking every other refusal, because a stage appends to the history
+    # log while it runs and a copy or a move taken then could split a line.  A
+    # name is one path component, refused rather than cleaned.  A destination
+    # folder passes the folder browser's containment gate (WP-1205).  And no
+    # folder is ever replaced: an existing destination is a 409.
+
+    def project_copy(self, body: dict) -> dict:
+        """Copy the whole project folder, history included, and stay on this one.
+
+        "Save a copy" in the document apps' sense: the window keeps the
+        project it had, and the copy is a project of its own from the moment
+        it exists, opened later through Open or Open recent like any other.
+        """
+        self._require_idle()
+        p = self._need_project()
+        target = self._destination(_need(body, "directory"), _need(body, "name"))
+        if target.is_relative_to(Path(p.path).resolve()):
+            raise GuiError("a project cannot be copied into itself",
+                           where=["directory"])
+        _refuse_existing(target)
+        try:
+            shutil.copytree(p.path, target, symlinks=True)
+        except OSError as exc:
+            raise GuiError(f"could not copy the project to {target}: {exc}",
+                           code="PROJECT_ERROR") from None
+        return {"path": str(target), "name": target.name}
+
+    def project_rename(self, body: dict) -> dict:
+        """Rename the project's folder where it stands."""
+        self._require_idle()
+        p = self._need_project()
+        source = Path(p.path).resolve()
+        target = source.parent / _project_name(_need(body, "name"))
+        # the names as strings: Windows compares paths without case, so a
+        # path test calls ``sample.rex`` → ``Sample.rex`` a no-op (WP-2143)
+        if target.name == source.name:
+            return self.project_doc()
+        self._relocate(target)
+        return self.project_doc()
+
+    def project_move(self, body: dict) -> dict:
+        """Move the project's folder into another folder, keeping its name."""
+        self._require_idle()
+        p = self._need_project()
+        source = Path(p.path).resolve()
+        # the folder's own name, unvetted: a project the Python API made may
+        # lack the suffix, and a move must not rename it on the way
+        target = self._browsable_folder(_need(body, "directory")) / source.name
+        if target == source:
+            return self.project_doc()
+        if target.is_relative_to(source):
+            raise GuiError("a project cannot be moved into itself",
+                           where=["directory"])
+        self._relocate(target)
+        return self.project_doc()
+
+    def project_close(self) -> dict:
+        """Close the project: the session holds none, and the start screen shows.
+
+        Nothing is saved here because nothing is unsaved (save model A).  The
+        recent list's entry is marked ``closed``, so the next launch shows the
+        start screen rather than reopening a project its user closed.
+        """
+        self._require_idle()
+        p = self._need_project()
+        path = str(Path(p.path).resolve())
+        with self._cond:
+            self.project = None
+            self._run = _idle_run()
+            self._index_result = None
+            self._extinction = None
+            self._peak_ed = None
+            self._series = series_mod.SeriesSetup()
+            self._series_run = None
+            self._series_live = None
+            self._series_reads = {}
+            self._cond.notify_all()
+        self._write_recent([
+            {**_recent_entry(e), "closed": True} if str(e.get("path", "")) == path
+            else _recent_entry(e) for e in self._recent_raw()])
+        return {"closed": path}
+
+    def _destination(self, directory: Any, name: Any) -> Path:
+        """``directory/name`` for a copy or a move, refused where it may not go."""
+        return self._browsable_folder(directory) / _project_name(str(name))
+
+    def _browsable_folder(self, directory: Any) -> Path:
+        """A destination folder the person chose in the folder browser.
+
+        The browser's own gate (WP-1205, :meth:`fs`): resolved first, then
+        contained in one of the two roots, so a client cannot name a folder the
+        browser would not have listed.
+        """
+        folder = Path(str(directory)).expanduser().resolve()
+        roots = self._fs_roots()
+        if not any(folder.is_relative_to(r) for r in roots):
+            raise GuiError(
+                f"{folder} is outside the browsable roots "
+                f"({', '.join(str(r) for r in roots)})", where=["directory"])
+        if not folder.is_dir():
+            raise GuiError(f"{folder} is not a folder", where=["directory"])
+        return folder
+
+    def _relocate(self, target: Path) -> None:
+        """Move the open project's folder to ``target`` and follow it.
+
+        The session keeps its project object, result and run frame: only two
+        things hold the old place, ``Project.path`` and the history log's own
+        path, which every later node is appended to.  The recent list swaps the
+        old entry for the new one.
+        """
+        p = self._need_project()
+        source = Path(p.path).resolve()
+        # a case-only rename on a case-insensitive volume (the macOS default)
+        # finds its own folder at the target; shutil.move renames it in place
+        if not (target.exists() and os.path.samefile(target, source)):
+            _refuse_existing(target)
+        try:
+            shutil.move(str(source), str(target))
+        except OSError as exc:
+            raise GuiError(f"could not move the project to {target}: {exc}",
+                           code="PROJECT_ERROR") from None
+        with self._cond:
+            p.path = target
+            p.history.path = target / p.doc.history_file
+            self._peak_ed = None
+            # the third place that holds the old path: the recovery copy's key
+            # (WP-2209); a move made in the app takes the pending edits along
+            try:
+                recovery_mod.move(self.state_dir, source, target)
+            except OSError:
+                pass  # the edits are still on screen; the next write re-keys them
+        self._write_recent([_recent_entry(e) for e in self._recent_raw()
+                            if str(e.get("path", "")) != str(source)])
+        self._remember(p)
 
     def settings(self) -> dict:
         """The **app's** own `ui` keys — the ones that belong to the person.
@@ -653,6 +864,68 @@ class GuiSession:
             # an unwritable recent list
             pass
         return {"ui": ui}
+
+    # ------------------------------------------------------------------
+    # recovery of unapplied edits (WP-2209)
+    # ------------------------------------------------------------------
+    def recovery(self) -> dict:
+        """The open project's recovery copy of unapplied edits, or ``draft: None``.
+
+        ``head`` is the node the edits were made against and ``head_now`` the
+        project's, so the client can say the project moved since.  Not behind
+        the run's 409: reading a copy changes nothing.
+        """
+        p = self._need_project()
+        record = recovery_mod.read(self.state_dir, p.path)
+        if record is None:
+            return {"draft": None}
+        return {"draft": record["draft"], "saved_utc": record.get("saved_utc"),
+                "head": record.get("head"), "head_now": p.refinement._head_id}
+
+    def recovery_put(self, body: dict) -> dict:
+        """Keep a project's pending edits, or drop them with ``draft: null``.
+
+        The write names its project rather than meaning the open one.  The
+        client writes once more after a switch has landed, for the project it
+        is leaving: New project and Close are answered before the shell hears
+        of them, and a write keyed to "whatever is open" would then put one
+        project's edits under the next one's name.  So ``project`` must be a
+        project folder, and ``head`` is the node the client drew the edits
+        against.  ``draft: null`` deletes the copy: the client sends it when
+        the edits are applied, reverted or discarded.  Not behind the run's
+        409, for ``settings_patch``'s reason: nothing here can disagree with a
+        run, and an edit made during one must still be kept.
+        """
+        unknown = set(body) - {"project", "head", "draft"}
+        if unknown:
+            raise GuiError(f"unknown key(s): {sorted(unknown)}; a recovery write "
+                           "is {project, head, draft}", where=sorted(unknown))
+        project = Path(str(_need(body, "project"))).expanduser()
+        if "draft" not in body:
+            raise GuiError("missing 'draft' (an object, or null to delete the copy)",
+                           where=["draft"])
+        draft = body["draft"]
+        if draft is not None and not isinstance(draft, dict):
+            raise GuiError("'draft' is an object, or null to delete the copy",
+                           where=["draft"])
+        head = body.get("head")
+        if head is not None and not isinstance(head, str):
+            raise GuiError("'head' is a node id, or null", where=["head"])
+        if not (project / PROJECT_JSON).is_file():
+            raise GuiError(f"{project} is not a project folder; pending edits are "
+                           "kept only for a project", where=["project"])
+        if draft is None:
+            recovery_mod.discard(self.state_dir, project)
+            return {"draft": None}
+        try:
+            record = recovery_mod.write(self.state_dir, project, draft, head)
+        except ValueError as exc:
+            raise GuiError(str(exc), where=["draft"]) from None
+        except OSError as exc:
+            raise GuiError(f"could not keep the pending edits in "
+                           f"{recovery_mod.root(self.state_dir)}: {exc}",
+                           code="RECOVERY_ERROR") from None
+        return {"saved_utc": record["saved_utc"], "head": record["head"]}
 
     # ------------------------------------------------------------------
     # examples (WP-1204)
@@ -734,6 +1007,8 @@ class GuiSession:
                     self._run = _idle_run()
                     self._cond.notify_all()
             shutil.rmtree(root)
+        # starting the example over is the request, its pending edits included
+        recovery_mod.discard(self.state_dir, root)
         self._build_example(name, root)
         return self.project_open({"path": str(root)})
 
@@ -750,18 +1025,74 @@ class GuiSession:
                            code="EXAMPLE_BUILD_FAILED") from None
 
     def recent(self) -> list[dict]:
-        """Recently opened projects, newest first (missing ones filtered out)."""
+        """Recently opened projects, newest first.
+
+        A project whose folder has moved stays listed with ``missing`` set
+        (WP-2131): the start screen shows it as "Not found" beside Locate… and
+        Remove from list, as JetBrains does, rather than letting it vanish
+        between two launches with nothing said.  ``phases`` is what
+        :meth:`_remember` wrote at the last open, ``[]`` for an entry written
+        before it did.
+        """
+        out = []
+        for entry in self._recent_raw():
+            row = _recent_entry(entry)
+            path = Path(row["path"])
+            out.append({**row, "name": path.name,
+                        "missing": not (path / "project.json").is_file()})
+        return out
+
+    def _recent_raw(self) -> list[dict]:
         try:
             raw = json.loads((self.state_dir / "recent.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
-        out = []
-        for entry in raw if isinstance(raw, list) else []:
-            path = Path(str(entry.get("path", "")))
-            if (path / "project.json").is_file():
-                out.append({"path": str(path), "name": path.name,
-                            "opened_utc": entry.get("opened_utc", "")})
-        return out
+        return [e for e in raw if isinstance(e, dict) and e.get("path")] \
+            if isinstance(raw, list) else []
+
+    def recent_remove(self, body: dict) -> dict:
+        """Drop one entry from the recent list; the project itself is untouched.
+
+        Matched on the stored path exactly, so a path the list does not hold
+        changes nothing and is not an error: removing is idempotent.  Not
+        behind the 409, like the list itself, since nothing here touches a
+        project a run is writing.
+        """
+        path = str(_need(body, "path"))
+        kept = [_recent_entry(e) for e in self._recent_raw()
+                if str(e.get("path", "")) != path]
+        self._write_recent(kept)
+        return {"recent": self.recent()}
+
+    def recent_clear(self) -> dict:
+        """Empty the recent list (the File menu's Clear the list, WP-2133).
+
+        Only the list: no project is touched.  Not behind the 409, for
+        :meth:`recent_remove`'s reason.
+        """
+        self._write_recent([])
+        return {"recent": []}
+
+    def reopen_last(self) -> str | None:
+        """Open the recent list's head at launch, or leave the session empty.
+
+        The start screen's rule (WP-2131, the maintainer's round-9 design):
+        a launch with no project named returns to the last project, and the
+        start screen shows when there is none.  The head is the last project
+        opened, and :meth:`project_close` marks it ``closed`` (WP-2133), so a
+        project closed before quitting is not the one open at the next launch.
+        A head that has moved, or that refuses to open, leaves the session
+        empty rather than failing the launch: the start screen then lists it.
+        Returns the path opened, or ``None``.
+        """
+        head = next(iter(self.recent()), None)
+        if head is None or head["missing"] or head.get("closed"):
+            return None
+        try:
+            self.project_open({"path": head["path"]})
+        except GuiError:
+            return None
+        return head["path"]
 
     def fs(self, path: str | None) -> dict:
         """Directories and projects under one root, for the "Open…" browser.
@@ -862,35 +1193,44 @@ class GuiSession:
         the log — where a following run continues from.  ``vary`` is applied in
         the order the JSON object gave, since overlapping globs are ordinary
         (``phases.*`` then a single path back off).
+
+        Three more arms (WP-2126), so the Parameters panel's Apply stays one
+        round trip.  ``limits`` and ``restraints`` go first, as one
+        ``edit_model`` node (:func:`_limit_and_restraint_edit`): no verb sets a
+        limit or adds a value restraint, and a limit can admit a value the old
+        one refused.  ``hold`` maps a glob to ``True`` (``Refinement.hold``) or
+        ``False`` (``unhold``); unholds run before the vary flags and holds
+        after them, so "release and free" and "untick and hold" both land.
+
+        **One PATCH is all or nothing.**  Each arm commits its own node, and
+        a later arm can refuse after an earlier one committed (a held literal
+        in ``vary``, a value outside the limits it arrived without), so the
+        arms are first run on a history-free copy (:func:`rehearse`).  A
+        refusal there names its arm's path and leaves the model, the head and
+        the history as they were.
         """
         self._require_idle()
         p = self._need_project()
+        arms = self._param_arms(body)
+        rehearse(p.refinement, lambda ref: _apply_param_arms(ref, *arms))
+        changed = _apply_param_arms(p.refinement, *arms)
+        return {"changed": changed, **self.params()}
+
+    @staticmethod
+    def _param_arms(body: dict) -> tuple[dict, dict, dict, dict, dict]:
+        """``PATCH /api/params``'s five arms, each checked to be a map."""
         values = body.get("values") or {}
         vary = body.get("vary") or {}
-        if not isinstance(values, dict) or not isinstance(vary, dict):
-            raise GuiError("'values' maps dot-path → number and 'vary' maps "
-                           "dot-path glob → bool")
-        changed: dict[str, Any] = {"values": [], "vary": {}}
-        if values:
-            try:
-                p.refinement.set_values({k: float(v) for k, v in values.items()})
-            except (ValueError, TypeError) as exc:
-                # a tied path names its sources, a locked one says it is
-                # structural, a bound violation prints the interval — each has a
-                # different fix, so the message travels intact
-                raise GuiError(str(exc), where=sorted(values)) from None
-            changed["values"] = sorted(values)
-        for glob, flag in vary.items():
-            try:
-                changed["vary"][glob] = p.refinement.set_vary(glob, bool(flag))
-            except ValueError as exc:
-                # ``set_vary`` could not refuse anything until WP-1435 gave a
-                # caller's hold precedence over a named path, so this branch
-                # ran bare and the first refusal would have been a 500.  Same
-                # treatment as ``set_values`` above: the sentence names the
-                # verb that resolves it, so it travels intact.
-                raise GuiError(str(exc), where=[glob]) from None
-        return {"changed": changed, **self.params()}
+        hold = body.get("hold") or {}
+        limits = body.get("limits") or {}
+        restraints = body.get("restraints") or {}
+        if not all(isinstance(arm, dict)
+                   for arm in (values, vary, hold, limits, restraints)):
+            raise GuiError("'values' maps dot-path → number, 'vary' and 'hold' "
+                           "map dot-path glob → bool, 'limits' maps dot-path → "
+                           "[lower, upper] and 'restraints' maps dot-path → "
+                           "{target, sigma} or null")
+        return values, vary, hold, limits, restraints
 
     # ------------------------------------------------------------------
     # plan
@@ -999,7 +1339,7 @@ class GuiSession:
         stages, 4200 channels; WP-1208's handover has the matrix).  A node is
         matched to a ladder rung by **position and identity**: the last run of
         ``stage`` nodes on the head's lineage, aligned from its start, each
-        required to carry this stage's name *and* its ``turn_on``.  Anything
+        required to carry this stage's name *and* its ``turn_on`` and ``turn_off``.  Anything
         else — a plan edited since the run, a single stage run from a state no
         plan describes, a checkout — leaves ``rwp`` null rather than printing
         the wrong stage's number.  Between the head and that run,
@@ -1039,8 +1379,18 @@ class GuiSession:
                        if mode_fixed_column(reach.get(path, [path]), mode)]
             if dropped:
                 table.set_vary(dropped, False)
+            # the stage's fixes, after its frees, as ``_run_stage`` applies
+            # them (WP-2208); ``fixes`` names the free paths they took
+            pre_fix = set(table.free_paths)
+            fixed_here = (set(table.set_vary(list(stage.turn_off), False))
+                          if stage.turn_off else set())
             after = set(table.free_paths)
+            fixes = [path for path in rows
+                     if path in fixed_here and path in pre_fix]
 
+            # a path the stage frees and fixes is the stage's own fix, under
+            # ``fixes``, so the three buckets below still partition ``matched``
+            matched = [path for path in matched if path not in fixed_here]
             held, already, frees = [], [], []
             for path in matched:
                 if path not in after:
@@ -1054,18 +1404,56 @@ class GuiSession:
                     frees.append(path)
             stages.append({
                 "name": stage.name, "turn_on": globs,
+                "turn_off": list(stage.turn_off),
                 "frees": frees, "already": already, "held": held,
+                "fixes": fixes,
                 "n_matched": len(matched), "n_free": len(after),
             })
 
-        for entry, rwp in zip(stages, self._stage_rwp(p, plan), strict=True):
+        rwps = self._stage_rwp(p, plan, paths=list(rows))
+        for entry, rwp in zip(stages, rwps, strict=False):
             entry["rwp"] = rwp
+        # the stage the plan appends (WP-2002, the sixth round's Q1 and Q2):
+        # every glob again at tight windows, read-only here, and its Rwp is
+        # the answer's, which the last declared rung's is not
+        closing = plan.closing_stage(list(rows))
+        # a one-stage re-fit of this plan (WP-2224) ran none of its rungs, so
+        # its node stands in for them as one row after the stages (WP-2227,
+        # the maintainer's ruling 2), matched by the same rule as a rung: the
+        # stage the plan collapses to, and its closing stage when it has one
+        one_stage = None
+        if stages and not any(s.turn_off for s in plan.stages):
+            ran = self._stage_rwp(p, _collapse(plan))
+            if ran[0] is not None:
+                one_stage = {"n_free": stages[-1]["n_free"], "rwp": ran[0]}
+                if len(ran) > 1:    # the closing stage's, the answer's
+                    rwps[-1] = ran[-1]
+        # the rows the closing stage's fix takes back from its frees: a tied,
+        # locked or held row its literals name was never free to keep fixed
+        closing_entry = None if closing is None else {
+            "name": closing.name, "window_area_tol": plan.closing_window_tol,
+            "fixes": [path for path in closing.turn_off
+                      if rows[path].refinable
+                      and any(fnmatchcase(path, g) for g in closing.turn_on)],
+            "rwp": rwps[-1]}
         reached = {path for entry in stages for path in entry["frees"]}
         set_aside = [row.path for row in rows.values()
                      if row.vary and row.refinable and row.path not in reached]
+        # what a person could free and no stage does (WP-2231, the Plan tab's
+        # "Never freed" row): the refinable rows outside every stage's frees.
+        # A stage's ``held`` paths are absent from both sides: most are not
+        # refinable, and the rest (a column the mode fixes through a tie) a
+        # stage matched and could not free, which no plan edit changes. The
+        # closing stage frees only what the stages above it named
+        held = {row["path"] for entry in stages for row in entry["held"]}
+        never_freed = [row.path for row in rows.values()
+                       if row.refinable and row.path not in reached
+                       and row.path not in held]
         return {"mode": mode, "n_parameters": len(rows),
                 "n_free_final": stages[-1]["n_free"] if stages else 0,
-                "set_aside": set_aside, "stages": stages,
+                "set_aside": set_aside, "never_freed": never_freed,
+                "stages": stages,
+                "closing": closing_entry, "one_stage": one_stage,
                 "head": p.refinement._head_id,
                 "live": self._state != "idle"}
 
@@ -1081,24 +1469,46 @@ class GuiSession:
                                   "set_variable"})
 
     @classmethod
-    def _stage_rwp(cls, p: Project, plan) -> list[float | None]:
-        """One Rwp per plan stage, off the history nodes the run recorded.
+    def _stage_rwp(cls, p: Project, plan,
+                   paths: list[str] | None = None) -> list[float | None]:
+        """One Rwp per stage the plan runs, off the history nodes the run recorded.
 
-        The alignment rule is in :meth:`plan_resolve`'s docstring; this is it
-        applied.  ``None`` everywhere is the ordinary answer before the first
-        run, and the honest one whenever the plan on screen is not the plan
-        that ran.
+        Parallel to ``plan.run_stages()``: the declared stages, then the
+        closing stage when the plan has one (WP-2002), whose Rwp is the
+        answer's.  The alignment rule is in :meth:`plan_resolve`'s docstring;
+        this is it applied.  ``None`` everywhere is the ordinary answer before
+        the first run, and the honest one whenever the plan on screen is not
+        the plan that ran.
         """
-        blank: list[float | None] = [None] * len(plan.stages)
+        # the closing stage of a plan that fixes records its fixes as the
+        # model's paths (WP-2208), so the plan is read over them too; a
+        # caller already holding them passes them in
+        if not any(s.turn_off for s in plan.stages):
+            paths = None
+        elif paths is None:
+            paths = [row.path for row in p.parameters()]
+        stages = plan.run_stages(paths=paths)
+        blank: list[float | None] = [None] * len(stages)
         tree = p.refinement.history
         head = p.refinement._head_id
         if tree is None or head is None or head not in tree:
             return blank
+        out = cls._aligned_rwp(tree, head, stages)
+        if any(r is not None for r in out) or len(stages) == len(plan.stages):
+            return out
+        # a run recorded before every plan closed (WP-2002) has the declared
+        # stages alone; its numbers still describe the rungs it ran
+        return cls._aligned_rwp(tree, head, list(plan.stages)) + [None]
+
+    @classmethod
+    def _aligned_rwp(cls, tree, head, stages) -> list[float | None]:
+        """The last run of ``len(stages)`` stage nodes, aligned to ``stages``."""
+        blank: list[float | None] = [None] * len(stages)
         run: list = []
         for node in reversed(tree.lineage(head)):
             if node.action.kind == "stage":
                 run.append(node)
-                if len(run) == len(plan.stages):
+                if len(run) == len(stages):
                     break   # the *last* run: back-to-back runs of one plan
                             # leave 2N contiguous stage nodes, and aligning
                             # from the far end of them would read the first
@@ -1107,12 +1517,13 @@ class GuiSession:
                 break   # the run has ended, or something ended it before it
         run.reverse()
         out = list(blank)
-        for k, stage in enumerate(plan.stages):
+        for k, stage in enumerate(stages):
             if k >= len(run):
                 break
             node = run[k]
             if (node.action.name != stage.name
-                    or list(node.action.turn_on) != list(stage.turn_on)):
+                    or list(node.action.turn_on) != list(stage.turn_on)
+                    or list(node.action.turn_off) != list(stage.turn_off)):
                 break
             stats = node.metrics.statistics
             out[k] = None if stats is None else float(stats.rwp)
@@ -1139,6 +1550,7 @@ class GuiSession:
         inventing an authority. ``validate_only`` runs everything except the
         apply, which is what a continuously-validating editor calls.
         """
+        from . import peaks as store
         from . import textdoc as td
 
         self._require_idle()
@@ -1167,8 +1579,11 @@ class GuiSession:
             return {"valid": True, "applied": [], "delta": delta.as_dict(),
                     "revision": td.revision(current), "would_change":
                     not delta.is_empty()}
-        editor = (self._peak_editor()
-                  if (delta.peak_moves or delta.peak_flags) else None)
+        touches_peaks = bool(delta.peak_moves or delta.peak_flags)
+        editor = self._peak_editor() if touches_peaks else None
+        # a peak edit typed here is one step of the peak list's undo stack
+        # too, or ⌘Z would take it back together with the edit before it
+        before = store.snapshot(project) if touches_peaks else None
         try:
             applied = td.apply(project, delta, peak_editor=editor)
         except ValueError as exc:
@@ -1176,6 +1591,8 @@ class GuiSession:
             # validates before writing, so nothing was applied
             raise GuiError(str(exc), code="TEXTDOC_INVALID",
                            details=[_locate(str(exc), text)]) from None
+        if touches_peaks:
+            self._peak_step(project, before)
         rendered = td.render(project)
         return {"valid": True, "applied": applied, "delta": delta.as_dict(),
                 "text": rendered, "revision": td.revision(rendered)}
@@ -1319,8 +1736,15 @@ class GuiSession:
     def structure3d(self, phase: int = 0, *, probability: float = 0.5,
                     bond_tolerance: float | None = None, disorder: str = "all",
                     centres: list[str] | None = None,
-                    ligands: list[str] | None = None) -> dict:
+                    ligands: list[str] | None = None,
+                    body: dict | None = None) -> dict:
         """The current model as drawable geometry (WP-1015).
+
+        ``body`` is that of ``POST /api/structure3d``: the same ``values`` map
+        ``POST /api/preview`` takes, so the Structure graph draws a person's
+        unapplied slider values as the Pattern graph does (WP-2218). Writing
+        nothing, and idle-only like that preview, since it reads the compiled
+        table the preview keeps.
 
         A route beside ``/api/structure`` rather than an arm of it, on WP-1008's
         test for a new one: it returns what the model does **not** already say —
@@ -1331,8 +1755,9 @@ class GuiSession:
         symmetry search may live that ``/api/structure`` refused (that route
         refetches on every head move; this one is opened deliberately).
 
-        Not idle-gated: it reads the model, like ``/api/structure``, and a fit in
-        flight does not move the values the working state holds.
+        Without a ``body`` it is not idle-gated: it reads the model, like
+        ``/api/structure``, and a fit in flight does not move the values the
+        working state holds. With one it is, as said above.
         """
         from . import structure3d as geometry
 
@@ -1345,9 +1770,15 @@ class GuiSession:
                     geometry.element_list(values, what)
             except ValueError as exc:
                 raise GuiError(str(exc), where=[what]) from None
-        structure = self._need_project().refinement.structure
+        if body is not None:
+            from . import preview
+
+            self._require_idle()
+            structure = preview.structure_at(self._need_project(), body)
+        else:
+            structure = self._need_project().refinement.structure
         try:
-            return geometry.build(
+            built = geometry.build(
                 structure, int(phase), probability=float(probability),
                 bond_tolerance=(geometry.BOND_TOLERANCE if bond_tolerance is None
                                 else float(bond_tolerance)), disorder=disorder,
@@ -1357,6 +1788,13 @@ class GuiSession:
                            where=["phase"]) from None
         except ValueError as exc:
             raise GuiError(str(exc), where=["probability"]) from None
+        # the planar rings ride with the drawing they were found on, for the
+        # drawer's "fill planar rings" (WP-1548); a ring is the server's to find
+        # as a polyhedron is, and the walk is bounded (rings.MAX_RING_DEGREE)
+        from ..viz.figure3d import rings
+
+        built["rings"] = rings.ring_fills(built)
+        return built
 
     def instrument(self) -> dict:
         return {"instrument": self._need_project().refinement.instrument.model_dump(
@@ -1396,13 +1834,75 @@ class GuiSession:
         return {"node_id": node, **self.structure()}
 
     def instrument_patch(self, body: dict) -> dict:
+        """Replace the instrument: one ``edit_model`` node, and what it asks
+        of the hold and free registers.
+
+        The registers are declarations about a *path*, and ``Refinement.edit``
+        keeps them across an edit, so a checkout restores them. A Chebyshev
+        ``c3`` held would then hold a new P-spline's ``c3``, and a cut
+        ``c5``'s hold would come back on the ``c5`` a later extension adds.
+        Whatever sent the instrument, this verb therefore works out the
+        registers' part itself (:func:`_register_arms`, WP-2229): it releases
+        the holds on the paths the edit removes, redefines or rebuilds (one
+        ``set_hold`` node, before the edit). Each path it builds then takes
+        its new model's ``vary``: freed where that says so (one ``set_vary``
+        node, after it), and fixed where it does not and the free register
+        still names the path from its old parameter (one more). Every client
+        gets this, and so does a hold no row shows, such as one left on a path
+        an earlier cut removed. All the verbs run on a history-free copy first
+        (:func:`rehearse`), so a refusal from any leaves the holds, the model
+        and the history as they were.
+
+        The answer carries ``released``, ``freed`` and ``fixed`` for the
+        console, and ``ended``: the paths whose old parameter the edit removed
+        or redefined, so a client drops its pending edits on them. ``freed``
+        and ``fixed`` are what ``set_vary`` returned, never the lists offered
+        to it: it can refuse a locked or force-fixed path, and the console
+        line, which the Console's script repeats, must name only what changed
+        (WP-2212, WP-2229's finding 8). ``release_after`` says the release ran
+        after the edit, as it must on an old model with no table, so the
+        script repeats the two in that order.
+        """
         self._require_idle()
-        node = self._edit(
-            instrument=_as_instrument(_with_file_optics(
-                _need(body, "instrument"),
-                lambda: self._need_project().data.metadata), self.uploads),
-            label=body.get("label") or "instrument edited")
-        return {"node_id": node, **self.instrument()}
+        p = self._need_project()
+        instrument = _as_instrument(_with_file_optics(
+            _need(body, "instrument"), lambda: p.data.metadata), self.uploads)
+        label = body.get("label") or "instrument edited"
+        arms = _register_arms(p.refinement, instrument)
+        #: what the two ``set_vary`` calls changed, on the last run of ``apply``
+        changed: dict[str, list[str]] = {"freed": [], "fixed": []}
+
+        def apply(ref) -> str | None:
+            if arms is None:  # no table: the edit's own refusal says why
+                return _edit_on(ref, instrument=instrument, label=label)
+            release, free, fix, _, tableless = arms
+            changed["freed"], changed["fixed"] = [], []
+            try:
+                # a release is a register verb, which builds the table: on an
+                # old model with none it waits for the edit (finding 5)
+                if release and not tableless:
+                    ref.unhold(release)
+                node = _edit_on(ref, instrument=instrument, label=label)
+                if release and tableless:
+                    ref.unhold(release)
+                    node = ref._head_id
+                if free:
+                    changed["freed"] = sorted(ref.set_vary(free, True))
+                    node = ref._head_id
+                if fix:
+                    changed["fixed"] = sorted(ref.set_vary(fix, False))
+                    node = ref._head_id
+            except ValueError as exc:  # a register verb's refusal, in its words
+                raise GuiError(str(exc), where=release + free + fix) from None
+            return node
+
+        if arms and (arms[0] or arms[1] or arms[2]):
+            rehearse(p.refinement, apply)
+        node = apply(p.refinement)
+        release, _, _, ended, tableless = arms or ([], [], [], [], False)
+        return {"node_id": node, "released": release, "freed": changed["freed"],
+                "fixed": changed["fixed"], "release_after": tableless,
+                "ended": ended, **self.instrument()}
 
     def structure_position(self, body: dict) -> dict:
         """Move one atom to a typed position (WP-1215).
@@ -1445,7 +1945,9 @@ class GuiSession:
             # a locked DOF, or a bound — the message travels intact, as it does
             # through `params_patch`
             raise GuiError(str(exc), where=sorted(moved["values"])) from None
+        # the values set, so the console can echo the call that repeats it
         return {"node_id": p.refinement._head_id, "changed": True,
+                "values": {k: float(v) for k, v in moved["values"].items()},
                 "nearest": moved["nearest"], **self.structure()}
 
     def structure_aniso(self, body: dict) -> dict:
@@ -1514,14 +2016,8 @@ class GuiSession:
         form needs it to highlight the field.
         """
         self._require_idle()
-        p = self._need_project()
-        try:
-            return p.refinement.edit(structure=structure, instrument=instrument,
-                                     label=label)
-        except ValueError as exc:
-            match = _LEADING_PATH.search(str(exc))
-            raise GuiError(str(exc), code="MODEL_REFUSED",
-                           where=[match.group(1)] if match else []) from None
+        return _edit_on(self._need_project().refinement, structure=structure,
+                        instrument=instrument, label=label)
 
     # ------------------------------------------------------------------
     # run control
@@ -1552,11 +2048,14 @@ class GuiSession:
             raise GuiError(f"unknown run kind {kind!r}; expected 'fit', "
                            "'stage', 'index', 'extinction' or 'series'",
                            where=["kind"])
-        if kind in ("fit", "stage", "extinction", "series"):
+        if kind in ("fit", "stage", "series"):
             # Up here rather than in the worker: the refusal is knowable before
             # anything starts, and a run *started* is a 200 whose failure only
             # ever reaches the event stream — the caller asked a question that
-            # has an answer now (WP-1207).
+            # has an answer now (WP-1207).  Only the kinds that *refine the
+            # model* need a phase.  An extinction screen builds its own Le Bail
+            # fits from the candidate and the instrument, so a pattern-only
+            # project, where indexing starts, may screen (WP-2124).
             try:
                 _refuse_without_phases(p.refinement.structure, f"a {kind} run")
             except NoPhasesError as exc:
@@ -1584,6 +2083,13 @@ class GuiSession:
             controls = p.doc.indexing
             run_engines = (tuple(controls.engines)
                            if controls.engines else None)
+            # the specimen's formula reaches the call as `rietx index
+            # --formula` hands it over: no temperature reads at the table's
+            # 298 K (WP-2030)
+            from ..crystallography.atomic_volume import TABLE_TEMPERATURE
+
+            temperature = (TABLE_TEMPERATURE if controls.temperature is None
+                           else controls.temperature)
 
             def call(stream, token):
                 from ..indexing.workflow import index_pattern
@@ -1596,6 +2102,7 @@ class GuiSession:
                     engines=run_engines,
                     validate=controls.validate_candidates,
                     check_top=controls.check_top,
+                    formula=controls.formula, temperature=temperature,
                     two_theta_limits=limits, events=stream, cancel=token)
                 with self._cond:
                     self._index_result = result
@@ -1613,8 +2120,9 @@ class GuiSession:
             # candidate.  Deliberately *not* gated on the adopt verdict — on
             # real data with no measured shift ``best_or_none()`` is None by
             # design, and a screen is a read-only measurement ("IF this cell,
-            # THEN these classes"); the gate stays on ``index_adopt``, where
-            # the model is at stake.  It rides the run machine because it is
+            # THEN these classes").  Nor is it gated on a phase: the screen
+            # fits its own Le Bail models, so a pattern-only project screens
+            # (WP-2124).  It rides the run machine because it is
             # seconds-long (one profile fit, then one Le Bail per class),
             # takes ``cancel=``, and must hold the same one-worker discipline
             # as every other computation over the project.
@@ -1658,7 +2166,7 @@ class GuiSession:
                 raise GuiError(
                     f"a series needs at least two patterns; {len(setup.members)} "
                     "staged. One pattern is a fit — use Run — and the fences a "
-                    "series exists for (reseed, discontinuity, path dependence) "
+                    "series exists for (reseed, path dependence) and its steps "
                     "all compare a pattern with its neighbours.",
                     code="NO_SERIES", status=409, where=["patterns"])
             plan = self._effective_plan(body.get("plan"))
@@ -1675,19 +2183,39 @@ class GuiSession:
                 # can interpret on the next open (see gui/series.py)
                 history=True)
             members = [m.as_dict() for m in setup.members]
+            live = {"members": members, "data": data, "limits": limits,
+                    "results": {}}
+
+            def landed(k, res):
+                # the reported chain's fit of series pattern k, as it lands
+                with self._cond:
+                    live["results"][k] = res
 
             def call(stream, token):
-                result = runner.fit(
-                    data, x=setup.x, x_label=setup.axis_label,
-                    labels=setup.labels, mode=p.doc.mode, plan=plan,
-                    refit=setup.refit, direction=setup.direction,
-                    two_theta_limits=limits, events=stream, cancel=token,
-                    # named, because a SequentialRefinement has no project to
-                    # derive one from: its trees are in memory and belong to
-                    # patterns this project does not own, so the fallback would
-                    # put a GUI series' run under the working directory
-                    telemetry=p.live_dir)
+                # ``self._series_live`` was set under the lock that published
+                # the running state, so no request sees a run in flight
+                # without its members
+                try:
+                    result = runner.fit(
+                        data, x=setup.x, x_label=setup.axis_label,
+                        labels=setup.labels, mode=p.doc.mode, plan=plan,
+                        refit=setup.refit, direction=setup.direction,
+                        two_theta_limits=limits, events=stream, cancel=token,
+                        on_result=landed,
+                        # named, because a SequentialRefinement has no project
+                        # to derive one from: its trees are in memory and
+                        # belong to patterns this project does not own, so the
+                        # fallback would put a GUI series' run under the
+                        # working directory
+                        telemetry=p.live_dir)
+                except BaseException:
+                    with self._cond:
+                        self._series_live = None
+                    raise
                 with self._cond:
+                    # one block, so a member is served from the live fits or
+                    # from the record and never from neither
+                    self._series_live = None
                     self._series_run = {"runner": runner, "result": result,
                                         "backward": runner.backward_,
                                         "members": members, "data": data,
@@ -1713,12 +2241,31 @@ class GuiSession:
             n_stages = len(setup.members)
         else:
             plan = self._effective_plan(body.get("plan"))
+            # the library's default unless the page names one: `/next` says
+            # how a Refine ran (WP-2227) and takes the default, a one-stage
+            # re-fit of a converged model; today's page has no such view, so
+            # it asks for the stages until the swap (WP-2224, with Yue)
+            refit = {}
+            if "refit" in body:
+                if body["refit"] not in REFIT_MODES:
+                    raise GuiError(f"refit must be one of {list(REFIT_MODES)}, "
+                                   f"not {body['refit']!r}", where=["refit"])
+                refit = {"refit": body["refit"]}
 
             def call(stream, token):
-                return p.fit(plan=plan, events=stream, cancel=token)
+                tree = p.refinement.history
+                before = 0 if tree is None else len(tree.order)
+                result = p.fit(plan=plan, events=stream, cancel=token, **refit)
+                self._how = (result, _how_ran(p.refinement, before))
+                return result
+
+            def summarize(result, token):
+                how = self._how
+                return {**_summarize_refinement(result, token),
+                        "how": how[1] if how is not None and how[0] is result else None}
 
             label = ""
-            n_stages = len(plan.stages)
+            n_stages = len(plan.run_stages())   # the closing stage counts
 
         p.live_dir.mkdir(exist_ok=True)  # a project copied without empty dirs
         with self._cond:
@@ -1750,7 +2297,11 @@ class GuiSession:
                          "started_utc": _utcnow(), "finished_utc": None,
                          "elapsed": None, "rwp": None, "gof": None,
                          "node_id": None, "completed_stages": [], "error": None,
-                         "lebail": None}
+                         "lebail": None, "how": None}
+            # in the block that publishes the running state, so a member asked
+            # for the moment a series run is seen is the run's, never the last
+            # record's (WP-2243); ``None`` for every other kind, as between runs
+            self._series_live = live if kind == "series" else None
             self._worker = threading.Thread(
                 target=self._work, args=(call, stream, summarize),
                 name=f"{_about.SERVER_TOKEN}-gui-run", daemon=True)
@@ -1805,6 +2356,18 @@ class GuiSession:
             return {"events": events, "next": self._seq, "oldest": oldest,
                     **self._state_frame_locked()}
 
+    def resume_at(self, since: int, last_id: int) -> int:
+        """Where a reconnecting stream picks up (WP-2237).
+
+        An EventSource re-opens the URL it was first given, whose ``since`` is
+        the cursor it held when it opened, and sends the last ``id:`` it read
+        beside it.  Read from the URL alone, a dropped connection replayed the
+        ring into the page a second time.  An id past ``_seq`` was numbered by
+        another process, a restarted server, so the URL's cursor stands.
+        """
+        with self._cond:
+            return last_id if since <= last_id <= self._seq else since
+
     def follow(self, since: int, last_state: str = "",
                timeout: float = 1.0) -> tuple[list[dict], int, dict | None, str]:
         """Block until something changed, then hand back what did.
@@ -1855,11 +2418,13 @@ class GuiSession:
             result = call(stream, token)
             finish = summarize(result, token)
         except RefinementCancelled as exc:
+            # ``how`` is said only of a fit that returned; a cancelled or
+            # failed one keeps none of what its one stage set while it ran
             finish = {"status": "cancelled", "stage": exc.stage,
-                      "node_id": exc.node_id,
+                      "node_id": exc.node_id, "how": None,
                       "completed_stages": [s.name for s in exc.completed_stages]}
         except Exception as exc:  # noqa: BLE001 — the run record IS the channel
-            finish = {"status": "failed",
+            finish = {"status": "failed", "how": None,
                       "error": {"code": "RUN_FAILED",
                                 "message": f"{type(exc).__name__}: {exc}"}}
         finally:
@@ -1917,6 +2482,15 @@ class GuiSession:
             elif kind == "stage_start":
                 self._run["stage"] = data.get("stage") or data.get("name")
                 self._run["stage_index"] = data.get("index")
+                # a re-fit's one stage is said in words while it runs, as the
+                # graph's title says it after (WP-2227); a fallback's staged
+                # plan then starts a stage of another name, which clears it.
+                # The closing stage ends either run, so it leaves the words be
+                if (self._run["kind"] == "fit"
+                        and self._run["stage"] != CLOSING_STAGE_NAME):
+                    self._run["how"] = (
+                        {"ran": "one_stage", "reason": "converged"}
+                        if self._run["stage"] == WARM_REFIT_STAGE else None)
                 if data.get("n_stages"):
                     self._run["n_stages"] = data["n_stages"]
             elif kind == "stage_end":
@@ -1945,20 +2519,61 @@ class GuiSession:
         doc = self._load_peaks(p)
         if doc is None:
             return self._peaks_payload(None)
-        return self._peaks_payload(doc, editor=self._peak_editor())
+        return self._peaks_payload(doc, editor=self._peak_editor(doc=doc))
 
     def peaks_pick(self, body: dict) -> dict:
         """Run the picker and store the list — replacing any previous one,
-        edits included, which is what "pick" has to mean."""
+        edits included, which is what "pick" has to mean.
+
+        The body takes :func:`~rietx.indexing.pick.pick_peaks`'s three
+        options (WP-2124): ``shoulders``, ``two_theta_range`` (``[lo, hi]``,
+        the project's fit limits when absent) and ``flag_contamination``.  The
+        list records them, and every later edit refits under them.
+        """
+        from ..schemas.project import check_interval
+        from . import peaks as store
+
         self._require_idle()
         p = self._need_project()
-        editor = self._peak_editor()
-        shoulders = bool(body.get("shoulders", True))
-        doc = editor.pick(shoulders=shoulders)
+        limits = (tuple(p.doc.two_theta_limits)
+                  if p.doc.two_theta_limits else None)
+        rng = body.get("two_theta_range")
+        if rng is not None:
+            if (not isinstance(rng, (list, tuple)) or len(rng) != 2
+                    or not all(isinstance(v, (int, float))
+                               and not isinstance(v, bool) for v in rng)):
+                raise GuiError("'two_theta_range' takes two numbers, [lo, hi]",
+                               where=["two_theta_range"])
+            try:
+                check_interval("two_theta_range", float(rng[0]), float(rng[1]))
+            except ValueError as exc:
+                raise GuiError(str(exc), where=["two_theta_range"]) from None
+        flags = {}
+        for key in ("shoulders", "flag_contamination"):
+            value = body.get(key, True)
+            if not isinstance(value, bool):
+                # bool("false") is True and bool(None) is False: a coerced
+                # value would pick under an option nobody asked for
+                raise GuiError(f"'{key}' takes true or false, got {value!r}",
+                               where=[key])
+            flags[key] = value
+        options = store.pick_settings(
+            two_theta_range=limits if rng is None else rng, **flags)
+        editor = self._peak_editor(options)
+        before = store.snapshot(p)
+        try:
+            doc = editor.pick()
+        except ValueError as exc:
+            # a range inside the limits' grammar can still hold too few
+            # channels to pick in (one outside the pattern, say); that is the
+            # caller's range, not a server fault
+            raise GuiError(str(exc), where=[] if rng is None
+                           else ["two_theta_range"]) from None
         self._save_peaks(p, doc)
+        self._peak_step(p, before)
         return self._peaks_payload(
             doc, editor=editor,
-            api_call=f"session.pick_peaks(shoulders={shoulders})")
+            api_call=store.pick_call(doc.pick_options, default_range=limits))
 
     def peaks_add(self, body: dict) -> dict:
         tt = self._peak_number(body, "two_theta")
@@ -2016,10 +2631,13 @@ class GuiSession:
         a pick), a refused edit names its field, and the echo is the verb's own
         equivalent API line — the console transcript stays a script.
         """
+        from . import peaks as store
+
         self._require_idle()
         p = self._need_project()
-        editor = self._peak_editor()
         doc = self._need_peaks(p)
+        before = store.snapshot(p)
+        editor = self._peak_editor(doc=doc)
         try:
             doc = edit(editor, doc)
         except IndexError as exc:
@@ -2028,7 +2646,56 @@ class GuiSession:
         except ValueError as exc:
             raise GuiError(str(exc), where=where) from None
         self._save_peaks(p, doc)
+        self._peak_step(p, before)
         return self._peaks_payload(doc, editor=editor, api_call=api_call)
+
+    #: how many edits back ⌘Z reaches; a stored list is tens of kB
+    PEAK_UNDO_DEPTH = 100
+
+    def _peak_stacks(self, p) -> tuple[list, list]:
+        """This project's undo and redo stacks: another project starts empty."""
+        if self._peak_steps is None or self._peak_steps[0] is not p:
+            self._peak_steps = (p, [], [])
+        return self._peak_steps[1], self._peak_steps[2]
+
+    def _peak_step(self, p, before: bytes | None) -> None:
+        """Record the list an edit replaced; a new edit drops the redo side."""
+        undo, redo = self._peak_stacks(p)
+        undo.append(before)
+        del undo[:-self.PEAK_UNDO_DEPTH]
+        redo.clear()
+
+    def peaks_undo(self, body: dict) -> dict:
+        """Put the list back as it was before the last edit (WP-2240)."""
+        return self._peak_travel(back=True)
+
+    def peaks_redo(self, body: dict) -> dict:
+        """Make again the edit the last undo took back (WP-2240)."""
+        return self._peak_travel(back=False)
+
+    def _peak_travel(self, *, back: bool) -> dict:
+        """One step along the stack: the list as it stood, byte for byte.
+
+        A step is a stored file, never an inverse verb: re-adding a removed
+        line refits its group from a new start, and would not give back the
+        line, its flags or its neighbours as they were.
+        """
+        from . import peaks as store
+
+        self._require_idle()
+        p = self._need_project()
+        undo, redo = self._peak_stacks(p)
+        source, sink = (undo, redo) if back else (redo, undo)
+        if not source:
+            word = "undo" if back else "redo"
+            raise GuiError(f"nothing to {word} in the peak list",
+                           code=f"NOTHING_TO_{word.upper()}", status=409)
+        sink.append(store.snapshot(p))
+        store.restore(p, source.pop())
+        doc = self._load_peaks(p)
+        if doc is None:
+            return self._peaks_payload(None)
+        return self._peaks_payload(doc, editor=self._peak_editor(doc=doc))
 
     def _peaks_payload(self, doc, *, editor=None, api_call: str = "") -> dict:
         from typing import get_args as _get_args
@@ -2043,6 +2710,9 @@ class GuiSession:
             "flag_vocabulary": list(_get_args(PeakFlag)),
             "unusable_flags": sorted(PEAK_UNUSABLE_FLAGS),
         }
+        # how far ⌘Z and ⇧⌘Z reach, so the client offers neither past its end
+        undo, redo = self._peak_stacks(self._need_project())
+        out["undo"], out["redo"] = len(undo), len(redo)
         if api_call:
             out["api_call"] = api_call
         if doc is None:
@@ -2101,17 +2771,31 @@ class GuiSession:
                 "n_total": int(len(tt)), "excluded": excluded,
                 "n_excluded": int(len(out_tt))}
 
-    def _peak_editor(self):
+    _UNREAD = object()
+
+    def _peak_editor(self, options: dict | None = None, *, doc=_UNREAD):
+        """The editor for a pick with ``options``, or for the stored list.
+
+        Without ``options`` the editor takes the ones the stored list was
+        picked with (:func:`peaks.settings_of`), so a refit sees the detection
+        the list came from even after the project's limits move (WP-2124).
+        A caller that has already loaded the list passes it as ``doc``, so the
+        file is not read twice.
+        """
         from . import peaks as store
 
         p = self._need_project()
         instrument = p.refinement.instrument
-        key = (instrument.model_dump_json(), str(p.doc.two_theta_limits),
+        limits = tuple(p.doc.two_theta_limits) if p.doc.two_theta_limits else None
+        if options is None:
+            if doc is GuiSession._UNREAD:
+                doc = self._load_peaks(p)
+            options = store.settings_of(doc, default_range=limits)
+        key = (instrument.model_dump_json(), repr(sorted(options.items())),
                str(p.doc.excluded_regions))
         if self._peak_ed is not None and self._peak_ed[0] == key:
             return self._peak_ed[1]
-        limits = tuple(p.doc.two_theta_limits) if p.doc.two_theta_limits else None
-        editor = store.PeakEditor(p.data, instrument, two_theta_range=limits)
+        editor = store.PeakEditor(p.data, instrument, **options)
         self._peak_ed = (key, editor)
         return editor
 
@@ -2155,11 +2839,12 @@ class GuiSession:
     # indexing (WP-1027)
     # ------------------------------------------------------------------
     def index_result(self) -> dict:
-        """The last indexing answer, with the adopt gate answered per row.
+        """The last indexing answer, with the gate's pick answered per row.
 
-        ``adopt`` runs parallel to ``result.candidates`` and is the server
-        saying whether :meth:`index_adopt` would act — the button's
-        enabled-ness and the route's willingness must not be two answers
+        ``adopt`` runs parallel to ``result.candidates``: whether
+        ``best_or_none()`` picks the row, and for a row it does not, the
+        sentence :meth:`index_adopt` records when a person adopts it anyway.
+        The pick is the server's, never a client's reading of ``confidence``
         (the ``report.apply`` rule).  ``refuting_caveats`` is served so the
         client colours chips from the constant rather than a hand-written list.
         """
@@ -2177,9 +2862,12 @@ class GuiSession:
         best = result.best_or_none()
         adopt = []
         for cand in result.candidates:
-            allowed = best is not None and cand is best
-            adopt.append({"allowed": allowed,
-                          "why": "" if allowed else _adopt_refusal(cand, best)})
+            picked = best is not None and cand is best
+            # Every row can be adopted (Yue's ruling B, 2026-11-08, WP-2124).
+            # ``picked`` is the gate's own pick and ``why`` the sentence an
+            # adoption of any other row records in its history node.
+            adopt.append({"picked": picked,
+                          "why": "" if picked else _unpicked_note(cand)})
         return {"result": result.model_dump(mode="json"),
                 "adopt": adopt,
                 "refuting_caveats": sorted(INDEX_REFUTING_CAVEATS),
@@ -2219,8 +2907,10 @@ class GuiSession:
         to be compared with if it goes the other way.
 
         **No instrument zero shift.**  ``RefinementResult.ticks`` adds
-        ``instrument.zero_shift`` because a compiled model's Bragg positions
-        live in the corrected frame.  A candidate's do not: indexing fits the
+        ``instrument.zero_shift`` and the geometry's own position shift
+        (``CompiledModel.apparent_two_theta``, WP-1908) because a compiled
+        model's Bragg positions live in the corrected frame.  A candidate's
+        do not: indexing fits the
         metric to the peak list's *raw* 2θ, so the cell already reproduces
         observed positions and adding the instrument's shift would count it
         twice.
@@ -2386,17 +3076,23 @@ class GuiSession:
                 "running": busy}
 
     def index_adopt(self, body: dict) -> dict:
-        """Adopt one candidate cell as the model — through the gate, or not at
-        all.
+        """Adopt one candidate cell as the model, any candidate the person
+        chooses.
 
-        The gate is re-asked here rather than trusted from the panel: only the
-        candidate ``best_or_none()`` would return can be adopted, so no UI path
-        can hand back a cell the API itself refuses to single out.  Adoption is
+        Yue ruled on 2026-11-08 (WP-2124, option B) that a person may adopt
+        any candidate, on WP-1043's ground: give them all the evidence and let
+        the user, human or machine, be the judge.  That reverses WP-1027's
+        gate here.  ``best_or_none()`` is still asked, so a candidate it does
+        not pick carries the reason into the node's label: its grade, its
+        caveats, and the ambiguity or tie that kept it out.  Adoption is
         a model edit (``Refinement.edit`` → one ``edit_model`` node, no new
         NodeKind): the structure becomes WP-1024's single-phase Le Bail scaffold
         (absence-free lattice group unless a ``space_group`` from the extinction
         screen is given, one dummy atom), and the document's mode follows to
-        ``lebail`` — a Rietveld fit over a dummy atom is not a thing to offer.
+        a structure-free one — a Rietveld fit over a dummy atom is not a thing
+        to offer.  ``mode`` names which, ``"lebail"`` (the default) or
+        ``"pawley"``, which `/next`'s workflow sends: the maintainer ruled
+        Pawley its structure-free default on 2026-11-23 (WP-2240).
         """
         self._require_idle()
         p = self._need_project()
@@ -2407,14 +3103,14 @@ class GuiSession:
                            code="NO_INDEX_RESULT", status=409)
         if body.get("candidate") is None:
             raise GuiError("'candidate' is required", where=["candidate"])
+        mode = body.get("mode") or "lebail"
+        if mode not in ("lebail", "pawley"):
+            raise GuiError(f"mode {mode!r}: a cell adopts in 'lebail' or "
+                           "'pawley' mode", where=["mode"])
         index = self._peak_number(body, "candidate", int)
         candidate = self._candidate_number(result, index)
         best = result.best_or_none()
-        if best is None or candidate is not best:
-            raise GuiError(
-                f"candidate {index} cannot be adopted: "
-                f"{_adopt_refusal(candidate, best)}",
-                code="ADOPT_GATED", status=409, where=["candidate"])
+        picked = best is not None and candidate is best
         from ..indexing.workflow import structure_from_candidate
 
         space_group = body.get("space_group") or None
@@ -2427,12 +3123,15 @@ class GuiSession:
         a, b, c = candidate.cell[:3]
         label = (f"adopted indexed cell {a:.4f} {b:.4f} {c:.4f} Å "
                  f"({candidate.system}, {space_group or candidate.lattice_group})")
+        if not picked:
+            label += f"; {_unpicked_note(candidate)}"
         node = p.refinement.edit(structure=structure, label=label)
-        if p.doc.mode != "lebail":
-            p.doc.mode = "lebail"
+        if p.doc.mode != mode:
+            p.doc.mode = mode
             p.save()
         sg = f", space_group={space_group!r}" if space_group else ""
-        return {"node_id": node, "mode": p.doc.mode,
+        sg += f", mode={mode!r}" if "mode" in body else ""
+        return {"node_id": node, "mode": p.doc.mode, "picked": picked,
                 "api_call": f"session.adopt_candidate({index}{sg})",
                 **self.structure()}
 
@@ -2519,7 +3218,8 @@ class GuiSession:
         return series_mod.result_payload(
             entry["result"], entry["backward"], running=busy,
             curves=[bool(r.two_theta) for r in runner.results_],
-            relative=entry["relative"], angles=entry["angles"])
+            relative=entry["relative"], angles=entry["angles"],
+            coordinates=[m["x"] for m in entry["members"]])
 
     def _series_member_result(self, index: int):
         """The series entry and member ``index``'s result, which has curves, or a refusal."""
@@ -2552,15 +3252,131 @@ class GuiSession:
         the curves beside it, because a series member cannot be refitted under
         a new protocol without re-running the chain, which replaces the whole
         answer.
+
+        ``index`` is the entry's position, as ``runner.results_`` is kept, and
+        the staged member is found by the entry's own ``SeriesEntry.index``:
+        a failed pattern has no entry, so past one the two positions differ
+        and pairing them would draw one pattern's fit over another's data.
         """
         from ..project import fitted_mask
 
         entry, res = self._series_member_result(index)
-        data, member = entry["data"][index], entry["members"][index]
+        at = entry["result"].entries[index].index
+        data, member = entry["data"][at], entry["members"][at]
         return curve_arrays(
             data.tt(), data.y(), fitted_mask(data, entry["limits"]), res,
             weighted=bool(member["has_sigma"]),
-            header={"index": index, "label": member["label"], "x": member["x"]})
+            header={"index": at, "label": member["label"], "x": member["x"]})
+
+    def series_pattern_curves(self, pattern: int, of: str = "run") -> Packed:
+        """Series pattern ``pattern``'s channels, by its place in the series,
+        with its fit wherever one has landed (WP-2243).
+
+        :meth:`series_curves` serves an entry once the run has ended. The page
+        at ``/next`` draws the selected pattern before, during and after a run,
+        so this verb addresses the place in a list and says whether the
+        pattern was fitted (``fitted`` in the header):
+
+        - ``of="run"``: the list the run in flight is fitting, with each
+          reported-chain fit from the moment ``on_result`` hands it over; with
+          no run in flight, the last run's list and its entries' fits. A
+          pattern the walk has not reached, or that failed, is drawn alone.
+          The second walk of ``direction="both"`` keeps no fits
+          (:class:`~rietx.sequential.SequentialRefinement`), so a pattern's fit
+          is the reported walk's.
+        - ``of="staged"``: the list as staged now, read from its file, with no
+          fit: after an edit the staged list is not the one any run fitted.
+
+        The σ policy and the mask are :meth:`series_curves`'s.
+        """
+        from ..project import fitted_mask
+
+        if of not in ("run", "staged"):
+            raise GuiError(f'of must be "run" or "staged", not {of!r}',
+                           where=["of"])
+        p = self._need_project()
+        with self._cond:
+            live, entry, setup = self._series_live, self._series_run, self._series
+            res = None if live is None else live["results"].get(pattern)
+        if of == "staged":
+            if not 0 <= pattern < len(setup.members):
+                raise GuiError(f"no staged series pattern {pattern}; "
+                               f"{len(setup.members)} staged",
+                               code="NOT_FOUND", status=404, where=["pattern"])
+            member = setup.members[pattern]
+            # read as the chain will read it, the project's regions added
+            data = series_mod.read_members(
+                series_mod.SeriesSetup(members=[member]),
+                p.doc.excluded_regions)[0]
+            limits = (tuple(p.doc.two_theta_limits)
+                      if p.doc.two_theta_limits else None)
+            return curve_arrays(
+                data.tt(), data.y(), fitted_mask(data, limits), None,
+                weighted=bool(member.has_sigma),
+                header={"index": pattern, "label": member.label,
+                        "x": member.x, "fitted": False})
+        if live is None:
+            if entry is None:
+                raise GuiError("no series has run in this session yet",
+                               code="NO_SERIES_RESULT", status=409)
+            live = entry
+            runner = entry["runner"]
+            res = next((runner.results_[j] for j, e
+                        in enumerate(entry["result"].entries)
+                        if e.index == pattern), None)
+        if not 0 <= pattern < len(live["members"]):
+            raise GuiError(f"no series pattern {pattern}; the run has "
+                           f"{len(live['members'])}", code="NOT_FOUND",
+                           status=404, where=["pattern"])
+        if res is not None and not res.two_theta:
+            res = None
+        data, member = live["data"][pattern], live["members"][pattern]
+        return curve_arrays(
+            data.tt(), data.y(), fitted_mask(data, live["limits"]), res,
+            weighted=bool(member["has_sigma"]),
+            header={"index": pattern, "label": member["label"],
+                    "x": member["x"], "fitted": res is not None})
+
+    def series_map(self) -> Packed:
+        """Every staged member's counts and difference on one grid, for the Map graph.
+
+        Answers before any run, from the staged files alone: that is the
+        series' pre-visualisation (WP-2243 task 7). The rows are the staged
+        list in series order, each file read as the chain would read it, once
+        while it stays staged under the same reader options.
+        A row carries its fit's difference only while the last run's list is
+        the staged one, member for member and reader option for option, so an
+        edit after a run never draws one pattern's misfit over another's
+        counts. While a series run is in flight no row has one: the record is
+        still the run before it (:meth:`series_result`), and the Map asks
+        again when the run ends.
+        """
+        self._need_project()
+        setup = self._series
+        if not setup.members:
+            raise GuiError("no series is staged; add patterns with PUT /api/series",
+                           code="NO_SERIES", status=409, where=["patterns"])
+        with self._cond:
+            entry = self._series_run
+            running = self._state != "idle" and self._run.get("kind") == "series"
+        keys = [(m.token, tuple(sorted(m.options.items()))) for m in setup.members]
+        reads = {k: self._series_reads.get(k) or read_pattern(m.path, **m.options)
+                 for k, m in zip(keys, setup.members)}
+        self._series_reads = reads
+        data = [reads[k] for k in keys]
+        fits, rwp = {}, {}
+        staged = [(m.token, dict(m.options)) for m in setup.members]
+        if (entry is not None and not running
+                and [(m["upload"], m["reader_options"]) for m in entry["members"]]
+                == staged):
+            runner, result = entry["runner"], entry["result"]
+            for k, row in enumerate(result.entries):
+                res = runner.results_[k] if k < len(runner.results_) else None
+                if res is not None and res.two_theta:
+                    fits[row.index] = res
+                    rwp[row.index] = (row.statistics.rwp
+                                      if row.statistics is not None else None)
+        return series_mod.map_payload(setup, data, fits, running=running, rwp=rwp)
 
     def series_history(self, index: int) -> dict:
         """One series member's own history tree — read-only, and that is the point.
@@ -2585,8 +3401,11 @@ class GuiSession:
         if tree is None:  # pragma: no cover - the GUI always runs with history
             raise GuiError("this series was run without history",
                            code="NO_HISTORY", status=409)
-        member = entry["members"][index]
-        return {"index": index, "label": member["label"],
+        # by the entry's own index, as ``series_curves`` finds its member:
+        # ``trees_`` skips a failed pattern and the staged members do not
+        at = entry["result"].entries[index].index
+        member = entry["members"][at]
+        return {"index": at, "label": member["label"],
                 "checkout": False, **tree_payload(tree)}
 
     def _series_entry(self) -> dict:
@@ -2619,13 +3438,28 @@ class GuiSession:
         state still reports ``converged``, which is WP-1028's to fix and not
         this route's).  Served here rather than derived in the client for the
         reason ``held_because`` travels on a parameter row: a threshold the
-        package owns must not have a second copy in TypeScript.
+        package owns must not have a second copy in TypeScript.  Each
+        diagnostic carries ``full`` and ``warning_under`` for the same reason:
+        how a row prints is :func:`~rietx.schemas.results.diagnostic_view`'s
+        answer, with no deliverable, as ``str(result)`` prints it (WP-2037).
         """
         from ..report.schemas import MATURITY_MAX_RWP
+        from ..schemas.results import diagnostic_view
 
         res = self._need_result()
         payload = res.model_dump(mode="json", exclude={
             "two_theta", "y_obs", "y_calc", "y_background", "sigma"})
+        # How each diagnostic prints (WP-2037): whether in full, and the
+        # purposes it is a warning under, from the one filter every renderer
+        # calls, so the panel lays the rows out and never derives either
+        view = {id(row.diagnostic): row for row in diagnostic_view(res.diagnostics)}
+        for d, item in zip(res.diagnostics, payload["diagnostics"], strict=True):
+            item["full"] = view[id(d)].full
+            item["warning_under"] = list(view[id(d)].warning_under)
+        # how the fit ran (WP-2227), only while this result is that fit's: a
+        # stage run or a checkout since has replaced it
+        how = self._how
+        payload["how"] = how[1] if how is not None and how[0] is res else None
         payload["curves"] = {
             "n_points": len(res.two_theta),
             "two_theta_range": ([res.two_theta[0], res.two_theta[-1]]
@@ -2681,6 +3515,31 @@ class GuiSession:
         return curve_arrays(p.data.tt(), p.data.y(), p.fitted_mask(), res,
                             weighted=p.data_ref.has_sigma)
 
+    def preview(self, body: dict) -> Packed:
+        """The curves at values nobody has applied, writing nothing (WP-2125).
+
+        Refuses what ``set_values`` refuses, and 409s while a run is in flight
+        like every verb that compiles. :mod:`rietx.gui.preview` has the three
+        evaluation paths and the answer's contract.
+        """
+        from . import preview
+
+        self._require_idle()
+        return preview.evaluate(self._need_project(), body)
+
+    def background(self, hold: list[str] | None = None) -> Packed:
+        """The background curve and the band it may move in, writing nothing
+        (WP-2129). Idle-only, like every verb that compiles;
+        :mod:`rietx.gui.background` has the band's derivation. ``hold`` names
+        paths held for this answer alone, a person's pending holds (WP-2218)."""
+        from . import background
+
+        self._require_idle()
+        try:
+            return background.answer(self._need_project(), hold)
+        except background.UnknownHold as exc:
+            raise GuiError(str(exc), where=exc.missing) from exc
+
     def report(self, plan: str | None = None) -> dict:
         """The three-layer :class:`FitReport` for the last fit, plus what applies.
 
@@ -2700,8 +3559,11 @@ class GuiSession:
         # both hoisted: ``_held`` rebuilds a ParameterTable and ``_indexing`` probes
         # every optional dependency's import, and a report carries a dozen actions
         held, indexing = self._held(), _indexing()
+        # the stored plan, whose two settings an applied stage runs at
+        stored = self._need_project().doc.plan
         return {"report": report.model_dump(mode="json"),
-                "apply": [describe_action(a, held=held, indexing=indexing)
+                "apply": [describe_action(a, held=held, indexing=indexing,
+                                          plan=stored)
                           for a in report.suggested_actions]}
 
     def _held(self) -> dict[str, str]:
@@ -2758,7 +3620,9 @@ class GuiSession:
                             "rationale": action.rationale,
                             "expected_delta_chi2": action.expected_delta_chi2,
                             "stage": stage.model_dump(mode="json")},
-                "api_call": api_call(stage), "undo": undo,
+                # at the stored plan's settings, which ``Project.run_stage``
+                # ran the stage at and its node records (WP-2002, B1)
+                "api_call": api_call(stage, plan=p.doc.plan), "undo": undo,
                 "chi2_before": before, **frame}
 
     # ------------------------------------------------------------------
@@ -2791,6 +3655,43 @@ class GuiSession:
         except KeyError as exc:
             raise GuiError(str(exc), code="NOT_FOUND", status=404) from None
 
+    def history_curves(self, node_id: str) -> Packed:
+        """One node's calculated curve, for the History tab's Compare (WP-2211).
+
+        Through :func:`refine.replay`, which compiles the node's own model at
+        its own values, 2θ range and extracted intensities, so it answers a
+        node the working table cannot express. A preview at the node's values
+        draws the same curve only for a node with the head's paths, no moved
+        atom and no Le Bail intensities of its own (WP-2211 § Measured).
+        Writes nothing. Idle-only, like every verb that compiles. The curve is
+        on the node's 2θ range, which can differ from the head's, so a client
+        places it by 2θ. The excluded regions are the project's current ones:
+        a node records none of its own, so a region excluded since it ran
+        leaves a gap in its curve.
+        """
+        import numpy as np
+
+        from ..refine import replay
+
+        self._require_idle()
+        p = self._need_project()
+        try:
+            node = p.history.resolve(node_id)
+        except KeyError as exc:
+            raise GuiError(str(exc), code="NOT_FOUND", status=404) from None
+        try:
+            res = replay(p.history, node, p.data)
+        except ValueError as exc:
+            raise GuiError(str(exc), code="MODEL_REFUSED") from None
+        tt = np.asarray(res.two_theta, dtype=np.float64)
+        y = np.asarray(res.y_calc, dtype=np.float64)
+        # past the curves route's ceiling, thinned as that route thins (WP-1461)
+        if len(tt) > _packed.CURVES_CEILING:
+            keep = decimation_index(tt, [y], _packed.CURVES_CEILING)
+            tt, y = tt[keep], y[keep]
+        return Packed({"node": node, "rwp": res.statistics.rwp},
+                      {"two_theta": tt, "y_calc": y})
+
     def history_checkout(self, body: dict) -> dict:
         """Restore a node's state as the working state (``git checkout``)."""
         self._require_idle()
@@ -2816,9 +3717,14 @@ class GuiSession:
         p = self._need_project()
         node_id = _need(body, "node_id")
         name = str(body.get("name") or "").strip()
-        out = self.history_checkout({"node_id": node_id})
+        # the tag first: it refuses (an unknown node, the reserved 'head')
+        # before it writes, and a checkout of a node that resolved does not
+        # refuse, so a refused branch has moved nothing (WP-2126).  Checked
+        # out first, a refused name left the head moved.
+        self._require_idle()
         if name:
             self.history_tag({"node_id": node_id, "name": name})
+        out = self.history_checkout({"node_id": node_id})
         return {"branched_from": p.history.resolve(node_id), "name": name, **out}
 
     def history_tag(self, body: dict) -> dict:
@@ -2843,7 +3749,7 @@ class GuiSession:
     # exports
     # ------------------------------------------------------------------
     def export(self, kind: str, body: dict) -> dict:
-        """Write an export into ``<project>/exports/``.
+        """Write an export into ``<project>/exports/``, or into a chosen folder.
 
         Idle-only, and not because it writes: ``write_cif`` and the reflection
         table read the *compiled model*, which a running stage owns.
@@ -2851,6 +3757,14 @@ class GuiSession:
         Two gates, not one.  Everything here describes a fit and needs a result;
         ``_EXPORT_MODEL_ONLY`` names the kinds that describe the model instead
         and are answered from the project alone.
+
+        ``directory`` is the File menu's Export dialog (WP-2133), which starts
+        in the folder holding the project, after File › Export in the document
+        apps.  It passes the folder browser's containment gate, and a file
+        already there is refused (``DESTINATION_EXISTS``) unless the request
+        says ``overwrite``: the dialog shows the refusal and asks first, because
+        a replaced file has no undo.  Without ``directory`` the export goes to
+        ``exports/`` and replaces its namesake, as it always has.
         """
         self._require_idle()
         p = self._need_project()
@@ -2859,10 +3773,21 @@ class GuiSession:
                            f"available: {sorted(EXPORT_DEFAULTS)}",
                            code="NOT_FOUND", status=404)
         res = None if kind in _EXPORT_MODEL_ONLY else self._need_result()
-        target = self._export_target(body.get("filename") or EXPORT_DEFAULTS[kind])
+        if kind == "script" and not isinstance(body.get("script"), str):
+            raise GuiError("a script export carries the script's text as `script`",
+                           where=["script"])
+        filename = body.get("filename") or EXPORT_DEFAULTS[kind]
+        if body.get("directory"):
+            target = self._export_elsewhere(body["directory"], filename)
+            if not body.get("overwrite"):
+                _refuse_existing(target, "filename")
+        else:
+            target = self._export_target(filename)
         ref = p.refinement
         try:
-            if kind == "instrument_profile":
+            if kind == "script":
+                target.write_text(body["script"], encoding="utf-8")
+            elif kind == "instrument_profile":
                 from ..io.instrument_profile import save_instrument_profile
 
                 save_instrument_profile(ref.instrument, target)
@@ -2884,8 +3809,21 @@ class GuiSession:
             # one: a Le Bail fit has no weight fractions, and saying so beats
             # writing an empty table
             raise GuiError(str(exc), code="EXPORT_UNAVAILABLE", status=409) from None
+        except OSError as exc:
+            # a folder the person chose may be read-only, or hold a folder of
+            # the file's name: a refusal the dialog shows, never a 500
+            raise GuiError(f"could not write {target}: {exc}",
+                           where=["directory"]) from None
         return {"kind": kind, "path": str(target), "name": target.name,
                 "bytes": target.stat().st_size}
+
+    def _export_elsewhere(self, directory: Any, filename: str) -> Path:
+        """``directory/filename`` for the Export dialog, refused where it may not go."""
+        folder = self._browsable_folder(directory)
+        name = str(filename).strip()
+        if not name or name.startswith(".") or any(c in name for c in "/\\\0"):
+            raise GuiError(f"{filename!r} is not a file name", where=["filename"])
+        return folder / name
 
     def _export_target(self, filename: str) -> Path:
         p = self._need_project()
@@ -2903,8 +3841,11 @@ class GuiSession:
     def _adopt(self, project: Project) -> None:
         with self._cond:
             self.project = project
+            # the ring is the old project's and goes; ``_seq`` keeps rising, as
+            # it does across runs, because a page that stays open across the
+            # open holds a cursor into it (WP-2237): reset to 0, that cursor
+            # skipped the new project's events up to the old count
             self._events.clear()
-            self._seq = 0
             self._n_eval = 0
             self._run = _idle_run()
             self._index_result = None
@@ -2914,16 +3855,32 @@ class GuiSession:
             # from its models, so another project's series is not this one's
             self._series = series_mod.SeriesSetup()
             self._series_run = None
+            self._series_live = None
+            self._series_reads = {}
             self._cond.notify_all()
-        self._remember(project.path)
+        self._remember(project)
 
-    def _remember(self, path: Path) -> None:
-        entry = {"path": str(Path(path).resolve()), "opened_utc": _utcnow()}
-        kept = [e for e in self.recent() if e["path"] != entry["path"]]
+    def _remember(self, project: Project) -> None:
+        """Put ``project`` at the head of the recent list, with its phases.
+
+        The phases are written here, while the project is open, because the
+        start screen names each one with its space group (WP-2131) and reading
+        every listed project's history to find them would cost a log parse per
+        row.  They are a label as of the last open, never a second authority:
+        the history is the model.
+        """
+        entry = {"path": str(Path(project.path).resolve()), "opened_utc": _utcnow(),
+                 "phases": [[ph.name, ph.space_group]
+                            for ph in project.refinement.structure.phases]}
+        kept = [_recent_entry(e) for e in self._recent_raw()
+                if str(e.get("path", "")) != entry["path"]]
+        self._write_recent([entry, *kept])
+
+    def _write_recent(self, entries: list[dict]) -> None:
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             (self.state_dir / "recent.json").write_text(
-                json.dumps([entry, *kept][:_MAX_RECENT], indent=2), encoding="utf-8")
+                json.dumps(entries[:_MAX_RECENT], indent=2), encoding="utf-8")
         except OSError:
             pass  # a read-only home is not a reason to fail opening a project
 
@@ -3037,6 +3994,45 @@ def _summarize_refinement(result, _token) -> dict:
     return out
 
 
+def _how_ran(ref, before: int) -> dict:
+    """How the fit that just returned ran: in one stage or in stages, and why
+    (WP-2227, the maintainer's rulings of 2026-11-22).
+
+    Read off the one authority, the refinement's own record of the choice
+    ``fit`` made (``_refit_how``, WP-2224), which :meth:`Refinement.summary`
+    prints from too, and served with that line (``plan_line``) for the
+    Console.  ``ran`` is ``"one_stage"`` or ``"stages"``; ``reason`` is
+    ``"converged"``, ``"released"`` (``released`` the paths the last fit held,
+    ``families`` their help keys in order), ``"fallback"`` (``diverged``
+    whether the discarded one-stage fit diverged, read off its last node of
+    the ones this fit added past ``before``: a result's status is its last
+    stage's, and ``WARM_REFIT_REJECTED`` says "diverged" off that one) or
+    ``None``, a first fit's plan.
+    """
+    from ..help import help_key_for
+
+    how = ref._refit_how
+    out: dict = {"ran": "stages", "reason": None, "plan_line": ref._plan_line()}
+    if how == "single":
+        out.update(ran="one_stage", reason="converged")
+    elif how == "fallback":
+        tree = ref.history
+        discarded = ([] if tree is None else
+                     [tree.nodes[n] for n in tree.order[before:]
+                      if tree.nodes[n].notes.get("refit_discarded")
+                      and tree.nodes[n].action.kind == "stage"])
+        out.update(reason="fallback", diverged=bool(discarded) and (
+            discarded[-1].metrics.status == "diverged"))
+    elif isinstance(how, list):
+        families: list[str] = []
+        for path in how:
+            key = help_key_for(path) or path
+            if key not in families:
+                families.append(key)
+        out.update(reason="released", released=list(how), families=families)
+    return out
+
+
 def _summarize_index(result, token) -> dict:
     """The run-record fields a finished indexing search supplies.
 
@@ -3104,19 +4100,25 @@ def _summarize_extinction(result, token) -> dict:
                 [f"classes:{result.n_screened}/{result.n_classes}"]}
 
 
-def _adopt_refusal(candidate, best) -> str:
-    """Why ``best_or_none()`` would not return this candidate, in one line."""
+def _unpicked_note(candidate) -> str:
+    """Why ``best_or_none()`` does not pick this candidate, in one line.
+
+    The one sentence both surfaces quote: the ``adopt`` arm's ``why`` and the
+    label of the ``edit_model`` node an adoption of this candidate records
+    (WP-2124).  It names the grade and the caveats, as Yue's ruling of
+    2026-11-08 asks, and for a ``high`` candidate the ambiguity or the tie
+    that kept the gate from picking it.
+    """
+    caveats = ", ".join(candidate.confidence_caveats)
+    note = (f"not best_or_none()'s pick: grade {candidate.confidence!r}"
+            + (f" ({caveats})" if caveats else ""))
     if candidate.confidence != "high":
-        caveats = ", ".join(candidate.confidence_caveats)
-        return (f"confidence is {candidate.confidence!r}"
-                + (f" ({caveats})" if caveats else "")
-                + "; only the one candidate best_or_none() returns can be "
-                  "adopted")
+        return note
     if candidate.ambiguity:
-        return ("a geometrically indistinguishable lattice exists; the "
-                "discriminating reflections are listed on the candidate")
-    return ("more than one candidate reached 'high'; the result cannot "
-            "single one out")
+        return (note + "; a geometrically indistinguishable lattice exists, "
+                "and the discriminating reflections are listed on the "
+                "candidate")
+    return note + "; more than one candidate reached 'high'"
 
 
 def _idle_run() -> dict:
@@ -3124,7 +4126,7 @@ def _idle_run() -> dict:
             "stage_index": None, "n_stages": None, "started_utc": None,
             "finished_utc": None, "elapsed": None, "rwp": None, "gof": None,
             "node_id": None, "completed_stages": [], "error": None,
-            "lebail": None}
+            "lebail": None, "how": None}
 
 
 def _parse_utc(stamp: str) -> float:
@@ -3199,6 +4201,41 @@ def _pick_action(report, kind: str, paths: Any = None):
     return hits[0]
 
 
+def _project_name(name: str) -> str:
+    """A project folder's name from what a person typed, or a refusal.
+
+    One path component, refused rather than cleaned (WP-1205's rule: the gate
+    is a test, never a sanitiser).  The project suffix is added when it is not
+    typed, so "sample" and "sample.rex" name the same folder.
+    """
+    text = str(name or "").strip()
+    if text.endswith(_about.PROJECT_SUFFIX):
+        text = text[: -len(_about.PROJECT_SUFFIX)].strip()
+    if not text or text.startswith(".") or any(c in text for c in "/\\\0"):
+        raise GuiError(f"{name!r} is not a project name: give one folder name, "
+                       "with no separator and no leading dot", where=["name"])
+    return f"{text}{_about.PROJECT_SUFFIX}"
+
+
+def _refuse_existing(target: Path, where: str = "name") -> None:
+    """No File menu verb replaces a folder or a file that is already there."""
+    if target.exists():
+        raise GuiError(f"{target} already exists; choose another name or folder",
+                       code="DESTINATION_EXISTS", status=409, where=[where])
+
+
+def _pair(value, where: str) -> tuple:
+    """A ``[lo, hi]`` from a body as a tuple, for the document's validator.
+
+    Only the shape is checked here; the interval's own rule is
+    :func:`schemas.project.check_interval`'s, reached through the validator.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise GuiError(f"'{where}' takes [lo, hi] pairs, got {value!r}",
+                       where=[where])
+    return tuple(value)
+
+
 def _need(body: dict, key: str):
     value = body.get(key)
     if value in (None, ""):
@@ -3232,13 +4269,385 @@ def _validate(model, payload, where: str):
 _LEADING_PATH = re.compile(r"\b((?:phases|instrument)\.[\w.]*[\w])")
 
 
+def _register_arms(refinement, instrument: Instrument
+                   ) -> tuple[list[str], list[str], list[str], list[str], bool] | None:
+    """What replacing the instrument asks of the hold and free registers (WP-2229).
+
+    Returns ``(release, free, fix, ended, tableless)``, or ``None`` when the
+    new model builds no parameter table, whose refusal ``Refinement.edit``
+    gives. ``tableless`` says the old model builds none.
+
+    When only the *old* model builds none (a free capillary offset with no
+    ``goniometer_radius_mm``, which a ``vary`` set after construction lets
+    through), the edit still lands, so the work is done from the registers
+    alone (WP-2229's finding 5): every held ``instrument.`` path the new table
+    lacks is released, and every held background path when the background's
+    kind or breakpoints change. Those are the paths known to have ended. The
+    free arm is left to the new model's ``vary``, since no comparison can say
+    which paths are built. A register verb builds the table too, so the
+    release runs after the edit there.
+
+    The two tables are compared by path. A path the old one has and the new
+    one lacks is *removed*. A background coefficient whose basis changes is
+    *redefined*: P-spline ``c3`` is a basis function at a knot, Chebyshev
+    ``c3`` a polynomial order, and they share only the name. So is a
+    P-spline's ``c3`` over other breakpoints, a function at another knot. A
+    path the new table has and the old one lacked, or redefined, is *built*:
+    its parameter starts with the edit.
+
+    - ``release``: every path in the hold register that the edit removes or
+      builds, read off the register and not off the rows, so a hold left on
+      a path an earlier edit removed is found too.
+    - ``free``: every built path whose new model says ``vary``. Once a stage
+      has declared the free set, a path outside it is built fixed whatever
+      its ``vary`` says, and the client that built ``Parameter(value=0.0,
+      vary=True)`` asked for it free.
+    - ``fix``: every built path whose new model says fixed and that the free
+      register still names, from the old parameter of that name or from one
+      an earlier cut removed. Kept, it would come back free.
+    - ``ended``: every path whose old parameter the edit removed or
+      redefined, where a pending edit typed against the old model no longer
+      applies.
+
+    Instrument paths only. A structure edit carries its holds through a
+    renumbering of atoms (``Refinement.edit``, #1264), which a comparison by
+    path would undo.
+    """
+    from ..params.vector import ParameterTable
+
+    try:
+        new = {e.path: e for e in ParameterTable(refinement.structure, instrument).entries}
+    except ValueError:
+        return None
+    before, after = refinement.instrument.background, instrument.background
+    rebased = (before.kind != after.kind
+               or getattr(before, "breakpoints", None) != getattr(after, "breakpoints", None))
+    try:
+        old = {e.path for e in ParameterTable(refinement.structure,
+                                              refinement.instrument).entries}
+    except ValueError:
+        release = sorted(h for h in refinement._user_holds if h.startswith("instrument.")
+                         and (h not in new
+                              or (rebased and h.startswith("instrument.background."))))
+        return release, [], [], release, True
+    redefined: set[str] = set()
+    if rebased:
+        redefined = {p for p in old if p.startswith("instrument.background.")}
+    ended = (old - new.keys()) | redefined
+    built = {p for p in new if p not in old or p in redefined}
+    release = sorted(refinement._user_holds & (ended | built))
+    free = sorted(p for p in built if new[p].vary)
+    declared = set(refinement._free_paths)
+    fix = sorted(p for p in built if not new[p].vary and p in declared)
+    return release, free, fix, sorted(ended), False
+
+
+def rehearse(refinement, apply: Callable[[Any], Any]) -> None:
+    """Run ``apply`` on a history-free copy of ``refinement``, to see it refuse.
+
+    A route that applies several engine verbs for one request commits a node
+    per verb, so a refusal from a later verb would leave the earlier nodes in
+    the history and their changes in the model: a half-applied request.  No
+    verb can be asked in advance whether it will refuse, and their refusals
+    interact (a limit admits a value; an unhold lets a path be freed).  So the
+    whole sequence runs first on ``Refinement._trial(record=False)``, the copy
+    the package already builds for a fit whose result it discards: same models,
+    ties, variables, holds and free set, no history.  The verbs are
+    deterministic in that state, so a sequence the copy accepts is one the
+    working refinement accepts; a refusal raises here, before anything real
+    was touched.
+
+    The copy's warnings are dropped: the real run warns them once.
+    """
+    import warnings
+
+    trial = refinement._trial(record=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        apply(trial)
+
+
+def _edit_on(refinement, *, structure: Structure | None = None,
+             instrument: Instrument | None = None, label: str = "") -> str | None:
+    """``Refinement.edit`` with its refusal addressed (see ``GuiSession._edit``)."""
+    try:
+        return refinement.edit(structure=structure, instrument=instrument,
+                               label=label)
+    except ValueError as exc:
+        match = _LEADING_PATH.search(str(exc))
+        raise GuiError(str(exc), code="MODEL_REFUSED",
+                       where=[match.group(1)] if match else []) from None
+
+
+@contextmanager
+def _arm(name: str):
+    """Name the ``PATCH /api/params`` arm a refusal came from, in ``details``.
+
+    The message stays the verb's own sentence; the arm rides beside it, so a
+    client can tell a refused limit from a refused value on the same path.
+    """
+    try:
+        yield
+    except GuiError as exc:
+        exc.details = [{"arm": name, "where": list(exc.where)}, *exc.details]
+        raise
+
+
+def _apply_param_arms(ref, values: dict, vary: dict, hold: dict, limits: dict,
+                      restraints: dict) -> dict:
+    """``PATCH /api/params``'s arms applied to ``ref``, in the route's order.
+
+    Returns the ``changed`` map.  Called twice per request: on a rehearsal copy
+    (:func:`rehearse`) and then on the project's refinement.
+    """
+    values = dict(values)   # a limit's value is taken out of it below
+    changed: dict[str, Any] = {"values": [], "vary": {}, "hold": {},
+                               "limits": [], "restraints": []}
+    # a literal vary key the model lacks is a typo, refused before the
+    # values or any earlier key commit a node (WP-1951)
+    for name, arm in (("vary", vary), ("hold", hold)):
+        with _arm(name):
+            try:
+                ref._refuse_unknown_literals(list(arm))
+            except ValueError as exc:
+                raise GuiError(str(exc), where=sorted(arm)) from None
+    if limits or restraints:
+        # one ``edit_model`` node for both, first: a limit can admit a
+        # value the old one refused, so a value typed with its limit
+        # travels inside the same validated model (pydantic checks a
+        # value against min/max as one object, WP-2126)
+        with _arm("limits" if limits else "restraints"):
+            structure, instrument = _limit_and_restraint_edit(
+                ref, limits, restraints, values)
+            _edit_on(ref, structure=structure, instrument=instrument,
+                     label="limits and restraints edited")
+        changed["limits"] = sorted(limits)
+        changed["restraints"] = sorted(restraints)
+        for path in limits:
+            if path in values:
+                changed["values"].append(path)
+                del values[path]
+    with _arm("hold"):
+        for glob, flag in hold.items():
+            # unholds before the vary flags and holds after them, so "release
+            # this and free it" and "untick this and hold it" both land
+            if not flag:
+                changed["hold"][glob] = _holding(ref.unhold, glob)
+    if values:
+        with _arm("values"):
+            try:
+                ref.set_values({k: float(v) for k, v in values.items()})
+            except (ValueError, TypeError) as exc:
+                # a tied path names its sources, a locked one says it is
+                # structural, a bound violation prints the interval — each has
+                # a different fix, so the message travels intact
+                raise GuiError(str(exc), where=sorted(values)) from None
+        changed["values"] = sorted({*changed["values"], *values})
+    with _arm("vary"):
+        for glob, flag in vary.items():
+            try:
+                changed["vary"][glob] = ref.set_vary(glob, bool(flag))
+            except ValueError as exc:
+                # ``set_vary`` could not refuse anything until WP-1435 gave a
+                # caller's hold precedence over a named path, so this branch
+                # ran bare and the first refusal would have been a 500.  Same
+                # treatment as ``set_values`` above: the sentence names the
+                # verb that resolves it, so it travels intact.
+                raise GuiError(str(exc), where=[glob]) from None
+    with _arm("hold"):
+        for glob, flag in hold.items():
+            if flag:
+                changed["hold"][glob] = _holding(ref.hold, glob)
+    return changed
+
+
+def _holding(verb, glob: str) -> list[str]:
+    """``Refinement.hold``/``unhold`` on one glob, a refusal in its own words."""
+    try:
+        return verb(glob)
+    except ValueError as exc:
+        raise GuiError(str(exc), where=[glob]) from None
+
+
+#: Table paths whose parameter the model stores somewhere else
+#: (``ParameterTable._collect_instrument``; ``Field.param`` in the GUI's
+#: ``lib/model.ts`` carries the same pair, WP-1214).
+_MODEL_PATH_OF = {"instrument.polarization": "instrument.source.polarization"}
+
+
+def _stored_param(tree: dict, path: str) -> dict:
+    """The stored ``{value, min, max, …}`` a parameter path names in a dumped model.
+
+    ``tree`` is ``{"phases": [...], "instrument": {...}}``.  A path the table
+    has and the model does not store (a coordinate DOF, which is rederived at
+    every table build) is refused by name, because its limits have nowhere to
+    live.
+    """
+    node: Any = tree
+    for part in _MODEL_PATH_OF.get(path, path).split("."):
+        if isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        elif isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            node = None
+            break
+    if not (isinstance(node, dict) and {"value", "min", "max"} <= node.keys()):
+        raise GuiError(f"{path} stores no limits of its own in the model, so "
+                       "they cannot be set here", where=[path])
+    return node
+
+
+def _follow_cell_ties(tree: dict, path: str, value: float) -> None:
+    """Move every cell entry its space group ties to ``path`` along with it.
+
+    ``set_values`` does this through ``ParameterTable.refresh_ties``.  A value
+    written into the dumped model has no table behind it, and since WP-2150
+    the table refuses a tied entry left behind its source, so b follows a here
+    as it does there.  A parent's cell (``phases.0.parent_cell.cell.a``) is
+    tied under the parent's group, as the table ties it.
+    """
+    from ..crystallography.symmetry import cell_constraints, resolve_group
+
+    match = re.fullmatch(r"phases\.(\d+)\.(parent_cell\.)?cell\.(\w+)", path)
+    if match is None:
+        return
+    phase = tree["phases"][int(match.group(1))]
+    declared = phase.get("parent_cell")
+    try:
+        if match.group(2):
+            if declared is None:
+                return
+            sg, cell = resolve_group(declared["space_group"]), declared["cell"]
+        elif declared is not None:
+            return                   # the child's own cell is derived and locked
+        else:
+            sg = resolve_group(phase["space_group"], phase.get("symmetry_operations"))
+            cell = phase["cell"]
+        ties = cell_constraints(sg).ties
+    except (RuntimeError, ValueError):
+        return                       # the table's own refusal names the group
+    for name, source in ties.items():
+        if source == match.group(3):
+            cell[name]["value"] = value
+
+
+def _limit_and_restraint_edit(refinement, limits: dict, restraints: dict,
+                              values: dict) -> tuple[Structure | None,
+                                                     Instrument | None]:
+    """The model ``limits`` and ``restraints`` describe, validated whole (WP-2126).
+
+    No verb sets a parameter's limits or adds a value restraint: both live on
+    the model (``Param.min``/``max``, ``Phase.restraints``), and
+    ``Refinement.edit`` records a model.  So the stored model is dumped,
+    changed at the paths named, and validated as a whole — a value typed with
+    its limit is written in the same object, since pydantic checks a value
+    against its limits together.  ``None`` for either half means it did not
+    change.
+
+    ``limits`` maps a path to ``[lower, upper]``, ``None`` meaning unbounded on
+    that side.  ``restraints`` maps a path to ``{"target", "sigma"}``, or to
+    ``None`` to remove the path's value restraint.  A value restraint names a
+    whole-model path; it is stored on the phase its path names, or on the
+    first phase for an instrument path.
+    """
+    structure = refinement.structure.model_dump(mode="python")
+    instrument = refinement.instrument.model_dump(mode="python")
+    tree = {"phases": structure["phases"], "instrument": instrument}
+    touched = {"structure": False, "instrument": False}
+    for path, pair in limits.items():
+        if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+            raise GuiError(f"{path}: limits are [lower, upper]", where=[path])
+        stored = _stored_param(tree, path)
+        try:
+            lo, hi = (-math.inf if pair[0] is None else float(pair[0]),
+                      math.inf if pair[1] is None else float(pair[1]))
+            value = float(values[path]) if path in values else None
+        except (TypeError, ValueError):
+            raise GuiError(f"{path}: a limit and a value are numbers",
+                           where=[path]) from None
+        if math.isnan(lo) or math.isnan(hi):
+            raise GuiError(f"{path}: a limit is a number, or null for none",
+                           where=[path])
+        if lo > hi:
+            raise GuiError(f"{path}: the lower limit {lo:g} is above the upper "
+                           f"one {hi:g}", where=[path])
+        stored["min"], stored["max"] = lo, hi
+        if value is not None:
+            stored["value"] = value
+            _follow_cell_ties(tree, path, value)
+        touched["instrument" if path.startswith("instrument.") else "structure"] = True
+    if restraints:
+        from ..schemas.structure import ValueRestraint
+        phases = refinement.structure.phases
+        if not phases:
+            raise GuiError("a value restraint lives on a phase, and this "
+                           "project has none", where=sorted(restraints))
+        kept = [[r for r in phase.restraints
+                 if not (isinstance(r, ValueRestraint) and r.path in restraints)]
+                for phase in phases]
+        # the panel edits a target and a σ; a weight set elsewhere survives it
+        weight_of = {r.path: r.weight for phase in phases for r in phase.restraints
+                     if isinstance(r, ValueRestraint)}
+        for path, spec in restraints.items():
+            if spec is None:
+                continue
+            if not isinstance(spec, dict) or not {"target", "sigma"} <= spec.keys():
+                raise GuiError(f"{path}: a restraint is {{target, sigma}}",
+                               where=[path])
+            match = re.match(r"phases\.(\d+)\.", path)
+            home = int(match.group(1)) if match else 0
+            if home >= len(phases):
+                raise GuiError(f"{path} names a phase this project lacks",
+                               where=[path])
+            try:
+                kept[home].append(ValueRestraint(path=path,
+                                                 target=float(spec["target"]),
+                                                 sigma=float(spec["sigma"]),
+                                                 weight=weight_of.get(path, 1.0)))
+            except (ValueError, TypeError) as exc:
+                raise GuiError(f"{path}: {exc}", where=[path]) from None
+        touched["structure"] = True
+    try:
+        new_structure = (Structure.model_validate(structure)
+                         if touched["structure"] else None)
+        if restraints and new_structure is not None:
+            for phase, rows in zip(new_structure.phases, kept, strict=True):
+                phase.restraints = rows
+        new_instrument = (Instrument.model_validate(instrument)
+                          if touched["instrument"] else None)
+    except ValueError as exc:
+        match = _LEADING_PATH.search(str(exc))
+        raise GuiError(str(exc), code="MODEL_REFUSED",
+                       where=[match.group(1)] if match else sorted(limits)) from None
+    return new_structure, new_instrument
+
+
 def _is_typed_cell(payload) -> bool:
-    """Is this ``structure`` argument the typed-cell form? (WP-1206)
+    """Is this ``structure`` argument the typed-cell form, or a list holding one?
 
     The four forms are told apart by their keys, and these are disjoint: a whole
-    :class:`Structure` has ``phases``, the file forms have ``cif``/``upload``.
+    :class:`Structure` has ``phases``, the file forms have ``cif``/``upload``
+    (WP-1206).  A list (WP-2131) holds a typed cell when any member is one,
+    which is what makes ``rietveld`` refused for it too.
     """
+    if isinstance(payload, list):
+        return any(_is_typed_cell(item) for item in payload)
     return isinstance(payload, dict) and "space_group" in payload
+
+
+def _recent_entry(entry: dict) -> dict:
+    """One stored recent-list row, reduced to the keys it is written with."""
+    phases = entry.get("phases")
+    row = {"path": str(entry.get("path", "")),
+           "opened_utc": str(entry.get("opened_utc", "")),
+           "phases": [[str(n), str(sg)] for n, sg in phases]
+           if isinstance(phases, list) and all(
+               isinstance(x, list) and len(x) == 2 for x in phases) else []}
+    if entry.get("closed") is True:
+        # written by Close (WP-2133); absent on every entry an open wrote
+        row["closed"] = True
+    return row
 
 
 def _typed_cell_structure(payload: dict) -> Structure:
@@ -3320,8 +4729,12 @@ def _typed_cell_structure(payload: dict) -> Structure:
 
 
 def _as_structure(payload, uploads=None) -> Structure:
-    """A :class:`Structure` from ``None``, an inline dict, a typed cell, a CIF
-    or an upload.
+    """A :class:`Structure` from ``None``, an inline dict, a typed cell, a CIF,
+    an upload, or a list of those.
+
+    The list is the sixth form (WP-2131): the New project dialog lists several
+    phases, each a CIF or a typed cell, and their phases are concatenated in
+    the order given.  An empty list is the pattern-only project, as ``None``.
 
     Every route into the model passes through here, which is where the species
     check belongs: a structure carrying a scattering species no form-factor table
@@ -3339,6 +4752,42 @@ def _as_structure(payload, uploads=None) -> Structure:
     themselves — ``project_new`` does — because the absence of a key and a
     ``null`` value are the same thing to ``dict.get`` and only one of them is a
     deliberate answer.
+    """
+    if payload is None:
+        return Structure(phases=[])
+    if isinstance(payload, list):
+        # each member read in its own form, and the species check run once over
+        # the joined list, so a refused atom's path carries its phase index in
+        # the project rather than in its own file
+        phases: list = []
+        for item in payload:
+            if _is_typed_cell(item) and not str(item.get("name") or "").strip():
+                # two unnamed cells would both be "phase"; a number from the
+                # joined list keeps them apart, in the CIF reader's phase_N form
+                item = {**item, "name": f"phase_{len(phases) + 1}"}
+            phases.extend(_structure_form(item, uploads).phases)
+        structure = Structure(phases=phases)
+    else:
+        structure = _structure_form(payload, uploads)
+    unknown = unknown_species(structure)
+    if unknown:
+        named = ", ".join(f"{u['label']} ({u['species']})" for u in unknown)
+        raise GuiError(
+            f"{len(unknown)} atom(s) carry a scattering species this build has "
+            f"no form factor for: {named}. A fit would fail at stage compile "
+            "with the same lookup; edit the species (ions fall back to the "
+            "neutral atom, so 'O2-' is fine and 'D' is not).",
+            code="UNKNOWN_SPECIES",
+            where=[f"{u['path']}.species" for u in unknown])
+    return structure
+
+
+def _structure_form(payload, uploads=None) -> Structure:
+    """One non-list ``structure`` form read as a :class:`Structure`, unchecked.
+
+    :func:`_as_structure` is the boundary and runs the species check; this is
+    the per-form dispatch under it.  A list inside a list is not a form, and is
+    refused as a malformed model by the inline branch.
     """
     if payload is None:
         return Structure(phases=[])
@@ -3373,16 +4822,6 @@ def _as_structure(payload, uploads=None) -> Structure:
                            where=["structure.cif"]) from None
     else:
         structure = _validate(Structure, payload, "structure")
-    unknown = unknown_species(structure)
-    if unknown:
-        named = ", ".join(f"{u['label']} ({u['species']})" for u in unknown)
-        raise GuiError(
-            f"{len(unknown)} atom(s) carry a scattering species this build has "
-            f"no form factor for: {named}. A fit would fail at stage compile "
-            "with the same lookup; edit the species (ions fall back to the "
-            "neutral atom, so 'O2-' is fine and 'D' is not).",
-            code="UNKNOWN_SPECIES",
-            where=[f"{u['path']}.species" for u in unknown])
     return structure
 
 
@@ -3447,4 +4886,3 @@ def _as_plan_argument(plan: Any):
                            f"available: {sorted(PLAN_PRESETS)}", where=["plan"])
         return plan
     return _validate(PlanSpec, plan, "plan").to_plan()
-

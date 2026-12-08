@@ -73,12 +73,17 @@ import wp_claim  # noqa: E402  (a sibling hook, not a package)
 ISSUE_RE = wp_claim._ISSUE_RE  # ``#N`` with a word boundary, the one spelling
 STATUS_RE = re.compile(r"^Milestone:.*?Status:\s*(\S)", re.MULTILINE)
 UNTRIAGED = "untriaged"
+# The maintainer and the recurring contributor (Michael Gaultois).  An issue or
+# PR by anyone else is named to the maintainer before any public act on it,
+# here and in `/pr-review`, which reads this list (2026-10-11).
+KNOWN_AUTHORS = frozenset({"yue-here", "mustachefeeling"})
 # Paths a placement touches and a fix does not.  A prefix matches a directory
 # or a whole file; the suffix is every CLAUDE.md.
 PLACEMENT = (
     "docs/wp/",
     "docs/ROADMAP.md",
     "docs/DESIGN.md",
+    "docs/DESIGN-RULES.md",
     "docs/milestones/",
     "docs/releases/",
     ".claude/",
@@ -105,6 +110,7 @@ class Reference(NamedTuple):
     label: str  # "#385 (mustachefeeling)", "PR #292 (2026-09-10)", "5c9a72e2 2026-09-18 WP-1434: …"
     cited: frozenset  # the issue numbers its text names
     placement: bool = False  # touched nothing outside PLACEMENT
+    day: str = ""  # YYYY-MM-DD a merged PR was opened (gh lists by creation) or a commit made; "" where unknown
 
 
 class Row(NamedTuple):
@@ -205,18 +211,23 @@ def table(rows: list, today: Optional[date] = None) -> str:
     return "\n".join(lines)
 
 
-def summary(rows: list) -> str:
-    """The three counts a round quotes, and the lists behind two of them."""
+def summary(rows: list, prs: tuple = ()) -> str:
+    """The three counts a round quotes, the lists behind two of them, and every
+    open issue or PR whose author is outside :data:`KNOWN_AUTHORS`."""
     untriaged = [r.issue.number for r in rows if not r.triaged]
     landed = [r.issue.number for r in rows if r.landed]
     in_pr = [r.issue.number for r in rows if r.open_prs]
     fmt = lambda ns: " ".join(f"#{n}" for n in ns) or "none"  # noqa: E731
+    others = [f"#{r.issue.number} {r.issue.author}" for r in rows
+              if r.issue.author not in KNOWN_AUTHORS]
+    others += [f"PR #{pr.number} {pr.author}" for pr in prs if pr.author not in KNOWN_AUTHORS]
     return "\n".join(
         [
             f"{len(rows)} open; {len(untriaged)} untriaged; {len(landed)} with a landed "
             f"reference; {len(in_pr)} cited by an open PR",
             f"untriaged: {fmt(untriaged)}",
             f"landed reference: {fmt(landed)}",
+            f"not by {' or '.join(sorted(KNOWN_AUTHORS))}: {', '.join(others) or 'none'}",
         ]
     )
 
@@ -272,7 +283,8 @@ def gh_json(root: Path, *args: str, timeout: int) -> tuple:
     for _attempt in range(2):
         try:
             proc = subprocess.run(
-                ["gh", *args], cwd=root, capture_output=True, text=True, timeout=timeout
+                ["gh", *args], cwd=root, capture_output=True, encoding="utf-8", errors="replace",
+                timeout=timeout,
             )
         except OSError as exc:
             return None, f"gh: {exc}"
@@ -290,10 +302,14 @@ def gh_json(root: Path, *args: str, timeout: int) -> tuple:
     return None, why + " (twice)"
 
 
+# gh stops at ``--limit`` without saying so; ``main`` notes a list that reached it.
+ISSUE_LIMIT = 500
+
+
 def fetch_issues(root: Path) -> tuple:
-    """``(issues, None)`` or ``(None, reason)``."""
+    """``(issues, None)`` or ``(None, reason)``; at most ``ISSUE_LIMIT`` issues."""
     raw, why = gh_json(
-        root, "issue", "list", "--state", "open", "--limit", "500", "--json",
+        root, "issue", "list", "--state", "open", "--limit", str(ISSUE_LIMIT), "--json",
         "number,title,body,author,createdAt,updatedAt,labels,comments,url",
         timeout=180,
     )
@@ -325,16 +341,26 @@ def fetch_issues(root: Path) -> tuple:
     return issues, None
 
 
+# The merged listing is the only source of a PR's *body* and closing
+# references: ``parse_commit_log`` skips merge commits, which is where a merged
+# PR's body would be.  So its reach is checked, not assumed (``reach_notes``).
+MERGED_LIMIT = 200
+
+
 def merged_pr_references(root: Path) -> tuple:
-    """The newest merged PRs as references; a linked closing issue counts as cited.
+    """The newest-opened merged PRs as references; a linked closing issue counts as cited.
+
+    gh orders the listing by creation, not by merge, so a cut list holds every
+    PR opened since its oldest row's ``createdAt`` and none before it, however
+    recently that one merged: ``reach_notes`` reads the cut off ``day``.
 
     200 rows reach back to 2026-08-22 on 2026-09-21, past the oldest open
     issue; ``files`` doubles the call (27 s to 52-58 s, measured) and is what
     tells a placement from a landing, so it stays.
     """
     raw, why = gh_json(
-        root, "pr", "list", "--state", "merged", "--limit", "200", "--json",
-        "number,title,body,mergedAt,closingIssuesReferences,files", timeout=240,
+        root, "pr", "list", "--state", "merged", "--limit", str(MERGED_LIMIT), "--json",
+        "number,title,body,createdAt,mergedAt,closingIssuesReferences,files", timeout=240,
     )
     if raw is None:
         return None, why
@@ -349,14 +375,14 @@ def merged_pr_references(root: Path) -> tuple:
                 f"PR #{item['number']} ({(item.get('mergedAt') or '')[:10]})",
                 frozenset(cited),
                 is_placement(paths),
+                (item.get("createdAt") or "")[:10],
             )
         )
     return refs, None
 
 
-def open_pr_references(root: Path) -> tuple:
-    """Through ``wp_claim.open_prs``, whose issue parsing ``/wp-start`` already trusts."""
-    prs = wp_claim.open_prs(root)
+def open_pr_references(prs: Optional[list]) -> tuple:
+    """From ``wp_claim.open_prs``, whose issue parsing ``/wp-start`` already trusts."""
     if prs is None:
         return None, "gh: could not list the open pull requests"
     return [
@@ -365,12 +391,47 @@ def open_pr_references(root: Path) -> tuple:
     ], None
 
 
+def reach_notes(merged: Optional[list], oldest_issue: str, shallow: bool) -> list:
+    """What the landed column cannot see, in words; empty when it sees back far enough.
+
+    *merged* is ``merged_pr_references``' list (``None`` when gh declined,
+    which ``main`` reports on its own).  A listing that reached
+    ``MERGED_LIMIT`` stops at the oldest PR it was *opened* on (gh lists by
+    creation), so a PR opened before then is missing however recently it
+    merged; a shallow clone's ``git log`` stops at its boundary. Both stop
+    without a word.
+    """
+    notes = []
+    days = [r.day for r in merged or () if r.day]
+    if merged is not None and len(merged) >= MERGED_LIMIT and days and min(days) > oldest_issue:
+        notes.append(
+            f"the merged-PR listing reached its limit of {MERGED_LIMIT} and holds only PRs opened "
+            f"since {min(days)}, after the oldest open issue ({oldest_issue}): a PR opened before "
+            "then, however recently it merged, reaches the landed column only through a commit "
+            "message, never its body"
+        )
+    if shallow:
+        notes.append(
+            "this clone is shallow, so commits before its boundary are not read: "
+            "run `git fetch --unshallow origin` for a landed column back to the oldest issue"
+        )
+    return notes
+
+
+def is_shallow(root: Path) -> bool:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"], cwd=root,
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+    return proc.stdout.strip() == "true"
+
+
 def commit_references(root: Path, since: str) -> list:
     """Commits on ``origin/main`` since *since* whose message cites an issue."""
     proc = subprocess.run(
         ["git", "log", "origin/main", f"--since={since}", "--name-only",
          "--format=%x1e%h%x1f%P%x1f%as%x1f%s%x1f%b%x1f"],
-        cwd=root, capture_output=True, text=True,
+        cwd=root, capture_output=True, encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:
         return []
@@ -391,7 +452,7 @@ def parse_commit_log(text: str) -> list:
         if cited:
             paths = [p for p in files.splitlines() if p]
             refs.append(
-                Reference("commit", f"{sha} {day} {subject[:60]}", cited, is_placement(paths))
+                Reference("commit", f"{sha} {day} {subject[:60]}", cited, is_placement(paths), day)
             )
     return refs
 
@@ -403,7 +464,8 @@ def main(argv: list) -> int:
     out_dir = Path(argv[1])
     only = {int(a.lstrip("#")) for a in argv[2:]}
     top = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        ["git", "rev-parse", "--show-toplevel"], capture_output=True,
+        encoding="utf-8", errors="replace",
     )
     root = Path(top.stdout.strip() or ".").resolve()
 
@@ -411,20 +473,31 @@ def main(argv: list) -> int:
     if issues is None:
         print(f"could not list the issues ({why}): is `gh` installed, logged in and online?")
         return 1
+    # Read before ``only`` narrows the list: the limit is on what gh returned.
+    issues_cut = wp_claim.listing_cut(issues, ISSUE_LIMIT)
     if only:
         missing = sorted(only - {i.number for i in issues})
         if missing:
-            print("not open: " + " ".join(f"#{n}" for n in missing))
+            what = "not in the listing, which may be cut off" if issues_cut else "not open"
+            print(f"{what}: " + " ".join(f"#{n}" for n in missing))
         issues = [i for i in issues if i.number in only]
     if not issues:
-        print("no open issues")
+        print("none of those is in the listing" if only else "no open issues")
         return 0
 
     references: list = []
     notes = []
+    if issues_cut:
+        notes.append(f"gh returned its limit of {ISSUE_LIMIT} open issues: the backlog may be "
+                     "larger than this table, so raise ISSUE_LIMIT before auditing against it")
+    prs = wp_claim.open_prs(root)
+    if wp_claim.listing_cut(prs):
+        notes.append(f"gh returned its limit of {wp_claim.OPEN_PR_LIMIT} open PRs: the open PR "
+                     "column may miss a PR past it, so raise OPEN_PR_LIMIT in wp_claim.py")
+    merged, merged_why = merged_pr_references(root)
     for name, (got, why) in (
-        ("open PRs", open_pr_references(root)),
-        ("merged PRs", merged_pr_references(root)),
+        ("open PRs", open_pr_references(prs)),
+        ("merged PRs", (merged, merged_why)),
     ):
         if got is None:
             notes.append(f"could not list the {name} ({why}); that column is blank, not empty")
@@ -432,6 +505,7 @@ def main(argv: list) -> int:
             references += got
     oldest = min(i.created for i in issues)
     references += commit_references(root, oldest)
+    notes += reach_notes(merged, oldest, is_shallow(root))
 
     roadmap = root / "docs" / "ROADMAP.md"
     roadmap_cited = cited_numbers(
@@ -447,7 +521,7 @@ def main(argv: list) -> int:
 
     print(table(rows))
     print()
-    print(summary(rows))
+    print(summary(rows, tuple(prs or ())))
     for note in notes:
         print(note)
     print(f"files: {out_dir}/<N>.md, one per issue above")

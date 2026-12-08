@@ -31,9 +31,20 @@ rows), ``toy_pawley`` (aux intensity block + overlap-restraint rows),
 ``toy_rich`` (aniso ADPs + March-Dollase + *nonzero* extinction + displacement/
 transparency), and the real-data ``srm660c`` / ``nac`` (marked ``slow``).
 Multi-histogram (stacked ``run_multi_least_squares`` layout) and the
-stage-boundary recompiles get their own tests below.  Le Bail and Pawley are
-single-histogram only — WP-0308 shipped multi-histogram as Rietveld-only,
-because per-pattern intensity extractions are not a shared quantity.
+stage-boundary recompiles get their own tests below, the stacked layout in
+Rietveld and in Pawley mode (WP-2104: each histogram's intensity block rides
+after the table's columns).  Le Bail is single-histogram only.
+
+**Every compile declares its windows** (WP-2002), as ``test_backend_shim``'s
+do.  ``compile_model``'s default is the closing stage's ``CLOSING_WINDOW_TOL``,
+which also takes the closing FCJ node rule, and the matrix was sized and
+measured at ``WINDOW_AREA_TOL``.  Inherited, the closing windows made
+``satellites`` 14.6x the window points (5 870 to 85 704), and its jax row
+held 17 GB and ran 273 s on an M-series Mac, past the CI runner's memory.  They
+also took the one-sided ``axial_hl`` column at H/L = 0 from 4.7e-2 to 7.1e-5,
+because the profile's first-order response to H/L there is the coarser
+quadrature's and vanishes as the nodes converge, so the WP-1953 test below
+compared two columns of noise.  Both rules run the same derivative code.
 
 Tolerances
 ----------
@@ -51,8 +62,8 @@ Two documented exceptions, neither of them drift:
   few-1e-3 level — measured jax-vs-analytic 6.1e-3 on ``axial_hl``.  Those two
   columns get WP-0402's loose bar, and only when the state actually sits on the
   kink.  ``_lab_state``/``toy_rich`` use unequal ratios on purpose.
-* **Axial columns routed to FD** (``DerivativeBases.axial_ok`` False, i.e. an
-  axial ratio ≤ 0 with FCJ nodes allocated): autodiff correctness *at* that
+* **Axial columns routed to FD** (``DerivativeBases.axial_ok`` False, i.e.
+  both axial ratios zero with FCJ nodes allocated): autodiff correctness *at* that
   discontinuity was declared out of scope in WP-0401, so those columns are
   excluded explicitly rather than quietly tolerated.  No config here triggers
   it; the check asserts that, so the exclusion cannot go silent.
@@ -75,23 +86,28 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from rietx import Instrument, Parameter, PatternData
 from rietx.backend.linalg64 import (
     COLUMN_COSINE_MIN,
     COLUMN_REL_L2_MAX,
     FP32_JACOBIAN,
     precision_policy,
 )
-from rietx.model.forward import compile_model
+from rietx.model.forward import WINDOW_AREA_TOL, compile_model
 from rietx.optimize.least_squares import (
+    _fd_typicals,
     _jacobian_for,
     _make_jacobian,
     _make_residual,
     _multi_closures,
+    fd_step,
     run_least_squares,
 )
 from rietx.params.vector import VAR_PREFIX, AffineTie, ParameterTable
+from rietx.refine import _pawley_seed_cycles
 from rietx.strategy.staged import Stage
 from tests.test_backend_shim import STATES
+from tests.test_schemas import make_lab6
 from tests.test_v02_core import ANALYTIC_FAMILIES, _lab_state
 
 #: fp64 agreement bars — declared here (the v0.2 harness's numbers).  The fp32
@@ -106,18 +122,25 @@ KINK_COSINE_MIN = 0.9995
 KINK_PATHS = frozenset({"instrument.geometry.axial_sl",
                         "instrument.geometry.axial_hl"})
 
-#: a column is "live" when its norm clears this fraction of the largest
-#: column's — below it the value is transform-floor noise, not a derivative
+#: the FD-step oracle's cut (:func:`_column_errors`): a column under this
+#: fraction of the largest is left out of *that* test.  The agreement matrix no
+#: longer uses it (WP-1955).  Every column under it in the matrix was live: the
+#: aperture at zero (2.6e-8 of the largest) and nac's two Biso and six
+#: background columns (1.3e-9 to 1.3e-7).  Every backend met nac's at its own
+#: scale, within 2.4e-7.
 DEAD_COL_FRAC = 1e-6
 
-#: FD step, the same rule as the v0.2 harness (applied ±h, centrally)
+#: the multi-histogram reference's FD step, the v0.2 harness's rule (applied
+#: ±h, centrally); the single-histogram reference takes the package's own
+#: ``fd_step`` (WP-1936)
 FD_STEP = 1e-6
 
 
 # ----------------------------------------------------------------------
 # configs: (model, table) at a compiled expansion point
 # ----------------------------------------------------------------------
-def _families_state(*, shape: str = "tchz_pv"):
+def _families_state(*, shape: str = "tchz_pv", axial_hl: float | None = None,
+                    axial_sl: float | None = None):
     """The 18 analytic column families on the v0.2 lab Bragg-Brentano state.
 
     ``shape="voigt"`` swaps in WP-0405's true Gaussian⊗Lorentzian peak, which is
@@ -130,12 +153,17 @@ def _families_state(*, shape: str = "tchz_pv"):
     """
     structure, ins, pattern = _lab_state()
     ins.profile.shape = shape
+    if axial_hl is not None:
+        ins.geometry.axial_hl.value = axial_hl
+    if axial_sl is not None:
+        ins.geometry.axial_sl.value = axial_sl
     table = ParameterTable(structure, ins)
     table.set_vary(["*"], False)
     for path in ANALYTIC_FAMILIES:
         assert table.set_vary([path], True), path
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     assert model.shape == shape
     return model, table, {}
 
@@ -148,6 +176,51 @@ def _state_families_voigt():
     return _families_state(shape="voigt")
 
 
+def _state_axial_one_zero():
+    """H/L on its bound of zero beside a positive S/L (WP-1953): a live
+    aberration whose axial columns take the node-FD path, and where a traced
+    backend differentiates the uniform-limit branch of the FCJ weights."""
+    return _families_state(axial_hl=0.0)
+
+
+def _state_sharp_widths(*, uv: float = 1e-5, w_floor: float = 0.0):
+    """11-BM's resolution with ``w`` an identity row on its floor (WP-1936).
+
+    The peak chain differences each reflection's width, and a width is curved
+    on the scale of its own variance, here Γ² ≈ 1e-6-1e-5 deg².  The step that
+    held for every lab state, 1e-6 absolute below 1, is then a tenth of that
+    scale: against jax it put 9.3e-2 into ``w``'s column, 9.5e-3 into ``v``'s
+    and 1.8e-3 into ``u``'s.  :func:`~rietx.optimize.least_squares.fd_step`
+    sizes a width's step by its unit, and every column lands within 1.1e-7.
+    ``w`` sits on its floor, so the reference differences it from above
+    (:func:`_central_fd_jacobian`).
+
+    ``uv`` and ``w_floor`` build the Caglioti tie instead (WP-1955): U = V = 0
+    beside W on the Γ_G² floor, where every reflection's g2 *is* the floor.
+    """
+    structure = make_lab6()
+    structure.phases[0].scale.value = 2e-4
+    ins = Instrument.debye_scherrer(wavelength=0.41368)
+    ins.source.dispersion = None
+    profile = ins.profile
+    profile.u.value, profile.v.value = uv, uv
+    profile.w = Parameter(value=w_floor, min=w_floor, max=1.0, unit="deg^2")
+    profile.x.value, profile.y.value = 2e-3, 1e-3
+    tt = np.arange(5.0, 30.0, 0.001)
+    rng = np.random.default_rng(3)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.cell.a", "phases.0.atoms.0.biso",
+                 "instrument.zero_shift", "instrument.profile.*"):
+        assert table.set_vary([path], True), path
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
 def _state_families_tied():
     """``families`` with user constraints declared (WP-1070).
 
@@ -158,11 +231,13 @@ def _state_families_tied():
     was written for.  So this row is where the choice is checked against three
     independent opinions.
 
-    Three shapes, one per outcome of that choice: an identity tie and a general
-    affine one (scale ≠ 1 **and** a constant) on the peak-chain branch, which is
-    widened to cover them, and a background tie the gate sends to the
-    whole-model FD fallback instead — so the one column numpy finite-differences
-    is compared against exact ones.
+    Four shapes, one per outcome of that choice: an identity tie and a general
+    affine one (scale ≠ 1 **and** a constant) on the site branch, which
+    reads its coefficients off C (WP-2314); a general affine tie between two
+    width scalars on the peak chain, which finite-differences θ through
+    ``decode``; and a background tie the gate sends to the whole-model FD
+    fallback instead — so the one column numpy finite-differences is compared
+    against exact ones.
     """
     structure, ins, pattern = _lab_state()
     table = ParameterTable(structure, ins)
@@ -171,6 +246,8 @@ def _state_families_tied():
                   AffineTie.identity("phases.0.atoms.0.occ"))
     table.set_tie("phases.0.atoms.1.biso",
                   AffineTie(terms=(("phases.0.atoms.0.biso", 2.0),), const=0.1))
+    table.set_tie("phases.0.gauss_strain",
+                  AffineTie(terms=(("phases.0.lor_size", 2.0),), const=0.001))
     table.set_tie("instrument.background.c1",
                   AffineTie.identity("instrument.background.c0"))
     table.refresh_ties()
@@ -178,7 +255,116 @@ def _state_families_tied():
         assert table.set_vary([path], True), path
     table.apply_to_models(structure, ins)
     model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_toy_body():
+    """A rigid body's atoms as a **derived block** (WP-1804): the toy C6Br body.
+
+    A derived row is a new derivative path with no row of C behind it, so the
+    asymmetry ``families_tied`` guards shows up one rank up.  The traced
+    backends differentiate ``decode`` through the block's ``xp`` twin, while
+    the numpy Jacobian has to *decide* a branch for the origin, rotation and
+    cell columns from the declared reach (``_column_extras`` →
+    ``reach_block``), and its restraint block chains ``R_phys`` through
+    ``local_jacobian``.  A bond restraint joins a body atom to the free Li, so
+    the restraint rows reach every body column; the fd, jax and torch rows
+    are three independent opinions on all of it.
+    """
+    from tests.test_derived_block import _build_block, _theta_at, _toy_pattern
+
+    table, _, structure = _build_block(restraint=True)
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    # a pose off the identity, so the rotation columns are not at their
+    # symmetric point; the origin and increment are free entries of the table
+    theta = _theta_at(table)
+    table.commit(theta)
+    table.apply_to_models(structure, ins)
+    model = compile_model(structure, ins, _toy_pattern(), mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    assert model.restraints is not None
+    return model, table, {}
+
+
+def _state_toy_planarity():
+    """A planarity restraint's rows (WP-1809): an eigenvector, per atom.
+
+    The rows are signed distances to a least-squares plane, so their numpy
+    Jacobian is the closed-form eigenvector derivative while the traced
+    backends differentiate ``xp.linalg.eigh`` itself, and the fd row
+    differences the residual: three opinions on a path no other config has.
+    A buckled ring in a triclinic cell, one atom entering twice through a
+    lattice image, every coordinate and the whole cell free.
+    """
+    from rietx.schemas.common import Parameter as P
+    from rietx.schemas.pattern import PatternData
+    from rietx.schemas.structure import Atom, Cell, Phase, PlanarityRestraint, Structure
+
+    xyz = [(0.10, 0.20, 0.30), (0.25, 0.22, 0.31), (0.30, 0.35, 0.28),
+           (0.20, 0.45, 0.33), (0.07, 0.38, 0.27)]
+    cell = Cell(**{k: P(value=v, vary=True) for k, v in zip(
+        ("a", "b", "c", "alpha", "beta", "gamma"),
+        (7.1, 8.3, 9.2, 81.0, 97.0, 104.0), strict=True)})
+    structure = Structure(phases=[Phase(
+        name="ring", space_group="P1", cell=cell, scale=P(value=1e-3),
+        atoms=[Atom(label=f"C{k}", species="C", x=P(value=x, vary=True),
+                    y=P(value=y, vary=True), z=P(value=z, vary=True))
+               for k, (x, y, z) in enumerate(xyz)],
+        restraints=[PlanarityRestraint(
+            atoms=[0, 1, 2, 3, 4, 0], sigma=0.02,
+            op_indices=[None, None, None, None, None, 0],
+            translations=[(0, 0, 0)] * 5 + [(0, 0, 1)])])])
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    tt = np.arange(20.0, 40.0, 0.1)
+    pattern = PatternData(two_theta=tt.tolist(), intensity=np.ones_like(tt).tolist())
+    table = ParameterTable(structure, ins)
+    model = compile_model(structure, ins, pattern, mode="rietveld",
                           moving_paths=set(table.moving_paths))
+    assert model.restraints is not None and model.restraints.n_rows == 6
+    return model, table, {}
+
+
+def _state_toy_torsion():
+    """Two torsion restraints' rows (WP-1815): a circular difference via atan2.
+
+    The numpy Jacobian is the closed-form torsion gradient chained through
+    ``cartesian_frame`` and the metric, the traced backends differentiate
+    ``xp.arctan2`` of the same two arguments, and the fd row differences the
+    residual.  One chain sits 2.6° short of its 180° target, so the row is
+    read beside the cut the angle has and the difference does not; the other
+    is at 99° against a target of 60°, its fourth atom named through an
+    explicit image.  Every coordinate and the whole cell are free, in a
+    triclinic cell.
+    """
+    from rietx.schemas.common import Parameter as P
+    from rietx.schemas.pattern import PatternData
+    from rietx.schemas.structure import Atom, Cell, Phase, Structure, TorsionRestraint
+
+    xyz = [(0.10, 0.20, 0.30), (0.25, 0.22, 0.31), (0.30, 0.35, 0.28),
+           (0.45, 0.37, 0.295), (0.36, 0.43, 0.44)]
+    cell = Cell(**{k: P(value=v, vary=True) for k, v in zip(
+        ("a", "b", "c", "alpha", "beta", "gamma"),
+        (7.1, 8.3, 9.2, 81.0, 97.0, 104.0), strict=True)})
+    structure = Structure(phases=[Phase(
+        name="chain", space_group="P1", cell=cell, scale=P(value=1e-3),
+        atoms=[Atom(label=f"C{k}", species="C", x=P(value=x, vary=True),
+                    y=P(value=y, vary=True), z=P(value=z, vary=True))
+               for k, (x, y, z) in enumerate(xyz)],
+        restraints=[
+            TorsionRestraint(atoms=[0, 1, 2, 3], target_deg=180.0, sigma=2.0),
+            TorsionRestraint(atoms=[0, 1, 2, 4], target_deg=60.0, sigma=3.0,
+                             op_indices=[None, None, None, 0],
+                             translations=[(0, 0, 0)] * 3 + [(0, 0, 0)])])])
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    tt = np.arange(20.0, 40.0, 0.1)
+    pattern = PatternData(two_theta=tt.tolist(), intensity=np.ones_like(tt).tolist())
+    table = ParameterTable(structure, ins)
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    assert model.restraints is not None and model.restraints.n_rows == 2
     return model, table, {}
 
 
@@ -199,8 +385,9 @@ def _state_families_variable():
     peak chain, and the two disagree by ~1e-6.  The traced backends walk
     straight through C either way and so are the independent opinion.
 
-    Three shapes, one per branch the reach can name: four Biso rows on the peak
-    chain (several reached paths, all direct), a phase scale at coefficient 1
+    Three shapes, one per branch the reach can name: Biso rows on the
+    site branch, the peak chain before WP-2314 (several reached paths,
+    all direct), a phase scale at coefficient 1
     on the closed-form ``_scale_column`` (one reached path, the case that is
     licensed to keep the linear branches), and a Wyckoff DOF, where the reach is
     ``[…x, …dof.0]`` and only the *directly* driven ``dof.0`` may name the
@@ -215,7 +402,7 @@ def _state_families_variable():
                                  0.0, np.inf),
                                 ("D", 0.1993, -1.0, 1.0)):
         table.add_parameter(f"{VAR_PREFIX}{name}", value, vary=True,
-                            lo=lo, hi=hi, transform="identity")
+                            lo=lo, hi=hi)
     table.set_tie("phases.0.atoms.0.biso", AffineTie.identity(f"{VAR_PREFIX}B"))
     table.set_tie("phases.0.atoms.1.biso",
                   AffineTie(terms=((f"{VAR_PREFIX}B", 2.0),), const=0.1))
@@ -226,7 +413,108 @@ def _state_families_variable():
         assert table.set_vary([path], True), path
     table.apply_to_models(structure, ins)
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_expression():
+    """Two targets set by **expressions the user wrote** (WP-1964).
+
+    An expression block is a derived block whose map is a parsed tree, so it is
+    a new derivative path: the numpy column comes from the tree's own
+    forward-mode rules chained through ``local_jacobian``, and the traced
+    backends differentiate the same tree's evaluation.  Two shapes: the
+    Einstein cell edge, whose block also writes the cubic ``b`` and ``c``
+    (the followers it takes over from C), and a Debye Biso inside an ``if``,
+    whose dead branch carries a guarded logarithm.  Three variables are shared
+    between them, so a column reaches both blocks.
+    """
+    structure, ins, pattern = _lab_state()
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for name, value in (("zero_a", 4.155), ("grad", 0.02), ("theta", 150.0),
+                        ("b1", 0.6)):
+        table.add_parameter(f"{VAR_PREFIX}{name}", value, vary=True)
+    table.add_expression("phases.0.cell.a", "zero_a + grad/(exp(theta/T) - 1)",
+                         variables={n: f"{VAR_PREFIX}{n}"
+                                    for n in ("zero_a", "grad", "theta")},
+                         constants={"T": 300.0})
+    table.add_expression("phases.0.atoms.0.biso",
+                         "if(T > 0, b1*debye(theta/T), log(T))",
+                         variables={n: f"{VAR_PREFIX}{n}" for n in ("b1", "theta")},
+                         constants={"T": 300.0})
+    assert table.set_vary(["instrument.background.c0"], True)
+    table.apply_to_models(structure, ins)
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_tie_expression():
+    """A formula tie declared on a **single refinement** (WP-2118).
+
+    ``expression`` builds its blocks on a bare table; this row builds them the
+    way a caller does, through ``Refinement.tie(path, expression=...)``, so the
+    table is the one ``_apply_ties`` rebuilds: the linear ties first, then the
+    formula.  One variable is the source of a linear tie *and* an input of the
+    formula, as the maintainer's ruling of 2026-11-07 has a model parameter
+    read (tie it to a variable, name the variable), so its column reaches an
+    affine row and a derived row at once.  The second variable reaches the
+    formula alone, through a Debye function.
+    """
+    from rietx.refine import Refinement
+
+    structure, ins, pattern = _lab_state()
+    ref = Refinement(structure, ins)
+    ref.add_variable("B_La", 0.4, vary=True, min=0.0, max=25.0)
+    ref.add_variable("thD", 900.0, vary=True, min=100.0, max=3000.0)
+    ref.tie("phases.0.atoms.0.biso", "vars.B_La")
+    ref.tie("phases.0.atoms.1.biso",
+            expression="B_La * debye(thD / 300) + 1062.9 * 300 / thD^2")
+    table = ref._working_table()
+    table.set_vary(["*"], False)
+    for path in ("vars.*", "phases.0.cell.a", "instrument.background.c0"):
+        assert table.set_vary([path], True), path
+    table.apply_to_models(structure, ins)
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_centroid_origin():
+    """The origin restraint of a ``"centroid"`` polar phase (WP-1912).
+
+    A new **row block** rather than a new column: Flack & Schwarzenbach's
+    (1988) eq 9 below every other row, whose numpy rows are a frozen
+    aₙ·Δ_p matrix chained through C while the traced backends differentiate
+    ``origin_residual`` through ``rows.assemble``.  Synthetic zincite with
+    both z DOFs free, so the shift the rows fix is live, beside the scale, the
+    cell and the two Biso the coordinates trade against.
+    """
+    from rietx import Refinement
+    from rietx.model.origin import compile_origin
+    from rietx.schemas.structure import Structure
+    from tests.test_floating_origin import Z_O, _zincite, _zincite_instrument
+
+    ins = _zincite_instrument()
+    grid = np.arange(20.0, 100.0, 0.03)
+    truth = Refinement(Structure(phases=[_zincite(Z_O)]), ins, history=False)
+    y = np.asarray(truth.predict(grid)) + 50.0
+    pattern = PatternData(two_theta=grid.tolist(), intensity=y.tolist())
+    structure = Structure(phases=[_zincite(Z_O + 0.01, "centroid")])
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.scale", "phases.0.cell.a", "phases.0.cell.c",
+                 "phases.0.atoms.*.dof.*", "phases.0.atoms.*.biso"):
+        assert table.set_vary([path], True), path
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    model.origin = compile_origin(model, table)
+    assert model.origin is not None and model.origin.n_rows == 1
     return model, table, {}
 
 
@@ -265,7 +553,8 @@ def _state_capillary_offsets():
     grid = np.arange(15.0, 90.0, 0.02)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, ins, empty, mode="rietveld")
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
     sim_table = ParameterTable(structure, ins)
     y = sim.evaluate(sim_table.decode(sim_table.x0())) + 20.0
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
@@ -275,19 +564,21 @@ def _state_capillary_offsets():
                   "instrument.geometry.capillary_offset_along_beam",
                   "instrument.geometry.capillary_offset_across_beam"])
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
 def _state_extra_components():
     """An additive background peak, all three parameters free.
 
-    A new derivative path with no row of its own: the peak is a term *added* to
-    the pattern rather than a factor inside the peak chain, so no analytic
-    branch claims it and the numpy reference column is the whole-model FD.  That
-    is exactly why it needs a matrix row — an FD column is only "exact because
-    it decodes through C like the residual" if the traced backends agree that it
-    is, and nothing else here evaluates a parameter the numpy path declines.
+    The peak is a term *added* to the pattern rather than a factor inside the
+    peak chain, so its columns are their own branch: the closed form of
+    ``background.models.hump_partials``, read off the hump alone (WP-2116).
+    Until WP-2116 the numpy reference here was the whole-model FD.  Every
+    column of this state is now exact, which ``NO_FD_CONFIGS`` asserts, and
+    the fd, jax and torch rows are the independent opinions on the closed
+    form.
 
     Freed **beside** the background coefficients on purpose: the peak and the
     low-order Chebyshev terms both raise the same region of the curve, so this
@@ -318,15 +609,14 @@ def _state_extra_components():
     ins.extra_components = [HumpComponent(
         label="hump",
         position=Parameter(value=34.0, unit="deg"),
-        height=Parameter(value=120.0, min=0.0, unit="counts",
-                         transform="softplus"),
-        fwhm=Parameter(value=9.0, min=HUMP_FWHM_MIN, unit="deg",
-                       transform="softplus"))]
+        height=Parameter(value=120.0, min=0.0, unit="counts"),
+        fwhm=Parameter(value=9.0, min=HUMP_FWHM_MIN, unit="deg"))]
 
     grid = np.arange(15.0, 90.0, 0.02)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, ins, empty, mode="rietveld")
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
     sim_table = ParameterTable(structure, ins)
     y = sim.evaluate(sim_table.decode(sim_table.x0()))
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
@@ -338,7 +628,86 @@ def _state_extra_components():
                   "instrument.extra_components.0.height",
                   "instrument.extra_components.0.fwhm"])
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+
+def _state_extra_components_tied():
+    """Two humps whose columns reach past one field (WP-2116).
+
+    The hump's columns are a closed form read off the hump alone, gated on the
+    column's whole reach.  So this row holds the three shapes the gate has to
+    tell apart, each against the fd, jax and torch opinions:
+
+    * a hump width tied to the other hump's, at 1.5 and a constant, so one
+      column sums two humps' partials at two coefficients;
+    * a named variable driving both positions, so the column is named by what
+      it reaches rather than by a hump path;
+    * one hump's height driving the zero shift and a P-spline coefficient,
+      a reach outside every component, which must keep the whole-model FD
+      column and still write that coefficient's penalty rows;
+    * a third hump's height set by an expression of a variable, so its
+      coefficient is a derived row's and moves with θ.
+    """
+    from rietx.schemas.instrument import (
+        HUMP_FWHM_MIN,
+        BackgroundPSpline,
+        HumpComponent,
+    )
+    from tests.test_coordinates import make_rutile
+
+    structure = make_rutile()
+    structure.phases[0].scale.value = 8.0e-3
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    ins.source.dispersion = None    # declined, not inherited
+    ins.profile.w.value = 8e-3
+    ins.background = BackgroundPSpline.for_range(15.0, 90.0, knot_step_deg=8.0)
+    for k, coef in enumerate(ins.background.coefficients):
+        coef.value = 20.0 + 0.5 * k
+    ins.extra_components = [
+        HumpComponent(label=f"hump{k}",
+                      position=Parameter(value=pos, unit="deg"),
+                      height=Parameter(value=height, min=0.0, unit="counts"),
+                      fwhm=Parameter(value=fwhm, min=HUMP_FWHM_MIN, unit="deg"))
+        for k, (pos, height, fwhm) in enumerate(((34.0, 120.0, 9.0),
+                                                (54.0, 80.0, 14.0),
+                                                (74.0, 60.0, 10.0)))]
+
+    grid = np.arange(15.0, 90.0, 0.02)
+    empty = PatternData(two_theta=grid.tolist(),
+                        intensity=np.zeros_like(grid).tolist())
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
+    sim_table = ParameterTable(structure, ins)
+    y = sim.evaluate(sim_table.decode(sim_table.x0()))
+    pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
+
+    h0, h1 = "instrument.extra_components.0", "instrument.extra_components.1"
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    table.add_parameter(f"{VAR_PREFIX}P", 34.0, vary=True)
+    table.set_tie(f"{h0}.position", AffineTie.identity(f"{VAR_PREFIX}P"))
+    table.set_tie(f"{h1}.position",
+                  AffineTie(terms=((f"{VAR_PREFIX}P", 1.0),), const=20.0))
+    table.set_tie(f"{h1}.fwhm",
+                  AffineTie(terms=((f"{h0}.fwhm", 1.5),), const=0.5))
+    table.set_tie("instrument.zero_shift",
+                  AffineTie(terms=((f"{h1}.height", 1e-4),), const=-0.008))
+    table.set_tie("instrument.background.c2",
+                  AffineTie(terms=((f"{h1}.height", 0.05),), const=17.0))
+    table.refresh_ties()
+    table.add_parameter(f"{VAR_PREFIX}W", 60.0 ** 0.5, vary=True, lo=0.0)
+    table.add_expression("instrument.extra_components.2.height", "W^2",
+                         variables={"W": f"{VAR_PREFIX}W"})
+    for path in ("phases.0.scale", "instrument.background.c0",
+                 f"{h0}.height", f"{h0}.fwhm", f"{h1}.height"):
+        assert table.set_vary([path], True), path
+    table.apply_to_models(structure, ins)
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -356,8 +725,8 @@ def _state_extra_peak():
     path (the emission-line Bragg image).
 
     Two lines, so the Kα2 image and its Lorentz-polarisation gain are both in
-    the columns; ``eta`` freed as well as the other three, since the mixing is a
-    logit-transformed parameter and no other row in this matrix has one.
+    the columns; ``eta`` freed as well as the other three, since the mixing is
+    bounded on both sides and no other row in this matrix has such a parameter.
 
     Off every identity, for the reason the hump row states: a zero area would
     make the centre, width and mixing columns identically zero and the state
@@ -384,16 +753,15 @@ def _state_extra_peak():
     ins.extra_components = [PeakComponent(
         label="holder",
         center=Parameter(value=41.0, min=40.5, max=41.5, unit="deg"),
-        area=Parameter(value=260.0, min=0.0, unit="counts*deg",
-                       transform="softplus"),
-        fwhm=Parameter(value=0.22, min=EXTRA_PEAK_FWHM_MIN, max=0.5,
-                       unit="deg", transform="softplus"),
-        eta=Parameter(value=0.45, min=0.0, max=1.0, transform="logit"))]
+        area=Parameter(value=260.0, min=0.0, unit="counts*deg"),
+        fwhm=Parameter(value=0.22, min=EXTRA_PEAK_FWHM_MIN, max=0.5, unit="deg"),
+        eta=Parameter(value=0.45, min=0.0, max=1.0))]
 
     grid = np.arange(15.0, 90.0, 0.02)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, ins, empty, mode="rietveld")
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
     sim_table = ParameterTable(structure, ins)
     y = sim.evaluate(sim_table.decode(sim_table.x0()))
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
@@ -405,16 +773,17 @@ def _state_extra_peak():
                   "instrument.extra_components.0.fwhm",
                   "instrument.extra_components.0.eta"])
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
 def _state_magnetic():
     """WP-1327: a moment DOF and the structural columns of a magnetic phase.
 
-    The **only** config here whose model is magnetic, and it exists because
-    two derivative paths are new: the moment modulus (no analytic branch
-    claims ``…moment.dof*``, so it takes the peak-chain column), and a
+    The first config here whose model is magnetic, and it exists because
+    two derivative paths are new: the moment modulus (the analytic
+    ``_moment_column`` since WP-1327's last task; the peak chain before), and a
     coordinate DOF on a phase carrying a moment, which
     ``CompiledModel.structural_grad_supported`` drops from the analytic
     structural branch because ``d_f2_d_xyz`` carries no magnetic term — a
@@ -427,6 +796,8 @@ def _state_magnetic():
     so the comparison this config actually makes is the analytic assembly
     against central differences.  ``test_the_magnetic_config_declines_the_traced_
     backends_by_name`` asserts the decline, so the skip below cannot go silent.
+    The moment column is also held to an exact oracle, which central
+    differences are not, in ``test_moment_jacobian.py``.
     """
     import rietx as rx
     from rietx.schemas.instrument import BackgroundChebyshev
@@ -445,7 +816,8 @@ def _state_magnetic():
     grid = np.arange(8.0, 140.0, 0.05)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, ins, empty, mode="rietveld")
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
     sim_table = ParameterTable(structure, ins)
     y = sim.evaluate(sim_table.decode(sim_table.x0()))
     # off the expansion point, so no column is dead by construction
@@ -458,7 +830,8 @@ def _state_magnetic():
                   "phases.0.atoms.1.dof.*", "phases.0.atoms.1.biso",
                   "instrument.background.c0", "instrument.zero_shift"])
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -500,7 +873,8 @@ def _state_magnetic_width():
     grid = np.arange(8.0, 140.0, 0.05)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, ins, empty, mode="rietveld")
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
     sim_table = ParameterTable(structure, ins)
     y = sim.evaluate(sim_table.decode(sim_table.x0()))
     # off the expansion point, so no column is dead by construction
@@ -514,8 +888,66 @@ def _state_magnetic_width():
                   "instrument.background.c0", "instrument.zero_shift",
                   "instrument.geometry.axial_sl", "instrument.geometry.axial_hl"])
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
+
+
+def _state_magnetic_angles_tied():
+    """WP-1327's analytic moment branch on the shapes ``magnetic`` lacks.
+
+    ``magnetic`` frees one modulus on a one-dimensional subspace.  The branch
+    claims any column whose reach is moment **moduli** of one phase, so an
+    affine tie between two sites' moduli, and a named variable driving one of
+    them, are new ways to widen C onto it, which is what obliges a row here
+    (root CLAUDE.md § Backends).  The angles
+    beside it — a site's own azimuth, and a named variable driving the other
+    site's — are columns the dispatch declines by name and builds on the peak
+    chain (``_moment_reach_ok``), so this row also holds that the decline
+    leaves them right.  ``test_moment_jacobian`` holds every column of the
+    same state to an exact oracle; here the ``fd`` opinion meets the
+    assembled Jacobian, and the traced rows decline by name as on
+    ``magnetic``.
+    """
+    from tests.test_moment_jacobian import M0, M1, PLANE, _build, _ortho
+
+    return (*_build(_ortho([(2.0, 1.0, 0.0), (-1.0, 1.5, 0.0)], PLANE),
+                    # the zero shift is the row's peak-chain column, which
+                    # ``test_every_fd_column_meets_a_converged_oracle`` needs
+                    [f"{M0}.dof0", f"{M0}.dof1", "phases.0.scale",
+                     "instrument.background.c0", "instrument.zero_shift"],
+                    ties=[(f"{M1}.dof0",
+                           AffineTie(terms=((f"{M0}.dof0", -0.8),
+                                            (f"{VAR_PREFIX}MU", 0.5)),
+                                     const=0.3)),
+                          (f"{M1}.dof1", AffineTie.identity(f"{VAR_PREFIX}PHI"))],
+                    variables=[("PHI", 0.7), ("MU", 0.4)]), {})
+
+
+def _state_magnetic_angles_analytic():
+    """WP-1327's analytic moment branch with the angle columns claimed.
+
+    The reference of this config is ``_make_jacobian(..., moment_angles=True)``
+    (``MOMENT_ANGLE_CONFIGS``), so the angle columns every row meets are the
+    analytic ones, a derivative path ``magnetic_angles_tied`` (whose angles
+    the default dispatch declines) never reaches.  The shapes: site 0 free in
+    all three DOFs (modulus, polar, azimuth, n = 3); site 1's polar angle
+    following site 0's by an affine tie (−1, + 0.4), so one angle column
+    reaches two sites; the scale, a background term and the zero shift beside
+    them, the last the row's peak-chain column.  The traced rows decline by
+    name, as on every magnetic config.  ``test_moment_jacobian`` pins the
+    dispatched angle column to the exact oracle, which this row's central
+    differences are not.
+    """
+    from tests.test_moment_jacobian import ANY, M0, M1, _build, _ortho
+
+    return (*_build(_ortho([(2.0, 1.0, 0.7), (-1.0, 1.5, 0.4)], ANY),
+                    [f"{M0}.dof0", f"{M0}.dof1", f"{M0}.dof2",
+                     "phases.0.scale", "instrument.background.c0",
+                     "instrument.zero_shift"],
+                    ties=[(f"{M1}.dof1",
+                           AffineTie(terms=((f"{M0}.dof1", -1.0),),
+                                     const=0.4))]), {})
 
 
 def _state_satellites():
@@ -561,7 +993,8 @@ def _state_satellites():
     grid = np.arange(8.0, 140.0, 0.05)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, ins, empty, mode="rietveld")
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
     assert sim.phases[0].reflections.is_satellite.any()
     sim_table = ParameterTable(structure, ins)
     y = sim.evaluate(sim_table.decode(sim_table.x0()))
@@ -574,21 +1007,595 @@ def _state_satellites():
                   "phases.0.atoms.0.biso", "phases.0.atoms.1.adp.*",
                   "instrument.background.c0", "instrument.zero_shift"])
     model = compile_model(structure, ins, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     assert model.structural_grad_supported(0)
     return model, table, {}
 
 
+def _state_bodies():
+    """A rigid body (WP-1805): its atoms are a derived block's rows (WP-1804).
+
+    The new derivative path: a body DOF's column reaches every body atom
+    through a nonlinear map applied after the affine matmul, so numpy takes
+    ``_peak_chain_column`` (which decodes through the block) and the traced
+    backends differentiate the block's ``evaluate_traced``.  WP-1803's C₆Br in
+    its triclinic cell, the rotation off zero and the cell free, so the frame's
+    cell partials and the rotation's left Jacobian are both away from their
+    trivial points; a bond restraint from a body atom to a free Li puts a
+    restraint row across the block (the analytic block's local Jacobian).
+    Two torsions (WP-1808), the second's axis riding on the first's moved
+    atom, so the chained tangent is checked; unphysical in a ring, which no
+    derivative minds.  Anchors and twists both off zero, like the rotation.
+    """
+    from rietx.crystallography.bodies import add_body
+    from rietx.schemas.common import Parameter
+    from rietx.schemas.pattern import PatternData
+    from rietx.schemas.structure import (
+        Atom,
+        BodyTorsion,
+        BondRestraint,
+        Cell,
+        Phase,
+        Structure,
+    )
+    from tests.test_rigid_body import c6br
+
+    P = Parameter
+    cell = Cell(a=P(value=7.21), b=P(value=8.13), c=P(value=9.47),
+                alpha=P(value=84.3), beta=P(value=97.6), gamma=P(value=104.2))
+    phase = Phase(name="body", space_group="P-1", cell=cell, atoms=[
+        Atom(label="Li", species="Li", x=P(value=0.71), y=P(value=0.12),
+             z=P(value=0.63))], scale=P(value=1e-2, min=0.0))
+    phase = add_body(phase, "c6br", [f"C{i}" for i in range(6)] + ["Br"],
+                     ["C"] * 6 + ["Br"], c6br(), (0.31, 0.42, 0.27),
+                     orientation=(0.9, 0.1, 0.2, 0.3), biso=2.0,
+                     torsions=[BodyTorsion(name="t0", axis=("C0", "C1"),
+                                           moves=["C5", "Br"], angle=12.0),
+                               BodyTorsion(name="t1", axis=("C0", "C5"),
+                                           moves=["Br"], angle=-7.0)])
+    phase = phase.model_copy(update={"restraints": [
+        BondRestraint(atom_i=7, atom_j=0, target=3.0, sigma=0.05, op_index=0)]})
+    structure = Structure(phases=[Phase.model_validate(phase.model_dump())])
+    # the lab instrument, over 10-30° only: the traced backends unroll the
+    # per-reflection loop, and a triclinic cell to 120° is thousands of
+    # reflections — a compile, not a check
+    _, ins, _ = _lab_state()
+    tt = np.arange(10.0, 30.0, 0.02)
+    rng = np.random.default_rng(3)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for glob in ("phases.0.rigid_bodies.0.origin.dof.*",
+                 "phases.0.rigid_bodies.0.rotation.*", "phases.0.cell.*",
+                 "phases.0.atoms.0.dof.*", "phases.0.scale",
+                 "phases.0.rigid_bodies.0.torsions.*.twist"):
+        assert table.set_vary([glob], True), glob
+    theta = table.x0()
+    for k, v in enumerate((0.07, -0.04, 0.05)):
+        theta[table.free_paths.index(f"phases.0.rigid_bodies.0.rotation.{k}")] = v
+    for t, v in enumerate((9.0, -6.0)):
+        theta[table.free_paths.index(f"phases.0.rigid_bodies.0.torsions.{t}.twist")] = v
+    # the commit composes the rotation into R₀ and zeroes it (WP-1805), so the
+    # anchor is off the identity and the increment is set off zero again by
+    # value, where the left Jacobian is away from its trivial point too
+    table.commit(theta)
+    for k, v in enumerate((0.03, 0.02, -0.06)):
+        table.entries[table._paths[f"phases.0.rigid_bodies.0.rotation.{k}"]].value = v
+    for t, v in enumerate((4.0, -3.0)):
+        table.entries[table._paths[f"phases.0.rigid_bodies.0.torsions.{t}.twist"]].value = v
+    table.refresh_ties()
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_bodies_site():
+    """A rigid body on a special position (WP-1807): k = 1 rotation DOF.
+
+    Hill's SO₄ on the PbSO₄ Pnma mirror with its origin on S, so E is the one
+    axial direction the mirror allows (b) and the block's rotation column is
+    E's single column rather than the identity's three — the derivative path
+    WP-1807 adds.  The rotation off zero after a commit, the cell and the
+    origin's two site DOFs free, Pb's site DOFs beside them.
+    """
+    from rietx.crystallography.bodies import body_from_atoms
+    from rietx.schemas.pattern import PatternData
+    from rietx.schemas.structure import Phase, Structure
+    from tests.test_rigid_body import _sulfate_on_the_pnma_mirror
+
+    phase = _sulfate_on_the_pnma_mirror().phases[0]
+    body = body_from_atoms(phase, ["S", "O1", "O2", "O3"], "SO4", origin="S",
+                           rotation_vary=True, origin_vary=True)
+    structure = Structure(phases=[Phase.model_validate(
+        {**phase.model_dump(), "rigid_bodies": [body.model_dump()]})])
+    for p in ("a", "b", "c"):
+        getattr(structure.phases[0].cell, p).vary = True
+    _, ins, _ = _lab_state()
+    tt = np.arange(10.0, 40.0, 0.02)
+    rng = np.random.default_rng(1807)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for glob in ("phases.0.rigid_bodies.0.origin.dof.*",
+                 "phases.0.rigid_bodies.0.rotation.*", "phases.0.cell.*",
+                 "phases.0.atoms.0.dof.*", "phases.0.scale"):
+        assert table.set_vary([glob], True), glob
+    assert [p for p in table.free_paths if ".rotation." in p] == [
+        "phases.0.rigid_bodies.0.rotation.0"]
+    theta = table.x0()
+    theta[table.free_paths.index("phases.0.rigid_bodies.0.rotation.0")] = 0.07
+    table.commit(theta)
+    table.entries[table._paths["phases.0.rigid_bodies.0.rotation.0"]].value = -0.04
+    table.refresh_ties()
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    return model, table, {}
+
+
+def _state_parent_cell():
+    """A child's cell derived from its parent's and a Γ strain (WP-1419).
+
+    The new derivative path: the parent's edges and the strain reach the
+    child's six cell rows through ``ParentCellBlock``, a derived block, so
+    numpy takes ``_peak_chain_column`` through ``decode`` and the traced
+    backends differentiate ``evaluate_traced``.  The Cm child of the shipped
+    Pnma LaMnO₃ in 2a, a+b, c, whose one shear moves α′ and β′; the strain sits
+    off zero, where the pattern's dependence on it is not stationary.
+    """
+    import rietx as rx
+    from rietx.schemas.structure import Structure
+    from tests.test_parent_cell import _child
+
+    phase = _child((0.5, 0.5, 0), "S1", "(rank 2)#3").phase.model_copy(deep=True)
+    _, ins, _ = _lab_state()
+    ref = rx.Refinement(Structure(phases=[phase]), ins.model_copy(deep=True))
+    ref.set_values({"phases.0.parent_cell.strain.0": 0.003})
+    structure = ref.structure
+    tt = np.arange(10.0, 30.0, 0.02)
+    rng = np.random.default_rng(1419)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for glob in ("phases.0.parent_cell.cell.*", "phases.0.parent_cell.strain.*",
+                 "phases.0.scale"):
+        assert table.set_vary([glob], True), glob
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    return model, table, {}
+
+
+def _state_bodies_site_fixed():
+    """A rigid body on a site that fixes every direction (WP-1807): k = 0.
+
+    HKUST-1's BTC linker (COD 4002052) with its origin on the .3m site of
+    Fm-3m: the 3-fold and its mirrors leave no turn, so the block has no
+    rotation input and the traced ``evaluate_traced`` takes its no-rotation
+    branch (``bodies_site`` covers k = 1).  The origin's one site DOF along
+    [1, −1, 1], the cell and Cu's site DOF free; 10-22° keeps the 26 Å cell
+    to 33 reflections, so the traced compile stays a check.
+    """
+    from rietx.crystallography.bodies import body_from_atoms
+    from rietx.crystallography.cif import structure_from_cif
+    from rietx.schemas.pattern import PatternData
+    from rietx.schemas.structure import Phase, Structure
+    from tests.test_rigid_body_special import DATA, _fixed
+
+    phase = _fixed(structure_from_cif(str(DATA / "cod_4002052.cif")).phases[0])
+    body = body_from_atoms(phase, ["C1", "C2", "C3", "O1", "H3"], "BTC",
+                           origin=(0.156915, 0.343085, 0.156915), origin_vary=True)
+    structure = Structure(phases=[Phase.model_validate(
+        {**phase.model_dump(), "rigid_bodies": [body.model_dump()]})])
+    structure.phases[0].cell.a.vary = True
+    _, ins, _ = _lab_state()
+    tt = np.arange(10.0, 22.0, 0.02)
+    rng = np.random.default_rng(1807)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for glob in ("phases.0.rigid_bodies.0.origin.dof.*", "phases.0.cell.*",
+                 "phases.0.atoms.0.dof.*", "phases.0.scale"):
+        assert table.set_vary([glob], True), glob
+    assert not [e.path for e in table.entries if ".rotation." in e.path]
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    return model, table, {}
+
+
+def _state_texture():
+    """Spherical-harmonics texture with the cell free beside it (WP-1960).
+
+    ``P -3`` because a mirror-free class carries the (cos nβ ± sin nβ)/√2
+    terms, ``c4_neg3`` among them, beside the n = 0 ones.  The coefficients
+    sit off zero, so the cell columns chain through a texture multiplier
+    that is not 1, and Bragg-Brentano makes every weight P_l(1).
+    """
+    from rietx.schemas.structure import (
+        Atom,
+        Cell,
+        Phase,
+        SphericalHarmonicTexture,
+        Structure,
+    )
+
+    p = Parameter
+    cell = Cell(a=p(value=3.147), b=p(value=3.147), c=p(value=4.769),
+                alpha=p(value=90.0), beta=p(value=90.0), gamma=p(value=120.0))
+    coefficients = {"c2_0": 0.6, "c4_neg3": 0.12, "c4_0": 0.25, "c4_3": -0.1}
+    structure = Structure(phases=[Phase(
+        name="textured", space_group="P -3", cell=cell, scale=p(value=1e-3),
+        atoms=[Atom(label="Mg", species="Mg", x=p(value=0.0), y=p(value=0.0),
+                    z=p(value=0.0), biso=p(value=0.5)),
+               Atom(label="O", species="O", x=p(value=1 / 3), y=p(value=2 / 3),
+                    z=p(value=0.22), biso=p(value=0.8))],
+        texture=SphericalHarmonicTexture(order=4, coefficients={
+            k: p(value=v) for k, v in coefficients.items()}))])
+    ins = Instrument.bragg_brentano()
+    ins.source.dispersion = None
+    tt = np.arange(15.0, 95.0, 0.02)
+    rng = np.random.default_rng(1960)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.scale", "phases.0.cell.a", "phases.0.cell.c",
+                 "phases.0.atoms.1.dof.0", "phases.0.texture.*"):
+        assert table.set_vary([path], True), path
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_stephens_over_lor_strain():
+    """``toy_stephens`` with the block declared over ``lor_strain = 0.3``
+    (WP-1467).  The block replaces the path it locks, so every backend must
+    read zero for it through ``CompiledModel.lor_strain_term``; a traced width
+    that read the stored value would put a 0.3·tanθ floor under every peak
+    and fail each width-reaching column here."""
+    from rietx.crystallography.stephens import stephens_basis
+    from rietx.schemas.instrument import BackgroundChebyshev
+    from rietx.schemas.structure import StephensStrain
+    from tests.test_backend_shim import _free, _toy_base
+
+    structure, instrument, pattern = _toy_base()
+    phase = structure.phases[0]
+    basis = stephens_basis(phase.space_group).astype(np.float64)
+    coef, *_ = np.linalg.lstsq(
+        basis.T,
+        np.array(StephensStrain.isotropic(900.0, phase.cell).values()), rcond=None)
+    coef[0] *= 1.7
+    phase.microstrain = StephensStrain.from_values(basis.T @ coef, vary=True)
+    phase.lor_strain = Parameter(value=0.3, min=0.0)
+    instrument.background = BackgroundChebyshev.with_terms(4)
+    table = ParameterTable(structure, instrument)
+    _free(table, [
+        "phases.0.cell.a", "phases.0.cell.c", "phases.0.scale",
+        "phases.0.microstrain.dof.*", "phases.0.lor_size",
+        "instrument.profile.y", "instrument.zero_shift",
+        "instrument.background.*",
+    ])
+    model = compile_model(structure, instrument, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_extinction_strong():
+    """Sabine extinction strong enough that reflections sit either side of
+    x = 1 (WP-2044).
+
+    ``toy_rich`` carries extinction at 3e-4, where every x is far below 1 and
+    the Laue factor never leaves its first few series terms.  Here x reaches
+    1.8, three reflections lie above 1 and the nearest below sits at 0.86, so
+    the extinction column, and the G = E + x·dE/dx factor the analytic
+    coordinate and ADP columns carry, are measured on the closed form's whole
+    working range.  The traced backends differentiate e^(−x)·[I₀ + I₁] through
+    their own ``i0e``/``i1e`` rules, an opinion independent of the numpy
+    column.  Before WP-2044 no row could cross x = 1, where GSAS-II's two
+    branches stepped and a central difference straddling the step was
+    meaningless.
+    """
+    from rietx.crystallography.lattice import cell_volume, d_spacings
+    from rietx.crystallography.structure_factor import structure_factors_squared
+    from rietx.model.extinction import sabine_extinction_and_dx
+    from tests.test_aniso_adp import make_aniso_rutile
+
+    structure = make_aniso_rutile()
+    structure.phases[0].scale.value = 1e-3
+    structure.phases[0].extinction = 30.0
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    ins.source.dispersion = None    # declined, not inherited
+    ins.profile.w.value = 1e-2
+    grid = np.arange(20.0, 90.0, 0.02)
+    empty = PatternData(two_theta=grid.tolist(),
+                        intensity=np.zeros_like(grid).tolist())
+    sim = compile_model(structure, ins, empty, mode="rietveld",
+                        window_area_tol=WINDOW_AREA_TOL)
+    sim_table = ParameterTable(structure, ins)
+    values = sim_table.decode(sim_table.x0())
+    y = sim.evaluate(values) + 20.0
+    pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
+
+    # the state is only worth its row while reflections straddle x = 1
+    cp = sim.phases[0]
+    cell = tuple(values[f"phases.0.cell.{k}"]
+                 for k in ("a", "b", "c", "alpha", "beta", "gamma"))
+    d = d_spacings(cp.reflections.hkl, *cell)
+    f2 = structure_factors_squared(cp.reflections.hkl, d, cp.sites,
+                                   *sim._site_values(0, values, cell))
+    lam = sim.line_wavelengths[0]
+    _, _, x = sabine_extinction_and_dx(f2, lam, cell_volume(*cell),
+                                       cp.reflections.two_theta(cell, lam),
+                                       values["phases.0.extinction"])
+    assert (x > 1.0).sum() >= 2 and (x[x < 1.0] > 0.5).any(), np.sort(x)[-6:]
+
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.scale", "phases.0.extinction", "phases.0.cell.a",
+                 "phases.0.cell.c", "phases.0.atoms.*.dof.*",
+                 "phases.0.atoms.*.adp.*"):
+        assert table.set_vary([path], True), path
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_site_scalars():
+    """Biso and occupancy columns from the structure-factor cache (WP-2314).
+
+    The analytic branch ``_site_df2`` sums ∂|F|²/∂B_j and
+    ∂|F|²/∂occ_j through C over every Biso and occupancy row one column
+    moves, so its reach is new: N's Biso following C's, N's occupancy the
+    remainder of C's (coefficient −1), and a named variable driving two
+    occupancies at coefficients 1 and 0.5.  Dispersion is on, so each
+    gradient carries its B term, and extinction at 30 puts the chain's
+    G = E + x·dE/dx factor in every column.  The phase scale and a cell
+    length ride along on their own branches.  The exact oracles are
+    ``tests/test_biso_occ_columns.py``'s; this row is the traced backends'
+    opinion.
+    """
+    from tests.test_biso_occ_columns import ISO_BISO, OCC, site_scalar_state
+
+    model, table = site_scalar_state(
+        extinction=30.0, free=(*ISO_BISO, *OCC),
+        extra_free=("phases.0.scale", "phases.0.cell.a"),
+        window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_site_cross_atom():
+    """Columns reaching across atoms, from the structure-factor cache
+    (WP-2314 angle 4).
+
+    ``_site_df2`` sums the cached ∂|F|² of every site row a column moves,
+    weighted by the row's ∂p/∂θ_c, so its reach is new: three coordinate
+    DOFs carried onto a second atom (the co-sited tie), a named variable
+    driving one atom's coordinate DOF and ADP DOF, and a second driving one
+    atom's Biso and another's occupancy.  Dispersion is on and extinction at
+    30, so every column carries the B term and the chain's G factor.  The
+    exact oracle is ``tests/test_cross_atom_columns.py``'s chain rule; this
+    row is the traced backends' opinion.
+    """
+    from tests.test_cross_atom_columns import cross_atom_state
+
+    model, table = cross_atom_state(extinction=30.0,
+                                    window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_distortion_modes():
+    """WP-1419: a child refined on its mode amplitudes, the coordinates derived.
+
+    NaTaO₃'s P4/mbm child of the cubic perovskite (one M-point mode on O2),
+    stated by ``displacive_statement`` and set off its seed to 0.2 Å: an
+    amplitude column reaches O2's x and y through C, and numpy takes
+    ``_site_df2`` for it (WP-2314 angle 4; the peak chain before).  The
+    traced backends differentiate the same affine rows.
+    The cell, scale and Biso free beside it.
+    """
+    from rietx.crystallography.representation.distortion import displacive_statement
+    from rietx.schemas.structure import Atom, Cell, Phase, Structure
+
+    P = Parameter
+
+    def atom(label, sp, x, y, z):
+        return Atom(label=label, species=sp, x=P(value=x), y=P(value=y), z=P(value=z))
+
+    a, c = 5.5503, 3.9335
+    parent = Phase(name="cubic", space_group="P m -3 m", cell=Cell.cubic(a / 2 ** 0.5),
+                   atoms=[atom("Ta", "Ta", 0, 0, 0), atom("Na", "Na", 0.5, 0.5, 0.5),
+                          atom("O", "O", 0.5, 0, 0)])
+    child = Phase(name="NaTaO3", space_group="P 4/m b m",
+                  cell=Cell(a=P(value=a), b=P(value=a), c=P(value=c), alpha=P(value=90.0),
+                            beta=P(value=90.0), gamma=P(value=90.0)),
+                  atoms=[atom("Ta", "Ta", 0, 0, 0), atom("Na", "Na", 0, 0.5, 0.5),
+                         atom("O1", "O", 0, 0, 0.5), atom("O2", "O", 0.25, 0.75, 0)],
+                  scale=P(value=1e-2, min=0.0))
+    phase = displacive_statement(parent, child, ([[1, 1, 0], [-1, 1, 0], [0, 0, 1]],
+                                                 [0, 0, 0])).phase
+    structure = Structure(phases=[phase])
+    _, ins, _ = _lab_state()
+    tt = np.arange(15.0, 60.0, 0.02)
+    rng = np.random.default_rng(5)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for glob in ("phases.0.distortion_modes.modes.*.amplitude", "phases.0.cell.*",
+                 "phases.0.scale", "phases.0.atoms.*.biso"):
+        assert table.set_vary([glob], True), glob
+    amp = table.free_paths.index("phases.0.distortion_modes.modes.0.amplitude")
+    theta = table.x0()
+    theta[amp] = 0.2
+    table.commit(theta)
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths))
+    return model, table, {}
+
+
+def _state_peak_equations():
+    """A peak equation of every target, with the cell and a coordinate free
+    beside them (WP-2107).
+
+    Each phase coefficient takes the exact branch
+    (``least_squares._peak_equation_column``), the instrument's the scalar
+    chain.  The coordinate sits under the intensity factor, so the two
+    hand-folded intensity builders must apply it; the cell moves every
+    equation's ``d``, θ and harmonic.  ``P -3`` lets ``harmonic(2, 0)`` and an
+    ``l``-conditioned branch through the orbit check.
+    """
+    from rietx.schemas.peak_equation import PeakEquation
+    from rietx.schemas.structure import Atom, Cell, Phase, Structure
+
+    p = Parameter
+
+    def eq(target, expression, **coefficients):
+        return PeakEquation(target=target, expression=expression,
+                            coefficients={k: p(value=v)
+                                          for k, v in coefficients.items()})
+
+    cell = Cell(a=p(value=3.147), b=p(value=3.147), c=p(value=4.769),
+                alpha=p(value=90.0), beta=p(value=90.0), gamma=p(value=120.0))
+    structure = Structure(phases=[Phase(
+        name="equations", space_group="P -3", cell=cell, scale=p(value=1e-3),
+        atoms=[Atom(label="Mg", species="Mg", x=p(value=0.0), y=p(value=0.0),
+                    z=p(value=0.0), biso=p(value=0.5)),
+               Atom(label="O", species="O", x=p(value=1 / 3), y=p(value=2 / 3),
+                    z=p(value=0.22), biso=p(value=0.8))],
+        peak_equations=[
+            eq("shift", "s0*cos(theta) + s1*harmonic(2, 0)", s0=0.02, s1=0.01),
+            eq("lor_fwhm", "if(l == 0, la, lb)*tan(theta)", la=0.05, lb=0.03),
+            eq("gauss_fwhm", "g*d", g=0.02),
+            eq("gauss_fwhm_squared", "q/cos(theta)^2", q=4e-4),
+            eq("intensity_factor", "exp(-f*(1/(2*d))^2)*(1 + e*orbit_mean(l^2)/10)",
+               f=0.3, e=0.2),
+        ])])
+    ins = Instrument.bragg_brentano()
+    ins.source.dispersion = None
+    ins.peak_equations = [eq("shift", "z1*(two_theta - 50)/100", z1=0.01)]
+    tt = np.arange(15.0, 95.0, 0.02)
+    rng = np.random.default_rng(2107)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.scale", "phases.0.cell.a", "phases.0.cell.c",
+                 "phases.0.atoms.1.dof.0", "phases.0.peak_equations.*",
+                 "instrument.peak_equations.*"):
+        assert table.set_vary([path], True), path
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_peak_equations_wavelength():
+    """A phase's size and shift terms reading ``wavelength``, with λ free
+    beside their coefficients (WP-2152).
+
+    The λ column takes the scalar chain, which finite-differences the peak
+    scalars through ``decode``.  The equations read λ off the Bragg angle
+    (``ReflectionFrame.bindings``), so the column carries their share of the
+    width and position, and this row holds it to the whole-model difference
+    and to autodiff.  That the equation reads the moved λ at all is
+    ``test_peak_equations``' free-λ twin, since every method here would agree
+    on a residual that froze it.  The cell is held, since a free λ beside a
+    free cell is refused.
+    """
+    from rietx.schemas.peak_equation import PeakEquation
+
+    p = Parameter
+    structure = make_lab6()
+    structure.phases[0].peak_equations = [
+        PeakEquation(target="lor_fwhm", expression="y*wavelength/cos(theta)",
+                     coefficients={"y": p(value=0.03)}),
+        PeakEquation(target="shift", expression="z*wavelength*tan(theta)",
+                     coefficients={"z": p(value=0.01)}),
+    ]
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    ins.source.dispersion = None
+    tt = np.arange(15.0, 95.0, 0.02)
+    rng = np.random.default_rng(2152)
+    pattern = PatternData(two_theta=tt.tolist(),
+                          intensity=(50.0 + 10.0 * rng.random(len(tt))).tolist())
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.scale", "instrument.source.lines.0.wavelength",
+                 "phases.0.peak_equations.*"):
+        assert table.set_vary([path], True), path
+    model = compile_model(structure, ins, pattern, mode="rietveld",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    return model, table, {}
+
+
+def _state_pawley_merged():
+    """WP-2315: a Pawley block with lattice-merged columns, whose traced
+    residual spreads a column over its members through a frozen dense map,
+    where numpy gathers.  Cubic LaB6 to 110° (Cu): (2 2 1)/(3 0 0) and two
+    more pairs are one column each."""
+    from tests.test_pawley import _overlapped_lab6
+
+    structure, instrument = _overlapped_lab6()
+    instrument.source.dispersion = None
+    grid = np.arange(15.0, 110.0, 0.03)
+    pattern = PatternData(two_theta=grid.tolist(),
+                          intensity=(50.0 + 0.0 * grid).tolist())
+    table = ParameterTable(structure, instrument)
+    table.set_vary(["*"], False)
+    for path in ("phases.0.cell.a", "instrument.profile.w",
+                 "instrument.background.c0"):
+        table.set_vary([path], True)
+    model = compile_model(structure, instrument, pattern, mode="pawley",
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
+    assert model.pawley.merged, "the state must carry a merged column"
+    model.lebail_update(table.decode(table.x0()), n_cycles=3)
+    model.build_pawley_restraint()
+    return model, table, {}
+
+
 CONFIGS = {"families": _state_families,
+           "pawley_merged": _state_pawley_merged,
+           "peak_equations": _state_peak_equations,
+           "peak_equations_wavelength": _state_peak_equations_wavelength,
+           "distortion_modes": _state_distortion_modes,
+           "site_scalars": _state_site_scalars,
+           "site_cross_atom": _state_site_cross_atom,
+           "texture": _state_texture,
+           "bodies": _state_bodies,
+           "bodies_site": _state_bodies_site,
+           "parent_cell": _state_parent_cell,
+           "bodies_site_fixed": _state_bodies_site_fixed,
            "families_voigt": _state_families_voigt,
+           "axial_one_zero": _state_axial_one_zero,
+           "sharp_widths": _state_sharp_widths,
            "families_tied": _state_families_tied,
            "families_variable": _state_families_variable,
+           "expression": _state_expression,
+           "tie_expression": _state_tie_expression,
+           "centroid_origin": _state_centroid_origin,
+           "toy_body": _state_toy_body,
+           "toy_planarity": _state_toy_planarity,
+           "toy_torsion": _state_toy_torsion,
            "capillary_offsets": _state_capillary_offsets,
            "extra_components": _state_extra_components,
+           "extra_components_tied": _state_extra_components_tied,
            "extra_peak": _state_extra_peak,
            "magnetic": _state_magnetic,
            "magnetic_width": _state_magnetic_width,
-           "satellites": _state_satellites, **STATES}
+           "magnetic_angles_tied": _state_magnetic_angles_tied,
+           "magnetic_angles_analytic": _state_magnetic_angles_analytic,
+           "satellites": _state_satellites,
+           "extinction_strong": _state_extinction_strong,
+           "stephens_over_lor_strain": _state_stephens_over_lor_strain, **STATES}
 
 #: the fast configs run everywhere; the two real-data ones are `slow`.
 #: ``families_voigt`` (WP-0405's shape) and ``toy_restraints`` (WP-0406's extra
@@ -603,23 +1610,50 @@ CONFIGS = {"families": _state_families,
 #: config to one worker means its state and its six method Jacobians are built
 #: once (jax pays a 1-4 s jit compile per state), while the nine configs still
 #: spread across nine workers.  No matrix row is cut.
-def _config(name: str, *marks):
-    return pytest.param(name, marks=[*marks, pytest.mark.xdist_group(f"xb-{name}")])
+def _config(name: str, *marks, group: str | None = None):
+    return pytest.param(name, marks=[*marks, pytest.mark.xdist_group(group or f"xb-{name}")])
 
 
 CONFIG_PARAMS = [
     _config("families"),
     _config("families_voigt"),
+    _config("texture"),
+    _config("peak_equations"),
+    _config("peak_equations_wavelength"),
+    _config("axial_one_zero"),
+    _config("sharp_widths"),
     _config("families_tied"),
     _config("families_variable"),
+    _config("expression"),
+    _config("tie_expression"),
+    _config("centroid_origin"),
+    _config("toy_body"),
+    _config("toy_planarity"),
+    _config("toy_torsion"),
     _config("capillary_offsets"),
     _config("extra_components"),
+    _config("extra_components_tied"),
     _config("extra_peak"),
     _config("magnetic"),
     _config("magnetic_width"),
+    _config("magnetic_angles_tied"),
+    _config("magnetic_angles_analytic"),
     _config("satellites"),
+    _config("bodies"),
+    _config("extinction_strong"),
+    _config("stephens_over_lor_strain"),
+    _config("distortion_modes"),
+    _config("site_scalars"),
+    _config("site_cross_atom"),
+    _config("bodies_site"),
+    # the state imports test_parent_cell's LaMnO₃ child, whose candidate search
+    # is cached per process: sharing that module's group pays it once
+    # (tests/CLAUDE.md § Shared fixtures)
+    _config("parent_cell", group="parent-cell"),
+    _config("bodies_site_fixed"),
     _config("toy_lebail"),
     _config("toy_pawley"),
+    _config("pawley_merged"),
     _config("toy_rich"),
     _config("toy_restraints"),
     _config("toy_capillary"),
@@ -675,10 +1709,21 @@ def _kink_paths(model, table) -> frozenset[str]:
 _JACOBIAN_CACHE: dict[tuple[str, str], object] = {}
 
 
+#: configs whose numpy reference lets the analytic moment branch claim the
+#: moment **angle** columns (``_make_jacobian(..., moment_angles=True)``,
+#: WP-1327), so every row of ``test_jacobian_matches_analytic`` meets that
+#: branch rather than the default dispatch's forward difference.  The FD-oracle
+#: tests further down build their own default Jacobian and so still read the
+#: forward-difference angle columns here, as on ``magnetic_angles_tied``
+MOMENT_ANGLE_CONFIGS = frozenset({"magnetic_angles_analytic"})
+
+
 def _for_backend(config: str, model, table, name: str):
     key = (config, name)
     if key not in _JACOBIAN_CACHE:
-        _JACOBIAN_CACHE[key] = _jacobian_for(model, table, name)
+        _JACOBIAN_CACHE[key] = _jacobian_for(
+            model, table, name,
+            moment_angles=name == "numpy" and config in MOMENT_ANGLE_CONFIGS)
     return _JACOBIAN_CACHE[key]
 
 
@@ -687,15 +1732,39 @@ def _analytic_jacobian(config, model, table):
     return _for_backend(config, model, table, "numpy")
 
 
-def _central_fd_jacobian(config, model, table):
+def _central_fd_jacobian(config, model, table, scale=1.0):
     """Central differences of the (augmented) numpy residual — the reference
-    independent of both the analytic chain and autodiff."""
+    independent of both the analytic chain and autodiff.  ``scale`` multiplies
+    every column's step, for the Richardson oracle of the FD_STEP test."""
     residual = _make_residual(model, table)
+    # the package's own typical sizes (WP-1936): at 1 a width on its floor
+    # would be differenced across zero, where the Gaussian clamps
+    typicals = np.ones(len(_theta(model, table)))
+    typicals[:len(table.free_paths)] = _fd_typicals(table)
+    # A column sitting on a bound is differenced on the feasible side only,
+    # at the same O(h²) order.  Since WP-1938 a row on its floor is a live
+    # physical column, and the model past a bound is another branch: srm660c's
+    # extinction at 0 differs by 0.78 rel-L2 differenced from below, and the
+    # central quotient averaged the two (0.389) while the analytic column met
+    # the one-sided one to 6.2e-6.
+    entries = [table.entries[table._paths[p]] for p in table.free_paths]
+    lo = np.full(len(typicals), -np.inf)
+    hi = np.full(len(typicals), np.inf)
+    lo[:len(entries)] = [e.lo for e in entries]
+    hi[:len(entries)] = [e.hi for e in entries]
 
     def jacobian(theta: np.ndarray) -> np.ndarray:
         cols = []
         for c in range(len(theta)):
-            h = FD_STEP * max(1.0, abs(theta[c]))
+            h = scale * fd_step(theta[c], typicals[c])
+            side = 1.0 if theta[c] <= lo[c] else -1.0 if theta[c] >= hi[c] else 0.0
+            if side:
+                t1, t2 = theta.copy(), theta.copy()
+                t1[c] += side * h
+                t2[c] += side * 2.0 * h
+                cols.append(side * (-3.0 * residual(theta) + 4.0 * residual(t1)
+                                    - residual(t2)) / (2.0 * h))
+                continue
             tp, tm = theta.copy(), theta.copy()
             tp[c] += h
             tm[c] -= h
@@ -751,14 +1820,20 @@ METHODS = {
 
 def _assert_columns(J_ref, J_test, labels, *, rel_max, cos_min,
                     kink=frozenset(), what=""):
-    """Per-column rel-L2 + cosine agreement, skipping transform-floor columns."""
+    """Per-column rel-L2 + cosine agreement, each column at its own scale.
+
+    Only a column that is exactly zero on both sides is skipped.  Until
+    WP-1955 a column under ``DEAD_COL_FRAC`` of the largest was skipped too,
+    and a column small beside the largest escaped every row that way: the
+    numpy aperture column at zero sat 0.232 off its reference unseen.  Size
+    beside another column says nothing about whether a column is right.
+    """
     assert J_ref.shape == J_test.shape, f"{what}: {J_ref.shape} vs {J_test.shape}"
-    scale = np.linalg.norm(J_ref, axis=0).max()
     n_live = 0
     for c in range(J_ref.shape[1]):
         a, b = J_ref[:, c], J_test[:, c]
         na, nb = np.linalg.norm(a), np.linalg.norm(b)
-        if max(na, nb) < DEAD_COL_FRAC * scale:
+        if max(na, nb) == 0.0:
             continue
         n_live += 1
         bar, cbar = ((KINK_REL_L2_MAX, KINK_COSINE_MIN) if labels[c] in kink
@@ -829,7 +1904,9 @@ def test_jacobian_matches_analytic(method, config):
                     what=f"{config}/{method} ")
 
 
-@pytest.mark.parametrize("config", ["magnetic", "magnetic_width"])
+@pytest.mark.parametrize("config", ["magnetic", "magnetic_width",
+                                    "magnetic_angles_tied",
+                                    "magnetic_angles_analytic"])
 def test_the_magnetic_config_declines_the_traced_backends_by_name(config):
     """The skip in ``_backend_jacobian`` above, made a measured fact.
 
@@ -855,6 +1932,145 @@ def test_the_magnetic_config_declines_the_traced_backends_by_name(config):
             _jacobian_for(model, table, name)
     if not asked:
         pytest.skip("no autodiff backend installed")
+
+
+@pytest.mark.xdist_group("xb-magnetic_angles_analytic")
+def test_the_angle_config_s_reference_claims_every_moment_column(monkeypatch):
+    """``magnetic_angles_analytic``'s reference is the analytic angle branch,
+    asserted rather than assumed: every column moving a moment DOF goes
+    through ``_moment_column``, the angles and the tied angle included.  A
+    reference that silently fell back to the default dispatch would hand the
+    matrix the peak chain's angle columns and still agree with the ``fd`` row
+    at its bar, which is the guard going quiet this test exists against — so
+    the spy is asked of the matrix's own reference (``_analytic_jacobian``),
+    never of a ``_make_jacobian`` built here."""
+    from rietx.optimize import least_squares as lsq
+
+    config = "magnetic_angles_analytic"
+    model, table = _state(config)
+    taken: list[int] = []
+    real = lsq._moment_column
+
+    def spy(*args, **kwargs):
+        taken.append(args[4])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(lsq, "_moment_column", spy)
+    _analytic_jacobian(config, model, table)(_theta(model, table))
+    extras = lsq._column_extras(table)
+    moment = [c for c, p in enumerate(table.free_paths)
+              if any(lsq._MOMENT_PATH.match(q) for q in [p, *extras[c]])]
+    assert len(moment) == 3, table.free_paths
+    assert sorted(taken) == moment, (taken, moment)
+    assert MOMENT_ANGLE_CONFIGS <= set(CONFIGS)
+
+
+#: S/L on its bound of zero beside a positive H/L: the mirror of
+#: ``axial_one_zero``, built only for the zero-aperture test below
+_AXIAL_SL_ZERO = "axial_sl_zero"
+
+
+def _zero_aperture_state(path: str):
+    if path.endswith("axial_hl"):
+        return "axial_one_zero", *_state("axial_one_zero")
+    if _AXIAL_SL_ZERO not in _STATE_CACHE:
+        _STATE_CACHE[_AXIAL_SL_ZERO] = _families_state(axial_sl=0.0,
+                                                       axial_hl=0.03)
+    model, table, _extras = _STATE_CACHE[_AXIAL_SL_ZERO]
+    return _AXIAL_SL_ZERO, model, table
+
+
+@pytest.mark.xdist_group("xb-axial_one_zero")
+@pytest.mark.parametrize("path", ["instrument.geometry.axial_hl",
+                                  "instrument.geometry.axial_sl"])
+@pytest.mark.parametrize("name", ["numpy", "jax", "torch"])
+def test_a_zero_aperture_column_meets_its_one_sided_difference(name, path):
+    """WP-1953, WP-1955: an aperture's column at its bound of zero is the
+    feasible side's, measured at its own scale, on every backend.
+
+    The column's norm is 0.047 against a largest column of 1.8e6, and until
+    WP-1955 the matrix skipped any column under ``DEAD_COL_FRAC`` of the
+    largest, so this test held it alone.  The matrix now checks small columns,
+    this one included.
+    Wrong, it was 3360 on jax, because the FCJ kink was capped by ξ_max and the
+    two tie at one zero aperture, where jax gives each side half the
+    derivative.  Fixed, jax and torch meet the one-sided central difference to
+    1.5e-3; the bar leaves 13× room for that difference's own truncation.
+
+    The numpy column was 0.232 rel-L2 off, on both apertures.  The column is
+    the small residue of node terms some 1e5 times larger that cancel, and a
+    first-order forward difference of the nodes put its O(h) error, 0.013 in
+    norm, into that residue.  The second-order difference at 3e-6 meets the
+    reference to 1.8e-3.  The exact column strands a fit at a zero aperture,
+    so it landed with the lift off zero (``forward.apertures_to_lift``,
+    WP-1955 task 5, ruled by Yue 2026-11-02).
+    """
+    config, model, table = _zero_aperture_state(path)
+    theta = _theta(model, table)
+    c = _labels(model, table).index(path)
+    assert table.decode(table.x0())[path] == 0.0
+    ref = _central_fd_jacobian(config, model, table)(theta)[:, [c]]
+    jac = (_analytic_jacobian if name == "numpy" else _backend_jacobian(name))
+    col = jac(config, model, table)(theta)[:, [c]]
+    # alone in its own slice, the column is the largest, so it is live
+    _assert_columns(ref, col, [path], rel_max=KINK_REL_L2_MAX,
+                    cos_min=KINK_COSINE_MIN, what=f"{name} at 0: ")
+
+
+@pytest.mark.parametrize("gap", [1e-6, 5e-6])
+def test_an_aperture_just_under_the_other_is_differenced_on_its_own_side(gap):
+    """WP-1955: the numpy node derivatives stay off the S/L = H/L kink.
+
+    The second-order stencil steps 2h = 6e-6, so an aperture lying under the
+    other by less than that would difference across the kink.  Forward, the
+    H/L column sat 7.7e-5 to 2.2e-3 rel-L2 off jax's at gaps of 1e-6 to
+    5.9e-6; mirrored it sits at 6e-9 to 1.3e-8, as interior apertures do.
+    The bar sits between the two.
+    """
+    pytest.importorskip("jax")
+    model, table, _extras = _families_state(axial_hl=0.02, axial_sl=0.02 + gap)
+    theta = table.x0()
+    path = "instrument.geometry.axial_hl"
+    c = list(table.free_paths).index(path)
+    exact = _jacobian_for(model, table, "jax")(theta)[:, [c]]
+    col = _jacobian_for(model, table, "numpy")(theta)[:, [c]]
+    _assert_columns(exact, col, [path], rel_max=1e-5, cos_min=COSINE_MIN,
+                    what=f"numpy at a gap of {gap:g}: ")
+
+
+@pytest.mark.parametrize("name", ["numpy", "jax", "torch"])
+def test_a_width_on_its_floor_takes_the_feasible_side(name):
+    """WP-1955: at U = V = 0 with W on the Γ_G² floor, every width column is
+    the derivative from above the floor, the side LM keeps a step on.
+
+    ``gaussian_fwhm`` clamps g2 at the floor, and here g2 equals it at every
+    reflection.  As ``maximum`` the clamp gave jax and torch exactly half of
+    each of the three columns (rel-L2 0.500), the tie's split; numpy took the
+    feasible side.  As a select every backend meets the one-sided difference
+    from above to 3e-4, the difference's own truncation on ``w``.  The matrix
+    cannot hold U and V here, because its reference differences them
+    centrally, across the clamp.
+    """
+    from rietx.model.profiles.caglioti import _MIN_GAMMA_G2
+
+    if name != "numpy":
+        pytest.importorskip(name)
+    model, table, _extras = _state_sharp_widths(uv=0.0, w_floor=_MIN_GAMMA_G2)
+    theta = table.x0()
+    labels = list(table.free_paths)
+    residual = _make_residual(model, table)
+    r0 = residual(theta)
+    jac = _jacobian_for(model, table, name)(theta)
+    for path in ("instrument.profile.u", "instrument.profile.v",
+                 "instrument.profile.w"):
+        c = labels.index(path)
+        h = 1e-9                     # under every reflection's g2 scale
+        t1, t2 = theta.copy(), theta.copy()
+        t1[c] += h
+        t2[c] += 2.0 * h
+        up = (-3.0 * r0 + 4.0 * residual(t1) - residual(t2)) / (2.0 * h)
+        _assert_columns(up[:, None], jac[:, [c]], [path], rel_max=REL_L2_MAX,
+                        cos_min=COSINE_MIN, what=f"{name} on the floor: ")
 
 
 @pytest.mark.parametrize("config", CONFIG_PARAMS)
@@ -893,11 +2109,19 @@ MULTI_GLOBS = ["phases.*.scale", "instrument.background.*", "phases.*.cell.*",
 
 _MULTI_CACHE: dict[str, tuple] = {}
 
+#: the joint modes, each its own state: Pawley's free set is the Rietveld one
+#: less the scales it force-fixes, and its θ carries each histogram's
+#: intensity block after the table's columns (WP-2104)
+MULTI_MODES = ("rietveld", "pawley")
 
-def _multi_state():
+
+def _multi_state(mode: str = "rietveld"):
     """Two LaB6 patterns of one crystal at two wavelengths (the WP-0308 state),
-    compiled per histogram and wired through a ``MultiParameterTable``."""
-    if "state" not in _MULTI_CACHE:
+    compiled per histogram and wired through a ``MultiParameterTable``:
+    ``(models, mtable, theta, labels)``."""
+    key = f"state:{mode}"
+    if key not in _MULTI_CACHE:
+        from rietx.optimize.least_squares import _joint_aux_paths
         from rietx.params.multi import MultiParameterTable
         from tests.test_multi_histogram import perturbed_inputs, synthesize
 
@@ -908,35 +2132,46 @@ def _multi_state():
         structure, instruments = perturbed_inputs()
         mtable = MultiParameterTable(structure, instruments)
         mtable.set_vary(["*"], False)
-        assert mtable.set_vary(MULTI_GLOBS, True)
+        globs = (MULTI_GLOBS if mode == "rietveld"
+                 else [g for g in MULTI_GLOBS if not g.endswith(".scale")])
+        assert mtable.set_vary(globs, True)
         mtable.apply_to_models()
-        models = [compile_model(s, ins, d, mode="rietveld",
-                                moving_paths=set(t.moving_paths))
+        models = [compile_model(s, ins, d, mode=mode,
+                                moving_paths=set(t.moving_paths),
+                                window_area_tol=WINDOW_AREA_TOL)
                   for s, ins, d, t in zip(mtable.structures, mtable.instruments,
                                           data, mtable.tables, strict=True)]
-        _MULTI_CACHE["state"] = (models, mtable)
-    return _MULTI_CACHE["state"]
+        theta = mtable.x0()
+        if mode == "pawley":
+            # the joint runner's seed (``multi._seed_joint_pawley``)
+            for m, t in zip(models, mtable.tables, strict=True):
+                m.lebail_update(t.decode(t.x0()),
+                                n_cycles=_pawley_seed_cycles(Stage("seed", [])))
+                m.build_pawley_restraint()
+            theta = np.concatenate([theta, *[m.pawley_x0() for m in models]])
+        labels = list(mtable.free_paths) + _joint_aux_paths(models)
+        _MULTI_CACHE[key] = (models, mtable, theta, labels)
+    return _MULTI_CACHE[key]
 
 
-def _multi_jacobian(backend: str):
-    key = f"jac:{backend}"
+def _multi_jacobian(backend: str, mode: str = "rietveld"):
+    key = f"jac:{backend}:{mode}"
     if key not in _MULTI_CACHE:
-        models, mtable = _multi_state()
+        models, mtable, _theta, _labels = _multi_state(mode)
         _MULTI_CACHE[key] = _multi_closures(models, mtable, backend=backend)[1]
     return _MULTI_CACHE[key]
 
 
+@pytest.mark.parametrize("mode", MULTI_MODES)
 @pytest.mark.parametrize("method", list(METHODS))
-def test_multi_histogram_stacked_jacobian_matches_analytic(method):
+def test_multi_histogram_stacked_jacobian_matches_analytic(method, mode):
     """The same matrix over the stacked ``run_multi_least_squares`` layout.
 
-    Rietveld only, and that is not an omission: WP-0308 shipped multi-histogram
-    without Le Bail/Pawley because per-pattern intensity extractions are not a
-    shared quantity, and ``multi.py`` raises ``NotImplementedError`` for them.
+    Rietveld and Pawley (WP-2104).  Le Bail is not a joint mode:
+    ``multi.py`` refuses it, its partition having no seam in the joint solve.
     """
-    models, mtable = _multi_state()
-    theta = mtable.x0()
-    J_ref = _multi_jacobian("numpy")(theta)
+    models, mtable, theta, labels = _multi_state(mode)
+    J_ref = _multi_jacobian("numpy", mode)(theta)
     _build, rel_max, cos_min = METHODS[method]
 
     if method == "fd":
@@ -953,22 +2188,22 @@ def test_multi_histogram_stacked_jacobian_matches_analytic(method):
         backend = method.split("+")[0]
         if backend != "numpy":
             pytest.importorskip(backend)
-        jac = _multi_jacobian(backend)
+        jac = _multi_jacobian(backend, mode)
         if method.endswith("+fp32"):
             with precision_policy(FP32_JACOBIAN):
                 J_test = jac(theta)
         else:
             J_test = jac(theta)
 
-    _assert_columns(J_ref, J_test, list(mtable.free_paths),
+    _assert_columns(J_ref, J_test, labels,
                     rel_max=rel_max, cos_min=cos_min,
-                    what=f"multi/{method} ")
+                    what=f"multi/{mode}/{method} ")
 
 
 def test_multi_histogram_stacked_layout():
     """The layout the agreement above is measured on: one shared column fed by
     *every* histogram's rows, per-histogram columns confined to their own."""
-    models, mtable = _multi_state()
+    models, mtable, _theta, _labels = _multi_state()
     J = _multi_jacobian("numpy")(mtable.x0())
     n_data = [len(m.tt) for m in models]
     blocks = [slice(0, n_data[0]), slice(n_data[0], n_data[0] + n_data[1])]
@@ -988,13 +2223,17 @@ def test_multi_histogram_stacked_layout():
 # stage boundaries: the frozen state, regenerated
 # ----------------------------------------------------------------------
 #: recompile gap at a stage boundary — whole-matrix Frobenius and worst single
-#: column, both relative.  Measured at the WP-1112 area-criterion windows:
-#: srm660c's cell stage 4.4e-4 / 2.6e-3, the toy Le Bail and Pawley cells
-#: 1.3e-4 and 3.6e-4 (at the pre-1112 ±30·FWHM margins the same gaps read
+#: column, both relative, the Frobenius taken over columns each scaled to unit
+#: norm so that no parameter's units weight it (WP-1938: unscaled, the scale's
+#: physical column took srm660c's from 4.4e-4 to 2.6e-3 with no column's gap
+#: moving).  Scaled, it is srm660c's cell stage 9.4e-4 / 2.6e-3 and the toy
+#: Le Bail and Pawley cells 6.0e-5 and 1.8e-4, the last two 1.3e-4 and 3.6e-4
+#: unscaled.  Measured at the WP-1112 area-criterion windows
+#: (at the pre-1112 ±30·FWHM margins the unscaled gaps read
 #: 5.9e-6 / 6.9e-5 — window edges then sat in deep tail, so re-freezing them
 #: after a stage's parameter move shifted almost no weight; an edge now
 #: carries its share of the stated ≤2 % discarded area, and the recompile
-#: gap is honestly larger).  The bars sit ~4×/3× above the worst measured
+#: gap is honestly larger).  The bars sit ~2×/3× above the worst measured
 #: gap and ~5×/1.3× below the gross-discreteness scale (a dropped
 #: reflection or a stale window at a moved cell changes columns by 1e-2 and
 #: up) — narrower headroom than the fat-window era's 15×, which is the
@@ -1021,7 +2260,8 @@ def _same_signature(a: list[tuple], b: list[tuple]) -> bool:
                for pa, pb in zip(a, b, strict=True))
 
 
-def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld"):
+def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld",
+                      table=None):
     """Run a staged plan, reporting what each recompile did to the Jacobian.
 
     Mirrors ``Refinement._run_stage`` (free the stage's globs, drop structural
@@ -1037,9 +2277,10 @@ def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld"):
     Pawley), so including it would swamp the quantity under test — the
     regeneration of the frozen discreteness.
     """
-    from rietx.refine import _carry_lebail
+    from rietx.refine import _carry_lebail, mode_fixed_path
 
-    table = ParameterTable(structure, instrument)
+    if table is None:
+        table = ParameterTable(structure, instrument)
     table.set_vary(["*"], False)
     model = None
     prev_free: list[str] = []
@@ -1049,12 +2290,12 @@ def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld"):
         table.set_vary(stage.turn_on, True)
         if mode in ("lebail", "pawley"):
             for path in list(table.free_paths):
-                if ".atoms." in path or path.endswith(".scale") \
-                        or ".source.lines." in path:
+                if mode_fixed_path(path, mode):
                     table.set_vary([path], False)
         table.apply_to_models(structure, instrument)
         fresh = compile_model(structure, instrument, data, mode=mode,
-                              moving_paths=set(table.moving_paths))
+                              moving_paths=set(table.moving_paths),
+                              window_area_tol=WINDOW_AREA_TOL)
         carried = False
         if model is not None and mode in ("lebail", "pawley"):
             _carry_lebail(model, fresh)
@@ -1073,9 +2314,16 @@ def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld"):
             per_column = [float(np.linalg.norm(A[:, k] - B[:, k])
                                 / np.linalg.norm(A[:, k]))
                           for k in range(len(idx))]
+            # each column against its own norm before the whole-matrix one:
+            # unscaled, the norm weights columns by their units, and in
+            # physical units (WP-1938) a scale's column outweighs the rest
+            # 1500-fold, so the matrix gap became that one column's
+            norms = np.linalg.norm(A, axis=0)
+            live = norms > 0.0
             records.append({
                 "stage": stage.name,
-                "frobenius": float(np.linalg.norm(A - B) / np.linalg.norm(A)),
+                "frobenius": float(np.linalg.norm((A - B)[:, live] / norms[live])
+                                   / np.sqrt(np.count_nonzero(live))),
                 "worst_column": max(per_column),
                 "worst_path": prev_free[int(np.argmax(per_column))],
                 # did the recompile actually produce a different frozen state?
@@ -1087,10 +2335,10 @@ def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld"):
         model = fresh
         if mode == "lebail":
             model.lebail_update(table.decode(table.x0()),
-                                n_cycles=stage.lebail_cycles)
+                                n_cycles=stage.lebail_cycles, tol=stage.lebail_tol)
         elif mode == "pawley" and not carried:
             model.lebail_update(table.decode(table.x0()),
-                                n_cycles=stage.lebail_cycles)
+                                n_cycles=_pawley_seed_cycles(stage))
             model.build_pawley_restraint()
 
         before = _frozen_signature(model)
@@ -1101,7 +2349,7 @@ def _stage_boundaries(data, structure, instrument, stages, *, mode="rietveld"):
         table.commit(outcome.theta)
         if mode == "lebail":
             model.lebail_update(table.decode(outcome.theta),
-                                n_cycles=stage.lebail_cycles)
+                                n_cycles=stage.lebail_cycles, tol=stage.lebail_tol)
         prev_free = list(table.free_paths)
         table.apply_to_models(structure, instrument)
 
@@ -1141,6 +2389,35 @@ def test_stage_boundary_continuity_rietveld():
     # bars are about (without this the assertion below would be vacuous)
     assert records[1]["frozen_state_moved"]
     _assert_boundaries(records, what="srm660c/rietveld")
+
+
+def test_stage_boundary_continuity_with_a_derived_block():
+    """The regeneration at a stage boundary, with a rigid body declared (WP-1804).
+
+    The body's atoms are derived rows: the pose stage moves them through the
+    block, so the window index ranges the next stage compiles are regenerated
+    from positions no row of C carries.  Same bars as the Rietveld case above.
+    ``frozen_state_moved`` asserts the last boundary did regenerate something,
+    or the continuity bars would compare a model with itself.
+    """
+    from tests.test_derived_block import _build_block, _toy_pattern
+
+    table, _, structure = _build_block(restraint=True)
+    ins = Instrument.debye_scherrer(wavelength=1.5406)
+    records = _stage_boundaries(_toy_pattern(), structure, ins, [
+        Stage("scale", ["phases.*.scale"], max_iter=2),
+        Stage("pose", ["phases.*.rigid_bodies.*.origin.*",
+                       "phases.*.rigid_bodies.*.rotation.*"], max_iter=3),
+        Stage("cell", ["phases.*.cell.*"], max_iter=3),
+        Stage("pose_again", ["phases.*.rigid_bodies.*.origin.*"], max_iter=3),
+    ], table=table)
+    assert len(records) == 3
+    # a scale-only recompile is a pure function of the same values
+    assert records[0]["frobenius"] == 0.0
+    # the cell stage moved the cell, so the boundary after it regenerates the
+    # windows around body atoms whose rows come from the block
+    assert records[2]["frozen_state_moved"]
+    _assert_boundaries(records, what="toy_body/rietveld")
 
 
 @pytest.mark.parametrize("mode", ["lebail", "pawley"])
@@ -1184,3 +2461,230 @@ def test_pawley_intensity_columns_are_exact_across_backends():
     n_res = model.pawley.restraint.shape[0]
     np.testing.assert_allclose(aux_ref[-n_res:], model.pawley.restraint,
                                rtol=0, atol=1e-12)
+
+
+# ----------------------------------------------------------------------
+# FD_STEP over the columns that take it (WP-2002, B10)
+# ----------------------------------------------------------------------
+#: a finite-difference column's rel-L2 error against the truth may reach this.
+#: A weakly correlated column's esd goes as 1/‖J_c‖, so an error ε moves that
+#: esd by about ε, and with a noise-like residual the stopping point by about ε
+#: esd: 1e-3 keeps both near a thousandth.
+FD_COLUMN_BAR = 1e-3
+#: the answer-level bars at a protocol answer: the first-order shift of the
+#: stopping point, (JᵀJ)⁻¹·Eᵀr, in esd, and the esd ratio
+FD_ANSWER_ESD_BAR = 0.01
+FD_ESD_RATIO_BAR = 0.01
+#: configs whose every column is exact, so no column takes a finite difference.
+#: ``extra_components`` joined when the hump's columns became the closed form
+#: (WP-2116): its other columns are a phase scale and background coefficients.
+#: ``site_cross_atom`` frees only site columns, every one ``_site_df2``'s
+#: since WP-2314 angle 4.
+#: Listed rather than skipped, so a column that falls back to FD here fails.
+NO_FD_CONFIGS = frozenset({"extra_components", "site_cross_atom"})
+
+
+def _fd_taken(model, table, theta, monkeypatch):
+    """The package's Jacobian, and the columns that take a finite difference:
+    those that change when ``FD_STEP`` doubles, which no analytic column can."""
+    import rietx.optimize.least_squares as ls
+
+    jac = _jacobian_for(model, table, "numpy")(theta)
+    with monkeypatch.context() as mp:
+        mp.setattr(ls, "FD_STEP", 2.0 * ls.FD_STEP)
+        doubled = _jacobian_for(model, table, "numpy")(theta)
+    return jac, [c for c in range(jac.shape[1])
+                 if not np.array_equal(jac[:, c], doubled[:, c])]
+
+
+def _richardson(config, model, table, theta):
+    """Central differences at h/2 and h, combined to O(h⁴): (4·D(h/2) − D(h))/3,
+    one-sided at a bound as :func:`_central_fd_jacobian` is.  Returns it with
+    the same combination at h and 2h, the oracle's own error; D(h) serves both."""
+    d = {s: _central_fd_jacobian(config, model, table, scale=s)(theta)
+         for s in (0.5, 1.0, 2.0)}
+    return (4.0 * d[0.5] - d[1.0]) / 3.0, (4.0 * d[1.0] - d[2.0]) / 3.0
+
+
+def _column_errors(jac, ref, ref_2h, fd, labels):
+    """(error, the oracle's own error there, label) for the worst live FD column;
+    the oracle's own error is its value at h against its value at 2h."""
+    scale = np.linalg.norm(jac, axis=0).max()
+    worst = (0.0, 0.0, None)
+    for c in fd:
+        n = np.linalg.norm(ref[:, c])
+        if n < DEAD_COL_FRAC * scale:
+            continue
+        err = np.linalg.norm(jac[:, c] - ref[:, c]) / n
+        own = np.linalg.norm(ref_2h[:, c] - ref[:, c]) / n
+        worst = max(worst, (err + own, own, labels[c]), key=lambda t: t[0])
+    return worst
+
+
+@pytest.mark.parametrize("config", CONFIG_PARAMS)
+def test_every_fd_column_meets_a_converged_oracle(config, monkeypatch):
+    """``FD_STEP`` = 1e-6 over the domain it claims: every column that takes a
+    finite difference (B10, ruled 2026-10-19).
+
+    The peak chain differences per-reflection scalars and the fallback
+    differences the whole model, both forward and at
+    :func:`~rietx.optimize.least_squares.fd_step`.  Which columns do is read
+    off the build, never off a list: a column that changes when ``FD_STEP``
+    doubles takes one.  The oracle is Richardson's O(h⁴) combination of the
+    central differences at h/2 and h, and its own error (h against 2h) is
+    added to the measured one, so the bound holds against the truth.  A
+    smaller forward step would not be an oracle: its rounding grows as it
+    shrinks (``fd_step``'s docstring).
+
+    Measured on 2026-10-21 (macOS arm64, ``[dev]``): every column but two
+    within 2.0e-5 of the oracle, most within 1.3e-6 (the cell).  The two are
+    ``extra_peak``'s background-peak centre, 2.3e-4 (the oracle agrees with
+    itself to 2.4e-10), and the SRM 660c state's extinction, 2.5e-4 against an
+    oracle good to 2.6e-4.  The centre was then the whole-model fallback.
+    Since WP-2116 it differences the peak curve alone, at the same step.
+
+    Made to fail on 2026-10-21: ``FD_STEP`` patched to 1e-4 failed 13 of the
+    23 configs, ``extra_peak`` among them.
+    """
+    model, table = _state(config)
+    theta = _theta(model, table)
+    jac, fd = _fd_taken(model, table, theta, monkeypatch)
+    if config in NO_FD_CONFIGS:
+        labels = _labels(model, table)
+        assert not fd, f"{config}: {[labels[c] for c in fd]} take a finite difference"
+        return
+    assert fd, f"{config}: no column takes a finite difference"
+    ref, ref_2h = _richardson(config, model, table, theta)
+    bound, own, label = _column_errors(jac, ref, ref_2h, fd, _labels(model, table))
+    assert label is not None, f"{config}: every FD column was dead"
+    assert bound <= FD_COLUMN_BAR, (
+        f"{config}: {label} within {bound:.2e} of the truth (oracle's own {own:.1e}; "
+        f"bar {FD_COLUMN_BAR})")
+
+
+_PROTOCOLS: dict = {}
+
+
+def _protocol(family):
+    """A family's protocol fit (``tests/test_window_domain.py``'s builders),
+    compiled tier on, with its obs/calc/diff figure in ``tests/output/``."""
+    if family not in _PROTOCOLS:
+        from pathlib import Path
+
+        import matplotlib.pyplot as plt
+
+        import rietx as rx
+        from rietx.model import compiled
+        from tests.test_window_domain import _build
+
+        was = compiled.set_enabled(True)
+        try:
+            data, st, ins, plan, kw = _build(family)
+            assert ins.source.dispersion is None
+            ref = rx.Refinement(st, ins, history=False)
+            res = ref.fit(data, plan=plan, telemetry=False, **kw)
+        finally:
+            compiled.set_enabled(was)
+        out = Path(__file__).parent / "output"
+        out.mkdir(exist_ok=True)
+        res.plot(path=str(out / f"fd_step_{family}.png"))
+        plt.close("all")
+        _PROTOCOLS[family] = (ref, res)
+    return _PROTOCOLS[family]
+
+
+def _forward_richardson(model, table, theta):
+    """The right derivative, the side the package differences on: one-sided
+    second-order quotients at h/2 and h, combined to O(h³).  Returns it with
+    the same combination at h and 2h, the oracle's own error; the quotient at
+    h serves both."""
+    from rietx.optimize.least_squares import _fd_typicals as typicals_of
+
+    residual = _make_residual(model, table)
+    r0 = residual(theta)
+    typ = typicals_of(table)
+
+    def one_sided(c, h):
+        t1, t2 = theta.copy(), theta.copy()
+        t1[c] += h
+        t2[c] += 2.0 * h
+        return (-3.0 * r0 + 4.0 * residual(t1) - residual(t2)) / (2.0 * h)
+
+    cols, cols_2h = [], []
+    for c in range(len(theta)):
+        h = fd_step(theta[c], typ[c])
+        q = {s: one_sided(c, s * h) for s in (0.5, 1.0, 2.0)}
+        cols.append((4.0 * q[0.5] - q[1.0]) / 3.0)
+        cols_2h.append((4.0 * q[1.0] - q[2.0]) / 3.0)
+    return np.column_stack(cols), np.column_stack(cols_2h)
+
+
+#: measured where the protocol answer fails, 2026-10-21 (macOS arm64, [dev])
+_FD_ANSWER_FAILS = {
+    "lab6": ("the answer holds Gamma_G^2 on the 1e-8 deg^2 floor at the Ka2 line "
+             "near 149.7 deg (CONSTRAINT_ACTIVE), where the Gaussian FWHM is curved "
+             "on the scale of the floor itself and a step of FD_STEP*|u| moves "
+             "Gamma_G^2 by about 0.7 of it: profile.u's column is 2.2e-2 off the "
+             "right derivative (oracle's own 4.9e-4), the answer shift 0.018 esd on "
+             "profile.y, the esd ratio 0.38 %"),
+    "cpd1a": ("corundum's reflections past 150 deg sit on the Gamma_G^2 floor too, "
+              "and there even the oracle does not converge: gauss_strain's column is "
+              "1.5e-2 off it and the oracle 1.6e-2 off itself, while the flat "
+              "gauss_size/w direction turns that into 100 esd and an esd ratio of 2"),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("family", [
+    pytest.param(f, marks=([pytest.mark.xfail(strict=True, reason=_FD_ANSWER_FAILS[f])]
+                           if f in _FD_ANSWER_FAILS else []))
+    for f in ("lab6", "fap", "cpd1a", "nac")])
+def test_fd_columns_hold_at_every_protocol_answer(family, monkeypatch):
+    """The same bound at four families' protocol answers, and what it does to
+    the answer.
+
+    The families are SRM 660c (LaB₆, lab), the GSAS-II FAP tutorial (lab),
+    the CPD round robin's cpd-1a (lab, three phases) and 11-BM NAC
+    (synchrotron), each under its acceptance protocol with dispersion
+    declined.  The oracle is the right derivative, the side the package
+    differences on.  At the answer the error E moves the solver's stopping
+    point by (JᵀJ)⁻¹·Eᵀr to first order; that is held to 0.01 esd, and each
+    esd to 1 % of the oracle's.  FAP and NAC meet all three bars by orders:
+    1.8e-6 and 1.0e-6 on the worst column, 3.3e-5 and 8.2e-6 esd, esd ratios
+    2.8e-6 and 1.1e-6.
+
+    SRM 660c and cpd-1a fail where a reflection sits on the Γ_G² floor
+    (``caglioti._MIN_GAMMA_G2``), which their answers reach at the
+    high-angle end.  No step fixes it: at 1e-8 SRM 660c's column error falls
+    to 2.1e-4, but a polish from its answer at 1e-8 or at 5e-7 stops 1.2
+    plain esd away on ``profile.u`` with χ² 0.25 % higher, as a floor of
+    1e-10 does, while ×2 on the step moves it 0.2 esd and ×1.01 on the
+    floor 2e-4 esd.  The answer at that face is not set by the step.
+
+    Made to fail on 2026-10-21: ``FD_STEP`` patched to 1e-4 failed FAP and
+    NAC.
+    """
+    from rietx.optimize.statistics import normal_covariance
+
+    ref, _res = _protocol(family)
+    model = ref._model
+    _result, table, theta, _se, _corr = ref._answer_covariance[:5]
+    theta = np.asarray(theta, dtype=np.float64)
+    jac, fd = _fd_taken(model, table, theta, monkeypatch)
+    oracle, oracle_2h = _forward_richardson(model, table, theta)
+    bound, own, label = _column_errors(jac, oracle, oracle_2h, fd,
+                                       list(table.free_paths))
+    r = _make_residual(model, table)(theta)
+    cov_o, chi2 = normal_covariance(oracle, r, len(theta))
+    cov_p, _ = normal_covariance(jac, r, len(theta))
+    measured = np.diag(cov_o) > 0.0
+    esd = np.sqrt(np.diag(cov_o)[measured])
+    shift = ((cov_o / chi2) @ ((jac - oracle).T @ r))[measured] / esd
+    ratio = np.sqrt(np.diag(cov_p)[measured] / np.diag(cov_o)[measured]) - 1.0
+    paths = [p for p, m in zip(table.free_paths, measured, strict=True) if m]
+    k, j = int(np.argmax(np.abs(shift))), int(np.argmax(np.abs(ratio)))
+    assert (bound <= FD_COLUMN_BAR and abs(shift[k]) <= FD_ANSWER_ESD_BAR
+            and abs(ratio[j]) <= FD_ESD_RATIO_BAR), (
+        f"{family}: {label} within {bound:.2e} of the right derivative (oracle's own "
+        f"{own:.1e}); answer shift {abs(shift[k]):.2e} esd on {paths[k]}; esd ratio "
+        f"{abs(ratio[j]):.2e} on {paths[j]}")

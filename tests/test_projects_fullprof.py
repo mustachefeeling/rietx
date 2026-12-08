@@ -711,8 +711,10 @@ def test_soft_moment_constraints_read_in_both_spellings(
     pcr = _pcr(tmp_path, "soft.pcr", _phase(),
                magnetic(third_value=declared), trailing=block + _RANGE)
     phase = read_fullprof_pcr(pcr).phases[-1]
-    got = [(c.key, c.moment, c.sigma) for c in phase.soft_moment_constraints]
-    assert got == pytest.approx(expected)
+    got = phase.soft_moment_constraints
+    assert [c.key for c in got] == [key for key, _, _ in expected]
+    assert [v for c in got for v in (c.moment, c.sigma)] == pytest.approx(
+        [v for _, moment, sigma in expected for v in (moment, sigma)])
     labels = [phase.atoms[c.atom_index].label if c.atom_index is not None else None
               for c in phase.soft_moment_constraints]
     assert all(label is not None for label in labels)
@@ -790,12 +792,13 @@ def test_a_multi_pattern_file_is_refused_naming_the_pattern_count(tmp_path):
 
 
 @pytest.mark.parametrize("nba, why", [
-    # corpus file 5 has Nba 0 and writes six polynomial coefficients
-    # per pattern — but only in the multi-pattern layout, so where the
-    # coefficient line sits in a *single*-pattern file is unevidenced.
-    (0, "a polynomial background"),
-    (1, "one interpolated point"),
-    (-3, "a background model with no description here"),
+    # Both read LINE 17 over a background held in a companion CODFIL.bac
+    # (manual pp. 69-70); the analytic forms 0, -1, -3, -4 and -5 read
+    # (test_projects_fullprof_flags).
+    (1, "a background file refined by four coefficients"),
+    (-2, "a background file smoothed by a Fourier filter"),
+    # The manual's "cubic splines" and the 2011 notes' Chebyshev -5 disagree.
+    (-6, "a background form two sources describe two ways"),
 ])
 def test_a_background_this_reader_cannot_place_is_refused(tmp_path, nba, why):
     pcr = _pcr(tmp_path, "bkg.pcr", _phase())
@@ -809,8 +812,9 @@ def test_a_background_this_reader_cannot_place_is_refused(tmp_path, nba, why):
 @pytest.mark.parametrize("field, position", [
     # The control line's 19 fields, by position:
     # Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
-    ("Nsc", 5), ("Nor", 6), ("Dum", 7), ("Res", 11), ("Ste", 12), ("Nre", 13),
-    ("Cry", 14), ("Uni", 15), ("Cor", 16), ("Opt", 17),
+    # Nor, Dum, Nre and Opt read at every value the manual defines
+    # (test_projects_fullprof_flags), and refuse any other by name there.
+    ("Nsc", 5), ("Res", 11), ("Ste", 12), ("Cry", 14), ("Uni", 15), ("Cor", 16),
 ])
 def test_a_layout_changing_control_flag_is_refused_by_name(
         tmp_path, field, position):
@@ -852,11 +856,12 @@ def test_a_control_line_of_the_wrong_width_is_refused(tmp_path):
         read_fullprof_pcr(pcr)
 
 
-@pytest.mark.parametrize("jbt", [2, 10, -3])
+@pytest.mark.parametrize("jbt", [2, 4, -3])
 def test_an_unknown_jbt_is_refused_naming_it(tmp_path, jbt):
-    """Only ``Jbt`` 0 (nuclear) and ±1 (magnetic) are read. The others select
-    Le Bail intensity extraction, a combined nuclear+magnetic phase or a
-    form-factor phase, each of which changes the *atom block's* own layout.
+    """Only ``Jbt`` 0 (nuclear), ±1 (magnetic) and ±10 (both in one phase,
+    ``test_projects_fullprof_magnetic``) are read. The others select Le Bail
+    intensity extraction, a rigid-body or a form-factor phase, each of which
+    changes the *atom block's* own layout.
     ``Jbt = -1`` left this list with WP-1328: the manual states its atom block
     is Jbt = 1's with the moment as (M, phi, theta), same positions
     (``test_projects_fullprof_magnetic``)."""
@@ -1511,8 +1516,8 @@ def test_a_recoverable_coordinate_tie_restores_on_the_dof_path(tmp_path):
     assert reported[0].level == "warning"
     assert reported[0].where == ["phases.0"]
     assert "drop_parameter_ties=True:" not in reported[0].message
-    # The message must name the DOF spelling, because the column one raises.
-    assert "dof.k" in reported[0].message
+    # The suggestion must name the DOF spelling, because the column one raises.
+    assert "dof.k" in reported[0].suggestion
 
     instrument = rx.Instrument(source=NeutronSource(wavelength=1.5406))
     # The path a reader would copy out of the group description is refused...
@@ -1830,7 +1835,8 @@ def test_an_integer_model_selector_still_reads(tmp_path):
 # a_rh = sqrt(a^2/3 + c^2/9) = 5.206833 and
 # sin(alpha/2) = 3 / (2*sqrt(3 + (c/a)^2)) => alpha = 57.388870 — so the pair
 # describes one lattice in two settings, which is what the test needs.
-# This closes a gap; it is not a wrong answer any file here produced.
+# FullProf itself reads the rhombohedral pair's bare symbol on hexagonal axes,
+# so that file is read on the cell's axes and reported (ruled 2026-11-03).
 _R_PHASE_RHOMBOHEDRAL_CELL = (
     "   5.206833   5.206833   5.206833  57.388870  57.388870  57.388870")
 _R_PHASE_HEXAGONAL_CELL = (
@@ -1877,6 +1883,53 @@ def test_a_hexagonal_r_cell_is_left_on_the_default_setting(tmp_path):
                _phase(sg="R -3 c", cell=_R_PHASE_HEXAGONAL_CELL,
                       cell_codes=_PHASE_CELL_CODES))
     assert read_fullprof_pcr(pcr).phases[0].space_group == "R -3 c"
+
+
+# One site at the origin, which is a position in both R settings, so the
+# phase builds under either and only the setting differs.
+_R_PHASE_ORIGIN_SITE = (
+    "Fe1    FE      0.00000  0.00000  0.00000  0.35000   0.16667"
+    "   0   0   0    1\n"
+    "                  0.00     0.00     0.00     0.00      0.00")
+
+
+def test_a_bare_r_symbol_over_a_rhombohedral_cell_is_read_and_reported(
+        tmp_path):
+    """FullProf reads a bare R symbol on hexagonal axes whatever the cell says
+    (#716, FullProf.2k 8.50), so this file means a different crystal to the
+    program it is for. rietx's writer wrote such files before PR #733. Ruled
+    2026-11-03: read it on the axes the cell states, and say so."""
+    pcr = _pcr(tmp_path, "rhombo.pcr",
+               _phase(nat=1, sg="R -3 c", atoms=_R_PHASE_ORIGIN_SITE,
+                      cell=_R_PHASE_RHOMBOHEDRAL_CELL,
+                      cell_codes=_PHASE_CELL_CODES))
+    diagnostics: list = []
+    structure = to_structure(read_fullprof_pcr(pcr), diagnostics=diagnostics)
+    assert structure.phases[0].space_group == "R -3 c:R"
+    axes = [d for d in diagnostics
+            if d.code == "FULLPROF_RHOMBOHEDRAL_AXES_ASSUMED"]
+    assert len(axes) == 1
+    assert axes[0].level == "warning"
+    assert axes[0].where == ["phases.0.space_group"]
+    assert "'R -3 c'" in axes[0].message
+    assert "'R -3 c:R'" in axes[0].message
+    assert "hexagonal axes" in axes[0].message
+    # One fact, one code: the axes arm is not also an origin choice.
+    assert [d for d in diagnostics if d.code == "FULLPROF_ORIGIN_CHOICE"] == []
+
+
+def test_a_bare_r_symbol_over_a_hexagonal_cell_reports_nothing(tmp_path):
+    """The reading FullProf and rietx share needs no word."""
+    pcr = _pcr(tmp_path, "hex.pcr",
+               _phase(nat=1, sg="R -3 c", atoms=_R_PHASE_ORIGIN_SITE,
+                      cell=_R_PHASE_HEXAGONAL_CELL,
+                      cell_codes=_PHASE_CELL_CODES))
+    diagnostics: list = []
+    structure = to_structure(read_fullprof_pcr(pcr), diagnostics=diagnostics)
+    assert structure.phases[0].space_group == "R -3 c"
+    assert [d.code for d in diagnostics
+            if d.code in ("FULLPROF_RHOMBOHEDRAL_AXES_ASSUMED",
+                          "FULLPROF_ORIGIN_CHOICE")] == []
 
 
 # The two lower-confidence items the review raised, both surfaced rather than
@@ -2048,8 +2101,12 @@ def test_write_fullprof_pcr_round_trips_both_r_lattice_axis_choices(tmp_path, sy
     out = tmp_path / "r.pcr"
     write_fullprof_pcr(structure, out)
     back = to_structure(read_fullprof_pcr(out))
+    # FullProf reads `R -3 c` as hexagonal axes whatever the cell says, so a
+    # rhombohedral-axes phase is written in hexagonal ones and comes back as
+    # the same lattice there (the tests below); the hexagonal one is unchanged.
+    expected = "R -3 c:H"
     assert (get_spacegroup(back.phases[0].space_group).xhm()
-           == get_spacegroup(symbol).xhm())
+           == get_spacegroup(expected).xhm())
 
 
 def test_write_fullprof_pcr_refuses_an_unreachable_origin_choice(tmp_path):
@@ -2298,7 +2355,7 @@ def test_what_would_change_the_profile_fullprof_computes_is_refused(change, matc
     elif change == "axial":
         inst.geometry.axial_sl.value = 0.02
     elif change == "harmonics":
-        inst = rx.Instrument.constant_wavelength_neutron(2.41, harmonics=True)
+        inst = rx.Instrument.constant_wavelength_neutron(2.41, harmonics=[2])
     else:
         inst = _xray(1.5405929, 1.5444274, 1.39222)
     with pytest.raises(ValueError, match=match):
@@ -2700,7 +2757,7 @@ def test_preferred_orientation_and_extinction_away_from_identity_are_refused():
     with pytest.raises(ValueError, match=r"March-Dollase .*r = 0\.8"):
         from_structure(st)
     st = _cubic("Mn")
-    st.phases[0].extinction.value = 500.0
+    st.phases[0].extinction = 500.0
     with pytest.raises(ValueError, match="extinction = 500.0"):
         from_structure(st)
 
@@ -2841,3 +2898,217 @@ def test_a_written_ion_reads_back_and_a_substitution_is_named(tmp_path,
             if d.code == "FULLPROF_SPECIES_WRITTEN_NEUTRAL"]
     assert [d.where for d in rows] == (
         [["phases.0.atoms.1.species"]] if named else [])
+
+
+# ------------------------- a rhombohedral-axes phase: FullProf has no such axes
+
+
+def _corundum_type(symbol: str, a: float, alpha: float):
+    cell = rx.Cell(a=rx.Parameter(value=a), b=rx.Parameter(value=a),
+                   c=rx.Parameter(value=a), alpha=rx.Parameter(value=alpha),
+                   beta=rx.Parameter(value=alpha),
+                   gamma=rx.Parameter(value=alpha))
+    atoms = [rx.Atom(label="M1", species="Fe3+", x=rx.Parameter(value=0.1448),
+                     y=rx.Parameter(value=0.1448), z=rx.Parameter(value=0.1448),
+                     biso=rx.Parameter(value=0.4, vary=True)),
+             rx.Atom(label="O1", species="O2-", x=rx.Parameter(value=0.9407),
+                     y=rx.Parameter(value=0.5593), z=rx.Parameter(value=0.25),
+                     biso=rx.Parameter(value=0.5))]
+    return rx.Phase(name="corundum-type", space_group=symbol, cell=cell,
+                    atoms=atoms)
+
+
+def test_a_rhombohedral_axes_phase_is_written_in_hexagonal_axes(tmp_path):
+    """FullProf has no suffix for rhombohedral axes and reads ``R -3 c`` as
+    hexagonal: a ``5.42 5.42 5.42 55.3 55.3 55.3`` cell comes back as
+    ``5.42 5.42 5.42 90 90 120``, another crystal of three times the volume
+    (measured on FullProf.2k 8.50, black box).  The file now states the
+    hexagonal cell of the same lattice, and the diagnostic says so."""
+    phase = _corundum_type("R -3 c:R", 5.4226, 55.2757)
+    found: list = []
+    out = tmp_path / "r.pcr"
+    write_fullprof_pcr(rx.Structure(phases=[phase]), out, diagnostics=found)
+    [note] = [d for d in found if d.code == "FULLPROF_RHOMBOHEDRAL_RESTATED"]
+    assert note.where == ["phases.0"]
+    back = to_structure(read_fullprof_pcr(out)).phases[0]
+    a, b, c, al, be, ga = back.cell.lengths_angles()
+    assert (a, b) == (pytest.approx(5.03089, abs=2e-5), pytest.approx(5.03089, abs=2e-5))
+    assert c == pytest.approx(13.73724, abs=2e-5)
+    assert (al, be, ga) == (90.0, 90.0, 120.0)
+    import math
+    v_hex = a * b * c * math.sin(math.radians(120.0))
+    v_rh = 5.4226 ** 3 * math.sqrt(
+        1 - 3 * math.cos(math.radians(55.2757)) ** 2
+        + 2 * math.cos(math.radians(55.2757)) ** 3)
+    assert v_hex == pytest.approx(3.0 * v_rh, rel=1e-5)
+    assert get_spacegroup(back.space_group).xhm() == "R -3 c:H"
+
+
+def test_the_hexagonal_restatement_predicts_what_the_original_does(tmp_path):
+    """Same lattice, same atoms: the written file read back draws the original
+    pattern (the scale divided by 9 is what keeps the per-cell structure factor
+    equal), to the digits a `.pcr` carries."""
+    import numpy as np
+
+    original = _corundum_type("R -3 c:R", 5.4226, 55.2757)
+    out = tmp_path / "r.pcr"
+    write_fullprof_pcr(rx.Structure(phases=[original]), out)
+    back = to_structure(read_fullprof_pcr(out))
+    grid = np.arange(15.0, 100.0, 0.02)
+    inst = rx.Instrument.constant_wavelength_neutron(1.54)
+
+    def draw(structure):
+        return np.asarray(rx.Refinement(structure, inst, history=False)
+                          .predict(grid))
+
+    y0 = draw(rx.Structure(phases=[original]))
+    y1 = draw(back)
+    assert float(np.max(np.abs(y1 - y0)) / np.max(y0)) < 1e-4
+
+
+def test_the_hexagonal_phase_is_not_touched_and_says_nothing(tmp_path):
+    found: list = []
+    phase = _corundum_type("R -3 c:H", 4.9542, 90.0).model_copy(update={
+        "cell": rx.Cell(a=rx.Parameter(value=4.9542), b=rx.Parameter(value=4.9542),
+                        c=rx.Parameter(value=13.4213),
+                        alpha=rx.Parameter(value=90.0),
+                        beta=rx.Parameter(value=90.0),
+                        gamma=rx.Parameter(value=120.0))})
+    write_fullprof_pcr(rx.Structure(phases=[phase]), tmp_path / "h.pcr",
+                       diagnostics=found)
+    assert not [d for d in found if "RHOMBOHEDRAL" in d.code]
+
+
+# The tests above read the written file back through rietx's reader, whose
+# metric rule picks `:R` for a rhombohedral cell. FullProf has no such rule.
+# This oracle reads the symbol and the cell the way FullProf was measured to
+# (issue #716) and shares nothing with the reader.
+
+def _fullprof_r_cell(symbol, cell):
+    """The cell FullProf reads beside the space-group line ``symbol``, or
+    ``None`` where it stops ("illegal" space group).
+
+    Measured (#716, FullProf.2k 8.50 as a black box, from the ``.out``): a
+    bare R symbol is hexagonal axes whatever the cell line says. The three
+    edges are kept and α = β = 90°, γ = 120° are imposed. Any axis suffix
+    after an R symbol (``R``, ``H``, ``:R``, ``:H``) stops the run. A
+    symbol of another lattice is read with the cell as written.
+    """
+    tokens = symbol.split()
+    if tokens[0].upper() != "R":
+        return tuple(cell)
+    if tokens[-1].upper().lstrip(":") in {"R", "H"} or ":" in symbol:
+        return None
+    a, b, c = cell[:3]
+    return (a, b, c, 90.0, 90.0, 120.0)
+
+
+#: Issue #716's measured rows: the space-group line, the cell line beside it,
+#: and what FullProf read (``None`` is "illegal").
+_RH_CELL = (5.4226, 5.4226, 5.4226, 55.2757, 55.2757, 55.2757)
+_MEASURED_R_SYMBOLS = {
+    "R -3 c": (5.4226, 5.4226, 5.4226, 90.0, 90.0, 120.0),
+    "R -3 c R": None, "R -3 c :R": None, "R -3 c :H": None, "R -3 c H": None,
+}
+
+
+def _volume(a, b, c, alpha, beta, gamma):
+    import math
+
+    ca, cb, cg = (math.cos(math.radians(t)) for t in (alpha, beta, gamma))
+    return a * b * c * math.sqrt(1 - ca * ca - cb * cb - cg * cg
+                                 + 2 * ca * cb * cg)
+
+
+def test_the_fullprof_r_symbol_oracle_reproduces_the_measured_reading():
+    """Held to every row of #716's table first, so it is FullProf's rule
+    rather than a second copy of the writer's. The reported volume, 138.087
+    Å³, is the hexagonal metric on the rhombohedral edges."""
+    assert ({s: _fullprof_r_cell(s, _RH_CELL) for s in _MEASURED_R_SYMBOLS}
+            == _MEASURED_R_SYMBOLS)
+    assert _volume(*_fullprof_r_cell("R -3 c", _RH_CELL)) == pytest.approx(
+        138.087, abs=1e-3)
+
+
+def _symbol_and_cell(text, phase_name):
+    """A one-phase file's space-group line and LINE 11's cell: the symbol
+    sits two lines below the phase name, and the cell is the first later
+    line of six numbers whose three edges are positive."""
+    lines = _lines(text)
+    at = lines.index(phase_name) + 2
+    for line in lines[at + 1:]:
+        try:
+            fields = [float(v) for v in line.split()]
+        except ValueError:      # a site or comment line, not a row of numbers
+            continue
+        if len(fields) == 6 and all(v > 0 for v in fields[:3]):
+            return lines[at], tuple(fields)
+    raise AssertionError("no cell line")
+
+
+@pytest.mark.parametrize("symbol, a, alpha", [
+    ("R -3 c:R", 5.4226, 55.2757), ("R -3 c:H", 4.9542, None)])
+def test_fullprof_reads_the_written_r_phase_as_the_crystal_rietx_fitted(
+        symbol, a, alpha):
+    """The written file read FullProf's way states a lattice of the
+    original's volume per lattice point. The rhombohedral cell holds one
+    lattice point and the hexagonal three. The writer before #733 wrote the
+    rhombohedral cell beside ``R -3 c``, which FullProf read as 138.087 Å³,
+    and this test fails on it."""
+    if alpha is None:
+        phase = _corundum_type(symbol, a, 90.0).model_copy(update={
+            "cell": rx.Cell(a=rx.Parameter(value=a), b=rx.Parameter(value=a),
+                            c=rx.Parameter(value=13.4213),
+                            alpha=rx.Parameter(value=90.0),
+                            beta=rx.Parameter(value=90.0),
+                            gamma=rx.Parameter(value=120.0))})
+        per_point = _volume(a, a, 13.4213, 90.0, 90.0, 120.0) / 3.0
+    else:
+        phase = _corundum_type(symbol, a, alpha)
+        per_point = _volume(a, a, a, alpha, alpha, alpha)
+    text = from_structure(rx.Structure(phases=[phase]))
+    line, cell = _symbol_and_cell(text, phase.name)
+    read = _fullprof_r_cell(line, cell)
+    assert read is not None, f"FullProf stops on {line!r}"
+    assert _volume(*read) / 3.0 == pytest.approx(per_point, rel=1e-9)
+
+
+# --- write_zero_shift: #723's first item, opt-in -----------------------------
+
+
+def test_the_zero_shift_is_written_as_the_pcrs_zero_only_when_asked():
+    """FullProf 8.20 (black box, measured in #723's PR): ``Zero``
+    is degrees 2θ with rietx's sign, so ``Zero = +0.1`` moves a line +0.1° as
+    ``zero_shift = +0.1`` does, and the patterns agree to 9e-5 of their maximum
+    (4.4e-2 at the opposite sign).  Here: the value reaches the file, the
+    default still refuses, and the codeword stays held."""
+    inst = _xray(1.5405929)
+    inst.zero_shift.value = 0.0431
+    with pytest.raises(ValueError, match="instrument.zero_shift is 0.0431"):
+        from_structure(_cubic("Mn"), instrument=inst)
+
+    text = from_structure(_cubic("Mn"), instrument=inst, write_zero_shift=True)
+    line = next(ln for ln in text.splitlines()
+                if ln.startswith("0.0431 "))
+    fields = line.split()
+    assert float(fields[0]) == 0.0431 and len(fields) == 8
+    assert fields[1] == "0.0"                      # held
+    assert fields[2:6] == ["0.0", "0.0", "0.0", "0.0"]
+
+    # the reader sees the same number
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "z.pcr"
+        path.write_text(text, encoding="utf-8")
+        model = read_fullprof_pcr(path)
+    assert model.zero_shift["zero"].value == 0.0431
+    assert model.zero_shift["zero"].vary is False
+
+
+def test_the_default_file_is_unchanged_by_the_option():
+    inst = _xray(1.5405929)
+    plain = from_structure(_cubic("Mn"), instrument=inst)
+    assert from_structure(_cubic("Mn"), instrument=inst,
+                          write_zero_shift=True) == plain      # zero_shift = 0

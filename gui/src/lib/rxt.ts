@@ -23,11 +23,11 @@ export type Token = (typeof TOKENS)[number];
 
 /** Line-opening words. Mirrors `textdoc._KEYWORDS` (reserved blocks included). */
 export const KEYWORDS = ["rxt", "project", "pattern", "mode", "limits", "excluded",
-                         "plan", "guard", "tolerance", "passes", "stage", "phase",
-                         "instrument", "peaks"];
+                         "plan", "guard", "tolerance", "passes", "support", "closing",
+                         "shift", "stage", "phase", "instrument", "peaks"];
 
 /** Words that describe a parameter rather than annotate it. `textdoc._FLAG_WORDS`. */
-export const FLAGS = ["locked", "mode-fixed", "held", "softplus", "logit"];
+export const FLAGS = ["locked", "mode-fixed", "held"];
 
 /** The peaks block's flag column (WP-1027). Mirrors `textdoc._PEAK_FLAG_WORDS`,
  * which quotes the schema's closed `PeakFlag` vocabulary — a new flag word is a
@@ -38,15 +38,21 @@ export const PEAK_FLAGS = ["ghost_kbeta", "ghost_tungsten", "excluded",
                            "not_separable", "background_extrapolated",
                            "axial_tail", "kalpha2_residual", "no_intensity",
                            "unnamed_neighbour", "position_unmeasured",
-                           "duplicate_line"];
+                           "duplicate_line", "weak_line", "unresolved_split",
+                           "width_capped"];
 
 /** `name value` annotations on a parameter row. `textdoc._PAIR_WORDS`. */
 export const PAIRS = ["min", "max", "esd"];
 
 /** The words a `stage` line carries: `free`, then `textdoc.STAGE_KEYS` — which
  * is derived from `StageSpec`, so a new field lands here and nowhere else. */
-export const STAGE_WORDS = ["free", "max_iter", "ftol", "lebail_cycles", "seed",
-  "strain_seed", "restraint_weight_scale", "window_slack_deg"];
+export const STAGE_WORDS = ["free", "max_iter", "ftol", "lebail_cycles", "lebail_tol",
+  "seed", "strain_seed", "restraint_weight_scale", "window_slack_deg"];
+
+/** The clause a stage line writes its fixes as (`fix <globs>`, `StageSpec.turn_off`):
+ * `textdoc.STAGE_FIX_WORD`, pinned from python like the arrays (WP-2208). It is not a
+ * stage word, since it takes globs rather than a number. */
+export const STAGE_FIX_WORD = "fix";
 
 /** Of those, the ones `StageSpec` types as `int`. `textdoc.STAGE_INT_KEYS`. */
 export const STAGE_INT_WORDS = ["max_iter", "lebail_cycles"];
@@ -146,7 +152,9 @@ function classify(word: string, opening: boolean): Token {
   // `excluded` is both a top-level keyword and a peak flag; `opening` has
   // already separated them by the parser's own dispatch (indentation)
   if (FLAGS.includes(word) || PEAK_FLAGS.includes(word)) return "flag";
-  if (PAIRS.includes(word) || STAGE_WORDS.includes(word)) return "annotation";
+  if (PAIRS.includes(word) || STAGE_WORDS.includes(word) || word === STAGE_FIX_WORD) {
+    return "annotation";
+  }
   return "path";
 }
 

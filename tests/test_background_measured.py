@@ -40,7 +40,6 @@ from rietx.background import select_chebyshev_order
 from rietx.background.models import FIXED_RANGE_SLACK_STEPS, interpolate_fixed
 from rietx.model.forward import SCALE_PATH, compile_model
 from rietx.optimize.least_squares import _make_jacobian
-from rietx.params.transforms import dphys_dinternal
 from rietx.params.vector import ParameterTable, background_parameters
 from rietx.refine import mode_fixed_path
 from rietx.schemas.instrument import BackgroundFixedPlusChebyshev, Instrument
@@ -144,7 +143,7 @@ def _plot(result, stem):
     _OUT.mkdir(exist_ok=True)
     plot_result(result, path=str(_OUT / f"{stem}.png"))
     plot_result(result, path=str(_OUT / f"{stem}_zoom.png"),
-                two_theta_range=(15.0, 40.0))
+                two_theta_limits=(15.0, 40.0))
 
 
 # ----------------------------------------------------------------------
@@ -315,12 +314,6 @@ def test_a_double_counted_curve_asks_for_a_scale_the_parameter_may_not_hold():
     which ``min=0`` puts outside the parameter's range, so the fit cannot reach
     it and ends with its background too high.  That is the whole argument for
     ``min=0``: the wrong answer is loud rather than silent.
-
-    Loud in the **value**, not in a ``BOUND_HIT``.
-    ``params.transforms.internal_bounds`` maps a softplus lower limit of 0.0 to
-    −∞, so ``strategy.staged.bound_findings`` has no finite bound to test and a
-    scale driven to zero reports as a vanishing gradient rather than as a
-    parameter against a bound.
     """
     import dataclasses
 
@@ -345,8 +338,8 @@ def test_the_scale_column_is_the_curve_itself():
     """Exact where the check is exact (CLAUDE.md § Invariants).
 
     The model is *linear* in this parameter, so its column is the sampled curve
-    weighted and chained through the transform, with no truncation term to
-    tolerate. The oracle is that product, not another finite difference.
+    weighted, with no truncation term to tolerate. The oracle is that product,
+    not another finite difference.
     """
     _d, _s, _i, table, model = _state(vary_scale=True)
     theta = table.x0()
@@ -354,9 +347,7 @@ def test_the_scale_column_is_the_curve_itself():
     c = free.index(SCALE_PATH)
     col = _make_jacobian(model, table)(theta)[:len(model.tt), c]
 
-    entry = table.entries[table._paths[SCALE_PATH]]
-    dpdu = dphys_dinternal(float(theta[c]), entry.transform)
-    truth = -(1.0 / model.sigma) * model.bkg_design[-1] * dpdu
+    truth = -(1.0 / model.sigma) * model.bkg_design[-1]
     assert np.max(np.abs(col - truth)) <= 1e-15 * np.max(np.abs(truth))
 
 
@@ -414,7 +405,9 @@ def test_the_result_divides_by_the_weight_the_model_used():
     without any of them knowing about it."""
     data, blank, structure, ins = synthetic_blank_case()
     ins = _with_blank(ins, blank, vary_scale=False)
-    result = rx.refine(data, structure, ins, plan=_bkg_only_plan(), telemetry=False)
+    # the declared stage's weights; the closing stage is tests/test_closing_stage.py's
+    result = rx.refine(data, structure, ins, plan=_bkg_only_plan(closing_window_tol=None),
+                       telemetry=False)
     model = compile_model(structure, ins, data, mode="rietveld")
     assert np.allclose(np.asarray(result.sigma), model.sigma)
 
@@ -428,7 +421,8 @@ def test_a_last_stage_that_moved_the_scale_reports_the_solves_weights():
     data, blank, structure, ins = synthetic_blank_case()
     ins = _with_blank(ins, blank, vary_scale=True)
     ref = rx.Refinement(structure, ins)
-    result = ref.fit(data, plan=_bkg_only_plan(), telemetry=False)
+    # the declared last stage's weights; the closing stage is tests/test_closing_stage.py's
+    result = ref.fit(data, plan=_bkg_only_plan(closing_window_tol=None), telemetry=False)
     assert abs(ref.fitted_instrument.background.scale.value - 1.0) > 0.05, \
         "the last stage must move the scale, or this pins nothing"
 
@@ -507,7 +501,7 @@ def test_the_refusal_names_both_ranges():
 # ----------------------------------------------------------------------
 # the fit
 # ----------------------------------------------------------------------
-def _bkg_only_plan(*, with_scale: bool = True) -> RefinementPlan:
+def _bkg_only_plan(*, with_scale: bool = True, **plan) -> RefinementPlan:
     """One stage over the background block, with or without the curve's scale.
 
     ``instrument.background.*`` reaches the scale and ``…c*`` does not, which is
@@ -517,7 +511,7 @@ def _bkg_only_plan(*, with_scale: bool = True) -> RefinementPlan:
     """
     free = ["phases.*.scale",
             "instrument.background.*" if with_scale else "instrument.background.c*"]
-    return RefinementPlan(stages=[Stage("scale_bkg", free)])
+    return RefinementPlan(stages=[Stage("scale_bkg", free)], **plan)
 
 
 @pytest.mark.xdist_group("measured-background")
@@ -721,3 +715,23 @@ def test_a_stage_spec_reaches_the_scale_by_name():
     spec = StageSpec(name="blank", turn_on=[SCALE_PATH])
     table.set_vary(list(spec.turn_on), True)
     assert set(table.free_paths) - before == {SCALE_PATH}
+
+
+def test_the_absorption_remedies_hold_a_measured_blank_never_an_estimate():
+    """A held curve has no free columns, so holding an estimate silences the
+    BACKGROUND_ABSORPTION screen without testing for the bias (#1657 round 3).
+    The three texts that hand the remedy to a reader name a measured blank."""
+    import importlib
+
+    refine_module = importlib.import_module("rietx.refine")
+    from rietx.help import DIAGNOSTIC_HELP
+    from rietx.report.apply import RECIPES
+
+    help_text = DIAGNOSTIC_HELP["BACKGROUND_ABSORPTION"].description
+    note = RECIPES["decrease_background_flexibility"].note
+    source = " ".join(Path(refine_module.__file__).read_text(encoding="utf-8").split())
+    assert "hold a measured blank fixed" in help_text
+    assert "hold a measured blank additively" in " ".join(note.split())
+    assert "hold a measured blank additively" in source.replace('" "', "")
+    for text in (help_text, note, source.replace('" "', "")):
+        assert "hold an estimated" not in " ".join(text.split())

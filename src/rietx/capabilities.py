@@ -3,7 +3,7 @@
 One call a client makes once, so it never has to guess: which backends exist and
 which are *installed*, which solvers and plan presets are registered, which
 intensity modes and anodes are known, what ``read_pattern`` actually opens, and
-which of the six versioned contracts it is talking to.
+which of the seven versioned contracts it is talking to.
 
 **Every arm is quoted from the live registry, never restated.** The lesson is
 measured rather than stylistic: the fourth backend name arrived two days after
@@ -68,6 +68,7 @@ from .indexing.engines import (
 from .io.projects import PROJECT_FORMATS
 from .io.readers import PATTERN_FORMATS, READER_OPTIONS
 from .optimize.least_squares import SOLVERS
+from .params.expression import GRAMMAR_VERSION as EXPRESSION_GRAMMAR_VERSION
 from .refine import _VERSION
 from .report.schemas import THRESHOLDS_VERSION
 from .schemas.common import SCHEMA_VERSION, Base, Mode
@@ -229,10 +230,10 @@ class ProjectFormatCapability(Base):
     sniff: str
     #: what the file carries beyond a structure, in words
     carries: list[str]
-    #: ``"read"`` or ``"build"`` — where this format's repairs are reported, so
-    #: a caller knows which call to hand its diagnostics list to.  A real
-    #: per-format difference: a ``.inp``'s species and origin repairs happen
-    #: while parsing, a ``.pcr``'s while converting codewords
+    #: ``"build"`` or ``"both"`` — where this format's repairs are
+    #: reported, so a caller knows which call to hand its diagnostics list to.
+    #: A real per-format difference: a ``.pcr``'s repairs happen while
+    #: converting codewords, a ``.inp``'s both while parsing and while building
     reports_at: str
     #: the top-level verb that writes this format (``"write_topas_inp"``), or
     #: ``None`` where this build has no writer for it (WP-1118).  The **name**
@@ -267,7 +268,7 @@ class Capabilities(Base):
     """The whole answer.  JSON-serialisable; WP-1008 serves it verbatim."""
 
     package_version: str
-    #: the six versioned contracts a client can be talking to, all live values.
+    #: the seven versioned contracts a client can be talking to, all live values.
     #: The count moved from four to five when WP-1009 added the text document,
     #: which is the argument for putting them here rather than in prose: a client
     #: reads the arm, not a paragraph that has to be remembered — and from five
@@ -284,6 +285,9 @@ class Capabilities(Base):
     #: vocabularies, gate thresholds) — ``schemas.indexing``'s peer of
     #: ``report_thresholds_version``, stamped on every ``IndexingResult``
     indexing_thresholds_version: str
+    #: the grammar a parametric equation is written in (WP-1964,
+    #: ``params.expression``): a stored expression is read under it
+    expression_grammar_version: str
 
     backends: list[BackendCapability] = Field(default_factory=list)
     solvers: list[str] = Field(default_factory=list)
@@ -322,6 +326,11 @@ class Capabilities(Base):
     #: keeping a second copy of the vocabulary
     reader_options: list[ReaderOptionCapability] = Field(default_factory=list)
     features: dict[str, bool] = Field(default_factory=dict)
+    #: Why the compiled kernels did not load here (WP-1940), or ``None`` when
+    #: they did.  ``features["compiled_kernels"]`` is the flag; this is the
+    #: reason, read from ``model.compiled.unavailable()``, so a client asking
+    #: why a build is slow can say what to install.
+    compiled_kernels_unavailable: str | None = None
     #: Absolute path of the agent skill this build carries (WP-1304), or
     #: ``None`` where neither the wheel's copy nor a repository tree is present.
     #: A *path* rather than the text: the skill is ~156 kB across nine files and
@@ -331,12 +340,13 @@ class Capabilities(Base):
 
 
 def capabilities() -> Capabilities:
-    """Everything this build can do — see the module docstring."""
+    """Everything this build can do.  The module docstring says what each field means."""
     # Local, and not for cost: ``rietx.gui`` imports the session, which imports
     # this module, so a top-level import here would be a cycle.  By call time the
     # package is initialised and the constant is reachable — still quoted from
     # where it is defined, never copied.
     from .gui.textdoc import FORMAT_VERSION as TEXTDOC_FORMAT_VERSION
+    from .model import compiled
     from .skill import skill_path
 
     _skill = skill_path()
@@ -350,6 +360,7 @@ def capabilities() -> Capabilities:
         project_format_version=PROJECT_FORMAT_VERSION,
         textdoc_format_version=TEXTDOC_FORMAT_VERSION,
         indexing_thresholds_version=INDEXING_THRESHOLDS_VERSION,
+        expression_grammar_version=EXPRESSION_GRAMMAR_VERSION,
         backends=[_backend(name) for name in BACKEND_NAMES],
         solvers=list(SOLVERS),
         plans=[PlanCapability(name=name, title=info.title,
@@ -394,6 +405,7 @@ def capabilities() -> Capabilities:
             ReaderOptionCapability(name=o.name, kind=o.kind, help=o.help)
             for _, o in sorted(READER_OPTIONS.items())],
         features=_features(),
+        compiled_kernels_unavailable=compiled.unavailable(),
     )
 
 
@@ -417,6 +429,18 @@ _RADIATION_NOTES: dict[str, tuple[str, str]] = {
                 "the electron density, so f falls off with Q"),
     "neutron_cw": ("Constant-wavelength neutron",
                    "the nucleus, a point scatterer, so b is independent of Q"),
+    # What a client reads to decide whether to hand the build a bank, so it
+    # may not overstate the answer: this build reads one and refines none.
+    "neutron_tof": ("Neutron time-of-flight",
+                    "the nucleus, as for CW neutron — but the bank sees the "
+                    "whole moderator spectrum and separates reflections by "
+                    "arrival time, so the abscissa is a flight time in µs and "
+                    "the positions come from the bank's DIFC/DIFA/TZERO/DIFB. "
+                    "This build reads a bank (GSAS TIME_MAP/RALF/SLOG and "
+                    "Mantid pattern files, GSAS-I .iparm and GSAS-II .instprm "
+                    "calibrations) and refines none: there is no flight-time "
+                    "forward model yet, and every entry that would compute a "
+                    "pattern refuses a bank by name"),
 }
 
 
@@ -469,8 +493,14 @@ def _radiation(cls: type) -> RadiationCapability:
         # dispersion channel flips its own flag
         anomalous_dispersion="dispersion" in cls.model_fields,
         # a declared spectrum *or* a harmonic declaration lifts the cap: a
-        # single-wavelength source that can carry λ/n is not a one-line source
-        max_emission_lines=None if (lines_field is not None or harmonics) else 1,
+        # single-wavelength source that can carry λ/n is not a one-line source.
+        # So does a *continuum*: a white beam has no line list to declare and
+        # would otherwise report 1 — "the spectrum is one wavelength and can be
+        # nothing else" — which is the one statement a derived predicate must
+        # not make about a time-of-flight bank.
+        max_emission_lines=None if (lines_field is not None or harmonics
+                                    or getattr(cls, "continuous_spectrum",
+                                               False)) else 1,
         polarization_refinable="polarization" in cls.model_fields,
         harmonic_contamination=harmonics,
         magnetic_scattering=kind in MAGNETIC_SOURCE_KINDS,
@@ -546,9 +576,15 @@ def _features() -> dict[str, bool]:
         # corrections and model extensions, asked of the schemas
         "anisotropic_adp": "aniso" in Atom.model_fields,
         "preferred_orientation": "preferred_orientation" in Phase.model_fields,
+        "spherical_harmonics_texture": "texture" in Phase.model_fields,
         "stephens_strain": "microstrain" in Phase.model_fields,
         "primary_extinction": "extinction" in Phase.model_fields,
         "restraints": "restraints" in Phase.model_fields,
+        # an equation over a reflection on a width, position or intensity
+        # (WP-2107): both levels, since a calibration curve is the
+        # instrument's and an hkl term the phase's
+        "peak_equations": ("peak_equations" in Phase.model_fields
+                           and "peak_equations" in Instrument.model_fields),
         # a commensurate propagation vector, hence satellites at G ± k
         # (WP-1326).  Derived from the field, so it flips on its own
         # exactly as the rest of this arm does.
@@ -586,15 +622,17 @@ def _features() -> dict[str, bool]:
         # arguments and could run validators — a capability query must not.
         "anomalous_dispersion_default_on": Source.model_fields["dispersion"]
         .get_default(call_default_factory=True) is not None,
-        # execution, asked of the tier itself (WP-1115).  Two flags because
-        # they answer different questions and can disagree: *can* the compiled
-        # kernels be built here — numba is a required dependency, but a
-        # ``--no-deps`` or distro install legitimately has none — and *will*
-        # the next residual (and, since WP-1508, the next dichotomy search) use
-        # them, which ``RIETX_COMPILED=0`` decides.  A client reporting "why is
-        # this build slow" needs the second.
+        # execution, asked of the tier itself (WP-1115, WP-1940).  Two flags
+        # because they answer different questions and can disagree.  The first
+        # is whether the ``rietx-kernels`` wheel loaded here: it is a required
+        # dependency, but a ``--no-deps`` or distro install can lack it, and a
+        # wheel of another interface is declined.  The second is whether the
+        # next residual will use the kernels, which ``RIETX_COMPILED=0``
+        # decides.  ``Capabilities.compiled_kernels_unavailable`` says why the
+        # first is false.  A switch forced on over a wheel that did not load
+        # still runs numpy, so the second needs the first (WP-1521).
         "compiled_kernels": compiled.available(),
-        "compiled_kernels_active": compiled.enabled(),
+        "compiled_kernels_active": compiled.enabled() and compiled.available(),
         # delivery (WP-1058): whether a fit can hand back the report at every
         # stage boundary as well as at the end.  Asked of the keyword that
         # turns it on, because the envelope whose field this used to read was

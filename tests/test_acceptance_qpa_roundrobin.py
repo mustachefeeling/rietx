@@ -13,7 +13,7 @@ Unlike the FAP acceptance there is no other code's protocol to mirror — the
 comparison target is the *weighed composition*, not another Rietveld result —
 so the protocol is this package's own lab QPA plan, stated here and identical
 for every mixture: scale+background → zero+displacement → cells → instrument
-profile → per-phase size/strain broadening → Kα2 ratio + axial → Biso, with
+profile → Kα2 ratio + axial → per-phase size/strain broadening → Biso, with
 atomic coordinates held at single-crystal literature values, no internal
 standard, and (sample 2) a March-Dollase r on brucite's (001) as the only
 texture parameter.  Fractions are Hill-Howard ZMV over the modelled
@@ -42,8 +42,8 @@ into a wider band.  **WP-0504 re-derived that shape**: it is mostly the
 purpose, so its numbers stay comparable to v0.3), not microabsorption as v0.3
 supposed — see the shape test's docstring and
 ``test_acceptance_dispersion.py``, where enabling it takes the overall RMS
-error from 2.26 to 0.69 wt %.  Sample 2:
-worst 2.9 wt % with brucite March-Dollase r ≈ 0.68 (< 1 = platy in
+error from 2.26 to 0.69 wt % (0.62 on 1.9.0).  Sample 2:
+worst 3.0 wt % with brucite March-Dollase r ≈ 0.67 (< 1 = platy in
 Bragg-Brentano reflection geometry, the expected habit).  Sample 4
 uncorrected: corundum +24, magnetite −15, zircon −9 wt %; Brindley with
 order-of-magnitude radii improves corundum and magnetite but not zircon, and
@@ -51,7 +51,7 @@ the BRINDLEY_OUTSIDE_REGIME fence fires on magnetite/zircon — the WP-0305
 machinery correctly refusing confidence outside its regime.
 
 The statistical σ(W) propagated from the correlated scale covariance is
-0.12-0.82 wt % (median 0.43 over cpd-1a to 1h), several times below the
+0.12-0.74 wt % (median 0.42 over cpd-1a to 1h), several times below the
 measured errors.
 That is not a defect of the propagation: QPA accuracy on real mixtures is
 dominated by intensity-level systematics (microabsorption, residual texture,
@@ -66,7 +66,7 @@ import pytest
 
 import rietx as rx
 from rietx.schemas.instrument import BackgroundChebyshev
-from rietx.schemas.structure import PreferredOrientation
+from rietx.schemas.structure import PreferredOrientation, SphericalHarmonicTexture
 
 DATA = Path(__file__).parent / "data" / "qarr"
 OUT = Path(__file__).parent / "output"
@@ -136,16 +136,20 @@ def fluorite_phase() -> rx.Phase:
                    ("F", "F", 0.25, 0.25, 0.25, 0.75)])
 
 
-def brucite_phase(*, textured: bool = False) -> rx.Phase:
+def brucite_phase(*, textured: bool = False, texture_order: int | None = None
+                  ) -> rx.Phase:
     """Mg(OH)₂, P-3m1; Zigan & Rothbauer (1967) Z. Kristallogr. 125, 425
     (neutron, D → H).  H is invisible to X-rays but carries 3.5 % of the
     molar mass — omitting it would bias the ZMV fraction by that much, so it
     stays in the model with its Biso *held* (the biso stage below frees only
     Mg and O).  ``textured`` attaches the March-Dollase block on (001), the
-    plate normal of this strongly platy mineral."""
+    plate normal of this strongly platy mineral.  ``texture_order`` attaches
+    the spherical-harmonics block to that order instead (WP-1960)."""
     kw = {}
     if textured:
         kw["preferred_orientation"] = PreferredOrientation(axis=(0, 0, 1))
+    if texture_order is not None:
+        kw["texture"] = SphericalHarmonicTexture(order=texture_order)
     return _phase("brucite", "P -3 m 1", (3.142, 3.142, 4.766, 90, 90, 120),
                   [("Mg", "Mg", 0.0, 0.0, 0.0, 0.70),
                    ("O", "O", 1 / 3, 2 / 3, 0.2216, 0.90),
@@ -223,15 +227,20 @@ def qpa_plan(*, biso_globs: tuple[str, ...] = ("phases.*.atoms.*.biso",),
         rx.Stage("profile_w", ["instrument.profile.w"]),
         rx.Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                              "instrument.profile.x", "instrument.profile.y"]),
+        # Axial and Kα2 before the specimen widths (WP-2017 § Inherited,
+        # 2026-11-19): from sample_broadening on, the width twin hold freezes
+        # U, X and Y, so they must have seen the asymmetry terms first.
+        rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
+                                 "instrument.geometry.axial_sl"]),
         rx.Stage("sample_broadening",
                  ["phases.*.lor_size", "phases.*.lor_strain",
                   "phases.*.gauss_size", "phases.*.gauss_strain"], seed=1e-4),
-        rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                 "instrument.geometry.axial_sl"]),
         rx.Stage("biso", list(biso_globs)),
     ]
     if texture:
-        stages.append(rx.Stage("po", ["phases.*.preferred_orientation.r"]))
+        # either orientation model's block; each glob matches only a declared one
+        stages.append(rx.Stage("po", ["phases.*.preferred_orientation.r",
+                                      "phases.*.texture.*"]))
     plan = rx.RefinementPlan(stages=stages)
     # WP-1123: the shipped convergence schedule, named rather than inherited.
     # Every stage but the last stops at 1e-6 and the last at the solver's own
@@ -239,6 +248,7 @@ def qpa_plan(*, biso_globs: tuple[str, ...] = ("phases.*.atoms.*.biso",),
     # ones the package actually produces.  None here would converge every
     # stage; measured cost of the schedule on this protocol is <= 0.02 esd.
     plan.intermediate_ftol = 1e-6
+    plan.closing_window_tol = 1e-3   # WP-2002: the shipped closing stage, named rather than inherited
     return plan
 
 
@@ -247,7 +257,8 @@ def _require_data():
         pytest.skip("IUCr QPA round-robin dataset not present")
 
 
-def _fit(sample: str, phases: list[rx.Phase], *, plan: rx.RefinementPlan):
+def _fit(sample: str, phases: list[rx.Phase], *, plan: rx.RefinementPlan,
+         label: str | None = None):
     data = rx.read_pattern(DATA / f"{sample}.prn")
     structure = rx.Structure(phases=phases)
     ins = qarr_instrument()
@@ -255,9 +266,10 @@ def _fit(sample: str, phases: list[rx.Phase], *, plan: rx.RefinementPlan):
     ref = rx.Refinement(structure, ins)
     result = ref.fit(data, plan=plan)
     OUT.mkdir(exist_ok=True)
-    result.plot(path=str(OUT / f"qarr_{sample}.png"))
-    result.plot(path=str(OUT / f"qarr_{sample}_lowangle.png"),
-                two_theta_range=(15.0, 60.0))
+    name = label or sample
+    result.plot(path=str(OUT / f"qarr_{name}.png"))
+    result.plot(path=str(OUT / f"qarr_{name}_lowangle.png"),
+                two_theta_limits=(15.0, 60.0))
     import matplotlib.pyplot as plt
     plt.close("all")   # plot() hands back live figures; 24 of them add up
     return ref, result
@@ -320,6 +332,35 @@ def test_sample1_fractions_within_participant_spread(sample1_results, sample):
 
 @pytest.mark.slow
 @pytest.mark.xdist_group("qpa-sample1")
+@pytest.mark.parametrize("sample", SAMPLE1)
+def test_flank_lobes_name_their_peak_and_buy_no_impurity(sample1_results, sample):
+    """WP-1977's acceptance.  Each strong line leaves a misfit lobe on its
+    flank, 0.15-0.29° below it on cpd-1c and cpd-1f, and with the ticks on the
+    peaks (WP-1908) the 0.08° window lists them.  Each such row within 0.5°
+    of a strong line (drawn height above a tenth of the pattern's tallest)
+    now says it sits unresolved on a drawn peak (``UnmatchedPeak.flank``),
+    and Layer 2 suggests no impurity phase: the mixtures were weighed from
+    three known phases.  On the tree before, cpd-1b got ``add_impurity_phase``
+    at 0.50 from such rows."""
+    result = sample1_results[sample]
+    tt = np.asarray(result.two_theta)
+    bragg = np.asarray(result.y_calc) - np.asarray(result.y_background)
+    ticks = np.concatenate([np.asarray(v) for v in result.ticks.values()])
+    height = bragg[np.clip(np.searchsorted(tt, ticks), 0, len(tt) - 1)]
+    strong = ticks[height > 0.1 * bragg.max()]
+    report = rx.build_report(result)
+    near = [u for u in report.unmatched if u.kind == "unmatched_obs"
+            and np.min(np.abs(strong - u.two_theta)) < 0.5]
+    loose = [(round(u.two_theta, 2), round(u.height_over_sigma, 1))
+             for u in near if not u.flank.on_flank]
+    assert loose == [], f"{sample}: {loose}"
+    impurity = [a.confidence for a in report.suggested_actions
+                if a.kind == "add_impurity_phase" and a.active]
+    assert impurity == [], f"{sample}: add_impurity_phase {impurity}"
+
+
+@pytest.mark.slow
+@pytest.mark.xdist_group("qpa-sample1")
 def test_a_supported_trace_phase_is_never_held(sample1_results):
     """``cell_window``'s own counter-example, one tier up (WP-1301).
 
@@ -334,11 +375,14 @@ def test_a_supported_trace_phase_is_never_held(sample1_results):
     cost that fit its iteration budget and 2.7 wt % of its corundum (WP-1110);
     a hold is stronger than a window, so the same restriction has to hold here,
     and it is asserted on the record rather than on the outcome: no stage held
-    anything at all.
+    any phase's parameter.  The plan frees the instrument widths and then the
+    specimen ones, so the instrument twins are held from ``sample_broadening``
+    on (WP-2002), and those are the only paths ``held`` may carry.
     """
     result = sample1_results["cpd-1c"]
     for stage in result.stages:
-        assert stage.held == [] and stage.released == [], stage.name
+        phase_held = [p for p in stage.held if p not in stage.width_twins_held]
+        assert phase_held == [] and stage.released == [], stage.name
     assert not [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
 
 
@@ -361,9 +405,10 @@ def test_sample1_bias_has_the_dispersion_shape(sample1_results):
     QPA divides one phase's scale by another's.  That predicts all three signs
     with no free parameters.  Enabling the correction and refitting under this
     identical protocol takes the overall RMS error from 2.26 to 0.69 wt % and
-    the worst |ΔW| from 5.13 to 1.39 (``test_acceptance_dispersion.py``).
+    the worst |ΔW| from 5.13 to 1.37 (``test_acceptance_dispersion.py``; 0.62
+    and 1.20 on 1.9.0).
 
-    Microabsorption is real and still present in the ~0.7 wt % that remains;
+    Microabsorption is real and still present in the ~0.6 wt % that remains;
     it is no longer the leading term.  Asserting the shape pins the
     explanation; a change that breaks it should fail here and prompt another
     re-derivation."""
@@ -407,6 +452,40 @@ def test_sample2_brucite_march_dollase():
     assert 0.4 < r < 0.9
     # H Biso was held at its starting value, not driven to a bound
     assert ref.fitted_structure.phases[3].atoms[2].biso.value == pytest.approx(2.5)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("order", [4, 6])
+def test_sample2_brucite_spherical_harmonics(order):
+    """The March-Dollase protocol above with brucite's block swapped for the
+    spherical-harmonics texture (WP-1960).  The weighed composition is the
+    evidence, never Rwp.  Measured 2026-10-14, darwin/arm64: the largest
+    error is 3.41 wt % at order 4 and 2.71 at order 6, against
+    March-Dollase's 2.80 on the same protocol.  On the 1.10.0 tree, after
+    WP-2002's closing stage and width twin hold, they read 3.71, 2.91 and
+    3.01.  C2,0 must read platy, which
+    in the frame of WP-1960 D2 (ψ = 0 on a reflection plate) is positive."""
+    _require_data()
+    biso = ("phases.0.atoms.*.biso", "phases.1.atoms.*.biso",
+            "phases.2.atoms.*.biso", "phases.3.atoms.0.biso",
+            "phases.3.atoms.1.biso")
+    _ref, result = _fit(
+        "cpd-2",
+        [corundum_phase(), zincite_phase(), fluorite_phase(),
+         brucite_phase(texture_order=order)],
+        plan=qpa_plan(biso_globs=biso, texture=True), label=f"cpd-2_sh{order}")
+
+    assert result.status == "converged"
+    got = _fractions_pct(result)
+    for name, w_true in WEIGHED["cpd-2"].items():
+        assert abs(got[name] - w_true) < MAJOR_TOL, \
+            f"cpd-2 order {order} {name}: {got[name]:.2f} vs weighed {w_true:.2f}"
+    (c20,) = [r for r in result.parameters if r.path == "phases.3.texture.c2_0"]
+    assert c20.value > 5.0 * c20.stderr > 0.0
+    (row,) = result.texture
+    assert row.name == "brucite" and row.texture_index > 1.2
+    assert row.min_p_sphere > 0.0
+    assert not [d for d in result.diagnostics if d.code == "TEXTURE_NOT_POSITIVE"]
 
 
 # -- sample 4: microabsorption (designed to defeat Brindley) ---------------

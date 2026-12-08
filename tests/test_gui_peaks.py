@@ -129,8 +129,19 @@ def test_the_peak_verbs_round_trip_with_their_echoes(served, client):
     assert (project.path / "peaks.json").is_file()
     # every group curve is drawable state: window, fit, residual strip
     assert picked["groups"] and all(
-        len(g["two_theta"]) == len(g["y_fit"]) == len(g["delta"])
+        len(g["two_theta"]) == len(g["y_obs"]) == len(g["y_fit"]) == len(g["delta"])
         for g in picked["groups"])
+    # each line's own curve (WP-2240): one per component, naming its row, and
+    # together they are the group's model, since the model is linear in the
+    # areas: the lines sum to y_fit minus the envelope
+    rows = {p["index"]: p for p in picked["peaks"]}
+    for g in picked["groups"]:
+        assert len(g["lines"]) == g["n_components"]
+        assert all(rows[ln["index"]]["group"] == g["group"] for ln in g["lines"])
+        model = np.asarray(g["y_fit"]) - np.asarray(g["y_env"])
+        summed = np.sum([ln["y"] for ln in g["lines"]], axis=0)
+        np.testing.assert_allclose(summed, model, rtol=1e-9,
+                                   atol=1e-9 * max(1.0, float(np.max(np.abs(model)))))
 
     # add — between the first two lines, which lands in fresh window territory
     # or an existing group; either way the component is the human's
@@ -217,6 +228,106 @@ def test_a_peak_list_keyed_to_one_pattern_is_refused_against_another(
         httpd.shutdown()
 
 
+def test_undo_puts_the_peak_list_back_byte_for_byte_and_redo_replays_it(
+        pattern_file, tmp_path_factory):
+    """WP-2240, interaction rule 10: every peak edit can be undone. A step is
+    the stored file as it stood, so a removed line comes back with its flags
+    and its group's fit, which no inverse verb gives back."""
+    structure, instrument = perturbed_models()
+    root = tmp_path_factory.mktemp("peaks-undo") / "u.rex"
+    project = rx.Project.create(root, pattern=pattern_file,
+                                structure=structure, instrument=instrument)
+    session = GuiSession(project,
+                         state_dir=tmp_path_factory.mktemp("peaks-undo-state"))
+    httpd = build_server(session, port=0)
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.02}, daemon=True).start()
+    client = Client(httpd.server_address[1])
+    stored = project.path / "peaks.json"
+    try:
+        status, refused = client.post("/api/peaks/undo")
+        assert status == 409
+        assert refused["error"]["code"] == "NOTHING_TO_UNDO"
+
+        _, picked = client.post("/api/peaks", {})
+        assert (picked["undo"], picked["redo"]) == (1, 0)
+        after_pick = stored.read_bytes()
+        _, flagged = client.post("/api/peaks/flag",
+                                 {"index": 0, "use_for_indexing": False})
+        after_flag = stored.read_bytes()
+        _, removed = client.post("/api/peaks/remove", {"index": 0})
+        assert removed["n_total"] == picked["n_total"] - 1
+        assert (removed["undo"], removed["redo"]) == (3, 0)
+
+        status, back = client.post("/api/peaks/undo")
+        assert status == 200 and stored.read_bytes() == after_flag
+        assert back["peaks"] == flagged["peaks"]
+        assert (back["undo"], back["redo"]) == (2, 1)
+        client.post("/api/peaks/undo")
+        assert stored.read_bytes() == after_pick
+
+        _, again = client.post("/api/peaks/redo")
+        assert stored.read_bytes() == after_flag
+        assert (again["undo"], again["redo"]) == (2, 1)
+        # a new edit drops what redo could have replayed
+        _, moved = client.post("/api/peaks/move", {
+            "index": 1, "two_theta": picked["peaks"][1]["two_theta"] + 0.01})
+        assert (moved["undo"], moved["redo"]) == (3, 0)
+
+        # undoing the first pick leaves no list, as before it
+        for _ in range(3):
+            client.post("/api/peaks/undo")
+        _, empty = client.get("/api/peaks")
+        assert empty["peaks"] is None and not stored.exists()
+        assert (empty["undo"], empty["redo"]) == (0, 3)
+    finally:
+        session.close()
+        httpd.shutdown()
+
+
+def test_a_peak_edit_typed_in_the_rxt_is_one_undo_step(
+        pattern_file, tmp_path_factory):
+    """WP-2240, interaction rule 10 through the second editing surface: a 2θ
+    typed into the `.rxt` peaks block is one step of the same stack, so ⌘Z
+    takes back that edit and not the one before it."""
+    structure, instrument = perturbed_models()
+    root = tmp_path_factory.mktemp("peaks-rxt-undo") / "u.rex"
+    project = rx.Project.create(root, pattern=pattern_file,
+                                structure=structure, instrument=instrument)
+    session = GuiSession(project,
+                         state_dir=tmp_path_factory.mktemp("peaks-rxt-state"))
+    httpd = build_server(session, port=0)
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.02}, daemon=True).start()
+    client = Client(httpd.server_address[1])
+    stored = project.path / "peaks.json"
+    try:
+        _, picked = client.post("/api/peaks", {})
+        assert (picked["undo"], picked["redo"]) == (1, 0)
+        after_pick = stored.read_bytes()
+
+        _, doc = client.get("/api/textdoc")
+        old = f"{picked['peaks'][1]['two_theta']:.6f}"
+        new = f"{picked['peaks'][1]['two_theta'] + 0.01:.6f}"
+        rows = [ln for ln in doc["text"].splitlines()
+                if ln.startswith("    ") and old in ln.split()]
+        assert len(rows) == 1, rows
+        text = doc["text"].replace(rows[0], rows[0].replace(old, new.rjust(len(old))))
+        status, applied = client.request("PUT", "/api/textdoc", {
+            "text": text, "base_revision": doc["revision"]})
+        assert status == 200, applied
+        assert stored.read_bytes() != after_pick
+
+        _, now = client.get("/api/peaks")
+        assert (now["undo"], now["redo"]) == (2, 0)
+        status, back = client.post("/api/peaks/undo")
+        assert status == 200 and stored.read_bytes() == after_pick
+        assert (back["undo"], back["redo"]) == (1, 1)
+    finally:
+        session.close()
+        httpd.shutdown()
+
+
 def test_mutating_peak_verbs_refuse_while_a_run_is_in_flight(served, client):
     session, _, _ = served
     with session._cond:
@@ -287,13 +398,15 @@ def _answer(*candidates: CellCandidate) -> IndexingResult:
                               created_utc="2026-07-31T00:00:00Z"))
 
 
-def test_adopt_is_gated_on_best_or_none_server_side(served, client):
-    """The acceptance criterion: no UI path adopts what the gate refuses.
+def test_any_candidate_can_be_adopted_and_an_unpicked_one_records_why(
+        served, client):
+    """Yue's ruling B (2026-11-08, WP-2124): a person may adopt any candidate.
 
     The medium candidate is the *normal* real-data outcome
-    (``shift_allowance_assumed``), so this is the state the panel lives in —
-    the server's ``adopt`` arm must say no, and the route must refuse with the
-    same words, because the button and the route are one answer.
+    (``shift_allowance_assumed``), and on FAP nothing reaches ``high`` at all,
+    so a gate on Adopt left the right cell unreachable.  The gate is still
+    asked: the arm says the row is not its pick and why, and the adoption
+    writes the same sentence, grade and caveats included, into the node.
     """
     session, project, _ = served
     medium = _candidate("medium", ["shift_allowance_assumed"])
@@ -302,25 +415,52 @@ def test_adopt_is_gated_on_best_or_none_server_side(served, client):
 
     status, answer = client.get("/api/index/result")
     assert status == 200
-    assert answer["adopt"] == [{
-        "allowed": False,
-        "why": answer["adopt"][0]["why"],
-    }]
-    assert "medium" in answer["adopt"][0]["why"]
-    assert "best_or_none" in answer["adopt"][0]["why"]
+    why = answer["adopt"][0]["why"]
+    assert answer["adopt"] == [{"picked": False, "why": why}]
+    assert why == ("not best_or_none()'s pick: grade 'medium' "
+                   "(shift_allowance_assumed)")
 
-    status, refused = client.post("/api/index/adopt", {"candidate": 0})
-    assert status == 409
-    assert refused["error"]["code"] == "ADOPT_GATED"
-    assert "medium" in refused["error"]["message"]
+    status, adopted = client.post("/api/index/adopt", {"candidate": 0})
+    assert status == 200, adopted
+    assert adopted["picked"] is False
+    node = project.history.nodes[adopted["node_id"]]
+    assert node.action.kind == "edit_model"
+    assert node.label.startswith("adopted indexed cell 4.1568")
+    assert node.label.endswith(f"; {why}")
 
-    # two high candidates: still no singleton, still no adoption
+    # two high candidates: no singleton, so neither is the pick, and the
+    # sentence says why a `high` row was still not picked
     with session._cond:
         session._index_result = _answer(_candidate("high", []),
                                         _candidate("high", []))
     _, answer = client.get("/api/index/result")
-    assert [a["allowed"] for a in answer["adopt"]] == [False, False]
-    assert client.post("/api/index/adopt", {"candidate": 0})[0] == 409
+    assert [a["picked"] for a in answer["adopt"]] == [False, False]
+    assert answer["adopt"][1]["why"] == (
+        "not best_or_none()'s pick: grade 'high'; more than one candidate "
+        "reached 'high'")
+    status, adopted = client.post("/api/index/adopt", {"candidate": 1})
+    assert status == 200 and adopted["picked"] is False
+    assert project.history.nodes[adopted["node_id"]].label.endswith(
+        answer["adopt"][1]["why"])
+
+
+def test_adopt_takes_the_structure_free_mode_it_is_asked_for(served, client):
+    """`/next` adopts in Pawley mode, the maintainer's structure-free default
+    (2026-11-23, WP-2240); today's page sends no mode and keeps Le Bail, and
+    a Rietveld adoption over a dummy atom is refused before anything moves."""
+    session, project, _ = served
+    with session._cond:
+        session._index_result = _answer(_candidate("high", []))
+    head = project.history.head
+    status, refused = client.post("/api/index/adopt", {"candidate": 0, "mode": "rietveld"})
+    assert status == 400 and refused["error"]["where"] == ["mode"]
+    assert project.history.head == head
+    status, adopted = client.post("/api/index/adopt", {"candidate": 0, "mode": "pawley"})
+    assert status == 200, adopted
+    assert adopted["mode"] == "pawley" and project.doc.mode == "pawley"
+    assert adopted["api_call"] == "session.adopt_candidate(0, mode='pawley')"
+    status, adopted = client.post("/api/index/adopt", {"candidate": 0})
+    assert status == 200 and adopted["mode"] == "lebail"
 
 
 def test_adopting_the_one_high_candidate_is_a_model_edit(served, client):
@@ -329,11 +469,12 @@ def test_adopting_the_one_high_candidate_is_a_model_edit(served, client):
         session._index_result = _answer(_candidate("high", []))
 
     _, answer = client.get("/api/index/result")
-    assert answer["adopt"] == [{"allowed": True, "why": ""}]
+    assert answer["adopt"] == [{"picked": True, "why": ""}]
 
     head_before = project.refinement._head_id
     status, adopted = client.post("/api/index/adopt", {"candidate": 0})
     assert status == 200
+    assert adopted["picked"] is True
     assert adopted["api_call"] == "session.adopt_candidate(0)"
     assert adopted["node_id"] and adopted["node_id"] != head_before
     # a bare cell is a Le Bail scaffold: dummy atom, absence-free group, and
@@ -344,7 +485,9 @@ def test_adopting_the_one_high_candidate_is_a_model_edit(served, client):
     assert len(phase["atoms"]) == 1
     node = project.history.nodes[adopted["node_id"]]
     assert node.action.kind == "edit_model"
-    assert "adopted indexed cell" in (node.label or "")
+    # the gate's own pick carries no "not picked" sentence
+    assert node.label == ("adopted indexed cell 4.1568 4.1568 4.1568 Å "
+                          "(cubic, P m -3 m)")
 
 
 # ----------------------------------------------------------------------
@@ -681,9 +824,18 @@ def test_a_pattern_only_project_picks_peaks_indexes_adopts_and_only_then_fits(
         assert status == 404
         assert "no phase to draw yet" in no3d["error"]["message"]
 
-        # adopt the cell an indexing run found
+        # the extinction screen needs no phase: it fits its own Le Bail
+        # models from the candidate (WP-2124; WP-1207 had refused it here)
         with session._cond:
             session._index_result = _answer(_candidate("high", []))
+        status, frame = client.post("/api/index/extinction", {"candidate": 0})
+        assert status == 200, frame
+        frame = _wait_idle(client, timeout=180.0)
+        assert frame["run"]["status"] == "completed", frame
+        status, screened = client.get("/api/index/extinction")
+        assert status == 200 and screened["result"]["candidates"]
+
+        # adopt the cell an indexing run found
         status, adopted = client.post("/api/index/adopt", {"candidate": 0})
         assert status == 200, adopted
         assert adopted["mode"] == "lebail"
@@ -696,6 +848,87 @@ def test_a_pattern_only_project_picks_peaks_indexes_adopts_and_only_then_fits(
         frame = _wait_idle(client, timeout=180.0)
         assert frame["run"]["status"] == "converged", frame
         assert frame["run"]["rwp"] < 0.2, frame
+    finally:
+        session.close()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+# ----------------------------------------------------------------------
+# the pick's three options reach the route (WP-2124)
+# ----------------------------------------------------------------------
+def test_the_pick_route_takes_the_range_and_the_contamination_marks(
+        tmp_path_factory, pattern_file):
+    """``pick_peaks``'s three options, through the wire, and kept by the list.
+
+    The route took ``shoulders`` alone: the range came from the project's fit
+    limits and ``flag_contamination`` was library-only (the GUI port's Pick
+    step offers all three).  The list records what it was picked with, and a
+    session opened later builds its editor from that record, not from the
+    project's limits, so a refit sees the detection the list came from.
+    """
+    structure, instrument = perturbed_models()
+    root = tmp_path_factory.mktemp("pick-opts") / "p.rex"
+    project = rx.Project.create(root, pattern=pattern_file,
+                                structure=structure, instrument=instrument)
+    session = GuiSession(project, state_dir=tmp_path_factory.mktemp("pick-st"))
+    httpd = build_server(session, port=0)
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.02}, daemon=True).start()
+    client = Client(httpd.server_address[1])
+    try:
+        # a bad range is refused in the project's own words, and named
+        status, refused = client.post("/api/peaks",
+                                      {"two_theta_range": [60, 20]})
+        assert status == 400, refused
+        assert refused["error"]["where"] == ["two_theta_range"]
+        assert "inverted" in refused["error"]["message"]
+        status, refused = client.post("/api/peaks",
+                                      {"two_theta_range": ["a", 20]})
+        assert status == 400 and "two numbers" in refused["error"]["message"]
+        # a range holding too few channels to pick in is the caller's, not a 500
+        status, refused = client.post("/api/peaks",
+                                      {"two_theta_range": [500, 600]})
+        assert status == 400, refused
+        assert refused["error"]["where"] == ["two_theta_range"]
+        # a flag is a boolean, never coerced: bool("false") would be True
+        for key in ("shoulders", "flag_contamination"):
+            status, refused = client.post("/api/peaks", {key: "false"})
+            assert status == 400, refused
+            assert refused["error"]["where"] == [key]
+
+        status, doc = client.post("/api/peaks", {
+            "two_theta_range": [20, 60], "shoulders": False,
+            "flag_contamination": False})
+        assert status == 200, doc
+        assert doc["api_call"] == (
+            "session.pick_peaks(shoulders=False, two_theta_range=(20, 60), "
+            "flag_contamination=False)")
+        assert doc["pick_options"] == {"two_theta_range": [20.0, 60.0],
+                                       "shoulders": False,
+                                       "flag_contamination": False}
+        tts = [p["two_theta"] for p in doc["peaks"]]
+        assert tts and 20.0 <= min(tts) and max(tts) <= 60.0
+        assert doc["two_theta_min"] >= 20.0 and doc["two_theta_max"] <= 60.0
+
+        # the `.rxt` quotes the same call
+        assert doc["api_call"] in client.get("/api/textdoc")[1]["text"]
+
+        # a fresh session (the app reopened) refits under the stored options
+        fresh = GuiSession(rx.Project.open(root),
+                           state_dir=tmp_path_factory.mktemp("pick-st2"))
+        try:
+            editor = fresh._peak_editor()
+            assert editor.two_theta_range == (20.0, 60.0)
+            assert editor.shoulders is False
+            assert editor.flag_contamination is False
+        finally:
+            fresh.close()
+
+        # the defaults still read as they always did
+        status, doc = client.post("/api/peaks", {})
+        assert doc["api_call"] == "session.pick_peaks(shoulders=True)"
+        assert doc["pick_options"]["flag_contamination"] is True
     finally:
         session.close()
         httpd.shutdown()

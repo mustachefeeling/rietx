@@ -13,6 +13,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .._nearmiss import check_choice
+from ..crystallography.twins import (
+    carry_action_constraints,
+    carry_state_constraints,
+    merge_site_twins,
+    numbering_moves,
+)
 from ..schemas.common import SCHEMA_VERSION, Diagnostic
 from ..schemas.history import (
     Annotation,
@@ -32,12 +39,164 @@ from ..schemas.migrate import (
     schema_key,
 )
 from ..schemas.pattern import PatternData
-from .store import append_record, fingerprint, read_records, write_records
+from .store import (
+    append_record,
+    fingerprint,
+    read_numbered_records,
+    refuse_existing_log,
+    write_records,
+)
 
 HEAD = "head"
 
 def _utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+#: What ``carry_state_constraints`` puts between a message and its constraint note.
+_CONSTRAINTS = " Constraints: "
+
+
+def _tie_stored_cells(pending: Sequence[Any]) -> list[Diagnostic]:
+    """Read each stored cell entry its space group ties as its source (WP-2150).
+
+    ``ParameterTable`` has always built a tied entry (b and c from a on a cubic
+    cell; β and γ from α on rhombohedral axes) from its source, and since
+    WP-2150 it refuses a stored value further from that source than its
+    tolerance (``symmetry.check_cell_ties``).  A node an older release
+    committed before any fit wrote the tied value back can hold one, and an old
+    file always opens.  Every fit of such a node built the entry from its
+    source, so reading it that way changes no number the history ever
+    produced.  Said once per phase and entry as ``HISTORY_CELL_TIE_CORRECTED``,
+    naming how many nodes held it.  A group that does not resolve is left to
+    the table's own refusal.
+    """
+    from ..crystallography.symmetry import (
+        cell_constraints,
+        cell_tie_deviation,
+        cell_tie_tolerance,
+        constrained_cell,
+    )
+
+    # a history repeats the same few groups in every node, so each is
+    # resolved once (keyed by what the group is read from)
+    groups: dict[tuple, Any] = {}
+    found: dict[tuple[int, str], list[tuple[float, float, str, str]]] = {}
+    for item in pending:
+        if not isinstance(item, HistoryNode):
+            continue
+        for ip, phase in enumerate(item.state.structure.phases):
+            declared = phase.parent_cell
+            key = ((declared.space_group,) if declared is not None else
+                   (phase.space_group, tuple(phase.symmetry_operations or ())))
+            if key not in groups:
+                resolved = constrained_cell(phase)
+                groups[key] = (None if resolved is None else
+                               (resolved[0], resolved[1].xhm(),
+                                cell_constraints(resolved[1]).ties))
+            if groups[key] is None:
+                continue
+            path, symbol, ties = groups[key]
+            cell = declared.cell if declared is not None else phase.cell
+            for name, source in ties.items():
+                entry, origin = getattr(cell, name), getattr(cell, source)
+                off = cell_tie_deviation(name, entry.value, origin.value)
+                if not off > cell_tie_tolerance(name):
+                    continue              # within tolerance, or not a number
+                found.setdefault((ip, f"{path}.{name}"), []).append(
+                    (entry.value, origin.value, symbol, source))
+                entry.value = origin.value
+    out: list[Diagnostic] = []
+    for (ip, where), group in found.items():
+        value, target, symbol, source = group[0]
+        name = where.rsplit(".", 1)[1]
+        unit = " Å" if name in ("a", "b", "c") else "°"
+        stored = f" (stored in {len(group)} nodes)" if len(group) > 1 else ""
+        out.append(Diagnostic(
+            level="info", code="HISTORY_CELL_TIE_CORRECTED",
+            where=[f"phases.{ip}.{where}"],
+            message=(f"this history stores {name} = {value}{unit} and {source} = "
+                     f"{target}{unit} under space group {symbol!r}, whose "
+                     f"symmetry makes {name} equal to {source}. Every fit of it "
+                     f"built {name} from {source}, so {name} was read as "
+                     f"{target}{unit}{stored}."),
+            value=float(len(group))))
+    return out
+
+
+def _merge_stored_twins(pending: Sequence[Any]) -> list[Diagnostic]:
+    """Put each stored site whose own images coincide on its special position.
+
+    Applied to every node's structure as a log is read (issue #1007), so a
+    coordinate a script or an older release stored a few 1e-5 off a mirror
+    counts the atoms it does everywhere else.  A site whose merge would halve a
+    part-occupied split pair is left as stored and said as ``SITE_TWINS_KEPT``
+    (Yue's ruling on #1014).  Nodes of one history repeat the same site but
+    not its coordinate (a refined one differs in every node), so the finding
+    is said once per phase and atom, naming how many nodes held it.
+
+    A node's action names paths too (a stage's ``turn_on``, a ``set_value``'s
+    ``values``), in the numbering of the state it acted on, which is its
+    parent's; they follow that state's renumbering
+    (:func:`~rietx.crystallography.twins.carry_action_constraints`), or a
+    ``cherry_pick`` of the stage would free another direction on the merged
+    site (#1014, round 5).
+    """
+    found: dict[tuple[str, tuple[str, ...]], list[Diagnostic]] = {}
+    renumbered: dict[str, dict] = {}
+    action_notes: dict[str, list[str]] = {}
+    for item in pending:
+        if not isinstance(item, HistoryNode):
+            continue
+        local: list[Diagnostic] = []
+        merged = merge_site_twins(item.state.structure, diagnostics=local,
+                                  source="this history")
+        moves: dict = {}
+        if local:
+            moves = numbering_moves(item.state.structure, merged)
+            item.state.structure = merged
+            carry_state_constraints(item.state, moves, local)
+        renumbered[item.id] = moves
+        acted_on = renumbered.get(item.parents[0], {}) if item.parents else moves
+        if acted_on:
+            for site, notes in carry_action_constraints(item.action, acted_on).items():
+                action_notes.setdefault(site, []).extend(notes)
+        for d in local:
+            found.setdefault((d.code, tuple(d.where)), []).append(d)
+    out: list[Diagnostic] = []
+    for (code, where), group in found.items():
+        first = group[0]
+        # every node's own constraint note, said once: the first node is often
+        # the root, which holds nothing, while a later one holds the hold
+        # (#1014, round 5)
+        head = first.message.split(_CONSTRAINTS, 1)[0]
+        notes = [note for d in group for part in d.message.split(_CONSTRAINTS)[1:]
+                 for note in part.removesuffix(".").split("; ")]
+        if code == "SITE_TWINS_MERGED" and len(where) == 1:
+            notes.extend(action_notes.pop(where[0], []))
+        notes = list(dict.fromkeys(notes))
+        message = head + (_CONSTRAINTS + "; ".join(notes) + "." if notes else "")
+        if len(group) > 1:
+            message += f" (stored in {len(group)} nodes)"
+        out.append(first.model_copy(update={"message": message}))
+    return out
+
+
+def _earlier_tree_skipped(path: str | Path, n_trees: int, loaded_from: int,
+                          header: TreeHeader, first: int, last: int,
+                          n: int) -> Diagnostic:
+    """The ``HISTORY_EARLIER_TREE_SKIPPED`` note for one tree ``load`` skipped."""
+    when = f", recorded {header.created_utc}" if header.created_utc else ""
+    nodes = f"{n} node" + ("" if n == 1 else "s")
+    lines = f"line {first}" if first == last else f"lines {first}-{last}"
+    return Diagnostic(
+        level="warning", code="HISTORY_EARLIER_TREE_SKIPPED",
+        message=(f"{path} holds {n_trees} trees; loaded the last, from line "
+                 f"{loaded_from}, and skipped the tree at {lines} "
+                 f"({nodes}{when})."),
+        suggestion=(f"To read the skipped tree, copy {lines} into a "
+                    "file of their own and load that file with RefinementTree.load."),
+        value=float(n))
 
 
 class RefinementTree:
@@ -59,14 +218,28 @@ class RefinementTree:
     @classmethod
     def for_data(cls, data: PatternData, *, path: str | Path | None = None,
                  plan: Any = None, package_version: str = "") -> "RefinementTree":
+        """A new tree pinned to ``data``, its header appended to ``path`` if given.
+
+        A ``path`` that already holds a log raises ``FileExistsError`` naming
+        it, because a log holds one tree (WP-2031).  Appending a second header
+        restarted the node ids at ``n0000``, and the reload held each id twice.
+        """
+        if path is not None:
+            refuse_existing_log(path)
         created = _utcnow()
-        fp = fingerprint(data.two_theta, data.intensity)
+        # The pattern's abscissa **as measured** — ``x()`` rather than
+        # ``two_theta``, which is ``None`` on a time-of-flight histogram.  The
+        # fingerprint is a hash of the bytes and the count is a channel count,
+        # so neither is a statement about the quantity: what a tree pins is
+        # *this data*, and it pins it the same way on either axis.
+        x = data.x()
+        fp = fingerprint(x, data.intensity)
         header = TreeHeader(
             tree_id=f"t{fp[:8]}",
             created_utc=created,
             data_fingerprint=fp,
             data_source=data.metadata.get("source_file", ""),
-            n_points=len(data.two_theta),
+            n_points=len(x),
             plan=PlanSpec.from_plan(plan) if plan is not None else None,
             package_version=package_version,
         )
@@ -90,7 +263,15 @@ class RefinementTree:
         ``DECLARED_RANGE_RESTORED`` per parameter; where any node's value lies
         outside that range the parameter is left as stored in all of them, as
         ``DECLARED_RANGE_NOT_RESTORED``.  No value ever moves
-        (:func:`~rietx.schemas.migrate.restore_declared_ranges`).
+        (:func:`~rietx.schemas.migrate.restore_declared_ranges`).  The other
+        repair moves a coordinate: a site within 5e-4 (fractional) of its
+        special position (a stored ``y = 0.2501`` on a mirror at ¼) is put on the
+        special position they collapse to, in every node that stored it, and
+        said once per site as ``SITE_TWINS_MERGED`` (issue #1007).  A third
+        reads a cell entry its space group ties (b to a on a tetragonal cell)
+        as its source where a node stores it further off than the table now
+        accepts, which is what every fit of that node built, said once per
+        entry as ``HISTORY_CELL_TIE_CORRECTED`` (WP-2150).
 
         Records are applied **in file order**, replaying exactly what the
         in-memory tree did as each was appended: a node record advances HEAD
@@ -102,16 +283,33 @@ class RefinementTree:
         after it, and a log written by a plain ``fit`` — which appends nodes and
         no annotation at all — reloaded with **no HEAD**, so ``tree["head"]``
         raised and there was nothing to resume from.
+
+        A log holds one tree (WP-2031), and a release before that rule could write
+        a second one after it by appending a rerun to a reused ``history=``
+        path.  Such a file still opens: the **last** tree is loaded, and each
+        earlier one is skipped and said once as ``HISTORY_EARLIER_TREE_SKIPPED``
+        with its line range.  The last because the store only appends: a node
+        committed on the loaded tree lands at the end of the file, inside the
+        last tree, so only that choice reloads with the node in it.  Merging
+        the trees, as those releases read them, held each restarted id twice.
         """
         header: TreeHeader | None = None
+        header_line = 0
         pending: list[HistoryNode | Annotation] = []
-        for rec in read_records(path):
+        earlier: list[tuple[TreeHeader, int, int, int]] = []
+        last_line = 0
+        for lineno, rec in read_numbered_records(path):
             if rec.record == "header" and rec.header is not None:
-                header = rec.header
+                if header is not None:
+                    earlier.append((header, header_line, last_line, sum(
+                        isinstance(r, HistoryNode) for r in pending)))
+                    pending = []
+                header, header_line = rec.header, lineno
             elif rec.record == "node" and rec.node is not None:
                 pending.append(rec.node)
             elif rec.record == "annotation" and rec.annotation is not None:
                 pending.append(rec.annotation)
+            last_line = lineno
         if header is None:
             raise ValueError(f"{path}: no header record; not a history log")
 
@@ -130,7 +328,11 @@ class RefinementTree:
                                       (item.state.instrument, "instrument.")):
                     for c in declared_range_repairs(model, at, prefix):
                         found.setdefault(c["path"], []).append((item.id, c))
-        notes = restore_declared_ranges(found, "this history")
+        notes = [_earlier_tree_skipped(path, len(earlier) + 1, header_line, *tree)
+                 for tree in earlier]
+        notes.extend(restore_declared_ranges(found, "this history"))
+        notes.extend(_tie_stored_cells(pending))
+        notes.extend(_merge_stored_twins(pending))
         if diagnostics is not None:
             diagnostics.extend(notes)
 
@@ -211,6 +413,14 @@ class RefinementTree:
     def __len__(self) -> int:
         return len(self.order)
 
+    def __str__(self) -> str:
+        """:meth:`summary`, so ``print(tree)`` and a notebook cell draw the tree
+        (WP-1544)."""
+        return self.summary()
+
+    def _repr_pretty_(self, p, cycle) -> None:
+        p.text(str(self))
+
     def __contains__(self, key: str) -> bool:
         return key in self.nodes or key in self.refs
 
@@ -269,6 +479,16 @@ class RefinementTree:
         return max(shared, key=lambda nid: self.order.index(nid))
 
     def best(self, metric: str = "rwp", *, minimize: bool = True) -> HistoryNode:
+        """The node whose statistics hold the smallest ``metric`` (the largest
+        under ``minimize=False``).  ``metric`` is a numeric
+        :class:`~rietx.schemas.results.Statistics` field; any other name is
+        refused, because no node carries it and the answer would read as
+        "nothing scored yet" (WP-2302)."""
+        from ..schemas.results import Statistics
+
+        check_choice("metric", metric, tuple(
+            name for name, field in Statistics.model_fields.items()
+            if field.annotation in (float, int, float | None)))
         scored = [n for n in self.nodes.values()
                   if n.metrics.statistics is not None
                   and getattr(n.metrics.statistics, metric, None) is not None]
@@ -321,28 +541,43 @@ class RefinementTree:
 
     # -- rendering ------------------------------------------------------
     def summary(self) -> str:
-        """An indented tree with Rwp per node; ``*`` marks HEAD."""
+        """The tree with Rwp per node; ``*`` marks HEAD.
+
+        Indentation marks a fork, never a step: a node with one child is
+        followed by that child in the same column, as ``git log --graph``
+        draws a straight history.  Indenting every child put a 40-stage chain
+        40 levels deep and made the text wider than the screen (WP-1545).
+        """
         head = self.head
         lines = [f"{self.header.tree_id}  {len(self.order)} nodes"
                  f"  data={self.header.data_source or self.header.data_fingerprint[:8]}"]
 
-        def render(node: HistoryNode, prefix: str, last: bool, top: bool) -> None:
-            branch = "" if top else ("└─ " if last else "├─ ")
+        def line(node: HistoryNode, prefix: str) -> str:
             mark = "*" if node.id == head else " "
             rwp = node.rwp
             stat = f"Rwp {rwp:.4f}" if rwp is not None else "—"
             name = f"{node.action.kind}:{node.action.name}".rstrip(":")
             tags = [k for k, v in self.refs.items() if v == node.id and k != HEAD]
             tag = f"  [{', '.join(sorted(tags))}]" if tags else ""
-            lines.append(f"{prefix}{branch}{mark}{node.id}  {name:<22} {stat}{tag}")
+            return f"{prefix}{mark}{node.id}  {name:<22} {stat}{tag}"
+
+        def render(node: HistoryNode, first: str, rest: str) -> None:
+            # a chain is a loop rather than a recursion, so its length is not
+            # bounded by the interpreter's stack
+            lines.append(line(node, first))
             kids = self.children(node.id)
-            child_prefix = prefix + ("" if top else ("   " if last else "│  "))
+            while len(kids) == 1:
+                node = kids[0]
+                lines.append(line(node, rest))
+                kids = self.children(node.id)
             for i, kid in enumerate(kids):
-                render(kid, child_prefix, i == len(kids) - 1, False)
+                last = i == len(kids) - 1
+                render(kid, rest + ("└─ " if last else "├─ "),
+                       rest + ("   " if last else "│  "))
 
         root = self.root
         if root is not None:
-            render(root, "", True, True)
+            render(root, "", "")
         return "\n".join(lines)
 
     def to_mermaid(self) -> str:

@@ -12,6 +12,7 @@ parser reads what the manual says and refuses what it does not.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -137,10 +138,12 @@ def test_reads_the_dominant_case(tmp_path):
 
     assert inst.source.primary_wavelength == pytest.approx(0.5)
     assert inst.source.polarization.value == pytest.approx(0.990)
-    # GU/GV/GW: centidegrees^2 -> degrees^2 is /1e4; LX/LY: centidegrees -> degrees is /1e2
-    assert inst.profile.u.value == pytest.approx(1.0 / 1e4)
-    assert inst.profile.v.value == pytest.approx(-0.5 / 1e4)
-    assert inst.profile.w.value == pytest.approx(0.2 / 1e4)
+    # GU/GV/GW: a Gaussian variance in centidegrees^2, so /1e4 into degrees^2
+    # and x 8 ln 2 into the FWHM^2 profile.u/v/w hold (#735); LX/LY:
+    # centidegrees -> degrees is /1e2
+    assert inst.profile.u.value == pytest.approx(1.0 * _G / 1e4)
+    assert inst.profile.v.value == pytest.approx(-0.5 * _G / 1e4)
+    assert inst.profile.w.value == pytest.approx(0.2 * _G / 1e4)
     assert inst.profile.x.value == pytest.approx(0.15 / 1e2)
     assert inst.profile.y.value == pytest.approx(0.0)
     assert inst.geometry.axial_sl.value == pytest.approx(0.0011)
@@ -204,7 +207,7 @@ def test_short_counted_block_without_a_fifth_continuation_line(tmp_path):
     p = tmp_path / "short.prm"
     p.write_text(_prm(ncoef=16, coeffs=coeffs), encoding="utf-8")
     inst = read_gsas_prm(p)
-    assert inst.profile.w.value == pytest.approx(0.2 / 1e4)
+    assert inst.profile.w.value == pytest.approx(0.2 * _G / 1e4)
     assert inst.geometry.axial_hl.value == pytest.approx(0.0022)
 
 
@@ -273,10 +276,10 @@ def test_multi_bank_pxcr_is_refused(tmp_path):
 
 
 def test_duplicate_prcf1_header_for_one_bank_is_refused(tmp_path):
-    """The one real file that declares its profile function twice under one
-    bank (a stock GSAS example stacking types 2/3/4 with placeholder values)
-    is ambiguous about which applies — refused rather than picking the first
-    or the last silently."""
+    """One profile set declared twice under one bank is ambiguous about which
+    applies — refused rather than picking the first or the last silently.
+    Several *different* sets side by side are a choice the caller makes
+    (``profile_set``, below)."""
     p = tmp_path / "duplicate.prm"
     p.write_text(_prm(extra_headers=("INS  1PRCF1     3   19   0.00100",
                                      "INS  1PRCF11   0.0   0.0   0.0   0.0",
@@ -287,6 +290,93 @@ def test_duplicate_prcf1_header_for_one_bank_is_refused(tmp_path):
                  encoding="utf-8")
     with pytest.raises(ValueError, match="more than once"):
         read_gsas_prm(p)
+
+
+def _prcf_set(n: int, function: int, coeffs: tuple[float, ...]) -> str:
+    """One ``PRCFn`` block, four coefficients to a continuation record."""
+    lines = [f"INS  1PRCF{n}     {function}   {len(coeffs)}   0.00100"]
+    for k in range(0, len(coeffs), 4):
+        lines.append(f"INS  1PRCF{n}{k // 4 + 1}   "
+                     + "   ".join(f"{v:.6f}" for v in coeffs[k:k + 4]))
+    return "\n".join(lines) + "\n"
+
+
+#: Set 3 of the multi-set files below: GU GV GW, GP, LX LY, S/L H/L, then
+#: eleven zeros to type 3's nineteen.
+_SET3 = (2.0, -1.0, 0.5, 0.0, 0.3, 0.0, 0.004, 0.003) + (0.0,) * 11
+
+
+def test_a_type_1_set_beside_a_type_3_one_is_refused_naming_the_type_3_set(tmp_path):
+    """``BT1_Cu311.inst`` from GSAS-II's tutorials offers profile types 1, 2
+    and 3 as sets 1, 2 and 3.  Set 1 is the one read by default, as GSAS-II's
+    importer reads it, and type 1 is refused; the refusal names set 3."""
+    p = tmp_path / "sets.prm"
+    p.write_text(_prm(prcf_type=1, ncoef=6, coeffs=(2.0, -1.0, 0.5, 5.0, 0.0, 0.0))
+                 + _prcf_set(3, 3, _SET3), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"type-3 profile as set 3; "
+                                         r"read_gsas_prm\(\.\.\., profile_set=3\)"):
+        read_gsas_prm(p)
+
+    notes: list = []
+    inst = read_gsas_prm(p, profile_set=3, diagnostics=notes)
+    assert inst.profile.u.value == pytest.approx(2.0e-4 * _G, rel=1e-12)
+    assert inst.profile.x.value == pytest.approx(0.3e-2, rel=1e-12)
+    assert inst.geometry.axial_sl.value == pytest.approx(0.004)
+    assert inst.geometry.axial_hl.value == pytest.approx(0.003)
+    # a set the caller named is not a default
+    assert "GSAS_PRM_PROFILE_SET_DEFAULTED" not in {d.code for d in notes}
+
+
+def test_several_type_3_sets_read_the_first_and_say_so(tmp_path):
+    p = tmp_path / "sets.prm"
+    p.write_text(_prm() + _prcf_set(2, 3, _SET3), encoding="utf-8")
+    notes: list = []
+    first = read_gsas_prm(p, diagnostics=notes)
+    assert first.profile.x.value == pytest.approx(0.15e-2, rel=1e-12)
+    defaulted = [d for d in notes if d.code == "GSAS_PRM_PROFILE_SET_DEFAULTED"]
+    assert len(defaulted) == 1
+    assert "set 1 (type 3), set 2 (type 3)" in defaulted[0].message
+    assert read_gsas_prm(p, profile_set=2).profile.x.value == pytest.approx(
+        0.3e-2, rel=1e-12)
+
+
+def test_a_profile_set_the_file_does_not_state_is_refused_naming_those_it_does(tmp_path):
+    p = tmp_path / "one.prm"
+    p.write_text(_prm(), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"profile_set=2, and bank 1 states "
+                                         r"profile set\(s\) 1"):
+        read_gsas_prm(p, profile_set=2)
+
+
+def test_a_file_with_no_set_1_is_refused_rather_than_read_from_another(tmp_path):
+    """Set 1 is the default because GSAS-II reads set 1, so a file stating
+    only set 2 is not silently read as if it were."""
+    p = tmp_path / "two.prm"
+    p.write_text(_prm().replace("PRCF1", "PRCF2"), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"set 1 is the one read, and bank 1 "
+                                         r"states profile set\(s\) 2"):
+        read_gsas_prm(p)
+    assert read_gsas_prm(p, profile_set=2).profile.x.value == pytest.approx(
+        0.15e-2, rel=1e-12)
+
+
+def test_an_overflowed_prcf_cutoff_is_reported_once(tmp_path):
+    """The set listing and the set read share one read of each header, so an
+    optional field that overflowed is one row, not two."""
+    p = tmp_path / "overflow.prm"
+    p.write_text(_prm().replace("INS  1PRCF1     3   19   0.00100",
+                                "INS  1PRCF1     3   19" + "*" * 10),
+                 encoding="utf-8")
+    notes: list = []
+    read_gsas_prm(p, diagnostics=notes)
+    assert [d.where for d in notes if d.code == "GSAS_FIELD_OVERFLOW"] == [
+        ["INS  1PRCF1"]]
+
+
+def test_bt1_cu311_names_its_type_3_set():
+    """The real file: set 1 is type 1, and the refusal points at set 3."""
+    with pytest.raises(ValueError, match="profile_set=3"):
+        read_gsas_prm(DATA / "gsas2_bt1_cu311.inst")
 
 
 def test_a_written_idamp_does_not_move_the_fields_after_it(tmp_path):
@@ -435,9 +525,13 @@ def test_nonzero_reserved_prcf_term_is_refused(tmp_path):
     # a .prm states GW signed and ProfileTCHZ.w is non-negative
     ("negative GW", {"coeffs": (1.0, -0.5, -0.4, 0.0, 0.15, 0.0, 0.0011,
                                 0.0022) + (0.0,) * 11}),
-    # a GU wide enough to leave ProfileTCHZ.u's [-0.05, 1.0]
-    ("a GU past its range", {"coeffs": (2e4, -0.5, 0.2, 0.0, 0.15, 0.0, 0.0011,
-                                        0.0022) + (0.0,) * 11}),
+    # an LX under ProfileTCHZ.x's floor of 0, the one Lorentzian floor left
+    # when U, V and Y lost theirs (WP-2002, 2026-10-23)
+    ("a negative LX", {"coeffs": (1.0, -0.5, 0.2, 0.0, -0.15, 0.0, 0.0011,
+                                  0.0022) + (0.0,) * 11}),
+    # an LY negative enough that X/cosθ + Y·tanθ crosses zero at 2θ = 60°
+    ("an LY the LX cannot carry", {"coeffs": (1.0, -0.5, 0.2, 0.0, 0.15, -0.3,
+                                              0.0011, 0.0022) + (0.0,) * 11}),
     # POLA on some other convention's 0-100 scale, where Source.polarization
     # holds a fraction
     ("a POLA past 1", {"icons": _icons(pola=99.0)}),
@@ -498,6 +592,9 @@ def test_the_mapped_coefficients_are_the_one_tables_own_names():
     assert CW_PROFILE_COEFFICIENTS[3][:len(_PRCF_MAPPED)] == _PRCF_MAPPED
 
 # -- the diagnostics channel, and the committed files nothing was reading ----
+
+#: Γ² = 8 ln 2 · σ²: GU GV GW are a Gaussian variance (#735)
+_G = 8.0 * math.log(2.0)
 
 DATA = Path(__file__).parent / "data"
 
@@ -710,7 +807,7 @@ HB2A_PRM = DATA / "gsas2_hb2a_cr2wo6.prm"
 def test_a_type_3_pncr_file_reads_onto_the_neutron_preset():
     """The file's own numbers, converted by the ``PXCR`` mapping: ``ICONS``
     LAM1 2.4067 Å; ``PRCF`` GU 701.3626, GV −1157.202, GW 558.7603
-    centidegrees² → deg² (÷1e4); LX = LY = 0; S/L = H/L = 0.001 cross
+    centidegrees² of Gaussian variance → FWHM² deg² (÷1e4, × 8 ln 2); LX = LY = 0; S/L = H/L = 0.001 cross
     unconverted.  The source is a :class:`NeutronSource` — one wavelength,
     no Kα₂, the polarisation term pinned at 1 — although the file writes
     ``POLA 0.990`` and ``KRATIO 0.500``."""
@@ -720,9 +817,9 @@ def test_a_type_3_pncr_file_reads_onto_the_neutron_preset():
     assert inst.source.harmonics == []
     assert inst.source.polarization.value == 1.0
     prof = inst.profile
-    assert prof.u.value == pytest.approx(701.3626 / 1e4, rel=1e-12)
-    assert prof.v.value == pytest.approx(-1157.202 / 1e4, rel=1e-12)
-    assert prof.w.value == pytest.approx(558.7603 / 1e4, rel=1e-12)
+    assert prof.u.value == pytest.approx(701.3626 * _G / 1e4, rel=1e-12)
+    assert prof.v.value == pytest.approx(-1157.202 * _G / 1e4, rel=1e-12)
+    assert prof.w.value == pytest.approx(558.7603 * _G / 1e4, rel=1e-12)
     assert prof.x.value == 0.0 and prof.y.value == 0.0
     assert inst.geometry.kind == "debye_scherrer"
     assert inst.geometry.axial_sl.value == 0.001
@@ -774,13 +871,14 @@ def test_the_two_hb2a_files_cross_on_one_diffractometer():
     (2.4067 against 2.40627 Å — one monochromator, each file's own
     calibration of it), no Lorentzian width (X = Y = 0 in both).
 
-    Differ, legitimately: U V W (the Gaussian FWHM ratio runs 0.18-0.63
-    over 10-150° 2θ, the ``.instprm`` read with GSAS-II's variance → FWHM²
-    8 ln 2; the ``.prm`` reader's own conversion is a separate question), the zero (0 against −0.0096°), the axial divergence
-    (S/L + H/L 0.002 against SH/L 0.09), and the profile's bound box — the
-    ``.prm`` lands on the neutron preset's coarse box, the ``.instprm`` on
-    the default one (the two-routes gotcha WP-1312's 2026-09-23 entry
-    names).
+    Differ, legitimately: U V W (the Gaussian FWHM ratio, ``.prm`` over
+    ``.instprm``, runs 0.42-1.49 over 10-150° 2θ with both readers converting
+    8 ln 2), the zero (0 against −0.0096°) and the axial divergence
+    (S/L + H/L 0.002 against SH/L 0.09).  The profile's bound box is one: the
+    ``.prm`` lands on the neutron preset, the ``.instprm`` on the default
+    profile, and since the chosen floors went (WP-2002, 2026-10-23) the two
+    build the same box, which closes the two-routes gotcha WP-1312's
+    2026-09-23 entry names.
     """
     import numpy as np
 
@@ -805,7 +903,23 @@ def test_the_two_hb2a_files_cross_on_one_diffractometer():
 
     ratios = [fwhm(prm.profile, tt) / fwhm(instprm.profile, tt)
               for tt in (10, 30, 60, 90, 120, 150)]
-    assert min(ratios) < 0.2 and max(ratios) > 0.6, ratios
+    # They are two calibrations (a different monochromator setting and
+    # resolution fit), so their widths differ with angle, 3.5 from the
+    # ratio's smallest to its largest.  Both files state a variance in
+    # centideg² and both readers convert it by one constant, so the ratio is
+    # the two files' own σ ratio exactly (0.42-1.49).  One reader with the
+    # 8 ln 2 and one without, the state between #705 and #735, moved it to
+    # 0.98-3.5 while the spread held.
+    assert max(ratios) / min(ratios) > 3.0, ratios
+
+    def sigma(u, v, w, two_theta):
+        t = np.tan(np.radians(two_theta / 2))
+        return np.sqrt(u * t * t + v * t + w)
+
+    for tt, ratio in zip((10, 30, 60, 90, 120, 150), ratios, strict=True):
+        stated = (sigma(7.013626e+02, -1.157202e+03, 5.587603e+02, tt)
+                  / sigma(798.889, -444.367, 242.406, tt))
+        assert ratio == pytest.approx(stated, rel=1e-12), tt
     assert prm.zero_shift.value == 0.0
     assert instprm.zero_shift.value == pytest.approx(-0.009602591470493875)
     axial_prm = prm.geometry.axial_sl.value + prm.geometry.axial_hl.value
@@ -813,7 +927,9 @@ def test_the_two_hb2a_files_cross_on_one_diffractometer():
                      + instprm.geometry.axial_hl.value)
     assert axial_prm == pytest.approx(0.002)
     assert axial_instprm == pytest.approx(0.09)
-    assert prm.profile.w.max != instprm.profile.w.max
+    for name in "uvwxy":
+        assert (getattr(prm.profile, name).min, getattr(prm.profile, name).max) == (
+            getattr(instprm.profile, name).min, getattr(instprm.profile, name).max)
 
 
 def test_the_issues_synthetic_pncr_file_reads(tmp_path):
@@ -901,9 +1017,13 @@ def test_the_unit_conversion_agrees_with_the_hand_transcription():
     hand = _xray_instrument()
 
     assert read.source.lines[0].wavelength.value == pytest.approx(LAM_XRAY)
+    # The hand transcription is the unit change alone (÷1e4), made before
+    # GU GV GW were known to be a variance; the reader multiplies the Gaussian
+    # terms by 8 ln 2 on top of it (#735).
     for term in ("u", "v", "w", "x", "y"):
+        k = _G if term in "uvw" else 1.0
         assert getattr(read.profile, term).value == pytest.approx(
-            getattr(hand.profile, term).value), (
+            k * getattr(hand.profile, term).value), (
             f"profile.{term}: reader and hand transcription disagree")
     # The axial pair is where the two *stop* agreeing, and the reader is the
     # one that is right: mg090.prm states S/L = H/L = 0.0011 at PRCF positions
@@ -1047,9 +1167,9 @@ def _calibrated() -> rx.Instrument:
     inst = rx.Instrument.debye_scherrer(wavelength=1.5405929, polarization=0.99)
     inst.source.lines.append(rx.EmissionLine(
         wavelength=1.5444274, weight=rx.Parameter(value=0.5, min=0.0, max=2.0)))
-    inst.profile.u.value = 1.163e-4
-    inst.profile.v.value = -0.126e-4
-    inst.profile.w.value = 0.063e-4
+    inst.profile.u.value = 1.163e-4 * _G
+    inst.profile.v.value = -0.126e-4 * _G
+    inst.profile.w.value = 0.063e-4 * _G
     inst.profile.x.value = 0.173e-2
     inst.profile.y.value = 0.0
     inst.geometry.axial_sl.value = 0.0011
@@ -1216,7 +1336,7 @@ def test_a_value_that_did_not_fit_its_field_is_named(tmp_path):
     its sibling reported one — a declared channel with no consumer, WP-1076's
     class in mirror image. A `PRCF` coefficient multiplied into centidegrees
     carries the product's own float noise, so a converged calibration reaches
-    it routinely: 0.0043710000000001 × 1e4 is 43.710000000000996.
+    it routinely: 0.0043710000000001 ÷ (8 ln 2 × 1e-4) is 7.882525029657254.
     """
     inst = _calibrated()
     inst.profile.u.value = 0.0043710000000001
@@ -1224,7 +1344,7 @@ def test_a_value_that_did_not_fit_its_field_is_named(tmp_path):
     from_instrument(inst, diagnostics=diagnostics)
     (row,) = [d for d in diagnostics if d.code == "GSAS_PRM_VALUE_NARROWED"]
     assert row.level == "info"
-    assert "43.710000000000996" in row.message
+    assert "7.882525029657254" in row.message
     assert row.where == ["PRCF GU"]
 
 
@@ -1283,3 +1403,36 @@ def test_an_overflowed_kratio_is_absent_and_reported(tmp_path):
     assert d.level == "warning"
     assert d.where == ["INS  1 ICONS"]
     assert "columns 67-77" in d.message
+
+
+def test_prm_gu_gv_gw_are_a_gaussian_variance_not_a_fwhm_squared(tmp_path):
+    """The GSAS manual (CW profile functions 3 and 4) defines σ² = GU tan²θ +
+    GV tanθ + GW (centidegrees²).  The Gaussian FWHM this package's
+    ``profile.u/v/w`` give at 2θ = 60° must be 2√(2 ln 2) · σ, in degrees."""
+    p = tmp_path / "var.prm"
+    p.write_text(_prm(), encoding="utf-8")
+    prof = read_gsas_prm(p).profile
+    t = math.tan(math.radians(30.0))
+    sigma_deg = math.sqrt(1.0 * t * t - 0.5 * t + 0.2) * 1e-2
+    fwhm = math.sqrt(prof.u.value * t * t + prof.v.value * t + prof.w.value)
+    assert fwhm == pytest.approx(2.0 * math.sqrt(2.0 * math.log(2.0)) * sigma_deg,
+                                 rel=1e-12)
+
+
+def test_the_gsas1_and_gsas2_calibrations_of_one_instrument_agree(tmp_path):
+    """One U V W (a variance, centidegrees²) written as a GSAS-I ``.prm`` and
+    as a GSAS-II ``.instprm`` reads back as the same ``profile.u/v/w``."""
+    from rietx.io.instrument_profile import (
+        from_instrument,
+        from_instrument_gsas2,
+        read_gsas2_instprm,
+    )
+    inst = _calibrated()
+    a = tmp_path / "a.prm"
+    a.write_text(from_instrument(inst), encoding="utf-8")
+    b = tmp_path / "b.instprm"
+    b.write_text(from_instrument_gsas2(inst), encoding="utf-8")
+    pa, pb = read_gsas_prm(a).profile, read_gsas2_instprm(b).profile
+    for name in "uvw":
+        assert getattr(pa, name).value == pytest.approx(
+            getattr(pb, name).value, rel=1e-6), name

@@ -221,10 +221,10 @@ def test_every_reader_format_appears_in_dispatch_order(caps):
     assert "BANK" in by_name["gsas"].sniff
     assert ".cif" in by_name["pdcif"].extensions
     # and it names the reader keyword a caller has to supply *and* record
-    assert by_name["pdcif"].options == ["block"]
-    assert by_name["xy"].options == []
-    # a binary format's sniff has to say what it *refuses* too, since two of the
-    # four Bruker RAW versions are recognised in order to be declined and a
+    assert by_name["pdcif"].options == ["block", "nonpositive_sigma"]
+    assert by_name["xy"].options == ["axis", "nonpositive_sigma"]
+    # a binary format's sniff has to say what it *refuses* too, since one of the
+    # four Bruker RAW versions is recognised in order to be declined and a
     # client choosing what to offer an upload dialog reads this arm (WP-1047)
     assert "RAW4.00" in by_name["bruker_raw"].sniff
     assert by_name["bruker_raw"].options == ["scan"]
@@ -254,7 +254,7 @@ def test_the_reader_option_allowlist_is_exactly_what_the_formats_take(caps):
 
 
 def test_every_versioned_contract_is_a_live_value(caps):
-    """Six of them since WP-1003 — and the count is why they live in the arm.
+    """Seven of them since WP-1964 — and the count is why they live in the arm.
 
     A contract named only in prose is a contract someone forgets to add; this
     test fails on a ``*_version`` field whose value is not the constant it
@@ -265,6 +265,7 @@ def test_every_versioned_contract_is_a_live_value(caps):
     """
     from rietx.gui.textdoc import FORMAT_VERSION as TEXTDOC_FORMAT_VERSION
     from rietx.history.events import EVENT_SCHEMA_VERSION
+    from rietx.params.expression import GRAMMAR_VERSION
     from rietx.report.schemas import THRESHOLDS_VERSION
     from rietx.schemas.common import SCHEMA_VERSION
     from rietx.schemas.indexing import INDEXING_THRESHOLDS_VERSION
@@ -277,6 +278,7 @@ def test_every_versioned_contract_is_a_live_value(caps):
         "project_format_version": PROJECT_FORMAT_VERSION,
         "textdoc_format_version": TEXTDOC_FORMAT_VERSION,
         "indexing_thresholds_version": INDEXING_THRESHOLDS_VERSION,
+        "expression_grammar_version": GRAMMAR_VERSION,
     }
     declared = {name for name in type(caps).model_fields
                 if name.endswith("_version") and name != "package_version"}
@@ -284,6 +286,47 @@ def test_every_versioned_contract_is_a_live_value(caps):
     for name, constant in live.items():
         assert getattr(caps, name) == constant
     assert caps.package_version and caps.package_version[0].isdigit()
+
+
+#: Each contract whose bump notes live in ``docs/contracts/`` (WP-2233), with
+#: the constant the notes describe.
+_CONTRACT_NOTES = {
+    "schema.md": ("rietx.schemas.common", "SCHEMA_VERSION"),
+    "report-thresholds.md": ("rietx.report.schemas", "THRESHOLDS_VERSION"),
+    "indexing-thresholds.md": ("rietx.schemas.indexing", "INDEXING_THRESHOLDS_VERSION"),
+    "project-format.md": ("rietx.schemas.project", "PROJECT_FORMAT_VERSION"),
+}
+
+#: A note's first line: ``0.4 (WP-…)``, ``0.4 → 0.5 (…)``, ````1.1```` or
+#: ``Also in 0.61``.  The last version the line names is the one it is under.
+_NOTE_LEAD = re.compile(
+    r"^(?:``)?(?:\d+\.\d+ → )?(?P<a>\d+\.\d+)(?:``)? \(|^Also (?:in )?(?P<b>\d+\.\d+)\b"
+)
+
+
+@pytest.mark.parametrize("name", sorted(_CONTRACT_NOTES))
+def test_every_contract_bump_carries_its_note(name):
+    """The newest note in a contract's history names the constant's value.
+
+    A bump with no note, or a note written under a number the constant does
+    not carry, fails here.  WP-1117's rule needs every bump to say what
+    changed, and the notes left the source for ``docs/contracts/`` in WP-2233.
+    """
+    module, const = _CONTRACT_NOTES[name]
+    value = getattr(importlib.import_module(module), const)
+    text = (Path(__file__).resolve().parents[1] / "docs" / "contracts" / name).read_text(
+        encoding="utf-8")
+    named = []
+    for para in text.split("\n\n"):
+        m = _NOTE_LEAD.match(para)
+        if m:
+            named.append(m.group("a") or m.group("b"))
+    assert named, f"docs/contracts/{name} has no version note"
+    newest = max(named, key=lambda v: tuple(int(x) for x in v.split(".")))
+    assert newest == value, (
+        f"{module}.{const} is {value!r} but the newest note in docs/contracts/{name} "
+        f"is under {newest!r}. Every bump adds a note there saying what a consumer "
+        f"could observe changed (WP-1117); write it under {value!r}.")
 
 
 def test_the_installed_distribution_resolves_under_the_name_we_ask_for(caps):
@@ -524,14 +567,17 @@ def test_features_are_derived_not_asserted(caps):
     # the one default whose position changes published numbers (WP-1001)
     assert caps.features["anomalous_dispersion_default_on"] is True
 
-    # the compiled tier (WP-1115), derived from the tier itself rather than
-    # from a literal: two flags, because "numba imports here" and "the next
-    # residual will use it" are different questions and `RIETX_COMPILED=0`
-    # separates them
+    # the compiled tier (WP-1115, WP-1940), derived from the tier itself rather
+    # than from a literal: two flags, because "the wheel loaded here" and "the
+    # next residual will use it" are different questions and `RIETX_COMPILED=0`
+    # separates them.  The reason beside them is the tier's own answer too.
     from rietx.model import compiled
 
     assert caps.features["compiled_kernels"] == compiled.available()
-    assert caps.features["compiled_kernels_active"] == compiled.enabled()
+    assert caps.features["compiled_kernels_active"] == (
+        compiled.enabled() and compiled.available())
+    assert caps.compiled_kernels_unavailable == compiled.unavailable()
+    assert (caps.compiled_kernels_unavailable is None) == compiled.available()
     assert all(isinstance(v, bool) for v in caps.features.values())
 
 
@@ -556,8 +602,9 @@ def test_every_surface_flag_names_a_real_export(caps):
 def test_the_documented_feature_keys_are_present(caps):
     """Removing a flag is a client-visible change, so make it a loud one."""
     expected = {
-        "anisotropic_adp", "preferred_orientation", "stephens_strain",
-        "primary_extinction", "restraints", "satellites", "magnetic_moments",
+        "anisotropic_adp", "preferred_orientation", "spherical_harmonics_texture",
+        "stephens_strain",
+        "primary_extinction", "restraints", "peak_equations", "satellites", "magnetic_moments",
         "magnetic_interchange", "surface_roughness",
         "capillary_absorption", "flat_plate_absorption", "anomalous_dispersion",
         "anomalous_dispersion_default_on", "extra_components",
@@ -587,7 +634,7 @@ def test_the_pre_fit_calls_are_reachable_from_the_top_level():
     data = rx.PatternData(two_theta=tt.tolist(), intensity=y.tolist())
     diag = rx.diagnose(data, wavelength=1.5405929)
     assert diag.n_points == len(tt)
-    bkg = rx.auto_background(data, diagnostics=diag)
+    bkg = rx.auto_background(data, diagnostics=diag).background
     # held additively or co-refined under a penalty — never subtracted
     assert bkg.kind in {"pspline", "chebyshev", "fixed+chebyshev"}
 
@@ -652,12 +699,12 @@ def test_diagnostics_keep_their_messages_and_gain_their_paths():
         "HIGH_CORRELATION", "BOUND_HIT", "ADP_NOT_POSITIVE_DEFINITE"]
 
     corr = diags[0]
-    assert corr.message == (
-        "instrument.zero_shift ~ instrument.geometry.sample_displacement (ρ=+1.000)")
+    # the message is built around the pinned rendering, so ρ is formatted once
+    assert corr.message == f"Correlated pair: {report.high_correlations[0]}."
     assert corr.where == ["instrument.zero_shift",
                           "instrument.geometry.sample_displacement"]
     assert diags[1].where == ["phases.0.scale"]
-    assert diags[1].message == "phases.0.scale refined to its bound"
+    assert diags[1].message == "phases.0.scale refined to its bound."
     assert diags[2].where == ["phases.0.atoms.0"]
     assert "not positive definite" in diags[2].message
 

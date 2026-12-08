@@ -33,11 +33,14 @@ d-spacing become a bound on θ with no per-system table.
 Three prunes run per box, cheapest first:
 
 1. **the metric cone** — the box's induced interval for det G* must intersect the
-   volume band, and a box whose diagonal A..F interval is entirely non-positive
-   is not a lattice;
+   volume band, a box whose diagonal A..F interval is entirely non-positive
+   is not a lattice, and a box with some reciprocal angle beyond the domain's
+   obliquity bound everywhere holds nothing the search may report (WP-1959);
 2. **line matching** — for each observed line in increasing Q, some trial hkl's
-   [Q_min, Q_max] over the box must reach it within k·σ_eff; more than
-   ``n_unindexed`` misses and the box is impossible.  Both are *monotone* under
+   [Q_min, Q_max] over the box must reach it within k·σ_eff; more misses
+   than ``SearchSpec.miss_budget`` allows, or one on an anchor line (the
+   strongest driven lines, ``engines.search_anchors``), and the box is
+   impossible.  Both are *monotone* under
    bisection (a child's intervals are subsets of its parent's), which is what
    makes the pruning sound rather than merely plausible;
 3. **the reflection ceiling** at every leaf, before any enumeration
@@ -46,14 +49,16 @@ Three prunes run per box, cheapest first:
 **Tolerated unindexed lines are the single most valuable option here** — it is
 DICVOL06's own reported gain.  Without them one impurity line prunes the box
 containing the truth and the engine returns nothing, *confidently*, which is the
-one failure this milestone exists to prevent.  Raising the count past the default
+one failure this milestone exists to prevent.  Raising an absolute count
 manufactures cells: each extra tolerated line is one more coincidence a wrong
-metric is allowed to have.
+metric is allowed to have — which is why the default tolerance is a *fraction*
+of the driven lines with the strongest of them anchored
+(``engines.INLIER_FRACTION``), not a larger count.
 """
 
 from __future__ import annotations
 
-import threading
+from dataclasses import replace
 
 import numpy as np
 
@@ -68,6 +73,7 @@ from .engines import (
     SearchSpec,
     TrialIndex,
     assign_lines,
+    conventional_fit,
     dedup_candidates,
     effective_shift_allowance,
     incomplete_diagnostic,
@@ -78,6 +84,7 @@ from .engines import (
     reflection_ceiling_ok,
     register_engine,
     row_local_product,
+    search_acceptance,
     search_line_order,
     search_volume_ceiling,
     shift_allowance_diagnostic,
@@ -132,57 +139,24 @@ MAX_TRIAL_HKL = 200_000
 #: finish has not covered its domain, and "nothing found" must not be able to mean
 #: "nothing looked at".
 MAX_GRID_CELLS = 400_000
+#: Bytes of survivor lists the grid's next stage may hold (WP-1924, #780).  The
+#: cell cap counts cells, and siblings share their parent's list, so a stage
+#: holds the *distinct* parents' lists, which the count does not bound: a
+#: triclinic grid's 400 010 cells held enough to reach 18.4 GB before an OOM kill.
+#: The previous stage's lists are alive while the next is built, so the grid's
+#: own peak is up to twice this.  Overflow is :data:`MAX_GRID_CELLS`' overflow.
+MAX_GRID_BYTES = 1 << 30
 #: Raw leaves held before an intermediate dedup pass.  Bounds memory on a
 #: degenerate search (a wildly over-tolerant peak list can accept thousands of
 #: near-identical boxes) without changing the answer.
 DEDUP_EVERY = 2_000
-#: Row-tests the compiled traversal runs before handing back to python, so
-#: ``Budget.expired`` is still asked about every 0.09 s (measured: ~23 million
-#: row-tests a second on the synthetic monoclinic unit, WP-1508).  The chunk
-#: is counted in rows rather than boxes because a box costs its row count: ~100
-#: rows on a 4-D search, ~2000 on a 2-D one.
-TRAVERSAL_ROW_CHUNK = 2_000_000
-#: Leaves the compiled traversal buffers before python runs ``_accept`` on them.
-#: Small, because the budget is checked between leaves and a 2-D leaf costs a
-#: fifth of a second (WP-1508 § Gate reading).
-TRAVERSAL_LEAF_BUFFER = 32
-
-#: Survivor lists of the widest grid cell the traversal's pool starts with room
-#: for above its base; the kernel asks for more (``GROW``) and the pool doubles.
-_POOL_HEADROOM = 8
-
-_KERNEL_LOCK = threading.Lock()
-_KERNELS: dict | None = None
-_KERNELS_FAILED = False
-
-
-def _traversal_kernels() -> dict | None:
-    """The compiled box traversal, or ``None`` for the numpy loop (WP-1508).
-
-    The model tier's switch (:func:`rietx.model.compiled.enabled`,
-    ``RIETX_COMPILED``) governs this one too, so one knob turns every compiled
-    path off.  Built on first use rather than in the model tier's ``build``,
-    which every refinement process pays and none of them needs this for; built
-    under a lock and waited for, so which path a search takes never depends on
-    how fast the machine compiled.  Declines — never raises — when numba will
-    not import or the build fails, and the caller keeps its numpy loop.
-    """
-    global _KERNELS, _KERNELS_FAILED
-    if not compiled.enabled():
-        return None
-    if _KERNELS is not None or _KERNELS_FAILED:
-        return _KERNELS
-    with _KERNEL_LOCK:
-        if _KERNELS is None and not _KERNELS_FAILED:
-            try:
-                if not compiled.available():     # also redirects the cache
-                    raise ImportError("numba is not importable")
-                from . import _kernels_numba
-
-                _KERNELS = _kernels_numba.build()
-            except Exception:  # pragma: no cover - depends on the install
-                _KERNELS_FAILED = True
-    return _KERNELS
+#: Accepted leaves one (system) unit may hold before it stops (WP-1924, #780).
+#: Nothing else bounds a unit's harvest: :data:`DEDUP_EVERY` runs between
+#: systems, and a harvest of *distinct* lattices survives it anyway (6 816 of
+#: 6 819 orthorhombic leaves in five minutes on one long list, 7 GB at 70 min).
+#: Reaching it ends the unit as a size cap does, ``complete = False``.  The
+#: largest finished harvests measured are about 7 000 (a bethanechol unit).
+MAX_HARVEST = 20_000
 
 
 def _pivots(basis: np.ndarray) -> list[tuple[int, float]]:
@@ -256,6 +230,56 @@ def _preserves_subspace(basis: np.ndarray, order: list[int]) -> bool:
     return True
 
 
+#: The axis each face-centring letter's centred face is normal to
+_FACE_LETTERS = {"A": 0, "B": 1, "C": 2}
+
+
+def _swap_images(centrings: tuple[str, ...] | list[str],
+                swaps: list[tuple[int, int]]) -> dict[str, str]:
+    """The centring letters the axis-swap prune maps the admitted ones onto,
+    each with the admitted letter it is an image of (WP-2066).
+
+    A swap is a setting change of the *metric*, and the prune in
+    :func:`_test_box` searches one of each pair of swapped halves.  It is not
+    a setting change of the *centring*: a↔c maps C to A, and the orthorhombic
+    permutations map C to A or B.  A C lattice whose every C description lies
+    in the pruned half therefore appears in the kept half only as A or B, and
+    a leaf that replays only the admitted letters reports it as P at twice
+    its volume (#1258).  Replaying these images at the leaf asks, in the kept
+    half, exactly what the C search would have asked in the pruned one, so it
+    restores the completeness the prune promised without searching a single
+    extra box.
+
+    **Derived, not tabulated**: each face letter is moved by the swaps
+    :func:`axis_swaps` returns, to closure.  P, I, F and R name no face and
+    map to themselves.  Monoclinic C gives A; orthorhombic C gives A and B;
+    every other system gives nothing.  Only C is moved, because C is the one
+    face letter ``engines.CENTRINGS`` admits and the one
+    ``reduce.conventional_setting`` re-sets an image to; a python caller
+    admitting A itself would otherwise get its images labelled A in the C
+    setting.
+    """
+    by_axis = {v: k for k, v in _FACE_LETTERS.items()}
+    out: dict[str, str] = {}
+    for letter in centrings:
+        if letter != "C":
+            continue
+        orbit = {_FACE_LETTERS[letter]}
+        grew = True
+        while grew:
+            grew = False
+            for i, j in swaps:
+                for a, b in ((i, j), (j, i)):
+                    if a in orbit and b not in orbit:
+                        orbit.add(b)
+                        grew = True
+        for axis in sorted(orbit):
+            image = by_axis[axis]
+            if image not in centrings and image not in out:
+                out[image] = letter
+    return out
+
+
 def _initial_box(basis: np.ndarray, spec: SearchSpec
                  ) -> tuple[np.ndarray, np.ndarray]:
     """The θ-space domain: d-spacing bounds on the diagonal, obliquity on the rest.
@@ -293,6 +317,7 @@ def _test_box(m: np.ndarray, lo: np.ndarray, hi: np.ndarray, basis: np.ndarray,
               swaps: list[tuple[int, int]], lo_search: np.ndarray,
               hi_search: np.ndarray, n_unindexed: int,
               ids: np.ndarray | None = None,
+              anchors: np.ndarray | None = None,
               ) -> tuple[np.ndarray, float, bool, np.ndarray | None] | None:
     """Every prune, in cost order.  ``None`` if the box is impossible.
 
@@ -303,18 +328,20 @@ def _test_box(m: np.ndarray, lo: np.ndarray, hi: np.ndarray, basis: np.ndarray,
     grid pass and the dichotomy so the two phases cannot come to different
     conclusions about the same box — which is the whole reason the prunes live
     in a function rather than inline in each loop.
-    """
-    q_min, q_max = _q_bounds(m, lo, hi)
-    keep = q_min <= q_hi
-    if not keep.all():
-        m, q_min, q_max = m[keep], q_min[keep], q_max[keep]
-        if ids is not None:
-            ids = ids[keep]
-    if not len(q_min):
-        return None
 
+    ``anchors`` are rows of the search set every accepted cell must index
+    (``engines.search_anchors``): a box none of whose reflections reaches one
+    is impossible, and monotone for the same reason the miss count is.
+
+    **The prunes that read no row run first** (WP-1959).  Each prune is a
+    ``return None`` with no side effect, so their order changes only the cost.
+    On #780's monoclinic grid, 135 593 of the last stage's 158 282 boxes die at
+    the cone, axis-swap or volume prune.  Reading ~8300 rows' Q bounds before
+    those tests was 90 % of the grid.  Run first, they cut the grid 4.4× in
+    CPU, with every box's answer unchanged.
+    """
     af_lo, af_hi = _af_interval(basis, lo, hi)
-    if np.any(af_hi[:3] <= 0.0):
+    if np.any(af_hi[:3] <= 0.0) or _outside_obliquity(af_lo, af_hi):
         return None
     # A box lying entirely in "A < B" holds no cell this search needs to report:
     # permuting the axes is a setting change, so an equivalent description with
@@ -328,6 +355,15 @@ def _test_box(m: np.ndarray, lo: np.ndarray, hi: np.ndarray, basis: np.ndarray,
     if det_hi < det_band[0] or det_lo > det_band[1]:
         return None
 
+    q_min, q_max = _q_bounds(m, lo, hi)
+    keep = q_min <= q_hi
+    if not keep.all():
+        m, q_min, q_max = m[keep], q_min[keep], q_max[keep]
+        if ids is not None:
+            ids = ids[keep]
+    if not len(q_min):
+        return None
+
     # one (lines × reflections) pass answers all three remaining questions: how
     # many lines nothing can reach (the prune), which reflections can reach
     # anything (what the children inherit), and whether any line still has two
@@ -337,6 +373,9 @@ def _test_box(m: np.ndarray, lo: np.ndarray, hi: np.ndarray, basis: np.ndarray,
     hit = (q_min[None, :] <= hi_search[:, None]) & (q_max[None, :]
                                                     >= lo_search[:, None])
     if len(hi_search) - int(np.count_nonzero(hit.any(axis=1))) > n_unindexed:
+        return None
+    if anchors is not None and len(anchors) and not bool(
+            hit[anchors].any(axis=1).all()):
         return None
 
     # A reflection that cannot reach *any* line over this box cannot reach one
@@ -368,7 +407,9 @@ def _centred_replay(m_full: np.ndarray, rows: np.ndarray, member: np.ndarray,
                     lo: np.ndarray, hi: np.ndarray, basis: np.ndarray,
                     q_hi: float, det_band: tuple[float, float],
                     swaps: list[tuple[int, int]], lo_search: np.ndarray,
-                    hi_search: np.ndarray, n_unindexed: int) -> bool:
+                    hi_search: np.ndarray, n_unindexed: int,
+                    anchors: np.ndarray | None = None,
+                    box_test=None) -> bool:
     """Would one centring's own search have reached this leaf?
 
     ``_test_box`` over that centring's whole search set (``m_full[member]``)
@@ -389,15 +430,23 @@ def _centred_replay(m_full: np.ndarray, rows: np.ndarray, member: np.ndarray,
 
     ``tests/test_indexing_kernels.py`` holds this equal to the whole-set test
     at every leaf of the synthetic searches.
+
+    ``box_test(ids, lo, hi)`` is the compiled test over ``m_full[ids]`` when
+    the search runs it (WP-1959); ``None`` runs :func:`_test_box`.
     """
+    def survives(ids: np.ndarray) -> bool:
+        if box_test is not None:
+            return box_test(ids, lo, hi) is not None
+        return _test_box(m_full[ids], lo, hi, basis, q_hi, det_band, swaps,
+                         lo_search, hi_search, n_unindexed,
+                         anchors=anchors) is not None
+
     sub = rows[member[rows]]
     if len(sub):
-        return _test_box(m_full[sub], lo, hi, basis, q_hi, det_band, swaps,
-                         lo_search, hi_search, n_unindexed) is not None
+        return survives(sub)
     if len(lo_search) > n_unindexed:
         return False
-    return _test_box(m_full[member], lo, hi, basis, q_hi, det_band, swaps,
-                     lo_search, hi_search, n_unindexed) is not None
+    return survives(np.flatnonzero(member))
 
 
 def _assignment_possible(hit: np.ndarray, n_reachable: int, counts: np.ndarray,
@@ -442,7 +491,8 @@ def _assignment_possible(hit: np.ndarray, n_reachable: int, counts: np.ndarray,
 
 def _push_children(stack: list, children: list, m: np.ndarray, ids: np.ndarray,
                    lo_search: np.ndarray, hi_search: np.ndarray,
-                   n_unindexed: int, depth: int) -> None:
+                   n_unindexed: int, depth: int,
+                   anchors: np.ndarray | None = None) -> None:
     """Test each child, drop the impossible ones, and push **best last**.
 
     A LIFO stack explores its *first* child last, so with a plain push order the
@@ -467,12 +517,39 @@ def _push_children(stack: list, children: list, m: np.ndarray, ids: np.ndarray,
         misses = len(hi_search) - int(np.count_nonzero(hit.any(axis=1)))
         if misses > n_unindexed:
             continue
+        if anchors is not None and len(anchors) and not bool(
+                hit[anchors].any(axis=1).all()):
+            continue
         # the cheap half of Hall's condition only: this child is about to be
         # pushed, popped and fully tested anyway, so all that is bought here is
         # the push, and the counting reduction is already paid for by ``hit``
         if int(np.count_nonzero(hit.any(axis=0))) < len(hi_search) - n_unindexed:
             continue
         scored.append((misses, int(hit.sum()), child_lo, child_hi))
+    _push_scored(stack, scored, m, ids, depth)
+
+
+def _push_children_compiled(stack: list, children: list, ids: np.ndarray,
+                            child_key, n_lines: int, n_unindexed: int,
+                            depth: int) -> None:
+    """:func:`_push_children` with each child scored by the compiled
+    ``child_key(ids, lo, hi) -> (misses, pairs, rows reaching a line)``.
+
+    The stack then holds no rows, only ids, since the compiled test reads
+    ``m_full`` through them.
+    """
+    scored = []
+    for child_lo, child_hi in children:
+        misses, pairs, n_rows_hit = child_key(ids, child_lo, child_hi)
+        if misses > n_unindexed or n_rows_hit < n_lines - n_unindexed:
+            continue
+        scored.append((misses, pairs, child_lo, child_hi))
+    _push_scored(stack, scored, None, ids, depth)
+
+
+def _push_scored(stack: list, scored: list, m: np.ndarray | None,
+                 ids: np.ndarray, depth: int) -> None:
+    """Push scored children **best last**, the left child first on a tie."""
     scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     for _misses, _pairs, child_lo, child_hi in scored:
         stack.append((child_lo, child_hi, m, ids, depth))
@@ -573,17 +650,61 @@ def _isq(x: tuple[float, float]) -> tuple[float, float]:
     return min(lo * lo, hi * hi), max(lo * lo, hi * hi)
 
 
-def _rho_interval(x_lo: float, x_hi: float, y: tuple[float, float],
-                  z: tuple[float, float]) -> tuple[float, float]:
-    """The off-diagonal as a **correlation**, clipped to the domain's obliquity."""
-    c = float(MAX_ANGLE_COSINE)
+def _rho_bounds(x_lo: float, x_hi: float, y: tuple[float, float],
+                z: tuple[float, float]) -> tuple[float, float] | None:
+    """The off-diagonal as a **correlation** over the box, unclipped.
+
+    ``None`` when a diagonal partner's interval reaches zero, where ρ is
+    unbounded and the box says nothing about it.
+    """
     if y[0] <= 0.0 or z[0] <= 0.0:
-        return -c, c
+        return None
     small = 2.0 * np.sqrt(y[0] * z[0])       # smallest denominator → largest |ρ|
     big = 2.0 * np.sqrt(y[1] * z[1])
     lo = x_lo / small if x_lo < 0.0 else x_lo / big
     hi = x_hi / small if x_hi > 0.0 else x_hi / big
+    return lo, hi
+
+
+def _rho_interval(x_lo: float, x_hi: float, y: tuple[float, float],
+                  z: tuple[float, float]) -> tuple[float, float]:
+    """The off-diagonal as a correlation, clipped to the domain's obliquity.
+
+    The clip is sound only for a box that reaches the domain, which
+    :func:`_outside_obliquity` has already established for every box
+    :func:`_det_interval` sees.
+    """
+    c = float(MAX_ANGLE_COSINE)
+    bounds = _rho_bounds(x_lo, x_hi, y, z)
+    if bounds is None:
+        return -c, c
+    lo, hi = bounds
     return max(lo, -c), min(hi, c)
+
+
+def _outside_obliquity(af_lo: np.ndarray, af_hi: np.ndarray) -> bool:
+    """Does some reciprocal angle lie beyond the domain's obliquity bound
+    everywhere in the box?
+
+    The domain is |ρᵢⱼ| ≤ :data:`MAX_ANGLE_COSINE` for every off-diagonal
+    (:func:`_inside_domain`), so such a box holds no cell the search may
+    report.  Nothing else refuses one (WP-1959).  The clip in
+    :func:`_rho_interval` turned an interval wholly past the bound into an
+    inverted one.  The expanded determinant cannot refuse it either, because
+    A·B·C − B·(E/2)² carries B twice and its interval bound loses the coupling.
+    Near a singular metric Q is dense, so every line keeps matching and the
+    subtree does not converge.  On #780's monoclinic case one grid cell at
+    |ρ₁₃| ≈ 1.003 took 5.1 M boxes without a leaf until this test refused it.
+    The ρ interval only narrows under bisection, so the prune is monotone.
+    """
+    c = float(MAX_ANGLE_COSINE)
+    for p, (i, j) in _OFFDIAG_PARTNERS.items():
+        bounds = _rho_bounds(float(af_lo[p]), float(af_hi[p]),
+                             (float(af_lo[i]), float(af_hi[i])),
+                             (float(af_lo[j]), float(af_hi[j])))
+        if bounds is not None and (bounds[0] > c or bounds[1] < -c):
+            return True
+    return False
 
 
 def _det_interval(af_lo: np.ndarray, af_hi: np.ndarray
@@ -598,8 +719,8 @@ def _det_interval(af_lo: np.ndarray, af_hi: np.ndarray
     and that is what makes the volume window prune at all.**  Writing
     G* = D^½ R D^½ with D the diagonal gives det G* = A·B·C·det R, so the
     off-diagonals enter only as ρᵢⱼ = G*ᵢⱼ/√(G*ᵢᵢG*ⱼⱼ) — which the search domain
-    already bounds by :data:`MAX_ANGLE_COSINE` (``_initial_box``, ``_stage_edges``
-    and ``_inside_domain`` all enforce it, so a box's cone-violating corners hold
+    already bounds by :data:`MAX_ANGLE_COSINE` (``_initial_box``, ``_stage_edges``,
+    ``_outside_obliquity`` and ``_inside_domain`` all enforce it, so a box's cone-violating corners hold
     nothing this search may report).  Interval arithmetic on the *expanded*
     determinant throws that coupling away: it evaluates −B·(E/2)² with E at the
     **domain's** maximum while A and C are at this **box's**, and the term then
@@ -672,11 +793,12 @@ def search_dichotomy(peaks: PeakList, *, spec: SearchSpec | None = None,
     spec = spec or SearchSpec()
     q_all = peaks.q()
     tt_all = peaks.two_theta()
-    allowance, assumed = effective_shift_allowance(spec, quality)
+    allowance, assumed = effective_shift_allowance(spec, quality, peaks)
     sigma = sigma_effective(peaks.q_esd(), tt_all, peaks.wavelength, allowance)
     tt_max = float(peaks.two_theta_max)
 
     search = search_line_order(peaks, spec)
+    n_miss_any, anchors = search_acceptance(peaks, search, spec)
     q_search, tol_search = q_all[search], spec.k_sigma * sigma[search]
 
     systems = [s for s in SYSTEM_ORDER if s in spec.systems]
@@ -684,9 +806,10 @@ def search_dichotomy(peaks: PeakList, *, spec: SearchSpec | None = None,
     if len(q_all) < 2:
         result.diagnostics.append(Diagnostic(
             level="error", code="INDEX_DATA_INSUFFICIENT",
-            message="a lattice cannot be constrained by fewer than two lines",
+            message=(f"Only {len(q_all)} usable line(s) are available, and a "
+                     "lattice needs at least two."),
             where=[f"{len(q_all)} usable lines"],
-            suggestion="run assess_peak_list before searching"))
+            suggestion="Run assess_peak_list before searching."))
         return result
 
     incomplete: list[str] = []
@@ -704,12 +827,9 @@ def search_dichotomy(peaks: PeakList, *, spec: SearchSpec | None = None,
         # otherwise record 0 s of work as if it had been searched
         if cancel is not None and bool(cancel):
             break
-        # built (or loaded from the disk cache) before this unit's clock
-        # starts, and only once a system is entered — a first compile on a
-        # machine is seconds, it is not search time, and a stopped run should
-        # not pay it; every later call is a flag test
-        _traversal_kernels()
-        # the trial index's once-a-process BLAS probe, for the same reason
+        # the trial index's once-a-process BLAS probe, run before this unit's
+        # clock starts and only once a system is entered: it is not search
+        # time, and a stopped run should not pay it
         row_local_product()
         result.systems_searched += (system,)
         if progress is not None:
@@ -721,16 +841,19 @@ def search_dichotomy(peaks: PeakList, *, spec: SearchSpec | None = None,
         found, (n_boxes, n_rows), complete = _search_one(
             basis, system, spec.centrings_for(system), spec, budget, q_all,
             sigma, q_search, tol_search, peaks.wavelength, tt_max,
-            spec.min_volume, vol_max, search, tt_all)
+            spec.min_volume, vol_max, search, tt_all, anchors)
         raw.extend(found)
         raw_deduped = raw_deduped and not found
-        if len(raw) > DEDUP_EVERY:
+        # a stopped run leaves the dedup to ``rank_candidates``, whose pass
+        # can stop early without moving the ranked list (WP-1924)
+        if len(raw) > DEDUP_EVERY and not (cancel is not None and bool(cancel)):
             raw = dedup_candidates(raw)
             raw_deduped = True
         result.search_complete[system] = complete
         result.stats[f"{system}.seconds"] = round(budget.elapsed, 3)
         result.stats[f"{system}.boxes"] = float(n_boxes)
         result.stats[f"{system}.rows_per_box"] = round(n_rows / max(n_boxes, 1), 1)
+        result.stats[f"{system}.harvest"] = float(len(found))
         if not complete:
             # the token (the run's ceiling or the caller) outranks the
             # unit's own clock, and a unit neither stopped hit a size cap,
@@ -751,9 +874,10 @@ def search_dichotomy(peaks: PeakList, *, spec: SearchSpec | None = None,
     # number the answer reports made this Borda — over *this* unit's harvest —
     # decide what consensus was allowed to rank
     result.candidates = rank_candidates(raw, peaks, k_sigma=spec.k_sigma,
-                                        n_unindexed=spec.n_unindexed,
+                                        n_unindexed=n_miss_any,
                                         max_candidates=spec.engine_pool(),
-                                        q_match=sigma, deduped=raw_deduped)
+                                        q_match=sigma, deduped=raw_deduped,
+                                        cancel=cancel)
     result.stats["candidates.raw"] = float(len(raw))
     if len(result.candidates) >= spec.engine_pool():
         for system in result.systems_searched:
@@ -785,8 +909,8 @@ def _centre_volume(basis: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> float:
 def _centre_volumes(basis: np.ndarray, boxes) -> list[float]:
     """:func:`_centre_volume` for every ``(lo, hi, ...)`` box, on the same bits.
 
-    Ordering the grid's survivors called the scalar one per cell, and once the
-    traversal was compiled that loop was a quarter of a 4-D unit (WP-1508).
+    Ordering the grid's survivors called the scalar one per cell, and while the
+    traversal ran compiled that loop was a quarter of a 4-D unit (WP-1508).
     Each box's A..F is still its own ``basis.T @ θ`` — a batched product may
     round differently, and the key only has to break a near-tie differently to
     reorder the search — while the eigenvalue test and the inverse run as one
@@ -820,15 +944,15 @@ def _centre_volumes(basis: np.ndarray, boxes) -> list[float]:
 
 def _grid_pass(basis: np.ndarray, lo0: np.ndarray, hi0: np.ndarray, rows0,
                test, budget: Budget) -> tuple[list | None, int, int, bool]:
-    """Phase 1 of :func:`_search_one`, shared by the numpy and compiled paths.
+    """Phase 1 of :func:`_search_one`: the grid, breadth-first.
 
-    ``rows0`` is the box's trial set as indices into the search set — on both
-    paths since WP-1509, because a leaf needs to know which rows survived — and
-    ``test(rows, lo, hi)`` returns the survivors a box's children inherit, or
-    ``None`` for an impossible box.  One loop, so the two paths cannot come to
-    different grids.  Returns ``(frontier, n_boxes, n_rows, complete)``;
+    ``rows0`` is the box's trial set as indices into the search set, because a
+    leaf needs to know which rows survived (WP-1509), and ``test(rows, lo, hi)``
+    returns the survivors a box's children inherit, or ``None`` for an
+    impossible box.  Returns ``(frontier, n_boxes, n_rows, complete)``;
     ``frontier`` is ``None`` when the budget expired, and ``complete`` is
-    ``False`` for that or for an overflowed grid (:data:`MAX_GRID_CELLS`).
+    ``False`` for that or for an overflowed grid (:data:`MAX_GRID_CELLS`,
+    :data:`MAX_GRID_BYTES`).
     """
     piv = _pivots(basis)
     frontier = [(lo0, hi0, rows0)]
@@ -836,6 +960,10 @@ def _grid_pass(basis: np.ndarray, lo0: np.ndarray, hi0: np.ndarray, rows0,
     n_rows = 0
     for stage in range(len(piv)):
         nxt: list = []
+        #: bytes of the distinct survivor lists ``nxt`` holds; a list is
+        #: counted once however many children share it
+        held = 0
+        lists: set[int] = set()
         for lo, hi, rows in frontier:
             if budget.expired():
                 return None, n_boxes, n_rows, False
@@ -849,7 +977,10 @@ def _grid_pass(basis: np.ndarray, lo0: np.ndarray, hi0: np.ndarray, rows0,
                 child_lo, child_hi = lo.copy(), hi.copy()
                 child_lo[stage], child_hi[stage] = a, b
                 nxt.append((child_lo, child_hi, kept))
-            if len(nxt) > MAX_GRID_CELLS:
+            if id(kept) not in lists:
+                lists.add(id(kept))
+                held += kept.nbytes
+            if len(nxt) > MAX_GRID_CELLS or held > MAX_GRID_BYTES:
                 return nxt, n_boxes, n_rows, False
         frontier = nxt
     return frontier, n_boxes, n_rows, True
@@ -861,6 +992,7 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
                 q_search: np.ndarray, tol_search: np.ndarray, wavelength: float,
                 tt_max: float, vol_min: float, vol_max: float,
                 search_lines: np.ndarray, tt_all: np.ndarray,
+                anchors: np.ndarray | None = None,
                 ) -> tuple[list[EngineCandidate], tuple[int, int], bool]:
     """One system, **every admissible centring in one pass**: grid, then dichotomy.
 
@@ -893,11 +1025,18 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
     guarantee rather than a preference.  Phase 2 bisects those survivors, best
     first, depth-first inside each.
 
-    A frontier cap (:data:`MAX_GRID_CELLS`) keeps phase 1's memory bounded, and
-    hitting it returns ``search_complete = False`` — an overflowed grid has not
+    Two frontier caps (:data:`MAX_GRID_CELLS`, :data:`MAX_GRID_BYTES`) keep
+    phase 1's memory bounded and one harvest cap (:data:`MAX_HARVEST`) phase
+    2's, and hitting any returns ``search_complete = False`` — an overflowed grid has not
     covered its domain, and that must not look like "nothing there".
     """
     lo0, hi0 = _initial_box(basis, spec)
+    # the acceptance rule (``engines.SearchSpec.miss_budget``) and its anchor
+    # lines, as rows of the search set: every prune below reads these two
+    n_miss = spec.miss_budget(len(search_lines), system,
+                              anchored=anchors is not None and bool(len(anchors)))
+    anchor_rows = (np.flatnonzero(np.isin(search_lines, anchors))
+                   if anchors is not None else None)
     # two trial sets, and the distinction is load-bearing.  The *recursion* is
     # driven by the search lines only, so its set stops at their highest Q and
     # every box test stays cheap; **assignment and scoring use every usable
@@ -929,6 +1068,18 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
     if not order:
         return [], (0, 0), False
     masks = {c: masks[c] for c in order}
+    # **the swap images of the admitted centrings are replayed at the leaf**
+    # (``_swap_images``, WP-2066).  With "P" kept, P's set is every hkl, so
+    # the union, the search set and every box test stay what they were.
+    # Without P (a caller's centrings, or the cap) the images widen the union,
+    # as the recursion must see their rows too, and an image that does not fit
+    # the cap is dropped and reported like any other.
+    images = _swap_images(order, axis_swaps(basis))
+    for letter in list(images):
+        masks[letter] = centring_allows(hkl_all, letter)
+        if int(np.logical_or.reduce(list(masks.values())).sum()) > MAX_TRIAL_HKL:
+            del masks[letter], images[letter]
+            complete_union = False
     union = np.logical_or.reduce(list(masks.values()))
     hkl_all = hkl_all[union]
     dm_all = design_matrix(hkl_all)
@@ -962,14 +1113,17 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
     # depth 60 in monoclinic, the cap — so the leftmost branch never terminates
     # and **zero** leaves were reached in 445 000 boxes.  The right scale is the
     # gap between neighbouring observed lines: below a quarter of it a line cannot
-    # be confused with its neighbour, which is all the refinement needs.
+    # be confused with its neighbour, which is all the refinement needs.  That
+    # holds on the driven lines only, so the refinement anneals on the lines up
+    # to ``q_hi_search`` and takes the rest at σ (``_accept``, WP-2066).
     spacing = (float(np.median(np.diff(np.sort(q_search))))
                if len(q_search) > 1 else 0.0)
     tol_accept = max(float(np.min(tol_search)), ACCEPT_SPACING_FRAC * spacing)
 
-    # the stack holds the box's *surviving trial rows* beside their ids, not the
-    # ids alone: a child that filters nothing then reuses its parent's array
-    # instead of paying a fancy-index copy, and the copy was 30 % of the loop
+    # on the numpy loop the stack holds the box's *surviving trial rows* beside
+    # their ids, not the ids alone: a child that filters nothing then reuses its
+    # parent's array instead of paying a fancy-index copy, and the copy was 30 %
+    # of the loop
     lo_search = q_search - tol_search
     hi_search = q_search + tol_search
     swaps = [(_pivot_of(basis, i), _pivot_of(basis, j))
@@ -978,12 +1132,46 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
     found: list[EngineCandidate] = []
     seen: set[tuple[int, ...]] = set()
 
+    # **The compiled box test, when the tier is on** (WP-1959).  It reads
+    # ``m_full`` through a box's ids, so no box gathers rows, and it returns
+    # what ``_test_box`` returns on the same bits.  ``None`` runs the numpy
+    # loop, which is its oracle (``tests/test_indexing_kernels.py``).
+    kernels = compiled.dichotomy_kernels()
+    box_test = child_key = None
+    if kernels is not None:
+        box_test_k, child_key_k = kernels
+        basis_t = np.ascontiguousarray(basis.T)
+        swaps_k = np.asarray(swaps, dtype=np.int64).reshape(-1)
+        band_lo, band_hi = det_band
+        cos_max = float(MAX_ANGLE_COSINE)
+
+        def box_test(ids, lo, hi, col_max=False):
+            kept = box_test_k(m_full, ids, lo, hi, basis_t, q_hi, band_lo,
+                              band_hi, swaps_k, lo_search, hi_search,
+                              n_miss, cos_max, col_max)
+            if kept is None or anchor_rows is None or not len(anchor_rows):
+                return kept
+            # the kernel knows the miss count and not the anchors, so that
+            # prune runs here, on the survivors only: a box none of whose
+            # reflections reaches an anchor line holds no cell that may be
+            # accepted (_test_box's own anchor test, on the same rows)
+            q_min, q_max = _q_bounds(m_full[kept[0]], lo, hi)
+            reach = ((q_min[None, :] <= hi_search[anchor_rows, None])
+                     & (q_max[None, :] >= lo_search[anchor_rows, None]))
+            return kept if bool(reach.any(axis=1).all()) else None
+
+        def child_key(ids, lo, hi):
+            return child_key_k(m_full, ids, lo, hi, basis_t, lo_search,
+                               hi_search)
+
     def leaf(lo: np.ndarray, hi: np.ndarray, width: float,
              rows: np.ndarray) -> None:
         """A converged box: dedup it, replay the centred passes, refine.
 
         ``rows`` are the box's surviving trial rows, as indices into
-        ``m_full``.
+        ``m_full``.  The replay covers the swap images too
+        (:func:`_swap_images`), and a cell accepted under one is reported in
+        the letter it images (:func:`_relabel`).
         """
         theta = 0.5 * (lo + hi)
         key = _box_key(basis.T @ theta)
@@ -1006,21 +1194,18 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
             # centred search would have reached here".
             if not _centred_replay(m_full, rows, in_search[centring], lo, hi,
                                    basis, q_hi, det_band, swaps, lo_search,
-                                   hi_search, spec.n_unindexed):
+                                   hi_search, n_miss, anchors=anchor_rows,
+                                   box_test=box_test):
                 continue
             cand = _accept(basis, system, centring, spec, theta,
                            hkl_c, dm_c, indices[centring], q_all, sigma,
                            wavelength, tt_max, vol_min, vol_max, width,
-                           search_lines, tt_all)
+                           search_lines, tt_all, n_miss, anchors,
+                           q_drive=q_hi_search)
+            if cand is not None and centring in images:
+                cand = _relabel(cand, images[centring])
             if cand is not None:
                 found.append(cand)
-
-    kernels = _traversal_kernels()
-    if kernels is not None:
-        n_boxes, n_rows, complete = _traverse_compiled(
-            kernels, basis, lo0, hi0, m_full, q_hi, det_band, swaps, lo_search,
-            hi_search, spec.n_unindexed, tol_accept, budget, leaf)
-        return found, (n_boxes, n_rows), complete and complete_union
 
     # ---- phase 1: the grid, breadth-first, one dimension at a time ----
     # a parent's survivors are handed to every child, and ``_grid_pass`` tests
@@ -1029,14 +1214,25 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
     gathered: list = [None, None]
 
     def grid_test(ids: np.ndarray, lo: np.ndarray, hi: np.ndarray):
+        if box_test is not None:
+            kept = box_test(ids, lo, hi)
+            return None if kept is None else kept[0]
         if gathered[0] is not ids:
             gathered[0], gathered[1] = ids, m_full[ids]
         kept = _test_box(gathered[1], lo, hi, basis, q_hi, det_band, swaps,
-                         lo_search, hi_search, spec.n_unindexed, ids=ids)
+                         lo_search, hi_search, n_miss, ids=ids,
+                         anchors=anchor_rows)
         return None if kept is None else kept[3]
 
+    # **The survivor lists are the frontier's memory, so they take the
+    # narrowest index type** (WP-1924).  Each surviving box of the grid's last
+    # stage keeps its own list, shared only by its few children: on #780's
+    # monoclinic case 22 689 lists of ~7300 rows, 1.29 GB as int64.  A list
+    # only ever indexes ``m_full``, so its values, its order and every row it
+    # gathers are the same in any integer type wide enough to count them.
     frontier, n_boxes, n_rows, complete = _grid_pass(
-        basis, lo0, hi0, np.arange(len(m_full)), grid_test, budget)
+        basis, lo0, hi0, np.arange(len(m_full), dtype=_row_index_type(m_full)),
+        grid_test, budget)
     if frontier is None:
         return found, (n_boxes, n_rows), False
 
@@ -1050,172 +1246,77 @@ def _search_one(basis: np.ndarray, system: str, centrings: tuple[str, ...],
     # the shell containing the answer last.  Ordering the survivors by volume gives
     # the same "cheap answers first" property for one grid pass.
     volumes = _centre_volumes(basis, frontier)
-    # siblings share one survivor list, and so share one gathered copy of its
-    # rows, as they did when the frontier carried the rows themselves: a copy
-    # per cell would multiply the frontier's memory by the grid's fan-out
-    rows_of: dict[int, np.ndarray] = {id(ids): m_full[ids]
-                                      for _lo, _hi, ids in frontier}
-    stack = [(lo, hi, rows_of[id(ids)], ids, 0)
+    # **A grid cell's rows are gathered when it is popped, never for the whole
+    # frontier up front** (WP-1924).  Gathering every survivor list at once held
+    # ``n_dof`` floats per index until the unit returned: on #780's case 5.2 GB
+    # beside 1.29 GB of lists, 6.8 GB of footprint in all, reached once the
+    # grid finished.  A cell's first test filters what it gathered, so its
+    # children carry their own smaller copy and the gathered one dies with the
+    # pop.  The gathers are bit-identical to the shared ones; what they cost is
+    # one copy per cell where siblings shared one.
+    stack = [(lo, hi, None, ids, 0)
              for _v, _i, lo, hi, ids in sorted(
                  ((volumes[i], i, lo, hi, ids)
                   for i, (lo, hi, ids) in enumerate(frontier)), reverse=True)]
+    # the grid's one-entry gather cache would otherwise hold its last list's
+    # rows for the whole of phase 2
+    del frontier, volumes
+    gathered[:] = [None, None]
     while stack:
         if budget.expired():
             return found, (n_boxes, n_rows), False
         lo, hi, m, ids, depth = stack.pop()
         n_boxes += 1
-        n_rows += len(m)
-        kept = _test_box(m, lo, hi, basis, q_hi, det_band, swaps, lo_search,
-                         hi_search, spec.n_unindexed, ids=ids)
-        if kept is None:
-            continue
-        m, width, unique, ids = kept
+        n_rows += len(ids)
+        if box_test is not None:
+            kept = box_test(ids, lo, hi, True)
+            if kept is None:
+                continue
+            ids, width, unique, col_max = kept
+        else:
+            if m is None:
+                m = m_full[ids]
+            kept = _test_box(m, lo, hi, basis, q_hi, det_band, swaps,
+                             lo_search, hi_search, n_miss, ids=ids,
+                             anchors=anchor_rows)
+            if kept is None:
+                continue
+            m, width, unique, ids = kept
 
         if unique or width <= tol_accept or depth >= MAX_DEPTH:
             leaf(lo, hi, width, ids)
+            # an empty stack is a finished unit, whatever its harvest
+            if len(found) >= MAX_HARVEST and stack:
+                return found, (n_boxes, n_rows), False
             continue
 
         # bisect the dimension that moves Q most — the one whose own width, times
         # the largest coefficient any surviving reflection gives it, dominates the
         # box's Q extent.  Splitting the widest *parameter* instead would spend
         # levels on a direction the data cannot see.
-        if not len(m):
+        if not len(ids):
             continue
-        span = (hi - lo) * np.max(np.abs(m), axis=0)
+        if box_test is None:
+            col_max = np.max(np.abs(m), axis=0)
+        span = (hi - lo) * col_max
         j = int(np.argmax(span))
         mid = 0.5 * (lo[j] + hi[j])
         left_hi, right_lo = hi.copy(), lo.copy()
         left_hi[j] = mid
         right_lo[j] = mid
-        _push_children(stack, [(lo, left_hi), (right_lo, hi)], m, ids,
-                       lo_search, hi_search, spec.n_unindexed, depth + 1)
+        children = [(lo, left_hi), (right_lo, hi)]
+        if child_key is not None:
+            _push_children_compiled(stack, children, ids, child_key,
+                                    len(hi_search), n_miss, depth + 1)
+        else:
+            _push_children(stack, children, m, ids, lo_search, hi_search,
+                           n_miss, depth + 1, anchor_rows)
     return found, (n_boxes, n_rows), complete and complete_union
 
 
-def _traverse_compiled(kernels: dict, basis: np.ndarray, lo0: np.ndarray,
-                       hi0: np.ndarray, m_full: np.ndarray, q_hi: float,
-                       det_band: tuple[float, float],
-                       swaps: list[tuple[int, int]], lo_search: np.ndarray,
-                       hi_search: np.ndarray, n_unindexed: int,
-                       tol_accept: float, budget: Budget, leaf,
-                       ) -> tuple[int, int, bool]:
-    """Phases 1 and 2 of :func:`_search_one` on the compiled kernels.
-
-    **The same search, box for box** — the grid pass is the numpy one with its box
-    test swapped for the kernel's, and phase 2 is ``_kernels_numba.traverse``,
-    which pops, tests, splits and pushes in the numpy loop's order.  Rows travel
-    as indices into ``m_full`` alone, where the numpy loop stacks their values
-    beside the indices, which is the only representational difference, and
-    ``leaf`` is the numpy path's own closure, handed each leaf and its
-    surviving rows in the order the traversal met it.  So a finished search
-    reports the same boxes, rows and candidates; a cut one stops at most one
-    :data:`TRAVERSAL_ROW_CHUNK` or one leaf later than the numpy loop would.
-
-    Returns ``(n_boxes, n_rows, complete)``; ``complete`` is ``False`` for an
-    overflowed grid or an expired budget, as in the numpy path.
-    """
-    from . import _kernels_numba as kn
-
-    m = np.ascontiguousarray(m_full, dtype=np.float64)
-    basis_t = np.ascontiguousarray(basis.T, dtype=np.float64)
-    swaps_a = np.asarray(swaps, dtype=np.int64).reshape(-1, 2)
-    lo_s = np.ascontiguousarray(lo_search, dtype=np.float64)
-    hi_s = np.ascontiguousarray(hi_search, dtype=np.float64)
-    band_lo, band_hi = float(det_band[0]), float(det_band[1])
-    cos_max = float(MAX_ANGLE_COSINE)
-    n_lines = len(lo_s)
-    n_all = len(m)
-    q_min_buf = np.empty(n_all)
-    q_max_buf = np.empty(n_all)
-    out = np.empty(n_all, dtype=np.int64)
-    counts = np.empty(n_lines, dtype=np.int64)
-    first = np.empty(n_lines, dtype=np.int64)
-    af_lo = np.empty(6)
-    af_hi = np.empty(6)
-    test_rows = kernels["test_rows"]
-
-    # ---- phase 1: the shared grid pass, box test compiled ----
-    def grid_test(rows: np.ndarray, lo: np.ndarray, hi: np.ndarray):
-        ok, k, _width, _unique = test_rows(
-            m, rows, lo, hi, basis_t, q_hi, band_lo, band_hi, swaps_a, lo_s,
-            hi_s, n_unindexed, cos_max, out, q_min_buf, q_max_buf, counts,
-            first, af_lo, af_hi)
-        return out[:k].copy() if ok else None
-
-    frontier, n_boxes, n_rows, complete = _grid_pass(
-        basis, np.asarray(lo0, dtype=np.float64),
-        np.asarray(hi0, dtype=np.float64), np.arange(n_all, dtype=np.int64),
-        grid_test, budget)
-    if frontier is None:
-        return n_boxes, n_rows, False
-
-    # ---- phase 2: the traversal, smallest cell first as in the numpy path ----
-    volumes = _centre_volumes(basis, frontier)
-    order = sorted(((volumes[i], i, lo, hi, rows)
-                    for i, (lo, hi, rows) in enumerate(frontier)), reverse=True)
-    n_dim = len(lo0)
-    n_entries = len(order)
-    cap = n_entries + 2 * (MAX_DEPTH + 2)
-    st_lo = np.empty((cap, n_dim))
-    st_hi = np.empty((cap, n_dim))
-    st_depth = np.zeros(cap, dtype=np.int64)
-    st_start = np.zeros(cap, dtype=np.int64)
-    st_len = np.zeros(cap, dtype=np.int64)
-    # siblings share their parent's surviving rows, so each distinct list enters
-    # the pool once — the base region every stack entry below it points into
-    placed: dict[int, tuple[int, int]] = {}
-    chunks: list[np.ndarray] = []
-    base_top = 0
-    for e, (_v, _i, lo, hi, rows) in enumerate(order):
-        if id(rows) not in placed:
-            placed[id(rows)] = (base_top, len(rows))
-            chunks.append(rows)
-            base_top += len(rows)
-        st_lo[e] = lo
-        st_hi[e] = hi
-        st_start[e], st_len[e] = placed[id(rows)]
-    widest = max((len(r) for r in chunks), default=1)
-    pool = np.zeros(base_top + _POOL_HEADROOM * max(widest, 1), dtype=np.int64)
-    if chunks:
-        pool[:base_top] = np.concatenate(chunks)
-    state = np.array([n_entries, base_top, 0, 0, 0, 0], dtype=np.int64)
-    leaf_lo = np.empty((TRAVERSAL_LEAF_BUFFER, n_dim))
-    leaf_hi = np.empty((TRAVERSAL_LEAF_BUFFER, n_dim))
-    leaf_width = np.empty(TRAVERSAL_LEAF_BUFFER)
-    # each buffered leaf's surviving rows; the kernel hands back before this
-    # could fail to hold one more leaf's, so twice the search set always fits
-    # one and, at a 2-D leaf's few dozen rows, holds the whole leaf buffer
-    leaf_rows = np.empty(max(2 * n_all, 1), dtype=np.int64)
-    leaf_start = np.empty(TRAVERSAL_LEAF_BUFFER, dtype=np.int64)
-    leaf_len = np.empty(TRAVERSAL_LEAF_BUFFER, dtype=np.int64)
-    line_hit = np.empty(n_lines, dtype=np.int64)
-
-    def counted() -> tuple[int, int]:
-        return n_boxes + int(state[3]), n_rows + int(state[4])
-
-    while True:
-        if budget.expired():
-            return (*counted(), False)
-        status = kernels["traverse"](
-            m, basis_t, q_hi, band_lo, band_hi, swaps_a, lo_s, hi_s,
-            n_unindexed, cos_max, tol_accept, MAX_DEPTH,
-            st_lo, st_hi, st_depth, st_start, st_len,
-            pool, base_top, state,
-            leaf_lo, leaf_hi, leaf_width, leaf_rows, leaf_start, leaf_len,
-            TRAVERSAL_ROW_CHUNK,
-            q_min_buf, q_max_buf, counts, first, af_lo, af_hi, line_hit)
-        for i in range(int(state[2])):
-            if budget.expired():
-                return (*counted(), False)
-            s = int(leaf_start[i])
-            leaf(leaf_lo[i].copy(), leaf_hi[i].copy(), float(leaf_width[i]),
-                 leaf_rows[s:s + int(leaf_len[i])].copy())
-        state[2] = 0
-        state[5] = 0
-        if status == kn.DONE:
-            return (*counted(), complete)
-        if status == kn.GROW:
-            pool = np.concatenate([pool, np.zeros(len(pool), dtype=np.int64)])
+def _row_index_type(m_full: np.ndarray) -> np.dtype:
+    """The narrowest unsigned type that can index every row of ``m_full``."""
+    return np.min_scalar_type(max(len(m_full) - 1, 0))
 
 
 #: Relative grid on which a converged box's A..F is hashed to see whether that
@@ -1291,13 +1392,35 @@ def _inside_domain(af: np.ndarray, spec: SearchSpec) -> bool:
     return True
 
 
+def _relabel(cand: EngineCandidate, target: str) -> EngineCandidate:
+    """A candidate accepted under a swap image, re-set to the letter it images.
+
+    ``engines.conventional_fit`` carries A..F, its covariance, the cell and
+    its esds through one exact map, and the assigned hkl follow the same
+    change (h' = M·h).  The result is one lattice under one name, so
+    ``dedup_candidates`` merges it with any leaf that found the same lattice
+    as C, and the report holds one candidate where it would hold two.
+    Where the fit has no setting to choose (``conventional_setting`` returns
+    ``None``), the candidate is kept as found, in its own letter: an A or B
+    description is still the lattice, and an accepted cell is never dropped.
+    """
+    fit, change = conventional_fit(cand.fit, cand.system, cand.centring)
+    if change is None:
+        return cand
+    m = np.asarray(change, dtype=np.int64)
+    hkl = np.asarray(cand.hkl, dtype=np.int64) @ m.T
+    return replace(cand, fit=fit, centring=target, hkl=hkl)
+
+
 def _accept(basis: np.ndarray, system: str, centring: str, spec: SearchSpec,
             theta: np.ndarray, hkl: np.ndarray, dm: np.ndarray,
             index: TrialIndex | None,
             q_all: np.ndarray, sigma: np.ndarray, wavelength: float,
             tt_max: float, vol_min: float, vol_max: float,
             width: float, search_lines: np.ndarray,
-            two_theta: np.ndarray) -> EngineCandidate | None:
+            two_theta: np.ndarray, n_miss: int,
+            anchors: np.ndarray | None = None,
+            q_drive: float | None = None) -> EngineCandidate | None:
     """Turn a converged box into a refined candidate, or reject it.
 
     Assign, refine, repeat — with the match window **annealed** from the box's own
@@ -1317,6 +1440,18 @@ def _accept(basis: np.ndarray, system: str, centring: str, spec: SearchSpec,
       lost the ranking to an exact supercell indexing all 88.  Tightening by 4× a
       pass lets each refinement correct the assignment before the window closes on
       it — the same reason a staged refinement plan exists one rank up.
+    * *annealing on the lines the box resolves* (WP-2066).  The stopping rule
+      measures a box's width on the driven lines only, so on a dense list a
+      leaf fine enough there is many σ coarse far above them, and the first
+      wide pass assigns wrong hkl up there.  On #1258's 381-line list the leaf
+      holding the truth refined onto cells indexing 288 and 273 lines, and the
+      truth, which indexes all 381, was not returned.  So the annealed passes
+      assign only lines up to ``q_drive``, the search window's own top
+      (highest driven Q plus its k·σ), and the closing passes at σ assign
+      every line, running until the assignment repeats (at most
+      :data:`MAX_ASSIGN_PASSES`) since the lines above the cut meet the cell
+      only there.  Where every line lies below the cut nothing changes: two
+      closing passes, as before.
 
     The χ² bar is ``k_sigma²`` and it is not arbitrary: every assigned line is
     within k·σ by construction, so k² is the largest reduced χ² an honest
@@ -1332,12 +1467,28 @@ def _accept(basis: np.ndarray, system: str, centring: str, spec: SearchSpec,
     previous: bytes | None = None
     boot = 0.5 * width / max(spec.k_sigma, 1e-12)
     schedule = [boot * ANNEAL_FACTOR ** -i for i in range(MAX_ASSIGN_PASSES)]
-    for extra, floor in enumerate(schedule + [0.0, 0.0]):
+    near = (np.flatnonzero(q_all <= q_drive) if q_drive is not None
+            else np.arange(len(q_all)))
+    if len(near) == len(q_all):
+        near = None                                # every line is resolved
+    # **the lines above the cut meet the cell first at σ, so the closing
+    # passes run until the assignment repeats**, up to MAX_ASSIGN_PASSES.
+    # Two passes were enough while the annealed ones had seen every line; on
+    # the GSAS-II fluorapatite list searched alone they stopped the true cell
+    # at 128 of 135 lines where a settled assignment reaches 131 (WP-2066).
+    closing = [0.0] * (2 if near is None else MAX_ASSIGN_PASSES)
+    for extra, floor in enumerate(schedule + closing):
         if not reflection_ceiling_ok(cell, wavelength, tt_max):
             return None
-        line_index, assigned = assign_lines(
-            q_all, np.maximum(sigma, floor), hkl, af, k_sigma=spec.k_sigma,
-            design=dm, index=index)
+        if near is not None and extra < len(schedule):
+            sub, assigned = assign_lines(
+                q_all[near], np.maximum(sigma[near], floor), hkl, af,
+                k_sigma=spec.k_sigma, design=dm, index=index)
+            line_index = near[sub]
+        else:
+            line_index, assigned = assign_lines(
+                q_all, np.maximum(sigma, floor), hkl, af,
+                k_sigma=spec.k_sigma, design=dm, index=index)
         if len(line_index) < basis.shape[0] + 1:
             return None
         key = line_index.tobytes()
@@ -1359,7 +1510,7 @@ def _accept(basis: np.ndarray, system: str, centring: str, spec: SearchSpec,
         return None
     if fit.chi2_red > spec.k_sigma ** 2:
         return None
-    if not indexes_the_search_lines(line_index, search_lines, spec.n_unindexed):
+    if not indexes_the_search_lines(line_index, search_lines, n_miss, anchors):
         return None
     fit = refine_with_shift(fit, spec, system, q_all, sigma, two_theta,
                             wavelength, line_index, assigned)

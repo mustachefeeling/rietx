@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -41,8 +42,8 @@ def fitted(pattern):
 def test_records_a_node_per_stage(fitted):
     ref, result = fitted
     tree = ref.history
-    # root + one node per stage
-    assert len(tree) == 1 + len(SHORT.stages)
+    # root + one node per stage the fit ran; no closing stage by default (WP-2222)
+    assert len(tree) == 1 + len(SHORT.run_stages())
     assert tree.root.action.kind == "root"
     assert [n.action.name for n in tree.nodes.values() if n.action.kind == "stage"] \
         == ["scale_bkg", "cell"]
@@ -302,6 +303,93 @@ def test_jsonl_round_trip(tmp_path, pattern):
     assert math.isinf(atom_x.max) and math.isinf(atom_x.min)
 
 
+def test_a_reused_history_path_is_refused_and_the_log_keeps_one_tree(tmp_path, pattern):
+    """A log holds one tree (WP-2031).
+
+    Until then a second ``Refinement`` on the same path appended a second
+    header and restarted the ids at ``n0000``, so ``load`` reported 4 nodes
+    where its dict held 2 and the summary drew ``n0001`` twice.
+    """
+    path = tmp_path / "fit.jsonl"
+    ref = rx.Refinement(*perturbed_models(), history=path)
+    ref.fit(pattern, plan=SHORT)
+    before = path.read_bytes()
+
+    with pytest.raises(FileExistsError, match=re.escape(str(path))):
+        rx.Refinement(*perturbed_models(), history=str(path))
+    with pytest.raises(FileExistsError, match="Refinement.from_node"):
+        rx.RefinementTree.for_data(pattern, path=path)
+    assert path.read_bytes() == before                   # nothing appended
+
+    loaded = rx.RefinementTree.load(path)
+    assert len(loaded) == len(loaded.nodes) == len(ref.history)
+    ids = re.findall(r"\bn\d{4}\b", loaded.summary())
+    assert len(ids) == len(set(ids)) == len(loaded)
+
+    # the documented way on: load, then open a refinement on the tree
+    resumed = rx.Refinement.from_node(loaded, "head")
+    resumed.run_stage(pattern, rx.Stage("zero", ["instrument.zero_shift"], max_iter=5))
+    again = rx.RefinementTree.load(path)
+    assert len(again) == len(again.nodes) == len(resumed.history) == len(ref.history) + 1
+
+
+def test_an_empty_history_file_holds_no_tree(tmp_path, pattern):
+    path = tmp_path / "empty.jsonl"
+    path.write_text("\n", encoding="utf-8")
+    ref = rx.Refinement(*perturbed_models(), history=path)
+    ref.run_stage(pattern, rx.Stage("scale", ["phases.*.scale"], max_iter=5))
+    assert len(rx.RefinementTree.load(path)) == len(ref.history) == 2
+
+
+def test_a_log_written_with_two_trees_loads_the_last_and_names_the_skipped_lines(
+        tmp_path, pattern):
+    """A release before WP-2031 could write one; it must still open.
+
+    Ruled by the maintainer 2026-11-03: the last tree loads, each earlier one
+    is said as ``HISTORY_EARLIER_TREE_SKIPPED`` with its lines, and a node
+    committed on the loaded tree reloads inside it.
+    """
+    first, second = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    rx.Refinement(*perturbed_models(), history=first).run_stage(
+        pattern, rx.Stage("scale", ["phases.*.scale"], max_iter=5))
+    ref = rx.Refinement(*perturbed_models(), history=second)
+    for stage in ("scale", "zero"):
+        ref.run_stage(pattern, rx.Stage(stage, ["phases.*.scale"], max_iter=5))
+    n_first = len(first.read_text(encoding="utf-8").splitlines())
+    doubled = tmp_path / "doubled.jsonl"
+    doubled.write_text(first.read_text(encoding="utf-8") + second.read_text(encoding="utf-8"),
+                       encoding="utf-8")
+    before = doubled.read_bytes()
+
+    notes: list = []
+    tree = rx.RefinementTree.load(doubled, diagnostics=notes)
+    alone = rx.RefinementTree.load(second)
+    assert tree.order == alone.order and len(tree) == len(tree.nodes) == len(ref.history)
+    assert tree.header == alone.header and tree.head == alone.head
+    assert doubled.read_bytes() == before                # nothing rewritten
+
+    (note,) = notes
+    assert (note.code, note.level, note.value) == ("HISTORY_EARLIER_TREE_SKIPPED",
+                                                   "warning", 2.0)
+    assert f"lines 1-{n_first}" in note.message
+    assert f"from line {n_first + 1}" in note.message
+    assert f"lines 1-{n_first}" in note.suggestion
+
+    # the skipped tree is still there to read, by the suggestion's recipe
+    split = tmp_path / "split.jsonl"
+    split.write_text("".join(doubled.read_text(encoding="utf-8")
+                             .splitlines(keepends=True)[:n_first]), encoding="utf-8")
+    assert rx.RefinementTree.load(split).order == rx.RefinementTree.load(first).order
+
+    # a node committed on the loaded tree lands inside it on the next load
+    rx.Refinement.from_node(tree, "head").run_stage(
+        pattern, rx.Stage("zero", ["instrument.zero_shift"], max_iter=5))
+    again: list = []
+    reloaded = rx.RefinementTree.load(doubled, diagnostics=again)
+    assert len(reloaded) == len(reloaded.nodes) == len(alone) + 1 == len(tree)
+    assert [d.code for d in again] == ["HISTORY_EARLIER_TREE_SKIPPED"]
+
+
 def test_save_rewrites_an_in_memory_tree(tmp_path, fitted):
     ref, _ = fitted
     path = tmp_path / "saved.jsonl"
@@ -393,6 +481,25 @@ def test_summary_and_mermaid_render(fitted):
     assert "-->" in mermaid
 
 
+def test_summary_indents_a_fork_and_not_a_chain(pattern):
+    """A straight history stays in one column; each branch of a fork is one
+    level in (WP-1545: a 40-stage chain had been 40 levels wide)."""
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins)
+    first = ref.fit(pattern, plan=SHORT)
+    straight = ref.history.summary().splitlines()[1:]
+    assert not any(ch in "".join(straight) for ch in "├└│")
+
+    ref.fit(pattern, plan=SHORT)                 # one branch off the first fit's end
+    ref.checkout(first.node_id)
+    ref.fit(pattern, plan=SHORT)                 # and a second
+    forked = ref.history.summary().splitlines()[1:]
+    branch_starts = [s for s in forked if s.startswith(("├─ ", "└─ "))]
+    assert len(branch_starts) == 2
+    prefixes = [re.match(r"^(.*?)[ *]n\d{4}", s).group(1) for s in forked]
+    assert max(map(len, prefixes)) == 3, "\n".join(forked)
+
+
 def test_restoring_dropped_paths_warns(pattern):
     """A path that no longer exists must not vanish silently."""
     structure, ins = perturbed_models()
@@ -413,9 +520,9 @@ def test_branch_overlay_plot(tmp_path, pattern):
 
     structure, ins = perturbed_models()
     ref = rx.Refinement(structure, ins)
-    ref.fit(pattern, plan=SHORT)
+    result = ref.fit(pattern, plan=SHORT)
     tree = ref.history
-    fork = [n for n in tree.nodes.values() if n.action.name == "cell"][0]
+    fork = tree[result.node_id]                  # the fit's answer, its last stage
 
     # two plausible continuations of the same checkpoint: widen only W, or
     # free the whole TCHZ profile
@@ -484,12 +591,145 @@ def test_stage_node_carries_its_seeds(pattern):
     assert (reloaded.seed, reloaded.strain_seed) == (1e-3, 1000.0)
 
 
-def test_stage_node_without_seeds_renders_unchanged(fitted):
-    """An unseeded stage's api_call keeps its pre-WP-1004 text exactly."""
-    ref, _ = fitted
+def test_a_cherry_pick_replays_zero_le_bail_cycles_as_zero(pattern):
+    """``lebail_cycles=0`` holds the extracted intensities, and a replay that
+    read it as the default 3 would re-extract them: a rule the node never ran
+    (WP-2002, from the second read of its batch on PR #1050, B11.4)."""
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins)
+    ref.fit(pattern, mode="lebail", plan=rx.RefinementPlan(stages=[
+        rx.Stage("held", ["instrument.background.*"], max_iter=10,
+                 lebail_cycles=0)]))
+    picked = ref.history.order[-1]
+    assert ref.history[picked].action.lebail_cycles == 0
+    ref.cherry_pick(picked, pattern)
+    assert ref.history[ref.history.order[-1]].action.lebail_cycles == 0
+
+
+def test_stage_node_without_seeds_renders_unchanged(pattern):
+    """An unseeded stage's api_call keeps its pre-WP-1004 Stage text exactly.
+
+    A declared stage's 2 % windows are run_stage's own default since WP-2222,
+    so its line names no window."""
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins)
+    # the declared stages' rendered call; the closing stage is tests/test_closing_stage.py's
+    ref.fit(pattern, plan=_with_settings(SHORT, closing_window_tol=None))
     node = ref.history[ref.history.order[-1]]
     assert node.action.api_call() == (
         "ref.run_stage(data, rx.Stage('cell', ['phases.*.cell.*'], max_iter=40))")
+
+
+# ------------------------------- the plan settings a stage ran at (WP-2002, B1)
+def _with_settings(plan, **settings):
+    import dataclasses
+
+    return dataclasses.replace(plan, **settings)
+
+
+def test_a_cherry_pick_replays_the_plan_settings_the_stage_ran_at(pattern):
+    """The absent-phase threshold and the correlation guard are ``run_stage``
+    keywords, not ``Stage`` fields, so a node that kept only the ``Stage``
+    replayed a stage run at 5σ, or with the hold off, at the default 3σ."""
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins)
+    # the declared stages' recorded settings; the closing stage is tests/test_closing_stage.py's
+    ref.fit(pattern, plan=_with_settings(SHORT, phase_support_sigma=5.0,
+                                         correlation_guard=0.9, closing_window_tol=None),
+            telemetry=False)
+    picked = ref.history.order[-1]
+    action = ref.history[picked].action
+    assert (action.phase_support_sigma, action.correlation_guard) == (5.0, 0.9)
+    assert action.api_call().endswith(
+        "max_iter=40), correlation_guard=0.9, phase_support_sigma=5.0)")
+    reloaded = rx.NodeAction.model_validate_json(action.model_dump_json())
+    assert (reloaded.phase_support_sigma, reloaded.correlation_guard) == (5.0, 0.9)
+
+    # from a working tree whose last run was at the defaults, so the replay
+    # can only have read its settings off the node
+    ref.run_stage(pattern, rx.Stage("bkg", ["instrument.background.*"],
+                                    max_iter=5), telemetry=False)
+    ref.cherry_pick(picked, pattern)
+    again = ref.history[ref.history.order[-1]].action
+    assert (again.phase_support_sigma, again.correlation_guard) == (5.0, 0.9)
+
+
+def test_the_hold_switched_off_is_recorded_and_rendered():
+    """``None`` is a setting, not an absence: the node says the hold was off
+    and the rendered call switches it off again.  The node's own
+    ``shift_over_esd_tol`` default is a node written before WP-2317, which ran
+    no shift test, so its line names that too."""
+    action = rx.NodeAction(kind="stage", name="cell", turn_on=["phases.*.cell.*"],
+                           phase_support_sigma=None)
+    assert action.api_call() == (
+        "ref.run_stage(data, rx.Stage('cell', ['phases.*.cell.*'], "
+        "max_iter=100), phase_support_sigma=None, shift_over_esd_tol=None)")
+    reloaded = rx.NodeAction.model_validate_json(action.model_dump_json())
+    assert reloaded.phase_support_sigma is None
+
+
+def test_a_node_written_before_the_plan_settings_replays_at_the_defaults(
+        tmp_path, pattern):
+    """A history file from before the fields loads, renders its call as it
+    always did, and cherry-picks at the 3σ and 0.98 it ran under."""
+    import json
+
+    from rietx.history.tree import RefinementTree
+
+    path = tmp_path / "old.jsonl"
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins, history=path)
+    # the declared stages' recorded settings; the closing stage is tests/test_closing_stage.py's
+    ref.fit(pattern, plan=_with_settings(SHORT, phase_support_sigma=5.0,
+                                         correlation_guard=0.9, closing_window_tol=None),
+            telemetry=False)
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record.get("record") == "node":
+            record["node"]["action"].pop("phase_support_sigma")
+            record["node"]["action"].pop("correlation_guard")
+        lines.append(json.dumps(record))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    tree = RefinementTree.load(path)
+    picked = tree.order[-1]
+    action = tree[picked].action
+    assert (action.phase_support_sigma, action.correlation_guard) == (3.0, 0.98)
+    # a node written before the window field ran at the declared 2 %, which
+    # is run_stage's own default since WP-2222
+    assert action.api_call() == (
+        "ref.run_stage(data, rx.Stage('cell', ['phases.*.cell.*'], max_iter=40))")
+
+    old = rx.Refinement.from_node(tree, picked)
+    old.cherry_pick(picked, pattern)
+    again = tree[tree.order[-1]].action
+    assert (again.phase_support_sigma, again.correlation_guard) == (3.0, 0.98)
+
+
+def test_replay_reads_the_report_threshold_off_the_node(pattern, monkeypatch):
+    """``replay`` builds a result whose ``PHASE_UNCONSTRAINED`` is read
+    against a threshold: the one the stage ran at, never the default."""
+    import importlib
+
+    # the module, which ``rietx.refine`` is not: the package exports the
+    # function of that name over it
+    refine_module = importlib.import_module("rietx.refine")
+
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins)
+    ref.fit(pattern, plan=_with_settings(SHORT, phase_support_sigma=5.0),
+            telemetry=False)
+    seen = []
+    build = refine_module._build_result
+
+    def spy(*args, **kw):
+        seen.append(kw.get("phase_support_sigma"))
+        return build(*args, **kw)
+
+    monkeypatch.setattr(refine_module, "_build_result", spy)
+    replay(ref.history, ref.history.order[-1], pattern)
+    assert seen == [5.0]
 
 
 # ------------------------------------------------- user constraints (WP-1070)

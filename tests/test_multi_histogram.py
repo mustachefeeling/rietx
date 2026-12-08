@@ -7,6 +7,7 @@ corrupts one histogram and checks its own Rwp exposes it rather than the pooled
 number masking it.
 """
 
+import dataclasses
 import math
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from rietx import (
     Refinement,
     refine_multi,
 )
-from rietx.model.forward import compile_model
+from rietx.model.forward import compile_model, recorded_window_tol
 from rietx.model.profiles.caglioti import (
     apparent_size_from_size_coefficient,
     microstrain_from_strain_coefficient,
@@ -39,6 +40,7 @@ from rietx.params.multi import (
     size_value_scales,
 )
 from rietx.params.vector import ParameterTable
+from rietx.refine import FROZEN_COMPILE_CHI2_REL
 from rietx.schemas.instrument import BackgroundChebyshev
 from rietx.schemas.structure import Structure
 from rietx.strategy.staged import RefinementPlan, Stage
@@ -168,6 +170,20 @@ def test_every_histograms_ticks_name_their_reflections(two_patterns):
     assert set(first.tick_hkl) == set(second.tick_hkl)
 
 
+def test_each_histograms_view_names_its_own_radiation(two_patterns):
+    """The other half of a second builder (WP-2042): ``for_histogram(h)``
+    copies the top-level fields, so a radiation recorded only there would label
+    histogram 1's figure with histogram 0's λ."""
+    structure, instruments = perturbed_inputs()
+    result = MultiHistogramRefinement(structure, instruments).fit(
+        two_patterns, plan="mccusker_default")
+    assert result.radiation == result.histograms[0].radiation   # mirrors hist 0
+    for h, lam in enumerate((0.41390, 0.71070)):
+        assert result.histograms[h].radiation.wavelengths == [lam]
+        label = result.for_histogram(h).plot().get_axes()[0].get_xlabel()
+        assert label.endswith(rf"$\lambda$ = {lam:g} Å"), (h, label)
+
+
 def test_bad_histogram_shows_in_its_own_rwp(two_patterns):
     # corrupt the second pattern with a large unmodelled impurity peak: the
     # shared model can still fit histogram 0, so a pooled Rwp would understate
@@ -238,7 +254,10 @@ def test_every_row_carries_a_bound_answer_or_says_it_has_none(two_patterns):
     ref = MultiHistogramRefinement(structure, instruments)
     result = ref.fit(two_patterns, plan="mccusker_default")
 
-    named = {p for d in result.diagnostics if d.code == "BOUND_HIT" for p in d.where}
+    # both codes: a row on a floor of 0 is ``FLOOR_HIT`` (WP-1929); here both
+    # histograms' profile.y, held exactly on 0 by the LM driver's active set
+    named = {p for d in result.diagnostics if d.code in ("BOUND_HIT", "FLOOR_HIT")
+             for p in d.where}
     assert {p.path for p in result.parameters if p.at_bound is True} == named
 
     measured = {p.path for p in result.parameters if p.at_bound is not None}
@@ -356,12 +375,13 @@ def test_a_joint_plan_that_reaches_one_histogram_says_which_it_missed(two_patter
     a joint fit reports it the way a single one does.
     """
     structure, instruments = _hump_on_histogram_0()
+    # the declared stages' record; the closing stage is tests/test_closing_stage.py's
     plan = RefinementPlan(stages=[
         Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"],
               max_iter=10),
         Stage("humps", ["instrument.extra_components.*", "instrument.zero"],
               max_iter=5),
-    ])
+    ], closing_window_tol=None)
     result = refine_multi(two_patterns, structure, instruments, plan=plan)
 
     assert [s.unreached_histograms for s in result.stages] == [
@@ -377,7 +397,7 @@ def test_a_joint_plan_that_reaches_one_histogram_says_which_it_missed(two_patter
     assert result.stages[1].unknown_paths == ["instrument.zero"]
     unknown = [d for d in result.diagnostics if d.code == "STAGE_PATH_UNKNOWN"]
     assert [u.where for u in unknown] == [["instrument.zero"]]
-    assert "did you mean 'instrument.zero_shift'" in unknown[0].message
+    assert "Did you mean 'instrument.zero_shift'" in unknown[0].message
 
     # the record round-trips: histogram keys are ints in JSON's string keys
     again = type(result).model_validate_json(result.model_dump_json())
@@ -385,7 +405,7 @@ def test_a_joint_plan_that_reaches_one_histogram_says_which_it_missed(two_patter
         1: ["instrument.extra_components.*"]}
 
 
-def test_rietveld_only():
+def test_a_joint_fit_refuses_lebail():
     structure, instruments = perturbed_inputs()
     ref = MultiHistogramRefinement(structure, instruments)
     dummy = PatternData(two_theta=[1.0, 2.0], intensity=[1.0, 1.0])
@@ -475,6 +495,36 @@ def size_fixture():
     return [p0, p1], [v0, v1]
 
 
+def test_a_joint_result_is_measured_on_a_compile_at_its_answer(size_fixture):
+    """A joint result's curves rebuild from its own parameters (WP-1421).
+
+    The last stage frees ``lor_size``, so the peaks outgrow the windows sized
+    where that stage started.  Measured on that stage's compile, the report
+    read the cut tails as unmatched peaks (WP-1341: 44 and 27); the closing
+    stage hides that, so it is switched off here to leave the case bare.
+    """
+    patterns, _ = size_fixture
+    structure, _ = _width_start(0.41390)
+    instruments = [_width_start(lam)[1] for lam in (0.41390, 0.71070)]
+    ref = MultiHistogramRefinement(structure, instruments)
+    plan = dataclasses.replace(_width_plan("lor_size"), closing_window_tol=None)
+    result = ref.fit(patterns, plan=plan)
+    tol = recorded_window_tol(result.stages[-1].window_area_tol)
+    for h, table in enumerate(ref.mtable.tables):
+        fresh = compile_model(ref.mtable.structures[h], ref.mtable.instruments[h],
+                              patterns[h], mode="rietveld",
+                              moving_paths=set(table.moving_paths),
+                              window_area_tol=tol)
+        np.testing.assert_allclose(result.histograms[h].y_calc,
+                                   fresh.evaluate(table.decode(table.x0())),
+                                   rtol=1e-12, atol=1e-9)
+        assert ref.report(h).unmatched == [], f"hist {h}: cut tails read as peaks"
+    # the gap is tested per pattern and the finding names the worst one
+    stale = [d for d in result.diagnostics if d.code == "FROZEN_COMPILE_STALE"]
+    assert len(stale) == 1 and stale[0].value > FROZEN_COMPILE_CHI2_REL
+    assert "histogram 1" in stale[0].message
+
+
 def test_a_joint_fit_recovers_one_crystallite_at_both_wavelengths(size_fixture):
     """The WP-1131 acceptance: one specimen, one size, two coefficients.
 
@@ -555,8 +605,8 @@ def test_the_two_wavelength_selectors_agree():
 
     Two spellings on purpose — one reads a schema object before anything is
     compiled, the other a ``CompiledModel`` — so the pin is here rather than in
-    a comment, exactly as ``_SIZE_CAP_SCHERRER_K`` is pinned against
-    ``caglioti.SCHERRER_K``.
+    a comment, exactly as the two ``_ZERO_BOUND`` copies are pinned against
+    each other (``tests/test_extra_components.py``).
     """
     for lam in (0.41390, 0.71070, 1.5406):
         ins = Instrument.debye_scherrer(wavelength=lam)
@@ -670,8 +720,8 @@ def test_the_gaussian_size_variance_is_normalised_as_lambda_squared():
 def test_a_seed_lands_on_one_number_in_the_shared_column():
     """A scaled entry is seeded in *column* units, so the histograms agree.
 
-    ``Stage.seed`` lifts a softplus coefficient off the exact-zero floor before
-    solving.  Seeded as a physical value it would put the two histograms at
+    ``Stage.seed`` lifts a coefficient off its zero floor before solving.
+    Seeded as a physical value it would put the two histograms at
     different internal coordinates for one shared column, and
     ``_rebuild_columns``'s "identical values from each histogram" would silently
     stop holding — the last write would win and the reference histogram would
@@ -682,7 +732,7 @@ def test_a_seed_lands_on_one_number_in_the_shared_column():
                    for lam in (0.41390, 0.71070)]
     mt = MultiParameterTable(structure, instruments)
     mt.set_vary(["phases.*.lor_size"], True)
-    mt.seed_softplus(["phases.0.lor_size"], 1e-3)
+    mt.seed_floored(["phases.0.lor_size"], 1e-3)
 
     values = mt.decode(mt.x0())
     # each histogram's own physical value is the seed times its own factor …
@@ -694,6 +744,33 @@ def test_a_seed_lands_on_one_number_in_the_shared_column():
         values[h]["phases.0.lor_size"], lam)
         for h, lam in enumerate((0.41390, 0.71070))]
     assert sizes[0] == pytest.approx(sizes[1], rel=1e-9)
+
+
+def test_a_seed_one_histogram_cannot_hold_is_written_in_none():
+    """A shared column is seeded in every histogram or in none.
+
+    A caller may share an instrument row across mounts (``SharingMap.shared``),
+    and each instrument declares its own box.  Here the seed fits under the
+    first instrument's ``max`` and not the second's.  Written in the first
+    alone, the two tables disagreed about one column and ``x0`` took the last
+    write, 0, while the seed was reported as made.
+    """
+    instruments = [Instrument.debye_scherrer(wavelength=lam)
+                   for lam in (0.41390, 0.71070)]
+    for ins in instruments:     # Y's own box has no floor since WP-2002
+        ins.profile.y.min = 0.0
+    instruments[0].profile.y.max = 1.5e-3
+    instruments[1].profile.y.max = 5e-4
+    mt = MultiParameterTable(make_lab6(), instruments,
+                             sharing=SharingMap(shared=["instrument.profile.y"]))
+    mt.set_vary(["instrument.profile.y"], True)
+
+    assert mt.seed_floored(["instrument.profile.y"], 1e-3) == []
+    values = mt.decode(mt.x0())
+    assert [values[h]["instrument.profile.y"] for h in (0, 1)] == [0.0, 0.0]
+    assert mt.seed_floored(["instrument.profile.y"], 4e-4) == ["instrument.profile.y"]
+    values = mt.decode(mt.x0())
+    assert [values[h]["instrument.profile.y"] for h in (0, 1)] == [4e-4, 4e-4]
 
 
 def test_a_scaled_column_is_the_jacobian_the_residual_actually_has():
@@ -793,7 +870,8 @@ def test_a_joint_fit_reports_its_microstructure(size_fixture):
 # ----------------------------------------------------------------------
 # review of #385 (2026-09-22): the joint runner (multi.py:301-318, per that
 # review) has the single-histogram stage runner's shape line for line and had
-# no clamp_cell_runaway at all -- extended in rietx.multi._clamp_cell_runaway_multi.
+# no cell-runaway check at all -- extended in rietx.multi, now as
+# _reset_cell_runaway_multi (WP-2002, B8: put back at the stage start and held).
 # ----------------------------------------------------------------------
 def _degenerate_pair_structure(decoy_scale: float) -> Structure:
     """The single-histogram degenerate-pair construction
@@ -823,15 +901,14 @@ def _degenerate_pair_instruments() -> list[Instrument]:
     return out
 
 
-def test_the_joint_clamp_fires_on_a_shared_degenerate_cell():
+def test_the_joint_reset_fires_on_a_shared_degenerate_cell():
     """Unit-level, at the level ``test_cell_runaway_safety.py`` tests the
     single-histogram function: escape the shared cell directly on both
     histograms' own tables -- exactly what ``mtable.commit(outcome.theta)``
     after a runaway joint TRF step leaves behind -- rather than driving a
     real solve there, which needs ~20 unwindowed iterations on purpose
     (the single-histogram fixture's own docstring)."""
-    from rietx.multi import _clamp_cell_runaway_multi
-    from rietx.params.vector import CELL_SAFETY_ANGLE_DEG, CELL_SAFETY_FRACTION, cell_window
+    from rietx.multi import _reset_cell_runaway_multi
     from rietx.refine import _cell_runaway_diagnostic
 
     structure = _degenerate_pair_structure(5e-4)
@@ -843,30 +920,30 @@ def test_the_joint_clamp_fires_on_a_shared_degenerate_cell():
     for table in mtable.tables:
         table.entries[table._paths["phases.0.cell.a"]].value = escaped
 
-    clamped = _clamp_cell_runaway_multi(mtable, start_values)
-    assert len(clamped) == 1, clamped  # shared -> named once, not once per histogram
-    path, old, new = clamped[0]
+    found = _reset_cell_runaway_multi(mtable, start_values)
+    assert len(found) == 1, found  # shared -> named once, not once per histogram
+    path, old, new = found[0]
     assert path == "phases.0.cell.a"   # bare: shared, never hist.h.-scoped
     assert old == pytest.approx(escaped)
-    lo, hi = cell_window("a", start_values[0][path], -math.inf, math.inf,
-                         fraction=CELL_SAFETY_FRACTION,
-                         angle_deg=CELL_SAFETY_ANGLE_DEG)
-    assert new == pytest.approx(hi)
+    assert new == start_values[0][path] == start_values[1][path]
 
-    # both histograms' own entries were actually clamped, not just the report
+    # both histograms' own entries were actually put back, not just the report
     for table in mtable.tables:
-        assert table.entries[table._paths["phases.0.cell.a"]].value == pytest.approx(hi)
+        assert table.entries[table._paths["phases.0.cell.a"]].value == new
+    # the other phase's shared cell never escaped and is left where it was
+    for table in mtable.tables:
+        assert table.entries[table._paths["phases.1.cell.a"]].value == TRUE_A
 
-    diag = _cell_runaway_diagnostic(clamped)
+    diag = _cell_runaway_diagnostic(found)
     assert diag is not None
     assert diag.where == ["phases.0.cell.a"]
     assert diag.code == "CELL_RUNAWAY"
 
 
 def test_a_shared_cell_inside_the_window_is_left_alone_jointly():
-    """The bit-identity companion: nothing to clamp in either histogram is
+    """The bit-identity companion: nothing escaped in either histogram is
     nothing changed in either."""
-    from rietx.multi import _clamp_cell_runaway_multi
+    from rietx.multi import _reset_cell_runaway_multi
 
     structure = _degenerate_pair_structure(5e-4)
     mtable = MultiParameterTable(structure, _degenerate_pair_instruments())
@@ -876,7 +953,9 @@ def test_a_shared_cell_inside_the_window_is_left_alone_jointly():
     for table in mtable.tables:
         table.entries[table._paths["phases.0.cell.a"]].value = TRUE_A * 1.001
 
-    assert _clamp_cell_runaway_multi(mtable, start_values) == []
+    assert _reset_cell_runaway_multi(mtable, start_values) == []
+    for table in mtable.tables:
+        assert table.entries[table._paths["phases.0.cell.a"]].value == TRUE_A * 1.001
 
 
 @pytest.fixture(scope="module")
@@ -907,57 +986,139 @@ def test_the_joint_runner_does_not_crash_on_the_trigger_construction(
     assert result.status in ("converged", "max_iter")
 
 
-def test_the_joint_runner_reports_and_clamps_the_runaway(degenerate_pair_multi_fit):
+def test_the_joint_trigger_construction_no_longer_walks_in_physical_units(
+        degenerate_pair_multi_fit):
+    """The joint walk needed softplus scales too (WP-1938).
+
+    Measured on this fixture (macOS arm64, ``[dev]``): with softplus scales
+    ``CELL_RUNAWAY`` fired under TRF and LM alike.  In their own units the
+    decoy's scale stops on 0.0 under LM, where its cell column is exactly
+    zero and the cell does not move, and its cell moves 1.4 % under TRF.  The
+    two tests below reach the firing path by an injected escape.
+    """
+    from rietx.params.vector import CELL_SAFETY_FRACTION
+
     ref, result, _ = degenerate_pair_multi_fit
+    assert not any(d.code == "CELL_RUNAWAY" for d in result.diagnostics)
+    for phase in ref.fitted_structures[0].phases:
+        a = phase.cell.a.value
+        assert abs(a / TRUE_A - 1.0) < CELL_SAFETY_FRACTION, f"{phase.name}: a = {a}"
+
+
+#: scale and cell freed together, then a stage forcing the next compile: the
+#: shape of the degenerate-pair plan, for the injected escapes below
+_JOINT_BOTH = Stage("both", ["phases.*.scale", "phases.*.cell.*"], max_iter=20)
+_JOINT_ZERO = Stage("zero", ["instrument.zero_shift"], max_iter=20)
+
+
+def test_the_joint_runner_reports_and_resets_the_runaway(monkeypatch):
+    """WP-2002, B8, on the joint runner: the escaped shared cell goes back to
+    its stage start, is held while ``both`` solves again, the record names it,
+    and ``zero`` frees it again."""
+    from tests.test_cell_runaway_safety import CUBIC_TWIN, ESCAPED
+
+    log: list = []
+    ref, result, _ = _joint_cubic_pair_fit(
+        monkeypatch, [_JOINT_BOTH], {0: "escape"}, full=True, log=log)
     fired = [d for d in result.diagnostics if d.code == "CELL_RUNAWAY"]
-    assert len(fired) >= 1, [d.code for d in result.diagnostics]
+    assert [d.where for d in fired] == [[ESCAPED]], [d.code for d in result.diagnostics]
+    assert "held while the stage solved again" in fired[0].message
+    assert [s for s, _ in log] == ["both", "both"]
+    assert ESCAPED in log[0][1] and ESCAPED not in log[1][1]
+    [stage] = result.stages
+    assert stage.cell_reset == [ESCAPED]
+    assert ESCAPED not in stage.freed and ESCAPED not in stage.held
+    # every histogram's own structure copy holds the stage-start cell exactly
+    for structure in ref.fitted_structures:
+        assert structure.phases[1].cell.a.value == pytest.approx(
+            TRUE_A * CUBIC_TWIN, rel=1e-14)
+
+    log = []
+    ref, result, _ = _joint_cubic_pair_fit(
+        monkeypatch, [_JOINT_BOTH, _JOINT_ZERO], {0: "escape"}, full=True, log=log)
+    assert [s.cell_reset for s in result.stages] == [[ESCAPED], []]
+    assert [s for s, _ in log] == ["both", "both", "zero"]
+    assert ESCAPED in log[2][1]                     # the hold is lifted
     for phase in ref.fitted_structures[0].phases:
         a = phase.cell.a.value
         assert 1.0 < a < 100.0, f"{phase.name}: a = {a:.6g} Å ran away"
-    # every histogram's own structure copy carries the same clamped cell
-    assert ref.fitted_structures[1].phases[0].cell.a.value == pytest.approx(
-        ref.fitted_structures[0].phases[0].cell.a.value, rel=1e-9)
+    # every histogram's own structure copy carries the same cell
+    assert ref.fitted_structures[1].phases[1].cell.a.value == pytest.approx(
+        ref.fitted_structures[0].phases[1].cell.a.value, rel=1e-9)
 
 
 def test_the_joint_runners_reported_parameters_agree_with_its_statistics(
-        degenerate_pair_multi_fit):
-    """The finding-1 regression, replayed at the joint level: a firing clamp
+        monkeypatch):
+    """The finding-1 regression, replayed at the joint level: a firing reset
     must leave ``result.parameter(...)``/``fitted_structures`` and
     ``result.histograms[h].y_calc``/``statistics`` agreeing about the *same*
-    cell -- never the reported parameter at the clamped value while the
-    curve and Rwp were built from the pre-clamp (escaped) one."""
-    ref, result, data = degenerate_pair_multi_fit
-    assert any(d.code == "CELL_RUNAWAY" for d in result.diagnostics)
-    a = result.parameter("phases.0.cell.a").value
-    assert a == pytest.approx(ref.fitted_structures[0].phases[0].cell.a.value)
+    cell -- never the reported parameter at the restored value while the
+    curve and Rwp were built from the escaped one.
+
+    A reset after the stage's first solve buys a second solve, whose θ is
+    fresh.  So the second solve escapes too, on phase 0's shared ``a``: that
+    reset has no solve after it, the branch whose θ reaches
+    ``_build_result`` directly.  The reset moves the cell 30 % inside that
+    stage, past every reflection window the stage froze, so the curve cannot
+    tell the escaped cell from the restored one.  So the test is the single
+    runner's: the θ ``_build_result`` receives must decode to what each
+    histogram's table holds.  Made to fail on purpose once: without the
+    joint runner's ``dataclasses.replace(second, theta=self.mtable.x0())``
+    after that reset, θ decodes to phase 0's escaped 5.4036 Å."""
+    from tests.test_cell_runaway_safety import CUBIC_TWIN, ESCAPED
+
+    captured = {}
+    real_build_result = MultiHistogramRefinement._build_result
+
+    def spy(self, models, outcome, *args, **kwargs):
+        captured["decoded"] = [t.decode(th) for t, th in
+                               zip(self.mtable.tables, self.mtable.split(outcome.theta))]
+        captured["entries"] = [{e.path: e.value for e in t.entries}
+                               for t in self.mtable.tables]
+        return real_build_result(self, models, outcome, *args, **kwargs)
+
+    monkeypatch.setattr(MultiHistogramRefinement, "_build_result", spy)
+    late = "phases.0.cell.a"
+    ref, result, _ = _joint_cubic_pair_fit(
+        monkeypatch, [_JOINT_BOTH], {0: "escape", 1: f"escape:{late}"}, full=True)
+    [diag] = [d for d in result.diagnostics if d.code == "CELL_RUNAWAY"]
+    assert diag.where == [ESCAPED, late]
+    assert "after the stage's second solve" in diag.message
+    assert result.stages[0].cell_reset == [ESCAPED, late]
+    row = result.parameter(late)
+    assert row.vary is True and row.stderr is None
+    a = row.value
+    assert a == pytest.approx(TRUE_A, rel=1e-14)
     for h in range(len(result.histograms)):
-        structure_h = ref.fitted_structures[h]
-        assert structure_h.phases[0].cell.a.value == pytest.approx(a, rel=1e-9)
-        model = compile_model(structure_h, ref.fitted_instruments[h], data[h],
-                              mode="rietveld")
-        table = ParameterTable(structure_h, ref.fitted_instruments[h])
-        y_calc = model.evaluate(table.decode(table.x0()))
-        assert np.asarray(result.histograms[h].y_calc) == pytest.approx(
-            y_calc, abs=1.0), (
-            f"histogram {h}: reported y_calc disagrees with a recompute at "
-            "the reported parameters -- the joint runner's theta was not "
-            "re-derived after the clamp fired")
+        assert ref.fitted_structures[h].phases[0].cell.a.value == pytest.approx(
+            a, rel=1e-9)
+        assert ref.fitted_structures[h].phases[1].cell.a.value == pytest.approx(
+            TRUE_A * CUBIC_TWIN, rel=1e-14)
+        decoded, entries = captured["decoded"][h], captured["entries"][h]
+        for path, value in entries.items():
+            assert decoded[path] == pytest.approx(value, abs=1e-9), (
+                f"histogram {h}: {path} decodes to {decoded[path]!r} against "
+                f"the table's {value!r} -- the joint runner's theta was not "
+                "re-derived after the reset fired")
 
 
-def _joint_cubic_pair_fit(monkeypatch, stages, script):
+def _joint_cubic_pair_fit(monkeypatch, stages, script, *, full=False, log=None):
     """``MultiHistogramRefinement`` on the single-histogram file's
     ``_cubic_pair`` at two wavelengths, the joint solve's answer for the
     shared ``phases.1.cell.a`` replaced on the solves ``script`` names (by
-    call index, one solve a stage): ``"escape"`` puts it at ``ESCAPE`` times
-    what the solve found, ``"back"`` returns it to that found value.
+    call index): ``"escape"`` puts it at ``ESCAPE`` times what the solve
+    found, ``"back"`` returns it to that found value, and ``"escape:<path>"``
+    escapes another shared path.  A stage takes one solve, and one more for
+    each escape the reset holds, which is every escape outside a stage's
+    second solve.  ``log`` collects ``(stage, free paths)`` per solve.
 
     Injected rather than found, for the reason
     ``test_cell_runaway_safety.lebail_pair_fits`` gives (review of #385 round
     4): the degenerate pair's joint walk stops where the machine stops it, and
     on two of the five Linux CI jobs its phase 1 left ``parameters`` through
-    WP-1301's hold.  Both holds are patched off here, since a cell pulled back
-    to a window edge 15 % from its data is a phase the data cannot see and
-    would be held deterministically, and the rule under test is the clamp's."""
+    WP-1301's hold.  Both holds are patched off here, since a phase measured
+    at an escaped answer could be called unseen and held by the collapse
+    instead, and the rule under test is the reset's."""
     import dataclasses
 
     from rietx import multi as multi_module
@@ -969,31 +1130,41 @@ def _joint_cubic_pair_fit(monkeypatch, stages, script):
     )
 
     real = multi_module.run_multi_least_squares
+    solved: list = log if log is not None else []
     calls: list[int] = []
     found: dict[str, float] = {}
+    # the extra solves the reset buys: one per escape on a stage's first solve
+    extra: list[str] = []
 
     def solve(models, mtable, **kwargs):
+        stage = kwargs.get("stage")
+        first = all(s != stage for s, _ in solved)
+        solved.append((stage, list(mtable.free_paths)))
         outcome = real(models, mtable, **kwargs)
         action = script.get(len(calls))
         calls.append(len(calls))
         if action is None:
             return outcome
+        if action.startswith("escape") and first:
+            extra.append(stage)
+        action, _, path = action.partition(":")
+        path = path or ESCAPED
         mtable.commit(outcome.theta)
         # a shared cell is a separate Entry in every histogram's own table
         for table in mtable.tables:
-            entry = table.entries[table._paths[ESCAPED]]
+            entry = table.entries[table._paths[path]]
             if action == "escape":
-                found["solved"] = entry.value
+                found[path] = entry.value
                 entry.value = ESCAPE * entry.value
             else:
-                entry.value = found["solved"]
+                entry.value = found[path]
             table.refresh_ties()
         mtable._rebuild_columns()
         return dataclasses.replace(outcome, theta=mtable.x0())
 
     monkeypatch.setattr(multi_module, "run_multi_least_squares", solve)
     monkeypatch.setattr(multi_module, "_hold_unsupported_phases_multi",
-                        lambda *a, **k: [])
+                        lambda models, *a, **k: ([], [set() for _ in models]))
     monkeypatch.setattr(multi_module, "_rehold_multi", lambda *a, **k: ([], []))
     instruments = []
     for lam in (0.41390, 0.71070):
@@ -1002,44 +1173,57 @@ def _joint_cubic_pair_fit(monkeypatch, stages, script):
         instruments.append(ins)
     data = [_cubic_pair_pattern(lam, seed) for lam, seed in ((0.41390, 11),
                                                              (0.71070, 12))]
-    result = MultiHistogramRefinement(_cubic_pair(), instruments).fit(
-        data, plan=RefinementPlan(stages=stages))
-    assert len(calls) == len(stages), calls   # one solve a stage: nothing held
-    return result
+    ref = MultiHistogramRefinement(_cubic_pair(), instruments)
+    # the declared stages' reset; the closing stage is tests/test_closing_stage.py's
+    result = ref.fit(data, plan=RefinementPlan(stages=stages, closing_window_tol=None))
+    assert len(calls) == len(stages) + len(extra), solved
+    OUT.mkdir(exist_ok=True)
+    name = "_".join(s.name for s in stages)
+    for h in range(len(data)):
+        result.for_histogram(h).plot(OUT / f"joint_injected_escape_{name}_h{h}.png")
+    return (ref, result, data) if full else result
 
 
 def test_the_joint_runner_withholds_an_esd_by_the_single_histogram_rule(
         monkeypatch):
     """Review of #385 round 3, item 3: the joint runner withholds on the rule
-    ``refine._build_result`` uses — the answer-producing stage's clamp, and
-    every path tied to a clamped one.
+    ``refine._build_result`` uses — the answer-producing stage's reset, and
+    every path tied to a reset one.
 
-    "end": ``cell`` is the answer stage and its clamp pulls the shared
-    ``phases.1.cell.a`` back to the window edge, so phase 1's ``a``/``b``/``c``
-    are withheld and phase 0's keep theirs.  "early": the clamp fires in
-    ``cell``, ``zero`` returns the cell inside the window and ``bkg`` refines
-    it from there, so every cell row reports an esd."""
-    from rietx.params.vector import CELL_SAFETY_ANGLE_DEG, CELL_SAFETY_FRACTION, cell_window
+    "end": ``cell`` is the answer stage and its reset puts the shared
+    ``phases.1.cell.a`` back and holds it, so the row leaves ``parameters``,
+    phase 1's tied ``b``/``c`` leave with it (WP-1999: no column moves them),
+    and phase 0's keep theirs.  "early": the reset fires in ``cell``, ``zero`` returns the
+    cell to the value ``cell``'s solve found and ``bkg`` refines it from
+    there, so every cell row reports an esd."""
     from tests.test_cell_runaway_safety import CUBIC_TWIN, ESCAPED
 
     cell = Stage("cell", ["phases.*.cell.*"])
     zero = Stage("zero", ["instrument.zero_shift"])
     bkg = Stage("bkg", ["instrument.background.*"])
 
-    end = _joint_cubic_pair_fit(monkeypatch, [zero, cell], {1: "escape"})
+    ref, end, _ = _joint_cubic_pair_fit(monkeypatch, [zero, cell], {1: "escape"},
+                                        full=True)
     fired = [d for d in end.diagnostics if d.code == "CELL_RUNAWAY"]
     assert len(fired) == 1 and fired[0].where == [ESCAPED]
-    _, edge = cell_window("a", TRUE_A * CUBIC_TWIN, -math.inf, math.inf,
-                          fraction=CELL_SAFETY_FRACTION,
-                          angle_deg=CELL_SAFETY_ANGLE_DEG)
+    with pytest.raises(KeyError):
+        end.parameter(ESCAPED)                  # held, so not a refined row
+    for n in "bc":
+        with pytest.raises(KeyError):
+            end.parameter(f"phases.1.cell.{n}")
+    # no row reports the value the reset held, so it is read off each
+    # histogram's working model, as the single-histogram test reads it
+    for structure in ref.fitted_structures:
+        held = structure.phases[1].cell
+        for n in "abc":
+            assert getattr(held, n).value == pytest.approx(
+                TRUE_A * CUBIC_TWIN, rel=1e-14), n
     for n in "abc":
-        row = end.parameter(f"phases.1.cell.{n}")
-        assert row.value == pytest.approx(edge), n
-        assert row.stderr is None, n
         assert end.parameter(f"phases.0.cell.{n}").stderr is not None, n
 
+    # call 1 is ``cell``'s second solve, the one the reset buys
     early = _joint_cubic_pair_fit(monkeypatch, [cell, zero, bkg],
-                                  {0: "escape", 1: "back"})
+                                  {0: "escape", 2: "back"})
     fired = [d for d in early.diagnostics if d.code == "CELL_RUNAWAY"]
     assert len(fired) == 1 and fired[0].where == [ESCAPED]
     for phase in (0, 1):
@@ -1048,3 +1232,133 @@ def test_the_joint_runner_withholds_an_esd_by_the_single_histogram_rule(
             assert row.stderr is not None, f"early: {row.path}"
         assert rows[1].stderr == pytest.approx(rows[0].stderr)
         assert rows[2].stderr == pytest.approx(rows[0].stderr)
+
+
+# --- WP-2102: a joint fit takes every form of plan a single fit takes --------
+
+def _cheap_joint_plan() -> RefinementPlan:
+    return RefinementPlan(stages=[
+        Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"],
+              max_iter=8),
+        Stage("cell", ["phases.*.cell.*", "instrument.zero_shift"], max_iter=8),
+        Stage("width", ["instrument.profile.w"], max_iter=8),
+    ])
+
+
+def _joint_answer(result) -> tuple:
+    """Every number a joint fit answers with, for a bit-identity comparison."""
+    return (result.status,
+            [(p.path, p.value, p.stderr) for p in result.parameters],
+            result.statistics.rwp,
+            [s.name for s in result.stages],
+            [h.statistics.rwp for h in result.histograms],
+            [tuple(result.for_histogram(h).y_calc)
+             for h in range(len(result.histograms))])
+
+
+@pytest.fixture(scope="module")
+def plan_and_spec_fits(two_patterns):
+    """One joint fit driven by a plan, one by the ``PlanSpec`` mirroring it."""
+    from rietx.schemas.plan import PlanSpec
+
+    plan = _cheap_joint_plan()
+    spec = PlanSpec.from_plan(plan)
+    fits = {}
+    for key, given in (("plan", plan), ("spec", spec)):
+        structure, instruments = perturbed_inputs()
+        ref = MultiHistogramRefinement(structure, instruments)
+        fits[key] = (ref, ref.fit(two_patterns, plan=given, telemetry=False))
+    OUT.mkdir(exist_ok=True)
+    for h in range(2):
+        fits["spec"][1].for_histogram(h).plot(OUT / f"multihist_planspec_h{h}.png")
+    return plan, spec, fits
+
+
+def test_a_joint_fit_driven_by_a_spec_answers_as_its_plan_does(plan_and_spec_fits):
+    """``refine_multi(plan=PlanSpec(...))`` raised ``AttributeError`` until
+    the joint fit crossed the mirror at ``resolve_plan`` (WP-2102).  The spec
+    and the plan it was built from drive one fit, so every number agrees to
+    the bit."""
+    _, _, fits = plan_and_spec_fits
+    by_plan, by_spec = fits["plan"][1], fits["spec"][1]
+    assert by_plan.status == "converged"
+    assert _joint_answer(by_spec) == _joint_answer(by_plan)
+
+
+def test_refine_multi_takes_a_spec(two_patterns, plan_and_spec_fits):
+    """The functional wrapper is the entry the WP was filed on."""
+    _, spec, fits = plan_and_spec_fits
+    structure, instruments = perturbed_inputs()
+    result = refine_multi(two_patterns, structure, instruments, plan=spec,
+                          telemetry=False)
+    OUT.mkdir(exist_ok=True)
+    for h in range(2):
+        result.for_histogram(h).plot(OUT / f"multihist_refine_multi_spec_h{h}.png")
+    assert _joint_answer(result) == _joint_answer(fits["plan"][1])
+
+
+def test_a_joint_fit_refuses_an_unknown_preset_by_name():
+    structure, instruments = perturbed_inputs()
+    ref = MultiHistogramRefinement(structure, instruments)
+    dummy = PatternData(two_theta=[10.0, 11.0], intensity=[1.0, 1.0])
+    with pytest.raises(ValueError, match="unknown plan preset 'no_such_plan'"):
+        ref.fit([dummy, dummy], plan="no_such_plan")
+
+
+def _capture_report_plan(monkeypatch) -> list:
+    """Record the ``plan`` every report hands ``build_report``."""
+    import rietx.report as report_module
+
+    seen = []
+    real = report_module.build_report
+
+    def spy(*args, **kw):
+        seen.append(kw.get("plan"))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(report_module, "build_report", spy)
+    return seen
+
+
+def test_a_joint_report_hands_on_a_plan_whatever_it_was_given(
+        plan_and_spec_fits, monkeypatch):
+    """The mirror is crossed in ``report`` too, never left to ``build_report``
+    to read by shape (WP-1110's rule).  A spec, the plan and a preset name
+    each arrive as a ``RefinementPlan``, and the spec reports as its plan."""
+    plan, spec, fits = plan_and_spec_fits
+    ref = fits["plan"][0]
+    seen = _capture_report_plan(monkeypatch)
+    by_plan = ref.report(0, plan=plan)
+    by_spec = ref.report(0, plan=spec)
+    ref.report(1, plan="mccusker_default")
+    assert all(isinstance(p, RefinementPlan) for p in seen), seen
+    assert by_spec.model_dump(mode="json") == by_plan.model_dump(mode="json")
+
+
+def test_a_single_report_reads_a_preset_name_for_the_results_mode(
+        two_patterns, monkeypatch):
+    """``Refinement.report`` reads a preset name as the fit that made the
+    result read it, through ``resolve_plan``'s mode substitution
+    (WP-2102).  A Le Bail fit given ``"mccusker_default"`` ran
+    ``profile_only``, so its report under either name is one report.  Read
+    by hand, the name's scale stage vetoed a scale suggestion as "already
+    refined by the staged plan" on a fit where the scale is force-fixed."""
+    from rietx.strategy.staged import PLAN_PRESETS
+
+    structure, instruments = perturbed_inputs()
+    ref = Refinement(structure, instruments[0], history=False)
+    result = ref.fit(two_patterns[0], mode="lebail", plan=RefinementPlan(stages=[
+        Stage("bkg", ["instrument.background.*"], max_iter=8),
+        Stage("cell", ["phases.*.cell.*", "instrument.zero_shift"], max_iter=8),
+        Stage("width", ["instrument.profile.w"], max_iter=8),
+    ]), telemetry=False)
+    OUT.mkdir(exist_ok=True)
+    result.plot(OUT / "single_lebail_report_plan.png")
+    seen = _capture_report_plan(monkeypatch)
+    by_name = ref.report(plan="mccusker_default")
+    by_substitute = ref.report(plan="profile_only")
+    expected = PLAN_PRESETS["profile_only"]()
+    assert [(s.name, s.turn_on) for s in seen[0].stages] == [
+        (s.name, s.turn_on) for s in expected.stages]
+    assert (by_name.model_dump(mode="json")
+            == by_substitute.model_dump(mode="json"))

@@ -16,8 +16,11 @@ import datetime
 import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -167,6 +170,22 @@ def test_heading_entries_count_as_entries(repo: Path) -> None:
     )
     commit_wp(repo, "9007", "2026-08-03")
     assert hook.wp_file_state(repo, "9007")[2] == "2026-08-03"
+    assert hook.handover_findings(repo) == []
+
+
+def test_the_window_is_days_so_a_busy_day_cannot_hide_a_miss(repo: Path) -> None:
+    """The scan read the last 50 commits until 2026-10-10, when main took 88 in
+    one day and two WPs a day behind sat 99 and 101 commits back, unflagged.
+    The window now ends at HEAD's date and reaches back ``WINDOW_DAYS``."""
+    write_wp(repo, "9009", "🔄 2026-08-01 — in flight", ["2026-08-01"])
+    commit_wp(repo, "9009", "2026-08-02", code=True)
+    for i in range(60):
+        _git(repo, "commit", "-q", "--allow-empty", "-m", f"other work {i}",
+             date="2026-08-03")
+    (finding,) = hook.handover_findings(repo)
+    assert (finding.wp, finding.basis) == ("9009", "date")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "a fortnight on",
+         date="2026-08-20")
     assert hook.handover_findings(repo) == []
 
 
@@ -383,6 +402,39 @@ def test_venv_pointer_resolution(repo: Path, tmp_path: Path) -> None:
     assert hook.venv_flag(repo) is None
 
 
+def _fake_python(venv: Path, cpu: int | None) -> None:
+    """A stand-in interpreter: a 64-bit Mach-O header naming *cpu*, or a fat one."""
+    (venv / "bin").mkdir(parents=True, exist_ok=True)
+    head = (b"\xca\xfe\xba\xbe\x00\x00\x00\x02" if cpu is None
+            else b"\xcf\xfa\xed\xfe" + cpu.to_bytes(4, "little"))
+    (venv / "bin" / "python").write_bytes(head + bytes(24))
+
+
+def test_a_translated_venv_is_flagged_with_a_native_fix(tmp_path: Path) -> None:
+    """A Rosetta venv imports the right tree and passes every test, only slower
+    and down another evaluation path (WP-1940's probe interpreter, 2026-10-11),
+    so the pointer check cannot see it and the header check must."""
+    venv = tmp_path / ".venv"
+    _fake_python(venv, 0x01000007)  # CPU_TYPE_X86_64
+    assert hook.macho_arch(venv / "bin" / "python") == "x86_64"
+    flag = hook.arch_flag(venv, "arm64")
+    assert "x86_64" in flag and "uv venv --clear --python" in flag
+    assert hook.arch_flag(venv, "x86_64") is None  # native on an Intel Mac
+    _fake_python(venv, 0x0100000C)  # CPU_TYPE_ARM64
+    assert hook.arch_flag(venv, "arm64") is None
+    _fake_python(venv, None)  # universal: runs natively on either machine
+    assert hook.macho_arch(venv / "bin" / "python") is None
+    assert hook.arch_flag(venv, "arm64") is None
+    assert hook.arch_flag(tmp_path / "absent", "arm64") is None
+
+
+def test_the_venv_request_names_the_architecture_only_where_it_must() -> None:
+    expected = "cpython-3.12-macos-aarch64-none" if sys.platform == "darwin" else "3.12"
+    assert hook.python_request("arm64") == expected
+    assert hook.python_request("x86_64") == "3.12"
+    assert hook.python_request(hook.HOST_ARCH) in hook.VENV_FIX
+
+
 # --------------------------------------------------------------------------- #
 # The parser against the REAL corpus.
 #
@@ -539,11 +591,13 @@ def test_nudge_is_silent_once_the_command_has_run(
     cmd = "wp-" + "handover"
     for name, body in (
         ("skill.jsonl", '{"name":"Skill","input":{"skill": "%s"}}\n' % cmd),
+        ("scoped.jsonl",
+         '{"name":"Skill","input":{"skill":".claude/worktrees/t:%s"}}\n' % cmd),
         ("typed.jsonl", f"<command-{'name'}>/{cmd}</command-name>\n"),
     ):
         assert owed.nudge(_stop(wt, _transcript(tmp_path, name, body))) is None
     # merely reading or naming the command is not running it
-    named = '{"name":"Bash","input":{"command":"cat .claude/commands/wp-handover.md"}}\n'
+    named = '{"name":"Bash","input":{"command":"cat .claude/skills/wp-handover/SKILL.md"}}\n'
     assert owed.nudge(_stop(wt, _transcript(tmp_path, "named.jsonl", named))) is not None
 
 
@@ -954,6 +1008,131 @@ def test_a_dormant_row_says_dormant_rather_than_held_by_no_session(
 
 
 # --------------------------------------------------------------------------- #
+# The ghostshift half (WP-2077): a runner works in an ``agent-<id>`` tree whose
+# only process is the shift lead's, in the main checkout, so the process scan
+# reads its tree as dormant.  The shift's claim, a ref on origin, says otherwise.
+# --------------------------------------------------------------------------- #
+
+
+def _out(cwd: Path, *args: str, stdin: str | None = None) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.email=wp@test", "-c", "user.name=wp", *args],
+        cwd=cwd, input=stdin, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _ghost_claim(repo: Path, item: str, taken: float, pr: int | None = None) -> None:
+    """Push a claim shaped as ghostshift's ``claim.py`` writes one."""
+    record = {"owner": "laptop-ab12-c0ffee", "item": item, "taken": taken, "pr": pr,
+              "at": "2026-11-02T00:00:00+00:00"}
+    empty = _out(repo, "mktree", stdin="")
+    sha = _out(repo, "commit-tree", empty, stdin=json.dumps(record))
+    _out(repo, "push", "-q", "origin", f"{sha}:{claim.GHOST_NS}/{item}")
+
+
+@pytest.fixture
+def ghost_origin(two_trees: tuple[Path, Path, Path], tmp_path: Path):
+    """The two-tree checkout plus a runner's tree and a bare origin to hold claims."""
+    main, _outer, _inner = two_trees
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    _git(main, "remote", "add", "origin", str(origin))
+    runner = main / ".claude" / "worktrees" / "agent-a1b2c3"
+    _git(main, "worktree", "add", "-q", "-b", "wp9103-runner", str(runner))
+    return main, runner
+
+
+def test_a_ghostshift_claim_is_read_off_origin(ghost_origin) -> None:
+    main, _runner = ghost_origin
+    _ghost_claim(main, "wp-9103", 1_000.0, pr=77)
+    _ghost_claim(main, "issue-55", 1_000.0)
+    assert claim.read_ghost_claims(main) == []  # nothing until fetched
+    assert claim.fetch_ghost_claims(main)
+    claims = {c.item: c for c in claim.read_ghost_claims(main)}
+    assert claims["wp-9103"] == claim.GhostClaim(
+        "wp-9103", "9103", "laptop-ab12-c0ffee", 1_000.0, 77)
+    assert claims["issue-55"].wp is None  # not a WP, so no WP row
+    # A record this cannot read is skipped: the create hook calls this, and a
+    # raise there would refuse every WP tree.
+    empty = _out(main, "mktree", stdin="")
+    for item, body in (("wp-9104", "[1, 2]"), ("wp-9105", '{"taken": "soon"}')):
+        sha = _out(main, "commit-tree", empty, stdin=body)
+        _out(main, "push", "-q", "origin", f"{sha}:{claim.GHOST_NS}/{item}")
+    assert claim.fetch_ghost_claims(main)
+    assert sorted(c.item for c in claim.read_ghost_claims(main)) == ["issue-55", "wp-9103"]
+    for item in ("wp-9104", "wp-9105"):
+        _out(main, "push", "-q", "origin", f":{claim.GHOST_NS}/{item}")
+    # A released claim leaves the local copy on the next fetch.
+    _out(main, "push", "-q", "origin", f":{claim.GHOST_NS}/issue-55")
+    assert claim.fetch_ghost_claims(main)
+    assert [c.item for c in claim.read_ghost_claims(main)] == ["wp-9103"]
+
+
+@pytest.mark.parametrize(
+    "pr,age_h,pr_state,live",
+    [
+        (None, 1, None, True),  # no PR, inside 24 h
+        (None, 25, None, False),  # no PR, past 24 h: free
+        (77, 99, True, True),  # a PR still open holds it however old
+        (77, 1, False, False),  # merged or closed: free
+        (77, 1, None, None),  # gh could not say
+    ],
+)
+def test_a_ghostshift_claim_frees_as_claim_py_says(pr, age_h, pr_state, live) -> None:
+    c = claim.GhostClaim("wp-9103", "9103", "o", 0.0, pr)
+    assert claim.ghost_live(c, lambda n: pr_state, age_h * 3600.0) is live
+
+
+def test_the_refusal_fires_on_a_live_ghostshift_claim_only(
+    ghost_origin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main, _runner = ghost_origin
+    _ghost_claim(main, "wp-9103", time.time(), pr=77)
+    state = {"value": "OPEN\n"}
+    monkeypatch.setattr(claim, "_gh", lambda root, *a, **k: state["value"])
+
+    message = claim.ghost_refusal(main, "9103")
+    assert "laptop-ab12-c0ffee" in message and "PR #77" in message
+    assert "claim.py release wp-9103" in message  # the way past it
+    assert f"git push origin :{claim.GHOST_NS}/wp-9103" in message
+    assert claim.ghost_refusal(main, "9101") == ""  # no claim on that WP
+
+    state["value"] = "MERGED\n"
+    assert claim.ghost_refusal(main, "9103") == ""
+    state["value"] = None  # gh offline: an unknown state never refuses
+    assert claim.ghost_refusal(main, "9103") == ""
+
+
+def test_status_calls_a_runner_tree_held_rather_than_dormant(
+    ghost_origin, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """The measured miss: /wp-start offered a live runner's tree to resume."""
+    main, runner = ghost_origin
+    _ghost_claim(main, "wp-9103", time.time())
+    monkeypatch.setattr(claim.sibling("session_start"), "live_sessions", lambda: [])
+    monkeypatch.setattr(claim, "_gh", lambda root, *a, **k: "[]")
+
+    claim._status(main, main)
+    out = capsys.readouterr().out
+    (row,) = [line for line in out.splitlines() if "agent-a1b2c3" in line]
+    assert "held by ghostshift laptop-ab12-c0ffee" in row and "dormant" not in row
+    assert "⚠ WP-9103 held by ghostshift laptop-ab12-c0ffee" in out
+    (outer_row,) = [line for line in out.splitlines() if "WP-9101 " in line]
+    assert "dormant" in outer_row  # an unclaimed tree is untouched
+
+    # Naming another WP narrows the claim list, never the table's answer.
+    claim._status(main, main, "9101")
+    out = capsys.readouterr().out
+    (row,) = [line for line in out.splitlines() if "agent-a1b2c3" in line]
+    assert "held by ghostshift" in row
+    assert "none holds WP-9101" in out
+
+    # From the runner's own tree, its claim is named as possibly its own.
+    claim._status(main, runner, "9103")
+    assert "a runner's own claim" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
 # The contributor half (WP-1422): a clash with someone on another machine, which
 # no local process scan can see.
 # --------------------------------------------------------------------------- #
@@ -989,7 +1168,7 @@ def test_a_pr_that_names_no_wp_is_still_reached_through_its_issue(
         ]),
     )
     (pr,) = claim.open_prs(repo)
-    assert (pr.wp, pr.issues, pr.author) == (None, (283,), "someone")
+    assert (pr.wps, pr.issues, pr.chain, pr.author) == ((), (283,), (283,), "someone")
 
     (o,) = claim.overlaps([pr], claim.wp_issue_citations(repo))
     assert (o.wp, o.via) == ("9301", "issue #283")
@@ -998,8 +1177,8 @@ def test_a_pr_that_names_no_wp_is_still_reached_through_its_issue(
 def test_a_pr_that_names_a_wp_outright_does_not_go_through_an_issue(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Title, body or an edited WP file: the direct claim, which beats the
-    issue chain and must not also produce issue rows."""
+    """Title, an edited WP file or the branch: the direct claim, which beats
+    the issue chain and must not also produce issue rows."""
     (repo / "docs" / "wp").mkdir(parents=True, exist_ok=True)
     (repo / "docs" / "wp" / "9301-bounds.md").write_text("Closes #283.\n", encoding="utf-8")
     citations = claim.wp_issue_citations(repo)
@@ -1008,7 +1187,7 @@ def test_a_pr_that_names_a_wp_outright_does_not_go_through_an_issue(
         _pr(330, "WP-9302: something", body="see #283"),
     ]))
     (pr,) = claim.open_prs(repo)
-    assert pr.wp == "9302"
+    assert pr.wps == ("9302",)
     (o,) = claim.overlaps([pr], citations)
     assert (o.wp, o.via) == ("9302", "names it")
 
@@ -1016,7 +1195,7 @@ def test_a_pr_that_names_a_wp_outright_does_not_go_through_an_issue(
         _pr(331, "no wp here", files=["docs/wp/9303-thing.md", "src/x.py"]),
     ]))
     (pr,) = claim.open_prs(repo)
-    assert pr.wp == "9303"  # the WP file it edits
+    assert pr.wps == ("9303",)  # the WP file it edits
 
 
 def test_this_session_s_own_pr_is_not_reported_back_to_it(
@@ -1024,11 +1203,12 @@ def test_this_session_s_own_pr_is_not_reported_back_to_it(
 ) -> None:
     (repo / "docs" / "wp").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(claim, "_gh", lambda root, *a, **k: json.dumps([
-        _pr(330, "WP-9302: mine"), _pr(331, "WP-9304: someone else's"),
+        _pr(330, "WP-9302: mine", branch="wp9302-mine"),
+        _pr(331, "WP-9304: someone else's", branch="wp9304-theirs"),
     ]))
     prs = claim.open_prs(repo)
     assert [o.wp for o in claim.overlaps(prs, {})] == ["9302", "9304"]
-    assert [o.wp for o in claim.overlaps(prs, {}, mine="9302")] == ["9304"]
+    assert [o.wp for o in claim.overlaps(prs, {}, branch="wp9302-mine")] == ["9304"]
 
 
 def test_gh_declining_is_not_an_empty_table(
@@ -1042,6 +1222,39 @@ def test_gh_declining_is_not_an_empty_table(
     assert claim.open_prs(repo) is None
     monkeypatch.setattr(claim, "_gh", lambda root, *a, **k: "[]")
     assert claim.open_prs(repo) == []
+
+
+def test_a_listing_at_gh_s_limit_reads_as_possibly_cut_off(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gh stops at ``--limit`` and says nothing, so a list that reached it may
+    be the first part of a longer backlog (WP-2312).  The limit asked for is
+    the constant the guard compares against, so the two cannot drift."""
+    asked = []
+
+    def fake(root, *a, **k):
+        asked.append(a)
+        return json.dumps([_pr(n, f"pr {n}") for n in range(1, claim.OPEN_PR_LIMIT + 1)])
+
+    monkeypatch.setattr(claim, "_gh", fake)
+    prs = claim.open_prs(repo)
+    listing = asked[0]
+    assert listing[listing.index("--limit") + 1] == str(claim.OPEN_PR_LIMIT)
+    assert claim.listing_cut(prs)
+    assert not claim.listing_cut(prs[:-1])
+    assert not claim.listing_cut(None)  # "could not look" is its own answer
+
+
+def test_a_pr_missing_from_a_cut_list_is_unknown_not_closed() -> None:
+    """A ghostshift claim naming a PR past the cut read as closed and was
+    dropped from ``status`` (WP-2312); only an uncut list can say closed."""
+    from types import SimpleNamespace
+
+    cut = [SimpleNamespace(number=n) for n in range(1, claim.OPEN_PR_LIMIT + 1)]
+    assert claim.pr_open_in(cut)(1) is True
+    assert claim.pr_open_in(cut)(99_999) is None
+    assert claim.pr_open_in(cut[:-1])(99_999) is False
+    assert claim.pr_open_in(None)(1) is None
 
 
 def test_one_broad_issue_does_not_fill_the_table_with_one_pr(
@@ -1095,7 +1308,7 @@ def test_a_claim_pr_is_recognised_before_it_says_anything(
         _pr(400, "", body="", branch="wp9601-the-thing"),
     ]))
     (pr,) = claim.open_prs(repo)
-    assert pr.wp == "9601"
+    assert pr.wps == ("9601",)
     (o,) = claim.overlaps([pr], {})
     assert (o.wp, o.via) == ("9601", "names it")
 
@@ -1111,8 +1324,8 @@ def test_the_stronger_sources_still_outrank_the_branch(
         _pr(402, "untitled", branch="wp9601-stale", files=["docs/wp/9603-x.md"]),
     ]))
     titled, filed = claim.open_prs(repo)
-    assert titled.wp == "9602"  # title beats the branch
-    assert filed.wp == "9603"  # the WP file beats the branch
+    assert titled.wps == ("9602",)  # title beats the branch
+    assert filed.wps == ("9603",)  # the WP file beats the branch
 
 
 def test_a_branch_naming_no_wp_claims_nothing(
@@ -1125,7 +1338,7 @@ def test_a_branch_naming_no_wp_claims_nothing(
         _pr(403, "lattice: a degenerate cell (#283)", branch="pr/cell-degenerate-guard"),
     ]))
     (pr,) = claim.open_prs(repo)
-    assert pr.wp is None and pr.issues == (283,)
+    assert pr.wps == () and pr.issues == (283,)
     assert [o.via for o in claim.overlaps([pr], {"9604": {283}})] == ["issue #283"]
 
 
@@ -1142,6 +1355,159 @@ def test_a_draft_claim_reads_as_a_draft(
     assert pr.draft is True
     line = claim.describe_pull_request(pr, [("9605", "names it")])
     assert "(draft)" in line
+
+
+# WP-2046: the check printed "none touching WP-1956" while PR #941 built all of
+# it.  Its body named WP-1325 first, in passing, which was read as the claim and
+# stopped the issue chain; and run from WP-1956's own tree, the own-PR filter
+# dropped every row on WP-1956.
+
+
+def _gh_answering(prs: list, pull_requests: tuple = ()):
+    """A ``gh`` that lists *prs* and says which numbers are pull requests."""
+
+    def gh(root, *args, **kw):
+        if args[:2] == ("api", "graphql"):
+            query = next(a for a in args if a.startswith("query="))
+            asked = [int(n) for n in re.findall(r"issueOrPullRequest\(number: (\d+)\)", query)]
+            kind = {n: "PullRequest" if n in pull_requests else "Issue" for n in asked}
+            return json.dumps({"data": {"repository": {
+                f"n{n}": {"__typename": t} for n, t in kind.items()
+            }}})
+        return json.dumps(prs)
+
+    return gh
+
+
+def test_a_body_mention_is_a_reference_and_the_issue_chain_still_runs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#941's shape: a body naming another WP first, the issue in the title.
+
+    The issue reaches the WP citing it, and the body's WP stays a row of its
+    own, marked as a mention rather than a claim.
+    """
+    wpdir = repo / "docs" / "wp"
+    (wpdir / "9701-null-window.md").write_text("# WP-9701\n\nFrom #916.\n", encoding="utf-8")
+    (wpdir / "9702-other.md").write_text("# WP-9702\n\nCites #941.\n", encoding="utf-8")
+    monkeypatch.setattr(claim, "_gh", _gh_answering([
+        _pr(941, "containment: the null window (#916)", author="contributor",
+            body="Builds on WP-9325's fixture. Closes the gap.", branch="null-window"),
+    ]))
+    (pr,) = claim.open_prs(repo)
+    assert (pr.wps, pr.mentions, pr.chain) == ((), ("9325",), (916,))
+    found = claim.overlaps([pr], claim.wp_issue_citations(repo))
+    assert [(o.wp, o.via) for o in found] == [("9325", "mentions it"), ("9701", "issue #916")]
+
+
+def test_from_the_wp_s_own_tree_a_contributor_s_pr_still_shows(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The own-PR filter takes the tree's PR by head branch, never its WP.
+
+    A fork may reuse the branch name, so a cross-repository PR is never the
+    session's own.
+    """
+    (repo / "docs" / "wp" / "9701-x.md").write_text("From #916.\n", encoding="utf-8")
+    fork = _pr(941, "containment (#916)", author="contributor", branch="wp9701-x")
+    fork["isCrossRepository"] = True
+    monkeypatch.setattr(claim, "_gh", _gh_answering([
+        _pr(950, "WP-9701: the null window", author="me", branch="wp9701-x"), fork,
+    ]))
+    prs = claim.open_prs(repo)
+    found = claim.overlaps(prs, claim.wp_issue_citations(repo), branch="wp9701-x")
+    assert [(o.wp, o.pr.number) for o in found] == [("9701", 941)]
+
+
+def test_status_from_the_wp_s_tree_lists_the_contributor_s_pr(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """The acceptance, end to end: `status NNNN` from WP-NNNN's own worktree."""
+    (repo / "docs" / "wp" / "9701-x.md").write_text("From #916.\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    tree = tmp_path / "wp9701-x"
+    _git(repo, "worktree", "add", "-q", "-b", "wp9701-x", str(tree))
+    monkeypatch.setattr(claim, "_gh", _gh_answering([
+        _pr(950, "WP-9701: the null window", author="me", branch="wp9701-x"),
+        _pr(941, "containment (#916)", author="contributor", body="See WP-9325.",
+            branch="null-window"),
+    ]))
+    claim._status(tree, tree, "9701")
+    out = capsys.readouterr().out.split("Open pull requests")[1]
+    assert "PR #941 by contributor" in out and "WP-9701 (issue #916)" in out
+    assert "#950" not in out
+
+
+def test_the_chain_follows_title_and_closing_issues_never_a_pull_request(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WP files cite PR numbers too, so a PR followed as an issue linked one
+    contributor PR to five WPs, one of them real (#1284, 2026-11-02).  A body's
+    other numbers are context; a closing keyword is GitHub's own parse."""
+    wpdir = repo / "docs" / "wp"
+    (wpdir / "9801-a.md").write_text("Landed as PR #1257.\n", encoding="utf-8")
+    (wpdir / "9802-b.md").write_text("See #1153.\n", encoding="utf-8")
+    (wpdir / "9803-c.md").write_text("From #998.\n", encoding="utf-8")
+    raw = _pr(1284, "magCIF follow-ups to #1257", body="see #1153; closes #998")
+    raw["closingIssuesReferences"] = [{"number": 998}]
+    monkeypatch.setattr(claim, "_gh", _gh_answering([raw], pull_requests=(1257,)))
+    (pr,) = claim.open_prs(repo)
+    assert pr.chain == (998,) and pr.issues == (998, 1153, 1257)
+    assert [o.wp for o in claim.overlaps([pr], claim.wp_issue_citations(repo))] == ["9803"]
+
+    # gh cannot classify: the title's number stays, an extra row and never a lost one.
+    monkeypatch.setattr(claim, "_gh", lambda root, *a, **k: json.dumps([raw]))
+    (pr,) = claim.open_prs(repo)
+    assert pr.chain == (998, 1257)
+
+
+def test_a_pr_naming_wps_only_by_their_files_names_every_one(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rulings PR edits seven WP files and its title names none; the first
+    file alone would hide the other six."""
+    monkeypatch.setattr(claim, "_gh", _gh_answering([
+        _pr(1317, "Record the rulings", branch="rulings",
+            files=["docs/wp/9901-a.md", "docs/wp/9902-b.md", "docs/wp/README.md"]),
+    ]))
+    (pr,) = claim.open_prs(repo)
+    assert pr.wps == ("9901", "9902")
+    assert [o.wp for o in claim.overlaps([pr], {})] == ["9901", "9902"]
+
+
+def test_one_unresolvable_number_does_not_void_the_classification(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``gh api graphql`` exits 1 when one alias resolves to nothing (a
+    discussion, a typo), and still prints the others' data."""
+    raw = _pr(1284, "follow-ups to #1257 (see discussion #99999)")
+
+    def gh(root, *args, partial=False, **kw):
+        if args[:2] == ("api", "graphql"):
+            return json.dumps({"data": {"repository": {
+                "n1257": {"__typename": "PullRequest"}, "n99999": None,
+            }}, "errors": [{"type": "NOT_FOUND"}]}) if partial else None
+        return json.dumps([raw])
+
+    monkeypatch.setattr(claim, "_gh", gh)
+    (pr,) = claim.open_prs(repo)
+    assert pr.chain == (99999,)
+
+
+def test_a_closing_reference_to_another_repository_is_not_followed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _pr(1300, "a fix")
+    raw["url"] = "https://github.com/o/r/pull/1300"
+    raw["closingIssuesReferences"] = [
+        {"number": 998, "url": "https://github.com/o/r/issues/998"},
+        {"number": 5, "url": "https://github.com/elsewhere/lib/issues/5"},
+    ]
+    monkeypatch.setattr(claim, "_gh", _gh_answering([raw]))
+    (pr,) = claim.open_prs(repo)
+    assert pr.chain == (998,)
 
 
 # --------------------------------------------------------------------------- #
@@ -1178,9 +1544,9 @@ def test_a_citation_is_the_number_with_a_boundary() -> None:
     "paths,placement",
     [
         (["docs/wp/1416-x.md", "docs/ROADMAP.md", "tests/test_docs_consistency.py"], True),
-        (["gui/CLAUDE.md", ".claude/commands/pr-review.md"], True),
+        (["gui/CLAUDE.md", ".claude/skills/pr-review/SKILL.md"], True),
         (["docs/wp/1416-x.md", "src/rietx/io/formats/xy.py"], False),
-        (["docs/manual/using/parameters.md"], False),  # for a docs issue, the fix
+        (["docs/docs/reference/parameters.md"], False),  # for a docs issue, the fix
         ([], False),  # a merge commit lists no files and is no evidence
     ],
 )
@@ -1192,7 +1558,8 @@ def test_a_placement_touches_only_the_planning_record(paths: list, placement: bo
 
 
 def test_the_row_separates_placements_from_landings_and_names_the_untriaged() -> None:
-    issues = [_issue(266), _issue(284), _issue(374), _issue(407, author="newcomer")]
+    issues = [_issue(266, author="yue-here"), _issue(284, author="mustachefeeling"),
+              _issue(374, author="yue-here"), _issue(407, author="newcomer")]
     citations = {"1416": {266}, "1338": {284, 287}}
     statuses = {"1416": "⬜", "1338": "🔄"}
     refs = [
@@ -1211,10 +1578,14 @@ def test_the_row_separates_placements_from_landings_and_names_the_untriaged() ->
     assert not by[407].triaged
     text = backlog.table(rows, today=backlog.date(2026, 9, 21))
     assert text.count(backlog.UNTRIAGED) == 1 and "ROADMAP" in text
-    assert backlog.summary(rows).splitlines() == [
+    pr = backlog.wp_claim.PullRequest
+    prs = (pr(385, "", "them", "", "", False, (), (374,), (), (374,), True),
+           pr(386, "", "mustachefeeling", "", "", False, (), (), (), (), True))
+    assert backlog.summary(rows, prs).splitlines() == [
         "4 open; 1 untriaged; 1 with a landed reference; 1 cited by an open PR",
         "untriaged: #407",
         "landed reference: #284",
+        "not by mustachefeeling or yue-here: #407 newcomer, PR #385 them",
     ]
 
 
@@ -1252,6 +1623,123 @@ def test_the_issue_file_carries_body_comments_and_both_reference_kinds() -> None
     for needle in ("# #390 — issue 390", "body of 390", "### them · 2026-09-18T20:31:01Z", "a reply",
                    "cited by: WP-1418 ⬜", "PR #391 (2026-09-18)", "PR #326 (2026-09-15)"):
         assert needle in text
+
+
+def test_the_table_notes_a_listing_that_reached_gh_s_limit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Both listings are read against their limit before ``only`` narrows the
+    issues, since the limit is on what gh returned (WP-2312)."""
+    from types import SimpleNamespace
+
+    issues = [_issue(n) for n in range(1, backlog.ISSUE_LIMIT + 1)]
+    prs = [SimpleNamespace(number=10_000 + n, author="someone", issues=())
+           for n in range(backlog.wp_claim.OPEN_PR_LIMIT)]
+    monkeypatch.setattr(backlog, "fetch_issues", lambda root: (issues, None))
+    monkeypatch.setattr(backlog.wp_claim, "open_prs", lambda root: prs)
+    monkeypatch.setattr(backlog, "merged_pr_references", lambda root: ([], None))
+    monkeypatch.setattr(backlog, "commit_references", lambda root, since: [])
+    monkeypatch.chdir(repo)
+
+    assert backlog.main(["backlog.py", str(repo / "out"), "7"]) == 0
+    out = capsys.readouterr().out
+    assert f"limit of {backlog.ISSUE_LIMIT} open issues" in out
+    assert f"limit of {backlog.wp_claim.OPEN_PR_LIMIT} open PRs" in out
+
+    monkeypatch.setattr(backlog, "fetch_issues", lambda root: (issues[:-1], None))
+    monkeypatch.setattr(backlog.wp_claim, "open_prs", lambda root: prs[:-1])
+    assert backlog.main(["backlog.py", str(repo / "out")]) == 0
+    assert "limit of" not in capsys.readouterr().out
+
+
+def test_the_landed_column_says_how_far_back_it_can_see() -> None:
+    """A merged PR's body reaches the table only through the merged listing,
+    since the commit parser skips merges; a full listing whose oldest-opened PR
+    is newer than the oldest open issue (gh lists by creation, not merge), or a
+    shallow clone, is said (WP-2312)."""
+    def merged(n: int, day: str):
+        return [backlog.Reference("merged PR", f"PR #{i}", frozenset(), False, day) for i in range(n)]
+
+    full = merged(backlog.MERGED_LIMIT, "2026-11-01")
+    (note,) = backlog.reach_notes(full, "2026-09-01", shallow=False)
+    assert "opened since 2026-11-01" in note
+    assert backlog.reach_notes(full, "2026-11-02", shallow=False) == []  # reaches past it
+    assert backlog.reach_notes(full[:-1], "2026-09-01", shallow=False) == []  # the whole list
+    assert backlog.reach_notes(None, "2026-09-01", shallow=False) == []  # gh declined: main says so
+    (note,) = backlog.reach_notes([], "2026-09-01", shallow=True)
+    assert "shallow" in note
+
+
+_TRIAGE = ROOT / ".claude" / "skills" / "pr-review"
+
+
+def _triage_node(number: int, files: list, headlines: list, rollup: list) -> dict:
+    return {
+        "number": number, "title": f"PR {number}", "author": {"login": "someone"},
+        "headRefOid": f"{number:040d}", "updatedAt": "2026-11-27T00:00:00Z",
+        "changedFiles": len(files), "mergeStateStatus": "CLEAN", "isDraft": False,
+        "files": {"totalCount": len(files),
+                  "nodes": [{"path": p, "additions": a, "deletions": d} for p, a, d in files]},
+        "latestReviews": {"nodes": [{"author": {"login": "yue-here"}, "authorAssociation": "OWNER",
+                                     "state": "COMMENTED", "submittedAt": "2026-11-26T00:00:00Z",
+                                     "commit": {"oid": "f" * 40}}]},
+        "statusCheckRollup": {"nodes": rollup},
+        "commits": {"totalCount": len(headlines),
+                    "nodes": [{"commit": {"messageHeadline": h}} for h in headlines]},
+    }
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+def test_the_triage_rows_carry_what_the_rank_reads(tmp_path: Path) -> None:
+    """`/pr-review` triage pages through every open PR with its own GraphQL
+    query and reads only the rows `triage.jq` computes (WP-2312), so the rank's
+    inputs (reviewable lines, collision degree, the WP evidence) are pinned
+    here, and every field the fixture feeds the filter is one the query asks for."""
+    one = _triage_node(1, [("src/a.py", 10, 2), ("tests/data/big.xy", 900, 0),
+                           ("docs/wp/1234-x.md", 3, 1), ("tests/conftest.py", 1, 0)],
+                       ["WP-1234: the work", "a fix", "WP-1234: more"],
+                       [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}])
+    # the bench runs the GUI build's scripts and root config, the docs build's conf.py and the
+    # installer's and its own session's config; gui/src/, config-named or not, is read in the diff
+    two = _triage_node(2, [("src/a.py", 1, 1), ("docs/ROADMAP.md", 2, 0), ("gui/package.json", 1, 0),
+                           ("gui/vite.config.ts", 1, 0), ("gui/src/App.svelte", 4, 4),
+                           ("gui/src/lib/x.config.ts", 1, 0), ("gui/scripts/vendor.py", 1, 0),
+                           ("docs/docs/conf.py", 1, 0), ("hatch.toml", 1, 0), ("uv.toml", 1, 0),
+                           (".mcp.json", 1, 0), ("tox.ini", 1, 0)],
+                       ["no prefix"], [])
+    pages = [{"data": {"repository": {"pullRequests": {
+        "totalCount": 3, "pageInfo": {"hasNextPage": h, "endCursor": "c"}, "nodes": [n]}}}}
+        for n, h in ((one, True), (two, False))]
+    raw = tmp_path / "triage.json"
+    raw.write_text(json.dumps(pages), encoding="utf-8")
+    out = subprocess.run(["jq", "-c", "-f", str(_TRIAGE / "triage.jq"), str(raw)],
+                         capture_output=True, encoding="utf-8", check=True).stdout
+    table = json.loads(out)
+    assert table["open"] == 3 and len(table["rows"]) == 2  # a lost page shows
+    first, second = table["rows"]
+    assert first["reviewable"] == 12 + 4 + 1  # tests/data/ is not reviewed
+    assert first["degree"] == second["degree"] == 1  # src/a.py is shared
+    assert first["governance"] == ["WP-1234"] and second["governance"] == ["ROADMAP.md"]
+    assert first["execution"] == ["tests/conftest.py"]
+    assert second["execution"] == ["gui/package.json", "gui/vite.config.ts", "gui/scripts/vendor.py",
+                                   "docs/docs/conf.py", "hatch.toml", "uv.toml", ".mcp.json"]
+    assert first["wpCommits"] == ["WP-1234"] and second["wpCommits"] == []
+    assert first["latestReviews"][0]["commit"] == "f" * 40
+    assert (first["ci"], second["ci"]) == ("SUCCESS", None)
+    # GitHub's `files` and `latestReviews` are nullable: one null PR must not sink the triage
+    bare = {**_triage_node(3, [], [], []), "files": None, "latestReviews": None, "changedFiles": 5}
+    raw.write_text(json.dumps([{"data": {"repository": {"pullRequests": {
+        "totalCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [bare]}}}}]), encoding="utf-8")
+    row = json.loads(subprocess.run(["jq", "-c", "-f", str(_TRIAGE / "triage.jq"), str(raw)],
+                                    capture_output=True, encoding="utf-8",
+                                    check=True).stdout)["rows"][0]
+    assert (row["filesListed"], row["changedFiles"], row["latestReviews"]) == (0, 5, [])
+    query = (_TRIAGE / "triage.graphql").read_text(encoding="utf-8")
+    nested = {"totalCount", "nodes", "path", "additions", "deletions", "login", "authorAssociation",
+              "state", "submittedAt", "commit", "oid", "messageHeadline"}
+    for name in {k for node in (one, two) for k in node} | nested:
+        assert re.search(rf"\b{name}\b", query), name
 
 
 # --------------------------------------------------------------------------- #
@@ -1414,3 +1902,123 @@ def test_a_week_old_release_tag_with_merges_since_owes_a_release(repo: Path) -> 
     assert hook.release_flag(repo, today=tagged + datetime.timedelta(days=6)) is None
     flag = hook.release_flag(repo, today=tagged + datetime.timedelta(days=7))
     assert flag is not None and "v1.0.0 is 7 days old, 1 merges since" in flag
+
+
+# --------------------------------------------------------------------------- #
+# The PR-subscribe nudge (.claude/hooks/pr_subscribe.py, WP-1988): a PR this
+# session puts up for review is one it watches.
+# --------------------------------------------------------------------------- #
+
+_sub_spec = importlib.util.spec_from_file_location(
+    "pr_subscribe_hook", ROOT / ".claude" / "hooks" / "pr_subscribe.py"
+)
+pr_subscribe = importlib.util.module_from_spec(_sub_spec)
+_sub_spec.loader.exec_module(pr_subscribe)
+
+_PR_URL = "https://github.com/yue-here/rietx/pull/1013\n"
+_READY = '✓ Pull request yue-here/rietx#1013 is marked as "ready for review"\n'
+
+
+def _ran(command: str, stdout: str = "", stderr: str = "") -> dict:
+    return {"tool_name": "Bash", "tool_input": {"command": command},
+            "tool_response": {"stdout": stdout, "stderr": stderr}}
+
+
+@pytest.mark.parametrize(
+    "command, stdout, stderr",
+    [
+        ('gh pr create --title "WP-9001: x" --body y', _PR_URL, ""),
+        ("gh pr ready", "", _READY),
+        ("git push origin HEAD && gh pr ready 1013", "", _READY),
+        ("gh -R yue-here/rietx pr ready 1013", "", _READY),
+        # a newline separates commands as `;` does
+        ("git push origin HEAD\ngh pr ready 1013", "", _READY),
+        ("if true; then gh pr ready; fi", "", _READY),
+        ("(gh pr ready)", "", _READY),
+        # a heredoc body is data: an apostrophe or a "--draft" in it is not shell
+        ("gh pr create --title x --body-file - <<'EOF'\ndon't\nEOF", _PR_URL, ""),
+        ("gh pr create --title x --body-file - <<'EOF'\nnot --draft\nEOF", _PR_URL, ""),
+        # a ref after a newline in the output keeps its owner
+        ("gh pr ready", "", "note\n" + _READY.removeprefix("✓ Pull request ")),
+    ],
+)
+def test_a_pr_put_up_for_review_is_named(command: str, stdout: str, stderr: str) -> None:
+    assert pr_subscribe.target(_ran(command, stdout, stderr)) == ("yue-here", "rietx", 1013)
+
+
+@pytest.mark.parametrize(
+    "command, stdout",
+    [
+        # /wp-start step 4b's claim: still in flight, so not watched yet
+        ('gh pr create --draft --title "WP-9001: x" --body y', _PR_URL),
+        ("gh pr create -d --title x", _PR_URL),
+        ("gh pr ready --undo", _READY),
+        # names a PR without making one reviewable
+        ("gh pr view --json url", _PR_URL),
+        ("echo gh pr ready", _READY),
+        # a create that failed prints no PR, and a nudge about none is noise
+        ("gh pr create --title x", ""),
+    ],
+)
+def test_a_draft_a_read_or_a_failure_is_silent(command: str, stdout: str) -> None:
+    assert pr_subscribe.target(_ran(command, stdout)) is None
+
+
+def test_the_mcp_calls_read_the_draft_flag() -> None:
+    created = {"tool_name": "mcp__github__create_pull_request",
+               "tool_input": {"owner": "o", "repo": "r", "title": "t", "head": "h"},
+               "tool_response": [{"type": "text", "text": '{"number": 7, "state": "open"}'}]}
+    assert pr_subscribe.target(created) == ("o", "r", 7)
+    # the PR object carries `body` ahead of `html_url`: a cited PR must not win
+    cited = json.dumps({"number": 7, "body": "see https://github.com/o/r/pull/3",
+                        "html_url": "https://github.com/o/r/pull/7"})
+    assert pr_subscribe.target(
+        {**created, "tool_response": [{"type": "text", "text": cited}]}
+    ) == ("o", "r", 7)
+    created["tool_input"]["draft"] = True
+    assert pr_subscribe.target(created) is None
+
+    readied = {"tool_name": "mcp__github__update_pull_request",
+               "tool_input": {"owner": "o", "repo": "r", "pullNumber": 7, "draft": False}}
+    assert pr_subscribe.target(readied) == ("o", "r", 7)
+    readied["tool_input"].pop("draft")  # a title edit, not a ready
+    assert pr_subscribe.target(readied) is None
+
+
+def test_the_nudge_reaches_the_model_and_fails_open_visibly() -> None:
+    """``additionalContext`` on exit 0 is what the model reads; exit 1 is what the user does."""
+    hook_path = ROOT / ".claude" / "hooks" / "pr_subscribe.py"
+    proc = subprocess.run(
+        [sys.executable, str(hook_path)],
+        input=json.dumps(_ran("gh pr ready", "", _READY)), text=True, capture_output=True,
+    )
+    assert proc.returncode == 0
+    out = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert out["hookEventName"] == "PostToolUse"
+    assert "subscribe_pr_activity" in out["additionalContext"]
+    assert "pullNumber=1013" in out["additionalContext"]
+    assert ".claude/skills/steward/SKILL.md" in out["additionalContext"]
+    assert (ROOT / ".claude" / "skills" / "steward" / "SKILL.md").is_file()
+
+    quiet = subprocess.run(
+        [sys.executable, str(hook_path)],
+        input=json.dumps(_ran("gh pr view")), text=True, capture_output=True,
+    )
+    assert (quiet.returncode, quiet.stdout) == (0, "")
+
+    broken = subprocess.run(
+        [sys.executable, str(hook_path)], input="not json", text=True, capture_output=True,
+    )
+    assert broken.returncode == 1 and "failed open" in broken.stderr
+
+
+def test_the_nudge_is_registered_for_every_call_it_reads() -> None:
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    matchers = [
+        group["matcher"] for group in settings["hooks"]["PostToolUse"]
+        if any("pr_subscribe.py" in h["command"] for h in group["hooks"])
+    ]
+    assert len(matchers) == 1
+    assert set(matchers[0].split("|")) >= {
+        "Bash", "mcp__github__create_pull_request", "mcp__github__update_pull_request"
+    }

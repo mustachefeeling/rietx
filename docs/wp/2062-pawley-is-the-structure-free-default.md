@@ -1,0 +1,598 @@
+# WP-2062 — Pawley is the structure-free default
+
+Milestone: unscheduled · Status: ⬜
+Track: What fires, and what stays silent
+Depends on: 2011 (the indexer's validation, built provisionally as Pawley); 2311 (the unit dependence, its first bug task); 1910 soft (the extinction screen's fits)
+Priority: P2 2026-11-26 — WP-2311 fixed the unit dependence and left decision 0 standing, so its remaining bug tasks come next; A1 already sends every `index_pattern` user through Pawley
+
+## Goal
+
+Every place where rietx chooses a structure-free fit for a user runs the
+method the maintainer picks below, site by site, and every name that would
+then describe the wrong fit is renamed or records the mode. The evidence for
+each choice, including what TOPAS, GSAS-II and FullProf do, is in this file
+and in `docs/practice.md`.
+
+## Context
+
+**What "default" means here.** No argument default picks Le Bail. `mode`
+defaults to `"rietveld"` in `Refinement.fit` (`refine.py:4838`),
+`rietx.refine()`, `Project.create`, `ProjectDoc`, `SequentialRefinement` and
+the GUI's create form, and `_audit.py:3315-3320` records that none of the
+seven surveyed programs defaults to Le Bail either. rietx picks Le Bail for
+the user in four other ways, inventoried 2026-10-27 (an agent's read, its
+load-bearing lines checked here):
+
+| | Site | Who sees it | Pawley-ready? |
+|---|---|---|---|
+| A1 | the indexer's candidate validation, `validate_by_lebail` (`indexing/workflow.py`) | every `index_pattern` user, the GUI's candidate row | **switched** in WP-2011, provisionally |
+| A2 | the extinction screen's fits: `_fit_class` (`indexing/extinction.py:773`), the cell-free prefit (`:825`) and the reference fit (`:983`) | `determine_extinction_symbol`, the GUI's Peaks panel | runs, but unmeasured. Its Hamilton count adds `n_lines + n_free_parameters` (`:1137-1141`), and a Pawley `n_free_parameters` already includes the intensity block, so the count would double (read, not run) |
+| B1 | the GUI's Adopt sets `doc.mode = "lebail"` (`gui/session.py:2460`) | a GUI user adopting a candidate | yes: the GUI already runs Pawley projects |
+| B2 | the wizard's typed cell flips the mode to `lebail` (`gui/src/lib/wizard.ts:157`, pinned by `wizard.test.ts`) | a GUI user without a CIF | yes; a frontend change needs a rebuilt dist |
+| C | prose that tells a person or an agent to run Le Bail first: `docs/skill/rietx/SKILL.md` (:77-137), `docs/docs/start/first-fit.md` ("Le Bail before Rietveld", :170-181), `reference/refinement.md`, tutorials 01, 03 and 06, `examples/nac_11bm.py`, `README.md` | every reader and every agent | yes |
+| D | `mccusker_default` runs `profile_only` under `lebail` and `pawley_default` under `pawley` (`strategy/staged.py:719`, `_MODE_SUBSTITUTES`); the two have identical stages | API, GUI, agent | yes; `profile_only` also serves Rietveld, so it cannot simply be renamed |
+
+**Pawley already rests on Le Bail.** A Pawley stage with no intensities
+carried in seeds its block from one Le Bail partition (`refine.py:4404-4411`,
+`Stage.lebail_cycles` partitions). So no option here deletes Le Bail.
+`help.lebail_cycles` said Pawley ignores the setting; WP-2011 corrected it.
+
+**Why Le Bail is in question.** rietx's Le Bail re-extracts the intensities
+only between least-squares runs (`lebail_cycles` = 3 partitions before each
+solve), so one pass refines widths against intensities partitioned at the
+starting profile. Measured:
+
+- WP-2011, nine real patterns' true cells, one pass of the indexer's plan:
+  Le Bail left `w` on its floor on corundum and zircon and 21 and 44 observed
+  peaks unmatched; Pawley hit no floor and left 12 and 11. On a wrong cell
+  the Le Bail background sank (−7.3 counts under magnetite's primitive
+  rival; Pawley +13.8). Five or ten Le Bail passes did not close the gap and
+  cost more than one Pawley fit.
+- WP-2011's non-goals, ordinary `profile_only` against `pawley_default` over
+  three passes: corundum 0.234 → 0.179 with `y` still on its floor, against
+  Pawley 0.152 → 0.139; FAP 0.130 → 0.085 against 0.083 → 0.078; zircon
+  0.184 → 0.172 against 0.172 → 0.149.
+- Notebook 03 (aragonite): the indexer's one Pawley pass reaches Rwp 0.044,
+  the notebook's own two Le Bail passes 0.053.
+- Issue #740, folded into WP-1542: with cell and profile at the truth and
+  only the background free, Le Bail plateaus at Rwp 1.62 % from 100 to 400
+  cycles, Pawley reaches 1.06 % and the Rietveld fit of the true structure
+  1.09 %. The cause found there is the background, not the partition.
+
+**What Pawley costs and lacks** (each read at its line 2026-10-27 unless
+marked):
+
+- Cost: one intensity per reflection in θ. About equal to Le Bail below ~450
+  reflections; on 11-BM NAC's 837, 3.1× on an idle machine (WP-2011,
+  10-18). Above 128 columns LM steps by projected CG (WP-1953), and
+  `at_bound` is then not exact (`strategy/staged.py:1858-1870`). The esd
+  pass builds a dense n×n (`refine.py:6809`, `:8055`).
+- `compare_rivals` raises in Pawley (`report/layer2.py:1202`).
+- The exchangeability scan returns nothing in Pawley
+  (`optimize/identifiability.py:191`).
+- No `FROZEN_COMPILE_STALE` recompile: a Pawley result is the frozen
+  compile's (`refine.py:5536`).
+- Overlap groups are built per phase, so coincident reflections of two
+  phases are neither restrained nor flagged (`model/forward.py:4396-4415`;
+  inferred from the code, not tested).
+- Its three constants (`PAWLEY_OVERLAP_FWHM_FRAC`, `PAWLEY_OVERLAP_LAMBDA`,
+  `PAWLEY_OFF_DATA_SCALE_FLOOR`) are tier 3 on the ground "opt-in Pawley
+  mode", measured on LaB6 and FAP only (`_audit.py:1868-1890`). A default
+  that reaches users unasked removes that ground, so the generality rule
+  reopens them. WP-2011's switch already does this for `index_pattern`, and
+  that WP holds the decision.
+
+**Added 2026-10-28, from WP-2011's `quick` measurement** (that file's
+§ Re-measured 2026-10-28, probes 8-11):
+
+- Cost on a pseudo-symmetric cell. Unbounded on 11-BM NAC, Pawley took 11 s
+  at 1223-1241 reflections and 377 s at 2224, where Le Bail took 1.4-2.4 s.
+  The 2224 are NAC's orthorhombic subcell redescribed as monoclinic with β
+  90.003°, a routine shortlist member. Its last stage needed 89 LM
+  iterations, at 2.4 s of projected CG and 0.8 s of dense JᵀJ each. The
+  dense normal matrix and CG's dependence on conditioning are solver
+  properties: a banded or sparse intensity block is a third route beside
+  decision 0's two.
+- Under `quick`, the default preset, Pawley validated none of NAC's
+  candidates where Le Bail validated one to three. A larger validation
+  reserve is no fix (probe 10). So decision 0's cost argument is measured
+  now, and on the indexer's own path.
+- A unit dependence. Synthetic LaB6's true cell validates at Rwp 0.164 on
+  counts and 0.262 with pattern and σ divided by the maximum count. Le Bail
+  is invariant (0.2339, 0.2338). It is not the off-data floor or the LM
+  curvature probe. Not found. On nine real true cells no reading moved by
+  more than 2e-4. A Pawley default needs it found first.
+- The three Pawley constants were re-grounded for the indexer's path on
+  2026-10-28 (ruling 3: no unmatched count or status moved under any swept
+  value). A site this WP moves reopens them only for that site's readings.
+- Names: the maintainer ruled 2026-10-28 that the rename is decided here
+  (decision 3), so the names break once.
+
+What Pawley has that Le Bail lacks: per-reflection esds, cell esds
+marginalised over the intensities (`docs/solver-survey.md:249-251` calls
+Le Bail's "known to be optimistic"), intensities bounded at zero, the
+overlap flag `PAWLEY_OVERLAP_UNRESOLVED`, and the off-data ridge
+(`PAWLEY_OFF_DATA_RIDGED`, WP-1459).
+
+**Names.** If the method changes, these would describe a fit that is no
+longer Le Bail. Public: `rietx.LeBailValidation`, `CellCandidate.lebail`,
+`CandidateEvidence.lebail_status` and `.lebail_rwp`,
+`rietx.indexing.validate_by_lebail`, the `validate_candidates` label "Le Bail
+validation" (`help.py:4828`, `gui/src/lib/controls.ts:104`), and tutorial 03's
+file name, which is a published URL. WP-2011 kept them and added
+`LeBailValidation.mode`. These stay true whatever is chosen, since Le Bail
+still exists: the `Mode` literal, `lebail_passes`, `lebail_cycles`,
+`LEBAIL_ALTERNATION_STOPPED`, `lebail_scaffold` (both modes use it), and
+`FitReport.lebail_gap`, which is a Rietveld-only diagnostic that runs no
+least squares (`report/layer0.py:75-114`). The field's term for both methods
+is whole powder pattern decomposition (Le Bail 2005).
+
+**Practice** (surveyed 2026-10-27; the table and its citations are in
+`docs/practice.md` § Structure-free fitting: Le Bail or Pawley). Three
+findings bear on the choice:
+
+- **rietx's Le Bail is not the one the other programs run.** GSAS-II
+  (`GSASIIstrMath.py:4808`, checked), FullProf (ran), TOPAS, RIETAN-FP and
+  MAUD all re-extract the intensities inside the refinement, once per
+  least-squares cycle or iteration. rietx re-extracts only between whole
+  solves, so the stall WP-2011 measured may be rietx's schedule rather than
+  the method. WP-2011's "recalled, not checked" note is now checked.
+- **TOPAS defaults to Pawley** ("The default is Pawley refinement, the
+  keyword lebail triggers a Le Bail refinement", Technical Reference v5 §8,
+  p.84; read by the survey agent, not by the lead). GSAS-II offers both and
+  defaults to neither. MAUD advises Le Bail first, then Pawley. FullProf and
+  RIETAN-FP offer Le Bail only; BGMN's mode called "LeBail" is Pawley-type.
+- **No program makes a structure-free fit the default mode.** That matches
+  rietx: the question here is which structure-free fit rietx runs where it
+  runs one for the user, never whether `mode` should default to one.
+
+Le Bail (2005, §IV.C, pp.318-319): two round robins could not show either
+method better, and the paper gives no timings.
+
+**The tier of each rule this WP adds.** A site moved to Pawley is a default
+or an automatic action, so each move is tiered by the generality rule
+(`docs/milestones/generality.md` § The rule). Its kind of ambiguity is 1
+(every competent refiner would act) only if the practice survey shows the
+programs agree; otherwise it is 2, and the evidence is the measurements
+above, which come from lab and synchrotron single-phase patterns
+(LaB6, NAC, FAP, the IUCr round-robin pure phases, aragonite).
+
+### Inherited
+
+- **2026-11-29, from [2076](2076-the-extinction-screen-names-a-wrong-class-at-a-correct-cell.md)
+  at its close (PR #1738): the extinction screen's class fits are scored without reading their
+  `status`.** Issue #1685 lists the screen among four ΔBIC callers that never read either fit's
+  `status`. WP-2220 built the check for the other three and fenced this one out, because the class
+  χ² then sat below the reference χ² on every certified row. Since WP-2076's Pawley scoring, that
+  reason is mostly gone: 29 of 12 513 class fits sit below the reference on WP-2076's good-cell
+  rows, and `test_no_class_fits_better_than_the_lattice_that_contains_it` pins none below it on
+  the five synthetic groups. What remains, checked on `main` at `465ecdc51`: `_fit_class`
+  returns the fit and nothing reads its `status`, so a class fit stopped on `max_iter` is scored as
+  if it were a minimum. The screen already abstains on a class fit that raised, and the prefit
+  reports `LEBAIL_CYCLES_AT_CAP`. A2's row owns `_fit_class`, so the check belongs with A2's
+  measurement. One more note from WP-2076's last entry: the prior's "contradicting" test still uses
+  `>= DECISIVE_DELTA_BIC`, which the 2026-11-13 margin ruling did not address.
+
+- **2026-11-28, from the issue triage (#1852, a bug in an output): the sum
+  `PAWLEY_OVERLAP_UNRESOLVED` names as the datum has no esd anywhere.** The
+  diagnostic says "Use the group's summed intensity as the datum". The fit
+  forms the full covariance of table and intensities, then keeps the
+  intensities' esds (`model.pawley.stderr = stderr_full[n_table:]`) and slices
+  the correlation to the table block (`corr_full[:n_table, :n_table]`,
+  `optimize/least_squares.py:3910-3914` at `02341ffdb`; the blocked path does
+  the same). `_pawley_unresolved_diagnostics` (`refine.py:10560`) reads only the
+  per-member esds. So a caller can form only √(σ₁² + σ₂²). The reporter's
+  synthetic case (`P m m m`, a = 5.000, b = 5.003 Å, the (0 1 2)/(1 0 2) pair):
+  ρ = −0.919, the sum's esd from the covariance 2.98, the caller's √(σ₁² + σ₂²)
+  10.29, so the caller's number overstates the datum's uncertainty 3.5×. Their
+  numbers, not re-run here; the code path is as they describe. The reporter
+  offers (a) the group's sum and its esd gᵀCg on the diagnostic or on a typed
+  overlap-group row, or (b) the intensity block of the correlation, or a
+  `sum_esd(indices)` helper, on the result. Rule 4 ("the statistic travels with
+  any verdict") leans to (a): the verdict is the group's, so its statistic rides
+  with it. That is an API shape the session working this settles under Rules 4
+  and 5. A bug task beside the two absolute floors below.
+- **2026-11-27, from WP-2317: on a large cell Pawley is 3-7× faster than Le Bail
+  and lands at a third of its Rwp.**
+  - Measured on a synthetic 12 × 36 × 4 Å cell (one run each, Linux, `[dev]`):
+    Pawley 23.7 s, Rwp 0.045 against Le Bail 154.9 s, Rwp 0.151 at 899
+    reflections; Pawley 125.4 s, 0.042 against Le Bail 351.8 s, 0.145 at 1 601.
+  - WP-2317 puts Rule 5's Le Bail fence (R3) to the maintainer, including
+    whether "route a large cell to Pawley" is the answer for a user at the wall
+    on Le Bail. That would close WP-2316 on its angle 9. *Ruled 2026-11-27: the
+    fence is lifted and Le Bail follows practice, so WP-2316 proceeds. This WP's
+    route (a), Pawley as the default where rietx picks, is unchanged.*
+  - WP-2316 task 1 asks why Le Bail lands so much worse here. Its answer may
+    bear on this WP's site-by-site choice. *Answered 2026-11-27 by WP-2316:
+    the threefold Rwp came from the probe's unseeded background, so the
+    "third of its Rwp" above does not hold for a fit seeded as the skill
+    says (seeded Chebyshev: Le Bail 0.047, Pawley 0.044). What does bear
+    on this WP: a Pawley fit started from Le Bail's wrong answer climbs
+    back to 0.0445, while a Le Bail partition at that answer settles at
+    0.1395 whatever intensities it starts from. Pawley's joint solve leaves the valley the unseeded start
+    leads into, and Le Bail's alternation of partition and solve does not.*
+  - WP-2315 (filed, not started) plans to make the large Pawley step faster.
+- **2026-11-26, from WP-2311 (closed): the unit dependence is fixed, decision 0
+  stands, and this WP is unblocked.** The 2026-10-28 reading was a start
+  dependence. The probe rescaled the data but left the declared background in
+  counts, and the equal-split restraint's absolute 1e-10 floor then locked the
+  overlap groups the seed had emptied. On real data, groups that collapsed in
+  the first stage locked the same way (NAC −1.8e-4 Rwp, magnetite −6.3e-4,
+  counts and scaled units now agree). Fixed by
+  `PAWLEY_GROUP_SCALE_FLOOR_REL`; a phase with nothing measured gets no group
+  rows for the stage. Two absolute floors remain in the Pawley path, both for
+  this WP's bug list:
+  - **For Yue:** `PAWLEY_OFF_DATA_SCALE_FLOOR` = 1.0 is in counts and binds on
+    a pattern scaled to a maximum of 1. That is a 5.7e-6 Rwp gap on zircon's
+    true cell and 7e-7 on corundum's, and none at 1e-10 (WP-2311 Finding 4).
+    It is tier 3 at 1.0 by WP-2011 ruling 3. A relative form needs an anchor
+    for a phase with no measured on-data intensity, and the ruling is yours.
+  - `_pawley_unresolved_diagnostics` (`model/forward.py`) divides each esd by
+    max(|I|, 1e-10). In small enough units that floor decides
+    `PAWLEY_OVERLAP_UNRESOLVED`. Unmeasured: nothing in WP-2311's probes
+    reached it.
+
+  And one start dependence that is not the restraint's (WP-2311 Finding 6).
+  A one-stage Pawley plan (background, cell, w and the shift freed together)
+  from a declared background 70× above the data reads Rwp 0.449 against
+  0.162, with or without the group rows. The seed leaves 19 of 20 reflections
+  on the partition floor, and the joint solve lands in another basin. Staged
+  plans that refine the background first recover. The seed is one Le Bail
+  partition against the declared background. Whether it should partition
+  against a fitted background, or the plan should always lead with the
+  background, is this WP's to decide before Pawley reaches a site where a
+  caller's own one-stage plan meets a bad background.
+
+- **2026-11-26, from WP-2311: the unit dependence is its own WP.** At Yue's request, this
+  WP's first bug task (synthetic LaB6's true cell at Rwp 0.164 on counts and 0.262 rescaled)
+  moved to WP-2311, and this WP now depends on it. That task has its own goal, its own suspects
+  and a scale-invariance test to land. The bugs-first order is unchanged: no site here moves
+  before WP-2311 closes, and if WP-2311 finds the dependence belongs to the method, decision 0
+  goes back to Yue.
+  Read on `main` at `68dae52c` while filing it, not ticked here: WP-2076's PR #1460 (merged)
+  looks like it has delivered two of this WP's open tasks. `indexing/extinction.py` sets
+  `SCREEN_MODE = "pawley"` for the shared, reference and class fits, and `hamilton_justified`
+  is passed `n_free_parameters` alone (`:1527`). Only the cell-free prefit is still Le Bail
+  (`:1083`). The next session on this WP checks both against its task lines and ticks them.
+
+- **2026-11-19, from WP-2219: a Pawley fit's discarded direction is never named.**
+  `staged.py`'s guard skips every solve with `outcome.n_aux`, because the intensity block
+  lies outside `outcome.jac`. So `COVARIANCE_DIRECTION_DISCARDED` cannot fire on a Pawley
+  fit. WP-2219 owns the fix, which tests the augmented matrix. Once Pawley is the
+  default, read that WP's Pawley count before quoting Pawley esds as complete.
+  **Update 2026-11-21, from WP-2219 (PR #1718, merged):** the guard now tests the matrix
+  augmented by the intensity block, so a Pawley solve's discarded direction is named and its
+  parameters carry no esd. Over the full suite, 357 Pawley solves discarded a direction and
+  touched 6 758 intensity columns: 5 800 in overlap groups, 423 off the data and 535 in
+  neither. WP-2230 owns the 535.
+  **Update 2026-11-21, from WP-2230 (PR #1736):** the 535 were a subtraction artefact, so
+  nothing here grows. The 423 off-data intensities were also inside the 5 800. The other 958
+  came from one joint Pawley fit, whose block the probe could not see. They are the cubic
+  (330)/(411) coincidence, grouped and centred just past the data's end. On the merged tree
+  every touched intensity sits in an overlap group, and none is cross-phase.
+
+- **2026-11-15, from the issue triage (issue #1552): the Le Bail partition clips each
+  channel's net count at zero, and that biases the intensities up and the background
+  down. Decide it or retire it with this move.** `lebail_update` hands the reflections
+  `max(y_obs − background − extra, 0)` per channel, and `structure_intensity_partition`
+  does the same so that the two nets agree. Below the background, Poisson noise is set
+  to zero while noise above it is kept. *Checked against the tree at `98d7ba8e3`:* both
+  clips are there (`model/forward.py:3313` and `:3473`). The clip dates from the first
+  Le Bail code, before the 2026-08-14 rename, and no record gives a reason for it.
+  `docs/practice.md` § Ranking extinction symbols records that GSAS-II clamps the same
+  way (`GSASIImpsubs.py:177`). The reporter measured, not rerun here: on a synthetic
+  LaB₆ pattern, χ²_red 1.69 as shipped and 1.09 with the clip removed, against Pawley's
+  1.02. At four passes the gap is 1.054 against 1.020. `report.lebail_gap`'s ratio is
+  0.826 as shipped and 0.990 unclipped, so `LEBAIL_GAP_NOTABLE` (1.5) reads differently
+  once the floor is near 1. On real data the clip is a small part of the Le Bail-Pawley
+  gap: SRM 660c 7.2239 to 7.2236 against Pawley's 6.6459, and 11-BM Si 640c 2.4428 to
+  2.3426 against 2.1929. Removing it moves every pinned Le Bail number (`test_lebail_*`,
+  the Le Bail bar in `test_acceptance_nac`, WP-1542's docstring tables, the
+  `lebail_gap` goldens). It also touches Pawley, whose block is seeded by one Le Bail
+  partition (`refine.py`, `PAWLEY_SEED_CYCLES`). No code changed, settled by Claude
+  under Yue's ruling of 2026-11-05 (a Le Bail change that moves every fit's numbers waits
+  or goes to this WP), as the two WP-1542 entries below were. The reporter offers the
+  one-line fix with its golden updates as a PR.
+
+- **From WP-2104, 2026-11-12: a joint fit refuses Le Bail, and the joint Le Bail arm
+  is retired here.** WP-2104 built the Pawley arm of a joint fit
+  (`refine_multi(mode="pawley")`) and left Le Bail refused with a
+  `NotImplementedError`, under the 2026-11-05 ruling. Le Bail's partition runs
+  between solves, so a joint arm would need a partition loop around the stacked solve.
+  The arm was retired to this WP on 2026-11-13, settled by Claude under Yue's
+  2026-11-05 ruling, and Yue raised no objection. If this WP retires Le Bail from the
+  structure-free sites, the joint refusal is already the end state and needs no work.
+
+- **2026-11-08, from the issue triage (#1451): the empty-phase refusal does not name the structure-free route.** `Phase(atoms=[])` raises `phase 'bare' has no atoms` (`schemas/structure.py:1762`). The rule stands (the `lebail_scaffold` docstring: "The dummy atom is mandatory, not a convenience"), but the message names no way out. `rietx.schemas.structure.lebail_scaffold` (`:1974`), which both structure-free modes use, is not a top-level export, and the manual names it once (`docs/docs/start/first-fit.md:230`). An agent needing a bare-cell phase for an approximant Le Bail met only the refusal and wrote a dummy site by hand. Checked against the tree at `63d7c120a`: the issue's snippet raises that `ValidationError` and `hasattr(rietx, "lebail_scaffold")` is `False`. The reporter's suggestion: keep the rule, have the refusal name `lebail_scaffold(space_group, cell)` and say the lebail and pawley modes hold its dummy atom fixed, and export the scaffold beside `Phase`. The message is cheap. A top-level export grows the public surface (`tests/api_surface.py` partition, the skill's API page at its cap), so it is the maintainer's call, best made with decision 3's rename, which keeps `lebail_scaffold`'s name.
+
+- **From WP-1542, 2026-11-05: whether a Le Bail result's final compile should
+  re-partition. Decide it or retire it with this move.** `_final_compile` carries the
+  intensities onto the result's windows without a partition. A one-channel window
+  change then splits a near-overlap differently, which reads 1.6 σ on #740's pattern
+  until the next partition. Re-partitioning closes that gap. It would also change the
+  numbers of every Le Bail fit, and its cost is unmeasured. WP-1542 made no code
+  change, settled by Claude under Yue's delegation of 2026-11-05. The grounds: the
+  change moves every Le Bail fit for a method leaving the default.
+
+- **From WP-1542, 2026-11-05: under TRF a Pawley fit reads its seed on FAP.** With
+  `solver="trf"` a 3-cycle seed stops at Rwp 8.17 % and a 300-cycle seed reaches 7.87 %
+  (LM 7.86 % from either), 8.8 esd apart. LM reads nothing of the seed on the four
+  patterns measured, and TRF nothing on #740's two patterns or corundum.
+  `refine.PAWLEY_SEED_CYCLES` stays 3 with this as its failing case. It belongs in
+  the Pawley bug list this WP fixes first.
+
+- **From WP-1542, 2026-11-05: three facts about Le Bail for decision 0.** A stage's
+  partition now repeats until a cycle moves 1e-7 of the Bragg counts, under a cap of
+  25 000. That closes #740's plateau inside a fit: Rwp 1.07 % against the true
+  structure's 1.09 %, where three cycles gave 1.61 % on that plan. Its cost falls on
+  the caller who picks `mode="lebail"`: BT-1 LaMnO3 went from 0.45 s to about a
+  minute. The extinction screen stays on three fixed cycles
+  (`indexing.extinction.SCREEN_LEBAIL_CYCLES`), because a settled partition failed
+  10 rows of its margin and gate tests. This WP's move to Pawley retires that
+  constant, and it should say so when it lands. The issue's per-iteration
+  re-extraction question stands, though the plateau no longer argues for it.
+
+- **2026-11-05, from WP-2076: A2 alone loses corundum.** With Pawley in the screen's class and reference
+  fits, corundum's `R - c -` becomes `R - - -` (+59 to +70), because the reference's four lines at
+  untestable positions absorb neighbouring tails while the BIC charges only the six testable ones. The
+  score must drop only the lines a class is charged for, which is one extra fit per class. WP-2076
+  § Findings has the numbers and `~/.cache/ghostshift/rietx/wp-2076/candidate.diff` the patch. That patch
+  also counts `n_free_parameters` alone, this WP's Hamilton-count task. A Pawley screen read the same
+  on two rows at pattern and σ × 5 × 10⁻⁵, so the unit-dependence task does not reach it there.
+  Answered 2026-11-07 (Yue): WP-2076 lands it first, once the screen times under 30 s on NAC. So
+  WP-2076 takes this WP's Hamilton-count task and its A2 row. Tick them here when WP-2076 merges;
+  if the NAC timing sends it back to Yue, they stay here.
+  2026-11-07, WP-2076's third session: NAC timed at 0.97-1.04 s against 0.92-0.97 s on `main`, so
+  PR #1460 carries both. The shared, reference and class fits are Pawley; the cell-free prefit
+  stays Le Bail at `SCREEN_LEBAIL_CYCLES`, whose `_audit` row now says it governs the prefit alone.
+  2026-11-07, WP-2076's fourth session: the constant is gone, so this WP has nothing to retire.
+  Re-measured on the prefit alone over eleven screens, settling the partition recovers a
+  synthetic cell that three cycles lose and moves FAP's cell up to 1474 ppm, and changes no
+  answer WP-2076's open margin task does not own. The prefit now settles like every Le Bail
+  fit. Moving the prefit itself to Pawley would be a new question, with those eleven screens
+  as its bar.
+
+- **From WP-2011, 2026-10-28: Pawley's cost on large patterns, re-measured
+  with option (c) built** (WP-2011 § Option (c) probed, commit e39b8c19d on
+  its branch). A Pawley stage above the BVLS cut now forms JᵀJ sparse over
+  its frozen windows and preconditions the projected CG with an incomplete
+  LU. A pseudo-symmetric candidate's fit fell 376 s → 34 s with no reading
+  moved, so decision 0's cost argument should be re-measured before it is
+  ruled on. Well-conditioned fits gained little (NAC's true cell 6.0 → 4.8
+  s, FAP 1.1 → 1.3 s). What still costs on the true cell (probe 15): the
+  dense J build (1.1 s of 5.8), the esds every stage computes (0.77 s), and
+  recompiling the reflections of a held cell at each stage (0.89 s), each a
+  separate change. Merging exact coincidences (one intensity per distinct
+  d-spacing) cut NAC's true cell from 849 to 299 columns at an unchanged
+  Rwp. It changes the model only where the data cannot separate the
+  reflections, so it is a candidate for every site here.
+- **From WP-2011, 2026-10-28 (3rd session): the validation default is
+  decided, and the dense path is fast too.** Under the maintainer's
+  delegation the indexer's validation fit is Pawley, `quick` keeps 15 % of
+  its ceiling for validation (was 8 %), and the fits run cheapest first. On
+  11-BM NAC that validates the true cell, which no fit reached at 8 %. Past
+  `PAWLEY_SPARSE_DENSITY` a Pawley step now uses the exact, shifted Cholesky
+  factor and a projected search (Lin & Moré 1999): lab pseudo-symmetric
+  candidates went from a whole-budget solve (1204 products at 601 columns)
+  to 157, readings unchanged. Two costs stay open for every Pawley site here:
+  the sparse ILU path still spends its budget on a singular face (FAP as
+  monoclinic C, 944 columns, 1882 of 1888 products, 12 s; a shifted ILU
+  fixed it offline but slowed FAP.XRA's real fit), and the panel scoring
+  that spends `quick`'s reserve is WP-2063's.
+- **From WP-2063, 2026-11-01: a Pawley step now stops on its cancel, so its
+  cost shows as unvalidated candidates rather than an overrun.** One LM step
+  on 11-BM NAC's cI metric described as tP (4552 reflections) refactorised
+  its free block 1099 times in 27 s inside the projected CG. The cancel is
+  now read there, so a run ends at its ceiling (20.18 s late → 0.01 s under
+  `Deadline(15)`). Issue #1231 also reported two costs this did not address
+  and did not re-measure: under `preset="full"` on aP2 every candidate read
+  `not_validated` where Le Bail validated the top three, and peak RSS rose
+  3.0 → 7.7 GB. Both are the Pawley fit's own cost.
+
+## Decisions (maintainer)
+
+0. **Replace, or repair.** Two routes reach a converged structure-free fit.
+   (a) Pawley wherever rietx runs one for the user (this WP's sites). (b)
+   Re-extract the Le Bail intensities inside the solve, once per
+   least-squares iteration, as every surveyed program does. (b) keeps
+   Le Bail's per-fit cost, which matters on large patterns (NAC's 1668
+   reflections: 107 s against 8.5 s under load, WP-2011 probe 6), but it
+   changes the residual between iterations. The bounded LM's trust region
+   judges each step by comparing the predicted with the actual reduction of
+   one fixed objective, and the frozen-per-stage invariant (root CLAUDE.md)
+   exists to keep that objective fixed. So (b) is a design WP with its own
+   measurements, not a setting. (a) is the cheaper route and is what
+   WP-2011 built for the indexer.
+1. **Which sites move.** A1 (done provisionally), A2, B1-B2, C, D, each
+   on its own; doing nothing at a site keeps Le Bail there.
+2. **A2's timing.** In this WP after WP-1910 lands, or inside WP-1910
+   (PR #1170 open, by @mustachefeeling), with the Hamilton count fixed first.
+3. **Names.** Keep the `lebail` family and record the mode (WP-2011's
+   provisional choice), or rename to the field's term with old files still
+   opening (`schemas/migrate.py`'s read-point mechanism).
+4. **Le Bail's own repair.** WP-1542 (a Le Bail background left at its seed,
+   issue #740) continues as it is, or drops a rung once no default path runs
+   Le Bail.
+
+**The record, 2026-11-01.**
+
+- 0. **Decided 2026-11-01 (maintainer): replace, route (a), with Pawley's
+  known bugs fixed first.** The end goal is Pawley wherever rietx runs a
+  structure-free fit for the user: the extinction screen (A2), the GUI's
+  Adopt (B1), the GUI's new-project wizard (B2), and the prose that says
+  "Le Bail before Rietveld" (C). The bugs come first, in the order of the
+  Tasks below: the unexplained unit dependence (synthetic LaB6's true cell at
+  Rwp 0.164 on raw counts and 0.262 rescaled), the extinction screen's
+  Hamilton count taking Pawley's intensities twice, `compare_rivals` raising
+  in Pawley, the exchangeability scan returning nothing, and cross-phase
+  overlaps neither restrained nor flagged. If the unit dependence turns out
+  to belong to Pawley in rietx's form, bring decision 0 back: the brief named
+  that finding as the one that would favour the repair, route (b).
+- 1. **Decided 2026-11-01 (maintainer), with decision 0:** A2, B1, B2 and C
+  move. A1 is already Pawley (WP-2011). **Settled 2026-11-01 by Claude under
+  the WP's own definition of a site** (rietx choosing for the user): D stays.
+  Under `mccusker_default` the caller has chosen `mode="lebail"`, so the
+  substitution runs the method the caller picked.
+- 2. **Settled 2026-11-01 by Claude under the record:** A2 moves inside this
+  WP, after the Hamilton-count fix. The other route, inside WP-1910's PR
+  #1170, is gone, because #1170 merged on 2026-11-01 (`3defa3b6`).
+- 3. **Settled 2026-11-01 by Claude under the root CLAUDE.md rule "a declared
+  name is a claim":** the `lebail`-named public names are renamed to the
+  field's term for both methods, whole powder pattern decomposition (Le Bail
+  2005). The rename lands in the change that makes Pawley the method, so the
+  names break once (the maintainer's ruling of 2026-10-28). Old files open
+  through `schemas/migrate.py`'s read points. The names: `rietx.LeBailValidation`,
+  `CellCandidate.lebail`, `CandidateEvidence.lebail_status` and `.lebail_rwp`,
+  `rietx.indexing.validate_by_lebail`, the label "Le Bail validation", and
+  tutorial 03's file name (a published URL). The names listed in § Context as
+  true either way stay. A renamed result field changes what a fit returns, so
+  it goes to the maintainer before merge under the reader-output rule.
+- 4. **Settled 2026-11-01 by Claude, following decision 0** (this decision
+  was written to follow the site choice): WP-1542 drops one priority rung,
+  P2 to P3. A user who picks `mode="lebail"` still meets its background.
+
+**The record, 2026-11-23.** The first entry is Yue's ruling. Claude settled the
+others. An earlier settlement by Claude is evidence for a later session, never a
+ruling.
+
+- **Ruled 2026-11-23 (Yue), on the indexing GUI:** "the default structure-free
+  fit should be pawley." Yue gave it during WP-2240's review of the indexing
+  workflow. It agrees with decisions 0 and 1 of 2026-11-01. Its text names no
+  site and no order of work.
+- **B2, B1 and C move to Pawley, after this WP's open bug tasks.** B2 is the
+  wizard's `modeFor` (`gui/src/lib/wizard.ts:313`), which picks `lebail` for a
+  typed cell. B1 is `POST /api/index/adopt` when the request names no mode
+  (`gui/session.py:3087`). C is `docs/skill/rietx/SKILL.md`'s advice that Le Bail
+  "is for a cell without a trusted structure" (`:84`). The bug tasks come first,
+  and the unit dependence comes first among them. The 2026-11-23 ruling does not
+  lift decision 0's bugs-first order. Reading it as a waiver would amend
+  decision 0, and that call is Yue's. Until the bugs are fixed, a skill row
+  sending agents to Pawley would send them to `compare_rivals`, which raises
+  there. Settled by Claude under decisions 0 and 1 and the 2026-11-23 ruling,
+  2026-11-23; checked blind.
+- **The extinction screen's cell-free prefit (part of A2) is measured before it
+  moves.** WP-2076 left the prefit on Le Bail and called its move a new
+  question, with eleven screens as its bar (§ Inherited, 2026-11-07). Decision 0
+  covers A2, so the direction is decided. Measure the prefit under Pawley on
+  those eleven screens first. It lands after the bug tasks, like every site. If
+  a ranking regresses, the move goes back to Yue. Settled by Claude under
+  decisions 0 and 1, with WP-2076's note as the bar, 2026-11-23; checked blind.
+- **Report layer 0's `lebail_gap` stays on Le Bail.** It is no fit a user is
+  given. It partitions the intensities once at the converged Rietveld state and
+  runs no least squares (`report/layer0.py:214-252`). § Context already lists it
+  among the names that stay true either way. Moving it would add a solve to every
+  Rietveld report and change a number on each, which changes a default for every
+  user. Settled by Claude under this WP's definition of a site, 2026-11-23;
+  checked blind.
+- **`validate_by_lebail` runs Pawley, and the whole `lebail` family is renamed
+  in one change.** The family is decision 3's list. No name in it is renamed
+  alone. The change lands after the unit-dependence task, because that task can
+  reopen decision 0 and return A1 to Le Bail. If a renamed field is stored in a
+  document, its migration is a stored-format change, and that goes to Yue.
+  Decision 3's reader-output step stands. Settled by Claude under the 2026-10-28
+  ruling that the names break once and the 2026-11-23 ruling that API naming is
+  Claude's call, 2026-11-23; checked blind.
+- **The three tier-3 Pawley constants reopen when the first of B1, B2, C or the
+  prefit lands.** They are `PAWLEY_OVERLAP_FWHM_FRAC`, `PAWLEY_OVERLAP_LAMBDA`
+  and `PAWLEY_OFF_DATA_SCALE_FLOOR`. This names the trigger for the last task
+  below. Settled by Claude under that task and the generality rule
+  (`docs/milestones/generality.md` § The rule), 2026-11-23; checked blind.
+
+## Tasks
+
+- [x] Fill § Practice from the survey, and add its section to
+      `docs/practice.md`.
+- [x] The maintainer's five decisions (0-4), each recorded as `Decided YYYY-MM-DD:`.
+      Recorded 2026-11-01 above: 0 and 1 decided by the maintainer, 1's D and
+      2-4 settled by Claude.
+- [x] The unit dependence, **moved to WP-2311 on 2026-11-26**: synthetic
+      LaB6's true cell validates at Rwp 0.164 on raw counts and 0.262 with
+      pattern and σ divided by the maximum count, where Le Bail reads 0.2339
+      and 0.2338. Tick this when WP-2311 closes. If it shows the dependence
+      belongs to the method, decision 0 comes back to Yue. *(2026-11-26,
+      WP-2311: not a unit dependence, and not the method's. The probe rescaled
+      the data but left the declared background in counts, so the fit started
+      from a background up to 100× above the data. The seed then emptied whole
+      overlap groups, and the equal-split restraint's absolute 1e-10 floor
+      locked them. Fixed by `PAWLEY_GROUP_SCALE_FLOOR_REL`; decision 0 stands.
+      WP-2311 § Findings.)*
+- [ ] The extinction screen's Hamilton test adds `n_lines + n_free_parameters`
+      (`indexing/extinction.py:1137-1141`), and Pawley's `n_free_parameters`
+      already counts the intensities. Count them once, before A2 moves.
+- [ ] `compare_rivals` in Pawley (`report/layer2.py:1202` raises).
+- [ ] The exchangeability scan in Pawley (`optimize/identifiability.py:191`
+      returns nothing).
+- [ ] Coincident reflections of two phases: restrain or flag them
+      (`model/forward.py:4396-4415` builds overlap groups per phase). Test
+      first, since the gap is inferred from the code.
+- [ ] Per site chosen (A2, B1, B2, C): switch, record, re-measure the numbers
+      that site's tests pin, and stage the change in the release record
+      (ROADMAP rule 6). B2 needs a rebuilt GUI dist.
+- [ ] The rename (decision 3), in the change that makes Pawley the method,
+      with old files opening through `schemas/migrate.py`, and the
+      reader-output approval before merge.
+- [ ] Reopen the three tier-3 Pawley constants with the generality review
+      if any site moves that a user reaches without asking for Pawley.
+
+## Acceptance
+
+Decided per site. For each site moved: its own tests and the fast suite
+green, and no ranking or class decision on the acceptance suites lost.
+
+```sh
+.venv/bin/python -m pytest -n auto --dist loadgroup -m "not slow"
+.venv/bin/python -m pytest tests/test_acceptance_indexing.py -n auto --dist loadgroup
+.venv/bin/python -m ruff check src tests examples
+```
+
+## References
+
+- Pawley, G. S. (1981). *J. Appl. Cryst.* **14**, 357-361.
+- Le Bail, A., Duroy, H. & Fourquet, J. L. (1988). *Mater. Res. Bull.* **23**, 447-452.
+- Le Bail, A. (2005). *Powder Diffr.* **20**, 316-326, doi:10.1154/1.2135315.
+- WP-0306 (Pawley mode), WP-1323 (the Le Bail stop rule), WP-1542 and
+  issue #740, WP-1910, WP-1953 (large Pawley stages), WP-2011.
+
+## Handover log
+
+- **2026-11-23** — decisions recorded, nothing run. Yue ruled on the indexing
+  GUI that the default structure-free fit should be Pawley. That agrees with
+  decisions 0 and 1. Claude settled five consequences, in § Decisions, the
+  record of 2026-11-23. Sites B1, B2 and C move after the bug tasks. The prefit
+  is measured on WP-2076's eleven screens first. `lebail_gap` stays. The
+  `lebail` names are renamed together after the unit-dependence task. The
+  Pawley constants reopen with the first site that lands. A first check and a
+  blind second check agreed on each (maintainer-local,
+  `~/.cache/ghostshift/rietx/decision-check-2026-11-23/`). Recorded by a
+  ghostshift runner. No task was ticked or reordered. *Next:* the unit
+  dependence, as before.
+
+- **2026-11-02** — the five decisions are recorded (§ Decisions, the record
+  of 2026-11-01). The maintainer chose Pawley as the end state at every site
+  where rietx picks a structure-free fit, with Pawley's known bugs fixed
+  first. Claude settled the rest: D stays, A2 moves here, the `lebail` names
+  are renamed in the same change, and WP-1542 drops to P3. The work is now a
+  build WP with five bug tasks ahead of the four sites. Recorded by a
+  ghostshift runner from the 2026-11-01 decision briefs in PR #1317; nothing
+  was run.
+  Forward references went to WP-1542 (re-rated) and WP-1910 (A2's mode is
+  this WP's). *Next:* the unit dependence, since its answer can reopen
+  decision 0.
+
+- **2026-10-28** — forward notes from WP-2011's `quick` measurement added to
+  § Context (Pawley's cost on a pseudo-symmetric cell, the `quick` result, a
+  Pawley unit dependence, the re-grounded constants, the names ruling). Not
+  started: WP-2011's go is back with the maintainer, and decision 0 now has
+  a third route (a sparse Pawley solve). *Next:* WP-2011's go, then this
+  WP's decision 0.
+
+- **2026-10-27** — filed as a scoping WP by the WP-2011 session, at the
+  maintainer's request ("scope out replacing Le Bail as the default
+  structure-free fitting method for all of rietx"). No open WP owns the
+  package-wide choice: WP-2011 owns the indexer's validation only, WP-1910
+  the extinction screen, WP-1542 Le Bail's own background. The inventory is
+  an agent's read of the tree at `feae4c75`; the lines this file leans on
+  were checked by hand. The practice survey (one agent, seven programs)
+  is in `docs/practice.md`; its GSAS-II lines were checked by hand, its
+  TOPAS quote was not. *Next:* the maintainer's five decisions, decision 0
+  first.

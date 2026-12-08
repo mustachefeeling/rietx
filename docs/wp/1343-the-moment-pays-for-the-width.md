@@ -1,6 +1,6 @@
 # WP-1343 — the magnetic peaks are broader, and the moment pays for it
 
-Milestone: magnetic · Status: 🔄 2026-10-06 — PR #734 merged (#729's warm-refit silence); 9 of 11 tasks done; open: a synthetic k = 0 no-esd case, the PNGs, and acceptance 4 on real k ≠ 0 data
+Milestone: magnetic · Status: 🔄 2026-11-29 — 12 of 12 tasks done; PR #1111 merged (the synthetic k = 0 case, a wide esd and the path named); PR #1706 merged (the separate magnetic-width family only on the rows the magnetic group allows); open: Mike's choice (under #1075) of fix for `MAGNETIC_WIDTH_UNMODELLED`'s silence where every magnetic reflection is also nuclear (a strict xfail holds the case)
 Depends on: 1327 (the moment, the magnetic |F_⊥|², the shared scale);
 1326 soft (the satellites that make the term identifiable)
 Priority: P2 2026-10-05 — was P3: `STAGE_FREES_MAGNETIC_WIDTH_WITH_MOMENT` fires on a warm refit under `fit` (#729), a flag firing wrongly whose workaround is `run_stage`
@@ -254,6 +254,39 @@ the cheaper of the two at the time; the skill row is required either way.
 
 ### Inherited
 
+- **2026-11-28, from the issue triage (#1831, a bug): `MAGNETIC_WIDTH_UNMODELLED`
+  counts extinct child reflections as magnetic lines.** `report/magnetic.py`
+  `_classified_reflections` puts a row in `mag_rows` when f_mag / (f_nuc + f_mag)
+  ≥ 1 − `MAGNETIC_WIDTH_PURITY` and f_mag > 0 (`:716-717` at `02341ffdb`). There
+  is no absolute floor, so a row with f_nuc = 0 and a round-off f_mag (about
+  1e-28) has a fraction of exactly 1.0 and passes. The reporter's case is a
+  Mn₃ReO₆ `P_S-1` child in its 2a × 2b × c supercell at k = (½ ½ 0) (D20 10 K,
+  doi:10.7488/ds/1359): (0 0 1), (1 0 −1) and (0 1 0), all forbidden by the
+  parent, are listed as magnetic lines fitted too narrow. The width statistic
+  then reads the flank of the real (½ ½ 0) line 0.43° away and bare
+  background. In their set the warning fires in some Biso arms and not others
+  at nearly the same misfit (z ≈ 3.3-3.6), which this would explain. The code
+  path is as they describe; the real-data run was not repeated here. Their
+  ask: leave out rows whose |F_m|² falls below a floor relative to the phase's
+  strongest magnetic row, and a test that the parent-forbidden rows of a
+  k = (½ ½ 0) `P_S-1` child never enter `mag_rows`. Leaving round-off rows out
+  is the data settling it; the floor's value is a new tier-3 number on the
+  magnetic path, so it is Mike's to rule under #1075, with an `_audit` row.
+  Same function as this WP's open item (the silence where every magnetic
+  reflection is also nuclear), so one session reads both.
+- **2026-10-12, from [1929](1929-an-esd-follows-where-the-solver-stopped-beside-a-flat-column.md):
+  the moment rung reads moduli by name and skips a tied one.**
+  `refine._moment_rung` keeps only untied `dof0` entries. A modulus a
+  `vars.X` drives is tied, and the variable is no moment path, so that site
+  has no row and `MAGNETIC_WIDTH_MOVED_MOMENT` has nothing to compare. Two
+  more reads take freed paths by name: the gate in `fit` that decides whether
+  to build the rung, and the `moments` set of
+  `STAGE_FREES_MAGNETIC_WIDTH_WITH_MOMENT`. A stage that frees a moment only
+  through a variable is invisible to both. `_MAGNETIC_WIDTH_PATH` has the same
+  shape for a width a variable drives. The fix is `ParameterTable.column_reach`,
+  with one rung row per column so a tie still counts once. Found by reading,
+  not run.
+
 - **2026-10-05, from the issue triage (issue #729):
   `STAGE_FREES_MAGNETIC_WIDTH_WITH_MOMENT` fires on a warm refit through
   `fit`, the third step its own docstring calls fine.**
@@ -289,6 +322,58 @@ the cheaper of the two at the time; the skill row is required either way.
   one-line pointer from § 7. `diagnostics.md` has 20 B free on this tree
   and the family never enters it. 1327's Inherited holds the file's shape.
   If this WP lands before 1327 it opens the file with the pinned header.
+- **2026-10-13, from the issue triage (#277): acceptance 4 falls back to a
+  synthetic case.** Posted 2026-10-12: the Ba₂FeSbSe₅ G4.1 patterns cannot be
+  released (the raw data were not published with Phys. Rev. B 103, 054115),
+  so the 4.13(4) μ_B target lapses with them. The reporter will open a
+  tests-only PR against this WP: a seeded k ≠ 0 CW pattern from rietx's
+  forward model with a planted `magnetic_lor_size`, a planted moment and
+  Poisson noise; a nuclear-only control on which `MAGNETIC_WIDTH_UNMODELLED`
+  stays silent; and the acceptance that width and moment are recovered within
+  their esds, with the moment's bias when the term is left out. Data drawn
+  from the model being fitted tests recovery and the diagnostic, not the
+  model, and the acceptance should say so. Asked of them: build the child
+  from a published structure and name it in the test.
+
+- **2026-10-26 issue triage (#1082's reproduction): `MAGNETIC_WIDTH_UNMODELLED`
+  fires on a moment no stage refined.** Checked against the tree at c0e32ab29:
+  on #1081's synthetic k = (0,0,½) child, simulated with no magnetic
+  broadening, a moment held 20 % high (3.6 against 3.0 μ_B) under
+  `mccusker_default` and `mccusker_structural` makes the magnetic peaks too
+  tall at their centres, and the diagnostic reads it as the width signature:
+  "fitted by peaks that are too narrow, so the refined moment is biased low".
+  The moment was not refined and is biased high. The centre-versus-tails test
+  assumes the moment was free; where it was held, the same residual shape is
+  the moment's error. #1089's reporter measured the same while writing #1087:
+  with the moment held 10-20 % high it fires on 7 of 8 sharp arms.
+
+- **2026-10-26 issue triage: #1089, when the magnetic width is freed; the
+  reporter's final answer keeps the tree's behaviour and changes one text.**
+  Checked against the tree at c0e32ab29: no default plan frees
+  `magnetic_lor_*` (only `plan="magnetic_width"` does) and nothing consults
+  `MAGNETIC_WIDTH_UNMODELLED`. The reporter measured three real families
+  (Ba₂FeSbSe₅ G4.1, Cr₂WO₆ HB-2A, LaMnO₃ BT-1): the trigger is silent on all six
+  patterns before and after #1087; on Ba₂FeSbSe₅ freeing the width moved the
+  moment by about 3 esd while ΔBIC was weak or against, and after tying the
+  child Biso and refitting the background (#1073) the width is rejected at every
+  temperature (ΔBIC −5.8 to −9.0 at N/f²). The moved moment came from Lorentzian
+  tails the 9.35° line does not have; the line's misfit is a low-angle centroid
+  shift, now WP-2056's (#1090). Their revised ask: no default frees the width,
+  no default reads the trigger, and the three texts that say to quote the
+  freed-width moment change (`help.py:3026-3034`,
+  `report/magnetic.py:637-640`, `references/magnetic.md:60`). The issue's
+  first-pass trigger-first rule is withdrawn by its author. Also measured: the
+  trigger fires on a moment held too large (the reporter's 7 of 8 sharp arms at
+  10-20 % high; this round's #1082 reproduction at 20 % high under
+  `mccusker_default`, "biased low" on data with no magnetic broadening), so it is
+  read only after a stage that freed the moment. The four width codes are
+  `unaudited` (`_audit.py:720-722`); the reporter's proposed tiers (the ΔBIC
+  test tier 2 statistic, tier 3 action; width after moment tier 2, from
+  FullProf's manual order and Rodríguez-Carvajal 1993) go to whichever of this
+  WP and WP-2004 tiers `report/magnetic.py` first. Question B (cell free in the
+  moment stages): no change to `SOLVE_STAGE_PATHS`, since freeing the cell there
+  moved no moment by more than 0.1 esd on three families, a ramp and two
+  above-T_N starts.
 
 ## Non-goals
 
@@ -326,7 +411,7 @@ the cheaper of the two at the time; the skill row is required either way.
       size term (λ¹, as `lor_size`), or the joint fit shares a coefficient
       that is not one number across wavelengths (WP-1131's invariant), with
       the two-histogram test that catches it.
-- [ ] Identifiability: the unmeasured path named rather than quoted, on all
+- [x] Identifiability: the unmeasured path named rather than quoted, on all
       three regimes above; a synthetic k = 0 case asserted to come back with
       no esd rather than a small one.
 - [x] `MAGNETIC_WIDTH_UNMODELLED`: the differential centre-versus-tails
@@ -344,8 +429,19 @@ the cheaper of the two at the time; the skill row is required either way.
 - [x] Skill: rows in the magnetic `references/` file 1327 opens — the
       turn-on order, what the diagnostic means, and when the width is not
       measurable. Paid for by a named cut if the body moves at all.
-- [ ] Tests + obs/calc/diff PNGs to `tests/output/`, magnetic-only
+- [x] Tests + obs/calc/diff PNGs to `tests/output/`, magnetic-only
       reflections zoomed.
+- [x] `MAGNETIC_WIDTH_UNMODELLED` divides its statistic by a pooled scatter
+      that the misfit itself inflates, so its evidence shrinks as the problem
+      grows. *Decided 2026-10-15 (from PR #943): a task here, with no change
+      in #943.* On #943's synthetic CrSBr (k = (0, 0, ½), 5 000 counts on the
+      strongest magnetic line, seed 1343), the width held at zero returns the
+      moment 25 % low (2.317 against 3.09 μ_B) while the diagnostic reads
+      z = 2.99 against its 3.0 bar, with the scatter at s = 2.57 against about
+      1 for a good fit. Five other seeds at 5 000 counts fire 4 of 5, twice
+      the counts 5 of 6, four times 6 of 6. Measure a noise estimate the
+      misfit cannot inflate, keep the nuclear-only control silent, and turn
+      #943's A2 arm from an expected failure into a pass.
 
 ## Acceptance
 
@@ -416,6 +512,175 @@ the cheaper of the two at the time; the skill row is required either way.
 
 ## Handover log
 
+- **2026-11-29** — PR #1706 merged. When a phase carries its own magnetic peak width, that
+  width's peaks are now built only where the magnetic group lets a reflection scatter. Before,
+  they were built for every reflection, including NiO's nuclear-only rows. The fit is unchanged
+  to the bit, and on NiO's WISH bank 3 the magnetic family's cost fell from 2.6× to 1.8× the
+  nuclear family's. The TOF branch still builds its own family and needs the same few lines when
+  it merges main.
+
+  *Done.* PR #1706 (outside contributor, reviewed head `15d149758`) merged as `966116665` on
+  2026-11-29. It closes no issue. The design ruling in the entry below is Mike's, as magnetic-path
+  owner under #1075, and the review read the PR for defects only. The `Status:` line drops
+  "(open)" from the #1706 clause. This entry was written by a ghostshift runner in PR #1894, which
+  changes only WP files, the index and the v1.13 record.
+
+  *Corrected.* The `Status:` line and the 2026-11-24 repair entry call the fix for the k = 0
+  silence "the maintainer's choice". That phrasing dates from the 2026-10-25 entry, which predates
+  #1075 (2026-11-04). `MAGNETIC_WIDTH_UNMODELLED` is a magnetic diagnostic, so its fix is Mike's to
+  rule, and the `Status:` line now says so. Settled by Claude under
+  `docs/milestones/magnetic.md` § Who decides. The alternative was to leave the line naming the
+  maintainer. The older entries stay as written.
+
+  *Measured* (the review's gate). PR #1706 was stacked with #1734, #1587, #1738, #1700 and #1401
+  onto main `d240a039e` (stack `c76533908`). The fast suite gave 16 066 passed, 467 skipped,
+  30 xfailed and 0 failed, in about 9 min. The slow tier gave 967 passed, 25 skipped, 19 xfailed,
+  1 xpassed and 0 failed, in about 27 min. Both ran on macOS arm64, Python 3.12, `[dev]` without
+  jax, under the suite lock. `ruff`, `tests.reader_output`, `tests.audit_delta`,
+  `tests.release_notes --check`, `wp_index.py --check` and a fresh `-W` manual build were clean.
+  #1401 was in that stack and is not merged. It touches docs and tests only.
+
+  *Next*, all Mike's under #1075: choose among the three fixes for the k = 0 silence (2026-10-25
+  entry), with the `### Inherited` floor on |F_m|², which reads the same function. Also, whether
+  `isotropy.systematic_absences` and its float cut get the same exact treatment, which the review
+  left with him. When the TOF T-6 branch merges main, `forward_tof.py`'s `win_mag` needs
+  `magnetic_family_rows`, as the entry below says.
+
+- **2026-11-24** — PR #1706 (open, in review). When a phase's separate magnetic width is
+  active (`CompiledModel.mag_split`), the second frozen family of windows was sized and
+  evaluated for every reflection of the phase, including rows where F⊥ is zero by
+  symmetry (NiO's nuclear rows at k = (½ ½ ½)). The PR builds that family only on the
+  rows the magnetic space group lets scatter. Two changes carry it.
+  `operators.magnetically_allowed` decides a row's absence exactly, as the dimension of
+  the stabiliser's character average reduced modulo a cyclotomic polynomial in integer
+  arithmetic, and `isotropy.group_absences` delegates to it.
+  `scattering.magnetic_family_rows` keeps a row when any member of its Laue orbit is
+  allowed; the result is frozen with the windows as `CompiledPhase.mag_rows`, and
+  `window_sizing(component=1)` keeps the uncovered rows empty. No new constant,
+  diagnostic or result field.
+  *Ruling*: symmetry-exact, no tolerance, no option to turn it off. **Ruled by Mike**
+  (magnetic-path design owner).
+  *Measured*: ISIS WISH NiO bank 3 (run 29726), per residual evaluation, on a local copy
+  of the T-6 branch with the same few lines applied to the bank's compile: 0.448 s to
+  0.314-0.317 s, against 0.174 s for the nuclear family alone, so the magnetic family
+  went from 2.6× to 1.8× the nuclear one. Magnetic window points fell from 165 471 to
+  84 454, and the evaluated pattern was bit-identical. On CW (CrSBr, k = (0 0 ½)) the
+  fit is bit-identical to main and the evaluation goes from 0.36-0.42 ms to
+  0.26-0.28 ms. The exact decision moves 0 of 4 466 rows against the old float cut
+  across 35 candidate groups.
+  *Next user*: the TOF T-6 branch builds its own `win_mag` in `forward_tof.py`, which
+  does not reach `compile_model`. When it merges main it needs the same few lines there:
+  call `magnetic_family_rows` after the orbit layout, zero the uncovered windows, and set
+  `cp.mag_rows`. Until then the TOF magnetic family still covers every row.
+  *Status*: moved to 2026-11-24 with a line for #1706. The open question (the k = 0
+  silence of `MAGNETIC_WIDTH_UNMODELLED`) is unchanged.
+
+- **2026-11-24** — repair, by a ghostshift runner, PR #1817. The session-start hook
+  flagged this WP because a `WP-1343:` commit of 2026-11-18 was newer than the last entry
+  (2026-10-25). The entry below reconstructs it from `git log`. Nothing else in this file
+  changed: no task, no Status line. Mike's PR #1706 (the magnetic-width family on the
+  allowed rows only) is open and in flight, so it is not recorded here. *Next*: unchanged.
+  The maintainer's choice among the three fixes for the k = 0 silence (2026-10-25 entry)
+  is still open, and #1706 is reviewed under `/pr-review`.
+
+- **2026-11-18** (reconstructed post hoc) — PR #1682 (outside contributor), one commit
+  `c4cc61e5`, merged on 2026-11-19. It is docs only. It adds a dated sub-bullet to the
+  2026-09-30 entry, beside PR #524's Pbcm measurement. Yue answered 3e on #193 on
+  2026-11-17 and asked for that note. The note says the round-trip bar is 2σ and 5 % of the
+  planted value, as `tests/test_magnetic_width.py` asserts, because a 1σ bar on one draw
+  fails about one time in three on the seed alone. It also says the freed width came back
+  low in all three draws, at 0.2466-0.2471° against a planted 0.25° (1.16-1.36 % low), and
+  that the "1.2 %" quoted there is the pooled figure. No task, status or code changed. The
+  commit does not say why the per-draw values were not tabulated.
+
+- **2026-10-25** — PR #1111 (outside contributor) merged as `942f8db4`. It
+  adds `tests/test_magnetic_width_k_zero.py` and lands the last two Tasks rows:
+  the identifiability row and the k = 0 half of the Tests + PNGs row. The k = 0
+  case is CrSBr's ferromagnet along c (BNS 59.409, on the parent cell), on
+  #943's specimen, instrument and counts. Along c, no reflection carrying at
+  least 0.1 % of the strongest magnetic line is over 95 % magnetic, so it is
+  the WP's second regime. The b-axis child is not, because its (0 0 1) is 97 %
+  magnetic, and MnF₂ is the first regime. The identifiability row is met in
+  #524's accepted form: a wide esd that covers the truth, with the path named,
+  never a small esd. On the test draw the width came back 0.2030 ± 0.0729°
+  against 0.1969 ± 0.0046° at k = ½, 15.8× wider. Over 30 scratch draws the
+  esd was 0.062-0.081° and the pulls had s.d. 0.67. Each of five arms names
+  exactly the widths under 3σ, both ways. New PNGs `crsbr_k000_{free,held}`
+  with (1 0 1) and (0 2 1) zooms, since this regime has no magnetic-only line.
+  *What the merge does not do*: it fixes nothing in the source. It records one
+  defect as a strict xfail, `test_k0_held_the_report_names_the_missing_width`.
+  With the width held at zero the k = 0 moment comes back 28.5 % low on the
+  test draw (25 % mean, at least 8.1 esd over 30 draws), and
+  `MAGNETIC_WIDTH_UNMODELLED` fires on 0 of 30. Its statistic differences
+  magnetic-only against nuclear-only reflections, and this regime has no
+  magnetic-only reflection. `_classified_reflections` keeps a row on
+  `f_mag > 0.0`, so its magnetic-only set is five rows extinct to rounding
+  (f_mag ~1e-30) and (1 1 2) at 0.03 % of the strongest line. Nothing in the
+  report says the check could not be made. The PR ranks three fixes: report
+  that the check had nothing to read; floor the classifier relative to the
+  strongest magnetic line (a precondition, silent on its own); or a regime-2
+  statistic on the most magnetic mixed reflections (new design). Which fix,
+  if any, is the maintainer's call, asked on 2026-10-25.
+  *Gate*: stacked with #1073 on tree `1923c693` (main `f9a983d7` + both PRs;
+  macOS arm64, Python 3.12.10, `[dev,jax]`, nothing else running): the whole
+  suite, slow tests included, 12 255 passed, 206 skipped, 43 xfailed in
+  35 min. Main after the last merge (`4cfd4598`) is content-identical to that
+  tree.
+  *Cross-reference*: #1073, merged in the same stack, vendors the real
+  Ba₂FeSbSe₅ G4.1 ramp, which acceptance 4 names as the better k ≠ 0 row. Its
+  description reports that freeing both magnetic widths there costs BIC at 1.5,
+  20, 40 and 50 K (ΔBIC −5.8 to −9.0), with the Biso tied per parent site. Its
+  test does not free the widths. *Next*: the choice among the three fixes, then
+  a Tasks row for it.
+- **2026-10-21** — PR #1087 (outside contributor) merged as `f0c7285b`. It
+  lands the last Tasks row. `MAGNETIC_WIDTH_UNMODELLED` now divides its
+  statistic by the weighted residual's s.d. over the nuclear-only channels it
+  read, where it used the s.d. over the magnetic-only channels too. The
+  docstring grounds this in the F test's rule (Hamilton 1965, eq. 20): the
+  error variance comes from residuals the tested effect does not enter. On
+  #943's CrSBr arm (seed 1343) the scatter is 0.99 against 2.57 before, and
+  z reads 7.76 against 2.99 (6.9-8.2 on seeds 1343 and 1346-1352, the
+  contributor's measurement). The A2 arm is an ordinary pass, and the 4x arm
+  reads 17.0. `THRESHOLDS_VERSION` moves 1.12 → 1.13, because z's meaning
+  changed although no number did. A new planted-residual test pins z as linear
+  in the planted misfit with the noise unchanged.
+  The review established one thing the
+  merge does not do: a non-width misfit on the magnetic channels no longer
+  damps z through the noise, so the false-fire guard is now only the
+  differencing against the nuclear-only split. The tests that the nuclear-only
+  control and the C1 sharp-width arm stay silent still pass. Gated on the merged tree
+  `51b94dae` (main `37d087a5` + the PR; macOS arm64, `[dev,jax]`, nothing
+  else running): fast suite 11 053 passed, 120 skipped, 2 xfailed; whole
+  `-m slow` 323 passed, 12 skipped, 1 xfailed; main after the merge is
+  content-identical to that tree. Two follow-ups left on the PR: the skill
+  row in `references/magnetic.md` still says "its own noise", and no
+  release note says the diagnostic now fires where it was silent. *Next:* the
+  Tests row's synthetic k = 0 no-esd case with its PNGs, and the
+  identifiability row.
+- **2026-10-15** — PR #943 (outside contributor) merged as `2e5b5eb8`.
+  It adds `tests/test_magnetic_width_k_half.py`, acceptance 4's synthetic
+  fallback: CrSBr at k = (0, 0, ½), from a published structure, with a
+  nuclear-only control and obs/calc/diff PNGs to `tests/output/` with
+  magnetic-only zooms. So acceptance 4 is met by the synthetic stand-in, and
+  the test's docstring says which was used. Real k ≠ 0 CW data (Ba₂FeSbSe₅)
+  is still the better row whenever it arrives. Round 2 made the A2 arm
+  `xfail(strict=False)`, since z = 2.99 sits 0.3 % under the 3.0 bar. That arm
+  records the width-diagnostic task above, and it becomes a pass when that
+  task lands. The merge was gated in a stack with #949, #955 and #947 on tree
+  `2268e525`. The fast suite gave 10632 passed, 120 skipped, 2 xfailed, and
+  the whole `-m slow` suite gave 317 passed, 12 skipped (macOS arm64,
+  `[dev,jax]`, Python 3.12.10). The Tests row stays open for its k = 0
+  no-esd case. *Next:* the width diagnostic's noise estimate (Tasks, last
+  row).
+- **2026-10-15** — from the PR review (PR #943): the width diagnostic can stay
+  silent on the case it exists for. On #943's synthetic CrSBr the moment came
+  back 25 % low with the width held at zero, and `MAGNETIC_WIDTH_UNMODELLED`
+  read z = 2.99 against its 3.0 bar. @yue-here decided it is a task here, with
+  no change in #943 (Tasks, last row). Round 1 at `98cfb0a4` asks one change
+  before merge: the A2 test's `xfail(strict=True)` becomes non-strict, since
+  2.99 sits 0.3 % from the bar and any platform's last digits can cross it.
+  *Next:* #943's round 2. It carries the Tests row and acceptance 4's
+  synthetic fallback.
 - **2026-10-06** — PR #734 (outside contributor, issue #729) merged as
   `36765711`. `STAGE_FREES_MAGNETIC_WIDTH_WITH_MOMENT` is now silent where
   the width starts the stage above zero. The order the code describes starts
@@ -515,6 +780,16 @@ the cheaper of the two at the time; the skill row is required either way.
     separable, as the WP expected: size 0.0337 ± 0.0164, strain on its
     floor, both declared unmeasured. The in-suite round trip is MnF₂ at 2σ
     and 5 % bars rather than 1σ, and its docstring argues why.
+  - **2026-11-18, the bar and the offset on file** (maintainer's answer 3e
+    on #193, 2026-11-17, who asked for the note:
+    <https://github.com/yue-here/rietx/issues/193#issuecomment-6963319037>).
+    The bar is 2σ and 5 % of the planted value, as
+    `tests/test_magnetic_width.py` asserts, because a 1σ bar on one draw
+    fails about one time in three on the seed alone. The freed width came
+    back low in all three draws of the Pbcm measurement above: 0.2466-0.2471
+    against a planted 0.25°, which is 1.16-1.36 % low (the per-draw values
+    were not tabulated). The "1.2 %" in the entry above is the pooled
+    figure. The 2σ and 5 % bar holds on all three draws.
   - **What it deliberately does not do.** No real k ≠ 0 dataset
     (Ba₂FeSbSe₅ is not vendored and its licence is unchecked), and no PNGs
     to `tests/output/`. `multi.py`'s joint report emits none of the four

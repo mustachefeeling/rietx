@@ -25,11 +25,13 @@ construction (``io/CLAUDE.md`` § Adding a format, rule 4).
 
 from __future__ import annotations
 
+import json
 import math
 import pickle
 from pathlib import Path
 
 import gemmi
+import numpy as np
 import pytest
 
 import rietx as rx
@@ -41,6 +43,7 @@ from rietx.io.projects.gsas2 import (
     TREE_ITEM_STANCE,
     Gsas2GpxError,
     Gsas2Phase,
+    Gsas2Texture,
     _numpy_globals,
     _report_setting,
     item_kind,
@@ -321,7 +324,7 @@ def test_a_magphases_entry_is_reported_as_what_the_file_shows():
     (d,) = [d for d in found if d.code == "GSAS2_GPX_PHASE_MAGNETIC"]
     assert d.level == "info"
     assert "one of this project's histogram names" in d.message
-    assert "holds no phase GSAS-II types `magnetic`" in d.message
+    assert "holds no phase that GSAS-II types magnetic" in d.message
     assert "Rwp" not in d.message and "not comparable" not in d.message
 
 
@@ -334,7 +337,7 @@ def test_the_comparison_warning_rides_on_the_magnetic_phase():
     assert [p.magnetic_partner for p in model.phases] == [None, None]
     (d,) = [d for d in found if d.code == "GSAS2_GPX_PHASE_MAGNETIC"]
     assert d.level == "warning" and d.where == ["phases.1"]
-    assert "not comparable" in d.message
+    assert "include its magnetic scattering" in d.message
 
 
 # ------------------------------------------------------------- through the door
@@ -538,12 +541,14 @@ def test_a_symbol_this_build_cannot_resolve_is_refused(tmp_path):
 def test_a_schema_refusal_is_converted_rather_than_leaked(tmp_path):
     """The class, not a third instance: no pydantic error reaches a caller.
 
-    An occupancy of 40 is nothing the corpus contains and nothing the reader
+    A negative occupancy is nothing the corpus contains and nothing the reader
     checks for by name.  It must still come back naming the file, because a
     message about a ``Parameter`` tells a caller nothing about which file they
     handed in (``io/CLAUDE.md`` § Refusals — the rule ``read_gsas_prm`` paid for).
+    It was an occupancy of 40 until ``Atom.occ`` lost its ceiling (WP-2002);
+    the floor of 0 is the bound that stays.
     """
-    atoms = [["Na1", "Na", "XU", 0.0, 0.0, 0.0, 40.0, "m3m", 1, "I",
+    atoms = [["Na1", "Na", "XU", 0.0, 0.0, 0.0, -0.5, "m3m", 1, "I",
               0.01, 0, 0, 0, 0, 0, 0, 12345]]
     path = _write_gpx(tmp_path / "occ.gpx", _minimal_project(atoms=atoms))
     with pytest.raises(Gsas2GpxError, match="occ.gpx"):
@@ -1012,3 +1017,234 @@ def test_a_species_gsas2_would_import_as_another_element_is_refused(tmp_path,
     if "isotope" in match:
         assert "General" in str(exc.value) and "Isotope" in str(exc.value)
     assert not (tmp_path / "bad.cif").exists()
+
+
+# ------------------- a rhombohedral-axes phase: GSAS-II's CIF import has no such axes
+
+
+def _corundum_type_rhombohedral() -> rx.Phase:
+    cell = rx.Cell(a=rx.Parameter(value=5.4226), b=rx.Parameter(value=5.4226),
+                   c=rx.Parameter(value=5.4226), alpha=rx.Parameter(value=55.2757),
+                   beta=rx.Parameter(value=55.2757), gamma=rx.Parameter(value=55.2757))
+
+    def site(label, species, xyz):
+        return rx.Atom(label=label, species=species, x=rx.Parameter(value=xyz[0]),
+                       y=rx.Parameter(value=xyz[1]), z=rx.Parameter(value=xyz[2]),
+                       biso=rx.Parameter(value=0.4))
+    return rx.Phase(name="corundum-type", space_group="R -3 c:R", cell=cell,
+                    atoms=[site("M1", "Fe3+", (0.1448, 0.1448, 0.1448)),
+                           site("O1", "O2-", (0.9407, 0.5593, 0.25))])
+
+
+def test_a_rhombohedral_axes_phase_is_written_in_hexagonal_axes(tmp_path):
+    """GSAS-II 5.6.3's importer gives up on ``R -3 c :R`` ("Numbers of symmetry
+    elements from input (12) does not match GSAS-II's list (36) … a space group
+    setting not compatible with GSAS-II"; scriptable ``add_phase``, black box).
+    The CIF states the hexagonal cell of the same lattice instead, and the
+    diagnostic names it."""
+    found: list = []
+    out = tmp_path / "r.cif"
+    rx.write_gsas2_phase_cif(rx.Structure(phases=[_corundum_type_rhombohedral()]),
+                             out, diagnostics=found)
+    [note] = [d for d in found if d.code == "GSAS2_CIF_RHOMBOHEDRAL_RESTATED"]
+    assert note.where == ["phases.0"]
+    text = out.read_text(encoding="utf-8")
+    assert "R -3 c:H" in text and "_cell_angle_gamma 120" in text
+    back = rx.Structure.from_cif(out).phases[0]
+    a, _b, c, alpha, beta, gamma = back.cell.lengths_angles()
+    assert (a, c) == (pytest.approx(5.03089, abs=2e-5),
+                      pytest.approx(13.73724, abs=2e-5))
+    assert (alpha, beta, gamma) == (90.0, 90.0, 120.0)
+    assert len(back.atoms) == 2 and back.atoms[0].x.value == 0.0
+
+
+def test_a_hexagonal_phase_gets_no_restatement_note(tmp_path):
+    found: list = []
+    phase = _corundum_type_rhombohedral().model_copy(update={
+        "space_group": "R -3 c:H", "cell": rx.Cell(
+            a=rx.Parameter(value=5.0309), b=rx.Parameter(value=5.0309),
+            c=rx.Parameter(value=13.7372), alpha=rx.Parameter(value=90.0),
+            beta=rx.Parameter(value=90.0), gamma=rx.Parameter(value=120.0))})
+    rx.write_gsas2_phase_cif(rx.Structure(phases=[phase]), tmp_path / "h.cif",
+                             diagnostics=found)
+    assert not [d for d in found if "RHOMBOHEDRAL" in d.code]
+
+
+@pytest.mark.parametrize("symbol", ["R -3 c:R", "R -3 c:H"])
+def test_an_r_phase_is_not_reported_as_read_two_ways(tmp_path, symbol):
+    """GSAS-II 5.8.4's ``SpcGroup("R -3 c")`` gives the R-centred trigonal
+    group on hexagonal axes, three centring vectors (black box), and gemmi
+    reads the bare symbol as ``:H`` too. A ``:R`` phase is restated first, so
+    the bare symbol the CIF writes is read one way by both programs. The
+    setting note is for origin choices, and it said nothing true of an axis
+    choice (#716)."""
+    found: list = []
+    phase = _corundum_type_rhombohedral()
+    if symbol.endswith(":H"):
+        phase = phase.model_copy(update={
+            "space_group": symbol, "cell": rx.Cell(
+                a=rx.Parameter(value=5.0309), b=rx.Parameter(value=5.0309),
+                c=rx.Parameter(value=13.7372), alpha=rx.Parameter(value=90.0),
+                beta=rx.Parameter(value=90.0), gamma=rx.Parameter(value=120.0))})
+    rx.write_gsas2_phase_cif(rx.Structure(phases=[phase]), tmp_path / "r.cif",
+                             diagnostics=found)
+    assert not [d for d in found if d.code == "GSAS2_CIF_SETTING_IN_OPERATORS"]
+
+
+# ------------------- a spherical-harmonics texture, through GSAS-II's own P (WP-1960)
+#
+# ``Pref.Ori.`` is [kind, MD ratio, flag, MD axis, SH order, {C(l,n): value},
+# penalty hkls, penalty tolerance], one flag serving either kind (GSAS-II 5.8.4
+# reads it so in ``GSASIIstrIO``; the committed projects carry the MD form).
+# No project in the corpus states an SH entry, so the trees are written here.
+# The numbers come from ``gsas2_sh_texture.json``: GSAS-II's ``SHPOcal`` P for
+# each Laue class, which the carried texture must reproduce.
+
+def _sh_golden() -> list[dict]:
+    with (DATA / "gsas2_sh_texture.json").open(encoding="utf-8") as handle:
+        return json.load(handle)["cases"]
+
+
+def _textured_project(symbol: str, cell, histograms: dict[str, tuple[str, list]]) -> list:
+    """A one-phase tree whose phase carries ``Pref.Ori.`` in each histogram."""
+    tree = _minimal_project(SGData={"SpGrp": symbol}, Cell=[False, *cell, 100.0])
+    phase = tree[1][1][1]
+    for name, (geometry, prefo) in histograms.items():
+        phase["Histograms"][name] = {"Pref.Ori.": prefo, "Use": True}
+        tree.append([
+            [name, [{"hId": len(tree), "ranId": len(tree)}, None]],
+            ["Instrument Parameters", [{"Type": ["PXC", "PXC", 0],
+                                        "Lam": [1.5406, 1.5406, 0]}, {}]],
+            ["Sample Parameters", {"Type": geometry}]])
+    return tree
+
+
+def _sh(order: int, coefficients: dict, refined: bool = True) -> list:
+    return ["SH", 1.0, refined, [0, 0, 1], order, dict(coefficients), [""], 0.1]
+
+
+def _rietx_symbol(case: dict) -> str:
+    """GSAS-II spells rhombohedral axes ``R -3 R``, gemmi ``R -3:R``."""
+    symbol = case["symbol"]
+    return symbol[:-2] + ":R" if symbol.endswith(" R") else symbol
+
+
+def _carried_p(phase, hkl, cell):
+    from rietx.crystallography.spherical_harmonics import texture_basis
+    from rietx.model.preferred_orientation import (
+        TEXTURE_SAMPLE_PSI_DEG,
+        texture_factors,
+        texture_term_weights,
+    )
+    basis = texture_basis(phase.space_group, phase.texture.order, cell)
+    weights = texture_term_weights([t.degree for t in basis.terms],
+                                   TEXTURE_SAMPLE_PSI_DEG["bragg_brentano"])
+    c = np.array([phase.texture.coefficients[name].value
+                  if name in phase.texture.coefficients else 0.0
+                  for name in basis.names])
+    k = basis.at_reflections(np.array(hkl), cell)
+    return np.asarray(texture_factors(k, weights, c))
+
+
+def test_an_sh_entry_reads_its_order_and_coefficients(tmp_path):
+    """The order and coefficients, where the record used to hold the stale MD slots."""
+    tree = _textured_project("P m m m", (4.0, 5.0, 6.0, 90.0, 90.0, 90.0), {
+        "PWDR a.xye": ("Bragg-Brentano", _sh(4, {"C(2,0)": 0.3, "C(4,2)": -0.1})),
+        "PWDR b.xye": ("Bragg-Brentano",
+                       ["MD", 0.8, True, [0, 0, 1], 0, {}, [""], 0.1])})
+    model = read_gsas2_gpx(_write_gpx(tmp_path / "sh.gpx", tree))
+    sh = model.hap[("widget", "PWDR a.xye")]
+    assert sh.texture == Gsas2Texture(4, {"C(2,0)": 0.3, "C(4,2)": -0.1}, True)
+    assert sh.preferred_orientation is None
+    md = model.hap[("widget", "PWDR b.xye")]
+    assert md.texture is None
+    assert md.preferred_orientation == ("MD", 0.8, True, (0, 0, 1))
+
+
+@pytest.mark.parametrize("case", _sh_golden(), ids=lambda c: c["label"])
+def test_a_carried_texture_is_gsas2s_multiplier(tmp_path, case):
+    """P under `bragg_brentano` equals GSAS-II's `Bragg` P, to its single precision.
+
+    Where GSAS-II's own function takes two values on one orbit, the texture is
+    reported and not carried, and the report names exactly the terms the golden
+    measured as non-invariant.
+    """
+    cell = tuple(case["cell"])
+    tree = _textured_project(_rietx_symbol(case), cell, {
+        "PWDR t.xye": ("Bragg-Brentano", _sh(8, case["coefficients"]))})
+    notes: list = []
+    structure = to_structure(read_gsas2_gpx(_write_gpx(tmp_path / "t.gpx", tree)),
+                             diagnostics=notes)
+    phase = structure.phases[0]
+    if case["noninvariant"]:
+        assert phase.texture is None
+        (note,) = [d for d in notes if d.code == "GSAS2_GPX_TEXTURE_NOT_CARRIED"]
+        named = {g for g in case["names"] if g in note.message}
+        assert named == set(case["noninvariant"])
+        return
+    assert "GSAS2_GPX_TEXTURE_CONVERTED" in {d.code for d in notes}
+    assert all(p.vary for p in phase.texture.coefficients.values())
+    p = _carried_p(phase, case["hkl"], cell)
+    assert np.allclose(p, case["p"]["Bragg"], atol=2e-5)
+    assert np.max(np.abs(p - 1.0)) > 1e-3  # the texture moved P, 50× the tolerance
+
+
+def test_the_invariant_terms_of_a_defective_class_are_carried(tmp_path):
+    """In 2/m only GSAS-II's n ≠ 0 functions are defective, so n = 0 alone carries."""
+    tree = _textured_project("P 1 2/m 1", (5.0, 6.0, 7.0, 90.0, 104.0, 90.0), {
+        "PWDR t.xye": ("Bragg-Brentano",
+                       _sh(4, {"C(2,0)": 0.4, "C(2,2)": 0.0, "C(4,0)": -0.2}))})
+    structure = to_structure(read_gsas2_gpx(_write_gpx(tmp_path / "m.gpx", tree)))
+    coefficients = structure.phases[0].texture.coefficients
+    assert set(coefficients) == {"c2_0", "c4_0"}
+    assert coefficients["c2_0"].value == pytest.approx(0.4 * -0.5)
+    assert coefficients["c4_0"].value == pytest.approx(-0.2 * 3 / 8)
+
+
+@pytest.mark.parametrize("histograms, why", [
+    ({"PWDR d.xye": ("Debye-Scherrer", _sh(4, {"C(2,0)": 0.3}))}, "ψ = θ"),
+    ({"PWDR a.xye": ("Bragg-Brentano", _sh(4, {"C(2,0)": 0.3})),
+      "PWDR b.xye": ("Bragg-Brentano", _sh(4, {"C(2,0)": 0.2}))},
+     "different coefficients"),
+    ({"PWDR a.xye": ("Bragg-Brentano", _sh(4, {"C(2,0)": 0.3})),
+      "PWDR b.xye": ("Bragg-Brentano", ["MD", 1.0, False, [0, 0, 1], 0, {}, [""], 0.1])},
+     "different coefficients"),
+    ({"PWDR a.xye": ("Bragg-Brentano", _sh(5, {"C(2,0)": 0.3}))}, "even orders"),
+], ids=["debye-scherrer", "two-histograms-disagree", "one-histogram-has-none",
+        "odd-order"])
+def test_a_texture_no_constant_converts_is_reported(tmp_path, histograms, why):
+    tree = _textured_project("P 4/m m m", (4.0, 4.0, 6.0, 90.0, 90.0, 90.0), histograms)
+    notes: list = []
+    structure = to_structure(read_gsas2_gpx(_write_gpx(tmp_path / "r.gpx", tree)),
+                             diagnostics=notes)
+    assert structure.phases[0].texture is None
+    (note,) = [d for d in notes if d.code == "GSAS2_GPX_TEXTURE_NOT_CARRIED"]
+    assert note.level == "warning" and why in note.message
+
+
+def test_two_histograms_stating_one_texture_carry_it(tmp_path):
+    """One flag set and one clear is one texture, and it merges free."""
+    tree = _textured_project("P 4/m m m", (4.0, 4.0, 6.0, 90.0, 90.0, 90.0), {
+        "PWDR a.xye": ("Bragg-Brentano", _sh(4, {"C(2,0)": 0.3}, refined=False)),
+        "PWDR b.xye": ("Bragg-Brentano", _sh(4, {"C(2,0)": 0.3}, refined=True))})
+    structure = to_structure(read_gsas2_gpx(_write_gpx(tmp_path / "two.gpx", tree)))
+    (c,) = structure.phases[0].texture.coefficients.values()
+    assert c.value == pytest.approx(-0.15) and c.vary
+
+
+def test_a_numpy_integer_order_is_read(tmp_path):
+    tree = _textured_project("P 4/m m m", (4.0, 4.0, 6.0, 90.0, 90.0, 90.0), {
+        "PWDR a.xye": ("Bragg-Brentano", _sh(np.int64(4), {"C(2,0)": 0.3}))})
+    model = read_gsas2_gpx(_write_gpx(tmp_path / "np.gpx", tree))
+    assert model.hap[("widget", "PWDR a.xye")].texture.order == 4
+
+
+def test_a_cubic_order_2_entry_loses_nothing_and_says_so(tmp_path):
+    tree = _textured_project("P m -3 m", (4.0, 4.0, 4.0, 90.0, 90.0, 90.0), {
+        "PWDR c.xye": ("Bragg-Brentano", _sh(2, {}))})
+    notes: list = []
+    structure = to_structure(read_gsas2_gpx(_write_gpx(tmp_path / "c.gpx", tree)),
+                             diagnostics=notes)
+    assert structure.phases[0].texture is None
+    (note,) = [d for d in notes if d.code == "GSAS2_GPX_TEXTURE_NOT_CARRIED"]
+    assert note.level == "info"

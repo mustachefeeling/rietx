@@ -60,7 +60,8 @@ The convergence schedule these rankings were produced under is the package
 default (``intermediate_ftol``, WP-1123), inherited deliberately: the plan the
 validation fit runs is ``indexing.workflow.validation_plan``, which declares it
 there with the reason, and a ranking is only worth pinning if it is the ranking
-a caller actually gets.
+a caller actually gets.  The same plan declares ``closing_window_tol=None``
+(WP-2002): candidates fitted alike pay for no closing stage.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ import pathlib
 import numpy as np
 import pytest
 
-from rietx.indexing.engines import SYSTEM_ORDER, SearchSpec
+from rietx.indexing.engines import SYSTEM_ORDER, SearchSpec, corroborated
 from rietx.indexing.fom import (
     _count_possible,
     nearest_discrepancy,
@@ -187,7 +188,7 @@ A_SRM676A, C_SRM676A = 4.759355, 12.99231     # k = 2, 22.5 °C (certificate)
 #: NIST SRM 660c LaB6, the *absolute* lab anchor: the cell the certification CIF
 #: recomputes for this data block's own temperature (20.85 °C), which is the
 #: value ``test_acceptance_srm660c`` refines against.  The certificate's
-#: 4.156826(8) Å applies at 22.5 °C and is not the number to compare with here.
+#: 4.15683(8) Å (k = 2) applies at 22.5 °C and is not the number to compare with here.
 A_SRM660C = 4.156780
 #: The specimen displacement NIST's own analysis of this pattern recorded, and
 #: the goniometer radius of the divergent-beam diffractometer it was measured on.
@@ -437,7 +438,16 @@ FAP_INDEXING_PPM = 5.0e-4
 
 
 @pytest.fixture(scope="module")
-def fap_index():
+def fap_peaks():
+    """The GSAS-II tutorial fluorapatite pattern, its instrument and its picked lines."""
+    from rietx.indexing.pick import pick_peaks
+    from tests.test_acceptance_fap import build_fap_inputs
+    data, _structure, ins = build_fap_inputs()
+    return data, ins, pick_peaks(data, ins)
+
+
+@pytest.fixture(scope="module")
+def fap_index(fap_peaks):
     """The GSAS-II tutorial fluorapatite, indexed. ~95 s.
 
     Hexagonal and trigonal only — a declared restriction, and ``systems_searched``
@@ -446,10 +456,7 @@ def fap_index():
     """
     from rietx.indexing import index_pattern
     from rietx.indexing.engines import SearchSpec
-    from rietx.indexing.pick import pick_peaks
-    from tests.test_acceptance_fap import build_fap_inputs
-    data, _structure, ins = build_fap_inputs()
-    peaks = pick_peaks(data, ins)
+    data, ins, peaks = fap_peaks
     spec = SearchSpec(systems=("hexagonal", "trigonal"), max_volume=600.0,
                       budget_seconds=REAL_DATA_BUDGET_SECONDS, n_unindexed=REAL_DATA_N_UNINDEXED)
     res = index_pattern(peaks, data=data, instrument=ins, spec=spec,
@@ -977,9 +984,9 @@ def test_the_2004_zeroshift_hypothesis_cannot_be_tested_on_these_data(bench):
     is False on all ten.  A measured "cannot tell" is a result; a guess is not.
 
     What *is* determined is the magnitude, and it disagrees with the paper's own
-    round number: against the published cell, PDF 43-1748 carries +0.062° and
+    round number: against the published cell, PDF 43-1748 carries +0.080° and
     46-1964 +0.058°, not 0.10°.  Subtracting 0.100 to make the C and D sets
-    therefore overshoots — measured, it leaves them at −0.039° and −0.043°, which
+    therefore overshoots — measured, it leaves them at −0.020° and −0.043°, which
     is why C is *not* uniformly easier than A.
     """
     seen = []
@@ -1116,8 +1123,12 @@ def test_a_certified_lab_pattern_indexes_and_is_graded_honestly(corundum_index):
     assert abs(dc) < 1.5e-4, f"c = {best.cell[2]:.5f} ({dc*1e6:+.0f} ppm)"
     # 45 of 47 since WP-1510, where it was 50 of 52: the five duplicate copies
     # that left ``usable()`` were all lines this cell indexed, so the count fell
-    # by exactly five and the unindexed two below did not move
-    assert best.n_indexed >= 45, f"{best.n_indexed} of {best.n_lines} lines"
+    # by exactly five and the unindexed two below did not move.  44 of 46 since
+    # the resolvability rule (#934): the component 0.13° below the 214 line, on
+    # its axial-tail side at a quarter of its area and inside Sparrow's limit,
+    # is now that line's ``unresolved_split`` rather than a second line, and it
+    # was a line this cell "indexed" through the 214's own window
+    assert best.n_indexed >= 44, f"{best.n_indexed} of {best.n_lines} lines"
     # the quantity the bar is really about: lines the search could not place.
     # Four before WP-1110 item 14, two after — and two of the four were phantoms
     # rather than misses, so this is asserted beside the fraction below.
@@ -1135,9 +1146,14 @@ def test_a_certified_lab_pattern_indexes_and_is_graded_honestly(corundum_index):
 
     # the gate still refuses to promote it, and every caveat names something real
     assert best.confidence == "low"
-    assert set(best.confidence_caveats) >= {
-        "engines_disagree", "predicted_but_absent"}
+    assert "engines_disagree" in best.confidence_caveats
+    # the c-glide shows in the screen's count and never in the caveat (C3):
+    # every one of its absences is cancellable, and the window holds no
+    # uncancellable one (the record measured 5 over the full range, 0 in it)
     assert best.lebail is not None and best.lebail.predicted_but_absent > 0
+    assert best.lebail.absent_source == "line_screen"
+    assert best.lebail.predicted_but_absent_uncancellable_in_window == 0
+    assert "predicted_but_absent" not in best.confidence_caveats
     assert res.best_or_none() is None, (
         "a cell was returned as the answer with caveats standing")
 
@@ -1341,16 +1357,19 @@ def test_a_hexagonal_lab_pattern_recovers_its_lattice(zincite_index):
     """ZnO wurtzite: the truth ranked first, by both engines, on lab data.
 
     The cleanest of the round-robin recoveries and the one that shows the panel
-    working rather than being overridden — a = −217 ppm and c = −186 ppm from
-    Kihara & Donnay's cell, **all 27 usable lines indexed**, M₂₀ = 902, and both
+    working rather than being overridden — a = −217 ppm and c = −185 ppm from
+    Kihara & Donnay's cell, **all 27 usable lines indexed**, M₂₀ = 910, and both
     engines agree.
 
-    It is graded ``low`` anyway, on three caveats that each name something real,
-    and the second is the point of this row.  ``predicted_but_absent`` is **4**:
-    P6₃mc has a 6₃ screw (00l absent for l odd) and a c-glide, neither of which
-    the *lattice* hexagonal P knows about — so this is the extinction blind spot
-    again, now measured on a third space group.  With LaB₆ (no absences, 0) and
+    It is graded ``low`` anyway, on caveats that each name something real,
+    and the second is the point of this row.  ``predicted_but_absent`` counts
+    the 6₃ screw (00l absent for l odd) and the c-glide of P6₃mc, neither of
+    which the *lattice* hexagonal P knows about — the extinction blind spot
+    again, measured on a third space group.  With LaB₆ (no absences, 0) and
     corundum (a c-glide, 11-12) that makes a table rather than an anecdote.
+    Since C3 the caveat reads only the absences no extinction could cancel,
+    inside the first twenty lines, so the screw and the glide are counted and
+    the caveat stays silent on the correct cell.
     """
     res = zincite_index
     a_ref, c_ref = QARR_PHASES["zincite"][1][0], QARR_PHASES["zincite"][1][2]
@@ -1366,9 +1385,11 @@ def test_a_hexagonal_lab_pattern_recovers_its_lattice(zincite_index):
     assert best.fom_value("m20") > 300.0
     assert set(best.found_by) == set(res.engines_run)
 
-    # the extinction blind spot, third data point: a 6_3 screw and a c-glide
+    # the extinction blind spot, third data point: a 6_3 screw and a c-glide,
+    # counted and cancellable, so the caveat is silent (C3)
     assert best.lebail is not None and best.lebail.predicted_but_absent > 0
-    assert "predicted_but_absent" in best.confidence_caveats
+    assert best.lebail.predicted_but_absent_uncancellable_in_window == 0
+    assert "predicted_but_absent" not in best.confidence_caveats
     assert best.confidence == "low"
     assert res.best_or_none() is None
 
@@ -1384,14 +1405,14 @@ def test_a_centred_tetragonal_lattice_is_recovered_with_its_centring(zircon_inde
     one metric stay *separate* candidates, because they predict different numbers
     of lines, and the figure-of-merit panel is what chooses between them
     (``engines.dedup_groups``).  Here it chooses correctly — tetragonal **I**,
-    a +207 ppm and c +1906 ppm from Hazen & Finger's cell.
+    a +140 ppm and c +2011 ppm from Hazen & Finger's cell.
 
     Note which figure does the choosing, and note that the obvious one cannot.
     The primitive twin of the same metric is also in the list and indexes within
     one line of the centred cell, because a cell predicting twice as many
     reflections matches at least as many observed ones at a shared metric.
     What separates them is
-    ``predicted_seen_fraction``, 0.57 for I against 0.28 for P, since half of what
+    ``predicted_seen_fraction``, 0.53 for I against 0.27 for P, since half of what
     P predicts is not there.  That is coverage scored *in both directions*, which
     is the whole reason the panel is a panel — and forward coverage alone would
     rank the wrong twin first.
@@ -1546,30 +1567,32 @@ def _brucite_truth(res):
 def test_magnetites_correct_cell_is_ranked_first_and_graded_below_its_rival(
         magnetite_index):
     """WP-1026's other recorded failure — and the ranking is right where the
-    **gate** is backwards.
+    **detector** is backwards (the grade was too, until WP-1449 and WP-1510).
 
     Re-measured, the cubic **F** truth is ranked first at −334 ppm and the
     primitive description of the identical metric is second, which is the panel
     working: ``predicted_seen_fraction`` reads 0.46 against 0.19, since three
     quarters of what a P cell predicts on an F lattice is not there.
 
-    **The gate then grades them the wrong way round, and the mechanism is one
+    **The detector then reads them the wrong way round, and the mechanism is one
     this package already documents at half strength.**  CLAUDE.md says to read a
     ``predicted_but_absent`` firing as "this cell predicts lines the pattern
     lacks" and never as "this cell is too big", because a *space-group*
     extinction refutes a correct cell — F d -3 m's d-glide does exactly that
-    here, 2 of 52.  What is new is the other half: the P rival's Le Bail fit
-    predicts **163** reflections on a 23-line pattern and reports **zero**
+    here, 3 of 52.  What is new is the other half: the P rival's Le Bail fit
+    predicts **163** reflections on a 17-line pattern and reports **zero**
     absent, because a Le Bail extraction with seven free intensities per observed
     line can put intensity wherever it is asked to.  So the detector fires on the
-    truth and is silent on the rival, and the rival ends **medium** where the
-    truth is **low**.
+    truth and is silent on the rival.  The rival used to end **medium** where the
+    truth is **low**; since WP-1449 and WP-1510 refute it as an index-2
+    superlattice it ends **low** too (``supercell_refuted``), so on the 1.7.0
+    tree the inversion is in the detector and no longer in the grade.
 
     **Measured (WP-1043): the detector's inputs are the candidate's to buy,
     and the background is the one it buys.**  The validation frees the
     background with no physical floor, and the rival's own fit drives it
-    **negative** — mean −11 counts on a pattern whose 5th percentile is 9 — so
-    net-above-background clears 3σ at 100 % of channels and nothing can read
+    **negative** — mean −5.8 counts on a pattern whose 5th percentile is 9 — so
+    net-above-background clears 3σ at 99.6 % of channels and nothing can read
     absent.  The decomposition is a 2×2 swap: with the *truth's* background
     under the rival's positions the absences return (8 of 163 at the fit's
     widths, 14 at the peak list's measured 0.54°, both fits also inflating
@@ -1577,7 +1600,7 @@ def test_magnetites_correct_cell_is_ranked_first_and_graded_below_its_rival(
     restores none — the background dominates, and the sign is the finding:
     the WP guessed "a raised background", but a raised background makes
     *more* absences, not fewer.  The formerly unexplained Rwp separation
-    (0.25 against 0.79) is the same fact seen by a different instrument — the
+    (0.22 against 0.71) is the same fact seen by a different instrument — the
     corrupted fit that blinds the detector is the fit Rwp reads — which is
     why surfacing Rwp to a reader is honest while wiring an Rwp ratio into
     the gate stays ruled out (WP-1020: a Le Bail Rwp rewards flexibility).
@@ -1586,8 +1609,14 @@ def test_magnetites_correct_cell_is_ranked_first_and_graded_below_its_rival(
     slamming it, a bound worth knowing before anyone redesigns the detector
     around this row.
 
-    The gate still abstains, so nothing wrong is returned; what this row pins is
-    that the *reason* it abstains is not the reason a reader would guess.
+    **Since C3 the count is the line screen's, and the inversion is gone.**
+    Against the picker's envelope at the peak list's widths the rival reads
+    its absences (the record measured 54 of 92 merged lines, 28 of them
+    uncancellable) where its own fit read 0; the truth's d-glide absences are
+    counted but cancellable.  The bought background is still what the
+    rival's fit does, regenerated below, and it no longer blinds anything.
+
+    The gate still abstains, so nothing wrong is returned.
     """
     res = magnetite_index
     assert res.candidates
@@ -1610,37 +1639,63 @@ def test_magnetites_correct_cell_is_ranked_first_and_graded_below_its_rival(
         "forward coverage should be identical — if it is not, this row is no "
         "longer about the reversed direction")
 
-    # …and the gate grades them backwards, for the reason in the docstring
+    # …and the screen reads them the right way round (C3): the rival's
+    # phantoms are absent against an envelope it cannot refit
     assert best.lebail is not None and rival.lebail is not None
+    assert best.lebail.absent_source == rival.lebail.absent_source == "line_screen"
     assert best.lebail.predicted_but_absent > 0, (
-        "F d -3 m's d-glide should refute the *correct* cell here")
-    assert rival.lebail.predicted_but_absent == 0, (
+        "F d -3 m's d-glide should show in the *correct* cell's count here")
+    assert rival.lebail.predicted_but_absent >= 30, (
         f"{rival.lebail.predicted_but_absent} of "
-        f"{rival.lebail.n_reflections}: the over-parameterised Le Bail fit "
-        "should leave nothing detectably absent")
+        f"{rival.lebail.n_lines_screened}: the screen should read the "
+        "rival's phantoms where its own fit read none")
+    assert rival.lebail.predicted_but_absent_uncancellable_in_window \
+        > best.lebail.predicted_but_absent_uncancellable_in_window
+    assert "predicted_but_absent" in rival.confidence_caveats
+    assert ("predicted_but_absent" in best.confidence_caveats) == (
+        best.lebail.predicted_but_absent_uncancellable_in_window > 0)
     assert rival.lebail.n_reflections > 3 * best.lebail.n_reflections
-    assert rival.lebail.rwp > 2.0 * best.lebail.rwp, (
-        "the separation the docstring explains — same root cause as the "
-        "detector's blindness, and not a licence to rank on a Le Bail Rwp")
-    assert "predicted_but_absent" in best.confidence_caveats
+    # the rival indexes every line the truth does, so a converged fit of it
+    # is at least as good (WP-2011: 0.174 against 0.180).  One Le Bail pass
+    # read 0.65 against 0.21, and this row pinned that stall as a separation
+    assert rival.lebail.mode == best.lebail.mode == "pawley"
+    assert rival.lebail.rwp < 1.05 * best.lebail.rwp, (
+        rival.lebail.rwp, best.lebail.rwp)
 
-    # the mechanism, regenerated rather than quoted (WP-1043): re-fit the
-    # rival and read the background its own validation bought
+    # the mechanism, regenerated rather than quoted (WP-1043): fit the rival
+    # by one Le Bail pass of the validation plan and read the background it
+    # bought, then the shipped Pawley validation's
     from rietx.indexing.pick import pick_peaks
-    from rietx.indexing.workflow import validate_by_lebail
+    from rietx.indexing.workflow import (
+        seed_widths,
+        structure_from_candidate,
+        validate_by_lebail,
+        validation_plan,
+    )
+    from rietx.refine import Refinement
     data, ins = _qarr("magnetit.prn")
     peaks = pick_peaks(data, ins)
-    _val, rival_fit = validate_by_lebail(rival, data, ins, peaks=peaks,
-                                         with_result=True)
-    bkg = np.asarray(rival_fit.y_background)
-    net = np.asarray(rival_fit.y_obs) - bkg
+    seeded, _ = seed_widths(ins, peaks)
+    lebail_fit = Refinement(structure_from_candidate(rival), seeded,
+                            history=False).fit(
+        data, mode="lebail", telemetry=False,
+        plan=validation_plan(rival, seeded,
+                             two_theta_max=float(np.max(data.tt()))))
+    bkg = np.asarray(lebail_fit.y_background)
+    net = np.asarray(lebail_fit.y_obs) - bkg
     assert bkg.mean() < 0.0, (
-        f"the bought input: the rival's co-refined background should sit "
-        f"below zero (measured mean −11 counts), got {bkg.mean():.1f}")
-    assert np.mean(net > 3.0 * np.asarray(rival_fit.sigma)) > 0.99, (
+        f"the bought input: the rival's co-refined Le Bail background should "
+        f"sit below zero (measured mean −7.3 counts), got {bkg.mean():.1f}")
+    assert np.mean(net > 3.0 * np.asarray(lebail_fit.sigma)) > 0.99, (
         "with a negative background every channel reads as net intensity, "
         "and a detector asking 'is there nothing here' can never fire")
-    assert "predicted_but_absent" not in rival.confidence_caveats
+    _val, rival_fit = validate_by_lebail(rival, data, ins, peaks=peaks,
+                                         with_result=True)
+    assert np.mean(rival_fit.y_background) > 0.0, (
+        "the Pawley fit buys no background (measured mean +13.8 counts)")
+    # the count asks neither fit: the same call's screen count is the one on
+    # the candidate
+    assert _val.predicted_but_absent == rival.lebail.predicted_but_absent
 
     # nothing wrong is returned either way
     assert res.best_or_none() is None
@@ -1704,23 +1759,54 @@ def test_short_wavelength_data_is_indexed_by_the_engines_that_enumerate_nothing(
     # different centrings is two different lattices (one predicts half the lines
     # of the other) and merging them would silently drop a hypothesis the figures
     # of merit are there to choose between".
-    assert len(res.candidates) == 2, [(c.centring, c.cell[0])
-                                      for c in res.candidates]
-    by_centring = {c.centring: c for c in res.candidates}
-    assert set(by_centring) == {"P", "I"}
-    for cand in res.candidates:
+    #
+    # **A third description is admitted, and it is not a regression** (#741).
+    # The 1σ floor on a component's own intensity (``PEAK_NO_INTENSITY_SIGMA``)
+    # takes nine lines out of the usable list (seven of them below 5.2°, flank
+    # components of no reflection of the phase), so the 100-line low-Q pool the
+    # twenty search lines are drawn from reaches nine lines deeper and four of
+    # the twenty change (3.2696, 12.2977, 13.5205, 14.4315 out; 15.3914,
+    # 15.7394, 16.0802, 16.7414 in).  The √2 sub-multiple P a = 7.2487 Å
+    # (= 10.2512/√2) has the same |Q| set as the I cell except the 321 class
+    # (h²+k²+l² = 14 and its kin), so it leaves 4 of the old twenty unindexed
+    # (8.664, 12.2977, 12.6967, 14.4315) and **3 of the new** (8.664, 12.6967,
+    # 15.7394), against the 3 the search is allowed
+    # (``REAL_DATA_N_UNINDEXED``).  The rule was met by one line; the
+    # candidate is graded by the panel as a poor description of the pattern:
+    # 177 of 267 lines indexed (66 %, I: 219 = 82 %), 82 % of the intensity
+    # (I: 96.8 %), M20 5.9 against I's 10.6.  It ranks last and stays ``low``.
+    assert len(res.candidates) in (2, 3), [(c.centring, c.cell[0])
+                                           for c in res.candidates]
+    main = [c for c in res.candidates
+            if abs(c.cell[0] / A_NAC - 1.0) < 2.0e-4]
+    sub = [c for c in res.candidates if c not in main]
+    by_centring = {c.centring: c for c in main}
+    assert set(by_centring) == {"P", "I"} and len(main) == 2
+    for cand in main:
         assert cand.found_by == ["svd", "trial_error"], cand.found_by
         assert cand.system == "cubic"
         da = cand.cell[0] / A_NAC - 1.0
         assert abs(da) < 2.0e-4, f"a = {cand.cell[0]:.5f} ({da * 1e6:+.0f} ppm)"
+    for cand in sub:
+        # nothing but the √2 sub-multiple, and it is the worse description
+        assert cand.system == "cubic" and cand.centring == "P"
+        assert abs(cand.cell[0] * 2.0 ** 0.5 / A_NAC - 1.0) < 2.0e-4, cand.cell[0]
+        assert cand.n_indexed < 0.75 * by_centring["I"].n_lines
+        assert cand.n_indexed < by_centring["I"].n_indexed
+        assert cand is res.candidates[-1]
 
-    # and the whole profile picks between them, which is what it is for: the I
-    # description predicts nothing that is not seen, the P description of the
-    # same axes predicts 92 reflections the pattern does not contain
-    assert by_centring["I"].lebail.predicted_but_absent == 0, (
+    # and the line screen picks between them, which is what it is for: the I
+    # description predicts nothing uncancellable the window lacks (its
+    # absences are weak high-angle lines, 16 of 837 reflections measured),
+    # the P description of the same axes predicts many lines the pattern
+    # does not contain
+    assert by_centring["I"].lebail.predicted_but_absent_uncancellable_in_window == 0, (
         f"{by_centring['I'].lebail.predicted_but_absent} of "
-        f"{by_centring['I'].lebail.n_reflections}")
+        f"{by_centring['I'].lebail.n_lines_screened}")
+    assert "predicted_but_absent" not in by_centring["I"].confidence_caveats
     assert by_centring["P"].lebail.predicted_but_absent > 50
+    assert by_centring["P"].lebail.predicted_but_absent \
+        > 2 * by_centring["I"].lebail.predicted_but_absent
 
     # **The panel's ranking defect, and what answers it** (WP-1041, WP-1449).
     # The whole panel is written out because the margins are the argument
@@ -1743,7 +1829,7 @@ def test_short_wavelength_data_is_indexed_by_the_engines_that_enumerate_nothing(
     #
     # The order no longer rests on the panel alone.  The P description is an
     # index-2 superlattice of the I cell, and of the 187 lines it adds that no
-    # extinction could remove, 1 sits on an observed line at p0 = 0.034
+    # extinction could remove, 1 sits on an observed line at p0 = 0.030
     # (p = 1.0).  So the supercell check refutes it, and it sits directly below
     # the I cell with `supercell_refuted` (WP-1449).  Measured on a finished
     # search (`[dev]`, Linux x86-64).
@@ -1766,7 +1852,8 @@ def test_short_wavelength_data_is_indexed_by_the_engines_that_enumerate_nothing(
 
 @pytest.mark.slow
 @pytest.mark.xdist_group("indexing-acceptance-fap")
-def test_the_cross_code_cell_leads_because_the_engines_agree_on_it(fap_index):
+def test_the_cross_code_cell_leads_because_the_engines_agree_on_it(fap_index,
+                                                                 fap_peaks):
     """Fluorapatite: the right cell leads the list — and the gate still refuses it.
 
     This is the one dataset here whose reference is **another code's converged
@@ -1774,8 +1861,15 @@ def test_the_cross_code_cell_leads_because_the_engines_agree_on_it(fap_index):
     agreement rather than accuracy, at ``FAP_INDEXING_PPM`` — which is *not* the
     refinement suite's ±300 ppm, for the reason that constant records.
 
-    The candidate that meets that band indexes 178 of 185 lines at a = +258 ppm,
-    c = +325 ppm, and is the one **every engine that ran found**.  Until WP-1046
+    The candidate that meets that band indexes 128 of 135 lines at a = +288 ppm,
+    c = +226 ppm, and is the one **every engine that ran found**.  The seven
+    lines it leaves out are the doublet's Kα2 residue, not a phase: each sits at
+    the Kα2 position of a reference reflection, (130), (240), (052), (342),
+    (343), (170) and (173), and at no Kα1 one (WP-2066).  The row asserts that,
+    rather than a share of lines indexed: ``main`` before WP-2066 indexed 130 by
+    giving two of those Kα2 lines a wrong hkl, and the 95 % bar it then met was
+    Claude-written with no recorded grounds (7969c08ab).  Settled by Claude under
+    Yue's V3 ruling and the line-by-line measurement.  Until WP-1046
     it was **ranked fourth**, below three cells 966-1396 ppm out that index
     *fewer* lines (152) but score a higher M₂₀ — the ordering M₂₀ produces when a
     slightly wrong metric matches a subset of lines more tightly than the right
@@ -1821,7 +1915,7 @@ def test_the_cross_code_cell_leads_because_the_engines_agree_on_it(fap_index):
     best_in_band = agreed[0]
     assert best_in_band.system in ("hexagonal", "trigonal")
     assert best_in_band.centring == "P"
-    assert best_in_band.n_indexed >= 0.95 * best_in_band.n_lines
+    _the_unindexed_lines_are_kalpha2(best_in_band, *fap_peaks[1:])
 
     # …and it leads, because every engine found it (WP-1046)
     _skip_unless_finished(res)
@@ -1834,7 +1928,7 @@ def test_the_cross_code_cell_leads_because_the_engines_agree_on_it(fap_index):
     # the panel is untouched and still prefers a wrong cell — the inversion this
     # row documents is intact, it is simply no longer what decides the order
     outranked = [c for c in res.candidates
-                 if len(set(c.found_by)) < 2
+                 if not corroborated(c)
                  and c.fom_value("m20") > best_in_band.fom_value("m20")]
     assert outranked, (
         "no single-engine candidate scores a higher M20 than the in-band cell, "
@@ -1845,6 +1939,73 @@ def test_the_cross_code_cell_leads_because_the_engines_agree_on_it(fap_index):
     assert res.best_or_none() is None
     for cand in res.candidates:
         assert cand.confidence != "high"
+
+
+def _the_unindexed_lines_are_kalpha2(cand, ins, peaks):
+    """Every line ``cand`` leaves out sits at a reference reflection's Kα2, not its Kα1.
+
+    Positions are compared after the pattern's common shift, the median offset of
+    every picked line from its nearest Kα1 reference position (−0.036° here), and
+    within the line's own FWHM, the width under which two positions are one line.
+    Measured (WP-2066): six sit within 0.012° of a Kα2 position; the seventh,
+    40.155°, whose fitted position is at its bound, sits 0.068° from one against
+    its 0.075° FWHM. All seven are 0.16-0.34° from any Kα1 position.
+    """
+    lam1, lam2 = (line.wavelength.value for line in ins.source.lines)
+    inv_d2 = np.array(sorted({4 / 3 * (h * h + h * k + k * k) / A_FAP ** 2
+                              + ell * ell / C_FAP ** 2
+                              for h in range(13) for k in range(13) for ell in range(11)
+                              if h or k or ell}))
+
+    def positions(lam):
+        s = lam * np.sqrt(inv_d2) / 2
+        return np.degrees(2 * np.arcsin(s[s < 1]))
+
+    k1, k2 = positions(lam1), positions(lam2)
+    tt = np.array([p.two_theta for p in peaks.peaks])
+    shift = float(np.median([t - k1[np.argmin(abs(k1 - t))] for t in tt]))
+    assert cand.unindexed_two_theta, "the in-band cell indexes every line"
+    assert cand.n_indexed == cand.n_lines - len(cand.unindexed_two_theta)
+    for t in cand.unindexed_two_theta:
+        fwhm = peaks.peaks[int(np.argmin(abs(tt - t)))].fwhm
+        off2 = float(np.min(abs(t - shift - k2)))
+        off1 = float(np.min(abs(t - shift - k1)))
+        assert off2 <= fwhm < off1, (
+            f"unindexed line at {t:.4f}° is not a Kα2 copy of a reference "
+            f"reflection: Kα2 {off2:.4f}°, Kα1 {off1:.4f}°, FWHM {fwhm:.4f}°")
+
+
+@pytest.mark.slow
+@pytest.mark.xdist_group("indexing-acceptance-fap")
+def test_the_formula_window_ranks_the_fluorapatite_cell_where_the_search_does(fap_index):
+    """WP-2030: ``SearchSpec.from_formula("Ca5P3O12F", z=2)`` on ``FAP.XRA``.
+
+    1.10.0's window (738-1153 Å³) excluded the 523.6 Å³ cell and the search
+    abstained over 1050 Å³ cells; the ceiling alone (15-1153 Å³) holds it.
+    Same systems, budgets and data as :func:`fap_index`, whose hand ceiling is
+    600 Å³; the in-band cell must take the same rank in both.
+    """
+    from rietx.indexing import index_pattern
+    from rietx.indexing.engines import SearchSpec
+    from rietx.indexing.pick import pick_peaks
+    from tests.test_acceptance_fap import build_fap_inputs
+    data, _structure, ins = build_fap_inputs()
+    peaks = pick_peaks(data, ins)
+    spec = SearchSpec.from_formula(
+        "Ca5P3O12F", z=2, systems=("hexagonal", "trigonal"),
+        budget_seconds=REAL_DATA_BUDGET_SECONDS, n_unindexed=REAL_DATA_N_UNINDEXED)
+    assert spec.min_volume < 523.6 < spec.max_volume
+    windowed = index_pattern(peaks, data=data, instrument=ins, spec=spec,
+                             preset="full")
+
+    def in_band(res):
+        return [i for i, c in enumerate(res.candidates)
+                if abs(c.cell[0] / A_FAP - 1.0) < FAP_INDEXING_PPM
+                and abs(c.cell[2] / C_FAP - 1.0) < FAP_INDEXING_PPM]
+
+    assert in_band(windowed), "the formula window lost the fluorapatite cell"
+    _skip_unless_finished(windowed, fap_index)
+    assert in_band(windowed)[0] == in_band(fap_index)[0]
 
 
 @pytest.mark.slow
@@ -2403,19 +2564,26 @@ def test_the_isospectral_rival_is_ranked_beside_the_truth(lab6_index):
 #: bracket the knee.  Each run is a cubic-only LaB6 search, ~7 s.
 CONTAMINATION_KS = (0, 2, 3, 6)
 CONTAMINATION_SEEDS = (1000, 1001)
+#: The strong-impurity arm's k: six lines at the stronger half's intensities,
+#: 26-27 % of the total, the positive control that ``indexed_fraction_low``
+#: still fires once an impurity carries intensity.
+CONTAMINATION_STRONG_K = 6
 #: Minimum separation (° 2θ) between an injected line and any certified
 #: position.  An "impurity" landing on a real line is not an impurity, and at
 #: 0.30° it is well clear of both the ~0.04° systematic and the ~0.09° FWHM.
 CONTAMINATION_MIN_SEP = 0.30
 
 
-def _contaminate(peaks, k: int, seed: int, allowed: np.ndarray):
+def _contaminate(peaks, k: int, seed: int, allowed: np.ndarray, *,
+                 strong: bool = False):
     """``(peak list, injected positions)`` — k lines no certified position explains.
 
     Intensities are drawn from the **weaker half** of the observed lines, which
     is what keeps the injected total inside Le Bail (2004) §V's stated regime
     (impurity intensity < 15 % of the total); measured here it runs 0-18 % across
-    the grid, so the regime is reported rather than assumed.
+    the grid, so the regime is reported rather than assumed.  ``strong`` draws
+    them from the **stronger** half instead: the arm where the impurity carries
+    a real share of the intensity (26-27 % at k = 6).
     """
     rng = np.random.default_rng(seed)
     tt_base, inten_base = peaks.two_theta(), peaks.intensity()
@@ -2430,8 +2598,10 @@ def _contaminate(peaks, k: int, seed: int, allowed: np.ndarray):
             continue
         extra.append(x)
     assert len(extra) == k, f"only placed {len(extra)} of {k} impurity lines"
-    weak = np.sort(inten_base)[: max(1, len(inten_base) // 2)]
-    extra_i = rng.choice(weak, size=k) if k else np.array([])
+    ranked = np.sort(inten_base)
+    half = len(inten_base) // 2
+    pool = ranked[half:] if strong else ranked[: max(1, half)]
+    extra_i = rng.choice(pool, size=k) if k else np.array([])
     tt = np.concatenate([tt_base, np.array(extra)])
     it = np.concatenate([inten_base, extra_i])
     order = np.argsort(tt)
@@ -2442,7 +2612,7 @@ def _contaminate(peaks, k: int, seed: int, allowed: np.ndarray):
 
 @pytest.mark.slow
 @pytest.mark.xdist_group("indexing-acceptance-lab6")
-def test_impurity_lines_cost_the_certificate_its_grade_long_before_its_rank(
+def test_weak_impurity_lines_cost_the_certificate_its_rank_never_and_its_grade_only_a_notch(
         lab6_peaks):
     """The contamination sweep: what k injected impurity lines actually break.
 
@@ -2451,20 +2621,30 @@ def test_impurity_lines_cost_the_certificate_its_grade_long_before_its_rank(
     — three synthetic tests and an A/B control on ``n_unindexed``.  This row is
     that measurement, on the one bundled list whose answer is certified.
 
-    **What breaks is the grade, and it breaks by arithmetic rather than by the
-    search failing.**  At every k on this grid the truth indexes *exactly* its own
-    25 lines and never an injected one, so ``indexed_fraction`` is 25/(25+k) by
-    construction — 1.00, 0.93, 0.89, 0.81 — and the 0.9 bar is crossed between
-    k = 2 and k = 3.  That is where ``high`` becomes ``low``, on
-    ``indexed_fraction_low``, while the *ranking* is untouched.  A reader who sees
-    the confidence fall should therefore look at how many lines are unexplained,
-    not at whether the cell is wrong.
+    **What used to break was the grade, by arithmetic.**  At every k on this
+    grid the truth indexes *exactly* its own 25 lines and never an injected one,
+    so ``indexed_fraction`` is 25/(25+k) by construction — 1.00, 0.93, 0.89,
+    0.81 — and while ``indexed_fraction_low`` read that count, ``high`` became
+    ``low`` between k = 2 and k = 3 with the ranking untouched: the same 25
+    lines charged twice, once in the search's acceptance and again in the gate
+    (issue #933).  Since WP-1969 the caveat reads the share of the *intensity*
+    the cell indexes, and these impurities, drawn from the weaker half of the
+    observed lines, leave it at 0.93-1.00 through k = 6, so the truth is never
+    refuted while the line count drops below 0.9.  That count caps the grade
+    at ``medium`` (``indexed_lines_low``, yue-here's ruling on #1042): ``high``
+    at k = 0 and 2, ``medium`` at k = 3 and 6, rank 1 throughout.
 
-    **The rank is far more robust than the grade, and how robust depends on a
-    budget the user does not have.**  The full curve, eleven k and eight seeds
-    each, is in the WP-1041 handover.  Two protocols, because ``n_unindexed`` is
-    how many lines a candidate may leave unexplained and CLAUDE.md records that
-    it is *absolute*:
+    **The caveat still fires where the impurity carries intensity, and that arm
+    is the row's positive control.**  The same six lines drawn from the
+    *stronger* half take the truth's indexed intensity to 0.73-0.74, and it
+    is ``low`` on ``indexed_fraction_low`` at rank 1.  Without that arm a
+    caveat that could no longer fire would pass the weak grid identically.
+
+    **The rank is far more robust than the grade ever was, and how robust
+    depends on a budget the user does not have.**  The full curve, eleven k and
+    eight seeds each, is in the WP-1041 handover.  Two protocols, because
+    ``n_unindexed`` is how many lines a candidate may leave unexplained and
+    CLAUDE.md records that it is *absolute*:
 
     ======  ===========================  ===========================
     k       first, ``n_unindexed`` = k   first, ``n_unindexed`` = 3
@@ -2521,11 +2701,12 @@ def test_impurity_lines_cost_the_certificate_its_grade_long_before_its_rank(
     # validation on; the row runs the same protocol.
     data, instrument = _lab6_inputs()
 
-    seen: dict[int, list[dict]] = {}
+    seen: dict[tuple[int, bool], list[dict]] = {}
     searches = []
-    for k in CONTAMINATION_KS:
+    arms = [(k, False) for k in CONTAMINATION_KS] + [(CONTAMINATION_STRONG_K, True)]
+    for k, strong in arms:
         for seed in CONTAMINATION_SEEDS:
-            peaks, injected = _contaminate(clean, k, seed, allowed)
+            peaks, injected = _contaminate(clean, k, seed, allowed, strong=strong)
             spec = SearchSpec(systems=("cubic",), max_volume=300.0,
                               budget_seconds=REAL_DATA_BUDGET_SECONDS,
                               n_unindexed=max(REAL_DATA_N_UNINDEXED, k))
@@ -2539,16 +2720,17 @@ def test_impurity_lines_cost_the_certificate_its_grade_long_before_its_rank(
                     rank, truth = i + 1, c
                     break
             assert truth is not None, (
-                f"k={k} seed={seed}: the certified lattice is not in the list at "
-                f"all, over {len(res.candidates)} candidates")
-            seen.setdefault(k, []).append(
+                f"k={k} strong={strong} seed={seed}: the certified lattice is "
+                f"not in the list at all, over {len(res.candidates)} candidates")
+            seen.setdefault((k, strong), []).append(
                 {"rank": rank, "n_indexed": truth.n_indexed,
                  "n_lines": truth.n_lines,
+                 "by_intensity": truth.fom_value("indexed_intensity_fraction"),
                  "confidence": truth.confidence,
                  "caveats": set(truth.confidence_caveats),
                  "injected": len(injected)})
 
-    for k, runs in seen.items():
+    for (k, strong), runs in seen.items():
         for r in runs:
             # the sharp one: an injected line is never absorbed into the cell —
             # a claim about what was found, so it does not wait for the clock
@@ -2558,26 +2740,30 @@ def test_impurity_lines_cost_the_certificate_its_grade_long_before_its_rank(
             assert r["n_lines"] == n_clean + k
 
     _skip_unless_finished(*searches)
-    for k, runs in seen.items():
+    for (k, strong), runs in seen.items():
         for r in runs:
-            assert r["rank"] == 1, f"k={k}: truth ranked {r['rank']}"
+            assert r["rank"] == 1, f"k={k} strong={strong}: truth ranked {r['rank']}"
 
-    # …so the grade is decided by 25/(25+k) against the 0.9 bar, and nothing else
-    for k, runs in seen.items():
-        expected_high = n_clean / (n_clean + k) >= 0.9
-        for r in runs:
-            low_flag = "indexed_fraction_low" in r["caveats"]
-            assert low_flag is not expected_high, (
-                f"k={k}: indexed_fraction {n_clean}/{n_clean + k} = "
-                f"{n_clean / (n_clean + k):.3f} against the 0.9 bar, but "
-                f"indexed_fraction_low is {low_flag}")
-            assert (r["confidence"] == "high") is expected_high, (
+    # weak impurities: the count no longer refutes the truth (#933), but a line
+    # count under the bar caps it at ``medium`` through ``indexed_lines_low``
+    # (yue-here's ruling on #1042), so the grade steps at the 0.9 count bar
+    for k in CONTAMINATION_KS:
+        count_ok = n_clean / (n_clean + k) >= 0.9
+        for r in seen[(k, False)]:
+            assert r["by_intensity"] >= 0.9, (k, r["by_intensity"])
+            assert "indexed_fraction_low" not in r["caveats"], (k, r["caveats"])
+            assert ("indexed_lines_low" in r["caveats"]) is not count_ok, (
+                k, r["caveats"])
+            assert r["confidence"] == ("high" if count_ok else "medium"), (
                 f"k={k}: confidence {r['confidence']} with caveats {r['caveats']}")
-
-    # the knee is inside this grid, which is what makes the row a calibration
-    # rather than two anecdotes at the same grade
-    grades = {k: runs[0]["confidence"] for k, runs in seen.items()}
-    assert grades[0] == "high" and grades[max(CONTAMINATION_KS)] == "low", grades
+    # the count bar is inside this grid, so the cap is exercised on both sides
+    assert n_clean / (n_clean + max(CONTAMINATION_KS)) < 0.9 <= (
+        n_clean / (n_clean + min(CONTAMINATION_KS)))
+    # the positive arm: impurity carrying intensity still refutes the truth
+    for r in seen[(CONTAMINATION_STRONG_K, True)]:
+        assert r["by_intensity"] < 0.9, r["by_intensity"]
+        assert "indexed_fraction_low" in r["caveats"], r["caveats"]
+        assert r["confidence"] == "low", r["confidence"]
 
 
 @pytest.mark.slow
@@ -2605,8 +2791,8 @@ def test_what_the_unflagged_tail_components_cost_the_certified_cell(
     3. ``shift_template="cos_theta"`` declared, so the measured displacement is
        taken out of the cell instead of absorbed into it.
 
-    With all three: **a = 4.156772 Å, −2 ppm** from the NIST certification CIF's
-    own cell for this data block, M₂₀ = 1113, zero caveats.  Against the −127 ppm
+    With all three: **a = 4.156801 Å, +5 ppm** from the NIST certification CIF's
+    own cell for this data block, M₂₀ = 3266, zero caveats.  Against the −127 ppm
     the same pattern gives with none of them.  So the arithmetic of the whole
     pipeline is sound to the part-per-million and what stands between it and a
     blind certified answer is a peak list — which is the useful form of this
@@ -2621,7 +2807,7 @@ def test_what_the_unflagged_tail_components_cost_the_certified_cell(
     positions: the template is fitted by ``refine_with_shift`` only after a
     candidate survives, so the window still has to span the shift itself.  What
     the search needs is the shift's **amplitude** (0.038°, identical under both
-    trims), and this fixture declares that.  The two quantities differ by 4.3×
+    trims), and this fixture declares that.  The two quantities differ by 4.9×
     (probe) to 15× (flags) and only one of them indexes; filed to WP-1028.
     Since WP-1045 the spec field is named ``shift_allowance_deg``, so the wrong
     number no longer shares the argument's name — the declaration below now
@@ -2645,7 +2831,7 @@ def test_what_the_unflagged_tail_components_cost_the_certified_cell(
     # **And `best_or_none()` is None anyway, because another cell also reaches
     # `high` — a defect this row used to hide rather than one WP-1041 caused.**
     #
-    # It is the a·√2 cell (5.878564 = 4.156772 × 1.414214), found by all three
+    # It is the a·√2 cell (5.878605 = 4.156801 × 1.414214), found by all three
     # engines in its I and P descriptions.  Until WP-1449 both reached `high`.
     # The P description is an index-2 superlattice of the I one, and the lines
     # it adds that no extinction could remove are absent, so the supercell check
@@ -2697,7 +2883,7 @@ def test_what_the_unflagged_tail_components_cost_the_certified_cell(
 
     # and the trap, **which one engine no longer falls into** (WP-1040 task 3).
     # Declaring the residual scatter (0.0078°) rather than the amplitude
-    # (0.038°) gives the search a window 4.3× too tight to span the shift, and
+    # (0.038°) gives the search a window 4.9× too tight to span the shift, and
     # until the zero-error column landed that returned nothing at all.  It now
     # returns the certified cell at **+5 ppm**, because `search_svd` no longer
     # needs the window to span a shift it can *measure*: Coelho's Ze column
@@ -2731,7 +2917,7 @@ def test_what_the_unflagged_tail_components_cost_the_certified_cell(
     tight = index_pattern(probe, data=data, instrument=ins, spec=spec,
                           preset="full")
     assert tight.candidates, (
-        "a window 4.3× too tight now finds nothing again — if the zero-error "
+        "a window 4.9× too tight now finds nothing again — if the zero-error "
         "column changed, this is where it shows first")
     _skip_unless_finished(tight)
     recovered = tight.candidates[0]
@@ -2756,7 +2942,7 @@ SVD_ZERO_ERROR_ROWS = {
     "lab6": ((A_SRM660C,) * 3 + (90.0, 90.0, 90.0), "cubic", "P", 0,
              0.0359, 0.0367),
     "corundum": ((A_SRM676A, A_SRM676A, C_SRM676A, 90.0, 90.0, 120.0),
-                 "trigonal", "R", 1, -0.0670, -0.0650),
+                 "trigonal", "R", 1, -0.0673, -0.0650),
 }
 
 
@@ -2820,7 +3006,7 @@ def test_the_svd_zero_error_is_a_third_road_to_the_anchors_shift(lab6_peaks):
 def test_the_svd_zero_error_is_a_third_road_to_corundums_shift(corundum_peaks):
     """The same three-way check on the lab specimen with the larger shift.
 
-    **−0.0666°** against **−0.0670°** from pairs and **−0.0650°** measured
+    **−0.0674°** against **−0.0673°** from pairs and **−0.0650°** measured
     against the certificate.  Corundum needs ``trim=1``: its list opens on the
     5.17° edge artifact, 3.9× beyond the longest d the lattice allows, and that
     one line breaks eq. (4)'s weighting outright (``svd.py`` rule 4).  The

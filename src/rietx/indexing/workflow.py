@@ -2,9 +2,9 @@
 validation it drives.
 
 ``index_pattern`` runs the engines, deduplicates their candidates as reduced
-cells, enumerates geometrical ambiguities, validates the survivors by a Le Bail
-fit, and gates confidence on **agreement**.  Its API cannot express a confident
-wrong singleton: it returns an
+cells, enumerates geometrical ambiguities, validates the survivors by a
+whole-pattern Pawley fit, and gates confidence on **agreement**.  Its API
+cannot express a confident wrong singleton: it returns an
 :class:`~rietx.schemas.indexing.IndexingResult`, which has no ``.cell``, and the
 only route to one cell is ``best_or_none()``.
 
@@ -33,40 +33,45 @@ strong-negative-residual count — as ``predicted_but_absent``.  It cannot serve
 and the reason is structural rather than a threshold: Le Bail extraction sets each
 reflection's intensity from ``max(y_obs − y_bkg, 0)``, so a reflection predicted
 where there is nothing is assigned ~nothing and produces **no negative residual
-to detect**.  What the detector then finds is 5σ noise excursions that happen to
+to detect**.  A Pawley intensity at such a position refines to the same nothing
+(0-2 counts against 50-743 for real lines under magnetite's primitive rival,
+WP-2011).  What the detector then finds is 5σ noise excursions that happen to
 sit near a tick.  Measured on a synthetic LaB₆ pattern (Poisson noise, 15-145° 2θ
 at 0.02°, the protocol ``tests/test_indexing_consensus.py`` pins),
-``unmatched_calc`` fired on **17 of the certified cell's own 28 reflections** and
-on 94 of a doubled cell's 153 — 61 % either way, so it does not separate them at
-all.  :func:`absent_reflections` asks the question directly instead — is there net
+``unmatched_calc`` fired on **19 of the certified cell's own 28 reflections** and
+on 84 of a doubled cell's 153 — 68 % against 55 %, no more often on the wrong
+cell, so it does not separate them at all.  :func:`absent_reflections` asks the question directly instead — is there net
 intensity above the *fitted* background at this position? — and separates them
-cleanly: 0 of 28 against 117 of 153.
+cleanly: 0 of 28 against 117 of 153.  Since C3 (#941) a candidate with a peak
+list is counted by the line screen instead (``indexing/screen.py``), and this
+detector serves only a call without one.
 
 **The two detectors and ``lebail_rwp`` catch different failures, which is why all
-three are reported.**  Same measurement, four cells:
+three are reported.**  Same synthetic pattern under the Pawley validation
+(WP-2011, noise seed 11, no peak list), four cells:
 
 | candidate | Rwp | predicted_but_absent | unmatched_observed |
 |---|---|---|---|
-| truth | 0.216 | 0/28 | 0 |
-| doubled cell | 0.379 | **117/153** | 0 |
-| a·√5 supercell | 0.957 | 27/204 | 4 |
-| metric 1 % off | 0.984 | 0/30 | **95** |
+| truth | 0.164 | 0/28 | 0 |
+| doubled cell | 0.164 | **123/153** | 0 |
+| a·√5 supercell | 0.233 | 167/204 | 4 |
+| metric 1 % off | 0.503 | 14/28 | **23** |
 
-Read the table by column.  Rwp is decisive on a *wrong metric* (0.98 against 0.22)
-and nearly silent on an *oversized* one (0.379 — well under twice the truth's, and
-on real data a gap that size is inside the spread between specimens); the oversized
-cell is caught only by column three.  A wrong metric is caught from the other side
-by column four, where 95 observed peaks have no calculated reflection.  The a·√5
-row is the useful reminder that these overlap: its fit is already refuted by Rwp,
-so its low absent *fraction* costs nothing — a badly-fitted background is what
-makes that count unreliable, and a badly-fitted background comes with an Rwp that
-says so.
+Read the table by column.  Rwp is decisive on a *wrong metric* (0.50 against
+0.16) and silent on an *oversized* one: the doubled cell predicts a line at every
+position the truth does, so its converged fit is the truth's fit.  The oversized
+cell is caught by column three.  A wrong metric is caught from the other side by
+column four, where 23 observed peaks have no calculated reflection.  The a·√5
+cell misses the truth's lines whose index sum times five is not a sum of three
+squares, (111) among them, which is where its 4 unmatched peaks and its Rwp come
+from.  Under the Le Bail validation this table read 0.379 for the doubled cell,
+a gap the stalled fit made rather than the lattice (WP-2011).
 
 ``lebail_rwp`` is the figure the literature names; it is **not** a member of the
 ranking panel.  The panel ranks every candidate and this costs a refinement, so
 it is computed for the shortlist only — and ranking on it would reintroduce the
 blind spot validation exists to close, since a bigger cell with more free
-intensities fits better.
+intensities fits at least as well.
 """
 
 from __future__ import annotations
@@ -80,7 +85,7 @@ import numpy as np
 from ..schemas.common import Diagnostic
 from ..schemas.indexing import CellCandidate, LeBailValidation, PeakList
 from ..schemas.instrument import Instrument
-from ..schemas.pattern import PatternData
+from ..schemas.pattern import PatternData, require_two_theta
 from ..schemas.structure import DUMMY_SPECIES, Structure, lebail_scaffold
 from .fom import lattice_group
 
@@ -99,8 +104,8 @@ from .fom import lattice_group
 #: why the 2θ of every flagged reflection travels with the count: a caller can
 #: look at the pattern, which no threshold can do for them.
 ABSENT_SIGMA = 3.0
-#: The metric wrongness, as |Δd|/d, whose displacement the Le Bail
-#: validation's windows must *capture* rather than lose (an assumed tolerance
+#: The metric wrongness, as |Δd|/d, whose displacement the validation
+#: fit's windows must *capture* rather than lose (an assumed tolerance
 #: stated as one, like :data:`~rietx.indexing.engines.DEFAULT_UNKNOWN_SHIFT_DEG`
 #: one level down).  The candidate under test may be metrically wrong — that
 #: is what the validation exists to measure — and a wrong metric must read as
@@ -108,6 +113,10 @@ ABSENT_SIGMA = 3.0
 #: *absent*, which is the oversized-cell signal.  1 % is the canonical wrong
 #: metric the separation table grades (``test_indexing_consensus``).
 VALIDATION_METRIC_REL = 0.01
+#: The decomposition the validation fit runs, recorded on every
+#: :class:`~rietx.schemas.indexing.LeBailValidation` it writes.  Pawley since
+#: WP-2011; :func:`validate_by_lebail` says why.
+VALIDATION_MODE = "pawley"
 #: Bounds on the derived slack: the floor keeps a short-range synchrotron
 #: validation from collapsing to tail-only windows (a candidate also carries
 #: zero-shift wrongness), the cap keeps tan θ from exploding near 180°.
@@ -143,7 +152,7 @@ ABSENT_WINDOW_FWHM = 0.5
 def structure_from_candidate(candidate: CellCandidate, *,
                              space_group: str | None = None,
                              name: str = "candidate") -> Structure:
-    """A single-phase :class:`Structure` for Le Bail validation of a cell.
+    """A single-phase :class:`Structure` for the whole-pattern validation of a cell.
 
     The scaffold itself — the cell and the mandatory dummy atom — is
     :func:`~rietx.schemas.structure.lebail_scaffold`, shared with the cell a
@@ -177,6 +186,28 @@ def structure_from_candidate(candidate: CellCandidate, *,
     return lebail_scaffold(symbol, candidate.cell, name=name)
 
 
+def validation_size(candidate: CellCandidate, wavelength: float,
+                    data: PatternData,
+                    two_theta_limits: tuple[float, float] | None = None) -> int:
+    """The reflections a candidate's validation fit will refine, before it runs.
+
+    The count of its lattice group's reflections over the fitted range, which
+    is what a Pawley fit's cost grows with (one intensity each): on 11-BM NAC
+    837, 999 and 1241 reflections cost 5.1, 6.5 and 11.7 s.  ``index_pattern``
+    orders the fits on it under a ceiling.
+    """
+    from ..crystallography.symmetry import generate_reflections
+
+    tt = data.tt()
+    lo, hi = float(np.min(tt)), float(np.max(tt))
+    if two_theta_limits is not None:
+        lo, hi = max(lo, float(two_theta_limits[0])), min(hi, float(two_theta_limits[1]))
+    symbol = candidate.lattice_group or lattice_group(candidate.system,
+                                                      candidate.centring)
+    return len(generate_reflections(symbol, candidate.cell, wavelength, hi,
+                                    lo).hkl)
+
+
 def absent_reflections(two_theta: np.ndarray, y_obs: np.ndarray,
                        y_background: np.ndarray, sigma: np.ndarray,
                        positions: np.ndarray, fwhm: np.ndarray, *,
@@ -191,37 +222,52 @@ def absent_reflections(two_theta: np.ndarray, y_obs: np.ndarray,
     actually carries rather than against a fraction of the strongest peak.
 
     The *fitted* background is what makes this better than the same question
-    asked of the peak list: a Le Bail fit has co-refined it under the P-spline or
+    asked of the peak list: the validation fit has co-refined it under the P-spline or
     Chebyshev model, so a sloping background is not mistaken for intensity.  The
     same fact is the test's limit — a badly-fitted background makes the count
     unreliable, which is why the module docstring reads the count beside Rwp
     rather than alone.  **Measured how bad that gets** (WP-1043, magnetite's P
     rival): the count's inputs are the *candidate's own fit's* to buy, and a
     wrong candidate needing intensity under 163 predicted reflections bought it
-    by driving the co-refined background **negative** (mean −11 counts —
+    by driving the co-refined background **negative** (mean −5.8 counts —
     nothing floors it at the physical zero), at which point net cleared 3σ at
-    every channel and zero of 163 read absent; with the correct candidate's
+    99.6 % of channels and zero of 163 read absent; with the correct candidate's
     background under the same positions, 8-14 absences return.  The acceptance
     row regenerates that pathology, and the repair direction — inputs the
     candidate cannot buy — is recorded there, with an Rwp ratio ruled out.
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    bad, ratio = absent_mask(two_theta, y_obs, y_background, sigma, pos, fwhm,
+                             k_sigma=k_sigma)
+    return ([float(v) for v in pos[bad]], [float(v) for v in ratio[bad]])
+
+
+def absent_mask(two_theta: np.ndarray, y_obs: np.ndarray,
+                y_background: np.ndarray, sigma: np.ndarray,
+                positions: np.ndarray, fwhm: np.ndarray, *,
+                k_sigma: float = ABSENT_SIGMA) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`absent_reflections` as ``(absent, net_over_sigma)``, one entry per
+    position in the order given, so a caller pairs each verdict with its line
+    by index rather than by its 2θ (a position is not a key).  A position with
+    no channel inside its window is not absent and its ratio is NaN: outside
+    the fitted range, or in a gap between scanned windows, is not evidence.
     """
     tt = np.asarray(two_theta, dtype=np.float64)
     net = np.asarray(y_obs, dtype=np.float64) - np.asarray(y_background,
                                                            dtype=np.float64)
     sig = np.asarray(sigma, dtype=np.float64)
-    pos_bad: list[float] = []
-    ratio_bad: list[float] = []
-    for pos, width in zip(np.asarray(positions, dtype=np.float64),
-                          np.asarray(fwhm, dtype=np.float64)):
-        inside = np.abs(tt - pos) <= ABSENT_WINDOW_FWHM * max(float(width), 1e-6)
+    pos = np.asarray(positions, dtype=np.float64)
+    bad = np.zeros(len(pos), dtype=bool)
+    ratio = np.full(len(pos), np.nan)
+    for i, (p, width) in enumerate(zip(pos, np.asarray(fwhm, dtype=np.float64))):
+        inside = np.abs(tt - p) <= ABSENT_WINDOW_FWHM * max(float(width), 1e-6)
         if not np.any(inside):
             continue                     # outside the fitted range: not evidence
         total = float(net[inside].sum())
         noise = float(np.sqrt((sig[inside] ** 2).sum()))
-        if total < k_sigma * noise:
-            pos_bad.append(float(pos))
-            ratio_bad.append(total / max(noise, 1e-300))
-    return pos_bad, ratio_bad
+        ratio[i] = total / max(noise, 1e-300)
+        bad[i] = total < k_sigma * noise
+    return bad, ratio
 
 
 def _shift_path(candidate: CellCandidate, instrument: Instrument) -> str:
@@ -254,10 +300,34 @@ def _shift_path(candidate: CellCandidate, instrument: Instrument) -> str:
 
 
 def validation_plan(candidate: CellCandidate, instrument: Instrument,
-                    two_theta_max: float | None = None):
-    """The staged plan a Le Bail validation runs, and what it deliberately omits.
+                    two_theta_max: float | None = None, *,
+                    freeze_profile: bool = False):
+    """The staged plan the validation fit runs, and what it deliberately omits.
 
-    **The cell is held.**  ``profile_only`` — the ordinary Le Bail plan — frees
+    ``freeze_profile`` (C3) drops the two width stages: the profile stays at
+    the instrument's declared values, seeded from the peak list's measured
+    width by :func:`seed_widths` where the declared one is inconsistent, so
+    every candidate is fitted with one **shared** profile the way the
+    extinction screen's ``_screen_plan`` fits every class with one.  The
+    reason is the same: a per-candidate profile lets a wrong cell buy back an
+    unmatched observed line by broadening its neighbour.  The absent count no
+    longer reads this fit at all (the line screen does), so what the fit
+    keeps is the forward question — is there a reflection under every
+    observed peak — and an Rwp for a reader.  **Off by default, measured**:
+    frozen at the *declared* profile, SRM 660c's own cell validates at Rwp
+    0.46 against 0.09 with the widths free (0.57 against 0.10 under the Le
+    Bail fit #941 measured), while nothing the fit reports gates any more.
+    Frozen, the Pawley fit still leaves FAP's true cell 31 unmatched peaks
+    against 5 free (WP-2011).  Across the acceptance corpus's real families
+    and both PbSO₄ histograms (#941's follow-ups, re-measured under the
+    Pawley fit on the same searches) freezing moves no candidate's rank or
+    grade, raises the true cell's Rwp 1.1-4.9× (1.5-5.7× under Le Bail),
+    narrows the best rival's Rwp over it on 8 of 13 runs and widens it on
+    none, and changes a run's time by -9 to +9 s.  The shared pre-fit F1
+    asked for needs a cell-free width law fitted to the peak list; until that
+    lands, ``validate_by_lebail(freeze_profile=True)`` is the caller's choice.
+
+    **The cell is held.**  ``profile_only`` — the ordinary structure-free plan — frees
     ``phases.*.cell.*``, and it must not here: the candidate *is* the hypothesis
     under test, and letting it walk means validating a different cell from the one
     the result reports.  A candidate whose metric is slightly wrong is supposed to
@@ -285,15 +355,21 @@ def validation_plan(candidate: CellCandidate, instrument: Instrument,
     # caller without a range gets the conservative cap
     slack = (validation_window_slack_deg(two_theta_max)
              if two_theta_max is not None else VALIDATION_SLACK_BOUNDS_DEG[1])
-    return RefinementPlan(stages=[
+    stages = [
         Stage("bkg", ["instrument.background.*"], window_slack_deg=slack),
         Stage("shift", [_shift_path(candidate, instrument)],
               window_slack_deg=slack),
-        Stage("profile_w", ["instrument.profile.w"], window_slack_deg=slack),
-        Stage("profile", ["instrument.profile.u", "instrument.profile.v",
-                          "instrument.profile.x", "instrument.profile.y"],
-              window_slack_deg=slack),
-    ])
+    ]
+    if not freeze_profile:
+        stages += [
+            Stage("profile_w", ["instrument.profile.w"], window_slack_deg=slack),
+            Stage("profile", ["instrument.profile.u", "instrument.profile.v",
+                              "instrument.profile.x", "instrument.profile.y"],
+                  window_slack_deg=slack),
+        ]
+    # a validation verdict compares candidates fitted alike, and pays for no
+    # closing stage (WP-2002, the sixth round's Q1 and Q2)
+    return RefinementPlan(stages=stages, closing_window_tol=None)
 
 
 def seed_widths(instrument: Instrument, peaks: PeakList) -> tuple[Instrument, bool]:
@@ -338,9 +414,27 @@ def validate_by_lebail(candidate: CellCandidate, data: PatternData,
                        two_theta_limits: tuple[float, float] | None = None,
                        k_sigma: float = ABSENT_SIGMA,
                        with_result: bool = False,
-                       cancel=None) -> LeBailValidation:
-    """Fit ``candidate`` to the whole pattern by Le Bail and report the three
-    detectors.
+                       cancel=None, screen=None,
+                       pattern_screen=None,
+                       freeze_profile: bool = False) -> LeBailValidation:
+    """Fit ``candidate`` to the whole pattern by Pawley and report the three
+    detectors.  The name predates WP-2011's switch from Le Bail, and
+    ``LeBailValidation.mode`` records which fit ran.
+
+    **Since C3 the absent count is the line screen's, not this fit's.**  With
+    a ``peaks`` list the candidate is screened against the picker's envelope
+    and the peak list's widths and shapes (``indexing/screen.py``), inputs it
+    cannot buy, and ``predicted_but_absent`` is that count with the
+    uncancellable and windowed-uncancellable counts beside it
+    (``absent_source="line_screen"``); the fit keeps the forward question and
+    an Rwp for a reader, with the widths free unless ``freeze_profile``
+    (:func:`validation_plan` says why the default is free).  ``screen`` is a ready
+    :class:`~rietx.indexing.screen.LineScreen` for this candidate and
+    ``pattern_screen`` the run's :class:`~rietx.indexing.screen.PatternScreen`,
+    both optional; ``index_pattern`` passes the second so the pattern is
+    enveloped once.  With no peak list the count is the fitted-background
+    detector's (``"fitted_background"``), whose measured failure is in
+    :func:`absent_reflections`.
 
     ``with_result=True`` additionally returns the
     :class:`~rietx.schemas.results.RefinementResult` the fit produced, as
@@ -374,27 +468,33 @@ def validate_by_lebail(candidate: CellCandidate, data: PatternData,
     a fit statistic as the evidence for a correction is the habit CLAUDE.md's
     "never an Rwp comparison as its evidence" rule exists to break.
 
-    **Le Bail rather than Pawley is a cost choice, not a discrimination one.**
-    Both extractions leave one free intensity per reflection, and the intensities
-    are arbitrary in both: this partition hands overlapping reflections whatever
-    share of ``max(y_obs − y_bkg, 0)`` the current profile ratio asks for, which
-    is no more constrained than a least-squares intensity is.  What it costs is
-    nothing in θ, where Pawley appends a
-    :class:`~rietx.model.forward.PawleyBlock` and its overlap restraints for
-    every candidate validated.  (A previous revision argued the opposite — that
-    Le Bail is the *constrained* fit and therefore the discriminating one — from
-    a measured magnetite Rwp pair.  The numbers were real, the mechanism was not
-    established, and it contradicted both this module's own detector and
-    WP-1020's panel decision; WP-1043 carries the retraction.)
+    **Pawley rather than Le Bail, because one Le Bail pass does not converge**
+    (WP-2011).  Both leave one free intensity per reflection.  Le Bail
+    re-extracts them only between least-squares runs, so a single pass refines
+    the widths against intensities partitioned at the starting profile.  On the
+    true cells of nine real patterns that pass left ``w`` on its floor for
+    corundum and zircon, and 21 and 44 observed peaks unmatched.  Pawley refines
+    the intensities in the same solve, hits no floor, and leaves 12 and 11.  On a
+    wrong cell the Le Bail background sinks to buy intensity back: −7 counts
+    under magnetite's primitive rival, and 19 against a true 29.7 under LaB6's
+    a·√5 cell.  Pawley's stays within 2 counts of the truth.  Five or ten Le Bail
+    passes did not close the gap and cost more than one Pawley fit.  Pawley's
+    cost is its :class:`~rietx.model.forward.PawleyBlock`: about equal below
+    ~450 reflections, several times more on 11-BM NAC's 837
+    (:data:`~rietx.indexing.engines.MEASURED_VALIDATION_SECONDS`).
 
-    Single-phase by construction, and that is a measured constraint rather than a
-    simplification: ``CompiledModel.lebail_update`` partitions
-    ``max(y_obs − y_bkg, 0)`` per phase with nothing to arbitrate two phases
-    claiming the same channel, so two phases inflate one another without bound
-    (WP-1028, measured Rwp 742-9 281 % against 7.5-24.8 % for one phase, and it
-    survives seeding both the widths and the background — so it is the partition,
-    not the starting point).  A candidate is never validated against a
-    multi-phase hypothesis.
+    **So ``rwp`` cannot separate a cell from a supercell or decentred
+    description of it.**  A
+    converged decomposition of a supercell or a decentred cell has a free
+    intensity at every position the parent has, so it fits at least as well:
+    magnetite's primitive rival reads 0.174 against the true F cell's 0.180.
+    Le Bail's stalled pass read 0.65 against 0.21, a gap the old acceptance rows
+    pinned and that was an artefact of the stall.  The line screen's counts and
+    the supercell check separate such cells; ``rwp`` separates a wrong *metric*.
+    (A still older revision argued Le Bail was the *constrained* fit and therefore
+    the discriminating one; WP-1043 carries that retraction.)
+
+    Single-phase by construction, since a candidate is one lattice.
 
     A fit that *raises* comes back as ``status="failed"`` with an infinite Rwp
     rather than as an exception: a candidate the physics refuses is evidence
@@ -411,6 +511,7 @@ def validate_by_lebail(candidate: CellCandidate, data: PatternData,
     ``lebail = None``, which reads as ``not_validated`` (capping): the honest
     state, and the same one an unreached candidate was always in.
     """
+    require_two_theta(data, "validate_by_lebail()", instrument=instrument)
     from ..optimize.cancel import RefinementCancelled
     from ..refine import Refinement
     from ..report.layer0 import build_layer0
@@ -421,14 +522,31 @@ def validate_by_lebail(candidate: CellCandidate, data: PatternData,
     ins = instrument
     if peaks is not None:
         ins, _seeded = seed_widths(ins, peaks)
-    tt_max = float(np.max(np.asarray(data.two_theta)))
+        if screen is None:
+            from .screen import PatternScreen, screen_for
+
+            if pattern_screen is None or not pattern_screen.has_pattern:
+                # the search's matching window and this call's fitted range,
+                # as index_pattern's run-wide screen has them: the per-line
+                # σ is the measurement, not the tolerance a search matched
+                # with, and lines the fit never covered are not absent
+                from .engines import DEFAULT_UNKNOWN_SHIFT_DEG, absence_window
+                from .screen import MATCH_SIGMA
+
+                pattern_screen = PatternScreen.from_peaks(
+                    peaks, q_match=absence_window(peaks), data=data,
+                    instrument=instrument, two_theta_limits=two_theta_limits,
+                    p0_floor_deg=MATCH_SIGMA * DEFAULT_UNKNOWN_SHIFT_DEG)
+            screen = screen_for(pattern_screen, candidate, peaks)
+    tt_max = float(np.max(data.tt()))
     if two_theta_limits is not None:
         tt_max = min(tt_max, float(two_theta_limits[1]))
-    plan = validation_plan(candidate, ins, two_theta_max=tt_max)
+    plan = validation_plan(candidate, ins, two_theta_max=tt_max,
+                           freeze_profile=freeze_profile)
 
     ref = Refinement(structure, ins, history=False)
     try:
-        result = ref.fit(data, mode="lebail", plan=plan,
+        result = ref.fit(data, mode=VALIDATION_MODE, plan=plan,
                          two_theta_limits=two_theta_limits, cancel=cancel,
                          # one validation fit per candidate: a run directory
                          # each would bury the search that asked for them
@@ -438,25 +556,38 @@ def validate_by_lebail(candidate: CellCandidate, data: PatternData,
     except Exception as exc:                        # noqa: BLE001
         failed = LeBailValidation(
             rwp=float("inf"), gof=float("inf"), space_group=symbol,
-            n_reflections=0, status="failed",
+            n_reflections=0, status="failed", mode=VALIDATION_MODE,
             diagnostics=[Diagnostic(
                 level="warning", code="INDEX_VALIDATION_FAILED",
-                message=(f"the Le Bail validation of {candidate.system} "
-                         f"{symbol} raised {type(exc).__name__}: {exc}"),
+                message=(f"The whole-pattern validation of {candidate.system} "
+                         f"{symbol} raised {type(exc).__name__}: "
+                         f"{str(exc).rstrip('.')}."),
                 where=[f"cell {candidate.cell}"],
-                suggestion=("this is evidence about the candidate, not about the "
-                            "search — but check the instrument first: a "
-                            "mis-declared profile or a wavelength on an "
-                            "absorption edge fails for every candidate alike"))])
+                suggestion=("Check the instrument first, since a mis-declared "
+                            "profile or a wavelength on an absorption edge "
+                            "fails every candidate alike."))])
         return (failed, None) if with_result else failed
 
     rows = [r for r in ref.reflection_table() if r.line == 0]
-    positions = np.array([r.two_theta for r in rows], dtype=np.float64)
-    absent_tt, _ratio = absent_reflections(
-        np.asarray(result.two_theta), np.asarray(result.y_obs),
-        np.asarray(result.y_background), np.asarray(result.sigma),
-        positions, predicted_fwhm(positions, ref.fitted_instrument),
-        k_sigma=k_sigma) if len(positions) else ([], [])
+    extra: dict = {}
+    if screen is not None and screen.absent is not None:
+        absent_tt = screen.absent_two_theta
+        extra = dict(
+            predicted_but_absent_uncancellable=screen.n_absent_uncancellable,
+            predicted_but_absent_uncancellable_in_window=(
+                screen.n_absent_uncancellable_in_window),
+            absent_source="line_screen", n_lines_screened=screen.n_lines,
+            n_lines_screened_in_window=screen.n_lines_in_window,
+            predicted_but_absent_density_in_window=(
+                screen.n_absent_uncancellable_in_window / screen.n_lines_in_window
+                if screen.n_lines_in_window else None))
+    else:
+        positions = np.array([r.two_theta for r in rows], dtype=np.float64)
+        absent_tt, _ratio = absent_reflections(
+            np.asarray(result.two_theta), np.asarray(result.y_obs),
+            np.asarray(result.y_background), np.asarray(result.sigma),
+            positions, predicted_fwhm(positions, ref.fitted_instrument),
+            k_sigma=k_sigma) if len(positions) else ([], [])
 
     layer0 = build_layer0(result)
     unmatched = [u.two_theta for u in layer0.unmatched
@@ -468,7 +599,8 @@ def validate_by_lebail(candidate: CellCandidate, data: PatternData,
         unmatched_observed=len(unmatched),
         predicted_but_absent_two_theta=[round(v, 4) for v in absent_tt],
         unmatched_observed_two_theta=[round(float(v), 4) for v in unmatched],
-        status=result.status, n_stages=len(result.stages))
+        status=result.status, n_stages=len(result.stages),
+        mode=VALIDATION_MODE, **extra)
     return (validation, result) if with_result else validation
 
 
@@ -550,7 +682,8 @@ def _restrict_to_supported(spec, quality):
 
 
 def _stream_system_snapshot(progress, system: str, units: dict, names,
-                            peaks, spec, quality, top: int) -> None:
+                            peaks, spec, quality, top: int,
+                            screen=None) -> None:
     """Grade what every completed system holds so far, and stream it (WP-1042).
 
     Runs as its **own ladder unit** (``consensus:<system>``, ``add``-ed like the
@@ -564,9 +697,11 @@ def _stream_system_snapshot(progress, system: str, units: dict, names,
     forked), graded by the same gate as the final answer with two questions
     deliberately still open: nothing is validated yet and no ambiguity has
     been enumerated (``consensus(..., ambiguity=False)`` — the enumeration is
-    the measured long pole, 45 s of a 105 s corundum run).  Both read as
-    capping caveats, so a streamed grade can only *rise* when the full
-    consensus and validation run — never fall.  Raw candidates from units of a
+    the measured long pole, 45 s of a 105 s corundum run).  An unvalidated
+    candidate reads as ``not_validated``, a capping caveat; an unenumerated
+    one as ``geometric_ambiguity``, a refuting one, so every streamed grade
+    is ``low``.  It can only *rise* when the full consensus and validation
+    run — never fall.  Raw candidates from units of a
     system still in progress are different: they have been through no
     consensus at all, and ride the search units' ``provisional`` field with no
     confidence at all (``engines.provisional_payload``).
@@ -578,7 +713,7 @@ def _stream_system_snapshot(progress, system: str, units: dict, names,
     results = [merge_engine_units(units[name]) for name in names
                if units[name]]
     outcome = consensus(results, peaks, spec=spec, quality=quality, top=top,
-                        ambiguity=False)
+                        ambiguity=False, screen=screen)
     apply_gate(outcome.candidates, engines_run=outcome.engines_run,
                panel_disagrees=outcome.fom_panel_disagrees, validated=False,
                search_complete=outcome.search_complete,
@@ -609,7 +744,7 @@ def index_pattern(peaks: PeakList | None = None, *,
                   two_theta_limits: tuple[float, float] | None = None,
                   formula: str | None = None, temperature: float = 298.0,
                   events=None, cancel=None):
-    """Find the unit cell — or say, in the shape of the answer, that it cannot.
+    """Find the unit cell, or say in the shape of the answer that it cannot be found.
 
     Give it a :class:`~rietx.schemas.indexing.PeakList`, or a ``data`` +
     ``instrument`` pair it will pick peaks from.  Supplying ``data`` is what turns
@@ -649,9 +784,13 @@ def index_pattern(peaks: PeakList | None = None, *,
     behaviour: no ceiling beyond ``budget_seconds`` per (engine × system).
     The result records which preset governed (``IndexingResult.preset`` —
     ``"custom"`` when the caller's own ceiling did), and under a declared
-    ceiling each validation fit draws an equal **slice** of the remaining
-    clock, so one heavy candidate cannot starve the rest of the shortlist
-    (measured: unbudgeted fits were 74 of fap's 84 s).
+    ceiling the validation fits run cheapest first, by the reflections each
+    refines (:func:`validation_size`), each on whatever the run's clock holds:
+    by a common deadline that order finishes the most fits.  A heavy candidate
+    then waits behind every lighter one rather than starving them, which the
+    equal slice of WP-1042 was for (measured then: unbudgeted fits were 74 of
+    fap's 84 s); WP-2011 replaced the slice because, sliced in rank order,
+    none of 11-BM NAC's Pawley fits finished.
 
     **The (engine × system) units run system-major** (WP-1042): every engine
     finishes one system before any engine starts the next, in ``SYSTEM_ORDER``
@@ -672,14 +811,19 @@ def index_pattern(peaks: PeakList | None = None, *,
     capped by the ``fom_panel_reduced`` caveat — each absent figure named with
     its reason on ``quality.fom_undefined``.
 
-    ``formula`` checks each candidate against the chemistry (WP-1510).  The
-    number of formula units a cell's volume implies, by Hofmann's (2002) volumes
-    at ``temperature`` in K, is reported as ``INDEX_Z_NOT_INTEGER`` when it is
-    far from a whole number.  It reports and never narrows.  The search window
-    a formula implies is :meth:`~rietx.indexing.engines.SearchSpec.from_formula`,
-    declared by the caller, because narrowing is the caller's own act.  A
-    formula the table cannot read raises before peaks are picked.
+    ``formula`` records, on each candidate, the number of formula units its
+    volume holds by Hofmann's (2002) volumes at ``temperature`` in K
+    (:attr:`~rietx.schemas.indexing.CellCandidate.formula_units`).  It reports
+    and never narrows, and since WP-2030 no diagnostic judges the number: a
+    correct ionic or inorganic cell holds far fewer units by that table than it
+    does (Hofmann's § 3 (iii)), so a test for a whole number fires on true
+    cells.  The search window a formula implies is
+    :meth:`~rietx.indexing.engines.SearchSpec.from_formula`, declared by the
+    caller, because narrowing is the caller's own act.  A formula the table
+    cannot read raises before peaks are picked.  The result records the formula
+    and temperature read (:attr:`~rietx.schemas.indexing.IndexingResult.formula`).
     """
+    from .._nearmiss import check_choice
     from ..history.events import as_event_stream
     from ..optimize.cancel import RefinementCancelled
     from ..refine import _VERSION, _utcnow
@@ -690,6 +834,7 @@ def index_pattern(peaks: PeakList | None = None, *,
     from .diagnostics import candidate_diagnostics, index_diagnostics
     from .engines import (
         DEFAULT_SEARCH_PRESET,
+        INLIERS,
         SEARCH_PRESETS,
         SYSTEM_ORDER,
         Deadline,
@@ -698,16 +843,39 @@ def index_pattern(peaks: PeakList | None = None, *,
         budget_exhausted_diagnostic,
         engine_names,
         get_engine,
+        inlier_retry_diagnostic,
         merge_engine_units,
+        search_anchors,
+        search_line_order,
+        shared_unit_advice,
         single_engine_diagnostic,
+        unit_share_seconds,
+        weak_line_floor,
+        weak_line_retry_diagnostic,
     )
     from .pick import pick_peaks
     from .quality import assess_peak_list
 
+    # the choices first, before a peak is picked (WP-2302)
+    if preset is not None:
+        check_choice("preset", preset, SEARCH_PRESETS)
+    if isinstance(engines, str):
+        # a bare name would be read letter by letter
+        raise ValueError(f"engines takes a list of names, as in "
+                         f"engines=[{engines!r}]; got the string {engines!r}")
+    for name in engines or ():
+        check_choice("engines", name, engine_names())
     if formula is not None:
         from ..crystallography.atomic_volume import formula_unit_volume
 
-        formula_unit_volume(formula, temperature)   # a bad formula raises here
+        v_fu, _ = formula_unit_volume(formula, temperature)   # a bad formula raises here
+    # what the result records the formula read at: nothing, with no formula
+    checked_at = None if formula is None else float(temperature)
+    if data is not None:
+        # Checked whether or not the peaks are picked here: ``data`` also drives
+        # whole-profile validation below, so a TOF pattern handed in beside a
+        # ready-made PeakList would still reach a whole-pattern fit.
+        require_two_theta(data, "index_pattern()", instrument=instrument)
     if peaks is None:
         if data is None or instrument is None:
             raise ValueError(
@@ -717,9 +885,6 @@ def index_pattern(peaks: PeakList | None = None, *,
         peaks = pick_peaks(data, instrument)
     spec = spec or SearchSpec()
     preset_name = DEFAULT_SEARCH_PRESET if preset is None else preset
-    if preset_name not in SEARCH_PRESETS:
-        raise ValueError(f"unknown search preset {preset_name!r}; "
-                         f"available: {', '.join(SEARCH_PRESETS)}")
     ran_preset = preset_name
     if spec.total_budget_seconds is None:
         ceiling = SEARCH_PRESETS[preset_name]
@@ -733,10 +898,25 @@ def index_pattern(peaks: PeakList | None = None, *,
     if quality is None:
         quality = assess_peak_list(peaks, shift_from_pairs=shift_from_pairs,
                                    pair_seed=spec.seed, instrument=instrument)
+    # the caller's spec with the ceiling filled in: what the weak-line retry
+    # adopts its own shift and systems from, as a fresh call would
+    spec_caller = spec
     spec = _adopt_measured_shift(spec, quality)
     spec = _restrict_to_supported(spec, quality)
     names = tuple(engines) if engines is not None else engine_names()
     top = CONSENSUS_CHECK_TOP if check_top is None else check_top
+    # the line screen's candidate-independent facts, once per run (C3): the
+    # envelope and the peak-list model with a pattern, the resolution windows
+    # and the chance rate without one
+    from .engines import absence_window, effective_shift_allowance
+    from .screen import PatternScreen
+
+    # the screen's indexed set feeds the containment refuter, an absence
+    # test, so it reads the assumed bound and never the widths' window (#951)
+    pattern_screen = PatternScreen.from_peaks(
+        peaks, q_match=absence_window(peaks, spec, quality), k_sigma=spec.k_sigma,
+        data=data if validate else None, instrument=instrument,
+        p0_floor_deg=spec.k_sigma * effective_shift_allowance(spec, quality)[0])
 
     # analogue priors steer the queue (WP-1045): the systems they name run
     # first, everything else keeps SYSTEM_ORDER — reordered, never narrowed
@@ -758,16 +938,26 @@ def index_pattern(peaks: PeakList | None = None, *,
     deadline = None
     run_cancel = cancel
     search_cancel = cancel
+    search_seconds = None
     if spec.total_budget_seconds is not None:
         from .engines import VALIDATION_RESERVE_FRACTION
 
         deadline = Deadline(spec.total_budget_seconds, cancel=cancel)
         run_cancel = deadline
         search_cancel = deadline
+        search_seconds = float(spec.total_budget_seconds)
         if validate and data is not None and instrument is not None:
             reserve = VALIDATION_RESERVE_FRACTION * spec.total_budget_seconds
-            search_cancel = Deadline(spec.total_budget_seconds - reserve,
-                                     cancel=deadline)
+            search_seconds = spec.total_budget_seconds - reserve
+            search_cancel = Deadline(search_seconds, cancel=deadline)
+    # each (engine × system) unit's share of the search's time (#1374): under
+    # a ceiling no unit runs past min(budget_seconds, search / n_engines), so
+    # one unit that does not finish leaves the other engines their time on
+    # the same system.  ``None`` with no ceiling, and a share at or above the
+    # caller's budget_seconds changes nothing (the quick default: 34 s > 30 s)
+    unit_share = unit_share_seconds(search_seconds, len(names))
+    if unit_share is not None and unit_share >= spec.budget_seconds:
+        unit_share = None
 
     provenance = Provenance(
         package_version=_VERSION, created_utc=_utcnow(),
@@ -801,6 +991,7 @@ def index_pattern(peaks: PeakList | None = None, *,
             engines_run=[], systems_searched=[], quality=quality,
             wavelength=peaks.wavelength, n_usable_lines=len(peaks.usable()),
             validated=False, provenance=provenance, preset=ran_preset,
+            formula=formula, temperature=checked_at,
             diagnostics=list(quality.diagnostics))
         out = result.model_copy(update={
             "diagnostics": list(result.diagnostics)
@@ -825,31 +1016,93 @@ def index_pattern(peaks: PeakList | None = None, *,
         # its dominant-zone probe explains a *whole-run* silence, which a
         # per-system unit cannot know — deferred below, asked once
         unit_kwargs["trial_error"]["probe"] = False
-    units: dict[str, list] = {name: [] for name in names}
-    for system in ordered_systems:
-        if search_cancel is not None and bool(search_cancel):
-            break
-        for name in names:
+    def run_units(spec, peaks, quality, screen, systems):
+        units: dict[str, list] = {name: [] for name in names}
+        for system in systems:
             if search_cancel is not None and bool(search_cancel):
                 break
-            unit_spec = replace(spec, systems=(system,))
-            units[name].append(get_engine(name)(
-                peaks, spec=unit_spec, quality=quality, cancel=search_cancel,
-                progress=progress, **unit_kwargs[name]))
-        if stream is not None \
-                and not (search_cancel is not None and bool(search_cancel)):
-            # a *completed* system has been through consensus and streams
-            # graded (WP-1042); a system the token interrupted has not, and
-            # its candidates stay provisional in the log
-            _stream_system_snapshot(progress, system, units, names, peaks,
-                                    spec, quality, top)
+            for name in names:
+                if search_cancel is not None and bool(search_cancel):
+                    break
+                unit_spec = replace(spec, systems=(system,))
+                if unit_share is not None:
+                    unit_spec = replace(unit_spec, budget_seconds=unit_share)
+                unit = get_engine(name)(
+                    peaks, spec=unit_spec, quality=quality,
+                    cancel=search_cancel, progress=progress,
+                    **unit_kwargs[name])
+                if unit_share is not None:
+                    unit.diagnostics[:] = [
+                        shared_unit_advice(d, unit_share, len(names))
+                        for d in unit.diagnostics]
+                units[name].append(unit)
+            if stream is not None \
+                    and not (search_cancel is not None and bool(search_cancel)):
+                # a *completed* system has been through consensus and streams
+                # graded (WP-1042); a system the token interrupted has not,
+                # and its candidates stay provisional in the log
+                _stream_system_snapshot(progress, system, units, names, peaks,
+                                        spec, quality, top, screen=screen)
+        return [merge_engine_units(units[name]) for name in names
+                if units[name]]
 
-    results = [merge_engine_units(units[name]) for name in names
-               if units[name]]
+    def search(spec, peaks, quality, screen, systems):
+        """The first pass and, where it found no agreement, the inlier retry:
+        the results and the spec they ran under."""
+        results = run_units(spec, peaks, quality, screen, systems)
+        retry_spec = replace(spec, n_unindexed=INLIERS)
+        if (spec.n_unindexed is None and _no_agreement(results)
+                and not (search_cancel is not None and bool(search_cancel))
+                # a list of one intensity has no anchor, so its inlier rule
+                # *is* the count of two and a retry would repeat the first pass
+                and len(search_anchors(peaks, search_line_order(peaks, spec),
+                                       retry_spec))):
+            # the inlier retry (indexing C4): the absolute count of two is
+            # what a list with more foreign lines than that cannot pass, so a
+            # run that ends with no lattice two engines agree on is searched
+            # again under the inlier rule — and only such a run, because the
+            # rule changes the pool the panel ranks (``engines.INLIER_FRACTION``)
+            first = sum(len(r.candidates) for r in results)
+            first_pass = {r.engine: r for r in results}
+            spec = retry_spec
+            # the retry repeats every unit, so the ladder grows by the same count
+            progress.add(len(names) * len(systems))
+            retried = run_units(spec, peaks, quality, screen, systems)
+            # the retry adds and never removes (#951): a first-pass candidate
+            # indexes all but two driven lines, which is what a single-engine
+            # truth (a lab pattern's dichotomy-only cell, replaced by its a/2
+            # subcell) needs to stay in the list even where the retry's
+            # anchors would have refused it.  First, so a lattice both passes
+            # found keeps the stricter fit.  An engine the retry never reached
+            # (deadline, cancel) keeps its first-pass result whole, and one it
+            # reached only in part keeps the first pass's systems
+            results = []
+            for name in names:
+                prev = first_pass.get(name)
+                now = next((r for r in retried if r.engine == name), None)
+                if now is None:
+                    if prev is not None:
+                        results.append(prev)
+                    continue
+                if prev is not None:
+                    now.candidates[:0] = prev.candidates
+                    now.systems_searched += tuple(
+                        s for s in prev.systems_searched
+                        if s not in now.systems_searched)
+                    now.search_complete = {**prev.search_complete,
+                                           **now.search_complete}
+                results.append(now)
+            if results:
+                results[0].diagnostics.append(inlier_retry_diagnostic(first))
+        return results, spec
+
+    results, spec = search(spec, peaks, quality, pattern_screen, ordered_systems)
     trial = next((r for r in results if r.engine == "trial_error"), None)
     if (trial is not None and not trial.candidates and trial.systems_searched
             and not (search_cancel is not None and bool(search_cancel))):
         # the deferred probe: once, over the systems the engine entered, and
+        # on the full list, before the weak-line retry can spend the clock
+        # it runs on (an adopted retry discards this result with its list);
         # only when the whole harvest is empty — a cancelled run's silence is
         # explained by the token, not by an index table.  Search phase, so it
         # runs against the search's own deadline, not the reserve
@@ -863,6 +1116,48 @@ def index_pattern(peaks: PeakList | None = None, *,
         if hit is not None:
             trial.diagnostics.append(hit)
 
+    retry_diagnostics: list = []
+    retry_unadopted = False
+    if (spec_caller.n_unindexed is None and _no_agreement(results)
+            and not (search_cancel is not None and bool(search_cancel))):
+        # the weak-line retry (WP-2078, ruled 2026-11-13): a run that still
+        # ends with no lattice two engines agree on is searched once more on
+        # the lines at or above ``WEAK_LINE_RETRY_FLOOR`` of the strongest, as
+        # a fresh call on that list would search it, and is scored on those
+        # lines alone, because scoring the second search's cells on the full
+        # list left a trace phase's truth 2nd-9th (WP-2078 task 4).  The full
+        # list's answer stands unless that search finds agreement.  Never
+        # before every search: no floor separates a trace phase's lines from
+        # a superlattice's own, and the floor regrades SRM 660c
+        kept = weak_line_floor(peaks)
+        kept_ids = {id(p) for p in kept.usable()}
+        set_aside = [p.two_theta for p in peaks.usable() if id(p) not in kept_ids]
+        kept_quality = (assess_peak_list(kept, shift_from_pairs=shift_from_pairs,
+                                         pair_seed=spec_caller.seed,
+                                         instrument=instrument)
+                        if set_aside else None)
+        if kept_quality is not None and kept_quality.supports_indexing:
+            kept_spec = _restrict_to_supported(
+                _adopt_measured_shift(spec_caller, kept_quality), kept_quality)
+            kept_systems = [s for s in ordered_systems if s in kept_spec.systems]
+            kept_screen = PatternScreen.from_peaks(
+                kept, q_match=absence_window(kept, kept_spec, kept_quality),
+                k_sigma=kept_spec.k_sigma, data=data if validate else None,
+                instrument=instrument,
+                p0_floor_deg=kept_spec.k_sigma * effective_shift_allowance(
+                    kept_spec, kept_quality)[0])
+            progress.add(len(names) * len(kept_systems))
+            kept_results, kept_spec = search(kept_spec, kept, kept_quality,
+                                             kept_screen, kept_systems)
+            adopted = bool(kept_results) and not _no_agreement(kept_results)
+            retry_unadopted = not adopted
+            if adopted:
+                results, spec, peaks, quality = (kept_results, kept_spec, kept,
+                                                 kept_quality)
+                pattern_screen, ordered_systems = kept_screen, kept_systems
+            retry_diagnostics.append(weak_line_retry_diagnostic(
+                set_aside, len(kept.usable()), adopted,
+                stopped=search_cancel is not None and bool(search_cancel)))
     prior_cands, prior_reports = [], []
     if spec.prior_cells or spec.prior_spacegroups:
         # the stated cells, checked the engines' own way — what survives
@@ -880,7 +1175,7 @@ def index_pattern(peaks: PeakList | None = None, *,
     # unasked
     outcome = consensus(results, peaks, spec=spec, quality=quality, top=top,
                         cancel=run_cancel, priors=prior_cands,
-                        ambiguity=False)
+                        ambiguity=False, screen=pattern_screen)
     if len(names) == 1:
         outcome.diagnostics.append(single_engine_diagnostic(names[0]))
     if prior_reports:
@@ -890,59 +1185,66 @@ def index_pattern(peaks: PeakList | None = None, *,
             prior_reports, jumped, outcome.candidates))
     checked = checked_indices(outcome.candidates, outcome.engines_run, top=top)
     validated = False
-    slices_expired = 0
     if validate and data is not None and instrument is not None:
         progress.add(len(checked))
-        for pos, i in enumerate(checked):
+        # under a declared ceiling the fits run cheapest first, by the
+        # reflections each will refine, and each runs on whatever the clock
+        # holds (WP-2011): for a common deadline that order maximises the fits
+        # finished.  Equal slices in rank order (WP-1042) finished none of
+        # 11-BM NAC's two or three under Pawley, whose true cell needs 5 s of
+        # a share under 5 s.  Unbudgeted, the order changes no fit
+        order = list(checked)
+        if deadline is not None and len(order) > 1 and not bool(run_cancel):
+            def size(i: int) -> float:
+                # outside validate_by_lebail's net: a candidate whose list
+                # cannot be counted goes last (unknown cost) and its own fit
+                # still reports what failed, rather than aborting the run
+                try:
+                    return validation_size(outcome.candidates[i],
+                                           peaks.wavelength, data,
+                                           two_theta_limits)
+                except Exception:                   # noqa: BLE001
+                    return float("inf")
+
+            order.sort(key=size)    # stable: ties keep rank order
+        for i in order:
             if run_cancel is not None and bool(run_cancel):
                 break
             cand = outcome.candidates[i]
             label = f"validate:{cand.system} {cand.centring}"
             progress.start(label, system=cand.system, validation=True)
-            # budgeted validation (WP-1042): under a declared ceiling each fit
-            # draws an equal slice of the remaining clock, so one heavy
-            # candidate cannot starve the rest of the shortlist (unbudgeted
-            # fits measured 74 of fap's 84 s).  A fast fit's surplus flows to
-            # the later slices, which re-divide what actually remains.
-            fit_cancel = run_cancel
-            slice_deadline = None
-            if deadline is not None:
-                slice_deadline = Deadline(
-                    max(deadline.remaining, 1e-3) / (len(checked) - pos),
-                    cancel=run_cancel)
-                fit_cancel = slice_deadline
             try:
                 cand.lebail = validate_by_lebail(
                     cand, data, instrument, peaks=peaks,
-                    two_theta_limits=two_theta_limits, cancel=fit_cancel)
+                    two_theta_limits=two_theta_limits, cancel=run_cancel,
+                    pattern_screen=pattern_screen)
             except RefinementCancelled:
                 # a truncated fit is not evidence about the candidate: leave
                 # ``lebail = None``, which reads ``not_validated`` (capping)
                 progress.end(label, validation=True, status="cancelled")
-                if slice_deadline is not None \
-                        and not slice_deadline.cancelled_by_user():
-                    # only this candidate's slice ran out — the next still
-                    # gets its share of what remains
-                    slices_expired += 1
-                    continue
                 break
             progress.end(label, validation=True, status=cand.lebail.status)
         validated = True
 
     # the deferred ambiguity pass, on whatever clock validation left — read
-    # between candidates, so a fired token leaves the question unasked
-    # (capping) rather than half-answered
-    from .consensus import enumerate_ambiguity
+    # between candidates and between one candidate's derivative cells (#895),
+    # so a fired token leaves the question unasked rather than half-answered
+    # (the gate then writes ``geometric_ambiguity``, a refuting caveat)
+    from .consensus import absence_excess, enumerate_ambiguity
 
+    absence_excess(outcome.candidates)
     enumerate_ambiguity(outcome, peaks, top=top, cancel=run_cancel)
 
     # the reserve boundary is part of the ceiling's scheduling: a search it
     # stopped is a budget statement exactly as the ceiling itself is
+    # (a weak-line retry the run did not adopt reached the search's stop on
+    # its own list: the search it reports had finished, and the retry's
+    # diagnostic says the retry was stopped)
     search_expired = (search_cancel is not None
                       and search_cancel is not run_cancel
-                      and bool(search_cancel))
+                      and bool(search_cancel) and not retry_unadopted)
     if deadline is not None and not deadline.cancelled_by_user() \
-            and (deadline.expired() or search_expired or slices_expired):
+            and (deadline.expired() or search_expired):
         requested = ordered_systems
         outcome.diagnostics.append(budget_exhausted_diagnostic(
             float(spec.total_budget_seconds),
@@ -954,7 +1256,7 @@ def index_pattern(peaks: PeakList | None = None, *,
             candidates_not_validated=sum(
                 1 for i in checked if outcome.candidates[i].lebail is None)
             if validated else 0,
-            ceiling_hit=deadline.expired() or search_expired))
+            unit_share=unit_share, n_engines=len(names)))
 
     # the gate's ``checked`` is what the enumeration actually covered, not what
     # was scheduled: under a fired token the two differ, and a candidate whose
@@ -965,8 +1267,9 @@ def index_pattern(peaks: PeakList | None = None, *,
                shift_allowance_assumed=outcome.shift_allowance_assumed,
                checked=outcome.ambiguity_checked, quality=quality)
     for cand in outcome.candidates:
-        cand.diagnostics = list(cand.diagnostics) + candidate_diagnostics(
-            cand, formula=formula, temperature=temperature)
+        cand.diagnostics = list(cand.diagnostics) + candidate_diagnostics(cand)
+        if formula is not None:
+            cand.formula_units = cand.volume / v_fu
 
     result = IndexingResult(
         candidates=outcome.candidates, engines_run=outcome.engines_run,
@@ -976,9 +1279,9 @@ def index_pattern(peaks: PeakList | None = None, *,
         fom_panel_disagrees=outcome.fom_panel_disagrees, quality=quality,
         validated=validated, wavelength=peaks.wavelength,
         n_usable_lines=len(peaks.usable()), provenance=provenance,
-        preset=ran_preset,
+        preset=ran_preset, formula=formula, temperature=checked_at,
         diagnostics=list(quality.diagnostics) + outcome.diagnostics
-        + _pair_shift_diagnostics(quality))
+        + retry_diagnostics + _pair_shift_diagnostics(quality))
     out = result.model_copy(update={
         "diagnostics": list(result.diagnostics)
         + index_diagnostics(result, instrument)})
@@ -997,6 +1300,20 @@ def _emit_end(stream, result) -> None:
                 validated=result.validated)
 
 
+def _no_agreement(results) -> bool:
+    """No lattice that :data:`~rietx.indexing.engines.MIN_AGREEMENT` engines
+    stand behind — or, with fewer engines than that, no candidate at all.  The
+    inlier retry's trigger: what the absolute count leaves when it is the cap
+    that bound (no cell, or only single-engine cells that explain the foreign
+    lines by having a line everywhere)."""
+    from .consensus import merge_engine_candidates
+    from .engines import MIN_AGREEMENT, corroborated
+
+    if len(results) < MIN_AGREEMENT:
+        return not any(r.candidates for r in results)
+    return not any(corroborated(c) for c in merge_engine_candidates(results))
+
+
 def _spec_notes(spec, names: Sequence[str], quality,
                 preset: str) -> dict[str, str]:
     """The search's own settings, recorded so a run is reproducible from what it
@@ -1011,6 +1328,13 @@ def _spec_notes(spec, names: Sequence[str], quality,
     chairs handing identical controls to this run produce identical notes,
     which is what the WP's acceptance asserts.
     """
+    from .engines import (
+        ANCHOR_LINES,
+        DEFAULT_N_UNINDEXED,
+        INLIER_FRACTION,
+        WEAK_LINE_RETRY_FLOOR,
+    )
+
     optional = {
         "max_volume": None if spec.max_volume is None else (
             f"{spec.max_volume:g}" if not isinstance(spec.max_volume, dict)
@@ -1035,7 +1359,13 @@ def _spec_notes(spec, names: Sequence[str], quality,
         "systems": ", ".join(spec.systems),
         "d_axis_range_A": f"{spec.min_d_axis:g}-{spec.max_d_axis:g}",
         "min_volume": f"{spec.min_volume:g}",
-        "n_unindexed": str(spec.n_unindexed),
+        "n_unindexed": (
+            f"{DEFAULT_N_UNINDEXED}, then inliers if no two engines agree, "
+            f"then the lines >= {WEAK_LINE_RETRY_FLOOR:g}·I_max if still none"
+            if spec.n_unindexed is None
+            else f"inliers >= {INLIER_FRACTION:g}·N and the {ANCHOR_LINES} "
+                 f"strongest ({DEFAULT_N_UNINDEXED} on a list of one "
+                 "intensity)" if spec.inliers else str(spec.n_unindexed)),
         "n_search_lines": str(spec.n_search_lines),
         "k_sigma": f"{spec.k_sigma:g}",
         "shift_allowance_deg": f"{spec.shift_allowance_deg:g}",

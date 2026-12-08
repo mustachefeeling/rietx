@@ -188,12 +188,41 @@ def test_the_message_counts_what_it_names(held_fit):
     _, result = held_fit
     finding = next(d for d in result.diagnostics
                    if d.code == "PHASE_UNCONSTRAINED")
-    assert f"its {len(finding.where)} structural parameter" in finding.message
+    assert f"Its {len(finding.where)} structural parameter" in finding.message
 
 
 # ----------------------------------------------------------------------
 # the cost
 # ----------------------------------------------------------------------
+def test_a_scale_profile_keeps_the_held_cell_held(held_fit, monkeypatch):
+    """The profile measures the model the fit returned, not a larger one (WP-2060).
+
+    Each pinned refit is a stage, and a stage re-decides the hold from where
+    it starts.  At the 99.99 % level the walk pins the absent phase's scale
+    out to 4 esd, past the 3 esd at which the hold's significance test calls the phase present:
+    before WP-2060 the refits there freed the cell the fit held and moved it
+    5.2 → 5.19904 Å (#1075, part 1).  Now the cell stays where the fit left it.
+    """
+    ref, result = held_fit
+    assert "phases.1.cell.a" in result.stages[-1].held
+    held_a = ref.structure.phases[1].cell.a.value
+    seen = []
+    run_stage = Refinement.run_stage
+
+    def spy(self, *args, **kwargs):
+        out = run_stage(self, *args, **kwargs)
+        seen.append((self.structure.phases[1].scale.value,
+                     self.structure.phases[1].cell.a.value))
+        return out
+
+    monkeypatch.setattr(Refinement, "run_stage", spy)
+    sigma = next(p.stderr for p in result.parameters if p.path == "phases.1.scale")
+    interval = ref.profile_interval(synthesize(), "phases.1.scale", level=0.9999)
+    assert max(s for s, _ in seen) > 3 * sigma   # past the support threshold
+    assert {a for _, a in seen} == {held_a}
+    assert interval.fit_is_minimum and interval.upper_stop == "threshold"
+
+
 def test_the_flat_column_is_gone_from_the_solve(held_fit):
     """The point of holding rather than bounding: no column to search.
 
@@ -264,7 +293,7 @@ def test_no_reflection_in_range_is_reported_rather_than_silent(no_reflection_fit
     _, result = no_reflection_fit
     fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
     assert len(fired) == 1, [d.code for d in result.diagnostics]
-    assert "no reflection of phase 0" in fired[0].message
+    assert "No reflection of phase 0" in fired[0].message
     assert "LaB6" in fired[0].message
 
 
@@ -275,32 +304,43 @@ def test_the_zero_line_case_is_the_limit_of_support_not_a_second_test():
     a phase whose scale is at its floor may appear in the next pattern of a
     series, one with no line in the window will not, whatever the specimen
     does.  Read off the frozen windows, so a reflection generated just outside
-    the fitted ends counts as the absence it is.
+    the fitted ends counts as the absence it is.  A declared stage's windows,
+    named: at the closing stage's 1e-3 the 110 at 30.4° reaches the 41 points
+    at 29.1-29.5° and both its lines count (WP-2002).
     """
+    from rietx.model import forward as fwd
     from tests.test_acceptance_srm660c import build_srm_inputs
 
     data, structure, instrument = build_srm_inputs()
     blind = compile_model(structure, instrument, data, mode="rietveld",
-                          two_theta_limits=(22.5, 29.5))
+                          two_theta_limits=(22.5, 29.5),
+                          window_area_tol=fwd.WINDOW_AREA_TOL)
     seeing = compile_model(structure, instrument, data, mode="rietveld",
-                           two_theta_limits=(29.5, 32.0))
+                           two_theta_limits=(29.5, 32.0),
+                           window_area_tol=fwd.WINDOW_AREA_TOL)
     assert int(blind.phase_line_counts()[0]) == 0
     assert int(seeing.phase_line_counts()[0]) > 0
 
 
-def test_the_blind_range_holds_everything_but_the_scale(no_reflection_fit):
+def test_the_blind_range_holds_everything_scale_included(no_reflection_fit):
     """Held, not refined: a single-phase model gets the rule too.
 
     The phase count never entered it — "the data cannot see this phase" is a
     measurement on the phase, and a lone phase under the noise is exactly as
-    unmeasurable as one of six.
+    unmeasurable as one of six.  With no line in range the scale is held as
+    well (WP-1958, #954): its column is zero at every value, so no climb is
+    possible, and its fraction is absent rather than the 100 % of a lone
+    phase, which would be a definition read as a measurement.
     """
     ref, result = no_reflection_fit
     held = {p for stage in result.stages for p in stage.held}
     assert "phases.0.cell.a" in held
-    assert not [p for p in held if p.endswith(".scale")]
+    assert "phases.0.scale" in held
     # the cell is the value the protocol declared, to the digit
     assert ref.structure.phases[0].cell.a.value == 4.1568
+    assert ref.structure.phases[0].scale.value == 1e-4
+    assert result.qpa.phases[0].weight_fraction is None
+    assert result.qpa.unmeasured_phases == ["LaB6"]
 
 
 # ----------------------------------------------------------------------
@@ -393,6 +433,7 @@ def _ramp_patterns(temperatures, seed: int = 20260826, grid=None):
     out = []
     for temperature in temperatures:
         truth.phases[0].cell.a.value = _ramp_a(temperature)
+        truth.phases[0].cell.b.value = truth.phases[0].cell.c.value = truth.phases[0].cell.a.value  # the cell's ties follow a
         truth.phases[1].scale.value = 4.0e-4 * _ramp_caf2_weight(temperature)
         y = rx.Refinement(truth, ins).predict(grid)
         counts = rng.poisson(np.maximum(y, 0.0)).astype(float)
@@ -448,7 +489,10 @@ def _collapsed_plan():
 
     return rx.RefinementPlan(stages=[rx.Stage(
         "all", ["phases.*.scale", "instrument.background.*", "phases.*.cell.*",
-                "instrument.profile.w", "instrument.profile.x"])])
+                "instrument.profile.w", "instrument.profile.x"])],
+        # the declared stage's hold, release and collapse; the closing stage
+        # is tests/test_closing_stage.py's
+        closing_window_tol=None)
 
 
 @pytest.fixture(scope="module")
@@ -605,8 +649,9 @@ def test_a_held_stage_streams_the_hold_without_a_release():
         synthesize(), plan="mccusker_default", events=seen.append)
     starts = [e["data"] for e in seen if e["kind"] == "stage_start"]
     ends = [e["data"] for e in seen if e["kind"] == "stage_end"]
-    assert len(starts) == len(ends) == 5
-    assert [d["held"] for d in ends[2:]] == [["phases.1.cell.a"]] * 3
+    n = len(rx.PLAN_PRESETS["mccusker_default"]().run_stages())
+    assert len(starts) == len(ends) == n
+    assert [d["held"] for d in ends[2:]] == [["phases.1.cell.a"]] * (n - 2)
     assert all(d["released"] == [] for d in ends)
 
 
@@ -653,6 +698,64 @@ def test_a_phase_that_collapses_mid_stage_is_held_and_put_back(collapsed_fit):
     assert "phases.1.cell.a" not in {p.path for p in result.parameters}
 
 
+def test_the_collapse_is_recorded_apart_from_the_start_of_stage_hold(collapsed_fit):
+    """``StageResult.collapsed`` (WP-2002, B14) names what the answer put back.
+
+    ``held`` alone carries both holds, so before the field a reader could not
+    tell this restore from a cell held at stage start.  Every collapsed path
+    is held, and nothing else here was held at the start.
+    """
+    _, result = collapsed_fit
+    stage = result.stages[0]
+    assert stage.collapsed == ["phases.1.cell.a"]
+    assert set(stage.collapsed) <= set(stage.held)
+    assert not set(stage.collapsed) & set(stage.released)
+    assert stage.cell_reset == []
+
+
+def test_a_hold_at_stage_start_is_not_a_collapse(held_fit):
+    """The other half: a phase invisible from the start is held and never
+    restored, so every stage writes an empty list rather than ``None``."""
+    _, result = held_fit
+    assert any(stage.held for stage in result.stages)
+    assert [stage.collapsed for stage in result.stages] == [[]] * len(result.stages)
+
+
+def test_a_release_is_not_a_collapse(released_fit):
+    _, result = released_fit
+    assert result.stages[0].collapsed == []
+
+
+def test_the_joint_path_records_a_collapse_too():
+    """The joint runner's restore writes the same field (``multi.py``).
+
+    Two copies of the sub-onset pattern, CaF₂ seeded at 1e-4 in both: no
+    histogram sees it at the answer, so its shared cell is put back and held.
+    """
+    import rietx as rx
+
+    data = _ramp_patterns([300.0])[0]
+    ins = _ramp_instrument()
+    ref = rx.MultiHistogramRefinement(_ramp_start(scale=1.0e-4, bounds=None),
+                                      [ins, ins.model_copy(deep=True)])
+    result = ref.fit([data, data.model_copy(deep=True)], plan=_collapsed_plan())
+    stage = result.stages[0]
+    assert stage.collapsed == ["phases.1.cell.a"]
+    assert set(stage.collapsed) <= set(stage.held)
+    assert ref.mtable.structures[0].phases[1].cell.a.value == RAMP_CAF2_A
+
+
+def test_a_stored_stage_record_names_no_collapse():
+    """WP-1076's rule: a result from before the field may have restored a
+    phase, so the default is ``None`` rather than an empty answer."""
+    import rietx as rx
+
+    old = rx.StageResult.model_validate_json(
+        '{"name": "cell", "status": "converged", "n_iterations": 3, '
+        '"cost_initial": 2.0, "cost_final": 1.0, "held": ["phases.1.cell.a"]}')
+    assert old.collapsed is None
+
+
 def test_the_collapse_is_reported_as_the_flat_direction_it_is(collapsed_fit):
     """``PHASE_UNCONSTRAINED``, naming the stage that held it."""
     _, result = collapsed_fit
@@ -686,13 +789,14 @@ RAMP_RUN_GRID = np.arange(15.0, 60.0 + 1e-9, 0.02)
 #: (WP-1420), so 300 s keeps the margin over the runaway's 13+ minutes.
 RAMP_RUNAWAY_GUARD_S = 300.0
 
-#: iterations the same 13 patterns took on ``main`` **with** the ±2.5 % cell
-#: bounds the agent added after the fact — the bounded baseline this replaces.
+#: residual evaluations (``SeriesEntry.n_iterations``' unit, #538) the same 13
+#: patterns took on ``main`` **with** the ±2.5 % cell bounds the agent added
+#: after the fact — the bounded baseline this replaces.
 #: Measured 2026-08-27 at 1638; re-measured on this tree's machine at 1342
 #: bounded and 2164 unbounded, which is the honest comparison (the same chain,
 #: the same commit, one flag apart).  The assertion is against the *unbounded*
 #: number, because the point is that no bound is needed.
-RAMP_MAIN_UNBOUNDED_ITERATIONS = 2164
+RAMP_MAIN_UNBOUNDED_EVALUATIONS = 2164
 
 
 @pytest.mark.slow
@@ -707,8 +811,8 @@ def test_the_ramp_reproduction_no_longer_runs_away():
     every pattern reports.
 
     Three properties, none of them an Rwp comparison: the chain finishes inside
-    a runaway guard, it costs fewer iterations than the unbounded baseline, and
-    no pattern reports a CaF₂ cell at all.
+    a runaway guard, it costs fewer residual evaluations than the unbounded
+    baseline, and no pattern reports a CaF₂ cell at all.
     """
     import time
 
@@ -728,8 +832,8 @@ def test_the_ramp_reproduction_no_longer_runs_away():
     elapsed = time.perf_counter() - started
 
     assert elapsed < RAMP_RUNAWAY_GUARD_S, f"{elapsed:.1f}s"
-    iterations = sum(e.n_iterations for e in series.entries)
-    assert iterations < RAMP_MAIN_UNBOUNDED_ITERATIONS, iterations
+    evaluations = sum(e.n_iterations for e in series.entries)
+    assert evaluations < RAMP_MAIN_UNBOUNDED_EVALUATIONS, evaluations
     for entry in series.entries:
         paths = {p.path for p in entry.parameters}
         assert "phases.1.cell.a" not in paths, entry.label
@@ -737,11 +841,19 @@ def test_the_ramp_reproduction_no_longer_runs_away():
 
     # and the aggregation is untouched: it reads `where`, which now carries the
     # held paths, so the chain still says the thing no per-pattern code can
-    persistent = [d for d in series.diagnostics
-                  if d.code == "SEQUENTIAL_PERSISTENT_FINDING"]
-    assert len(persistent) == 1
-    assert persistent[0].where == ["phases.1.cell.a"]
-    assert "13 of 13" in persistent[0].message
+    # (on most of the series: `code_counts` lists every count, WP-2003 C6)
+    persistent = [c for c in series.code_counts if 2 * c.count > c.n_patterns]
+    held = [c for c in persistent if c.code == "PHASE_UNCONSTRAINED"]
+    assert [(c.path, c.count, c.n_patterns) for c in held] == [
+        ("phases.1.cell.a", 13, 13)]
+    # The one other code on most of the series is the absent phase's scale on its
+    # floor of 0.  Since WP-1938 a floor is an ordinary bound, so the bound
+    # test answers it, where a softplus row was set aside as untested (11 of
+    # 13 patterns, macOS arm64, `[dev,jax]`), and since WP-1929 a floor's code
+    # is FLOOR_HIT.
+    others = [c for c in persistent if c not in held]
+    assert all(c.path == "phases.1.scale" and c.code == "FLOOR_HIT"
+               for c in others), others
 
 
 @pytest.mark.slow
@@ -794,7 +906,7 @@ def test_an_intensity_model_holds_a_phase_with_no_line_in_range(mode):
     assert result.stages[-1].held == ["phases.0.cell.a"]
     assert ref.structure.phases[0].cell.a.value == 4.1568
     fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
-    assert len(fired) == 1 and "no reflection of phase 0" in fired[0].message
+    assert len(fired) == 1 and "No reflection of phase 0" in fired[0].message
 
 
 @pytest.mark.parametrize("mode", ["lebail", "pawley"])
@@ -843,35 +955,102 @@ def test_the_joint_path_holds_a_phase_no_histogram_can_see():
     assert result.stages[-1].held == ["phases.1.cell.a"]
     assert ref.mtable.structures[0].phases[1].cell.a.value == 5.2
     fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
-    assert len(fired) == 1 and "was held for stage cell" in fired[0].message
+    # no closing stage by default since WP-2222, so the cell stage alone
+    assert len(fired) == 1 and "was held for stage cell" in fired[0].message, fired[0].message
+
+
+def _held_columns(sharing=None) -> tuple[list[str], list[str]]:
+    """The cell columns held with the absent phase unseen in both histograms,
+    then with its scale raised in the second histogram only."""
+    from rietx.model.forward import compile_model as _compile
+    from rietx.multi import _joint_unsupported_phases, _unsupported_paths_multi
+    from rietx.params.multi import MultiParameterTable
+
+    structure, ins = _absent_phase_inputs()
+    mtable = MultiParameterTable(structure, [ins, ins.model_copy(deep=True)],
+                                 sharing=sharing)
+    mtable.set_vary(["*"], False)
+    mtable.set_vary(["phases.*.cell.*"], True)
+    model = _compile(structure, ins, synthesize(), mode="rietveld")
+    blind = _joint_unsupported_phases([model, model], mtable)
+    assert blind == [{1}, {1}]
+    both = _unsupported_paths_multi(mtable, blind)
+
+    # the scale is a per-histogram column, so the second pattern alone shows it
+    entry = next(e for e in mtable.tables[1].entries
+                 if e.path == "phases.1.scale")
+    entry.value = structure.phases[0].scale.value
+    mtable.tables[1]._rebuild()   # a fixed entry's value lives in the offsets
+    mtable._rebuild_columns()
+    seen = _joint_unsupported_phases([model, model], mtable)
+    assert seen == [{1}, set()]
+    return both, _unsupported_paths_multi(mtable, seen)
 
 
 def test_the_joint_hold_needs_every_histogram_to_be_blind():
-    """One histogram that can see the phase is enough to refine it jointly.
+    """One histogram that can see the phase is enough to refine a shared cell.
 
     Asserted on the predicate rather than on a fit, because the state it turns
     on — one histogram's scale up, the other's at its floor — is one a joint
     fit reaches only through a specimen that differs between patterns, and the
     rule has to hold before any of that is arranged.
     """
-    from rietx.model.forward import compile_model as _compile
-    from rietx.multi import _joint_unsupported_phases
-    from rietx.params.multi import MultiParameterTable
+    both, one = _held_columns()
+    assert both == ["phases.1.cell.a"]
+    assert one == []
 
-    structure, ins = _absent_phase_inputs()
-    pattern = synthesize()
-    mtable = MultiParameterTable(structure, [ins, ins.model_copy(deep=True)])
-    model = _compile(structure, ins, pattern, mode="rietveld")
-    assert _joint_unsupported_phases([model, model], mtable) == {1}
 
-    # raise the absent phase's scale in the *second* histogram only: it is a
-    # per-histogram column, and the joint fit can now see the phase
-    entry = next(e for e in mtable.tables[1].entries
-                 if e.path == "phases.1.scale")
-    entry.value = structure.phases[0].scale.value
-    mtable.tables[1]._rebuild()   # a fixed entry's value lives in the offsets
-    mtable._rebuild_columns()
-    assert _joint_unsupported_phases([model, model], mtable) == set()
+def test_a_per_pattern_cell_is_held_where_its_own_pattern_is_blind():
+    """WP-1325: a cell made per-histogram lives in one pattern.
+
+    Under ``SharingMap(per_histogram=["phases.*"])``, the series and library
+    shape, each pattern's cell is its own column, so the pattern that cannot
+    see the phase holds its copy while the one that can refines its own.
+    Decided per phase across the stack, neither was held.
+    """
+    from rietx.params.multi import SharingMap
+
+    both, one = _held_columns(SharingMap(per_histogram=["phases.*"]))
+    assert both == ["hist.0.phases.1.cell.a", "hist.1.phases.1.cell.a"]
+    assert one == ["hist.0.phases.1.cell.a"]
+
+
+def _pattern_with_both_phases():
+    """``synthesize``'s pattern with the second phase present at LaB₆'s scale."""
+    from tests.test_refine_synthetic import TRUE_SCALE
+
+    structure, _ = _absent_phase_inputs()
+    second = structure.phases[1]
+    second.scale.value = TRUE_SCALE
+    return synthesize(noise_seed=8, extra_phases=[second])
+
+
+def test_a_joint_series_fit_holds_a_vanished_phase_in_its_own_pattern():
+    """The fit-level form: pattern 0 lacks the second phase, pattern 1 has it.
+
+    Pattern 0's copy of that phase's cell is held for the stage, and pattern
+    1's is refined near the cell it was simulated with: the plan holds the
+    zero shift (0.008° in the truth), which the cell absorbs, 570 ppm here.
+    """
+    import rietx as rx
+    from rietx.params.multi import SharingMap
+
+    blind, ins = _absent_phase_inputs()
+    seen = blind.model_copy(deep=True)
+    seen.phases[1].scale.value = blind.phases[0].scale.value
+    ref = rx.MultiHistogramRefinement(
+        [blind, seen], [ins, ins.model_copy(deep=True)],
+        sharing=SharingMap(per_histogram=["phases.*"]))
+    result = ref.fit([synthesize(), _pattern_with_both_phases()], plan=rx.RefinementPlan(
+        stages=[rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
+                rx.Stage("cell", ["phases.*.cell.*"])]))
+
+    assert result.stages[-1].held == ["hist.0.phases.1.cell.a"]
+    rows = {p.path: p for p in result.parameters}
+    assert "hist.0.phases.1.cell.a" not in rows
+    refined = rows["hist.1.phases.1.cell.a"]
+    assert refined.stderr is not None
+    assert refined.value == pytest.approx(5.2, abs=0.01)
 
 
 @pytest.mark.slow
@@ -895,7 +1074,7 @@ def test_the_blind_range_and_the_collapse_are_drawn_for_inspection(
     _, collapsed = collapsed_fit
     plot_result(collapsed, path=str(OUT / "held_phase_collapsed.png"))
     plot_result(collapsed, path=str(OUT / "held_phase_collapsed_zoom.png"),
-                two_theta_range=(26.0, 40.0))
+                two_theta_limits=(26.0, 40.0))
     plt.close("all")
     for name in ("held_phase_blind_range", "held_phase_collapsed",
                  "held_phase_collapsed_zoom"):
@@ -922,10 +1101,11 @@ def test_a_later_stage_re_decides_the_hold_rather_than_inheriting_it():
     data = _ramp_patterns([700.0])[0]
     ref = rx.Refinement(_ramp_start(caf2_a=5.40, bounds=None),
                         _ramp_instrument(), history=False)
+    # the declared stages' lift; the closing stage is tests/test_closing_stage.py's
     result = ref.fit(data, plan=rx.RefinementPlan(stages=[
         rx.Stage("cell_bkg", ["phases.*.cell.*", "instrument.background.*"]),
         rx.Stage("scale", ["phases.*.scale"]),
-    ]))
+    ], closing_window_tol=None))
 
     first, second = result.stages
     assert first.held == ["phases.1.cell.a"], "stage 1 could not see the phase"
@@ -1149,8 +1329,7 @@ def test_the_hold_reaches_every_pattern_of_a_chain():
     import rietx as rx
     from rietx.sequential import SequentialRefinement
 
-    # five, which is `MIN_POINTS_FOR_PERSISTENCE`: the chain-level sentence is
-    # half of what this arm is for, and below that the aggregation declines
+    # five patterns: the chain-level count is half of what this arm is for
     temperatures = [25.0, 60.0, 95.0, 130.0, 165.0]
     assert max(temperatures) < RAMP_T_TRANSITION, "these are the sub-onset ones"
 
@@ -1179,11 +1358,13 @@ def test_the_hold_reaches_every_pattern_of_a_chain():
         assert "PHASE_UNCONSTRAINED" in [d.code for d in entry.diagnostics]
 
     # and the chain says the thing no per-pattern finding can
-    persistent = [d for d in series.diagnostics
-                  if d.code == "SEQUENTIAL_PERSISTENT_FINDING"]
-    assert len(persistent) == 1
-    assert persistent[0].where == ["vars.caf2_a"]
-    assert "5 of 5" in persistent[0].message
+    persistent = [c for c in series.code_counts if 2 * c.count > c.n_patterns]
+    held = [c for c in persistent if c.code == "PHASE_UNCONSTRAINED"]
+    assert [(c.path, c.count, c.n_patterns) for c in held] == [("vars.caf2_a", 5, 5)]
+    # the absent phase's scale on its floor, which is its truth: 4 of 5 since
+    # the patterns are drawn at the closing stage's windows (WP-2002)
+    assert all(c.code == "FLOOR_HIT" and c.path == "phases.1.scale"
+               for c in persistent if c not in held)
 
 
 def test_a_held_column_is_released_when_its_phase_appears():
@@ -1285,3 +1466,358 @@ def test_the_tied_hold_is_drawn_for_inspection():
     assert tied.statistics.rwp == untied.statistics.rwp
     assert {p for s in untied.stages for p in s.held} == {"phases.1.cell.a"}
     assert {p for s in tied.stages for p in s.held} == {"vars.A"}
+
+
+# ----------------------------------------------------------------------
+# the threshold is the caller's (WP-2002, B1, ruled 2026-10-19)
+# ----------------------------------------------------------------------
+def _with_support_sigma(plan, sigma):
+    import dataclasses
+
+    import rietx as rx
+
+    plan = (rx.PLAN_PRESETS[plan]() if isinstance(plan, str) else plan)
+    return dataclasses.replace(plan, phase_support_sigma=sigma)
+
+
+def test_the_hold_switched_off_holds_nothing_and_still_reports(held_fit):
+    """``phase_support_sigma=None`` is no hold, no release and no restore.
+
+    The fixture the default holds (phase 1, at 0.04σ) refines with its cell
+    free, so the cell is a refined parameter again and no stage records a
+    hold.  ``PHASE_UNCONSTRAINED`` still fires at the default 3σ, because the
+    values are still not measurements, and its message says what happened
+    rather than what a hold did.
+    """
+    _, default = held_fit
+    assert {p for s in default.stages for p in s.held} == {"phases.1.cell.a"}
+
+    structure, ins = _absent_phase_inputs()
+    ref = Refinement(structure, ins, history=False)
+    result = ref.fit(synthesize(), plan=_with_support_sigma("mccusker_default", None),
+                     telemetry=False)
+
+    for stage in result.stages:
+        assert stage.held == [] and stage.released == [], stage.name
+    assert "phases.1.cell.a" in {p.path for p in result.parameters}
+    fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
+    assert len(fired) == 1, [d.code for d in result.diagnostics]
+    assert fired[0].value < PHASE_SUPPORT_SIGMA
+    assert "held for" not in fired[0].message
+    assert "refined without signal" in fired[0].message
+    assert f"under the {PHASE_SUPPORT_SIGMA:g}σ" in fired[0].message
+    # the phase that is there is fitted as before
+    assert result.statistics.rwp < 0.05
+
+
+def test_a_raised_threshold_holds_a_phase_the_default_releases(released_fit):
+    """The threshold reaches the stage-start hold, the release and the report.
+
+    Under the default the CaF₂ phase starts invisible, is held, appears while
+    the stage solves and is released.  At 50σ it is held at the start and,
+    its cell held 1.2 % off the truth, reads 3.7σ at the answer, so it stays
+    held: the failure the ruling names for a phase whose peaks sit in the
+    wrong place.  The host phase, at 220σ, is held under neither.
+    """
+    _, default = released_fit
+    assert default.stages[0].released == ["phases.1.cell.a"]
+
+    import rietx as rx
+
+    data = _ramp_patterns([700.0])[0]
+    ref = rx.Refinement(_ramp_start(caf2_a=5.40), _ramp_instrument(),
+                        history=False)
+    result = ref.fit(data, plan=_with_support_sigma(_collapsed_plan(), 50.0),
+                     telemetry=False)
+
+    stage = result.stages[0]
+    assert stage.held == ["phases.1.cell.a"] and stage.released == []
+    assert ref.structure.phases[1].cell.a.value == 5.40
+    fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
+    assert len(fired) == 1 and fired[0].where == ["phases.1.cell.a"]
+    assert "under the 50σ" in fired[0].message
+
+
+def test_the_cell_window_follows_the_plans_threshold():
+    """The window backs the hold, so it is spent on the phases the same
+    number calls unseen, and on none when the hold is off."""
+    from rietx.optimize.least_squares import _freeze_cell_windows
+
+    structure, ins = _absent_phase_inputs()
+    model = compile_model(structure, ins, synthesize(), mode="rietveld")
+    table = ParameterTable(structure, ins)
+    table.set_vary(["phases.*.cell.a"], True)
+    support = model.phase_support(table.decode(table.x0()))
+    assert support[1] < PHASE_SUPPORT_SIGMA <= support[0], "fixture moved"
+
+    _freeze_cell_windows(model, table)
+    assert table._cell_window_phases == {1}
+    _freeze_cell_windows(model, table, None)
+    assert table._cell_window_phases == set()
+    lo, hi = table.bounds()
+    assert np.all(np.isinf(lo)) and np.all(np.isinf(hi))
+    _freeze_cell_windows(model, table, 2.0 * float(support[0]))
+    assert table._cell_window_phases == {0, 1}
+
+
+def test_the_joint_path_takes_the_plans_threshold():
+    """``MultiHistogramRefinement.fit`` reads the same field: with the hold
+    off, a phase no histogram can see is held in no stage, and the joint
+    report still names it."""
+    import rietx as rx
+
+    structure, ins = _absent_phase_inputs()
+    ref = rx.MultiHistogramRefinement(structure, [ins, ins.model_copy(deep=True)])
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
+        rx.Stage("cell", ["phases.*.cell.*"]),
+    ], phase_support_sigma=None)
+    result = ref.fit([synthesize(), synthesize()], plan=plan)
+
+    assert all(s.held == [] for s in result.stages)
+    fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
+    assert len(fired) == 1 and "held for" not in fired[0].message
+    assert "refined without signal" in fired[0].message
+
+
+def test_a_plan_that_could_not_be_a_threshold_is_refused_by_the_runner():
+    """A ``RefinementPlan`` is a dataclass and validates nothing, so the runner
+    checks the field where it reads it, in the words ``PlanSpec`` uses; zero
+    or a NaN would otherwise switch the hold off without saying so."""
+    structure, ins = _absent_phase_inputs()
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        ref = Refinement(structure, ins, history=False)
+        with pytest.raises(ValueError, match="phase_support_sigma"):
+            ref.fit(synthesize(), plan=_with_support_sigma("mccusker_default", bad),
+                    telemetry=False)
+        with pytest.raises(ValueError, match="phase_support_sigma"):
+            ref.run_stage(synthesize(), _collapsed_plan().stages[0],
+                          phase_support_sigma=bad, telemetry=False)
+
+
+def test_the_packages_own_trials_run_under_the_callers_settings(monkeypatch):
+    """Every fit the package runs on a fit's behalf and discards takes the
+    plan settings that fit ran with (WP-2002, B1): the profile interval, the
+    fraction profile, the verify trial, both rivals and the rigid-body misfit
+    arm.  At the default they would answer a question about a hold the
+    caller had switched off."""
+    import dataclasses
+    import inspect
+
+    import rietx as rx
+    from rietx.report import compare_rivals, predict_then_verify
+    from rietx.report.body_misfit import _fit as misfit_arm
+
+    structure, ins = _absent_phase_inputs()
+    # a radius, so the capillary offset the rivals swap is a parameter
+    ins.geometry.goniometer_radius_mm = 280.0
+    data = synthesize()
+    ref = Refinement(structure, ins)
+    plan = dataclasses.replace(rx.PLAN_PRESETS["mccusker_default"](),
+                               phase_support_sigma=None, correlation_guard=0.9)
+    ref.fit(data, plan=plan, telemetry=False)
+
+    seen = []
+    run = Refinement._run_stage
+    signature = inspect.signature(run)
+
+    def spy(self, *args, **kw):
+        bound = signature.bind(self, *args, **kw)
+        bound.apply_defaults()
+        seen.append((bound.arguments["correlation_guard"],
+                     bound.arguments["phase_support_sigma"]))
+        return run(self, *args, **kw)
+
+    monkeypatch.setattr(Refinement, "_run_stage", spy)
+    trials = {
+        "interval": lambda: ref.profile_interval(data, "phases.0.cell.a",
+                                                 max_refits=1),
+        "fraction": lambda: ref.profile_fraction(
+            data, 0, axes=["phases.0.lor_size"], fwhm=[0.0]),
+        "verify": lambda: predict_then_verify(ref, data, rx.SuggestedAction(
+            kind="refine_zero_shift", confidence=0.9, rationale="test",
+            parameter_paths=["instrument.zero_shift"])),
+        "rivals": lambda: compare_rivals(
+            ref, data, ("instrument.zero_shift",
+                        "instrument.geometry.capillary_offset_along_beam")),
+        "misfit": lambda: misfit_arm(ref, ref.structure, data,
+                                     ["phases.*.scale"], 5),
+    }
+    for name, trial in trials.items():
+        seen.clear()
+        trial()
+        assert seen, name
+        assert set(seen) == {(0.9, None)}, (name, seen)
+
+
+# ----------------------------------------------------------------------
+# WP-2049: a frame no phase is seen in holds the instrument's peak terms too
+# ----------------------------------------------------------------------
+#: the instrument rows ``mccusker_default`` frees that reach the pattern only
+#: through phase peaks
+_PEAK_ONLY_FREED = {"instrument.zero_shift",
+                    *(f"instrument.profile.{n}" for n in "uvwxy")}
+
+
+@pytest.fixture(scope="module")
+def blank_frames():
+    """The planted series (``tests/planted_series.py``, seed 0), whose frame
+    87 is the blank one."""
+    from tests import planted_series as ps
+
+    assert ps.default_events(248)["bad"] == 87
+    return ps, ps.generate(248, seed=0)
+
+
+def _blank_frame_fit(ps, series, k: int):
+    """Frame 87 fitted alone from the fixture's start model under the
+    default plan, the start cell nudged by ``k`` × 1e-14 (the rounding that
+    picked the outcome in WP-2049's measurement), on the numpy path."""
+    @ps.numpy_path
+    def fit():
+        structure, ins = ps.cubic_model(series.temperature[87])
+        structure.phases[0].cell.a.value *= 1 + k * 1e-14
+        ref = Refinement(structure, ins, history=False)
+        return ref, ref.fit(series.patterns[87], plan="mccusker_default")
+    return fit()
+
+
+@pytest.mark.parametrize("k", [0, 1])
+def test_a_blank_frame_holds_the_instruments_peak_terms(blank_frames, k):
+    """With no phase seen, the zero shift and the widths are flat (WP-2049).
+
+    Measured on ``main`` before this: the zero shift came back
+    −0.0129 ± 0.0015° (8.7σ) against a truth of 0.006°, with U, V, W, X and
+    Y refined beside it and U and V correlated at ρ −0.991.  The zero shift
+    reaches the pattern only through the phase's peaks, so that value was
+    fitted to noise.  Held, it keeps the value handed in and leaves the
+    parameter list.  The background reaches the pattern without a phase,
+    and it refines.
+    """
+    ps, series = blank_frames
+    ref, result = _blank_frame_fit(ps, series, k)
+    last = result.stages[-1]
+    assert _PEAK_ONLY_FREED <= set(last.held)
+    rows = {p.path: p for p in result.parameters}
+    assert not _PEAK_ONLY_FREED & set(rows)
+    assert all(rows[f"instrument.background.c{i}"].stderr is not None
+               for i in range(4))
+    handed_in = ps.cubic_model(series.temperature[87])[1].zero_shift.value
+    assert ref.instrument.zero_shift.value == handed_in
+    fired = [d for d in result.diagnostics if d.code == "PHASE_UNCONSTRAINED"]
+    assert len(fired) == 1
+    assert "No phase was seen, so 6 instrument parameters" in fired[0].message
+    assert "instrument.zero_shift" in fired[0].message
+    # the record keeps its key: the phase's paths, never the instrument's
+    assert fired[0].where == ["phases.0.cell.a"]
+
+
+def test_one_seen_phase_leaves_the_instrument_free(held_fit):
+    """All, never any: a seen phase gives every peak term gradient, so the
+    absent-phase fixture holds the absent phase's cell and no instrument row."""
+    _, result = held_fit
+    for stage in result.stages:
+        assert not [p for p in stage.held if p.startswith("instrument.")], stage.name
+    assert not [d for d in result.diagnostics if "No phase was seen" in d.message]
+
+
+def test_the_clause_reports_what_the_answer_holds():
+    """A zero shift held in an early stage and released once a phase was seen
+    is a measurement at the answer, so no clause tells a reader to drop it
+    (WP-2049, review finding 4)."""
+    from rietx.refine import _instrument_held
+    from rietx.schemas.results import StageResult
+
+    def stage(name, held):
+        return StageResult(name=name, status="converged", n_iterations=1,
+                           cost_initial=1.0, cost_final=1.0, held=held)
+
+    zero = "instrument.zero_shift"
+    assert _instrument_held([stage("a", [zero]), stage("b", [])]) == ([], [])
+    assert _instrument_held([stage("a", [zero]), stage("b", ["phases.0.cell.a"]),
+                             stage("c", [zero])]) == ([zero], ["a", "c"])
+
+
+def test_what_reaches_the_pattern_without_a_phase_is_never_peak_only():
+    """The background and every extra component add to the pattern on their
+    own.  A declared sharp peak reads the polarisation and the line weights
+    too, so with one compiled those two are not peak-only (WP-2049)."""
+    from types import SimpleNamespace
+
+    from rietx.model.forward import CompiledModel
+    from rietx.refine import _peak_only_instrument_path
+
+    def model(peaks):
+        stub = SimpleNamespace(peak_components=peaks)
+        stub.scalar_chain_supported = (
+            lambda p: CompiledModel.scalar_chain_supported(stub, p))
+        return stub
+
+    bare, peaked = model(()), model((object(),))
+    for path in ("instrument.zero_shift", "instrument.profile.u",
+                 "instrument.geometry.sample_displacement",
+                 "instrument.geometry.axial_sl"):
+        assert _peak_only_instrument_path(bare, path), path
+        assert _peak_only_instrument_path(peaked, path), path
+    for path in ("instrument.polarization", "instrument.source.lines.1.weight"):
+        assert _peak_only_instrument_path(bare, path), path
+        assert not _peak_only_instrument_path(peaked, path), path
+    for path in ("instrument.background.c0", "instrument.extra_components.0.area",
+                 "phases.0.cell.a"):
+        assert not _peak_only_instrument_path(bare, path), path
+
+
+def test_a_series_carries_the_last_measured_zero_shift_across_a_blank_frame(
+        blank_frames):
+    """A series' carry (WP-2049).  The blank frame holds its zero shift at the
+    value carried in, so the frame after it starts from the last measured one
+    and lands near the truth, 0.006°, instead of from a value fitted to
+    noise.  The blank frame quotes no zero shift at all."""
+    import rietx as rx
+
+    ps, series = blank_frames
+
+    @ps.numpy_path
+    def fit():
+        structure, ins = ps.cubic_model(series.temperature[86])
+        return rx.refine_sequential(series.patterns[86:89], structure, ins,
+                                    x=series.temperature[86:89],
+                                    plan="mccusker_default")
+
+    entries = fit().entries
+    zero = [{p.path: p for p in e.parameters}.get("instrument.zero_shift")
+            for e in entries]
+    assert zero[1] is None
+    for row in (zero[0], zero[2]):
+        assert row is not None and row.stderr is not None
+        assert abs(row.value - ps.TRUE_ZERO) < 4 * row.stderr
+
+
+def test_a_joint_fit_holds_the_blank_patterns_own_zero_shift(blank_frames):
+    """The joint twin.  Each histogram's zero shift is its own, so the blank
+    frame's is held while the frame that sees the phase refines its own.  The
+    shared cell refines, because one histogram sees the phase."""
+    import rietx as rx
+
+    ps, series = blank_frames
+
+    @ps.numpy_path
+    def fit():
+        structure, ins = ps.cubic_model(series.temperature[86])
+        ref = rx.MultiHistogramRefinement(
+            [structure, structure.model_copy(deep=True)],
+            [ins, ins.model_copy(deep=True)])
+        return ref.fit([series.patterns[86], series.patterns[87]],
+                       plan=rx.RefinementPlan(stages=[
+                           rx.Stage("scale_bkg", ["phases.*.scale",
+                                                  "instrument.background.*"]),
+                           rx.Stage("zero", ["instrument.zero_shift",
+                                             "phases.*.cell.*"])]))
+
+    result = fit()
+    held = set(result.stages[-1].held)
+    assert "hist.1.instrument.zero_shift" in held
+    assert "hist.0.instrument.zero_shift" not in held
+    rows = {p.path: p for p in result.parameters}
+    assert rows["hist.0.instrument.zero_shift"].stderr is not None
+    assert rows["phases.0.cell.a"].stderr is not None

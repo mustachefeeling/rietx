@@ -6,10 +6,14 @@
    * is built around the one thing that makes that dangerous: a sequential fit is
    * path-dependent by construction, so **a smooth curve is exactly what a
    * poisoned chain produces** (WP-0505). Hence the shape of the panel. The
-   * `direction="both"` verification pass has its own control and its answer —
-   * `SEQUENTIAL_PATH_DEPENDENT` — is a banner at the top, not a diagnostic in a
-   * strip; a flagged trajectory is *drawn* differently and has the other chain
-   * drawn beside it, because the disagreement is the evidence.
+   * `direction="both"` verification pass has its own control. Its answer,
+   * `SeriesResult.direction_gaps`, is one line at the top stating the largest
+   * gap in esds, with the other chain drawn beside every trajectory, because
+   * the disagreement is the evidence. No parameter is called path-dependent:
+   * the record holds no threshold (WP-2003, C5). The list keeps the series'
+   * first-seen order and opens on its first parameter; ranking it by gap is
+   * the reader's choice, since on a clean series that order is noise (ruled
+   * by the maintainer 2026-11-04).
    *
    * Two structural facts about where a series lives. Its patterns are staged
    * uploads and its answer is session-scoped (`ProjectDoc.patterns` stays length
@@ -28,25 +32,38 @@
   import { onDestroy } from "svelte";
 
   import { api } from "../api";
+  import Help from "../Help.svelte";
   import Exports from "./Exports.svelte";
   import { seriesCompact } from "../lib/resize";
   import { curveColors, toggleCurve } from "../lib/plot";
   import {
     asRequest,
     axisTitle,
+    largestStep,
+    esdText,
+    gapLine,
     memberLegend,
     moveBy,
     pointText,
     rankTrajectories,
-    reseededFlags,
+    rejectedBecause,
     sortByX,
+    stepCells,
+    stepRows,
+    stepTo,
+    topGapPath,
+    traceData,
+    traceKey,
+    traceText,
     trajectoryLegend,
+    trajectoryMarks,
     trajectoryNote,
-    unrecoveredFlags,
     type LegendEntry,
     type SeriesEntry,
     type SeriesPattern,
     type SeriesSetup,
+    type SeriesStep,
+    type Trace,
     type Trajectory,
   } from "../lib/series";
   import type { RunState } from "../lib/stream";
@@ -91,16 +108,37 @@
 
   const entries = $derived<SeriesEntry[]>(answer?.result?.entries ?? []);
   const trajectories = $derived<Trajectory[]>(answer?.trajectories ?? []);
-  const ranked = $derived(rankTrajectories(trajectories));
-  const flagged = $derived<string[]>(answer?.path_dependent ?? []);
-  const sigmaBar = $derived<number>(answer?.path_dependence_sigma ?? 3);
+  /** the list's order: the series' own, or by the largest gap (two-way only) */
+  let order = $state<"series" | "gap">("series");
+  const hasGaps = $derived(trajectories.some((t) => t.n_sigma !== null));
+  const listed = $derived(
+    order === "gap" && hasGaps ? rankTrajectories(trajectories) : trajectories);
+  /** per entry, whether the library quarantined it: the server's answer from the
+   *  chain's own test, so this panel re-derives nothing from `status` */
+  const rejected = $derived<boolean[]>(answer?.rejected ?? []);
+  /** `SeriesResult.steps`, in the record's order: largest |esd| first */
+  const allSteps = $derived<SeriesStep[]>(answer?.result?.steps ?? []);
+  let stepScope = $state<"path" | "all">("path");
+  const hasCold = $derived(allSteps.some((s) => s.cold_ratio !== null));
   const diagnostics = $derived<any[]>(answer?.result?.diagnostics ?? []);
-  /** every fence except the headline one, which has its own banner */
-  const otherDiagnostics = $derived(
-    diagnostics.filter((d) => d.code !== "SEQUENTIAL_PATH_DEPENDENT"));
+  /** the comparison of the two chains as one line, `""` where it did not run */
+  const gaps = $derived(gapLine(answer?.result?.direction_gaps));
+  const gapPath = $derived(topGapPath(answer?.result?.direction_gaps));
   const current = $derived<Trajectory | null>(
     trajectories.find((t) => t.path === selectedPath)
-      ?? ranked[0] ?? null);
+      ?? trajectories[0] ?? null);
+  const shownSteps = $derived(
+    stepRows(allSteps, stepScope === "path" ? current?.path ?? "" : null));
+  /** the series on its own axis, with its marks (WP-1317, `series.trace`) */
+  const trace = $derived<Trace | null>(answer?.trace ?? null);
+  /** the trace position of the pattern on show, or null on the trajectory */
+  const tracePos = $derived.by(() => {
+    if (!trace || selectedPattern === null) return null;
+    const at = entries[selectedPattern]?.index;
+    const pos = trace.points.findIndex((p) => p.index === at);
+    return pos < 0 ? null : pos;
+  });
+  const keyRows = $derived(trace ? traceKey(trace, current?.path ?? null) : []);
   const running = $derived(busy && run?.run?.kind === "series");
   const settings = $derived(setup?.settings ?? null);
   const canRun = $derived(!busy && patterns.length >= 2);
@@ -154,10 +192,11 @@
   }
 
   async function loadAnswer() {
+    scrubNote = "";
     try {
       answer = await api.seriesResult();
       if (!selectedPath && answer.trajectories?.length) {
-        selectedPath = rankTrajectories(answer.trajectories)[0].path;
+        selectedPath = answer.trajectories[0].path;
       }
       draw();
     } catch {
@@ -279,13 +318,21 @@
 
   /** Walk into one pattern: its own history tree, and the plot follows. */
   async function openPattern(index: number) {
-    if (selectedPattern === index) {
+    scrubNote = "";
+    // a scrub selects a pattern without its history: that row opens, not closes
+    if (selectedPattern === index && memberHistory) {
       selectedPattern = null;
       memberHistory = null;
       draw();
       return;
     }
     selectedPattern = index;
+    draw();
+    await openHistory(index);
+  }
+
+  /** One pattern's own history tree, the drill-down a scrub leaves one click away. */
+  async function openHistory(index: number) {
     failure = "";
     try {
       memberHistory = await api.seriesHistory(index);
@@ -295,13 +342,57 @@
       memberHistory = null;
       failure = (error as Error).message;
     }
+  }
+
+  /** What the trace says when the pattern under a scrub cannot be shown. */
+  let scrubNote = $state("");
+
+  /**
+   * Scrub to the pattern at trace position `pos` (WP-1317): the plot below
+   * becomes that pattern's own fit, the reader's zoom kept (`draw`), and
+   * nothing else is fetched — the history tree stays a click away, so a drag
+   * across forty patterns costs forty curve fetches at most and each only once.
+   */
+  function scrubTo(pos: number) {
+    const p = trace?.points[pos];
+    if (!p) return;
+    const k = entries.findIndex((e) => e.index === p.index);
+    if (k < 0 || !answer?.curves?.[k]) {
+      scrubNote = `${p.label}: ${p.status === "failed" ? "no fit" : "no curves"} to show`;
+      return;
+    }
+    scrubNote = "";
+    if (selectedPattern === k) return;
+    selectedPattern = k;
+    memberHistory = null;
     draw();
+  }
+
+  function traceKeys(event: KeyboardEvent) {
+    if (!trace) return;
+    const last = trace.points.length - 1;
+    const dir = { ArrowLeft: -1, ArrowRight: 1, Home: 1, End: -1 }[event.key];
+    if (dir === undefined) return;
+    event.preventDefault();
+    let to = event.key === "Home" ? 0 : event.key === "End" ? last
+      : stepTo(trace, tracePos, dir);
+    // a key steps over a pattern with nothing to show, where a drag shows the note
+    while (to >= 0 && to <= last && !showable(to)) to += dir;
+    if (to >= 0 && to <= last) scrubTo(to);
+  }
+
+  /** Whether trace position `pos` has a fit with curves this session holds. */
+  function showable(pos: number): boolean {
+    const p = trace?.points[pos];
+    const k = p ? entries.findIndex((e) => e.index === p.index) : -1;
+    return k >= 0 && !!answer?.curves?.[k];
   }
 
   function showTrajectory(path: string) {
     selectedPath = path;
     selectedPattern = null;
     memberHistory = null;
+    scrubNote = "";
     draw();
   }
 
@@ -323,13 +414,34 @@
   /** Each draw takes a ticket, and one that has been overtaken builds nothing. */
   let drawing = 0;
 
-  onDestroy(() => fig?.destroy());
+  /** The trace's figure (WP-1317), its host, and the pattern under the pointer. */
+  let traceFig: any = null;
+  let traceNode = $state<HTMLDivElement | undefined>();
+  let traceTip = $state<{ text: string; left: number; top: number } | null>(null);
+  let traceFrom: any = null;
+  let tracing = 0;
+
+  /**
+   * Each member's curves, fetched once per answer. A scrub crosses a pattern
+   * many times, and a member's curves cannot change without a new answer
+   * replacing the whole series (`session.series_curves`), so a second look
+   * is free and the only server cost of scrubbing is each pattern's first fetch.
+   */
+  let curveCache = new Map<number, Promise<any>>();
+  let cacheFor: any = null;
+  /** whether the member on show has σ from its file, for the residual's title */
+  let memberWeighted = false;
+  /** Which figure `fig` is, so a scrub can update a member's in place. */
+  let figKind: "member" | "trajectory" | null = null;
+
+  onDestroy(() => { fig?.destroy(); traceFig?.destroy(); });
 
   /** The inks, read when a figure is built and when the theme moves, never per paint. */
   function readColors() {
     const style = getComputedStyle(document.documentElement);
     const read = (name: string) => style.getPropertyValue(name);
-    return { ...curveColors(read), warn: read("--warn").trim() || "#b7791f" };
+    return { ...curveColors(read), warn: read("--warn").trim() || "#7d5f00",
+             fg: read("--fg").trim() || "#222222" };
   }
   let colors = readColors();
 
@@ -343,6 +455,20 @@
     if (active && answer !== drawnFrom) draw();
   });
 
+  // …and a new trace
+  $effect(() => {
+    void traceNode;
+    if (active && answer !== traceFrom) drawTrace();
+  });
+
+  // the cursor follows the pattern on show, and the band the parameter on show
+  $effect(() => {
+    const at = tracePos === null ? null : trace?.points[tracePos]?.index ?? null;
+    const step = trace ? largestStep(trace, current?.path ?? null) : null;
+    traceFig?.setAt(at);
+    traceFig?.setStep(step);
+  });
+
   /** A canvas keeps the colours it was painted with, so a theme click
    *  repaints (WP-1029 q). One microtask first: the shell stamps the theme in
    *  an effect of the same flush (gui/CLAUDE.md). */
@@ -351,12 +477,56 @@
     Promise.resolve().then(() => {
       colors = readColors();
       fig?.redraw();
+      traceFig?.redraw();
     });
   });
 
   function toggle(id: string) {
     hidden = toggleCurve(hidden, id);
     fig?.setHidden(hidden);
+  }
+
+  /** The trace: the coordinate against the index, and the marks the answer serves. */
+  async function drawTrace() {
+    if (!traceNode || !answer || !trace) return;
+    const ticket = ++tracing;
+    const chart = await import("../lib/seriesChart");
+    if (ticket !== tracing || !traceNode || !trace) return;
+    traceFrom = answer;
+    traceFig?.destroy();
+    traceTip = null;
+    const t = trace;
+    traceFig = chart.mountTrace(traceNode, traceData(t) as any, {
+      colors: () => ({ line: colors.diff, warn: colors.warn, muted: colors.edge,
+                       cursor: colors.fg }),
+      at: tracePos === null ? null : t.points[tracePos]?.index ?? null,
+      step: largestStep(t, current?.path ?? null),
+      xLabel: "pattern",
+      yLabel: t.points.some((p) => p.x !== null) ? t.x_label : "",
+    });
+    traceFig.onScrub = (pos: number) => scrubTo(pos);
+    traceFig.onPoint = (hit: any) => {
+      if (!hit || !traceNode) { traceTip = null; return; }
+      const over = traceFig.panes.trace.over.getBoundingClientRect();
+      const box = traceNode.getBoundingClientRect();
+      traceTip = { text: traceText(t, hit.i),
+                   left: over.left - box.left + hit.left, top: over.top - box.top + hit.top };
+    };
+  }
+
+  /** One member's curves, from the cache when this answer has fetched them.
+   *  The *request* is kept, not its answer, so a drag that crosses a pattern
+   *  again before its first fetch lands waits on that fetch rather than
+   *  starting a second; a fetch that fails leaves the cache, to be retried. */
+  function memberCurves(chart: any, index: number): Promise<any> {
+    if (cacheFor !== answer) { curveCache = new Map(); cacheFor = answer; }
+    const held = curveCache.get(index);
+    if (held) return held;
+    const cache = curveCache;
+    const pending = api.seriesCurves(index).then((packed: any) => chart.unpack(packed));
+    cache.set(index, pending);
+    pending.catch(() => { if (cache.get(index) === pending) cache.delete(index); });
+    return pending;
   }
 
   async function draw() {
@@ -367,42 +537,62 @@
     const index = selectedPattern;
     if (index !== null) {
       try {
-        curves = chart.unpack(await api.seriesCurves(index));
+        curves = await memberCurves(chart, index);
       } catch (error) {
         failure = (error as Error).message;
         return;
       }
     }
     if (ticket !== drawing || !plotNode) return;
-    drawnFrom = answer;
-    fig?.destroy();
-    fig = null;
-    tip = null;
-    hidden = [];
-    colors = readColors();
     if (index !== null) {
       const { arrays, header } = curves;
-      legend = memberLegend(arrays.kept.length < arrays.two_theta.length,
-                            "y_background" in arrays);
+      const masked = arrays.kept.length < arrays.two_theta.length;
+      const background = "y_background" in arrays;
+      // A scrub from one member to the next keeps the figure, and with it the
+      // reader's zoom and hidden curves: watching a peak split across the
+      // series is the point, and a rebuilt figure would reset the view at
+      // every step (`rxplot.pattern`'s `setCurves(…, keep)`).
+      // read by the axis title at every paint: one member's σ can be measured
+      // and the next one's Poisson, and a kept figure must say which is drawn
+      memberWeighted = Boolean(header.weighted);
+      if (fig && figKind === "member" && drawnFrom === answer) {
+        tip = null;
+        legend = memberLegend(masked, background);
+        fig.setCurves(curves, true);
+        return;
+      }
+      drawnFrom = answer;
+      fig?.destroy();
+      tip = null;
+      hidden = [];
+      colors = readColors();
+      legend = memberLegend(masked, background);
+      figKind = "member";
       fig = chart.mountMember(plotNode, curves, {
         colors: () => ({ ...colors, masked: colors.edge }),
         residual: "weighted",
         labels: { y: () => "counts",
-                  resid: () => (header.weighted ? "Δ/σ" : "Δ/σ (Poisson)") },
+                  resid: () => (memberWeighted ? "Δ/σ" : "Δ/σ (Poisson)") },
       });
       return;
     }
+    drawnFrom = answer;
+    fig?.destroy();
+    fig = null;
+    figKind = null;
+    tip = null;
+    hidden = [];
+    colors = readColors();
     if (!current) return;
     const traj = current;
-    const reseeded = reseededFlags(traj, entries);
-    const unrecovered = unrecoveredFlags(traj, entries);
-    legend = trajectoryLegend(traj, reseeded, unrecovered);
+    const marks = trajectoryMarks(traj, trace, entries, rejected);
+    legend = trajectoryLegend(traj, marks, trace);
+    figKind = "trajectory";
     fig = chart.mountTrajectory(plotNode, traj, {
-      colors: () => ({ tone: traj.path_dependent ? colors.warn : colors.diff,
-                       warn: colors.warn, muted: colors.edge }),
-      dashed: traj.path_dependent,
-      rings: reseeded,
-      crosses: unrecovered,
+      // a refined value is data, so it wears the observed ink; the difference
+      // grey is the backward chain's `--muted` on the light theme (WP-2200)
+      colors: () => ({ tone: colors.obs, warn: colors.warn, muted: colors.edge }),
+      ...marks,
       xLabel: traj.x_label,
       yLabel: axisTitle(traj),
     });
@@ -417,24 +607,16 @@
 </script>
 
 <section bind:clientWidth={panelWidth}>
-  <!-- the headline, not a footnote: the one check that separates a measured
-       trajectory from an ordering artefact (WP-0505) -->
-  {#if flagged.length}
-    <p class="banner bad">
-      <strong>{flagged.length} parameter{flagged.length === 1 ? "" : "s"}
-        path-dependent</strong> — the forward and backward chains disagree by more
-      than {sigmaBar}σ, so {flagged.length === 1 ? "its" : "their"} trajector{flagged.length === 1 ? "y is" : "ies are"}
-      an artefact of the order the series was refined in, not a measurement.
-      {#each flagged.slice(0, 6) as path (path)}
-        <button class="ghost" onclick={() => showTrajectory(path)}
-          title="show this trajectory with the backward chain beside it">{path}</button>
-      {/each}
-      {#if flagged.length > 6}<span class="muted">+{flagged.length - 6}</span>{/if}
-    </p>
-  {:else if answer?.has_backward}
-    <p class="banner ok">
-      Both chain directions agree within their esds — the trajectories below are
-      measurements rather than ordering artefacts.
+  <!-- the comparison of the two chains, stated as a number and not a verdict:
+       the record holds no threshold, so the size that matters is the reader's
+       (WP-2003, C5) -->
+  {#if gaps}
+    <p class="banner">
+      {gaps}
+      <Help for="result_fields:SeriesResult.direction_gaps">How to read it</Help>
+      {#if gapPath}
+        <button class="ghost" onclick={() => showTrajectory(gapPath)}>{gapPath}</button>
+      {/if}
     </p>
   {/if}
 
@@ -551,7 +733,7 @@ second pass">
         {/each}
       </select>
     </label>
-    <button onclick={start} disabled={!canRun}
+    <button class="ghost" onclick={start} disabled={!canRun}
       title={patterns.length < 2
         ? "a series needs at least two patterns; one pattern is a fit"
         : "run the chain: each pattern warm-started from its predecessor"}>
@@ -599,31 +781,67 @@ plot's x-axis title, and the column above">
   {/if}
 
   {#if answer}
+    {#if trace}
+      <!-- the series on the experiment's own axis, scrubbed by dragging
+           (WP-1317); every mark is the answer's, served with its vocabulary -->
+      <h2>Trace</h2>
+      <div class="plotbox">
+        <div class="trace" bind:this={traceNode} role="slider" tabindex="0"
+          aria-label="the pattern on show — drag along the trace, or use the arrow keys"
+          aria-valuemin={0} aria-valuemax={trace.points.length - 1}
+          aria-valuenow={tracePos ?? 0}
+          aria-valuetext={tracePos === null ? "the trajectory" : traceText(trace, tracePos)}
+          onkeydown={traceKeys}></div>
+        {#if traceTip}
+          <div class="tip" style:left={`${traceTip.left}px`} style:top={`${traceTip.top}px`}>{traceTip.text}</div>
+        {/if}
+      </div>
+      {#if keyRows.length}
+        <ul class="key">
+          {#each keyRows as row (row.key)}
+            <li title={`${row.means} (${row.source})`}><i class={row.mark}></i>{row.label}</li>
+          {/each}
+        </ul>
+      {/if}
+      {#if scrubNote}<p class="muted">{scrubNote}</p>{/if}
+    {/if}
     <h2>
       {selectedPattern === null
         ? `Trajectory — ${current?.path ?? ""}`
-        : `Pattern ${selectedPattern} — ${entries[selectedPattern]?.label ?? ""}`}
+        : `Pattern ${entries[selectedPattern]?.index ?? selectedPattern} — ${entries[selectedPattern]?.label ?? ""}`}
     </h2>
     <!-- every control above the plot, WP-1015's shape for every panel here -->
     <div class="controls">
       <select value={current?.path ?? ""} disabled={busy}
         onchange={(ev) => showTrajectory((ev.currentTarget as HTMLSelectElement).value)}>
-        {#each ranked as t (t.path)}
+        {#each listed as t (t.path)}
           <option value={t.path}>
-            {t.path_dependent ? "⚠ " : t.discontinuous ? "↕ " : ""}{t.path}
-            {#if t.n_sigma !== null && t.path_dependent}({t.n_sigma.toFixed(1)}σ){/if}
+            {t.path}
+            {#if t.n_sigma !== null}({esdText(t.n_sigma)} esd){/if}
           </option>
         {/each}
       </select>
+      {#if hasGaps}
+        <div class="segmented" role="group" aria-label="the list's order">
+          <button class:on={order === "series"} aria-pressed={order === "series"}
+            onclick={() => (order = "series")}>series order</button>
+          <button class:on={order === "gap"} aria-pressed={order === "gap"}
+            onclick={() => (order = "gap")}>largest gap first</button>
+        </div>
+      {/if}
       {#if selectedPattern !== null}
         <button class="ghost" onclick={() => showTrajectory(current?.path ?? "")}
           title="back to the trajectory across the series">Show trajectory</button>
+        {#if !memberHistory}
+          <button class="ghost" disabled={busy}
+            onclick={() => selectedPattern !== null && openHistory(selectedPattern)}
+            title="this pattern's own history tree, read-only">History</button>
+        {/if}
       {/if}
     </div>
     {#if selectedPattern === null && current}
-      <p class:warn={current.path_dependent}>
-        {trajectoryNote(current, sigmaBar)}
-      </p>
+      {@const note = trajectoryNote(current)}
+      {#if note}<p class="muted">{note}</p>{/if}
     {/if}
     <!-- the legend is the pattern panel's curve toggles with a swatch in each,
          in the flow above the figure: this panel scrolls, so a row it gains
@@ -646,6 +864,61 @@ plot's x-axis title, and the column above">
       {/if}
     </div>
 
+    {#if selectedPattern === null && allSteps.length}
+      <!-- the record's steps, beside the trajectory they are steps of: every
+           change between neighbouring patterns in the later pattern's esds,
+           largest first, and none of them called a jump (WP-2003, C4) -->
+      <h2><Help for="result_fields:SeriesResult.steps">Steps</Help></h2>
+      <div class="controls">
+        <div class="segmented" role="group" aria-label="which steps the table lists">
+          <button class:on={stepScope === "path"} aria-pressed={stepScope === "path"}
+            onclick={() => (stepScope = "path")}>this parameter</button>
+          <button class:on={stepScope === "all"} aria-pressed={stepScope === "all"}
+            onclick={() => (stepScope = "all")}>all parameters</button>
+        </div>
+        <span class="muted tabular">
+          {shownSteps.rows.length === shownSteps.total
+            ? `${shownSteps.total} step${shownSteps.total === 1 ? "" : "s"}`
+            : `largest ${shownSteps.rows.length} of ${shownSteps.total}`}
+        </span>
+      </div>
+      <p class="muted">
+        The change in each parameter between neighbouring patterns, later minus
+        earlier, with its size in the later pattern's esds. Largest first.
+        {#if hasCold}
+          The cold ratio is the same pair refitted cold and independently over
+          the step. Near 1 the step is in the data, near 0 the chain made it.
+        {/if}
+      </p>
+      {#if shownSteps.rows.length}
+        <div class="scroll">
+          <table class="tabular">
+            <thead>
+              <tr>
+                {#if stepScope === "all"}<th>parameter</th>{/if}
+                <th>between</th><th>step</th><th>esd</th>
+                {#if hasCold}<th>cold ratio</th>{/if}
+              </tr>
+            </thead>
+            <tbody>
+              {#each shownSteps.rows as s (s.path + s.indices.join("-"))}
+                {@const c = stepCells(s)}
+                <tr>
+                  {#if stepScope === "all"}
+                    <td><button class="link" onclick={() => showTrajectory(s.path)}>{s.path}</button></td>
+                  {/if}
+                  <td>{c.between}</td><td>{c.step}</td><td>{c.esd}</td>
+                  {#if hasCold}<td>{c.cold}</td>{/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else}
+        <p class="muted">The record holds no steps for {current?.path ?? "this curve"}.</p>
+      {/if}
+    {/if}
+
     <h2>Per pattern</h2>
     <div class="scroll">
       <table class="tabular">
@@ -664,15 +937,16 @@ every rung of the escalation ladder included — what the warm start actually bu
         </thead>
         <tbody>
           {#each entries as e, i (e.index)}
-            <tr class:lit={selectedPattern === i} class:out={e.status === "diverged"}>
+            <tr class:lit={selectedPattern === i} class:out={rejected[i]}>
               <td class="muted">{e.index}</td>
               <td>{e.label}</td>
               <td>{e.x === null ? e.index : e.x}</td>
               <td>
                 {e.status}
-                {#if e.status === "diverged"}
-                  <span class="chip warn" title="no rung of the escalation ladder
-recovered this pattern (tried: {e.rungs_tried.join(" → ")}). It is reported because it
+                {#if rejected[i]}
+                  <span class="chip warn" title="the chain rejected this fit
+({rejectedBecause(e) || "see its diagnostics"}) and no rung of the escalation ladder
+recovered it (tried: {e.rungs_tried.join(" → ")}). It is reported because it
 was measured, but the chain stepped over it: it seeded no successor and its Rwp was
 left out of the series median. Read it as a failed fit, not as a datum.">unrecovered</span>
                 {:else if e.reseeded}
@@ -701,7 +975,7 @@ different starting point could not fix">hard</span>
                 <button class="ghost" disabled={busy || !answer.curves[i]}
                   title="this pattern's own fit and its own history tree"
                   onclick={() => openPattern(i)}>
-                  {selectedPattern === i ? "▾" : "▸"}
+                  {selectedPattern === i && memberHistory ? "▾" : "▸"}
                 </button>
               </td>
             </tr>
@@ -741,10 +1015,10 @@ different starting point could not fix">hard</span>
       </ul>
     {/if}
 
-    {#if otherDiagnostics.length}
+    {#if diagnostics.length}
       <h2>Fences</h2>
       <ul class="strip">
-        {#each otherDiagnostics as d (d.code + d.message)}
+        {#each diagnostics as d (d.code + d.message)}
           <li class={d.level}>
             <span class="mono">{d.code}</span> {d.message}
             {#if d.suggestion}<span class="muted"> — {d.suggestion}</span>{/if}
@@ -801,16 +1075,6 @@ different starting point could not fix">hard</span>
     border-radius: 3px;
     font-size: var(--text-sm);
     flex: 0 0 auto;
-  }
-
-  .banner.bad {
-    border-left-color: var(--warn);
-    color: var(--fg);
-  }
-
-  .banner.ok {
-    border-left-color: var(--ok);
-    color: var(--muted);
   }
 
   /* Bounded like the peak panel's tables and for the same measured reason: as
@@ -931,6 +1195,82 @@ different starting point could not fix">hard</span>
       linear-gradient(-45deg, transparent 43%, var(--ink) 43% 57%, transparent 57%);
   }
 
+  /* The trace's host: short, because it is a map of the series and the plot
+     under it is the view; the panes are sized from this box. */
+  .trace {
+    height: 128px;
+    overflow: hidden;
+  }
+
+  /* on the plot area, where a press scrubs, never on the axis margins
+     (gui/CLAUDE.md: an armed gesture says so under the pointer) */
+  .trace :global(.u-over) {
+    cursor: col-resize;
+  }
+
+  .trace:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* the key under the trace, each mark as the figure draws it, in its ink */
+  .key {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    font-size: var(--text-sm);
+    color: var(--muted);
+    flex: 0 0 auto;
+  }
+
+  .key i {
+    --ink: var(--warn);
+    display: inline-block;
+    vertical-align: middle;
+    margin-right: 5px;
+    width: 10px;
+    height: 10px;
+  }
+
+  .key i.ring {
+    width: 8px;
+    height: 8px;
+    border: 1.5px solid var(--ink);
+    border-radius: 50%;
+  }
+
+  .key i.cross {
+    background:
+      linear-gradient(45deg, transparent 43%, var(--ink) 43% 57%, transparent 57%),
+      linear-gradient(-45deg, transparent 43%, var(--ink) 43% 57%, transparent 57%);
+  }
+
+  .key i.bar {
+    width: 6px;
+    background: var(--ink);
+    opacity: 0.35;
+  }
+
+  .key i.tick {
+    width: 0;
+    border-left: 1.5px solid var(--ink);
+  }
+
+  .key i.count {
+    width: 6px;
+    background: var(--muted);
+    clip-path: inset(40% 0 0 0);
+  }
+
+  .key i.band {
+    width: 14px;
+    background: var(--plot-diff);
+    opacity: 0.25;
+  }
+
   /* the point under the pointer, a DOM label over the canvas: pointing paints no curve */
   .tip {
     position: absolute;
@@ -959,7 +1299,7 @@ different starting point could not fix">hard</span>
   }
 
   .nodes .kind {
-    color: var(--accent);
+    color: var(--accent-ink);
   }
 
   .strip li {

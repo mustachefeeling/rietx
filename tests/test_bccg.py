@@ -213,3 +213,260 @@ def test_empty_system():
 def test_rejects_unknown_damping():
     with pytest.raises(ValueError, match="damping"):
         bccg.solve(np.eye(2), np.ones(2), damping="sometimes")
+
+
+# ---------------------------------------------------------------------------
+# projected CG, the LM driver's step above its BVLS cut since WP-1953
+# ---------------------------------------------------------------------------
+
+def _model(H, g, y):
+    return 0.5 * float(y @ H @ y) - float(g @ y)
+
+
+def test_a_clamp_past_a_bound_raises_the_model_and_projected_cg_does_not():
+    """WP-1953: BCCG's first CG step here runs along the weak eigenvector to
+    (−300, 300).  It clamps the first variable at −0.1 and keeps the second at
+    300, so the step ends at model value +44 070, worse than not moving.  On
+    FAP.XRA's Pawley fit that was most steps at λ > 0.  Projected CG stops at
+    the bound, restarts, and lands on the exact minimiser."""
+    H = np.array([[1.0, 0.99], [0.99, 1.0]])
+    g = np.array([-3.0, 3.0])
+    lo, hi = np.full(2, -0.1), np.full(2, np.inf)
+    coelho = bccg.solve(H, g, lo=lo, hi=hi).x
+    assert _model(H, g, coelho) == pytest.approx(44070.005, rel=1e-9)
+    y, side = bccg.projected_cg(H, g, lo, hi)
+    np.testing.assert_allclose(y, [-0.1, 3.099], rtol=1e-12)
+    assert y[0] == -0.1 and side.tolist() == [-1, 0]
+    assert _model(H, g, y) < 0.0
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_projected_cg_reaches_the_box_minimiser(seed):
+    """On well-conditioned bounded problems the projected CG is exact: its
+    point satisfies the KKT conditions and matches a dense active-set solve."""
+    from scipy.optimize import lsq_linear
+
+    rng = np.random.default_rng(seed)
+    n = 12
+    J = rng.standard_normal((3 * n, n))
+    H, g = J.T @ J, J.T @ rng.standard_normal(3 * n)
+    lo = -rng.uniform(0.0, 0.3, n)
+    hi = rng.uniform(0.0, 0.3, n)
+    y, side = bccg.projected_cg(H, g, lo, hi, budget=50 * n)
+    w, V = np.linalg.eigh(H)
+    R = np.sqrt(w)[:, None] * V.T
+    exact = lsq_linear(R, (V.T @ g) / np.sqrt(w), bounds=(lo, hi), method="bvls").x
+    np.testing.assert_allclose(y, exact, atol=1e-9)
+    assert np.all(y[side < 0] == lo[side < 0]) and np.all(y[side > 0] == hi[side > 0])
+    assert np.all((lo <= y) & (y <= hi))
+
+
+def test_a_spent_budget_still_returns_a_descent_step():
+    rng = np.random.default_rng(3)
+    n = 40
+    J = rng.standard_normal((n, n)) @ np.diag(np.logspace(0, -4, n))
+    H, g = J.T @ J, J.T @ rng.standard_normal(n)
+    lo, hi = np.full(n, -0.05), np.full(n, 0.05)
+    y, _ = bccg.projected_cg(H, g, lo, hi, budget=3)
+    assert np.all((lo <= y) & (y <= hi))
+    assert _model(H, g, y) < 0.0
+
+
+def _banded_box_qp(n: int = 300, seed: int = 4):
+    """A Pawley-shaped bounded model: each column of J a window of 20 rows
+    overlapping its neighbours', so H = JᵀJ is banded, with a floor at 0 that
+    about a third of the variables would cross unbounded."""
+    from scipy import sparse
+
+    rng = np.random.default_rng(seed)
+    m = 4 * n + 20
+    rows = np.concatenate([np.arange(4 * j, 4 * j + 20) for j in range(n)])
+    cols = np.repeat(np.arange(n), 20)
+    J = sparse.csc_matrix((rng.uniform(0.2, 1.0, len(rows)), (rows, cols)),
+                          shape=(m, n))
+    g = J.T @ (J @ rng.uniform(-0.5, 1.0, n))
+    return (J.T @ J).tocsr(), g, np.zeros(n), np.full(n, np.inf)
+
+
+def test_a_sparse_h_is_preconditioned_to_the_dense_minimiser():
+    """WP-2011: a sparse H takes CG preconditioned by the free block's
+    incomplete LU.  It must land on the minimiser the dense, unpreconditioned
+    solve reaches, put the same variables on their floor and lower the
+    model."""
+    H, g, lo, hi = _banded_box_qp()
+    n = len(g)
+    y_dense, side_dense = bccg.projected_cg(H.toarray(), g, lo, hi, budget=200 * n)
+    y, side = bccg.projected_cg(H, g, lo, hi, budget=200 * n)
+    np.testing.assert_allclose(y, y_dense, rtol=0.0,
+                               atol=1e-8 * float(np.max(np.abs(y_dense))))
+    assert np.array_equal(side, side_dense) and np.count_nonzero(side) > n // 10
+    assert np.all(y[side < 0] == 0.0)
+    assert _model(H.toarray(), g, y) < 0.0
+
+
+def test_a_failed_factorisation_falls_back_to_plain_cg(monkeypatch):
+    """A factor that cannot be built leaves the CG unpreconditioned, and the
+    solve still reaches the same minimiser."""
+    H, g, lo, hi = _banded_box_qp(n=150, seed=2)
+    n = len(g)
+    y_dense, _ = bccg.projected_cg(H.toarray(), g, lo, hi, budget=200 * n)
+
+    def singular(_):
+        raise RuntimeError("Factor is exactly singular")
+
+    monkeypatch.setattr(bccg, "spilu", singular)
+    y, _ = bccg.projected_cg(H, g, lo, hi, budget=200 * n)
+    np.testing.assert_allclose(y, y_dense, rtol=0.0,
+                               atol=1e-8 * float(np.max(np.abs(y_dense))))
+
+
+def _counting_factor(monkeypatch) -> list[int]:
+    """Count :func:`bccg._factor`'s builds, the cost WP-2315 Angle 4 cuts."""
+    built = [0]
+    real = bccg._factor
+
+    def factor(*args, **kwargs):
+        built[0] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bccg, "_factor", factor)
+    return built
+
+
+def test_a_stale_superset_factor_reaches_the_same_minimiser(monkeypatch):
+    """WP-2315 Angle 4: a variable the CG cuts onto its bound shrinks the
+    free set, and the incomplete LU built on the larger set preconditions the
+    smaller one.  Only the CG's path moves: it stops at the same residual
+    floor, so it lands on the box minimiser the refactoring path reaches,
+    within that floor, with the same variables on their bound, inside the
+    default budget of 2n products.  Measured on this case: 115 builds become
+    1."""
+    H, g, lo, hi = _banded_box_qp()
+    built = _counting_factor(monkeypatch)
+    monkeypatch.setattr(bccg, "_REUSE_STALE_FACTOR", False)
+    y_fresh, side_fresh = bccg.projected_cg(H, g, lo, hi)
+    fresh = built[0]
+    monkeypatch.setattr(bccg, "_REUSE_STALE_FACTOR", True)
+    built[0] = 0
+    y, side = bccg.projected_cg(H, g, lo, hi)
+    assert built[0] == 1 and fresh > 50
+    np.testing.assert_allclose(y, y_fresh, rtol=0.0,
+                               atol=1e-8 * float(np.max(np.abs(y_fresh))))
+    assert np.array_equal(side, side_fresh) and np.count_nonzero(side) > 50
+
+
+class _Counting(np.ndarray):
+    """A dense H that counts its products, the cost :func:`bccg.projected_cg`
+    budgets."""
+
+    products = 0
+
+    def __matmul__(self, v):
+        type(self).products += 1
+        return np.asarray(self) @ v
+
+
+def _paired_box_qp(n_pairs: int = 100, seed: int = 1):
+    """A pseudo-symmetric Pawley block: reflections in pairs a fraction of a
+    width apart, the data pulling one of each pair below its floor at 0."""
+    rng = np.random.default_rng(seed)
+    m = 8 * n_pairs + 50
+    x = np.arange(m, dtype=float)
+    cols = [np.exp(-0.5 * ((x - 8 * j - 15 - off) / 3.0) ** 2)
+            for j in range(n_pairs) for off in (0.0, 2.0)]
+    J = np.array(cols).T
+    truth = np.zeros(2 * n_pairs)
+    truth[0::2] = rng.uniform(0.5, 1.5, n_pairs)
+    obs = J @ truth - 0.3 * J[:, 1::2].sum(axis=1) + 0.01 * rng.standard_normal(m)
+    n = 2 * n_pairs
+    return J, obs, J.T @ J, J.T @ obs, np.zeros(n), np.full(n, np.inf)
+
+
+def test_a_projected_search_activates_many_bounds_at_once():
+    """WP-2011: the subspace step's projected search (Lin & Moré 1999) puts
+    many variables on their floor in one step.  Cutting the CG step at the
+    first bound puts one there per restart, at least two Hessian products
+    each, so the 99 floors here cost that path over 2·99 (measured: 203
+    against 24, n = 200).  The search reaches the box minimiser the dense
+    active-set solve finds."""
+    from scipy.optimize import lsq_linear
+
+    J, obs, H, g, lo, hi = _paired_box_qp()
+    n = len(g)
+    exact = lsq_linear(J, obs, bounds=(lo, hi), method="bvls").x
+    _Counting.products = 0
+    y, side = bccg.projected_cg(H.view(_Counting), g, lo, hi)
+    np.testing.assert_allclose(y, exact, rtol=0.0,
+                               atol=1e-6 * float(np.max(np.abs(exact))))
+    on_floor = int(np.count_nonzero(side < 0))
+    assert np.all(y[side < 0] == 0.0) and on_floor > n // 4
+    assert _Counting.products < on_floor
+
+
+def test_a_singular_dense_block_is_factored_shifted(monkeypatch):
+    """WP-2011: at λ = 0 a Pawley block whose reflections coincide is
+    singular.  The worst systems of probe 17's zircon and FAP candidates had
+    23-54 eigenvalues within 2e-15 of zero, some of them negative, so the
+    Cholesky factorisation of the free block failed and the face step was
+    unpreconditioned CG.  The block's diagonal is raised until the
+    factorisation succeeds, as Lin & Moré's ICFS does, and the solve reaches
+    the box minimiser's model value within its default budget."""
+    from scipy.optimize import lsq_linear
+
+    J, obs, _, _, lo, hi = _paired_box_qp(n_pairs=60, seed=3)
+    J = np.column_stack([J, J[:, 0]])   # one reflection twice
+    H, g = J.T @ J, J.T @ obs
+    n = len(g)
+    lo, hi = np.zeros(n), np.full(n, np.inf)
+    # the null direction's eigenvalue at -1e-15 of the diagonal, as measured
+    v = np.zeros(n)
+    v[0], v[-1] = 1.0, -1.0
+    H -= 0.5e-15 * float(H[0, 0]) * np.outer(v, v)
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.cholesky(H)
+    free = np.ones(n, dtype=bool)
+    assert isinstance(bccg._factor(H, free), bccg._Cholesky)
+    exact = lsq_linear(J, obs, bounds=(lo, hi), method="bvls").x
+    _Counting.products = 0
+    y, _ = bccg.projected_cg(H.view(_Counting), g, lo, hi)
+    assert np.all((lo <= y) & (y <= hi))
+    assert _model(H, g, y) == pytest.approx(_model(H, g, exact), rel=1e-9)
+    # measured: 29 products shifted, 169 unpreconditioned, of 242 budgeted
+    assert _Counting.products < n // 2
+    monkeypatch.setattr(bccg, "_CHOLESKY_SHIFTS", 1)
+    assert bccg._factor(H, free) is None
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("layout", ["sparse", "dense"])
+def test_a_cancel_read_mid_solve_abandons_the_step_on_either_path(layout):
+    """WP-2063, issue #1231: one Pawley step refactorised 1099 times in 27 s,
+    so ``check`` is read before every factorisation attempt and CG product,
+    on the incomplete-LU (sparse) and the Cholesky (dense) path alike.  A
+    check that fires on its fifth read stops the solve there; a check that
+    never fires changes nothing."""
+    H, g, lo, hi = _banded_box_qp()
+    if layout == "dense":
+        H = H.toarray()
+    reads = {"n": 0}
+
+    def check():
+        reads["n"] += 1
+        if reads["n"] == 5:
+            raise _Stop
+
+    with pytest.raises(_Stop):
+        bccg.projected_cg(H, g, lo, hi, check=check)
+    assert reads["n"] == 5
+    quiet = {"n": 0}
+
+    def count():
+        quiet["n"] += 1
+
+    y, side = bccg.projected_cg(H, g, lo, hi, check=count)
+    y_plain, side_plain = bccg.projected_cg(H, g, lo, hi)
+    assert quiet["n"] > 5, "the solve reads the check more than five times"
+    assert np.array_equal(y, y_plain) and np.array_equal(side, side_plain)

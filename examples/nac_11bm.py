@@ -4,6 +4,7 @@ Data: GSAS-II tutorials, 11BM_NAC.fxye (λ = 0.4139090 Å from 11bm_gsas.prm).
 Structure: COD 1000236 (Courbion & Ferey, 1988), cubic I2₁3, a = 10.257 Å.
 """
 
+import textwrap
 from pathlib import Path
 
 import rietx as rx
@@ -14,7 +15,7 @@ WAVELENGTH = 0.4139090  # from 11bm_gsas.prm (INS 1 ICONS)
 
 def run() -> tuple[rx.PatternData, rx.Refinement, rx.RefinementResult, rx.RefinementResult]:
     """The refinement itself, so that anything else needing these results —
-    `docs/manual/make_figures.py` draws the manual's figures from them — reuses
+    `docs/docs/make_figures.py` draws the manual's figures from them — reuses
     this script rather than keeping a second copy of the walkthrough."""
     data = rx.read_pattern(DATA / "11BM_NAC.fxye")
     print(f"pattern: {len(data.two_theta)} points, "
@@ -67,7 +68,7 @@ def run() -> tuple[rx.PatternData, rx.Refinement, rx.RefinementResult, rx.Refine
                     y=rx.Parameter(value=0.25), z=rx.Parameter(value=0.25),
                     biso=rx.Parameter(value=0.9, min=0.0, max=25.0)),
         ],
-        scale=rx.Parameter(value=1e-7, min=0.0, transform="softplus"),
+        scale=rx.Parameter(value=1e-7, min=0.0),
     ))
     # the impurity is a refinement move like any other — record it in the DAG
     ref.edit(structure=structure2, label="add CaF2 impurity phase")
@@ -82,7 +83,7 @@ def run() -> tuple[rx.PatternData, rx.Refinement, rx.RefinementResult, rx.Refine
     print(f"          a = {a:.6f} +/- {a_err if a_err else float('nan'):.6f} A "
           f"(COD reference 10.257(1); high-accuracy powder ~10.2497-10.2506)")
     for d in result.diagnostics:
-        print(f"          [{d.level}] {d.code}: {d.message}")
+        print(textwrap.indent(str(d), " " * 10))
 
     return data, ref, lebail, result
 

@@ -98,7 +98,7 @@ def build_inputs():
                     y=rx.Parameter(value=0.5), z=rx.Parameter(value=0.5),
                     biso=rx.Parameter(value=0.276, min=0.0, max=25.0)),
         ],
-        scale=rx.Parameter(value=1e-4, min=0.0, transform="softplus"),
+        scale=rx.Parameter(value=1e-4, min=0.0),
     )])
     instrument = rx.Instrument.bragg_brentano(monochromator_two_theta=26.6)
     instrument.profile.w.value = 2e-3
@@ -119,9 +119,9 @@ def nist_plan() -> rx.RefinementPlan:
         rx.Stage("profile_w", ["instrument.profile.w"]),
         rx.Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                              "instrument.profile.x", "instrument.profile.y"]),
+        # S/L alone, H/L held at its declared 0.025, as the preset (WP-2012).
         rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                 "instrument.geometry.axial_sl",
-                                 "instrument.geometry.axial_hl"]),
+                                 "instrument.geometry.axial_sl"]),
         rx.Stage("biso", ["phases.*.atoms.*.biso"]),
     ])
 

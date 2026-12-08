@@ -57,7 +57,12 @@ which lost 16 of 21 bodies on 2026-09-15. Columns:
   planning record counted, 65 of 86 issues carried a reference on 2026-09-21;
   without it, 19.
 
-The summary names the untriaged and the landed lists. The rank to work in:
+The summary names the untriaged and the landed lists. Its last line names
+every open issue and PR whose author is neither the maintainer nor the
+recurring contributor (`KNOWN_AUTHORS` in `backlog.py`). Tell the user about
+those before the queue starts, and list them again as the first item of the
+batch, whether or not the batch acts on them (the maintainer asked for this
+on 2026-10-11). The rank to work in:
 
 1. **A landed reference** on an untriaged or open-WP issue. Cheapest, and
    most often a close.
@@ -167,17 +172,25 @@ batch at the end, never asked mid-run. In `all`, a cited issue is re-read
 only for what moved since its placement: a comment newer than the WP's
 citation, a landed reference. The WP's own premise is `/wp-start` step 5's.
 
-**Context checkpoint, between issues only.** Measure the transcript
-(`wc -c ~/.claude/projects/-Users-yue-Code-rietx/<session-id>.jsonl`, the id
-being the scratchpad's directory) before the first issue and at every
-boundary. Stop when the next would carry it past **2 MB** (`/pr-review`'s
-uncalibrated figure). Ending means the batch, the audit, the PR and the
+**Context checkpoint, between issues only.** Measure the context the way
+`/pr-review`'s context checkpoint does, before the first issue and at every
+boundary. Stop when the next would carry it past **500 K tokens**. Ending means the batch, the audit, the PR and the
 resume line: `/issue-review new` after the user's `/clear`. The committed
 files carry the work across.
 
-**The batch**: one numbered message; per item the issue, the act in one
-sentence, the file holding a comment's text, and the recommendation. Group:
-closes, then comments, then labels as one item, then scheduling.
+**The batch**: one numbered message. Every act is public, so every act joins
+it; the triage in the maintainer's instructions (§ "Before you bring me a
+decision") decides each one's content. Per item: the issue and what it
+reports in plain words, the act in one sentence, the file holding a
+comment's text, and the recommendation with its confidence (clear call,
+lean, close call). A clear call is one line: "I will do X because Y, unless
+you object." A lean or close call adds why it matters, ending in an
+importance word (minor, moderate, serious), the options a competent person
+would choose, the practice it rests on, and the crux. Each item reads
+without this run's context, so a WP number or a name the run coined carries
+a gloss. Open with how many items need a judgement. Group:
+the summary's issues and PRs by other authors first, then closes, then
+comments, then labels as one item, then scheduling.
 `AskUserQuestion` only for ≤ 4 genuine multi-way choices. Then apply in one
 pass, `gh issue comment N --body-file`, `gh issue close N --comment`,
 `gh issue edit N --add-label`, record each decision in its WP file, and
@@ -197,10 +210,14 @@ posted with their URLs, the decisions taken, the checks, and the footer. No
 closing keyword before a `#N` anywhere in it (`/wp-handover` step 11's trap:
 prose about a keyword is a keyword), since the round closes issues with
 `gh issue close` and the PR must close none on merge. Check with
-`gh pr view --json closingIssuesReferences`. Merging is the maintainer's.
+`gh pr view --json closingIssuesReferences`. Merging is the maintainer's. A
+ghostshift shift lead may also merge a PR its checks find clear-cut, under the
+user's standing permission of 2026-10-31
+(`~/Code/claude-config/skills/ghostshift/SKILL.md` §4).
 
 **Report**: the plain-language paragraph first, what the backlog now holds
-and what moved; then `#N: <decision>` per issue, one of
+and what moved; then `#N (<what it reports, in plain words>): <decision>`
+per issue, the decision one of
 `closed (landed as PR M)`, `WP-NNNN filed`, `folded into WP-NNNN`,
 `commented`, `fenced (v2+)`, `in PR #M (theirs)`, `held, waiting on you`;
 then the PR URL, and

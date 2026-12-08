@@ -215,7 +215,8 @@ def ambiguity_partners(cell: tuple[float, ...], system: str, centring: str,
                        two_theta_min: float = 0.0,
                        max_index: int = MAX_AMBIGUITY_INDEX,
                        k_sigma: float = MATCH_SIGMA,
-                       ) -> list[AmbiguityPartner]:
+                       cancel=None,
+                       ) -> list[AmbiguityPartner] | None:
     """Derivative lattices this data cannot distinguish from ``cell``.
 
     The test is empirical rather than taxonomic, and it is two-sided:
@@ -237,6 +238,13 @@ def ambiguity_partners(cell: tuple[float, ...], system: str, centring: str,
     :data:`AMBIGUITY_EXTEND_FACTOR`·``two_theta_max`` (or below
     ``two_theta_min``).  The report is therefore literally "collect here and
     look", the structural twin of Layer 2's "extend the fit range".
+
+    ``cancel`` is read before each derivative cell, so a stop waits one
+    child's work rather than the whole sweep (#895, WP-1924).  On #780's
+    monoclinic cell the sweep is 0.9 s of CPU and its slowest child 47 ms.  A
+    sweep the token stops returns ``None``, never the partners found so far:
+    a partial list reads as a complete answer, and an empty one as "no
+    partners".
     """
     from ..crystallography.lattice import cell_volume
 
@@ -256,6 +264,8 @@ def ambiguity_partners(cell: tuple[float, ...], system: str, centring: str,
 
     out: list[AmbiguityPartner] = []
     for index, h, child in derivative_cells(cell, max_index=max_index):
+        if cancel is not None and bool(cancel):
+            return None
         try:
             hkl_c, q_child = predicted_lines(child, "triclinic", "P", wavelength,
                                              tt_ext)
@@ -592,7 +602,10 @@ class SupercellEvidence:
     extra_q: tuple[float, ...]
     #: whether each extra line sits inside some observed line's window
     extra_seen: tuple[bool, ...]
-    #: the chance rate, :func:`chance_rate` over the same range and windows
+    #: the chance rate of the seen test: the share of the range inside the
+    #: windows ``extra_seen`` is asked in (:func:`chance_rate` on this route,
+    #: ``PatternScreen.p0`` on containment's).  The null of ``n_seen``, of
+    #: ``n_seen_unexplained`` and of both p-values (#1263).
     p0: float
     #: one-sided binomial P(X ≥ n_seen) for X ~ B(n_extra, p0): the probability
     #: of seeing at least this many extras had the child's extra lines not
@@ -604,10 +617,35 @@ class SupercellEvidence:
     extra_seen_unexplained: tuple[bool, ...] | None = None
     #: the same binomial over those extras alone, at the same p₀
     p_value_unexplained: float | None = None
+    #: how the parent relates to the child: ``"sublattice"`` (the parent is an
+    #: index-2-to-4 sublattice, ``index`` set) or ``"containment"`` (every
+    #: observed line the parent indexes, the child indexes, and the child's
+    #: line set is the denser; ``index`` 0).  C3's ``screen.containment_evidence``
+    #: writes the second; :func:`supercell_chance` always the first.
+    relation: str = "sublattice"
+    #: the screen's seen fraction of the child's and of the parent's own merged
+    #: lines at the resolution (``LineScreen.seen_fraction``, the panel's
+    #: ``predicted_seen_fraction``).  ``None`` where not measured, as on
+    #: :func:`supercell_chance`'s route.  A child seen more often than its
+    #: parent is never *refuted* (:attr:`child_seen_more`, #1230).
+    child_seen_fraction: float | None = None
+    parent_seen_fraction: float | None = None
+    #: the chance rate the power check (:attr:`p_floor`) reads, counted in
+    #: windows floored at the assumed shift bound (``PatternScreen.p0_power``,
+    #: #951).  ``None`` means no floor, and the check reads ``p0``.  At least
+    #: ``p0`` wherever set, since the floor only widens a window.
+    p0_power: float | None = None
 
     @property
     def n_extra(self) -> int:
         return len(self.extra_q)
+
+    @property
+    def child_seen_more(self) -> bool:
+        """Whether the child's own lines are seen more often than the parent's."""
+        return (self.child_seen_fraction is not None
+                and self.parent_seen_fraction is not None
+                and self.child_seen_fraction > self.parent_seen_fraction)
 
     @property
     def n_seen(self) -> int:
@@ -621,23 +659,37 @@ class SupercellEvidence:
 
     @property
     def p_floor(self) -> float:
-        """The p-value had **every** extra been seen, p₀ⁿ — the most this test
-        could have said for the child on these data."""
-        return float(self.p0 ** self.n_extra)
+        """The power bound: p₀ⁿ, the p-value had **every** extra been seen.
+        It is the most this test could have said for the child on these data.
+
+        Read at :attr:`p0_power` where one is set, so it is then larger than
+        the p-value the seen count's own null gives for all n seen.  Whether
+        the test had the power to refute is bounded by the assumed shift,
+        which the seen count's own windows do not carry (#951)."""
+        rate = self.p0 if self.p0_power is None else self.p0_power
+        return float(rate ** self.n_extra)
 
     def verdict(self, alpha: float = SUPERCELL_CHANCE_ALPHA) -> str:
         """``"supported"``, ``"refuted"`` or ``"undecided"``.
 
         *supported*: the extras seen on lines the parent leaves unexplained are
         more than chance gives at level ``alpha``, so the larger cell is a
-        lattice statement the data make.  *refuted*: the extras are seen no more
-        often than chance, counting every seen one, and the test had the power
-        to say otherwise.  *undecided*: even every extra seen could not have
-        reached ``alpha`` (:attr:`p_floor` ≥ ``alpha``) — no extra in range, or
-        too few against a high chance rate.  That outcome is not measured, so it
-        is not a refutation: a child with no extra line in range is the
-        geometrical ambiguity :func:`ambiguity_partners` reports, not a cell the
-        data reject.
+        lattice statement the data make.  *refuted*: the extras are seen **no
+        more often than chance** — ``n_seen ≤ n_extra · p0``, counting every
+        seen one — and the test had the power to say otherwise.  *undecided*:
+        everything between, in two forms.  Even every extra seen could not
+        have reached ``alpha`` (:attr:`p_floor` ≥ ``alpha``, read at
+        :attr:`p0_power` where one is set) — no extra in range, or too few
+        against a high chance rate — which is not measured,
+        so it is not a refutation: a child with no extra line in range is the
+        geometrical ambiguity :func:`ambiguity_partners` reports, not a cell
+        the data reject.  Or the extras are seen above chance but not
+        significantly so (thresholds 1.12, C3): a non-significant test does
+        not establish the null (Altman & Bland 1995, *BMJ* **311**, 485).
+        Measured reason for the middle band: SRM 676a's own cell as a child of
+        its c/2 subcell reads 8 of 18 extras seen at p₀ = 0.21 at the
+        resolution (expected 3.7, p = 0.019), which the two-band rule called
+        refuted; every wrong cell measured sits at or below n·p₀.
 
         The two directions count differently, each the conservative way for
         what it moves (WP-1510).  An extra seen on a line the parent already
@@ -650,14 +702,43 @@ class SupercellEvidence:
         and all 4 seen extras lie on lines the rival explains.  The same p₀
         is the null for both counts, which is conservative for support, since a
         random position lands on an unexplained line no more often than on any.
+
+        **A child seen more often than its parent is never refuted**
+        (:attr:`child_seen_more`, #1230).  An oversized description adds lines
+        the pattern lacks, so its own seen fraction falls below its parent's.
+        Every child #941's Acceptance table refutes does: 0.08–0.31 against the
+        synthetic Si truth's 0.73, 0.54–0.57 against the tetragonal truth's
+        1.0.  A child seen more often than its parent explains the pattern
+        better in the reverse direction.  The refutation would overturn that
+        reading of the panel's own reversed member at the same resolution.
+        The pair then reads *supported* or *undecided*.  Measured cause: on
+        dense low-symmetry patterns the assumed shift bound floored p₀ at
+        0.63–0.82, at or above a true cell's own seen fraction.  Containment's
+        density order can make the true cell the child of a wrong one, whose
+        lines merge into fewer resolved positions.  So "seen no more often than
+        chance" refuted three synthetic truths, which fell from first to second
+        and to twelfth.  Their seen fractions were 0.63, 0.42 and 0.54 against
+        their refuting parents' 0.37, 0.26–0.29 and 0.38–0.49.
+
+        **p₀ is the seen test's own chance rate, and only the power check reads
+        the floor** (#1263).  ``n_seen`` is counted at the resolution after the
+        candidate's common shift, with no floor, so its null is the share of
+        the range those windows cover.  Read at the floored rate, the null put
+        the expected count of #1230's three truths at 2.3–3.0× the seen
+        test's own (aP1: 112 of 183 seen against 115 at p₀ 0.628, and 37.7 at
+        the 0.206 a Monte Carlo of the seen test gives).  The floor still bounds
+        what the test could claim: #951's 0-of-2 pair has p₀² 1.3e-4 in the
+        seen test's windows and 0.030 in the floored ones, and stays
+        undecided (:attr:`p_floor`).
         """
         p_unexplained = (self.p_value if self.p_value_unexplained is None
                          else self.p_value_unexplained)
         if p_unexplained < alpha:
             return "supported"
-        if self.p_floor >= alpha or self.p_value < alpha:
-            return "undecided"
-        return "refuted"
+        if (self.p_floor < alpha and self.n_seen <= self.n_extra * self.p0
+                and not self.child_seen_more):
+            return "refuted"
+        return "undecided"
 
 
 def _parent_coordinates(parent_cell: tuple[float, ...], parent_centring: str,
@@ -729,8 +810,9 @@ def supercell_chance(parent_cell: tuple[float, ...], parent_centring: str,
     measures over the same windows.  A phantom supercell's extras are seen at
     about p₀; a real superstructure's more often.  The one-sided binomial p is
     the chance of at least ``n_seen`` of ``n_extra`` at p₀.  Pass ``q_esd`` as the
-    window the search matched with (``engines.match_window``): the question is
-    whether a line would have been claimed as indexed.
+    window an absence test reads (``engines.absence_window``, not the search's
+    ``match_window``, whose width rule narrows p₀ and over-powers a refutation):
+    the question is whether a line would have been claimed as indexed.
 
     **Support asks a narrower count than refutation** (WP-1510).  Each seen
     extra is also asked whether the line it sits on is one the parent explains,

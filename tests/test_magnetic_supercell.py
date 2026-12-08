@@ -171,6 +171,64 @@ def test_a_superlattice_position_has_no_nuclear_intensity_at_all():
     assert float(np.max(f2[~is_parent])) < 1e-12 * scale
 
 
+def _pattern_with_moments_at_zero(phase: Phase) -> np.ndarray:
+    """The forward model's pattern of ``phase`` with every moment held at zero."""
+    import rietx as rx
+    from rietx.schemas.structure import Structure
+
+    quiet = phase.model_copy(deep=True)
+    for atom in quiet.atoms:
+        if atom.moment is not None:
+            for component in ("crystalaxis_x", "crystalaxis_y", "crystalaxis_z"):
+                getattr(atom.moment, component).value = 0.0
+                getattr(atom.moment, component).vary = False
+    instrument = rx.Instrument.constant_wavelength_neutron(2.0, fwhm_deg=0.4)
+    return np.asarray(rx.Refinement(Structure(phases=[quiet]), instrument)
+                      .predict(np.linspace(10.0, 110.0, 2001)))
+
+
+@pytest.mark.parametrize(("k", "index"), [((0, 0, 0), 1), (HALF_A, 2)])
+def test_the_restated_scale_reproduces_the_parents_pattern(k, index):
+    """Moments at zero, the child computes the parent's pattern at the parent's scale.
+
+    The first control above has F_child = |det P|·F_parent, so the child's
+    scale is the parent's over |det P|²; carried unchanged (main before this
+    test) the k = (½,0,0) child computed the parent's pattern ×4.000000 to
+    6e-15, and a held scale started a restated fit four times too strong.
+    k = 0 is the arm that cannot fail: |det P| = 1, nothing to divide.
+    """
+    parent = pbcm_parent().model_copy(update={"scale": P(value=1.7)})
+    cand = candidates(parent.space_group, (0.25, 0.125, 0.25), k).candidates[0]
+    statement = magnetic_supercell(parent, cand, magnetic_species="Fe",
+                                   ion="Fe3+", magnitude=2.0)
+    assert statement.index == index
+    assert statement.phase.scale.value == pytest.approx(1.7 / index ** 2,
+                                                        rel=1e-15)
+    y_parent = _pattern_with_moments_at_zero(parent)
+    y_child = _pattern_with_moments_at_zero(statement.phase)
+    live = y_parent > 1e-3 * y_parent.max()
+    assert live.sum() > 100
+    assert np.allclose(y_child[live] / y_parent[live], 1.0, rtol=1e-9, atol=0.0)
+
+
+def test_the_restated_scale_keeps_the_weight_fraction():
+    """S·Z·M·V is the parent's: the cell mass and volume each grow by |det P|."""
+    from rietx.optimize.qpa import phase_zmv
+
+    parent = pbcm_parent()
+    statement, _cand = _statement(parent, (0.25, 0.125, 0.25), HALF_A,
+                                  species="Fe", ion="Fe3+")
+    child = statement.phase
+
+    def zmv(phase: Phase) -> float:
+        return phase_zmv(phase.space_group, phase.cell.lengths_angles(),
+                         [(a.species, a.x.value, a.y.value, a.z.value,
+                           a.occ.value) for a in phase.atoms]).zmv
+
+    assert child.scale.value * zmv(child) == pytest.approx(
+        parent.scale.value * zmv(parent), rel=1e-12)
+
+
 def test_the_child_cell_volume_is_det_p_times_the_parents():
     statement, _cand = _statement(pbcm_parent(), (0.25, 0.125, 0.25), HALF_A,
                                   species="Fe", ion="Fe3+")
@@ -182,6 +240,36 @@ def test_the_child_cell_volume_is_det_p_times_the_parents():
     assert statement.transform == "2a,b,c;0,0,0"
 
 
+def test_a_magnetic_statement_with_no_magnetic_species_is_refused():
+    """No ``magnetic_species`` used to return a magnetic phase with no moment.
+
+    Main before this test returned it silently: the k = (½,0,0) Pbcm child
+    had zero moment sites, an empty ``diagnostics`` and a magnetic group set,
+    so it compiled and fitted with no magnetic term at all.  The positive arm
+    is the same call naming the species, which places a moment on both Fe
+    sites of the child.
+    """
+    parent = pbcm_parent()
+    cand = candidates(parent.space_group, (0.25, 0.125, 0.25), HALF_A).candidates[0]
+    named = magnetic_supercell(parent, cand, magnetic_species="Fe", ion="Fe3+")
+    assert sum(a.moment is not None for a in named.phase.atoms) == 2
+    with pytest.raises(ValueError, match="no magnetic_species was given"):
+        magnetic_supercell(parent, cand, ion="Fe3+")
+    with pytest.raises(ValueError, match="no magnetic_species was given"):
+        magnetic_supercell(parent, group=named.group, transform=named.transform,
+                           ion="Fe3+")
+
+
+def test_a_displacive_candidate_needs_no_magnetic_species():
+    """The one statement that carries no moment by design is not refused."""
+    parent = pbcm_parent()
+    cand = next(c for c in candidates(parent.space_group, (0.25, 0.125, 0.25),
+                                      HALF_A, kind="displacive").candidates)
+    statement = magnetic_supercell(parent, cand, nuclear_group="magnetic")
+    assert statement.phase.atoms
+    assert all(a.moment is None for a in statement.phase.atoms)
+
+
 def test_a_parent_biso_bound_reaches_the_child():
     """A bound a caller stated on the parent's Biso binds every child the
     site becomes, whatever the schema's default (none since WP-1534)."""
@@ -191,6 +279,31 @@ def test_a_parent_biso_bound_reaches_the_child():
                                   species="Fe", ion="Fe3+")
     hot = [a.biso for a in statement.phase.atoms if a.label.startswith("O")]
     assert hot and all((b.value, b.max) == (26.8, 26.8) for b in hot)
+
+
+def test_a_polar_parents_floating_origin_reaches_the_child():
+    """``Phase.floating_origin`` is copied, and the child's own table holds
+    one DOF along the child group's polar axis (WP-1912, review of #929 item 5)."""
+    from rietx.params.vector import ParameterTable
+    from rietx.schemas.instrument import Instrument
+    from rietx.schemas.structure import Structure
+
+    parent = Phase(
+        name="synthetic P4mm", space_group="P 4 m m", cell=_cell(*P4MMM_CELL),
+        floating_origin="hold",
+        atoms=[
+            Atom(label="Mn", species="Mn", x=P(value=0.0), y=P(value=0.0),
+                 z=P(value=0.0), biso=P(value=0.3)),
+            Atom(label="O", species="O", x=P(value=0.5), y=P(value=0.5),
+                 z=P(value=0.375), biso=P(value=0.5)),
+        ])
+    statement, _cand = _statement(parent, (0, 0, 0), HALF_C, species="Mn",
+                                  ion="Mn3+")
+    child = statement.phase
+    assert child.floating_origin == "hold"
+    table = ParameterTable(Structure(phases=[child]),
+                           Instrument.bragg_brentano(radiation="CuKa"))
+    assert table.origin_holds == {"phases.0.atoms.0.dof.0": (0, (0, 0, 1))}
 
 
 def test_the_group_in_the_child_cell_identifies_to_the_candidates_bns():
@@ -315,8 +428,8 @@ def test_a_half_translation_along_the_doubled_axis_is_stated_as_an_operator_list
     # relative to the returned phase: the statement cannot know its index
     assert note.where == ["space_group"]
     assert "2a,b,c" in note.message
-    assert "quarter" in note.message
-    assert "site orbits" in note.message
+    assert "its own 4 symmetry operations" in note.message
+    assert "metric constraints" in note.message
 
 
 def test_the_parent_route_is_refused_when_the_magnetic_orbit_is_smaller():
@@ -770,7 +883,7 @@ def test_the_two_routes_are_exclusive_and_say_so():
     with pytest.raises(ValueError, match="needs its transform"):
         magnetic_supercell(parent, group=cand.group, magnetic_species="Mn",
                            ion="Mn2+")
-    with pytest.raises(ValueError, match="nuclear_group="):
+    with pytest.raises(ValueError, match="unknown nuclear_group .parental.; nuclear_group takes"):
         magnetic_supercell(parent, cand, nuclear_group="parental",
                            magnetic_species="Mn", ion="Mn2+")
 
@@ -1121,3 +1234,159 @@ def test_same_site_wraps_both_arguments():
     assert not _same_site((-0.1, 0.0, 0.0), (0.95, 0.0, 0.0))
     assert _same_site((-0.1, 0.0, 0.0), (0.9, 0.0, 0.0))     # positive arm
     assert _same_site((1.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+
+# ================================================ issue #612: rock salt at k = ½½½
+HALF_HALF_HALF = (Fraction(1, 2), Fraction(1, 2), Fraction(1, 2))
+
+
+def rock_salt_parent() -> Phase:
+    """The textbook MnO / NiO parent: F m -3 m, metal at 4a, O at 4b (exact)."""
+    return Phase(
+        name="rock salt", space_group="F m -3 m", cell=_cell(4.445, 4.445, 4.445, 90, 90, 90),
+        atoms=[
+            Atom(label="Mn", species="Mn", x=P(value=0.0), y=P(value=0.0),
+                 z=P(value=0.0), biso=P(value=0.3)),
+            Atom(label="O", species="O", x=P(value=0.5), y=P(value=0.5),
+                 z=P(value=0.5), biso=P(value=0.5)),
+        ])
+
+
+@pytest.mark.parametrize("bns", ["167.108", "12.63", "15.90", "2.7"])
+def test_rock_salt_at_the_l_point_is_refused_by_name_on_both_branches(bns):
+    """Issue #612: every refusal names its branch and its own cause.
+
+    Before, ``nuclear_group="parent"`` quoted the inverse transform and called
+    the parent's group the problem, ``"magnetic"`` said "carries the parent's
+    space group" on the branch that never uses it, and 2.7 ended in a raw
+    pydantic "has no atoms" because ``lattice_cosets`` rounded |det P| = ½ to
+    zero cosets.  The causes, stated now:
+
+    * ``"parent"``: the child lattice of k = (½,½,½) is not invariant under the
+      cubic point group (k lowers the class), so the parent's group is not a
+      group of the child cell.  The text ``MagneticGroup.transformed`` gave stays
+      inside the message, because ``strategy.magnetic._supercell`` keys its
+      fallback on "onto a lattice".
+    * ``"magnetic"``: ``child_basis`` gives a primitive cell of the magnetic
+      lattice, half the conventional cell, and atoms are placed by the
+      conventional cell's translations modulo the child lattice.  Stating it
+      needs a conventional child cell — the child-cell route, not built here —
+      so the message says so instead of failing later.
+    """
+    parent = rock_salt_parent()
+    found = candidates("F m -3 m", (0, 0, 0), HALF_HALF_HALF)
+    assert [c.bns_number for c in found] == ["167.108", "12.63", "15.90", "2.7"]
+    cand = next(c for c in found if c.bns_number == bns)
+    with pytest.raises(ValueError) as parent_branch:
+        magnetic_supercell(parent, cand, magnetic_species="Mn", ion="Mn2+",
+                           magnitude=4.5, nuclear_group="parent")
+    text = str(parent_branch.value)
+    assert type(parent_branch.value) is ValueError
+    assert "nuclear_group='parent'" in text
+    assert "'F m -3 m' is not a group of the child cell" in text
+    assert "b+c,a/2+b/2+c,a/2+b+c/2" in text           # the cell asked for, by name
+    assert "lowers the crystal class" in text
+    assert "onto a lattice" in text                     # the solver's fallback key
+    with pytest.raises(ValueError) as magnetic_branch:
+        magnetic_supercell(parent, cand, magnetic_species="Mn", ion="Mn2+",
+                           magnitude=4.5, nuclear_group="magnetic")
+    text = str(magnetic_branch.value)
+    assert type(magnetic_branch.value) is ValueError    # not pydantic's
+    assert "nuclear_group='magnetic'" in text
+    assert "|det P| = 1/2" in text
+    assert "child-cell route" in text and "#612" in text
+    assert "parent's space group" not in text
+    assert "has no atoms" not in text
+
+
+def test_the_solver_fallback_on_rock_salt_ends_in_the_named_refusal():
+    """``solve_magnetic``'s helper still falls back on the parent refusal (#612).
+
+    The parent branch's new wording keeps the integrality text, so the fallback
+    to ``nuclear_group="magnetic"`` still fires, and what reaches the caller is
+    the magnetic branch's named refusal rather than a pydantic error.
+    """
+    from rietx.strategy.magnetic import _supercell
+
+    cand = next(c for c in candidates("F m -3 m", (0, 0, 0), HALF_HALF_HALF)
+                if c.bns_number == "15.90")
+    with pytest.raises(ValueError, match=r"nuclear_group='magnetic'.*\|det P\| = 1/2"):
+        _supercell(rock_salt_parent(), cand, species="Mn", ions="Mn2+",
+                   magnitude=4.5, nuclear_group="parent")
+
+
+def test_the_magnetic_branch_refusal_names_the_magnetic_groups_nuclear_part():
+    """P 4/m m m at k = (0,0,½), 63.466: an orientation refusal on the right branch.
+
+    Issue #612's positive arm.  Three of the four candidates build under both
+    branches; 63.466 builds under ``"parent"`` and, under ``"magnetic"``, has a
+    nuclear part that is a C-centred group with diagonal axes in a, b, 2c.
+    That used to be refused (and the refusal used to say "carries the parent's
+    space group" and to recommend ``nuclear_group='magnetic'`` — the branch
+    that refused).  Since WP-1419 C2 it builds, its cell stated through the
+    parent's (``Phase.parent_cell``); ``parent_cell=False`` keeps the refusal,
+    which is what is pinned here.
+    """
+    parent = p4mmm_parent()
+    found = candidates("P 4/m m m", (0, 0, 0), HALF_C)
+    built = []
+    for cand in found:
+        for branch in ("parent", "magnetic"):
+            try:
+                magnetic_supercell(parent, cand, magnetic_species="Mn", ion="Mn2+",
+                                   magnitude=2.0, nuclear_group=branch,
+                                   parent_cell=False)
+                built.append((cand.bns_number, branch))
+            except ValueError as exc:
+                assert (cand.bns_number, branch) == ("63.466", "magnetic"), str(exc)
+                text = str(exc)
+                assert "nuclear_group='magnetic'" in text
+                assert "magnetic group's own nuclear part" in text
+                assert "parent's space group" not in text
+                assert "State this structure in the magnetic group's nuclear part" \
+                    not in text                                  # not its own remedy
+                assert "child-cell route" in text
+    assert len(built) == 7
+    cand = next(c for c in found if c.bns_number == "63.466")
+    statement = magnetic_supercell(parent, cand, magnetic_species="Mn", ion="Mn2+",
+                                   magnitude=2.0, nuclear_group="magnetic")
+    assert statement.phase.parent_cell is not None
+    assert statement.phase.parent_cell.space_group == "P 4/m m m"
+
+
+def test_lattice_cosets_refuses_a_fractional_det_p():
+    """|det P| = ½ has no ℤ³/L_child to list; it used to return () (#612)."""
+    from rietx.crystallography.magnetic.supercell import lattice_cosets
+
+    basis = child_basis("F m -3 m", HALF_HALF_HALF)
+    with pytest.raises(ValueError, match=r"\|det P\| = 1/2"):
+        lattice_cosets(basis)
+    assert len(lattice_cosets(child_basis("P 4/m m m", HALF_C))) == 2   # positive arm
+
+
+@pytest.mark.parametrize("transform, blames_k", [
+    ("a,b,c/2;0,0,0", False),     # integral rotations, axes not lattice vectors
+    ("a/2,b,c;0,0,0", True),      # a 4-fold no longer maps the lattice onto one
+])
+def test_the_parent_branch_explains_the_check_that_failed(transform, blames_k):
+    """#787: ``MagneticGroup.transformed`` raises two refusals; the text keys on which.
+
+    A user-supplied ``transform=`` with no k reaches both on P 4/m m m.  Halving
+    c keeps every rotation integral but gives twice the operations |det P|
+    allows (the new axis is not a lattice vector), and the message must not
+    blame a k that is not there.  Halving a breaks the 4-fold's integrality,
+    which is the class-lowering case, and keeps its explanation and the
+    "onto a lattice" text the solver's fallback keys on.
+    """
+    cand = candidates("P 4/m m m", (0, 0, 0), HALF_C)[0]
+    with pytest.raises(ValueError) as caught:
+        magnetic_supercell(p4mmm_parent(), group=cand.group, transform=transform,
+                           magnetic_species="Mn", ion="Mn2+", magnitude=2.0)
+    text = str(caught.value)
+    assert type(caught.value) is ValueError
+    assert "nuclear_group='parent'" in text and repr(transform) in text
+    assert ("lowers the crystal class" in text) is blames_k
+    assert ("nuclear_group='magnetic' is the branch" in text) is blames_k
+    assert ("onto a lattice" in text) is blames_k
+    assert ("not a supercell of the parent cell" in text) is (not blames_k)
+    assert ("not a cell of this group" in text) is (not blames_k)

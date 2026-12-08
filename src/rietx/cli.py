@@ -2,7 +2,7 @@
 
 Deliberately tiny: the package is API-first, and the CLI exists for the few
 things that are genuinely terminal-shaped — watching a running refinement,
-rendering a result file, launching the settings-comparison UI, and asking "what
+summarising an event log or a batch's runs after the fact, rendering a result file, launching the settings-comparison UI, and asking "what
 is the cell of this pattern I just collected?".
 
 ``rietx index`` prints the **candidate list**, never one cell, and carries the
@@ -52,10 +52,15 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print("usage: rietx <command> [...]\n\n"
               "commands:\n"
-              "  gui [PROJECT.rex] [--scratch] [--port N] [--no-open]\n"
+              "  gui [PROJECT.rex] [--scratch] [--new] [--port N] [--no-open]\n"
               "                                    the refinement GUI (localhost)\n"
               "  watch [dir] [--port N] [--open] [--read-only]\n"
               "                                    list and watch the runs under a directory\n"
+              "  events <events.jsonl | run dir> [--json]\n"
+              "                                    summarise an event log, run by run\n"
+              "  runs [dir] [--label NAME] [--json]\n"
+              "                                    summarise the runs under a directory,\n"
+              "                                    job by job\n"
               "  html <result.json> <out.html>     render a saved RefinementResult to HTML\n"
               "  index <pattern> --wavelength A [...]\n"
               "                                    determine the unit cell of an unknown\n"
@@ -87,6 +92,10 @@ def main(argv: list[str] | None = None) -> int:
         from .compare_app import main as compare_main
 
         return compare_main(rest)
+    if command == "events":
+        return _events(rest)
+    if command == "runs":
+        return _runs(rest)
     if command == "html":
         if len(rest) != 2:
             print("usage: rietx html <result.json> <out.html>", file=sys.stderr)
@@ -102,6 +111,83 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"rietx: unknown command {command!r} (try --help)", file=sys.stderr)
     return 2
+
+
+def _events(argv: list[str]) -> int:
+    """``rietx events`` — an event log after the fact, one run at a time.
+
+    Terminal-shaped for the reason ``html`` is: the run happened somewhere
+    else, and the question is asked of the file it left.  Thin over
+    :func:`rietx.history.aggregate.summarize_events`, so a CI job can call
+    either; ``--json`` is that function's answer, serialised.
+    """
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog="rietx events",
+        description="Summarise an events.jsonl run by run: fits and stages "
+                    "counted, wall clock per stage, the termination "
+                    "histogram, the most-held paths, first and last Rwp.")
+    p.add_argument("log", help="an events.jsonl, or a run directory holding one")
+    p.add_argument("--json", action="store_true",
+                   help="print the summary as JSON instead of text")
+    try:
+        args = p.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    from .history.aggregate import summarize_events
+
+    try:
+        summary = summarize_events(args.log)
+    except FileNotFoundError as exc:
+        print(f"rietx events: {exc}", file=sys.stderr)
+        return 2
+    print(summary.model_dump_json(indent=1) if args.json else summary)
+    return 0
+
+
+def _runs(argv: list[str]) -> int:
+    """``rietx runs`` — the run directories under a root, job by job (WP-1464).
+
+    ``events`` reads one log; this reads the many directories a batch leaves,
+    because a person checks an overnight screen from the shell.  Thin over
+    :func:`rietx.runs.job_summary`; ``--json`` is that function's answer,
+    serialised, as ``events --json`` is.
+    """
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog="rietx runs",
+        description="Summarise the recorded runs under a directory, one block "
+                    "per label: runs counted by state, the wall clock from "
+                    "first start to last end, the slowest run against the "
+                    "median, failed runs timed too, and how long the runs "
+                    "still going have gone so far.")
+    p.add_argument("directory", nargs="?", default=None,
+                   help="directory to scan (default: the working directory, "
+                        "as rietx watch)")
+    p.add_argument("--label", default=None, metavar="NAME",
+                   help="only the runs whose label= matches NAME, a glob "
+                        "('screen-1/*'), summarised as one job")
+    p.add_argument("--json", action="store_true",
+                   help="print the summary as JSON instead of text")
+    try:
+        args = p.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    from pathlib import Path
+
+    from .runs import job_summary
+
+    if args.directory is not None and not Path(args.directory).is_dir():
+        print(f"rietx runs: {args.directory} is not a directory",
+              file=sys.stderr)
+        return 2
+    summary = job_summary(args.directory, label=args.label)
+    print(summary.model_dump_json(indent=1) if args.json else summary)
+    return 0
 
 
 def _skill(argv: list[str]) -> int:
@@ -240,7 +326,8 @@ def _index(argv: list[str]) -> int:
                         "of the search (default 30 — so an unbounded "
                         "three-engine, seven-system run is up to 3x7x30 s of "
                         "search, before the probe and validation; --ceiling "
-                        "prints the arithmetic)")
+                        "prints the arithmetic). Under --total-budget no slice "
+                        "runs past the search's time over the engines")
     p.add_argument("--total-budget", type=float, default=None,
                    help="wall-clock ceiling for the WHOLE run — search, probe "
                         "and validation. The run returns what was reached and "
@@ -260,12 +347,32 @@ def _index(argv: list[str]) -> int:
                         "scatter a template leaves; without one the engines "
                         "assume 0.05° and cap confidence, because a cell found "
                         "in a widened window absorbs the shift")
+    p.add_argument("--formula", default=None,
+                   help="the specimen's chemical formula (e.g. C7H6O2; write a "
+                        "hydrate with '·'). Each candidate records the "
+                        "formula units it holds by Hofmann's (2002) volumes "
+                        "(formula_units); it never narrows the search")
+    p.add_argument("--temperature", type=float, default=None,
+                   help="the pattern's temperature in K, for --formula's "
+                        "volumes (default 298); needs --formula")
     p.add_argument("--no-validate", action="store_true",
-                   help="skip the whole-profile Le Bail validation (caps every "
+                   help="skip the whole-profile validation fit (caps every "
                         "candidate at medium)")
     p.add_argument("--json", metavar="FILE", default=None,
                    help="write the full IndexingResult as JSON")
     args = p.parse_args(argv)
+    # a bad formula or temperature is a usage error, refused before the
+    # pattern is read, never a traceback from deep in the run; and a flag that
+    # would change nothing is refused rather than ignored.  The words are
+    # check_formula_input's, which a project file's IndexingControls refuses
+    # with too
+    from .crystallography.atomic_volume import TABLE_TEMPERATURE, check_formula_input
+
+    try:
+        check_formula_input(args.formula, args.temperature)
+    except ValueError as exc:
+        p.error(str(exc))
+    temperature = TABLE_TEMPERATURE if args.temperature is None else args.temperature
 
     from .indexing import SearchSpec, index_pattern
     from .io.readers import read_pattern
@@ -278,7 +385,7 @@ def _index(argv: list[str]) -> int:
     read_notes: list = []
     data = read_pattern(args.pattern, diagnostics=read_notes)
     for note in read_notes:
-        print(f"{note.level}: {note.code}: {note.message}", file=sys.stderr)
+        print(note, file=sys.stderr)
     instrument = Instrument.debye_scherrer(wavelength=args.wavelength)
     if args.geometry != "debye_scherrer":
         # built rather than assigned: Geometry's validator refuses a
@@ -304,8 +411,9 @@ def _index(argv: list[str]) -> int:
 
     result = index_pattern(data=data, instrument=instrument,
                            spec=spec, preset=args.preset, engines=engine_names,
-                           validate=not args.no_validate)
-    _print_index(result)
+                           validate=not args.no_validate,
+                           formula=args.formula, temperature=temperature)
+    print(result)
     if args.json:
         from pathlib import Path
 
@@ -329,7 +437,7 @@ def _print_ceiling(spec, engine_names, *, validate: bool) -> None:
           f"(search {est.search_seconds:.0f} + probe {est.probe_seconds:.0f}, "
           "arithmetic on the per-system budgets; "
           f"+ validation {est.validation_calls} fits x {lo:g}-{hi:g} s, "
-          "a measured range — Le Bail cost is data-dependent)")
+          "a measured range — the fit's cost is data-dependent)")
     print(f"measured typical: {t_lo:g}-{t_hi:g} s per real dataset "
           "(searches finish their systems early far more often than not)")
     print(f"a --total-budget binds within ~{est.granularity_seconds:g} s "
@@ -337,52 +445,6 @@ def _print_ceiling(spec, engine_names, *, validate: bool) -> None:
     if est.unmodelled:
         print(f"NOT modelled: engine(s) {', '.join(est.unmodelled)} — "
               "the worst case above omits their cost")
-
-
-def _print_index(result) -> None:
-    print(f"engines: {', '.join(result.engines_run) or 'none'}   "
-          f"systems: {', '.join(result.systems_searched) or 'none'}   "
-          f"lines: {result.n_usable_lines}   "
-          f"validated: {'yes' if result.validated else 'no'}")
-    incomplete = [s for s, done in result.search_complete.items() if not done]
-    if incomplete:
-        print(f"search INCOMPLETE in: {', '.join(incomplete)} — a negative "
-              "result there is not evidence")
-    print()
-    if not result.candidates:
-        print("no candidate cell in the systems searched.")
-    for i, c in enumerate(result.candidates, start=1):
-        a, b, cc, al, be, ga = c.cell
-        print(f"{i:2}. [{c.confidence:^6}] {c.system} {c.centring}"
-              f"   {a:.5f} {b:.5f} {cc:.5f} Å  {al:.3f} {be:.3f} {ga:.3f}°"
-              f"   V = {c.volume:.2f} Å³")
-        print(f"      found by {', '.join(c.found_by)};  indexed "
-              f"{c.n_indexed}/{c.n_lines} lines;  chi2_red {c.chi2_red:.2f}"
-              + (f";  Le Bail Rwp {c.lebail.rwp:.4f}, "
-                 f"{c.lebail.predicted_but_absent} of "
-                 f"{c.lebail.n_reflections} reflections absent"
-                 if c.lebail is not None else ""))
-        if c.confidence_caveats:
-            print(f"      not higher because: {', '.join(c.confidence_caveats)}")
-    best = result.best_or_none()
-    print()
-    if best is None:
-        print("NO CELL: the result abstains — see the diagnostics below.")
-    else:
-        print(f"CELL: {best.system} {best.centring} "
-              f"{best.cell[0]:.5f} {best.cell[1]:.5f} {best.cell[2]:.5f} Å "
-              f"{best.cell[3]:.3f} {best.cell[4]:.3f} {best.cell[5]:.3f}°")
-    for diag in result.diagnostics:
-        print(f"  [{diag.level:^7}] {diag.code}: {diag.message}")
-        # ``where`` is load-bearing for the run-level codes — it is the field
-        # that names which systems INDEX_BUDGET_EXHAUSTED left truncated or
-        # unreached, which no message prose restates
-        for entry in diag.where:
-            print(f"           - {entry}")
-    for c in result.candidates:
-        for diag in c.diagnostics:
-            print(f"  [{diag.level:^7}] {diag.code} (candidate "
-                  f"{c.system} {c.centring} V={c.volume:.1f}): {diag.message}")
 
 
 if __name__ == "__main__":

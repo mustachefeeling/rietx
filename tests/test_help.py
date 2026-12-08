@@ -21,9 +21,10 @@ deliberately has none.
 
 from __future__ import annotations
 
-import ast
 import dataclasses
+import importlib.util
 import json
+import math
 import re
 from pathlib import Path
 from typing import get_args
@@ -35,36 +36,44 @@ import rietx as rx
 from rietx import _about
 from rietx.gui.imports import INSTRUMENT_PRESETS
 from rietx.help import (
+    CELL_RELATION_HELP,
+    DIAGNOSTIC_HELP,
     INSTRUMENT_FIELD_HELP,
+    OPT_IN,
     PARAMETER_HELP,
-    PEAK_DIAGNOSTIC_HELP,
     PEAK_FLAG_HELP,
     PEAK_ORIGIN_HELP,
     READER_OPTION_HELP,
+    RESULT_FIELD_HELP,
+    RESULT_FIELD_TYPES,
     SEARCH_FIELD_HELP,
     STAGE_FIELD_HELP,
     UNIT_DISPLAY,
     HelpEntry,
+    explain,
+    family_matches,
     help_key_for,
     help_registry,
     plan_help,
 )
 from rietx.io.formats.base import READER_OPTIONS
-from rietx.params.vector import SIZE_CAP_MIN_SIZE_A, ParameterTable
+from rietx.params.vector import ParameterTable
 from rietx.refine import SIZE_FLAG_SIZE_A, STRAIN_FLAG_WIDTH
 from rietx.schemas.common import Parameter
-from rietx.schemas.indexing import IndexingControls, ObservedPeak, PeakFlag
+from rietx.schemas.indexing import IndexingControls, ObservedPeak, PeakFlag, SupercellCheck
 from rietx.schemas.instrument import (
     BackgroundFixedPlusChebyshev,
     BackgroundPSpline,
     EmissionLine,
     Geometry,
     HumpComponent,
+    IncidentSpectrum,
     Instrument,
     PeakComponent,
     RoughnessPitschke,
     RoughnessSuortti,
     Source,
+    TOFSource,
 )
 from rietx.schemas.plan import StageSpec
 from rietx.schemas.structure import (
@@ -74,14 +83,14 @@ from rietx.schemas.structure import (
     Moment,
     Phase,
     PreferredOrientation,
+    SphericalHarmonicTexture,
     StephensStrain,
     Structure,
 )
 from rietx.strategy.staged import PLAN_INFO
-from tests.test_manual import built_manual  # noqa: F401  (fixture, shared build)
+from tests.test_manual import built_docs_tree  # noqa: F401  (fixture, shared build)
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEXING = ROOT / "src" / "rietx" / "indexing"
 
 
 # ------------------------------------------------------------------ vocabulary
@@ -120,9 +129,15 @@ def _default_models() -> tuple[Structure, Instrument]:
         # them off this table.  An all-zero block still produces the same
         # `dof.k` paths, since the subspace is derived from the operators.
         microstrain=StephensStrain(),
+        extinction=0.0,  # opt-in since WP-1944, declared at its default
+        peak_equations=[rx.PeakEquation(target="lor_fwhm", expression="w*tan(theta)",
+                                        coefficients={"w": p(0.0)})],
     )
-    instrument = Instrument(source=Source(lines=[
-        EmissionLine(wavelength=1.540598), EmissionLine(wavelength=1.544426)]))
+    instrument = Instrument(
+        source=Source(lines=[EmissionLine(wavelength=1.540598),
+                             EmissionLine(wavelength=1.544426)]),
+        peak_equations=[rx.PeakEquation(target="shift", expression="z*cos(theta)",
+                                        coefficients={"z": p(0.0)})])
     return Structure(phases=[phase]), instrument
 
 
@@ -147,11 +162,21 @@ def _variant_models() -> list[tuple[Structure, Instrument]]:
     spell ``c*`` the same way, so before the scale existed this member declared
     no family of its own and the corpus could not lose anything by omitting it.
 
-    Every ``Parameter`` here sits at its schema default **except** the peak's
-    ``center``, which has no usable default: finite bounds are what size its
-    frozen window, so :class:`PeakComponent` refuses one without them.  The
-    numbers below are arbitrary and only have to be finite.  The P-spline's
-    air term is the other exception, having no default but absence.
+    The fourth entry is a **time-of-flight bank**, and it is here for the same
+    reason as the others rather than as an extra: a ``TOFSource`` is a third
+    arm of the source union, so its four calibration constants and its ten
+    ``ProfileTOF`` coefficients are fourteen live parameter families that no
+    constant-wavelength instrument can produce.  Without it the corpus could
+    describe a DIFC nothing checks, and ten of ``UNIT_DISPLAY``'s spellings
+    would belong to units no model in this file declares.
+
+    Every ``Parameter`` here sits at its schema default **except** two: a
+    bank's ``difc`` is the schema's own exception (required, no default,
+    ``default=None`` in its entry for that reason), and the peak's ``center``
+    has no usable default either — finite bounds are what size its frozen
+    window, so :class:`PeakComponent` refuses one without them.  The numbers
+    given for ``center`` are arbitrary and only have to be finite.  The
+    P-spline's air term is the other exception, having no default but absence.
     """
     structure, _ = _default_models()
     # The air term is absent by default (WP-1454), so the family is declared
@@ -169,7 +194,7 @@ def _variant_models() -> list[tuple[Structure, Instrument]]:
                               surface_roughness=RoughnessSuortti()),
             background=spline,
             extra_components=[
-                HumpComponent(),
+                HumpComponent(position=Parameter(value=20.0, unit="deg")),
                 PeakComponent(center=Parameter(value=30.0, min=29.0, max=31.0,
                                                unit="deg")),
             ])),
@@ -183,6 +208,12 @@ def _variant_models() -> list[tuple[Structure, Instrument]]:
             background=BackgroundFixedPlusChebyshev(
                 fixed_two_theta=[10.0, 20.0, 30.0],
                 fixed_intensity=[120.0, 100.0, 95.0]))),
+        # A texture block (WP-1960): a phase declares it or March-Dollase,
+        # never both, so it takes a copy of the default phase.
+        (Structure(phases=[structure.phases[0].model_copy(update={
+            "preferred_orientation": None,
+            "texture": SphericalHarmonicTexture(order=4)})]),
+         Instrument(source=Source(lines=[EmissionLine(wavelength=1.540598)]))),
         # A moment block: it needs its own phase, because the default model's
         # Mg carries an ``aniso`` and a site may not have both, and because a
         # moment needs a magnetic space group on the phase beside it.  Every
@@ -209,7 +240,89 @@ def _variant_models() -> list[tuple[Structure, Instrument]]:
             magnetic_symmetry=MagneticSymmetry.model_validate("136.499"),
         )]),
          Instrument(source=Source(lines=[EmissionLine(wavelength=1.540598)]))),
+        # A rigid body (WP-1805): its origin, origin DOFs and rotation
+        # increment are families no other model declares.  Two atoms placed
+        # by ``body_from_atoms`` in a P1 cell, so the body decodes them back.
+        (Structure(phases=[_body_phase()]),
+         Instrument(source=Source(lines=[EmissionLine(wavelength=1.540598)]))),
+        # A child on mode amplitudes (WP-1419): its amplitudes are a family no
+        # other model declares
+        (Structure(phases=[_distortion_phase()]),
+         Instrument(source=Source(lines=[EmissionLine(wavelength=1.540598)]))),
+        # A parent-cell child (WP-1419): the parent's cell edges and one Γ
+        # strain are paths no other model declares.  A tetragonal child of a
+        # cubic parent through the identity transform, the strain at its default.
+        (Structure(phases=[_parent_cell_phase()]),
+         Instrument(source=Source(lines=[EmissionLine(wavelength=1.540598)]))),
+        (structure, Instrument(
+            source=TOFSource(
+                difc=5123.45, two_theta_bank_deg=90.0,
+                # A bank that declares an incident spectrum, because ITYP 0 —
+                # the default, and what an already-normalised reduction writes
+                # — produces no coefficient rows at all, and a family glob
+                # matching nothing is what test_every_family_glob_describes_a_
+                # real_path exists to catch.  P10/P11 are zero, which
+                # is the documented layout's reading (GSAS Technical Manual
+                # p. 128); a non-zero pair is legal too.
+                incident_spectrum=IncidentSpectrum(
+                    itype=1,
+                    coefficients=[Parameter(value=float(n))
+                                  for n in range(1, 10)]
+                    + [Parameter(value=0.0), Parameter(value=0.0)])),
+            geometry=Geometry(kind="debye_scherrer"))),
     ]
+
+
+def _parent_cell_phase() -> Phase:
+    from rietx.schemas.structure import ParentCell
+
+    cubic = Cell.cubic(4.0)
+    return Phase(
+        name="child", space_group="P 4/m m m", cell=cubic.model_copy(deep=True),
+        atoms=[Atom(label="M1", species="Fe", x=Parameter(value=0.0),
+                    y=Parameter(value=0.0), z=Parameter(value=0.0))],
+        parent_cell=ParentCell(space_group="P m -3 m", transform="a,b,c;0,0,0",
+                               cell=cubic, strain=[Parameter(value=0.0)]))
+
+
+def _body_phase() -> Phase:
+    from rietx.crystallography.bodies import body_from_atoms
+
+    phase = Phase(
+        name="body", space_group="P1",
+        cell=Cell(a=Parameter(value=6.0), b=Parameter(value=7.0),
+                  c=Parameter(value=8.0), alpha=Parameter(value=90.0),
+                  beta=Parameter(value=90.0), gamma=Parameter(value=90.0)),
+        atoms=[Atom(label="C1", species="C", x=Parameter(value=0.1),
+                    y=Parameter(value=0.2), z=Parameter(value=0.3)),
+               Atom(label="O1", species="O", x=Parameter(value=0.3),
+                    y=Parameter(value=0.2), z=Parameter(value=0.3))])
+    from rietx.schemas.structure import BodyTorsion
+
+    phase = phase.model_copy(update={"atoms": [*phase.atoms, Atom(
+        label="H1", species="H", x=Parameter(value=0.35), y=Parameter(value=0.3),
+        z=Parameter(value=0.3))]})
+    body = body_from_atoms(phase, ["C1", "O1", "H1"], "coh")
+    body = body.model_copy(update={"torsions": [
+        BodyTorsion(name="t", axis=("C1", "O1"), moves=["H1"])]})
+    return phase.model_copy(update={"rigid_bodies": [body]})
+
+
+def _distortion_phase() -> Phase:
+    """#286's toy: a P 1 Sr pair at ¼ and ¾ of a c-doubled cell, on its modes."""
+    from rietx.crystallography.representation.distortion import displacive_statement
+
+    def phase(name, c, zs):
+        return Phase(name=name, space_group="P1",
+                     cell=Cell(a=Parameter(value=4.0), b=Parameter(value=4.0),
+                               c=Parameter(value=c), alpha=Parameter(value=90.0),
+                               beta=Parameter(value=90.0), gamma=Parameter(value=90.0)),
+                     atoms=[Atom(label=f"Sr{i}", species="Sr", x=Parameter(value=0.0),
+                                 y=Parameter(value=0.0), z=Parameter(value=z))
+                            for i, z in enumerate(zs)])
+
+    return displacive_statement(phase("parent", 4.0, [0.5]), phase("child", 8.0, [0.25, 0.75]),
+                                ([[1, 0, 0], [0, 1, 0], [0, 0, 2]], [0, 0, 0])).phase
 
 
 def _all_models() -> list[tuple[Structure, Instrument]]:
@@ -222,30 +335,28 @@ def _vocabulary() -> list[str]:
     for structure, instrument in _all_models():
         for e in ParameterTable(structure, instrument).entries:
             seen.setdefault(e.path, None)
+    # A named variable lives outside the model tree, so no model above can
+    # produce one; a Refinement declares it.
+    ref = rx.Refinement(*_default_models())
+    ref.add_variable("B_shared", 0.5)
+    for row in ref.parameters():
+        seen.setdefault(row.path, None)
     return list(seen)
 
 
-def _peak_diagnostic_codes() -> set[str]:
-    """Every ``PEAK_*`` diagnostic code constructed under ``indexing/``.
+def _raised_codes() -> set[str]:
+    """Every diagnostic code the source tree raises.
 
-    Derived by walking the source rather than listed, for the reason
-    ``tests/test_docs_consistency.py`` walks it too: a code added to a screen is
-    a message a person will read, and a curated list is what stops noticing.
-    All twelve live in ``indexing/diagnostics.py`` today; the walk covers the
-    package so one written elsewhere is still caught.
+    Read from ``docs/reference_pages.diagnostic_index``, the walk the Reference
+    tab's diagnostic index is built from, so the page and this registry cannot
+    disagree about which codes exist.  A curated list is what stops noticing a
+    new code.
     """
-    codes: set[str] = set()
-    for py in sorted(INDEXING.rglob("*.py")):
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            for kw in node.keywords:
-                if (kw.arg == "code" and isinstance(kw.value, ast.Constant)
-                        and isinstance(kw.value.value, str)
-                        and kw.value.value.startswith("PEAK_")):
-                    codes.add(kw.value.value)
-    return codes
+    spec = importlib.util.spec_from_file_location(
+        "_reference_pages", ROOT / "docs" / "reference_pages.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return set(module.diagnostic_index())
 
 
 def _preset_fields() -> set[str]:
@@ -268,13 +379,15 @@ def _arms() -> dict[str, dict[str, HelpEntry]]:
     """Every named arm, so a test can sweep all of them at once."""
     return {
         "peak_flags": PEAK_FLAG_HELP,
-        "peak_diagnostics": PEAK_DIAGNOSTIC_HELP,
+        "diagnostics": DIAGNOSTIC_HELP,
         "peak_origins": PEAK_ORIGIN_HELP,
+        "cell_relations": CELL_RELATION_HELP,
         "stage_fields": STAGE_FIELD_HELP,
         "reader_options": READER_OPTION_HELP,
         "instrument_fields": INSTRUMENT_FIELD_HELP,
         "search_fields": SEARCH_FIELD_HELP,
         "plans": plan_help(),
+        "result_fields": RESULT_FIELD_HELP,
     }
 
 
@@ -312,6 +425,25 @@ def test_every_parameter_path_matches_exactly_one_family():
         "description depend on declaration order")
 
 
+def test_a_parent_cell_path_is_described_as_what_it_is():
+    """The strain has a family of its own; the parent's edges are cell lengths.
+
+    ``phases.*.cell.a`` claims ``phases.0.parent_cell.cell.a`` because
+    fnmatch's ``*`` spans dots.  That is right (a cell length), so it is pinned
+    as deliberate; the strain would otherwise have no family (``None``).
+    """
+    from rietx.help import help_key_for
+
+    assert help_key_for("phases.0.parent_cell.cell.a") == "phases.*.cell.a"
+    assert help_key_for("phases.0.parent_cell.cell.beta") == "phases.*.cell.beta"
+    assert help_key_for(
+        "phases.0.parent_cell.strain.0") == "phases.*.parent_cell.strain.*"
+    paths = [e.path for e in ParameterTable(
+        Structure(phases=[_parent_cell_phase()]),
+        Instrument(source=Source(lines=[EmissionLine(wavelength=1.540598)]))).entries]
+    assert "phases.0.parent_cell.strain.0" in paths
+
+
 def test_every_family_glob_describes_a_real_path():
     """The other direction: a family matching nothing describes a dead name.
 
@@ -329,6 +461,119 @@ def test_every_family_glob_describes_a_real_path():
         "parameter was renamed or removed, and its entry outlived it")
 
 
+# ------------------------------------------------------- opt-in declarations
+#: The families a model declaring no opt-in block lacks that are not in
+#: ``rietx.help.OPT_IN``, each with why an unknown path in it gets the nearest
+#: real path rather than a declaration (WP-2087).
+NOT_OPT_IN: dict[str, str] = {
+    **dict.fromkeys(
+        [g for g in PARAMETER_HELP if g.startswith("instrument.source.")
+         and g.split(".")[2] in {"difc", "difa", "tzero", "difb", "profile_tof",
+                                 "incident_spectrum"}],
+        "a time-of-flight bank's own parameter: the source kind, not a declaration"),
+    "instrument.background.scale":
+        "the measured-background model's: one of three background kinds",
+    "instrument.background.air":
+        "the measured-background model's: one of three background kinds",
+    **dict.fromkeys(
+        [g for g in PARAMETER_HELP if g.startswith("instrument.extra_components.")],
+        "a member of a list of additive components, each of its own kind, "
+        "addressed by index"),
+    **dict.fromkeys(
+        [g for g in PARAMETER_HELP if "magnetic" in g or ".moment." in g],
+        "a magnetic structure's: read from an mCIF, never one assignment"),
+    **dict.fromkeys(
+        [g for g in PARAMETER_HELP if ".rigid_bodies." in g],
+        "a rigid body's: structure content, addressed by index"),
+    "phases.*.distortion_modes.modes.*.amplitude":
+        "a distortion-mode description's: built from a parent and a child "
+        "structure, never one assignment",
+    "phases.*.parent_cell.strain.*":
+        "a parent-cell child's: magnetic_supercell builds it from a parent and a "
+        "transform, never one assignment",
+    "vars.*": "a named variable: Refinement.add_variable declares it, outside the model",
+    "phases.*.peak_equations.*.*":
+        "a peak equation's coefficient: named by the user's own expression",
+    "instrument.peak_equations.*.*":
+        "a peak equation's coefficient: named by the user's own expression",
+}
+
+
+def _undeclared_models() -> tuple[Structure, Instrument]:
+    """:func:`_default_models` with every opt-in block it carries removed,
+    on a Bragg-Brentano plate, the one geometry that takes roughness."""
+    structure, instrument = _default_models()
+    instrument.geometry = Geometry(kind="bragg_brentano", goniometer_radius_mm=240.0)
+    phase = structure.phases[0]
+    phase.extinction = phase.preferred_orientation = phase.microstrain = None
+    phase.atoms[0].aniso = None
+    phase.peak_equations = []
+    instrument.peak_equations = []
+    return structure, instrument
+
+
+def _families_with_rows(structure, instrument) -> set[str]:
+    paths = [e.path for e in ParameterTable(structure, instrument).entries]
+    return {g for g in PARAMETER_HELP if any(family_matches(p, g) for p in paths)}
+
+
+def _declare(row, structure, instrument) -> None:
+    """Run ``row.declaration`` as the error prints it, on phase 0 and atom 0."""
+    phase = structure.phases[0]
+    exec(row.declaration, {**vars(rx), "math": math, "phase": phase,
+                           "atom": phase.atoms[0], "instrument": instrument,
+                           # the axis placeholder, filled as GSAS-II pre-fills it
+                           "h": 0, "k": 0, "l": 1})
+
+
+@pytest.mark.parametrize("row", OPT_IN, ids=lambda r: r.name)
+def test_an_opt_in_declaration_creates_exactly_its_families(row):
+    """The line an unknown path's error prints, executed: on a model that
+    lacks the correction, it creates a row in every family the row claims."""
+    structure, instrument = _undeclared_models()
+    structure.phases[0].atoms[0].biso.vary = True  # a free biso, as a fit leaves it
+    before = _families_with_rows(structure, instrument)
+    assert not before & set(row.families), row.name
+    _declare(row, structure, instrument)
+    created = _families_with_rows(structure, instrument) - before
+    assert created == set(row.families), row.name
+    for family in row.families:
+        assert family.startswith(row.owner + "."), family
+
+
+@pytest.mark.parametrize("row", [r for r in OPT_IN if r.geometry or r.source],
+                         ids=lambda r: r.name)
+def test_a_geometry_bound_declaration_is_refused_off_its_geometry(row):
+    """``geometry`` and ``source`` are claims about the schema's refusals, so
+    the declaration raises on any other kind, which is why the hint stays
+    silent there."""
+    assert (row.geometry, row.source) == ("bragg_brentano", "xray_cw")
+    structure, instrument = _undeclared_models()
+    instrument.geometry = Geometry(kind="debye_scherrer")
+    with pytest.raises(ValueError, match="bragg_brentano"):
+        _declare(row, structure, instrument)
+    # the source half: the same plate under a neutron beam
+    from rietx.schemas.instrument import NeutronSource
+    structure, instrument = _undeclared_models()
+    _declare(row, structure, instrument)
+    with pytest.raises(ValueError, match="X-ray correction"):
+        Instrument(source=NeutronSource(wavelength=1.5),
+                   geometry=instrument.geometry)
+
+
+def test_every_family_an_undeclared_model_lacks_is_opt_in_or_says_why():
+    """The other direction: an opt-in correction added without a row in
+    ``OPT_IN`` fails here, and so does a reason left for a family that is
+    gone or that a model now always carries."""
+    missing = set(PARAMETER_HELP) - _families_with_rows(*_undeclared_models())
+    opt_in = {f for row in OPT_IN for f in row.families}
+    assert not opt_in & set(NOT_OPT_IN)
+    assert missing - opt_in == set(NOT_OPT_IN), (
+        "a family that only a declaration creates is in neither OPT_IN nor "
+        "NOT_OPT_IN, or a reason names a family a bare model carries")
+    assert opt_in <= missing
+
+
 # --------------------------------------------------------------- the named arms
 def test_every_peak_flag_has_an_entry():
     flags = set(get_args(PeakFlag))
@@ -344,6 +589,16 @@ def test_every_peak_origin_has_an_entry():
     assert set(PEAK_ORIGIN_HELP) == origins, (
         f"missing: {sorted(origins - set(PEAK_ORIGIN_HELP))}; "
         f"describing nothing: {sorted(set(PEAK_ORIGIN_HELP) - origins)}")
+
+
+def test_every_cell_relation_has_an_entry():
+    """The candidate table's relations: the GUI's ``same_cell`` and each value
+    of ``SupercellCheck.relation`` (WP-2240)."""
+    relations = set(get_args(SupercellCheck.model_fields["relation"].annotation))
+    assert relations == {"sublattice", "containment"}, "SupercellCheck.relation moved?"
+    assert set(CELL_RELATION_HELP) == {"same_cell"} | relations, (
+        f"missing: {sorted(({'same_cell'} | relations) - set(CELL_RELATION_HELP))}; "
+        f"describing nothing: {sorted(set(CELL_RELATION_HELP) - relations - {'same_cell'})}")
 
 
 #: The arms whose members are drawn as chips (WP-1209): every entry carries a
@@ -372,14 +627,14 @@ def test_every_chip_arm_entry_carries_a_short_unique_label():
     assert not [g for g, e in PARAMETER_HELP.items() if e.label]
 
 
-def test_every_peak_diagnostic_code_has_an_entry():
-    codes = _peak_diagnostic_codes()
-    assert len(codes) >= 12, (
-        f"only {len(codes)} PEAK_* codes collected — the AST walk broke, it "
-        "does not mean the screens got quieter")
-    assert set(PEAK_DIAGNOSTIC_HELP) == codes, (
-        f"missing: {sorted(codes - set(PEAK_DIAGNOSTIC_HELP))}; "
-        f"describing nothing: {sorted(set(PEAK_DIAGNOSTIC_HELP) - codes)}")
+def test_every_diagnostic_code_has_an_entry():
+    codes = _raised_codes()
+    assert len(codes) >= 250, (
+        f"only {len(codes)} codes collected — the AST walk broke, it "
+        "does not mean the package got quieter")
+    assert set(DIAGNOSTIC_HELP) == codes, (
+        f"missing: {sorted(codes - set(DIAGNOSTIC_HELP))}; "
+        f"describing nothing: {sorted(set(DIAGNOSTIC_HELP) - codes)}")
 
 
 def test_every_stage_field_has_an_entry():
@@ -419,7 +674,7 @@ def test_every_indexing_search_control_has_an_entry():
     and the corpus are three views of one field list.
     """
     fields = _search_fields()
-    assert len(fields) == 21, f"the indexing control set moved: {sorted(fields)}"
+    assert len(fields) == 23, f"the indexing control set moved: {sorted(fields)}"
     assert set(SEARCH_FIELD_HELP) == fields, (
         f"missing: {sorted(fields - set(SEARCH_FIELD_HELP))}; "
         f"describing nothing: {sorted(set(SEARCH_FIELD_HELP) - fields)}")
@@ -447,6 +702,65 @@ def test_search_control_defaults_are_the_schemas_own():
         "search entries whose default disagrees with the schema "
         f"(field, entry, schema): {wrong} — a retuned default leaves a stale "
         "number in the popover and in the glossary")
+
+
+def _result_types() -> dict[str, type[BaseModel]]:
+    """Each name in ``RESULT_FIELD_TYPES``, resolved to its schema class.
+
+    Resolved here rather than imported by name, so a type added to the tuple
+    reaches the crossing below with no second list to edit, and a name that
+    resolves to nothing fails rather than dropping out of coverage.
+    """
+    from rietx.report import schemas as report
+    from rietx.schemas import results, sequential
+
+    out = {}
+    for name in RESULT_FIELD_TYPES:
+        cls = (getattr(sequential, name, None) or getattr(results, name, None)
+               or getattr(report, name, None))
+        assert isinstance(cls, type) and issubclass(cls, BaseModel), (
+            f"RESULT_FIELD_TYPES names {name!r}, which is no schema in "
+            "rietx.schemas.results, rietx.schemas.sequential or "
+            "rietx.report.schemas")
+        out[name] = cls
+    return out
+
+
+def test_every_result_field_has_an_entry():
+    """A result field is explained once, keyed ``"<Type>.<field>"`` (WP-2037).
+
+    The seat a demoted statistic moves into: a number in a field costs nothing
+    until read, and its sentence lives here rather than in a diagnostic that
+    fires on every run.  Crossed against the live ``model_fields`` both ways,
+    so a field added to one of the four types fails until it is described, and
+    a renamed one cannot leave its old entry describing nothing.
+    """
+    fields = {f"{name}.{f}" for name, cls in _result_types().items()
+              for f in cls.model_fields}
+    assert len(fields) >= 80, f"the result types lost their fields: {sorted(fields)}"
+    assert set(RESULT_FIELD_HELP) == fields, (
+        f"missing: {sorted(fields - set(RESULT_FIELD_HELP))}; "
+        f"describing nothing: {sorted(set(RESULT_FIELD_HELP) - fields)}")
+
+
+def test_codes_and_result_field_keys_cannot_collide():
+    """``explain`` reads two arms with one key, so their key sets are disjoint.
+
+    By shape, not by luck: a diagnostic code is UPPER_SNAKE with no dot and a
+    field key is ``Type.field``, so neither arm can grow a key the other has.
+    """
+    assert not set(DIAGNOSTIC_HELP) & set(RESULT_FIELD_HELP)
+    assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*", code) for code in DIAGNOSTIC_HELP)
+    assert all(key.count(".") == 1 for key in RESULT_FIELD_HELP)
+
+
+def test_explain_answers_a_code_and_a_result_field():
+    assert explain("RefinementResult.status") is RESULT_FIELD_HELP["RefinementResult.status"]
+    assert explain("StageResult.held") is RESULT_FIELD_HELP["StageResult.held"]
+    assert explain("BOUND_HIT") is DIAGNOSTIC_HELP["BOUND_HIT"]
+    # a stored file may name what this build does not have, and must still open
+    assert explain("RefinementResult.no_such_field") is None
+    assert explain("NO_SUCH_CODE") is None
 
 
 def test_the_plan_arm_is_plan_info_projected_not_restated():
@@ -479,6 +793,13 @@ _PATH_RENAMES = {
     "instrument.background.air_scatter": "instrument.background.air",
 }
 _COEFFICIENT = re.compile(r"^instrument\.background\.(?:chebyshev\.)?coefficients\.(\d+)$")
+#: The incident spectrum's coefficients are a list on the schema and are
+#: numbered **from 1** in the table, as the GSAS manual numbers them, so the
+#: crossing is an increment as well as a rename — see
+#: ``params.vector.incident_spectrum_parameters`` for why the two disagree on
+#: purpose.
+_SPECTRUM = re.compile(
+    r"^instrument\.source\.incident_spectrum\.coefficients\.(\d+)$")
 _ANISO = re.compile(r"^(phases\.\d+\.atoms\.\d+)\.aniso\.(u\d\d)$")
 
 
@@ -510,6 +831,10 @@ def _schema_parameters() -> dict[str, Parameter]:
         coefficient = _COEFFICIENT.match(path)
         if coefficient:
             path = f"instrument.background.c{coefficient.group(1)}"
+        spectrum = _SPECTRUM.match(path)
+        if spectrum:
+            path = ("instrument.source.incident_spectrum."
+                    f"p{int(spectrum.group(1)) + 1}")
         aniso = _ANISO.match(path)
         if aniso:
             path = f"{aniso.group(1)}.{aniso.group(2)}"
@@ -564,7 +889,7 @@ def test_defaults_are_the_schemas_own():
     Absent is the honest state for a cell edge or a coordinate, which arrive
     with the structure and have no default to quote.  What this catches is the
     other case: a retuned schema default leaving a stale number in print, which
-    is the failure the fenced constants in ``docs/manual/conf.py`` exist for.
+    is the failure the fenced constants in ``docs/sphinx_shared.py`` exist for.
     """
     wrong = []
     for path, param in _schema_parameters().items():
@@ -590,11 +915,9 @@ def test_defaults_are_the_schemas_own():
 #: ``help.py``'s module docstring instead, but a number can be and is.
 #:
 #: The converters are the units the sentence chose, not the code's: a crystallite
-#: floor is stored in Å and read by people in nm.  Retuning a constant therefore
+#: size is stored in Å and read by people in nm.  Retuning a constant therefore
 #: fails here until the sentence is rewritten, which is the whole point.
 _QUOTED_THRESHOLDS = (
-    ("phases.0.lor_size", "SIZE_CAP_MIN_SIZE_A", SIZE_CAP_MIN_SIZE_A / 10.0, "2 nm"),
-    ("phases.0.gauss_size", "SIZE_CAP_MIN_SIZE_A", SIZE_CAP_MIN_SIZE_A / 10.0, "2 nm"),
     ("phases.0.lor_size", "SIZE_FLAG_SIZE_A", SIZE_FLAG_SIZE_A / 10.0, "5 nm"),
     ("phases.0.lor_strain", "STRAIN_FLAG_WIDTH", STRAIN_FLAG_WIDTH, "1.5 deg"),
 )
@@ -611,7 +934,7 @@ def test_quoted_thresholds_are_the_codes_own():
     were, and nothing else would notice a retune.
 
     Two directions, as everywhere in this file.  The sentence must spell the
-    constant, so retuning ``SIZE_CAP_MIN_SIZE_A`` to 30 Å fails until the
+    constant, so retuning ``SIZE_FLAG_SIZE_A`` to 30 Å fails until the
     description says 3 nm.  And the spelling must be *derived* from the constant
     rather than asserted flat, so a row whose converter is wrong fails here
     rather than certifying its own arithmetic.
@@ -659,6 +982,14 @@ def test_every_row_of_a_real_model_carries_its_family_key():
     same ``None`` and mean something else entirely.
     """
     for structure, instrument in _all_models():
+        if instrument.source.kind == "neutron_tof":
+            # a bank has a table and no Refinement in this build (no
+            # flight-time forward model), so its paths are asked of the key
+            # function directly — the one ``parameters()`` fills from
+            for path in (e.path for e in ParameterTable(structure,
+                                                        instrument).entries):
+                assert help_key_for(path) in PARAMETER_HELP, path
+            continue
         rows = rx.Refinement(structure, instrument).parameters()
         assert rows
         missing = [r.path for r in rows if r.help_key is None]
@@ -671,9 +1002,11 @@ def test_every_row_of_a_real_model_carries_its_family_key():
 # ----------------------------------------------------------------- the registry
 def test_the_registry_is_json_and_carries_every_arm():
     registry = help_registry()
-    assert set(registry) == {"parameters", "peak_flags", "peak_diagnostics",
-                             "peak_origins", "stage_fields", "reader_options",
-                             "instrument_fields", "search_fields", "plans"}
+    assert set(registry) == {"parameters", "peak_flags", "diagnostics",
+                             "peak_origins", "cell_relations", "stage_fields",
+                             "reader_options",
+                             "instrument_fields", "search_fields", "plans",
+                             "result_fields"}
     payload = json.dumps(registry)  # raises on anything unserialisable
     assert len(payload) > 10_000
 
@@ -694,7 +1027,9 @@ def test_the_help_route_serves_the_registry_and_the_manual_s_address():
     client can only build a link if it is also told where the manual lives.
     ``docs_url`` rides beside the arms rather than in one because it is not a
     name anything looks up, and it is served rather than spelled in TypeScript
-    for the reason ``_about`` exists at all.
+    for the reason ``_about`` exists at all.  It is the running version's manual
+    (WP-1986), the tree :func:`test_every_anchor_resolves_in_the_built_manual`
+    checks the anchors against.
     """
     from rietx.gui.server import ROUTES
     from rietx.gui.session import GuiSession
@@ -702,7 +1037,8 @@ def test_the_help_route_serves_the_registry_and_the_manual_s_address():
     assert ("GET", "/api/help") in ROUTES
     served = GuiSession().help()
     assert {k: v for k, v in served.items() if k != "docs_url"} == help_registry()
-    assert served["docs_url"] == _about.DOCS_URL
+    assert served["docs_url"] == _about.docs_base(rx.__version__)
+    assert served["docs_url"].startswith(f"{_about.DOCS_URL}/docs/")
 
 
 # -------------------------------------------------------------------- the prose
@@ -734,7 +1070,7 @@ def test_every_entry_has_a_title_and_a_description():
 
 
 @pytest.mark.xdist_group("manual-build")
-def test_every_anchor_resolves_in_the_built_manual(built_manual):  # noqa: F811
+def test_every_anchor_resolves_in_the_built_manual(built_docs_tree):  # noqa: F811
     """An ``anchor`` is the page and heading the popover links to, so both must exist.
 
     Checked against the **built** HTML rather than the Markdown sources, for
@@ -748,8 +1084,11 @@ def test_every_anchor_resolves_in_the_built_manual(built_manual):  # noqa: F811
     a rendered link needs, so this checks the pair: an id found on some *other*
     page used to pass, and would now send a reader to a page that does not
     carry the heading.
+
+    The manual is the new tree's, `docs/docs/` (WP-1986): the GUI joins an
+    anchor to that tree's versioned base, so its build is the one asked.
     """
-    out, result = built_manual
+    out, result = built_docs_tree
     assert result.returncode == 0, "manual did not build — see test_manual.py"
     ids: dict[str, set[str]] = {}
     for page in out.rglob("*.html"):

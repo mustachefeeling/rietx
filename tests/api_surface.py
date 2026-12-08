@@ -82,6 +82,17 @@ import rietx
 TESTS_DIR = Path(__file__).resolve().parent
 DEFERRED_PATH = TESTS_DIR / "api_surface_deferred.txt"
 
+#: The most names the deferred bucket may hold.  Regenerating the bucket is one
+#: command, so without a ceiling a new public name could be deferred as easily
+#: as documented and the bucket would only grow.  The test fails on growth
+#: alone, so concurrent pull requests that each document a name do not collide
+#: on this line.  Each release cut lowers it to the bucket's size then
+#: (docs/RELEASING.md step 2), which is where the list is read.  Raising it is
+#: a reviewed edit with a reason in its commit (WP-1981, 2026-10-16).
+#: 37 on 2026-10-24: `Phase.parent_cell` (WP-1419, #1108) is a technique field kept out
+#: of `api.md` and deferred like `Phase.rigid_bodies`, until the technique index lands.
+DEFERRED_CEILING = 37
+
 
 # --- what is off the surface, and why -------------------------------------
 #
@@ -113,11 +124,31 @@ EXCLUDED_TYPES: dict[str, str] = {
 
 # Individual names, where the *type* is on the surface but one member is not.
 EXCLUSIONS: dict[str, str] = {
+    "QPATrajectory.phase": (
+        "inherited from Trajectory, whose table in reference/series.md "
+        "describes it, and read the same way on this subclass (WP-1991)."
+    ),
+    "QPATrajectory.atom": (
+        "inherited from Trajectory, whose table in reference/series.md "
+        "describes it, and read the same way on this subclass (WP-1991)."
+    ),
+    "QPATrajectory.pattern_paths": (
+        "inherited from Trajectory, whose table in reference/series.md "
+        "describes it, and read the same way on this subclass (WP-1991)."
+    ),
+    "MagneticTrajectory.phase": (
+        "inherited from Trajectory, whose table in reference/series.md "
+        "describes it, and read the same way on this subclass (WP-1991)."
+    ),
+    "MagneticTrajectory.pattern_paths": (
+        "inherited from Trajectory, whose table in reference/series.md "
+        "describes it, and read the same way on this subclass (WP-1991)."
+    ),
     "GuardFinding.detail": (
         "a rendering fragment, not a fact about the fit (WP-1434): the "
-        "already-formatted clause the BOUND_HIT diagnostic appends to its own "
-        "sentence, written by GuardFinding.at_bound and read at that one "
-        "place. The evidence a caller reads programmatically is "
+        "already-formatted clause the BOUND_HIT or FLOOR_HIT diagnostic "
+        "appends to its own sentence, written by GuardFinding.at_bound and "
+        "GuardFinding.tied_at_bound and read at that one place. The evidence a caller reads programmatically is "
         "Diagnostic.value, which carries the same number, and the sentence a "
         "person reads is Diagnostic.message. Deliberately outside __str__, "
         "which is the pre-v1.0 text byte for byte."
@@ -127,7 +158,7 @@ EXCLUSIONS: dict[str, str] = {
 
 # --- what is documented but not frozen, and why ---------------------------
 #
-# The third tier (WP-1078).  A name Part 1 documents is frozen from the
+# The third tier (WP-1078).  A name the manual documents is frozen from the
 # release that documents it, and for a subsystem still under active
 # development that is the wrong promise: `using/indexing.md` froze the whole
 # indexing surface the day it landed, and WP-1077 then had to change what one
@@ -598,7 +629,7 @@ _DEFERRED_HEADER = """\
 # chapters will.  Under the WP-1003 freeze this bucket is the **provisional**
 # tier: a name here works as it stands but may change in a 1.0.x release, and
 # it leaves this file — frozen — when a chapter documents it
-# (docs/manual/using/compatibility.md).  Generated rather than typed so that a
+# (docs/docs/reference/compatibility.md).  Generated rather than typed so that a
 # NEW public name is not in it, fails the partition, and has to be documented,
 # excluded with a reason, or deliberately deferred by regenerating this file —
 # which shows up as a diff in review.  WP-1067 closes when this file has no
@@ -627,7 +658,7 @@ def _main() -> None:
     print(f"{len(surface)} names on the derived public surface")
     for kind, count in sorted(kinds.items()):
         print(f"  {kind:>9}: {count}")
-    print(f"  deferred: {len(load_deferred())}")
+    print(f"  deferred: {len(load_deferred())} (ceiling {DEFERRED_CEILING})")
     provisional = provisional_names()
     print(f"  provisional by declaration: {len(provisional)}")
     for prefix in sorted(PROVISIONAL_MODULES):

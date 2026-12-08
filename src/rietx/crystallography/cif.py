@@ -5,12 +5,15 @@ from __future__ import annotations
 import math
 import os
 import re
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from pathlib import Path
 
 import gemmi
+import numpy as np
 
 from ..schemas.common import Diagnostic, Parameter
 from ..schemas.structure import (
+    BISO_SEED,
     AnisoU,
     Atom,
     Cell,
@@ -18,9 +21,14 @@ from ..schemas.structure import (
     Structure,
 )
 from . import magcif
-from .adp import U_NAMES, u_equivalent
 from .magnetic.scattering import check_group_is_structure_symmetry
-from .symmetry import OperatorGroup, snap_diagnostics, split_group_label
+from .symmetry import (
+    TWIN_DISTANCE,  # noqa: F401  (re-export; the constant and its audit row live in .symmetry)
+    OperatorGroup,
+    site_orbit,
+    snap_diagnostics,
+    split_group_label,
+)
 
 
 def _strip_su(value: str) -> float:
@@ -45,6 +53,17 @@ def _strip_su(value: str) -> float:
 #: did, because choosing between "the angle is wrong" and "the symbol is wrong"
 #: is the caller's to make.
 CIF_ANGLE_CORRECT_MAX_DEG = 0.1
+
+#: How far, in units of a coordinate's last printed digit, the value a file
+#: rounded can lie from the number it printed (WP-2037).  A coordinate printed
+#: to d decimals is any value within 0.5·10⁻ᵈ of the print, so a snap onto a
+#: special position that moves every coordinate of a site by no more than that
+#: is the file's own rounding: Ca1 of the bundled fluorapatite is printed
+#: ``0.3333333333`` and snaps 3.3e-11 onto 1/3, which is no statement of the
+#: file's and is not reported.  A snap past it still is, whatever its size.
+#: Arithmetic, not a choice: the half is what rounding to the nearest digit
+#: means, ties included.
+CIF_PRINTED_ROUNDING = 0.5
 
 #: the grammar both form-factor lookups parse: an element symbol plus an
 #: optional *trailing* charge (``Cl1-``) — see ``scattering.normalize_species``
@@ -87,14 +106,82 @@ def _correct_symmetry_angles(sg, angles: dict[str, float], path: str,
                 where=[f"phases.0.cell.{name}"],
                 message=(f"{path} stores {name} = {angles[name]}° under space "
                          f"group {sg.xhm()!r}, whose symmetry fixes it at "
-                         f"{target}°; read as {target}° "
-                         f"({delta:+.6g}° corrected)"),
-                suggestion="the deviation is information about the specimen or "
-                           "the refinement that produced this file, not noise: "
-                           "if it is real, the symmetry is lower than the "
-                           "symbol claims and the phase wants the space group "
-                           "that leaves this angle free",
+                         f"{target}°. It was read as {target}° "
+                         f"({delta:+.6g}° corrected)."),
+                suggestion="If the deviation is real, give the phase a space "
+                           "group that leaves this angle free.",
             ))
+    return out
+
+
+def _printed_cell_tokens(source) -> dict[str, Decimal | None]:
+    """The six cell numbers as the block prints them, esd dropped, keyed by
+    cell name (``None`` where the block states none)."""
+    out: dict[str, Decimal | None] = {}
+    for name, tag in (("a", "length_a"), ("b", "length_b"), ("c", "length_c"),
+                      ("alpha", "angle_alpha"), ("beta", "angle_beta"),
+                      ("gamma", "angle_gamma")):
+        raw = source.find_value(f"_cell_{tag}") or source.find_value(f"_cell.{tag}")
+        out[name] = None if raw is None else _printed_decimal(gemmi.cif.as_string(raw))
+    return out
+
+
+def _correct_cell_ties(sg, cell: dict[str, float],
+                       printed: dict[str, Decimal | None], path: str,
+                       diagnostics: list[Diagnostic] | None) -> dict[str, float]:
+    """Read a tied cell parameter as its source where the file's digits allow it.
+
+    The length counterpart of :func:`_correct_symmetry_angles` (WP-2150, issue
+    #1669).  ``ParameterTable`` builds a tied entry (b and c from a on a cubic
+    cell; β and γ from α on rhombohedral axes) from its source and refuses a
+    stored value further from it than ``symmetry.SYMMETRY_LENGTH_RTOL`` (or
+    ``SYMMETRY_ANGLE_TOL_DEG`` for an angle).  A reader has a diagnostics
+    channel, so it may repair what is a report and must leave a contradiction.
+
+    The band is the file's own printing, :data:`CIF_PRINTED_ROUNDING` of the
+    last digit of each of the two numbers, so two numbers that could be
+    roundings of one value are read as one.  Where the table's own tolerance
+    is wider than that, the band is the table's, so no disagreement a reader
+    leaves can build silently.  A value moved by no more than its own printed
+    rounding is the file's rounding and is not reported
+    (:data:`CIF_PRINTED_ROUNDING`'s rule for a coordinate).  A larger move is
+    reported as ``CIF_CELL_TIE_CORRECTED``.  Past the band the value is left
+    as written, so the table refuses it: the symbol and the cell then
+    contradict each other, and which is wrong is the caller's call.
+    """
+    from .symmetry import cell_constraints, cell_tie_tolerance
+
+    out = dict(cell)
+    for name, source in cell_constraints(sg).ties.items():
+        value, target = out[name], out[source]
+        if value == target or not (math.isfinite(value) and math.isfinite(target)):
+            continue
+        mine, theirs = printed.get(name), printed.get(source)
+        own = float(_printed_half(mine)) if mine is not None else 0.0
+        rounding = (own + float(_printed_half(theirs))
+                    if mine is not None and theirs is not None else 0.0)
+        table = cell_tie_tolerance(name) * (abs(target) if name in ("a", "b", "c") else 1.0)
+        delta = value - target
+        if abs(delta) > max(rounding, table):
+            continue                      # a contradiction: the table refuses it
+        out[name] = target
+        if abs(delta) <= own or diagnostics is None:
+            continue                      # the file's own rounding of the value
+        unit = " Å" if name in ("a", "b", "c") else "°"
+        why = ("within the digits the file prints" if abs(delta) <= rounding
+               else "inside the tolerance the parameter table holds a tied "
+                    "value to")
+        diagnostics.append(Diagnostic(
+            level="warning", code="CIF_CELL_TIE_CORRECTED",
+            where=[f"phases.0.cell.{name}"],
+            message=(f"{path} stores {name} = {value}{unit} and {source} = "
+                     f"{target}{unit} under space group {sg.xhm()!r}, whose "
+                     f"symmetry makes {name} equal to {source}. The two agree "
+                     f"{why}, so {name} was read as {target}{unit} "
+                     f"({delta:+.3g}{unit} corrected)."),
+            suggestion=(f"If {name} differs from {source} in the specimen, give "
+                        f"the phase a space group that leaves {name} free."),
+        ))
     return out
 
 
@@ -207,6 +294,550 @@ def _gemmi_or_value_error(call, path: str, what: str):
         ) from exc
 
 
+#: Characters a CIF value takes from a word processor rather than a keyboard:
+#: the typographic quotes, which look like delimiters and are not ones.
+_TYPOGRAPHIC_QUOTES = "\u2018\u2019\u201c\u201d"
+
+
+def _syntax_fault(path: str, message: str) -> str | None:
+    """What is at the place gemmi stopped, in words, or ``None``.
+
+    gemmi reports a syntax error as ``file:line:column(offset): parse error``
+    and nothing else.  On the MAGNDATA mirror (2026-10-06 sweep) every such
+    stop is a malformed file, and nearly all have a cause that can be named
+    from the bytes of that line: a byte that is not UTF-8 (a MacRoman or
+    Latin-1 en dash in a CIF 2.0 file, which must be UTF-8), a typographic
+    quote standing where a CIF quote was meant, a control character, or a
+    quoted string not closed on its line.  Naming it turns "parse error" into
+    the one edit that fixes the file.
+    """
+    m = re.search(r":(\d+):(\d+)\(\d+\): (.*)$", message)
+    if m is None:
+        return None
+    line_no = int(m.group(1))
+    try:
+        lines = Path(path).read_bytes().split(b"\n")
+    except OSError:
+        return None
+    if not 0 < line_no <= len(lines):
+        return None
+    raw = lines[line_no - 1].rstrip(b"\r")
+    where = f"line {line_no}"
+    try:
+        line = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        byte = raw[exc.start]
+        return (f"{where}, column {exc.start + 1}: byte 0x{byte:02X} is not "
+                f"UTF-8 (a CIF 2.0 file must be UTF-8, and a CIF 1.1 file "
+                f"ASCII; 0x{byte:02X} is typically a character saved in a "
+                f"legacy encoding such as MacRoman or Latin-1, an en dash or "
+                f"an accented letter). Re-save the file as UTF-8, or replace "
+                f"the character")
+    quotes = [c for c in line if c in _TYPOGRAPHIC_QUOTES]
+    if quotes:
+        return (f"{where}: the value uses typographic quotes "
+                f"({' '.join(f'U+{ord(c):04X}' for c in sorted(set(quotes)))}), "
+                f"which CIF does not read as delimiters. Replace them with "
+                f"plain ' or \" quotes")
+    control = [c for c in line if ord(c) < 32 and c != "\t"]
+    if control:
+        return (f"{where}: the line holds a control character "
+                f"({' '.join(f'U+{ord(c):04X}' for c in sorted(set(control)))}), "
+                f"which no CIF value may contain. Delete it")
+    if "unterminated" in m.group(3):
+        return (f"{where}: a quoted value is not closed on this line. A CIF "
+                f"quoted string ends at a matching quote followed by "
+                f"whitespace on the same line; a value that runs over lines "
+                f"goes in a ;-delimited text field")
+    words = line.split()
+    if (len(words) >= 3 and words[0].startswith("_")
+            and words[1][:1] not in ("'", '"', "[", "{")):
+        return (f"{where}: the value of {words[0]} holds whitespace and is not "
+                f"quoted. Quote it so it reads as one "
+                f"value")
+    if (words and not words[0].startswith(("_", "#", "'", '"', ";"))
+            and words[0].lower() not in ("loop_", "global_")
+            and not words[0].lower().startswith(("data_", "save_"))
+            and re.fullmatch(r"[A-Za-z][\w.\-]*_[\w.\-]+", words[0])):
+        return (f"{where}: {words[0]!r} stands where a tag is expected, and a "
+                f"CIF tag starts with '_' — it looks like a tag that lost its "
+                f"underscore")
+    if any(ord(c) > 127 for c in line):
+        return (f"{where}: the line holds a non-ASCII character outside a "
+                f"quoted string; quote the value (CIF 2.0, UTF-8) or replace "
+                f"the character")
+    return None
+
+
+def _number_fault(path: str, block, tags, label: str | None = None) -> None:
+    """Raise naming a numeric item gemmi read as NaN, which is a malformed number.
+
+    gemmi returns NaN for a number it cannot parse (``5.12(3`` with the
+    parenthesis unclosed, ``8.6l(2)`` with a letter for a digit), and the NaN
+    then reached the schema as "value nan lies outside bounds" with no file,
+    tag or value in the message.  Called only once a NaN has been found.
+
+    A CIF null is refused the same way, by tag and site (issue #913, item 1).
+    ``?`` means the value is unknown and ``.`` that it is inapplicable; neither
+    is zero, and gemmi reads both as NaN for a coordinate.  The occupancy is the
+    one exception: its null reads by the core dictionary's default, which is
+    the caller's business (:func:`structure_from_cif`), so it is skipped here.
+    """
+    for tag in tags:
+        values = ([block.find_value(tag)] if label is None else
+                  [row[1] for row in block.find("_atom_site_", ["label",
+                                                                tag[11:]])
+                   if row.str(0) == label])
+        for value in values:
+            if value is None:
+                continue
+            if value in ("?", "."):
+                if tag == "_atom_site_occupancy":
+                    continue
+                where = "" if label is None else f" for site {label!r}"
+                meaning = "unknown" if value == "?" else "inapplicable"
+                raise ValueError(
+                    f"{path}: {tag}{where} is {value!r}, which CIF reads as "
+                    f"{meaning}, not as a number, and this reader has no value "
+                    f"to put in its place. State the number; a file from a "
+                    f"source that writes 0 as '.' needs that repair before it "
+                    f"is read")
+            if math.isnan(gemmi.cif.as_number(value)):
+                where = "" if label is None else f" for site {label!r}"
+                raise ValueError(
+                    f"{path}: {tag}{where} is {value!r}, which is not a CIF "
+                    f"number (digits, an optional exponent and an optional "
+                    f"standard uncertainty in parentheses, as in '5.4307(2)')")
+
+
+def _closed_operations(triplets) -> tuple[np.ndarray, np.ndarray] | None:
+    """The listed operations as integer arrays, or ``None`` where they are no group.
+
+    Rotations and translations are taken in gemmi's units of 1/``Op.DEN``,
+    translations modulo one cell, so the closure test is exact: every product
+    of two listed operations must be listed.  A list gemmi cannot parse is
+    ``None`` too, since there is then nothing to compare.
+    """
+    try:
+        ops = [gemmi.Op(str(t)).wrap() for t in triplets]
+    except (RuntimeError, ValueError):
+        return None
+    den = gemmi.Op.DEN
+    rot = np.array([op.rot for op in ops], dtype=np.int64)
+    tran = np.array([op.tran for op in ops], dtype=np.int64) % den
+    listed = {r.tobytes() + t.tobytes() for r, t in zip(rot, tran)}
+    rr = np.einsum("aij,bjk->abik", rot, rot) // den
+    tt = (np.einsum("aij,bj->abi", rot, tran) // den + tran[:, None, :]) % den
+    for r, t in zip(rr.reshape(-1, 3, 3), tt.reshape(-1, 3)):
+        if r.tobytes() + t.tobytes() not in listed:
+            return None
+    return rot // den, tran / den
+
+
+def _refuse_operators_against_symbol(path: str, block, hm: str, triplets) -> None:
+    """Refuse a file whose operator loop is a different group from its H-M symbol.
+
+    Issue #913, item (3), ruled "minimum" by the maintainer on 2026-11-02.
+    gemmi takes the loop's group where the loop is a tabulated setting and the
+    symbol otherwise, so a loop that lost a centring (C2/m written over the
+    four operations of P2/m) or a generator (P6₁ under ``P 61 2 2``) built the
+    smaller group, half the atoms, with nothing said.  Here the group the loop
+    generates is identified by type (spglib, any setting or origin) and
+    compared with the symbol's type, and its pure translations (the centring)
+    are counted against those of the symbol's tabulated setting.  The same type
+    with the same number of centring translations is a choice of setting or
+    origin and passes, as before.  A different type is a contradiction the
+    reader cannot settle, and so is the same type with another centring: a
+    non-standard centred setting of a primitive type (``B 1 21 1``, ``C -1``,
+    ``I -1``) whose loop lost its centring is still type 4 or 2, but has half
+    the operations.  Either way the reader names both groups and stops.  The
+    two settings of an R group are exempt from the count, since a loop on
+    rhombohedral axes (1 translation) under a bare ``R`` symbol (hexagonal
+    axes, 3) is the same group.  No keyword overrides it.
+
+    A loop that is no group is left alone (the symbol is read, as before), as
+    is a symbol gemmi cannot name: the declined part of the ruling.
+    """
+    symbol = gemmi.find_spacegroup_by_name(hm.strip().strip("'\""))
+    arrays = _closed_operations(triplets)
+    if symbol is None or arrays is None:
+        return
+    import spglib
+
+    # spglib says "no match" as None or as SpglibError depending on a
+    # process-wide flag (magnetic.operators.identification says why)
+    try:
+        found = spglib.get_spacegroup_type_from_symmetry(
+            np.ascontiguousarray(arrays[0], dtype="intc"), arrays[1])
+    except spglib.error.SpglibError:
+        found = None
+    if found is None:
+        return
+    centring = len(symbol.operations().cen_ops)
+    translations = int(np.all(arrays[0] == np.eye(3, dtype=np.int64), axis=(1, 2)).sum())
+    if int(found.number) == symbol.number and (
+            translations == centring or symbol.hm.startswith("R")):
+        return
+    generated = gemmi.find_spacegroup_by_number(int(found.number))
+    tag = next((t for t in ("_space_group_symop_operation_xyz",
+                            "_symmetry_equiv_pos_as_xyz")
+                if block.find_values(t)), "operator")
+    lattice = ("" if int(found.number) != symbol.number else
+               f" with {translations} pure translation"
+               f"{'s' if translations != 1 else ''} a cell against the symbol's "
+               f"{centring}")
+    # the loop lists x,y,z alone (one operation) under a symbol that is not
+    # P 1: two shapes write it, and each has its own remedy (maintainer's
+    # ruling, 2026-11-18).  A centred P1 loop has type 1 too, but "write 'P 1'"
+    # would drop its centred copies, so it keeps the short remedy
+    remedy = ("correct the symbol or the loop" if len(triplets) != 1 else
+              "if the listed atoms are the whole cell, write 'P 1' as the "
+              "symbol or drop the symbol; if they are only the asymmetric "
+              "unit, the loop was dropped: delete the loop and the structure "
+              "is built from the symbol")
+    raise ValueError(
+        f"{path}: the H-M symbol {hm.strip()!r} names {symbol.hm} (No. "
+        f"{symbol.number}, {len(symbol.operations())} operations a cell), and "
+        f"the {tag} loop's {len(triplets)} operations generate a group of type "
+        f"{generated.hm} (No. {generated.number}){lattice}: a different group, "
+        f"not another setting or origin of the same one. One of the two "
+        f"statements is wrong and the file does not say which, so it is not "
+        f"read; {remedy}")
+
+
+#: Two occupancies agree, and two sites fill a position without overfilling it,
+#: to within this (absolute).  Occupancies are quoted to two or three decimals
+#: with su up to a few 1e-3, so two refined values summing to 1.004
+#: (0.523(1) + 0.481(1)) are a quoted split, not an overfill; 0.01 is the sum
+#: of two roundings to the second decimal, the coarsest a file prints.
+OCCUPANCY_TOLERANCE = 0.01
+
+#: Two statements of one site agree on their displacement to within this
+#: (U, Å²).  U is printed to four decimals, so two copies of one value differ
+#: by at most 1e-4; twice that leaves margin for a conversion through B.
+#: Isotropic B is held to the same bar through B = 8π²U.
+DUPLICATE_U_TOLERANCE = 2e-4
+
+
+def _cartesian_gap(cell, d) -> float:
+    """|d| in Å for a fractional difference, taken to the nearest lattice image."""
+    d = np.asarray(d, dtype=np.float64)
+    d = d - np.round(d)
+    return float(np.linalg.norm(np.asarray(cell.orthogonalize(gemmi.Fractional(*d)).tolist())))
+
+
+def _merge_twins(path: str, sg, cell, atoms, diagnostics) -> list:
+    """A site within :data:`TWIN_COORD_TOL` of a special position, put on it where the gate says.
+
+    ``site_orbit`` snaps a site within ``SITE_TOL`` (1e-4, fractional) of a
+    special position.  A file stating the 6h site (x, 2x, ¼) of P6₃/mmc as
+    (0.828, 0.657, ¼) is 1e-3 off it, so every image counts as a distinct atom
+    0.005 Å from its twin and the site scatters as two atoms per position.
+    Where the special position is within :data:`TWIN_COORD_TOL` of every
+    coordinate (fractional) and the occupancy summed over the atoms at that
+    position, each × (images before / images after), is above 1
+    (:func:`.twins.applied_twin_merges`, the one gate at every boundary), the
+    unmerged model puts more than one atom at one place: the site is taken at
+    the special position its orbit collapses to, and ``CIF_SITE_TWINS_MERGED``
+    says so, with the site's atoms per cell before and after.  At most 1 the
+    stated numbers read both as one atom off its position and as a split pair
+    of part-atoms (#1088); the site is kept as stated and ``SITE_TWINS_KEPT``
+    gives both readings.  A split site, whose images stay apart, is untouched.
+
+    The rule is :func:`.symmetry.site_twin_merge`'s, which
+    :func:`.twins.merge_site_twins` applies at every other boundary that builds
+    or changes a structure (issue #1007, reported there as
+    ``SITE_TWINS_MERGED``); this reader says the move on its own channel and
+    leaves nothing for them to move.  The orbit
+    and its collapse are those of International Tables for Crystallography
+    vol. A (Wyckoff positions), with the tolerance-based site-symmetry search
+    of Grosse-Kunstleve & Adams (2002), Acta Cryst. A58, 60.
+    """
+    from .twins import _content_change, _kept_message, applied_twin_merges
+
+    xyzs = [np.array([a.x.value, a.y.value, a.z.value]) for a in atoms]
+    applied, kept = applied_twin_merges(sg, cell, xyzs,
+                                        [a.occ.value for a in atoms])
+    out = []
+    for j, atom in enumerate(atoms):
+        xyz = xyzs[j]
+        if j in kept and diagnostics is not None:
+            merge = kept[j]
+            message, suggestion = _kept_message(
+                atom, None, path, xyz, merge,
+                [float(v) for v in merge.position])
+            diagnostics.append(Diagnostic(
+                level="warning", code="SITE_TWINS_KEPT", where=[atom.label],
+                value=merge.gap, message=message, suggestion=suggestion))
+        merge = applied.get(j)
+        if merge is None:
+            out.append(atom)
+            continue
+        gap = merge.gap
+        snapped = [float(v) for v in merge.position % 1.0]
+        out.append(atom.model_copy(update={
+            n: getattr(atom, n).model_copy(update={"value": v})
+            for n, v in zip("xyz", snapped)}))
+        if diagnostics is not None:
+            content = _content_change(atom.occ.value, merge)
+            diagnostics.append(Diagnostic(
+                level="warning", code="CIF_SITE_TWINS_MERGED",
+                where=[atom.label], value=gap,
+                message=(
+                    f"{path}: site {atom.label!r} at "
+                    f"{[round(float(v), 6) for v in xyz]} puts {merge.before} "
+                    f"positions in the cell in pairs {gap:.2g} Å apart. It was "
+                    f"read on the special position "
+                    f"{[round(v, 6) for v in snapped]} "
+                    f"({merge.after} positions), with its occupancy unchanged. "
+                    f"{content}"),
+                suggestion="Check the coordinates against the source."))
+    return out
+
+
+def _sites_listed_twice(sg, cell, atoms) -> list[tuple[int, int]]:
+    """``(i, j)``: site j within :data:`TWIN_DISTANCE` of an image of site i, overfilling it.
+
+    Same species, occupancies summing above 1 by more than
+    :data:`OCCUPANCY_TOLERANCE`: one orbit listed twice, which the forward
+    model would count twice.  Site j is on the orbit of site i when some
+    operation of the space group (International Tables vol. A; Grosse-Kunstleve
+    & Adams 2002, Acta Cryst. A58, 60) carries i within :data:`TWIN_DISTANCE`
+    of j.
+    """
+    ops = [(np.asarray(op.rot, dtype=np.float64) / gemmi.Op.DEN,
+            np.asarray(op.tran, dtype=np.float64) / gemmi.Op.DEN)
+           for op in sg.operations()]
+    pairs = []
+    for j, b in enumerate(atoms):
+        xb = np.array([b.x.value, b.y.value, b.z.value])
+        for i in range(j):
+            a = atoms[i]
+            if a.species != b.species or a.occ.value + b.occ.value <= 1.0 + OCCUPANCY_TOLERANCE:
+                continue
+            xa = np.array([a.x.value, a.y.value, a.z.value])
+            if any(_cartesian_gap(cell, rot @ xa + tran - xb) <= TWIN_DISTANCE
+                   for rot, tran in ops):
+                pairs.append((i, j))
+    return pairs
+
+
+def _distinguishing_field(a, b) -> str | None:
+    """The first thing, besides occupancy, that tells site ``a`` from site ``b``, or ``None``.
+
+    Displacement to :data:`DUPLICATE_U_TOLERANCE`, the disorder assembly and
+    group exactly: a copy that differs in any of them says something the
+    site it repeats does not, so dropping it would discard a statement.
+    """
+    if abs(a.biso.value - b.biso.value) > 8.0 * math.pi ** 2 * DUPLICATE_U_TOLERANCE:
+        return f"isotropic B ({a.biso.value:.4g} and {b.biso.value:.4g} Å^2)"
+    if (a.aniso is None) != (b.aniso is None) or (
+            a.aniso is not None and any(
+                abs(u - v) > DUPLICATE_U_TOLERANCE
+                for u, v in zip(a.aniso.values(), b.aniso.values()))):
+        return "anisotropic displacement"
+    if a.disorder_assembly != b.disorder_assembly or a.disorder_group != b.disorder_group:
+        return (f"disorder assembly or group "
+                f"({(a.disorder_assembly, a.disorder_group)} and "
+                f"{(b.disorder_assembly, b.disorder_group)})")
+    return None
+
+
+def _drop_listed_twice(path, cell, atoms, twice, moment_labels, diagnostics,
+                       moments=None, group=None, repeats=None) -> set[int]:
+    """Indices of sites that repeat another site's orbit, and are dropped.
+
+    A copy is dropped only where nothing distinguishes it: the same occupancy,
+    displacement (isotropic B, and U^ij where read, to
+    :data:`DUPLICATE_U_TOLERANCE`) and disorder assembly and group, and, where either site carries a moment, the copy's moment equal to the
+    image of the other's under the magnetic operation relating them (to
+    :data:`~.magcif.MOMENT_FORM_AGREEMENT_MU_B`).  Anything else is refused by
+    name: choosing between two statements of one position is not a reader's
+    call.  ``moments`` is ``None`` on the first pass, which settles the pairs
+    no moment touches; the second runs once the moments are read.  ``repeats``,
+    where given, collects ``{dropped label: label of the site it repeats}``, so
+    a diagnostic naming a site that is then dropped can be pointed at the
+    survivor.
+    """
+    dropped: set[int] = set()
+    kept_as: dict[int, int] = {}
+    for i, j in twice:
+        a, b = atoms[i], atoms[j]
+        has_moment = a.label in moment_labels or b.label in moment_labels
+        if has_moment != (moments is not None):
+            continue
+        what = (f"{path}: site {b.label!r} lies within {TWIN_DISTANCE} Å of an "
+                f"image of site {a.label!r}")
+        if abs(a.occ.value - b.occ.value) > OCCUPANCY_TOLERANCE:
+            raise ValueError(
+                f"{what}, with occupancies {a.occ.value:g} and "
+                f"{b.occ.value:g}; together they overfill one position, and "
+                f"which statement the file means cannot be read off it")
+        differs = _distinguishing_field(a, b)
+        if differs is not None:
+            raise ValueError(
+                f"{what}, but they differ in {differs}; the copy would be "
+                f"dropped with that statement, and which one the file means "
+                f"cannot be read off it")
+        if has_moment:
+            mi, mj = moments.get(a.label), moments.get(b.label)
+            xa = np.array([a.x.value, a.y.value, a.z.value])
+            xb = np.array([b.x.value, b.y.value, b.z.value])
+            agree = False
+            if mi is not None and mj is not None:
+                for op in group.all_operations():
+                    if _cartesian_gap(cell, np.asarray(op.act_on_site(xa),
+                                                       dtype=np.float64) - xb
+                                      ) > TWIN_DISTANCE:
+                        continue
+                    image = op.moment_matrix() @ np.asarray(mi[0].values())
+                    agree = bool(np.all(np.abs(image - np.asarray(
+                        mj[0].values())) <= magcif.MOMENT_FORM_AGREEMENT_MU_B))
+                    break
+            if not agree:
+                raise magcif.MagCifError(
+                    f"{what}, and its moment is not that image's moment: one "
+                    f"position carries two moments, a supercell this file "
+                    f"does not state")
+        dropped.add(j)
+        kept_as[j] = i
+        if repeats is not None:
+            repeats[b.label] = a.label
+        while i in kept_as:     # the site it repeats was itself a repeat
+            i = kept_as[i]
+        if diagnostics is not None:
+            diagnostics.append(Diagnostic(
+                level="warning", code="CIF_SITE_LISTED_TWICE",
+                where=[atoms[i].label],
+                message=(f"{what}, with the same occupancy"
+                         f"{' and the image moment' if has_moment else ''}. "
+                         f"The file lists that orbit twice, so {b.label!r} "
+                         f"was dropped."),
+                suggestion=("Keep the file if the two labels are one site. "
+                            "Otherwise check their coordinates against the "
+                            "source.")))
+    return dropped
+
+
+def _locate(diagnostics, atoms, codes, *, start=0, repeats=None) -> None:
+    """Rewrite the site labels the reader's own diagnostics carry in ``where`` as final paths.
+
+    A site is dropped or merged after earlier diagnostics were written, so an
+    index taken at the time names a neighbour afterwards.  Those diagnostics
+    carry the label while sites change, and this turns it into
+    ``phases.0.atoms.<index>`` once the list is final.  Only
+    ``diagnostics[start:]`` is rewritten: rows a caller's list held on entry
+    already carry final paths from an earlier read.  A label that was dropped
+    resolves, through ``repeats``, to the site it repeats.
+    """
+    index = {a.label: k for k, a in enumerate(atoms)}
+    repeats = repeats or {}
+
+    def final(label):
+        while label not in index and label in repeats:
+            label = repeats[label]
+        return index.get(label)
+
+    for n in range(start, len(diagnostics)):
+        d = diagnostics[n]
+        if d.code in codes:
+            diagnostics[n] = d.model_copy(update={"where": [
+                f"phases.0.atoms.{k}" for k in map(final, d.where)
+                if k is not None]})
+
+
+#: The tag prefixes of the one category a data block may carry and still state
+#: nothing a structure is read from.  ``cif_core.dic`` 3.3.0 files AUDIT and
+#: its children (AUDIT_AUTHOR, AUDIT_CONFORM, AUDIT_LINK, ...) under
+#: PUBLICATION: "details about the creation and subsequent updating of the
+#: data block", never a cell, a site or a symmetry operation.  Both spellings,
+#: since CIF tags are case-blind and DDLm writes the dot.
+_AUDIT_PREFIXES = ("_audit_", "_audit.")
+
+#: The items whose presence makes a block one with atom sites, in both
+#: spellings: what gemmi's small-structure reader builds a site from.
+_SITE_TAGS = ("_atom_site_label", "_atom_site.label",
+              "_atom_site_fract_x", "_atom_site.fract_x")
+
+
+def _block_tags(block) -> list[str]:
+    """Every tag a block states, pairs and loop columns, in file order; a save
+    frame counts as a statement, under its name."""
+    tags: list[str] = []
+    for item in block:
+        if item.pair is not None:
+            tags.append(item.pair[0])
+        elif item.loop is not None:
+            tags.extend(item.loop.tags)
+        elif item.frame is not None:
+            tags.append(f"save_{item.frame.name}")
+    return tags
+
+
+def _block_name(block) -> str:
+    return f"data_{block.name.strip()}"
+
+
+def _structure_block(doc, path: str, diagnostics: list[Diagnostic] | None):
+    """The data block :func:`structure_from_cif` reads, or a refusal naming why
+    none can be chosen.
+
+    One block is that block.  Of several, one holding atom sites is read where
+    **every other block states nothing**: no tag at all, or only the AUDIT
+    category's (:data:`_AUDIT_PREFIXES`), which records how the file was made
+    and carries no structure: an empty ``data_global`` ahead of the
+    structure, as issue #1063 (item 1) reports of FullProf's magnetic CIF.
+    ``CIF_EMPTY_BLOCK_SKIPPED`` (info) names each block passed over.  Two
+    blocks with atom sites, or one beside a block that states anything else
+    (a pdCIF's pattern, a journal's publication block), are refused, naming
+    the blocks and saying what each states, because choosing among them is
+    not something this reader does yet.  No block at all keeps gemmi's own
+    refusal, which is the right one for an empty or truncated file.
+    """
+    if len(doc) <= 1:
+        return _gemmi_or_value_error(
+            doc.sole_block, path, "could not be read as a small-molecule CIF")
+    tags = [_block_tags(block) for block in doc]
+    with_sites = [k for k, own in enumerate(tags)
+                  if any(t.lower() in _SITE_TAGS for t in own)]
+    stating = [k for k, own in enumerate(tags)
+               if k not in with_sites
+               and not all(t.lower().startswith(_AUDIT_PREFIXES) for t in own)]
+    names = [_block_name(block) for block in doc]
+    if len(with_sites) == 1 and not stating:
+        (chosen,) = with_sites
+        skipped = [f"{names[k]} ({'only ' + ', '.join(tags[k]) if tags[k] else 'no tags'})"
+                   for k in range(len(doc)) if k != chosen]
+        if diagnostics is not None:
+            diagnostics.append(Diagnostic(
+                level="info", code="CIF_EMPTY_BLOCK_SKIPPED", where=["phases.0"],
+                message=(f"{path} holds {len(doc)} data blocks; the structure "
+                         f"was read from {names[chosen]}, the only one with "
+                         f"atom sites. Skipped, as stating nothing a structure "
+                         f"is read from: {'; '.join(skipped)}.")))
+        return doc[chosen]
+    if len(with_sites) > 1:
+        raise ValueError(
+            f"{path}: could not be read as a small-molecule CIF: single data "
+            f"block expected, got {len(doc)}, and {len(with_sites)} of them "
+            f"hold atom sites ({', '.join(names[k] for k in with_sites)}). "
+            f"This reader reads one structure, and choosing a block is not yet "
+            f"supported: write each structure to a file of its own.")
+    shown = "; ".join(
+        f"{names[k]} states {', '.join(tags[k][:3])}"
+        + (f" and {len(tags[k]) - 3} more" if len(tags[k]) > 3 else "")
+        for k in stating[:3])
+    where = (f"the atom sites are in {names[with_sites[0]]}, and"
+             if with_sites else "no block holds atom sites, and")
+    raise ValueError(
+        f"{path}: could not be read as a small-molecule CIF: single data block "
+        f"expected, got {len(doc)}: {where} {len(stating)} other block"
+        f"{'s' if len(stating) != 1 else ''} state{'' if len(stating) != 1 else 's'} "
+        f"more than _audit_ items ({shown}). Only a block with no tags or "
+        f"only _audit_ tags is skipped, and choosing a block is not yet "
+        f"supported: write the structure to a file of its own.")
+
+
 def _magnetic_content(text: str) -> bool:
     """Whether a CIF's text states a magnetic construct of any kind.
 
@@ -217,6 +848,7 @@ def _magnetic_content(text: str) -> bool:
     structure this reader has always returned and which is WP-1319's to fence,
     not this rung's.
     """
+    text = magcif._without_text_fields(text)   # prose is not a tag (review of #1284)
     if re.search(r"(?m)^\s*_atom_site_moment[._]", text):
         return True
     if re.search(r"(?m)^\s*_space_group_(?:symop_)?magn[._]", text):
@@ -230,11 +862,23 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
                        moment_g: dict[str, float] | None = None,
                        nuclear_group: str = "auto",
                        diagnostics: list[Diagnostic] | None = None) -> Structure:
-    """Read the first data block of a CIF into a single-phase :class:`Structure`.
+    """Read the structure block of a CIF into a single-phase :class:`Structure`.
+
+    The block is the file's only one, or the one holding atom sites where
+    every other block states nothing (no tags, or only ``_audit_`` ones), which
+    ``CIF_EMPTY_BLOCK_SKIPPED`` reports; any other file of several blocks is
+    refused naming them (:func:`_structure_block`).  A file using the pre-2016
+    draft magnetic tags is refused by name
+    (:func:`~rietx.crystallography.magcif.refuse_draft_tags`).
 
     Uses gemmi's small-molecule reader, which resolves the space group from
     the recorded H-M (or Hall) symbol and carries fractional coordinates,
-    occupancies, and isotropic/equivalent displacement parameters.
+    occupancies, and isotropic/equivalent displacement parameters.  Where the
+    file states both an H-M symbol and an operator loop, and the loop is a
+    group of another type than the symbol's (a lost centring, a lost
+    generator), the file is refused naming both groups (issue #913); another
+    setting or origin of the symbol's group reads in the loop's setting, as
+    before.  A coordinate written ``.`` or ``?`` is refused by site and tag.
 
     ``aniso=True`` keeps ``_atom_site_aniso_U_ij`` as an
     :class:`~rietx.schemas.structure.AnisoU` block on each site that has
@@ -242,7 +886,8 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     the schema field is: reading a file must not silently change which
     parameters a refinement plan will free.  Sites without an aniso loop keep
     their isotropic value either way, so a mixed file yields a mixed
-    structure.
+    structure.  Without it, ``diagnostics=`` receives one ``CIF_ANISO_COLLAPSED``
+    (info) counting the sites whose U_ij were read as U_eq.
 
     Species are passed through :func:`normalize_cif_species`, so the two wild
     type-symbol forms (``"O1"``, ``"O-2"``) arrive refinable instead of
@@ -265,7 +910,9 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     metadata.  The nuclear space group's type comes from
     ``_parent_space_group.name_H-M_alt``, because a magCIF has no ordinary
     ``_space_group_name_H-M_alt`` at all and gemmi therefore resolves no space
-    group for one; its setting is checked against the file's own operators
+    group for one (FullProf's undefined ``_parent_space_group.name_H-M`` is
+    read where ``_alt`` is absent, and named:
+    :func:`~rietx.crystallography.magcif.parent_space_group`); its setting is checked against the file's own operators
     (:func:`~rietx.crystallography.magcif.resolve_nuclear_symmetry`).  Two magnetic constructs are **refused by name** rather than
     half-read: a modulated structure (any ``_atom_site_moment_Fourier`` or
     special-function loop) and a structure stated in a *supercell* of its
@@ -304,12 +951,40 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         raise ValueError(
             f"nuclear_group={nuclear_group!r}: expected one of "
             f"{', '.join(map(repr, magcif.NUCLEAR_GROUP_CHOICES))}")
+    try:
+        doc = _gemmi_or_value_error(
+            lambda: gemmi.cif.read(path), path,
+            "could not be read as a small-molecule CIF")
+    except ValueError as exc:
+        fault = _syntax_fault(path, str(exc))
+        if fault is None:
+            raise
+        raise ValueError(f"{exc}. {fault}") from exc
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    # before the atom-site test: a file written wholly in the draft's tags has
+    # no atom sites under the dictionary's names, and "no atom sites found"
+    # would name the wrong cause (issue #1063, item 3)
+    magcif.refuse_draft_tags(text, path)
+    source = _structure_block(doc, path, diagnostics)
     small = _gemmi_or_value_error(
-        lambda: gemmi.read_small_structure(path), path,
+        lambda: gemmi.make_small_structure_from_block(source), path,
         "could not be read as a small-molecule CIF")
     if not small.sites:
         raise ValueError(f"no atom sites found in {path}")
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    cell_values = (small.cell.a, small.cell.b, small.cell.c,
+                   small.cell.alpha, small.cell.beta, small.cell.gamma)
+    if any(math.isnan(v) for v in cell_values):
+        _number_fault(path, source,
+                      [f"_cell_{n}" for n in ("length_a", "length_b",
+                                              "length_c", "angle_alpha",
+                                              "angle_beta", "angle_gamma")])
+    for site in small.sites:
+        if any(math.isnan(v) for v in (site.fract.x, site.fract.y,
+                                       site.fract.z, site.occ)):
+            _number_fault(path, source,
+                          ["_atom_site_fract_x", "_atom_site_fract_y",
+                           "_atom_site_fract_z", "_atom_site_occupancy"],
+                          label=site.label)
 
     # The magnetic arm's two refusals run **before** anything is built and
     # whether or not the file also states an ordinary space group: a magCIF
@@ -319,9 +994,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     block = None
     magnetic_symmetry = None
     if _magnetic_content(text):
-        block = _gemmi_or_value_error(
-            lambda: gemmi.cif.read(path).sole_block(), path,
-            "states a magnetic construct and has no single data block")
+        block = source
         magcif.refuse_modulation(text, path)
         magcif.refuse_a_magnetic_supercell(block, text, path)
         magnetic_symmetry = magcif.read_magnetic_symmetry(
@@ -330,6 +1003,10 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     listed = None
     if split_group_label(small.spacegroup_hm or "") is not None and small.symops:
         listed = [str(op) for op in small.symops]
+    elif block is None and small.symops and (small.spacegroup_hm or "").strip():
+        # a magCIF's nuclear group is magcif.resolve_nuclear_symmetry's to check
+        _refuse_operators_against_symbol(path, source, small.spacegroup_hm,
+                                         [str(op) for op in small.symops])
     sg = (OperatorGroup(label=small.spacegroup_hm.strip(), xyz=tuple(listed))
           if listed else small.spacegroup)
     if sg is None:
@@ -340,19 +1017,18 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         # list cannot supply it: a type-III group is an index-2 subgroup of the
         # parent, so the nuclear symmetry is strictly higher than the
         # operators state.
-        doc_block = block if block is not None else _gemmi_or_value_error(
-            lambda: gemmi.cif.read(path).sole_block(), path,
-            "has no single data block to read a space group from")
-        hm = (doc_block.find_value("_symmetry_space_group_name_H-M")
-              or doc_block.find_value("_space_group_name_H-M_alt")
-              or (magcif.parent_space_group(doc_block) if block is not None
-                  else None))
+        hm = (source.find_value("_symmetry_space_group_name_H-M")
+              or source.find_value("_space_group_name_H-M_alt")
+              or (magcif.parent_space_group(source, path,
+                                            diagnostics=diagnostics)
+                  if block is not None else None))
         if hm is None and block is not None:
             raise magcif.MagCifError(
                 f"{path} states a magnetic structure and no space group this "
                 f"reader can resolve: neither an ordinary "
                 f"_space_group_name_H-M_alt nor the magCIF "
-                f"_parent_space_group.name_H-M_alt. The magnetic operator list "
+                f"_parent_space_group.name_H-M_alt (or its undefined spelling "
+                f"{magcif.PARENT_HM_UNDEFINED}). The magnetic operator list "
                 f"alone cannot supply it — a type-III magnetic group is an "
                 f"index-2 subgroup of the parent, so the nuclear symmetry is "
                 f"strictly *higher* than the operators state, and a phase "
@@ -387,30 +1063,44 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     rewrites: dict[str, tuple[str, str, list[str]]] = {}
     # CIF tags are case-insensitive, so the gate that spares an ordered file its
     # second parse is too
-    disorder = (_disorder_columns(path, small.name)
+    disorder = (_disorder_columns(source)
                 if re.search(r"(?i)_atom_site_disorder", text) else {})
-    for j, site in enumerate(small.sites):
+    site_statements = _site_statements(source)
+    # the writer chooses its U against this very arithmetic (io/cif/blocks)
+    from ..io.cif.blocks import b_from_u
+
+    collapsed: list[str] = []
+    for site in small.sites:
         has_aniso = site.aniso.nonzero()
+        if has_aniso and not aniso:
+            collapsed.append(site.label)
         u_iso = site.u_iso
-        if not u_iso:
+        said = site_statements.get(site.label, {})
+        # a displacement parameter the file states is the file's, zero included:
+        # `0.000(75)` is a number at the floor, not an absent column
+        if not u_iso and not said.get("iso"):
             # U_eq from the trace is an approximation (the exact form weights
             # by the metric — adp.u_equivalent); it only feeds the isotropic
             # fallback, where the tensor is being discarded anyway
             u_eq = (site.aniso.u11 + site.aniso.u22 + site.aniso.u33) / 3.0
-            u_iso = u_eq if u_eq > 0 else 0.5 / (8.0 * math.pi ** 2)
-        b_iso = u_iso * 8.0 * math.pi ** 2
+            u_iso = u_eq if u_eq > 0 else BISO_SEED / (8.0 * math.pi ** 2)
+        b_iso = b_from_u(u_iso)
         raw = site.type_symbol or site.element.name
         species, note = normalize_cif_species(raw)
         if note is not None:
-            rewrites.setdefault(raw, (species, note, []))[2].append(
-                f"phases.0.atoms.{j}.species")
+            rewrites.setdefault(raw, (species, note, []))[2].append(site.label)
         atoms.append(Atom(
             label=site.label,
             species=species,
             x=Parameter(value=site.fract.x),
             y=Parameter(value=site.fract.y),
             z=Parameter(value=site.fract.z),
-            occ=Parameter(value=site.occ if site.occ else 1.0, min=0.0, max=1.5),
+            # an occupancy the file leaves out, or writes as a null ('?' or
+            # '.'), reads as 1.0: the default `_enumeration_default 1.0` of
+            # `_atom_site_occupancy` in the IUCr core dictionary 2.4.5 (DDL1).
+            # The DDLm core 3.3.0 vendored in tests/data states none (#913)
+            occ=Parameter(value=(site.occ if site.occ or said.get("occ")
+                                 else 1.0), min=0.0),
             biso=Parameter(value=b_iso, unit="A^2"),
             aniso=(AnisoU.from_values([site.aniso.u11, site.aniso.u22, site.aniso.u33,
                                        site.aniso.u12, site.aniso.u13, site.aniso.u23])
@@ -419,28 +1109,50 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
             disorder_group=disorder.get(site.label, (None, None))[1],
         ))
 
+    first_own = len(diagnostics) if diagnostics is not None else 0
+    repeats: dict[str, str] = {}
+    # the file's own statement first: a site it says is on a special position is
+    # moved there under its own diagnostic, before the twin merge below can
+    # collapse it unannounced.  The rows carry labels until the list is final.
+    # Before either, a site the file printed to its own rounding of a special
+    # position is read on it (CIF_PRINTED_ROUNDING), which reports nothing.
+    _read_rounded_sites_on_position(sg, atoms, site_statements)
+    stated_diagnostics = _snap_to_stated_multiplicity(sg, atoms, site_statements, path=path)
     if diagnostics is not None:
-        for raw, (canonical, note, where) in rewrites.items():
-            diagnostics.append(Diagnostic(
-                level="info", code="CIF_SPECIES_NORMALISED",
-                message=(f"species {raw!r} in {path} read as "
-                         f"{canonical!r} ({note})"),
-                where=where))
-        diagnostics.extend(snap_diagnostics(
-            sg, [(a.label, (a.x.value, a.y.value, a.z.value)) for a in atoms],
-            source=path, prefix="phases.0"))
+        diagnostics.extend(stated_diagnostics)
+    atoms = _merge_twins(path, sg, cell, atoms, diagnostics)
+    twice = _sites_listed_twice(sg, cell, atoms)
+    moment_labels = (set(magcif._column(block, "_atom_site_moment.label"))
+                     if block is not None else set())
+    atoms_listed = atoms
+    dropped = _drop_listed_twice(path, cell, atoms, twice, moment_labels,
+                                 diagnostics, repeats=repeats)
+    atoms = [a for k, a in enumerate(atoms) if k not in dropped]
 
     angles = {"alpha": cell.alpha, "beta": cell.beta, "gamma": cell.gamma}
     angles = _correct_symmetry_angles(sg, angles, path, diagnostics)
+    tied = _correct_cell_ties(
+        sg, {"a": cell.a, "b": cell.b, "c": cell.c, **angles},
+        _printed_cell_tokens(source), path, diagnostics)
+    lengths = {name: tied[name] for name in ("a", "b", "c")}
+    angles = {name: tied[name] for name in ("alpha", "beta", "gamma")}
 
     if block is not None:
-        cell6 = (cell.a, cell.b, cell.c,
+        cell6 = (lengths["a"], lengths["b"], lengths["c"],
                  angles["alpha"], angles["beta"], angles["gamma"])
         written_ions, written_g = magcif.read_private_moment_items(block)
         ions = {**written_ions, **(moment_ions or {})}
         g_factors = {**written_g, **(moment_g or {})}
         moments = magcif.read_moments(block, cell6, path, ions=ions,
                                       g_factors=g_factors)
+        if twice and magnetic_symmetry is not None:
+            gone = {atoms_listed[k].label for k in _drop_listed_twice(
+                path, cell, atoms_listed, twice, moment_labels, diagnostics,
+                moments=moments, group=magnetic_symmetry.group(),
+                repeats=repeats)}
+            for label in gone:
+                moments.pop(label, None)
+            atoms = [a for a in atoms if a.label not in gone]
         by_label = {a.label: (j, a) for j, a in enumerate(atoms)}
         unmatched = sorted(set(moments) - set(by_label))
         if unmatched:
@@ -479,8 +1191,38 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
 
         assumed_ions: dict[str, tuple[str, str]] = {}
         assumed_g: dict[str, float] = {}
-        for label, (moment, _row) in moments.items():
+        group = magnetic_symmetry.group()
+        for label, (moment, row) in moments.items():
             j, atom = by_label[label]
+            # A moment the operators constrain, printed to fewer decimals than
+            # the constraint needs, sits just off its allowed subspace; within
+            # half a unit in each printed place it is put on it, and said so
+            # (``CIF_MAGNETIC_MOMENT_ON_ALLOWED``), the moment counterpart of a
+            # site snapped onto its special position.  Beyond the print, the
+            # phase's own check refuses it as before.
+            moved = magcif.moment_within_print(
+                moment, row,
+                group.allowed_moment_basis((atom.x.value, atom.y.value,
+                                            atom.z.value)))
+            if moved is not None:
+                components, shift = moved
+                before = moment.values()
+                moment = moment.model_copy(update={
+                    f"crystalaxis_{a}": getattr(moment, f"crystalaxis_{a}")
+                    .model_copy(update={"value": v})
+                    for a, v in zip("xyz", components)})
+                if diagnostics is not None:
+                    diagnostics.append(Diagnostic(
+                        level="info", code="CIF_MAGNETIC_MOMENT_ON_ALLOWED",
+                        where=[f"phases.0.atoms.{j}.moment"], value=shift,
+                        message=(
+                            f"{path}: site {label!r}'s moment "
+                            f"{[round(v, 6) for v in before]} mu_B lies off "
+                            f"the subspace its site symmetry allows, within "
+                            f"the file's printed precision. It was moved onto "
+                            f"it: {[round(v, 6) for v in components]} "
+                            f"(largest component moved {shift:.2g} mu_B)."),
+                        suggestion=None))
             # The ion is the one quantity a magCIF cannot state (there is no
             # such item in ``cif_mag.dic``), so it falls back on the site's own
             # type symbol and ``magnetic_diagnostics`` reports that it did. A
@@ -520,8 +1262,46 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
                 {a.label: (j, a) for j, a in enumerate(atoms)}, cell6,
                 assumed_ions=assumed_ions, assumed_g=assumed_g))
 
+    if aniso:
+        # after the last site is merged, dropped or snapped: the stabiliser
+        # that sets the allowed tensors is the final position's
+        projected = _project_printed_adps(sg, atoms, _aniso_statements(source))
+        if projected and diagnostics is not None:
+            diagnostics.append(_adp_projected_diagnostic(path, projected))
+
+    if diagnostics is not None:
+        # after the last site is merged or dropped, so every path below names
+        # the site it is about
+        _locate(diagnostics, atoms, {"CIF_SITE_TWINS_MERGED", "SITE_TWINS_KEPT", "CIF_SITE_LISTED_TWICE",
+                                      "SITE_SNAPPED_TO_SPECIAL_POSITION",
+                                      "CIF_SITE_MULTIPLICITY_DISAGREES"},
+                start=first_own, repeats=repeats)
+        index = {a.label: k for k, a in enumerate(atoms)}
+        for raw, (canonical, note, labels) in rewrites.items():
+            diagnostics.append(Diagnostic(
+                level="info", code="CIF_SPECIES_NORMALISED",
+                message=(f"Species {raw!r} in {path} was read as "
+                         f"{canonical!r} ({note})."),
+                where=[f"phases.0.atoms.{index[label]}.species"
+                       for label in labels if label in index]))
+        diagnostics.extend(snap_diagnostics(
+            sg, [(a.label, (a.x.value, a.y.value, a.z.value)) for a in atoms],
+            source=path, prefix="phases.0"))
+        # the loop's tensors are dropped here, so the reader says how many
+        # (WP-1468, #1056): an ellipsoid figure of this structure is spheres
+        collapsed_labels = set(collapsed)
+        kept = [k for k, a in enumerate(atoms) if a.label in collapsed_labels]
+        if kept:
+            diagnostics.append(Diagnostic(
+                level="info", code="CIF_ANISO_COLLAPSED",
+                message=(f"{path}: {_sites(len(kept))} in the file and "
+                         f"{'was' if len(kept) == 1 else 'were'} read as U_eq; "
+                         f"pass aniso=True to keep {'it' if len(kept) == 1 else 'them'}."),
+                where=[f"phases.0.atoms.{k}.biso" for k in kept]))
+
     phase = Phase(
-        name=phase_name or (small.name or "phase_1"),
+        # gemmi names a bare `data_` block " ", which is no name
+        name=phase_name or (small.name.strip() or "phase_1"),
         space_group=sg.xhm(),
         symmetry_operations=listed,
         cell=Cell(
@@ -530,9 +1310,9 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
             # (params.vector.cell_window), and a finite bound here would read
             # as a claim by the caller and suppress it.  0.1 Å was never a
             # meaningful floor anyway — cell_window's is 1.5 Å.
-            a=Parameter(value=cell.a),
-            b=Parameter(value=cell.b),
-            c=Parameter(value=cell.c),
+            a=Parameter(value=lengths["a"]),
+            b=Parameter(value=lengths["b"]),
+            c=Parameter(value=lengths["c"]),
             alpha=Parameter(value=angles["alpha"]),
             beta=Parameter(value=angles["beta"]),
             gamma=Parameter(value=angles["gamma"]),
@@ -543,6 +1323,10 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     check_group_is_structure_symmetry(phase)
     structure = Structure(phases=[phase])
     return structure
+
+
+def _sites(n: int) -> str:
+    return f"{n} site carries U_ij" if n == 1 else f"{n} sites carry U_ij"
 
 
 def format_su(value: float, esd: float | None, *, decimals: int = 6) -> str:
@@ -582,15 +1366,325 @@ def format_su(value: float, esd: float | None, *, decimals: int = 6) -> str:
     return f"{round(value / scale) * scale:.0f}({su * scale})"
 
 
-def _disorder_columns(path: str, name: str) -> dict[str, tuple[str | None, str | None]]:
+#: How far :func:`structure_from_cif` will move a site to reach the special
+#: position the file's own ``_atom_site_symmetry_multiplicity`` states.  A site
+#: quoted to four decimals can sit 2e-4 from it, each coordinate rounded on its
+#: own (the 6e site of rhombohedral-axes hematite: x + y = 1.5002), which the
+#: orbit tolerance (``symmetry.SITE_TOL``, 1e-4) reads as a general position
+#: of twice the multiplicity.  Three decimals is as coarse as a CIF is quoted.
+CIF_STATED_MULTIPLICITY_SNAP_TOL = 1e-3
+
+
+def _site_statements(block) -> dict[str, dict]:
+    """What each site label's row states, per column, where gemmi cannot say.
+
+    ``small.sites`` holds ``u_iso = 0`` and ``occ = 1`` for a column the file
+    does not carry and for one that states them, so "stated zero" and "absent"
+    are not told apart there.  Returns ``{label: {"iso": bool, "occ": bool,
+    "multiplicity": int | None, "printed": tuple | None}}`` read from the block
+    itself; a null (``.`` or ``?``) is not a statement.  The multiplicity comes
+    from ``_atom_site_symmetry_multiplicity``, else the number leading a
+    ``_atom_site_Wyckoff_symbol`` (``6e``).  ``printed`` is the three fractional
+    coordinates as the file prints them, esd dropped, which is what
+    :func:`_within_printed_rounding` reads the file's precision from; ``None``
+    where any of the three is not a plain decimal.
+    """
+    table = block.find("_atom_site_", [
+        "label", "?U_iso_or_equiv", "?B_iso_or_equiv", "?occupancy",
+        "?symmetry_multiplicity", "?Wyckoff_symbol",
+        "?fract_x", "?fract_y", "?fract_z"])
+    out: dict[str, dict] = {}
+    for row in table:
+        def stated(k):
+            return row.has(k) and not gemmi.cif.is_null(row[k])
+        multiplicity = None
+        if stated(4):
+            digits = re.match(r"\d+", gemmi.cif.as_string(row[4]).strip())
+            multiplicity = int(digits.group()) if digits else None
+        if multiplicity is None and stated(5):
+            digits = re.match(r"\d+", gemmi.cif.as_string(row[5]).strip())
+            multiplicity = int(digits.group()) if digits else None
+        printed = tuple(_printed_decimal(gemmi.cif.as_string(row[k]))
+                        if stated(k) else None for k in (6, 7, 8))
+        out.setdefault(gemmi.cif.as_string(row[0]), {
+            "iso": stated(1) or stated(2), "occ": stated(3),
+            "multiplicity": multiplicity,
+            "printed": None if None in printed else printed})
+    return out
+
+
+def _printed_decimal(token: str) -> Decimal | None:
+    """A CIF number as the decimal it prints, its esd dropped: ``0.24198(3)`` →
+    ``Decimal('0.24198')``, which keeps the printed digit count.  ``None`` for
+    anything that is not a plain number."""
+    try:
+        value = Decimal(re.sub(r"\(\d+\)$", "", token.strip()))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _printed_half(token: Decimal) -> Decimal:
+    """Half a unit in ``token``'s last printed digit
+    (:data:`CIF_PRINTED_ROUNDING` scaled by its exponent): ``0.0123`` → 5e-5."""
+    return Decimal(repr(CIF_PRINTED_ROUNDING)).scaleb(token.as_tuple().exponent)
+
+
+def _within_printed_rounding(position, printed) -> bool:
+    """Whether moving a site to ``position`` changes no coordinate by more than
+    the file's own rounding of it (:data:`CIF_PRINTED_ROUNDING` of its last
+    printed digit).  Exact in decimal, so a special value that falls on a
+    rounding tie (1/8 printed ``0.12``) is within it rather than a float's
+    width outside.  The difference is taken modulo a lattice translation, the
+    snap's own convention."""
+    if printed is None:
+        return False
+    for value, token in zip(position, printed, strict=True):
+        diff = Decimal(float(value)) - token
+        diff -= diff.to_integral_value(rounding=ROUND_HALF_EVEN)
+        if abs(diff) > _printed_half(token):
+            return False
+    return True
+
+
+def _aniso_statements(block) -> dict[str, tuple[Decimal, ...]]:
+    """Each aniso row's six U^ij as the file prints them, esd dropped.
+
+    Keyed by ``_atom_site_aniso_label`` in (U11, U22, U33, U12, U13, U23)
+    order; a row with any component null or not a plain decimal is left out,
+    since its precision is not a box on the six components.  Only the U form
+    is read: gemmi carries no ``_atom_site_aniso_B_ij`` tensor onto a site, so
+    a B loop never reaches :func:`_project_printed_adps`.
+    """
+    table = block.find("_atom_site_aniso_", [
+        "label", "U_11", "U_22", "U_33", "U_12", "U_13", "U_23"])
+    out: dict[str, tuple[Decimal, ...]] = {}
+    for row in table:
+        printed = tuple(
+            None if gemmi.cif.is_null(row[k])
+            else _printed_decimal(gemmi.cif.as_string(row[k]))
+            for k in range(1, 7))
+        if None not in printed:
+            out.setdefault(gemmi.cif.as_string(row[0]), printed)
+    return out
+
+
+def _adp_within_print(basis: np.ndarray, u: np.ndarray,
+                      printed: tuple[Decimal, ...]) -> np.ndarray | None:
+    """The allowed tensor nearest the printed one inside the file's rounding.
+
+    Each component printed to d decimals stands for any value within
+    :data:`CIF_PRINTED_ROUNDING` of its last digit, so the tensor the file
+    rounded lies in that box around the print.  Returns the point of the
+    allowed subspace (rows of ``basis``) nearest the print in the box's own
+    units, a Chebyshev fit solved as a linear programme like
+    :func:`~rietx.crystallography.magcif.moment_within_print`, or ``None``
+    where no allowed tensor lies inside the box.
+
+    A component printed as **zero**, at any number of decimals, or as a whole
+    number is held **exact**.  A zero is how a writer states a component the
+    symmetry zeroes, and the one error this repair must not absorb is a
+    writer's zero where the site needs a value: U12 written ``0`` or ``0.0``
+    on a hexagonal three-fold axis, where U12 = U11/2.  Read as a rounding,
+    ``0.0`` is ±0.05 Å² and would take U12 to 0.00615 Å² as a repair.  And no
+    crystal's U^ij is quoted to a whole Å², so a whole-number token is the
+    writer's exact value too.  The cost: a 2:1 tie between components small
+    enough that one prints as zero stays refused, as it was before.
+    """
+    from .wyckoff import nearest_allowed_within_print
+
+    half = np.array([float(_printed_half(token))
+                     if token.as_tuple().exponent < 0 and token != 0 else 0.0
+                     for token in printed])
+    return nearest_allowed_within_print(
+        np.asarray(basis, dtype=np.float64).T, u, half)
+
+
+def _project_printed_adps(sg, atoms: list[Atom],
+                          printed: dict[str, tuple[Decimal, ...]],
+                          ) -> list[tuple[int, str, list[str], float]]:
+    """Put a printed U^ij on its site's allowed subspace where the print admits it.
+
+    ``ParameterTable`` refuses a tensor off the subspace
+    (:func:`~rietx.crystallography.wyckoff.adp_projection`), and rightly, since
+    it has no channel to say it moved one.  But a file printing U11 = 0.0123
+    and U12 = 0.0062 on ZnO's 3m site, which needs U12 = U11/2, is that
+    relation rounded to four decimals, not a contradiction of it (WP-2016).
+    So a tensor with an allowed point inside the box of its own rounding
+    (:func:`_adp_within_print`) is stored at that point, in place; one without
+    is left as printed, for the table to refuse.  Returns
+    ``(index, label, components moved, largest move in Å²)`` per site moved.
+    """
+    from .adp import U_NAMES
+    from .wyckoff import adp_basis, adp_projection, stabilizer_rotations
+
+    moved: list[tuple[int, str, list[str], float]] = []
+    for j, atom in enumerate(atoms):
+        if atom.aniso is None or atom.label not in printed:
+            continue
+        u = np.array(atom.aniso.values(), dtype=np.float64)
+        try:
+            basis = adp_basis(stabilizer_rotations(
+                sg, (atom.x.value, atom.y.value, atom.z.value)))
+        except ValueError:
+            continue                      # the table names an unbuildable orbit
+        if adp_projection(basis, u)[2]:
+            continue
+        target = _adp_within_print(basis, u, printed[atom.label])
+        # the table's own test, so a point the solver left off the subspace
+        # by its tolerance is left for the table to refuse, never reported moved
+        if target is None or not adp_projection(basis, target)[2]:
+            continue
+        names = [n for n, a, t in zip(U_NAMES, u, target, strict=True) if a != t]
+        atoms[j] = atom.model_copy(update={"aniso": atom.aniso.model_copy(update={
+            n: getattr(atom.aniso, n).model_copy(update={"value": float(t)})
+            for n, t in zip(U_NAMES, target, strict=True)})})
+        moved.append((j, atom.label, names, float(np.max(np.abs(target - u)))))
+    return moved
+
+
+def _adp_projected_diagnostic(path: str, moved: list[tuple[int, str, list[str], float]]
+                              ) -> Diagnostic:
+    named = ", ".join(f"{label} ({', '.join(n.upper() for n in names)})"
+                      for _, label, names, _ in moved[:4])
+    if len(moved) > 4:
+        named += f", and {len(moved) - 4} more"
+    largest = max(shift for *_, shift in moved)
+    return Diagnostic(
+        level="info", code="CIF_ADP_SYMMETRY_PROJECTED",
+        where=[f"phases.0.atoms.{j}.{n}" for j, _, names, _ in moved for n in names],
+        value=largest,
+        message=(f"{path}: {len(moved)} site(s) print U^ij that miss the form "
+                 f"their site symmetry allows by no more than the file's own "
+                 f"rounding, and were read on it: {named}. The largest "
+                 f"component moved {largest:.2g} A^2, inside half a unit of its "
+                 f"last printed digit."))
+
+
+def _read_rounded_sites_on_position(sg, atoms: list[Atom], stated: dict[str, dict]) -> None:
+    """Store a site on its special position where the file printed its rounding.
+
+    A site whose snap moves no coordinate by more than
+    :data:`CIF_PRINTED_ROUNDING` of the digit it is printed to is a site the
+    file *placed* there: ``0.3333333333`` is 1/3 to the ten decimals the file
+    gives, and the 3.3e-11 between them is not a number of the file's.  So the
+    value stored is the position itself, and neither this reader nor the fit's
+    own check (``refine._symmetry_silence_diagnostics``) reports a snap the
+    file did not make.  A site moved by more is left as printed, for
+    ``SITE_SNAPPED_TO_SPECIAL_POSITION`` to report, since there the deviation
+    is the file's number and may be real.  A site whose orbit cannot be built
+    is left alone, so the snap report raises its refusal naming the file.
+    """
+    for atom in atoms:
+        printed = stated.get(atom.label, {}).get("printed")
+        if printed is None:
+            continue
+        xyz = np.array([atom.x.value, atom.y.value, atom.z.value])
+        try:
+            orbit = site_orbit(sg, xyz)
+        except ValueError:
+            continue
+        if not orbit.shift or not _within_printed_rounding(orbit.position, printed):
+            continue
+        delta = orbit.position - xyz
+        delta -= np.rint(delta)
+        for axis, value in zip(("x", "y", "z"), xyz + delta, strict=True):
+            setattr(atom, axis, getattr(atom, axis).model_copy(
+                update={"value": float(value)}))
+
+
+def _snap_to_stated_multiplicity(sg, atoms: list[Atom], stated: dict[str, dict],
+                                 *, path: str) -> list[Diagnostic]:
+    """Put a site on the special position its own row says it occupies.
+
+    Where the file states a multiplicity smaller than the one the stored
+    coordinates give, and moving the site by at most
+    :data:`CIF_STATED_MULTIPLICITY_SNAP_TOL` makes the orbit exactly the stated
+    size, the coordinates are **moved** there: left alone, the forward model
+    would put a multiple of the stated atoms in the cell (twice the oxygen of
+    hematite, absorbed by a displacement parameter nobody questions).  The
+    move is a statement of the file's own, recorded as
+    ``SITE_SNAPPED_TO_SPECIAL_POSITION``.  Where the file's multiplicity is not
+    reachable, or is larger than the computed one, nothing moves and
+    ``CIF_SITE_MULTIPLICITY_DISAGREES`` names the site: the coordinates and the
+    stated multiplicity are telling different things.
+    """
+    import numpy as np
+
+    moved: list[tuple[str, float, int, str]] = []
+    disagree: list[tuple[str, int, int, str]] = []
+    for j, atom in enumerate(atoms):
+        want = stated.get(atom.label, {}).get("multiplicity")
+        if want is None:
+            continue
+        xyz = np.array([atom.x.value, atom.y.value, atom.z.value])
+        try:
+            have = site_orbit(sg, xyz).multiplicity
+        except ValueError:
+            continue
+        if have == want:
+            continue
+        where = atom.label
+        if want < have:
+            try:
+                near = site_orbit(sg, xyz, tol=CIF_STATED_MULTIPLICITY_SNAP_TOL)
+            except ValueError:
+                near = None
+            if near is not None and near.multiplicity == want:
+                delta = near.position - xyz
+                delta -= np.rint(delta)
+                new = xyz + delta
+                for axis, value in zip(("x", "y", "z"), new, strict=True):
+                    setattr(atom, axis, getattr(atom, axis).model_copy(
+                        update={"value": float(value)}))
+                # moved either way; reported only where the move is more than
+                # the file's rounding of what it printed (CIF_PRINTED_ROUNDING)
+                if not _within_printed_rounding(
+                        near.position, stated[atom.label].get("printed")):
+                    moved.append((atom.label, float(np.max(np.abs(delta))), want,
+                                  where))
+                continue
+        disagree.append((atom.label, want, have, where))
+    out: list[Diagnostic] = []
+    if moved:
+        named = ", ".join(f"{lbl} ({shift:.1e} → multiplicity {m})"
+                          for lbl, shift, m, _ in moved[:4])
+        if len(moved) > 4:
+            named += f", and {len(moved) - 4} more"
+        out.append(Diagnostic(
+            level="warning", code="SITE_SNAPPED_TO_SPECIAL_POSITION",
+            where=[w for *_, w in moved],
+            message=(f"{len(moved)} site(s) in {path} state a multiplicity "
+                     f"their coordinates did not reach and were moved onto "
+                     f"the special position that does: {named}. The largest "
+                     f"shift is {max(s for _, s, _, _ in moved):.2e} in "
+                     f"fractional coordinates."),
+            suggestion="Check these multiplicities against the source file."))
+    if disagree:
+        named = ", ".join(f"{lbl} (file {want}, computed {have})"
+                          for lbl, want, have, _ in disagree[:4])
+        if len(disagree) > 4:
+            named += f", and {len(disagree) - 4} more"
+        out.append(Diagnostic(
+            level="warning", code="CIF_SITE_MULTIPLICITY_DISAGREES",
+            where=[w for *_, w in disagree],
+            message=(f"{len(disagree)} site(s) in {path} state a multiplicity "
+                     f"that differs from the one their coordinates give under "
+                     f"the stated space group, and moving them by at most "
+                     f"{CIF_STATED_MULTIPLICITY_SNAP_TOL:g} does not reach it: "
+                     f"{named}."),
+            suggestion="Check the space group setting and these sites against "
+                       "the source file."))
+    return out
+
+
+def _disorder_columns(block) -> dict[str, tuple[str | None, str | None]]:
     """Each site label's ``(_atom_site_disorder_assembly, _atom_site_disorder_group)``.
 
     Read from the block itself, since gemmi's small-structure site keeps the
     group as an integer and the assembly not at all, and the dictionary types
     both as a ``Word``.  A null (``.`` or ``?``) is ``None``, an ordered site.
     """
-    doc = gemmi.cif.read(path)
-    block = doc.find_block(name) or doc[0]
     table = block.find("_atom_site_", ["label", "?disorder_assembly", "?disorder_group"])
     out: dict[str, tuple[str | None, str | None]] = {}
     for row in table:
@@ -600,98 +1694,28 @@ def _disorder_columns(path: str, name: str) -> dict[str, tuple[str | None, str |
     return out
 
 
-def _fmt(p: Parameter, decimals: int) -> str:
-    """A CIF number from a :class:`Parameter`, su included when known."""
-    return format_su(p.value, p.stderr, decimals=decimals)
-
-
 def write_structure_block(block, phase: Phase, *,
                           moment_magnitude_esds: dict[str, float] | None = None,
                           ) -> None:
-    """Write one phase's cell, sites and ADP loops into a gemmi CIF ``block``.
+    """Write one phase's structure block into a gemmi CIF ``block``.
 
-    A phase carrying its own operation list also gets a
-    ``_space_group_symop_operation_xyz`` loop in its own order, which
-    :func:`structure_from_cif` reads back under the bracketed label.
-
-    Anisotropic sites get an ``_atom_site_aniso_*`` loop in the CIF U^ij
-    convention — the same numbers :class:`~rietx.schemas.structure.AnisoU`
-    stores — and their ``_atom_site_B_iso_or_equiv`` carries the equivalent
-    B_eq = 8π²·U_eq computed from the tensor and cell, so a reader that
-    ignores the aniso loop still sees the right isotropic magnitude rather
-    than a stale starting estimate.  Standard uncertainties are written for
-    any parameter whose ``stderr`` is set (see
-    ``ParameterTable.apply_to_models``).  Shared with the refinement exporter
-    (``io/exporters.py``), which appends refinement + pattern loops to the
-    same block.
+    A thin caller of :func:`rietx.io.cif.blocks.write_structure_block`, the one
+    writer of the structure block (WP-1319 C-c), whose module docstring says
+    what it writes: the resolved setting with the operation loop, U rather than
+    B, the cell contents and the ``_audit`` items.
     """
-    c = phase.cell
-    cell6 = c.lengths_angles()
-    for name in ("a", "b", "c"):
-        block.set_pair(f"_cell_length_{name}", _fmt(getattr(c, name), 6))
-    for name in ("alpha", "beta", "gamma"):
-        block.set_pair(f"_cell_angle_{name}", _fmt(getattr(c, name), 4))
-    block.set_pair("_symmetry_space_group_name_H-M", gemmi.cif.quote(phase.space_group))
-    if phase.symmetry_operations is not None:
-        # the list is the group, in the order a symmetry code indexes; a
-        # bracketed label alone names nothing a reader can expand.  The
-        # refinement exporter's geometry loop rewrites the same loop from the
-        # same list (``resolve_group``), so the two cannot disagree.
-        ops = block.init_loop("_space_group_symop_", ["id", "operation_xyz"])
-        for idx, triplet in enumerate(phase.symmetry_operations):
-            ops.add_row([str(idx + 1), gemmi.cif.quote(triplet)])
-    # the two disorder columns only when a site declares one, so a file of an
-    # ordered structure is byte-identical to what this writer wrote before
-    disorder = [k for k in ("disorder_assembly", "disorder_group")
-                if any(getattr(a, k) is not None for a in phase.atoms)]
-    loop = block.init_loop("_atom_site_", [
-        "label", "type_symbol", "fract_x", "fract_y", "fract_z",
-        "occupancy", "B_iso_or_equiv", "adp_type", *disorder,
-    ])
-    for a in phase.atoms:
-        if a.aniso is None:
-            b_eq, kind = _fmt(a.biso, 4), "Biso"
-        else:
-            b_eq = f"{8.0 * math.pi ** 2 * u_equivalent(a.aniso.values(), cell6):.4f}"
-            kind = "Uani"
-        loop.add_row([
-            a.label, a.species,
-            _fmt(a.x, 6), _fmt(a.y, 6), _fmt(a.z, 6),
-            _fmt(a.occ, 4), b_eq, kind,
-            *("." if getattr(a, k) is None else gemmi.cif.quote(getattr(a, k))
-              for k in disorder),
-        ])
-    aniso = [a for a in phase.atoms if a.aniso is not None]
-    if aniso:
-        uloop = block.init_loop("_atom_site_aniso_", [
-            "label", "U_11", "U_22", "U_33", "U_12", "U_13", "U_23",
-        ])
-        for a in aniso:
-            uloop.add_row([a.label] + [_fmt(getattr(a.aniso, n), 5)
-                                       for n in U_NAMES])
-    # The magnetic half, when the phase carries one: the operator and centring
-    # loops, the BNS/OG metadata and the moments with their esds
-    # (``crystallography.magcif``).  Not the parent k: a supercell phase is
-    # written as a k = 0 structure in its own cell, and
-    # ``MagneticSymmetry.propagation_vector_parent`` does not survive the file
-    # (``test_a_magnetic_supercell_phase_round_trips_in_its_own_cell``).  Nothing at all is written for a phase with
-    # no ``magnetic_symmetry``, so every file this writer produced before this
-    # rung is byte-identical — the one property a writer change inside a
-    # function shared by ``structure_to_cif`` and the refinement exporter has
-    # to have.
-    magcif.write_magnetic_block(block, phase,
-                                magnitude_esds=moment_magnitude_esds)
+    from ..io.cif.blocks import write_structure_block as write
+
+    write(block, phase, moment_magnitude_esds=moment_magnitude_esds)
 
 
 def structure_to_cif(structure: Structure, path: str | os.PathLike[str]) -> None:
-    """Write phases to a minimal CIF (cell, positions, occupancies, ADPs).
+    """Write phases to a structure CIF, one data block per phase.
 
-    One data block per phase.  See :func:`write_structure_block` for the ADP
-    and standard-uncertainty conventions.
+    The blocks are :func:`rietx.io.cif.blocks.write_structure_block`'s, named
+    uniquely (:func:`rietx.io.cif.blocks.block_name`), behind the CIF 1.1
+    magic line.
     """
-    doc = gemmi.cif.Document()
-    for phase in structure.phases:
-        block = doc.add_new_block(re.sub(r"\W+", "_", phase.name))
-        write_structure_block(block, phase)
-    # gemmi's writer takes a str only, as its readers do (structure_from_cif).
-    doc.write_file(os.fspath(path))
+    from ..io.cif.blocks import structure_document, write_document
+
+    write_document(structure_document(structure), path)

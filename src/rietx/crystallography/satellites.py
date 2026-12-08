@@ -15,7 +15,7 @@ naive generator gets wrong, and both are enforced here by construction:
    and that test respects centring.**  On a C lattice (½, 0, 0) and (−½, 0, 0)
    are distinct, because (1, 0, 0) violates h + k = 2n; (0, 0, ½) is single
    because (0, 0, 1) is a reciprocal-lattice point.  The test is
-   :func:`~rietx.crystallography.magnetic.irreps.equivalent_kvectors`, which
+   :func:`~rietx.crystallography.representation.irreps.equivalent_kvectors`, which
    reduces modulo the **true** reciprocal lattice through the primitive basis
    rather than componentwise modulo 1 — that is where the centring enters.
 2. **H runs over the reciprocal lattice, not over the allowed reflections.**
@@ -42,9 +42,10 @@ cannot depend on a tolerance.  Only the d-spacings are floating point.
 
 **The candidate set is enumerated, not searched, and the enumeration is a
 pluggable generator** (issue #257 A1).  :func:`zone_boundary_candidates` is
-the default WP-1326 fixes — {0, ½}³ minus the origin, plus the two
-third-order points on a hexagonal or trigonal lattice — reduced to one
-representative per **star**, since every arm of a star generates the identical
+the default WP-1326 fixes — the points where k ≡ −k on the phase's own
+lattice ({0, ½}³ minus the origin on a P lattice, the classes of L*/2L* on a
+centred one), plus the two third-order points on a hexagonal or trigonal
+lattice — reduced to one representative per **star**, since every arm of a star generates the identical
 satellite list.  A successor that scans the special points and lines of the
 Brillouin zone (Wills, A. S. (2009). *Z. Kristallogr. Suppl.* **30**, 39;
 Hinuma, Y., Pizzi, G., Kumagai, Y., Oba, F. & Tanaka, I. (2017). *Comput.
@@ -56,7 +57,7 @@ k-label (Aroyo, M. I., Orobengoa, D., de la Flor, G., Tasci, E. S.,
 Perez-Mato, J. M. & Wondratschek, H. (2014). *Acta Cryst.* A**70**, 126) is
 what MAGNDATA, ISODISTORT and k-SUBGROUPSMAG speak, and it needs the
 per-Bravais-lattice k-label tables — a data source of its own, deferred here
-exactly as ``magnetic/irreps.py`` deferred the irrep labels rather than
+exactly as ``representation/irreps.py`` deferred the irrep labels rather than
 inventing a scheme that would look like CDML and disagree with it.
 :func:`cdml_label` is the hook, and it returns ``None`` until those tables
 land.
@@ -78,7 +79,7 @@ import gemmi
 import numpy as np
 
 from .lattice import d_spacings
-from .magnetic.irreps import (
+from .representation.irreps import (
     K_MAX_DENOMINATOR,
     KVector,
     as_kvector,
@@ -89,6 +90,7 @@ from .symmetry import (
     MAX_HKL_GRID_POINTS,
     OperatorGroup,
     ReflectionSet,
+    _order_by_d,
     get_spacegroup,
     rotation_matrices,
 )
@@ -136,7 +138,7 @@ def as_propagation_vector(k) -> KVector:
     """Three exact rationals from any accepted spelling of k.
 
     Thin wrapper over
-    :func:`~rietx.crystallography.magnetic.irreps.as_kvector`, kept as its own
+    :func:`~rietx.crystallography.representation.irreps.as_kvector`, kept as its own
     name because *this* is the door a phase's declared vector comes through
     and the refusal it raises is the WP's non-goal: a component that is not a
     rational of denominator ≤ ``K_MAX_DENOMINATOR`` is an incommensurate k,
@@ -182,8 +184,8 @@ def check_propagation_vector(space_group, k) -> KVector:
 def minus_k_is_k(space_group, k) -> bool:
     """True when −k ≡ k, i.e. when 2k is a vector of the reciprocal lattice.
 
-    The FullProf manual's ±k rule (Rodríguez-Carvajal, J. (1993). *Physica B*
-    **192**, 55, § Propagation vectors), and it is **centring-aware** because
+    The FullProf manual's ±k rule (*FullProf manual* § Propagation vectors,
+    eqs 3.47-3.54), and it is **centring-aware** because
     the reciprocal lattice is: on a C lattice (½, 0, 0) has 2k = (1, 0, 0),
     which violates h + k = 2n and is therefore *not* a reciprocal-lattice
     vector, so +k and −k are two vectors; (0, 0, ½) has 2k = (0, 0, 1), which
@@ -503,7 +505,7 @@ def satellite_reflections(sg_symbol,
             f"satellite representative {row.tolist()} (in {q}ths) is not "
             f"H ± k for the declared k {format_kvector(kk)}")
 
-    sort = np.argsort(-d_reps)
+    sort = _order_by_d(d_reps)
     return ReflectionSet(hkl=hkl[sort], multiplicity=mult[sort], d=d_reps[sort],
                          spacegroup=sg.xhm(), satellite_order=order[sort],
                          propagation_vector=tuple(float(x) for x in kk))
@@ -534,7 +536,7 @@ def satellite_d_spacings(space_group,
             out.append(np.zeros(0, dtype=np.float64))
             continue
         d_reps = orbits[2]
-        out.append(d_reps[np.argsort(-d_reps)])
+        out.append(d_reps[_order_by_d(d_reps)])
     return out
 
 
@@ -560,7 +562,7 @@ def merge_satellites(nuclear: ReflectionSet, sat: ReflectionSet) -> ReflectionSe
     d = np.concatenate([nuclear.d, sat.d])
     order = np.concatenate([np.zeros(len(nuclear), dtype=np.int64),
                             sat.satellite_order.astype(np.int64)])
-    sort = np.argsort(-d, kind="stable")
+    sort = _order_by_d(d)  # the nuclear list's tie rule, nuclear rows first
     return ReflectionSet(hkl=hkl[sort], multiplicity=mult[sort], d=d[sort],
                          spacegroup=nuclear.spacegroup,
                          extra=dict(nuclear.extra),
@@ -618,7 +620,7 @@ def cdml_label(space_group, k) -> str | None:
     carried them would let a user cross-check directly.  They need the
     per-Bravais-lattice k-label tables, which are a data source of their own
     and are **not** derivable from the operations alone — the same reason
-    :mod:`rietx.crystallography.magnetic.irreps` labels its irreps
+    :mod:`rietx.crystallography.representation.irreps` labels its irreps
     positionally.  Returning ``None`` rather than inventing a scheme is the
     deliberate choice: a made-up label would look like CDML and disagree
     with it.
@@ -626,28 +628,130 @@ def cdml_label(space_group, k) -> str | None:
     return None
 
 
+def _shortest_spelling_key(k: KVector) -> tuple:
+    """Order among equivalent spellings of one k: shortest, fewest minus signs.
+
+    |k|₁ in conventional fractional components, then the number of negative
+    components, then the plain tuple — a pure function of the numbers, so the
+    spelling a report prints does not depend on the cell's metric.  On a P
+    lattice it picks the member of {0, ½}³, which is the spelling the set had
+    before it was derived from the lattice.
+    """
+    return (sum(abs(c) for c in k), sum(c < 0 for c in k), k)
+
+
+def _order_two_kvectors(space_group) -> tuple[KVector, ...]:
+    """The seven k ≢ 0 with k ≡ −k, one shortest spelling each, sorted.
+
+    k ≡ −k exactly when 2k is a vector of the reciprocal lattice L* (the
+    FullProf rule :func:`minus_k_is_k` states), so these are the points
+    k = H/2 with H in L* and H not in 2L* — the classes of L*/2L* minus the
+    origin, seven for every three-dimensional lattice.  In the primitive
+    reciprocal basis they are ½(n₁b₁* + n₂b₂* + n₃b₃*), n ∈ {0, 1}³; on a P
+    lattice that is {0, ½}³ minus the origin.  On a centred lattice written
+    in conventional axes it is **not**: on F the three X points (1, 0, 0),
+    (0, 1, 0), (0, 0, 1) are among them and (½, 0, 0) is not, because
+    2·(½, 0, 0) = (1, 0, 0) violates the F condition (all indices of one
+    parity), so +(½, 0, 0) and −(½, 0, 0) are two vectors and that point lies
+    on a line inside the zone, halfway from Γ to X.
+
+    Enumerated rather than derived from a basis: with N lattice points per
+    conventional cell, N·Z³ lies in L*, so every class has a spelling with
+    |components| ≤ N/2, and H = 2k runs over the integer box [−N, N]³ kept by
+    :func:`reciprocal_lattice_mask`.  Two k are one class when their difference
+    is an integer vector the same mask keeps.  The count is checked, not
+    assumed.
+    """
+    sg = _resolve(space_group)
+    n = len(_centring_rows(sg))
+    span = np.arange(-n, n + 1)
+    box = np.array(np.meshgrid(span, span, span, indexing="ij")).reshape(3, -1).T
+    in_lattice = box[reciprocal_lattice_mask(sg, box)]
+
+    def same_class(a: KVector, b: KVector) -> bool:
+        diff = [x - y for x, y in zip(a, b)]
+        if any(c.denominator != 1 for c in diff):
+            return False
+        return bool(reciprocal_lattice_mask(
+            sg, np.array([[int(c) for c in diff]], dtype=np.int64))[0])
+
+    zero = (Fraction(0),) * 3
+    classes: list[KVector] = []
+    for h in in_lattice:
+        kk: KVector = tuple(Fraction(int(c), 2) for c in h)  # type: ignore[assignment]
+        if same_class(kk, zero):
+            continue
+        for i, rep in enumerate(classes):
+            if same_class(kk, rep):
+                if _shortest_spelling_key(kk) < _shortest_spelling_key(rep):
+                    classes[i] = kk
+                break
+        else:
+            classes.append(kk)
+    if len(classes) != 7:
+        raise RuntimeError(
+            f"{len(classes)} classes of k ≡ −k found on {sg.xhm()!r}; "
+            "L*/2L* has eight elements on every three-dimensional lattice")
+    return tuple(sorted(classes))
+
+
 def zone_boundary_candidates(space_group) -> tuple[KCandidate, ...]:
     """The enumerated candidate set WP-1326 fixes — the default generator.
 
-    {0, ½}³ minus the origin, plus (⅓, ⅓, 0) and (⅓, ⅓, ½) on a hexagonal or
-    trigonal lattice, reduced to **one representative per star**.  The star
+    The points where k ≡ −k on the phase's **own** lattice
+    (:func:`_order_two_kvectors`), plus (⅓, ⅓, 0) and (⅓, ⅓, ½) on a hexagonal
+    or trigonal lattice, reduced to **one representative per star**.  The star
     reduction is not a convenience: every arm of a star generates the
     identical satellite list (the enumeration merges over the whole Laue
     group), so keeping all of them would put exact ties in a ranking that is
-    supposed to be read.
+    supposed to be read.  The representative of a star is its shortest
+    spelling (:func:`_shortest_spelling_key`), and stars are listed in the
+    order of their representatives.
 
-    Seven on a triclinic P lattice; three on P m -3 m, where the six face and
-    edge points collapse onto two stars.  **Centring does not reduce the
-    count**: every difference of two members of {0, ½}³ has a half-integer
-    component and so is never a reciprocal-lattice vector, whatever the
-    centring — which is what the WP's "fewer distinct ones under centring"
-    would need.  What does reduce it is the point group, through the star.
+    On a P lattice this is {0, ½}³ minus the origin, as the WP writes it:
+    seven on P -1, three on P m -3 m, where the face and edge points collapse
+    onto two stars.  On a centred lattice the literal {0, ½}³ in conventional
+    axes is not that set — on F m m m only (½, ½, ½) of its seven members has
+    2k in the reciprocal lattice, and the X point (1, 0, 0), where the
+    Pr₀.₅Sr₀.₅MnO₃ structure of the GSAS-II tutorial "Magnetic-IV" orders, is
+    not among them — so the set is derived from the lattice.  It is never
+    longer than seven before the star merge, on any lattice.
+
+    The set is a function of the group alone, so it is computed once per
+    group and kept: the star reductions run in exact rationals and cost
+    0.17-0.24 s on a cubic group (one loaded Mac, 2026-11-02), which a
+    report paid once per phase per stage
+    (WP-1335).  The tuple and its candidates are immutable.
     """
     sg = _resolve(space_group)
-    half = (Fraction(0), Fraction(1, 2))
-    raw: list[KVector] = [(h, kk, ll) for h in half for kk in half for ll in half
-                          if not (h == 0 and kk == 0 and ll == 0)]
-    if sg.crystal_system_str() in ("hexagonal", "trigonal"):
+    key = (("hall", sg.hall) if isinstance(sg, gemmi.SpaceGroup) else ("ops", sg))
+    held = _ZONE_BOUNDARY_CACHE.get(key)
+    if held is None:
+        held = _ZONE_BOUNDARY_CACHE[key] = _zone_boundary_candidates(sg)
+    return held
+
+
+#: :func:`zone_boundary_candidates` per group: one entry per setting a
+#: process meets, so it is never evicted.
+_ZONE_BOUNDARY_CACHE: dict[tuple, tuple[KCandidate, ...]] = {}
+
+
+def _zone_boundary_candidates(sg) -> tuple[KCandidate, ...]:
+    stars: dict[frozenset[KVector], KVector] = {}
+    for kk in _order_two_kvectors(sg):
+        arms = frozenset(star(sg, kk))
+        held = stars.get(arms)
+        if held is None or _shortest_spelling_key(kk) < _shortest_spelling_key(held):
+            stars[arms] = kk
+    raw: list[KVector] = sorted(stars.values())
+    # (⅓, ⅓, ·) is K/H only on a tabulated setting's axes.  An operation list's
+    # own crystal system is basis-free (issue #1688), so read the setting: an
+    # unnamed child's axes are no tabulated setting's, and there it is no point.
+    try:
+        setting = sg.closest_type if isinstance(sg, OperatorGroup) else sg
+    except ValueError:
+        setting = None
+    if setting is not None and setting.crystal_system_str() in ("hexagonal", "trigonal"):
         raw.extend(_TRIGONAL_POINTS)
     out: list[KCandidate] = []
     seen: set[frozenset[KVector]] = set()

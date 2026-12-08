@@ -13,7 +13,9 @@ symmetric pairs, enantiomorphs, and the mirror that separates ``P 63`` from
 ``P 63/m`` are all invisible here **by construction, not for want of counting
 time**.  So :class:`~rietx.schemas.indexing.ExtinctionCandidate` carries a
 ``space_groups`` *list*, ``EXTINCTION_GROUPS_NOT_SEPARABLE`` fires whenever it
-holds more than one, and nothing in this module can return one space group.
+holds more than one, and nothing in this module can return one space group
+from the data alone: only a declared :class:`ExtinctionPrior` (``restrict=``)
+narrows a class, and ``EXTINCTION_PRIOR_APPLIED`` says what it removed.
 
 **The classes are derived, never transcribed.**  Every gemmi setting whose
 lattice matches the candidate is enumerated, its absence set is computed over the
@@ -87,6 +89,18 @@ restricted model, and the reported ``delta_bic`` is BIC(class) − BIC(absence-f
 lattice): negative favours the class, and the difference between two classes'
 values is itself a ΔBIC because both share the reference.
 
+**Nested only if each χ² is a minimum, and only over the lines it is charged
+for** (WP-2076).  A Le Bail partition is not a minimum: a weak line in a gap
+takes the rectified noise of its whole window, so the reference paid for false
+peaks a class forbidding the line did not, and on a 1082-row synthetic sweep at
+a correct cell main named a class excluding the true group on 318.  So every
+compared fit is a Pawley (:data:`SCREEN_MODE`), and a class is scored on the
+lattice less only its *testable* forbidden lines — the ``n_added`` its ΔBIC
+counts.  Both halves were needed: Pawley alone lost certified corundum's
+``R - c -``, because the reference's four untestable lines soaked up
+neighbouring tails that the BIC did not charge for.  Under both, the wrong count
+fell to 10 and corundum keeps its class at ΔBIC −46.
+
 **Refutation is one-sided, and that is not a gap in the evidence.**  An extinction
 symbol asserts *absences* and nothing else, so intensity at a forbidden position
 contradicts it — while a class claiming **too few** absences asserts nothing that
@@ -97,7 +111,7 @@ what the nested comparison is for — which is also why the absence-free class a
 survives to the end as the reference, and why :meth:`ExtinctionScreen.best_or_none`
 needs a decisive *margin* rather than a refutation before it will answer at all.
 
-Markvardsen, David, Johnston & Shankland (2001), *Acta Cryst.* **A57**, 47-54 is
+Markvardsen, David, Johnson & Shankland (2001), *Acta Cryst.* **A57**, 47-54 is
 the Bayesian formulation of this problem — a full posterior over **extinction
 symbols** (their term and their unit of answer, which is the corroboration that
 matters here) from the extracted intensities.  ΔBIC plus direct absence evidence
@@ -106,22 +120,25 @@ is the v1.0 form of the same logic; the posterior is a v2 fence.
 
 from __future__ import annotations
 
+import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import gemmi
 import numpy as np
 
+from ..optimize.cancel import RefinementCancelled
 from ..optimize.statistics import _chi2_absolute
 from ..schemas.common import Diagnostic
 from ..schemas.indexing import (
     CellCandidate,
     ExtinctionCandidate,
+    ExtinctionPrior,
     ExtinctionScreen,
     PeakList,
 )
 from ..schemas.instrument import Instrument
-from ..schemas.pattern import PatternData
+from ..schemas.pattern import PatternData, require_two_theta
 from .fom import LINE_COINCIDENCE_RTOL, lattice_group
 from .workflow import (
     ABSENT_SIGMA,
@@ -130,11 +147,61 @@ from .workflow import (
     structure_from_candidate,
 )
 
-#: ΔBIC below which two classes are **not** separated.  Kass & Raftery (1995),
-#: *J. Am. Stat. Assoc.* **90**, 773, call a difference above 10 "very strong"
-#: evidence; anything less is reported as an ambiguity rather than resolved,
-#: which is the same posture ``ShiftScreen.separable`` takes one module over.
+#: The floor of the ΔBIC lead two classes need to be separated.  Kass & Raftery
+#: (1995), *J. Am. Stat. Assoc.* **90**, 773, call a difference above 10 "very
+#: strong" evidence; anything less is reported as an ambiguity rather than
+#: resolved, which is the same posture ``ShiftScreen.separable`` takes one module
+#: over.  Since WP-2076 the bar is max(this, :data:`SILENT_POSITIONS_UNDECIDED`·ln N
+#: + d) (:func:`_decisive_margin`), so this floor binds only where 2·ln N + d < 10,
+#: about N < 150 points.
 DECISIVE_DELTA_BIC = 10.0
+
+#: The number of silent positions' worth of ln N that never decides between two
+#: extinction classes (the factor on ln N, not a count of positions; WP-2076,
+#: ruled 2026-11-13).  Under the nested scoring a tested
+#: forbidden position moves its class's ΔBIC by z² − ln N (Schwarz 1978), so a
+#: position that shows nothing buys ln N and nothing else, and the d positions
+#: where two classes differ carry χ²_d by chance, whose mean is d.
+#: :meth:`~rietx.schemas.indexing.ExtinctionScreen.best_or_none` therefore
+#: names the leading class only when its lead over the runner-up strictly
+#: exceeds max(:data:`DECISIVE_DELTA_BIC`, value·ln N + d)
+#: (:func:`_decisive_margin`).  The value 2 is ours, measured on one synthetic
+#: family (rietx's forward model, Cu Bragg-Brentano, Ca/Si/O) and thirteen
+#: real patterns, untested beyond.
+SILENT_POSITIONS_UNDECIDED = 2
+
+#: Background-subtracted Rwp of the **reference** fit (the absence-free class
+#: under the frozen shared profile) above which the screen abstains, reported
+#: as ``EXTINCTION_SCREEN_UNRELIABLE``.  The quantity is Toby's (2006, *Powder
+#: Diffr.* **21**, 67) background-subtracted R_wp: the weighted misfit as a
+#: fraction of the pattern's own *net* signal, so the bound is a statement about
+#: the data rather than a count of anything.  Its square is the share of the net
+#: signal's weighted power the lattice leaves unexplained, so this bound admits
+#: a reference that leaves at most half of it.  A reference past it has not
+#: modelled the *allowed* lines, and every absence test downstream reads that
+#: misfit — measured on a synthetic Si pattern at 11-BM-like resolution with
+#: the cell 0.4 % off: reference Rwp 0.75, ``F d - -`` "untestable" and
+#: ``F - - -`` returned by ``best_or_none`` as a confident answer.
+REFERENCE_NET_RWP_MAX = 0.7071
+
+#: Avogadro's number times 10⁻²⁴ cm³ per Å³, so that a density in g/cm³, a
+#: cell volume in Å³ and a formula weight in g/mol give the formula units per
+#: cell as Z = ρ·V·N_A_CM3_PER_A3 / M.  N_A = 6.022 140 76 × 10²³ mol⁻¹ is exact
+#: in the SI since 2019 (CODATA 2018).
+N_A_CM3_PER_A3 = 0.602214076
+
+#: How far a measured density may put Z from a whole number, as a fraction of
+#: Z (WP-2033, ruled by the maintainer on PR #1140).  The density is the
+#: error of a **measurement**, not the 8 % scatter of a volume estimated from
+#: atom counts, the 8 % the withdrawn ``INDEX_Z_NOT_INTEGER`` allowed (WP-2030).  The
+#: figure is the one *International Tables* Vol. C (2006), ch. 3.2, §3.2.1,
+#: p. 156 gives for assigning Z: measured and calculated density "should agree
+#: within at least 1.5%" (Richards & Lindley, doi:10.1107/97809553602060000586).
+#: Z ∝ ρ·V, so the fraction carries over, the cell's own volume being far
+#: better known.  At Z ≳ 33 two whole numbers fit that window and the density
+#: no longer names one, which :func:`declared_z` reports as ambiguity, never as
+#: contradiction.
+DENSITY_Z_TOLERANCE = 0.015
 
 #: Crystal systems that share one *lattice*, keyed by the candidate's system.
 #: The powder determines a lattice, not a crystal system: a hexagonal metric
@@ -256,6 +323,267 @@ def _order(sg: gemmi.SpaceGroup) -> int:
     """
     ops = sg.operations()
     return len(ops.sym_ops) * (2 if ops.is_centrosymmetric() else 1)
+
+
+# ----------------------------------------------------------------------
+# what a declared fact admits, and the Laue partition of a class
+# ----------------------------------------------------------------------
+def is_polar(sg: gemmi.SpaceGroup) -> bool:
+    """Does the point group leave a direction fixed?
+
+    A group is polar exactly when its rotations share an invariant vector, which
+    is the axis its origin floats along: :func:`~rietx.crystallography.wyckoff.
+    floating_origin_basis` is non-empty (the ten classes 1, 2, m, mm2, 4, 4mm,
+    3, 3m, 6, 6mm; Nye 1957, *Physical Properties of Crystals*, ch. 10).  That
+    is the one derivation, in integers, shared with the floating-origin hold
+    (WP-1912).  Inversion is a rotation part here, so a centrosymmetric group is
+    never polar.
+    """
+    from ..crystallography.wyckoff import floating_origin_basis
+
+    return len(floating_origin_basis(sg)) > 0
+
+
+def admits(prior: ExtinctionPrior | None, sg: gemmi.SpaceGroup) -> bool:
+    """Is this space group compatible with every fact the prior declares?
+
+    Each fact is read off the group's own operators: Sohncke (proper motions
+    only, the groups an enantiopure compound can occupy; Flack 2003, *Helv.
+    Chim. Acta* **86**, 905) and centrosymmetric from gemmi, polar from
+    :func:`is_polar`.  A declared Z needs the cell for a density, so the
+    screen asks :func:`exclusion_reasons` with the Z it settled; this asks
+    the three facts that need no cell.
+    """
+    return not exclusion_reasons(prior, sg)
+
+
+def exclusion_reasons(prior: ExtinctionPrior | None, sg: gemmi.SpaceGroup,
+                      z: int | None = None,
+                      counts: dict[str, float] | None = None) -> list[str]:
+    """The declared facts this space group fails, each named; empty admits it.
+
+    The three facts that need no cell come first.  A declared model
+    (``prior.ordered``) adds the content test, with ``z`` the formula units
+    per cell the screen settled (:func:`declared_z`) and ``counts`` the
+    declared formula's element counts (:func:`content_exclusion`); it runs
+    only on a group the cheap facts left, since it derives the group's orbits.
+    Without ``ordered`` a group that fails the count is kept and the screen
+    says so (``ExtinctionCandidate.count_notes``).
+    """
+    if prior is None:
+        return []
+    out = []
+    if prior.sohncke is not None and sg.is_sohncke() != prior.sohncke:
+        out.append(f"sohncke={prior.sohncke}")
+    if (prior.centrosymmetric is not None
+            and sg.is_centrosymmetric() != prior.centrosymmetric):
+        out.append(f"centrosymmetric={prior.centrosymmetric}")
+    if prior.polar is not None and is_polar(sg) != prior.polar:
+        out.append(f"polar={prior.polar}")
+    if not out and prior.ordered and z is not None and counts:
+        why = content_exclusion(sg, z, counts, ordered=True)
+        if why is not None:
+            out.append(f"z={z}, ordered: {why}")
+    return out
+
+
+def content_exclusion(sg: gemmi.SpaceGroup, z: int,
+                      counts: dict[str, float], *,
+                      ordered: bool = False) -> str | None:
+    """Why ``z`` formula units of ``counts`` cannot occupy this group, or None.
+
+    Each element's atoms per cell, Z times its count in the formula, must sit
+    on whole orbits of the group: a sum of Wyckoff multiplicities in which a
+    position with no free parameter counts at most once, since it is one
+    orbit, and one with free parameters any number of times
+    (:func:`~rietx.crystallography.site_classes.holds`).  The orbits are
+    derived from the group's operators
+    (:func:`~rietx.crystallography.site_classes.site_classes`, *International
+    Tables for Crystallography*, Vol. A, 5th ed., ed. Hahn, 2002, sect.
+    8.3.2), never read from a table.
+
+    That is exact for an **ordered** model, where every site is one element
+    at full occupancy, and it is the only reading this makes.  A disordered
+    one (CuAu, Cu₃Au written with whole counts) can place its atoms on a
+    shared site this test cannot see, so it **removes** a group only when
+    the caller declares the model ordered (``ExtinctionPrior.ordered``);
+    otherwise the screen only states the failure.  A formula count that is
+    not a whole number reads two ways, and ``ordered`` is what tells them
+    apart.  Without it, the count declares a site the element shares
+    (``Cu0.5Au0.5`` at Z = 4, two Cu on the four sites of 4a) and that element
+    is not counted.  With it no site is shared, so the fraction belongs to the
+    formula unit (a hemihydrate's ``·0.5H2O``) and the element is counted
+    whenever its atoms per cell, count × Z, are a whole number.  Where they are
+    not (``Fe0.95O`` at Z = 4, 3.8 Fe), no ordered model holds them and the
+    element is still not counted: removing every group would be a judgement
+    on the declaration, which this does not make.  The test is per element,
+    so two elements competing for one fixed position are not caught: it never
+    removes a group an ordered structure can occupy.
+    """
+    from ..crystallography.site_classes import holds, site_classes
+
+    classes = site_classes(sg)
+    for element, n in counts.items():
+        per_cell = _atoms_per_cell(n, z)
+        if n != int(n) and (not ordered or per_cell.denominator != 1):
+            continue                     # a shared site, declared as such
+        count = int(per_cell)
+        if not holds(classes, count):
+            sizes = ", ".join(str(m) for m in sorted({c.multiplicity
+                                                      for c in classes}))
+            return f"{element} {count} per cell is no sum of its orbits ({sizes})"
+    return None
+
+
+def _atoms_per_cell(n: float, z: int):
+    """``n`` atoms per formula unit times ``z``, as an exact ``Fraction``: the
+    decimal as written, so 0.7 × 10 is 7 and not 7.000000000000001.
+
+    The screen passes the parser's exact count
+    (:func:`~rietx.crystallography.atomic_volume._exact_formula_counts`), which
+    is taken as it stands.  A float, from a caller's own ``counts``, is read
+    as the decimal it prints, which is the decimal as written for a count
+    typed as a literal and not for one that came out of float arithmetic:
+    ``(Mg0.7Fe0.3)2SiO4``'s float Fe is 0.6000000000000001 (#1271's review).
+    """
+    from fractions import Fraction
+
+    return (n if isinstance(n, Fraction) else Fraction(str(n))) * int(z)
+
+
+def uncounted_elements(z: int, counts: dict[str, float]) -> dict[str, float]:
+    """The elements an ``ordered`` count cannot test, with their atoms per cell.
+
+    A fractional formula count whose atoms per cell, count × Z, are not whole
+    (``Fe0.95O`` at Z = 4, 3.8 Fe) fits no ordered model, and
+    :func:`content_exclusion` skips the element rather than remove every group,
+    which would be a judgement on the declaration.  This names what it skipped,
+    so a reader of ``EXTINCTION_PRIOR_APPLIED`` can see the count did not cover
+    the whole formula.
+    """
+    return {el: float(per_cell) for el, n in counts.items()
+            if n != int(n)
+            and (per_cell := _atoms_per_cell(n, z)).denominator != 1}
+
+
+#: The clause that marks a :func:`special_site_note` of the "no sum" kind: Z is
+#: no sum of the group's orbit multiplicities, so no formula unit sits whole.
+#: The other kind names the special positions; a reader telling the two apart
+#: (``diagnostics._special_lines``) asks :func:`_places_no_whole_unit`.
+_NO_WHOLE_PLACEMENT = "no placement of whole formula units exists"
+
+
+def _places_no_whole_unit(note: str) -> bool:
+    """Is this :func:`special_site_note` the "no sum" kind (no placement exists)?"""
+    return _NO_WHOLE_PLACEMENT in note
+
+
+def special_site_note(sg: gemmi.SpaceGroup, z: int) -> str | None:
+    """What ``z`` formula units need in this group when Z′ is not whole, or None.
+
+    Z′ = Z / (the general multiplicity).  Where it is not a whole number,
+    some formula units sit on special positions, and a molecule sitting on one
+    must itself carry that site's symmetry.  Whether the formula unit is one
+    molecule is not declared, and the atom count of :func:`content_exclusion`
+    cannot see a molecule's symmetry, so this is a statement and never an
+    exclusion (#935: a P 2₁ salt at Z = 2 against P 2₁/m, Z′ = 1/2, which
+    needs each cation on an inversion centre or a mirror).
+
+    The remainder is what the general positions leave: the smallest
+    ``Z − k·(general multiplicity)`` the special positions can make, so as many
+    general orbits as fit
+    (:func:`~rietx.crystallography.site_classes.holds`, a fixed position once,
+    a free one any number of times).  When none can, no placement of whole
+    formula units exists, and the note says so instead of listing positions
+    that cannot add up to it (P 2₁/m at Z = 3: the remainder 3 is no sum of 2s).
+    """
+    from fractions import Fraction
+
+    from ..crystallography.site_classes import holds, site_classes
+
+    classes = site_classes(sg)
+    general = max(c.multiplicity for c in classes)
+    if int(z) % general == 0:
+        return None
+    head = f"{sg.xhm()} holds Z = {z} with Z′ = {Fraction(int(z), general)}"
+    special = [c for c in classes if c.multiplicity < general]
+    rest = next((int(z) - k * general
+                 for k in range(int(z) // general, -1, -1)
+                 if holds(special, int(z) - k * general)), None)
+    if rest is None:
+        sizes = ", ".join(str(m) for m in sorted({c.multiplicity for c in classes}))
+        return (f"{head}, and Z = {z} is no sum of this group's orbit "
+                f"multiplicities ({sizes}): {_NO_WHOLE_PLACEMENT}, so the "
+                "formula unit is not one molecule")
+    on = [c for c in special if c.multiplicity <= rest]
+    by_symmetry: dict[str, list[str]] = {}
+    for c in on:
+        by_symmetry.setdefault(c.site_symmetry or "?", []).append(c.wyckoff)
+    sites = " or ".join(f"{sym} ({', '.join(w)})" for sym, w in by_symmetry.items())
+    return (f"{head}: {rest} formula unit(s) per cell sit on special positions, "
+            f"of site symmetry {sites}; a molecule there must carry that "
+            "symmetry itself")
+
+
+def density_zs(z_rho: float) -> list[int]:
+    """Every whole Z within :data:`DENSITY_Z_TOLERANCE` of the density's Z."""
+    import math
+
+    tol = DENSITY_Z_TOLERANCE
+    return [k for k in range(max(1, math.floor(z_rho / (1.0 + tol))),
+                             math.ceil(z_rho / (1.0 - tol)) + 1)
+            if abs(z_rho / k - 1.0) <= tol]
+
+
+def declared_z(prior: ExtinctionPrior | None,
+               volume: float) -> tuple[int | None, float | None]:
+    """The Z the member filter uses, and the Z a declared density implies.
+
+    ``volume`` is the screen's cell, in Å³.  A declared density gives
+    Z = ρ·V·N_A / M through the formula weight (gemmi's standard atomic
+    weights).  The definition ρ = Z·M / (N_A·V), N_A exact in the SI
+    (BIPM, *The International System of Units*, 9th ed., 2019), is the manual's
+    Theory tab, "Volume from a formula".  It must sit within
+    :data:`DENSITY_Z_TOLERANCE`, the error of a measured density, of the
+    declared ``z``, or, with no ``z``, of exactly one whole number, which is
+    then the Z.  Otherwise the first value is None and
+    nothing is filtered by Z.  Which of two ways that happens is
+    :func:`density_zs`: none within the window is a **contradiction**
+    (:meth:`~rietx.schemas.indexing.ExtinctionScreen.density_contradicts_z`,
+    and the screen abstains); several is an **ambiguity**, which a measured
+    density meets above Z ≈ 33 and which is no statement about the cell.
+    """
+    if prior is None:
+        return None, None
+    if prior.density is None:
+        return prior.z, None
+    from ..crystallography.atomic_volume import formula_counts
+    from ..optimize.qpa import atomic_weight
+
+    weight = sum(n * atomic_weight(el)
+                 for el, n in formula_counts(prior.formula).items())
+    z_rho = float(prior.density) * float(volume) * N_A_CM3_PER_A3 / weight
+    if prior.z is not None:
+        return (prior.z if abs(z_rho / prior.z - 1.0) <= DENSITY_Z_TOLERANCE
+                else None), z_rho
+    near = density_zs(z_rho)
+    return (near[0] if len(near) == 1 else None), z_rho
+
+
+def laue_classes(space_groups: list[str]) -> dict[str, list[str]]:
+    """The members grouped by Laue class, in the order they are listed.
+
+    Members of one extinction class share every position and every absence;
+    what a Laue class changes is which reflections are *equivalent*, so two
+    Laue classes in one extinction class differ only in how intensity is
+    partitioned inside an overlapped multiplet (P 6/m against P -3 1 m), which
+    a powder pattern does not expose.
+    """
+    out: dict[str, list[str]] = {}
+    for name in space_groups:
+        out.setdefault(gemmi.find_spacegroup_by_name(name).laue_str(),
+                       []).append(name)
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -622,7 +950,18 @@ def _model_is_quiet(two_theta: np.ndarray, y_calc: np.ndarray,
 # ----------------------------------------------------------------------
 # the screen
 # ----------------------------------------------------------------------
-def _screen_plan():
+#: The decomposition of every fit the screen **compares**: the shared profile
+#: fit, the reference and each class (WP-2076).  A Pawley fit minimises χ² over
+#: the intensities, so a class whose reflections are a subset of the reference's
+#: can never fit better than it, and ΔBIC reads the absences.  A Le Bail
+#: partition does not minimise χ²: a weak or forbidden line in a gap takes the
+#: rectified noise of its whole window, so on the sweep behind WP-2076 the class
+#: fitted below the reference on 2410 of 14 788 class fits and named a class
+#: excluding the true group on 318 of 1082 rows at a correct cell.
+SCREEN_MODE = "pawley"
+
+
+def _screen_plan(instrument: Instrument | None = None):
     """The one stage every class is fitted with: the background, and nothing else.
 
     The profile is **frozen** at the shared pre-fit's values, and that is what
@@ -631,24 +970,207 @@ def _screen_plan():
     back a missing reflection by broadening its neighbour.  The background stays
     free because removing reflections genuinely changes what the background must
     carry, and holding it would charge that difference to the class.
+
+    **"The background" includes every declared hump** (#931).  A
+    :class:`~rietx.schemas.instrument.HumpComponent` joins the reported
+    background, but ``instrument.background.*`` does not reach it, so it used to
+    be held at whatever the caller's pre-fit left it at.  That pre-fit runs in
+    the absence-free lattice group, where every forbidden position *is* a
+    reflection, and a Le Bail reflection at a forbidden position under a
+    container halo takes the halo's centre: the hump comes back too low and too
+    wide, and the class that forbids the line is then refuted by the halo it
+    was handed.  Measured on a synthetic pyrochlore with a 1°-wide halo on (200)
+    at 0.1 % of the strongest line: the declared hump refined to 52 counts and
+    1.32° against a true 90 and 1.0°, and ``F d - -`` was refuted on 3 of 3
+    noise seeds; freed here, it is returned on 3 of 3, while an
+    instrument-width line at the same position still refutes it.  A declared
+    *peak* (``"ticks"``) is not background and stays held.
     """
+    from ..model.components import COMPONENT_AGGREGATE
     from ..strategy.staged import RefinementPlan, Stage
 
-    return RefinementPlan(stages=[Stage("bkg", ["instrument.background.*"])])
+    paths = ["instrument.background.*"]
+    if instrument is not None:
+        paths += [f"instrument.extra_components.{i}.*"
+                  for i, c in enumerate(instrument.extra_components or ())
+                  if COMPONENT_AGGREGATE.get(c.kind) == "background"]
+    # one class's screen fit among several fitted alike: no closing stage
+    # (WP-2002, the sixth round's Q1 and Q2)
+    return RefinementPlan(stages=[Stage("bkg", paths)], closing_window_tol=None)
+
+
+def _with_background_width_humps(instrument: Instrument) -> Instrument:
+    """The instrument with every declared hump held to a *background* width.
+
+    Freeing a hump per class (:func:`_screen_plan`) must not let it narrow onto
+    a forbidden line and explain a real violation away.  So each hump's width is
+    floored, for the screen only, at the width
+    :func:`~rietx.strategy.staged.check_hump_width` already calls a background
+    width: ``HUMP_MIN_WIDTH_MULT`` times the instrument FWHM at its position.
+    """
+    from ..model.components import COMPONENT_AGGREGATE
+    from ..strategy.staged import HUMP_MIN_WIDTH_MULT
+    from .peaks import predicted_fwhm
+
+    humps = [i for i, c in enumerate(instrument.extra_components or ())
+             if COMPONENT_AGGREGATE.get(c.kind) == "background"]
+    if not humps:
+        return instrument
+    out = instrument.model_copy(deep=True)
+    for i in humps:
+        hump = out.extra_components[i]
+        floor = HUMP_MIN_WIDTH_MULT * float(predicted_fwhm(
+            np.array([float(hump.position.value)]), out)[0])
+        if hump.fwhm.value < floor:             # the value first: assignment
+            hump.fwhm.value = floor             # is validated against the bound
+        if hump.fwhm.min is None or hump.fwhm.min < floor:
+            hump.fwhm.min = floor
+    return out
 
 
 def _fit_class(candidate: CellCandidate, data: PatternData, instrument: Instrument,
-               symbol: str, two_theta_limits):
+               symbol: str, two_theta_limits, omit=None):
+    """One class's screen fit: ``symbol``'s reflections, less any ``omit`` hkl."""
+    from ..model.forward import _omitting_reflections
     from ..refine import Refinement
 
+    instrument = _with_background_width_humps(instrument)
     ref = Refinement(structure_from_candidate(candidate, space_group=symbol),
                      instrument, history=False)
-    # ``telemetry=False``: the screen fits one Le Bail per candidate class, and
+    # ``telemetry=False``: the screen fits one model per candidate class, and
     # a recorder on each would write a dozen run directories for one screen
     # (WP-1403).  The job a reader wants listed is the indexing run.
-    result = ref.fit(data, mode="lebail", plan=_screen_plan(),
-                     two_theta_limits=two_theta_limits, telemetry=False)
+    with _omitting_reflections(() if omit is None else omit):
+        result = ref.fit(data, mode=SCREEN_MODE, plan=_screen_plan(instrument),
+                         two_theta_limits=two_theta_limits, telemetry=False)
     return ref, result
+
+
+def _background_unseeded(background) -> bool:
+    """Is this the preset's all-zero start, which a Le Bail extraction hands to
+    the reflections (``auto_background``'s ``seed`` docstring, WP-1542)?
+
+    Only the two coefficient-only kinds can be unseeded; a fixed or measured
+    curve is the caller's declaration and is never replaced.
+    """
+    if getattr(background, "kind", None) not in ("chebyshev", "pspline"):
+        return False
+    return all(float(c.value) == 0.0 for c in background.coefficients)
+
+
+def _prefit(data: PatternData, candidate: CellCandidate, instrument: Instrument,
+            symbol: str, two_theta_limits, cancel=None):
+    """The screen's own cell-free Le Bail of the lattice group (``refine_cell``).
+
+    ``profile_only`` — background, zero, **cell**, then the widths — from a
+    seeded background when the caller's is the preset's all-zero start.  This is
+    the route the extinction-screen harness measured on PbSO₄ (#726): the true
+    ``P c - n`` at ΔBIC −560 where a cell stage inside the shared fit alone gave
+    −296, and where that stage plus a seeded background gave a confident wrong
+    ``P c - -``.  Returns the fitted instrument, the candidate at the refined
+    cell, and the prefit's Rwp.
+
+    The replacement is a seeded **P-spline whatever the kind it replaces**: the
+    all-zero start is the preset's own Chebyshev, which a caller who declared one
+    cannot be told from, and a seeded Chebyshev of the preset's order returned
+    ``R - - -`` on the certified corundum cell and at every offset up to ×1.005
+    where the seeded P-spline returns ``R - c -`` (WP-1910's fixture).  A
+    Chebyshev with any non-zero coefficient is a declaration and is kept.
+    ``cancel`` reaches the fit, which raises
+    :class:`~rietx.optimize.cancel.RefinementCancelled` out of it.
+    """
+    from ..background.auto import auto_background
+    from ..refine import Refinement
+    from ..strategy.staged import resolve_plan
+
+    ins = instrument
+    if _background_unseeded(ins.background):
+        ins = ins.model_copy(deep=True)
+        ins.background = auto_background(data, two_theta_limits=two_theta_limits,
+                                         source=ins.source, seed=True).background
+    ref = Refinement(structure_from_candidate(candidate, space_group=symbol),
+                     ins, history=False)
+    # the prefit's answer is the cell and widths every class is then compared
+    # at, so it pays for no closing stage either (WP-2002, the sixth round's
+    # Q1 and Q2; the screen's own fits and the validation's run without one).
+    # Its partition settles like every other Le Bail fit's (WP-2076, 2026-11-07).
+    # Three fixed cycles were measured against it on eleven screens: two prefit
+    # cells better each way, and one answer changed, inside the margin's known
+    # failure near the right cell.  A partition stopped on its cap is reported
+    # on the screen, since the caller has no stage to raise it on
+    plan = replace(resolve_plan("profile_only", "lebail"), closing_window_tol=None)
+    result = ref.fit(data, mode="lebail", plan=plan,
+                     two_theta_limits=two_theta_limits, telemetry=False,
+                     cancel=cancel if hasattr(cancel, "is_set") else None)
+    cell = tuple(float(v) for v in
+                 ref.fitted_structure.phases[0].cell.lengths_angles())
+    capped = [d.model_copy(update={
+        "message": "The extinction screen's cell-free prefit: " + d.message,
+        "suggestion": ("Refine the cell with a Le Bail fit of your own and pass it "
+                       "with refine_cell=False.")})
+        for d in result.diagnostics if d.code == "LEBAIL_CYCLES_AT_CAP"]
+    return (ref.fitted_instrument, candidate.model_copy(update={"cell": cell}),
+            float(result.statistics.rwp), capped)
+
+
+def _reference_net_rwp(result) -> tuple[float | None, float | None]:
+    """The gate's quantity, and the value a perfect fit would give it.
+
+    The first is the reference fit's weighted misfit over the net
+    signal, the net taken against the **picker's** envelope rather than the
+    fit's own background.
+
+    Toby (2006)'s background-subtracted R_wp, with one change that is the whole
+    point: the fit's background is a parameter of the very fit being judged,
+    and a fit that has lost the peaks can buy a small ratio by moving it — sink
+    the background and let the Le Bail intensities carry the pedestal, and the
+    ratio divides by the pedestal (seen on a real synchrotron pattern whose
+    prefit walked the cell out of its basin; ``tests/test_extinction_gate.py``
+    builds the mechanism).
+    ``peaks._debiased_envelope`` (a rolling low quantile, debiased) is fixed
+    before any candidate exists, so no fit can move the denominator.
+
+    The second is √(N/D), N the fitted channels and D that denominator.  A fit
+    that leaves only the counting noise has Σw·(y_obs − y_calc)² ≈ N, and on a
+    background channel the net is that noise too, so D ≈ N + S with S the
+    weighted net Bragg power: a perfect fit reads √(N/(N + S)), which is above
+    :data:`REFERENCE_NET_RWP_MAX` exactly when S < N.  The pair separates
+    misfit from the rest: below the bound the reference misfits (the ratio of
+    the two is √(χ²/N)); past it too, no model could pass, because the data
+    are weak or the envelope sits inside the lines (see below), and the pair
+    cannot tell which.  Both are
+    ``None`` when the pattern carries no net signal at all.
+
+    **The envelope's known weakness: a continuum of lines** (review of #939,
+    round 1).  The envelope is a rolling low quantile, and where the lines run
+    together (low symmetry, high angle) no window holds a background channel:
+    the quantile lands in the tails, the debiasing median is pulled up with it,
+    the net shrinks and the ratio of a good fit rises.  GSAS-II's own Rietveld
+    fit of the PbSO₄ X-ray histogram (Hill 1992, ``tests/data/gsas2_pbso4.gpx``)
+    reads 0.136 against the envelope and 0.128 against its fitted background over
+    15-60°, but 0.436 and 0.245 over 110-160°
+    (``test_the_envelope_rides_up_where_the_lines_form_a_continuum``).  Over a
+    whole range the low-angle lines carry most of the weighted power, so the
+    two PbSO₄ readings differ by 12 % (0.155 and 0.138, 15-160°): the bias
+    matters when the fitted range is high angle or the lines are a continuum
+    everywhere.  The perfect-fit value reads the same denominator and rises
+    with it, so there a "weak data" reading may be the envelope's.  The
+    envelope is not changed here.  When a good reference fit of a low-symmetry
+    pattern reads above the bound, it is a cause to check beside those the
+    diagnostic lists.
+    """
+    from .peaks import _debiased_envelope
+
+    tt = np.asarray(result.two_theta, dtype=np.float64)
+    y_obs = np.asarray(result.y_obs, dtype=np.float64)
+    w = 1.0 / np.asarray(result.sigma, dtype=np.float64) ** 2
+    net = y_obs - _debiased_envelope(tt, y_obs)
+    denom = float(w @ (net * net))
+    if not denom > 0.0:
+        return None, None
+    diff = y_obs - np.asarray(result.y_calc, dtype=np.float64)
+    return (float(np.sqrt(float(w @ (diff * diff)) / denom)),
+            float(np.sqrt(len(y_obs) / denom)))
 
 
 def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
@@ -657,8 +1179,14 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
                                 two_theta_limits: tuple[float, float] | None = None,
                                 k_sigma: float = ABSENT_SIGMA,
                                 max_classes: int | None = None,
+                                refine_cell: bool = True,
+                                restrict: ExtinctionPrior | dict | None = None,
                                 cancel=None) -> ExtinctionScreen:
-    """Rank the extinction classes compatible with an indexed lattice.
+    """Rank the extinction classes of a lattice.
+
+    2θ only: every step below is a whole-pattern fit, which is the forward
+    model.  The cell-free prefit is a Le Bail; every fit the screen compares is
+    a Pawley (:data:`SCREEN_MODE`, WP-2076).
 
     The pipeline, and the reason for each step:
 
@@ -669,8 +1197,13 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
     2. **the reference fit**: the absence-free class under the same one-stage
        protocol as every other class, which is what makes the χ² values
        comparable;
-    3. **one Le Bail fit per class**, weakest claim first, scored by ΔBIC and
-       Hamilton against the reference (see the module docstring);
+    3. **one Pawley fit per class**, weakest claim first, and its score: ΔBIC
+       and Hamilton against the reference, read off a fit of the lattice less
+       only the forbidden lines this class can be tested at (a second fit,
+       when some of its forbidden lines are untestable).  Scoring the class's
+       own fit charged it, or credited it, for lines its ``n_testable`` does
+       not count: on certified corundum the reference's untestable lines soak
+       up neighbouring tails, and Pawley alone then lost ``R - c -`` (WP-2076);
     4. **the absence test** at each class's own testable forbidden positions,
        read against **that class's own calculated pattern** — one position
        carrying intensity the class cannot account for refutes it, with the hkl
@@ -681,8 +1214,52 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
     reading, and a screen run in the higher symmetry would enumerate classes the
     lattice may not have.
 
-    Cost is one refinement per surviving class (~0.1 s each on a 3750-point
-    pattern, after a ~2 s profile fit).  ``max_classes`` caps it; the classes left
+    ``refine_cell=True`` (default) runs a cell-free ``profile_only`` Le Bail of
+    the lattice group first (:func:`_prefit`, from a seeded background when the
+    caller's is the preset's all-zero start), and screens every class at its
+    refined cell with its fitted instrument as the shared fit's start
+    (``ExtinctionScreen.cell`` is that cell, ``prefit_rwp`` its Rwp); the
+    classes still differ only in their reflection sets.  ``refine_cell=False``
+    holds the cell at ``candidate.cell``, so the screen takes it as certified
+    quality: a cell off by more than a few parts in 10⁴ leaves a tan θ position
+    error the shared fit's one shift cannot absorb, and the true class can be
+    refuted at an absent-line position (SRM 676a corundum: ``R - c -`` at the
+    certified cell, ``R - - -`` once the cell is scaled by 1.0012, #726).
+
+    **The reference fit is gated** (:data:`REFERENCE_NET_RWP_MAX`): when the
+    absence-free class's own fit leaves more than half of the net signal's
+    weighted power unexplained, every absence test would read that misfit, so
+    the screen still ranks the classes but sets ``status="unreliable"``, says
+    ``EXTINCTION_SCREEN_UNRELIABLE`` and :meth:`ExtinctionScreen.best_or_none`
+    abstains.  A cell the prefit could not bring into its basin (0.4 % off at
+    synchrotron resolution) lands here rather than on a confident wrong class.
+    ``perfect_fit_rwp_net`` beside it is what a fit leaving only the noise
+    would read, and the diagnostic says from the pair whether the data are too
+    weak for the bound or the reference misfits them.  The denominator is the
+    picker's envelope, which rides up into the lines where they form a
+    continuum (:func:`_reference_net_rwp`), so a good reference fit of a
+    low-symmetry pattern over a high-angle range can read above the bound.
+
+    ``restrict`` declares facts about the specimen — chirality (Sohncke),
+    centrosymmetry, polarity, and the content per cell as a ``z`` or a
+    ``density`` with its ``formula`` — as an :class:`ExtinctionPrior` (or its
+    dict).  The content is settled on the screened cell (:func:`declared_z`)
+    and tested by :func:`content_exclusion`, which removes a group only under
+    ``ordered=True`` and otherwise states the failure
+    (``ExtinctionCandidate.count_notes``); :func:`special_site_note` names
+    what a kept member at a Z′ that is not whole needs.
+    It filters each class's members (``space_groups`` keeps the admitted ones,
+    ``excluded_groups`` the rest) and changes nothing else: every class is
+    fitted and ranked on the data exactly as without it, and
+    ``EXTINCTION_PRIOR_APPLIED`` names every group it removed.
+    :meth:`ExtinctionScreen.best_or_none` then answers among the classes the
+    declaration leaves a member in, and abstains when the data decisively prefer
+    one it emptied.
+
+    Cost is one or two refinements per surviving class (~0.1 s each on a
+    3750-point pattern), after **two** profile fits: the cell-free Le Bail
+    prefit and the shared Pawley one (the pair took about 1 s on SRM 676a's 7251 points, numpy, warm
+    Apple-silicon Mac; ``refine_cell=False`` skips the first).  ``max_classes`` caps it; the classes left
     unfitted are reported with ``screened=False`` and, because an unasked question
     must not read as a clean answer, :meth:`ExtinctionScreen.best_or_none` then
     abstains.
@@ -693,12 +1270,22 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
     from .peaks import predicted_fwhm
     from .workflow import seed_widths, validation_plan
 
+    # Before the try below, deliberately: that block turns a raise into an
+    # EXTINCTION_SCREEN_FAILED diagnostic, which is right for a fit that would
+    # not converge and wrong for a pattern this whole function cannot read.
+    require_two_theta(data, "determine_extinction_symbol()",
+                      instrument=instrument)
+
     symbol = candidate.lattice_group or lattice_group(candidate.system,
                                                       candidate.centring)
     wavelength = float(instrument.source.lines[0].wavelength.value)
+    prior = (ExtinctionPrior.model_validate(restrict)
+             if isinstance(restrict, dict) else restrict)
+    if prior is not None and not prior.declared():
+        prior = None                    # a prior declaring nothing is no prior
     screen = ExtinctionScreen(
         lattice_group=symbol, cell=candidate.cell, system=candidate.system,
-        centring=candidate.centring, wavelength=wavelength)
+        centring=candidate.centring, wavelength=wavelength, prior=prior)
 
     ins = instrument
     if peaks is not None:
@@ -709,34 +1296,45 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
     # class would inherit it — so it comes back as a failed screen with a reason
     # rather than as a traceback, the same way ``validate_by_lebail`` reports a
     # candidate the physics refuses.
+    which = "reference"
+    prefit_capped: list[Diagnostic] = []
     try:
+        if refine_cell:
+            which = "cell-free prefit"
+            ins, candidate, screen.prefit_rwp, prefit_capped = _prefit(
+                data, candidate, ins, symbol, two_theta_limits, cancel)
+            screen.cell = candidate.cell
+            which = "reference"
         pre = Refinement(structure_from_candidate(candidate, space_group=symbol),
                          ins, history=False)
-        tt_max = float(np.max(np.asarray(data.two_theta)))
+        tt_max = float(np.max(data.tt()))
         if two_theta_limits is not None:
             tt_max = min(tt_max, float(two_theta_limits[1]))
-        profile = pre.fit(data, mode="lebail",
-                          plan=validation_plan(candidate, ins,
-                                               two_theta_max=tt_max),
+        plan = validation_plan(candidate, ins, two_theta_max=tt_max)
+        profile = pre.fit(data, mode=SCREEN_MODE, plan=plan,
                           two_theta_limits=two_theta_limits,
                           telemetry=False)      # the screen's own, not a run
         screen.profile_rwp = float(profile.statistics.rwp)
         frozen = pre.fitted_instrument
         ref_fit, ref_result = _fit_class(candidate, data, frozen, symbol,
                                          two_theta_limits)
+    except RefinementCancelled:
+        # a stop pressed during the prefit: no class was asked, so the screen
+        # is an unasked question rather than a failure with a reason
+        screen.status = "cancelled"
+        return screen
     except Exception as exc:                          # noqa: BLE001
         screen.status = "failed"
         screen.diagnostics = [Diagnostic(
             level="error", code="EXTINCTION_SCREEN_FAILED",
-            message=(f"the reference Le Bail fit of the lattice group {symbol} "
-                     f"raised {type(exc).__name__}: {exc}, so no class could be "
-                     "screened against it"),
+            message=(f"The {which} fit of the lattice group {symbol} "
+                     f"raised {type(exc).__name__}: {str(exc).rstrip('.')}, so no class could be "
+                     "screened against it."),
             where=[f"{candidate.system} {candidate.centring}, cell "
                    f"{tuple(round(v, 4) for v in candidate.cell)}"],
-            suggestion=("this is about the cell, the instrument or the data — "
-                        "every class would fail the same way.  Validate the cell "
-                        "first (index_pattern's validate_by_lebail), and check "
-                        "the wavelength is not on an absorption edge"))]
+            suggestion=("Validate the cell first with index_pattern's "
+                        "validate_by_lebail, and check that the wavelength is "
+                        "not on an absorption edge."))]
         return screen
 
     rows = ref_fit.reflection_table()
@@ -748,18 +1346,40 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
         # it up as the reason.  Now that an empty range is answered rather than
         # raised, this branch is the live one — and a "failed" status carrying no
         # diagnostic is a state with no writer for its reason, so it says why.
+        #
+        # The gate is read first.  A prefit outside its basin can blow the
+        # widths up until no peak keeps its area in range (FAP at ×0.99: W at
+        # its 32 400 deg² bound), and which reflections survive the window
+        # filter then flips on rounding.  That is a reference that models
+        # nothing, the gate's verdict, never "this cell predicts no lines"
+        # (WP-2076; Linux CI and 6 of 12 nudged starts on macOS).  Only a
+        # lattice that does predict lines in range reaches the gate here.
+        from ..crystallography.symmetry import generate_reflections
+
+        tt_data = np.asarray(ref_result.two_theta, dtype=np.float64)
+        screen.two_theta_range = (float(tt_data.min()), float(tt_data.max()))
+        predicted = len(generate_reflections(
+            symbol, tuple(candidate.cell), wavelength, screen.two_theta_range[1],
+            screen.two_theta_range[0]).hkl)
+        screen.reference_rwp = float(ref_result.statistics.rwp)
+        screen.reference_rwp_net, screen.perfect_fit_rwp_net = _reference_net_rwp(
+            ref_result)
+        if predicted and (screen.reference_rwp_net is None
+                          or not screen.reference_rwp_net <= REFERENCE_NET_RWP_MAX):
+            screen.status = "unreliable"
+            screen.diagnostics = extinction_diagnostics(screen) + prefit_capped
+            return screen
         screen.status = "failed"
         screen.diagnostics = [Diagnostic(
             level="error", code="EXTINCTION_SCREEN_FAILED",
-            message=(f"the lattice group {symbol} predicts no reflections in "
-                     f"the measured 2θ range, so there is nothing for any "
-                     f"absence class to be screened against"),
+            message=(f"The lattice group {symbol} predicts no reflections in "
+                     f"the measured 2θ range, so no absence class could be "
+                     f"screened."),
             where=[f"{candidate.system} {candidate.centring}, cell "
                    f"{tuple(round(v, 4) for v in candidate.cell)}"],
-            suggestion=("this is about the cell and the range, not the classes — "
-                        "every class would fail the same way.  Check the cell is "
-                        "not far too small for the range measured, and that the "
-                        "wavelength is the one the pattern was collected at"))]
+            suggestion=("Check that the cell is not far too small for the "
+                        "range measured, and that the wavelength is the one "
+                        "the pattern was collected at."))]
         return screen
     tt_ref = np.array([r.two_theta for r in primary], dtype=np.float64)
     hkl_ref = np.array([(r.h, r.k, r.l) for r in primary], dtype=np.int64)
@@ -779,6 +1399,13 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
 
     screen.two_theta_range = (float(tt_data.min()), float(tt_data.max()))
     screen.reference_rwp = float(ref_result.statistics.rwp)
+    screen.reference_rwp_net, screen.perfect_fit_rwp_net = _reference_net_rwp(
+        ref_result)
+    if (screen.reference_rwp_net is None
+            or not screen.reference_rwp_net <= REFERENCE_NET_RWP_MAX):
+        # the classes are still ranked, so the reader sees what the screen
+        # would have said; ``best_or_none`` reads the status and abstains
+        screen.status = "unreliable"
     screen.reference_chi2 = _chi2_absolute(ref_result.statistics)
     screen.reference_lines = int(n_lines)
     screen.n_points = int(ref_result.statistics.n_points)
@@ -786,6 +1413,17 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
     classes = absence_classes(candidate, wavelength, screen.two_theta_range[1],
                               screen.two_theta_range[0])
     screen.n_classes = len(classes)
+
+    # the declared Z, settled on the cell the classes are screened at
+    from ..crystallography.atomic_volume import _exact_formula_counts
+    from ..crystallography.lattice import cell_volume
+
+    screen.z, screen.z_from_density = declared_z(
+        prior, float(cell_volume(*candidate.cell)))
+    if screen.z_from_density is not None and prior.z is None:
+        screen.z_candidates = density_zs(screen.z_from_density)
+    counts = (_exact_formula_counts(prior.formula)
+              if prior is not None and prior.formula else None)
 
     # 3a — what each class forbids, and which of those the data can test.  No
     # fit yet: this is what orders the screen and what ``n_added`` counts.
@@ -796,9 +1434,20 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
         orbit_absent = _orbit_absences(sg, orbits)
         absent_line = np.logical_and.reduceat(orbit_absent[by_line], starts)
         forbidden = np.flatnonzero(absent_line)
+        admitted, reasons = [], {}
+        for g in cls.space_groups:
+            why = exclusion_reasons(prior, gemmi.find_spacegroup_by_name(g),
+                                    screen.z, counts)
+            if why:
+                reasons[g] = "; ".join(why)
+            else:
+                admitted.append(g)
         entry = ExtinctionCandidate(
             symbol=cls.symbol, representative=cls.representative,
-            space_groups=list(cls.space_groups), conditions=list(cls.conditions),
+            space_groups=admitted,
+            excluded_groups=[g for g in cls.space_groups if g not in admitted],
+            exclusion_reasons=reasons,
+            laue_classes=laue_classes(admitted), conditions=list(cls.conditions),
             conditions_complete=cls.conditions_complete,
             n_lines=int(n_lines - len(forbidden)), n_absent=int(len(forbidden)))
         first_of_line = first_row_of_line[forbidden]
@@ -818,13 +1467,18 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
         # already says about every other number on the row.
         entries.append(entry)
         evidence.append({"keep": keep, "tt": tt_forbidden, "fwhm": fwhm_forbidden,
-                         "first": first_of_line})
+                         "first": first_of_line, "lines": forbidden})
 
-    # 3b — one Le Bail fit per class, weakest claim first, and the absence test
+    # 3b — one Pawley fit per class, weakest claim first, and the absence test
     # read against **that class's own** calculated pattern
     budget = len(entries) if max_classes is None else max(int(max_classes), 1)
     order = sorted(range(len(entries)),
                    key=lambda i: (entries[i].n_absent, entries[i].symbol))
+    scoring_fits: dict[frozenset, object] = {}      # charged lines → its fit
+    # a fit that raised says nothing about the absences, so its class stays
+    # unrefuted and unscored and the screen abstains naming the error, as it
+    # does on a class a cap or a stop left unasked
+    fit_errors: dict[str, str] = {}
     for rank, i in enumerate(order):
         entry, ev = entries[i], evidence[i]
         if rank >= budget or (cancel is not None and bool(cancel)):
@@ -837,16 +1491,13 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
                                           entry.representative,
                                           two_theta_limits)
             except Exception as exc:                  # noqa: BLE001
-                entry.screened = True
-                entry.refuted = True
-                entry.refuted_reason = (
-                    f"the Le Bail fit of {entry.representative} raised "
-                    f"{type(exc).__name__}: {exc}")
+                fit_errors[entry.symbol] = (
+                    f"the {SCREEN_MODE} fit of {entry.representative} raised "
+                    f"{type(exc).__name__}: {str(exc).rstrip('.')}")
                 continue
         entry.screened = True
         entry.rwp = float(result.statistics.rwp)
         entry.gof = float(result.statistics.gof)
-        entry.chi2 = _chi2_absolute(result.statistics)
         # testability is settled here, not in 3a: a position is evidence only
         # where *this class's* fitted pattern leaves the window below the
         # detection threshold, so nothing but the absence can trip the test
@@ -858,12 +1509,40 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
                 np.asarray(result.y_background), np.asarray(result.sigma),
                 ev["tt"][keep], ev["fwhm"][keep], k_sigma=k_sigma)
         entry.n_testable = int(keep.sum())
-        entry.delta_bic = delta_bic(entry.chi2, screen.reference_chi2,
-                                    screen.n_points, entry.n_testable)
-        entry.absences_rejected = hamilton_justified(
-            entry.chi2, screen.reference_chi2, screen.n_points,
-            entry.n_lines + int(result.statistics.n_free_parameters),
-            entry.n_testable)
+        tested = np.flatnonzero(keep)
+        entry.tested_two_theta = [round(float(ev["tt"][j]), 4) for j in tested]
+        entry.tested_hkl = [tuple(int(v) for v in hkl_ref[ev["first"][j]])
+                            for j in tested]
+        # the score: the lattice less only the lines this class is charged for
+        scored = result
+        if entry.n_testable == 0:
+            scored = ref_result
+        elif entry.n_testable < entry.n_absent:
+            # two classes differing only in untestable lines are scored on one
+            # reflection set, so the refit is shared rather than repeated
+            lines = frozenset(int(v) for v in ev["lines"][keep])
+            if lines not in scoring_fits:
+                # a raise is cached too, so a class sharing this line set
+                # neither repeats a failing refit nor reads it as a fit
+                try:
+                    charged = np.isin(labels, ev["lines"][keep])
+                    scoring_fits[lines] = _fit_class(
+                        candidate, data, frozen, symbol, two_theta_limits,
+                        omit=hkl_ref[charged])[1]
+                except Exception as exc:          # noqa: BLE001
+                    scoring_fits[lines] = exc
+            scored = scoring_fits[lines]
+        # a raised scoring refit leaves no score, but this class's own fit
+        # stands, so the absence test below still reads it: a refutation on
+        # evidence holds, and only a class it leaves standing is unscored
+        raised = scored if isinstance(scored, Exception) else None
+        if raised is None:
+            entry.chi2 = _chi2_absolute(scored.statistics)
+            entry.delta_bic = delta_bic(entry.chi2, screen.reference_chi2,
+                                        screen.n_points, entry.n_testable)
+            entry.absences_rejected = hamilton_justified(
+                entry.chi2, screen.reference_chi2, screen.n_points,
+                int(scored.statistics.n_free_parameters), entry.n_testable)
 
         if not entry.n_testable:
             continue
@@ -889,17 +1568,89 @@ def determine_extinction_symbol(data: PatternData, candidate: CellCandidate,
                 f"position(s) carry intensity this class cannot account for, "
                 f"first {entry.forbidden_hkl[0]} at "
                 f"{entry.forbidden_two_theta[0]:.3f}°")
+        elif raised is not None:
+            entry.screened = False
+            fit_errors[entry.symbol] = (
+                f"the {SCREEN_MODE} fit of {symbol} without the "
+                f"{entry.n_testable} testable forbidden line(s) of "
+                f"{entry.symbol} raised {type(raised).__name__}: "
+                f"{str(raised).rstrip('.')}")
 
     screen.n_screened = sum(1 for e in entries if e.screened)
-    if cancel is not None and bool(cancel):
+    if cancel is not None and bool(cancel) and screen.status != "unreliable":
+        # the gate's verdict outranks the stop: ``best_or_none`` abstains on
+        # "unreliable" and not on "cancelled", so overwriting it would hand
+        # back the class the gate withheld
         screen.status = "cancelled"
+    if screen.z is not None:
+        # what the declared Z says of each kept member, on the classes the data
+        # leave standing: it derives each group's orbits, seconds for a cubic
+        # F class, and a refuted class's answer is never read
+        for entry in entries:
+            if not entry.refuted:
+                _content_notes(entry, screen.z, counts, prior)
     for entry in entries:
         entry.diagnostics = extinction_class_diagnostics(entry)
     screen.candidates = sorted(
         entries, key=lambda e: (e.refuted, not e.screened, e.delta_bic,
                                 e.n_absent))
-    screen.diagnostics = extinction_diagnostics(screen)
+    screen.diagnostics = extinction_diagnostics(screen, fit_errors) + prefit_capped
     return screen
+
+
+def _differing_positions(a: ExtinctionCandidate, b: ExtinctionCandidate
+                         ) -> list[tuple[float, tuple[int, int, int]]]:
+    """The tested forbidden positions one of two classes has and the other lacks.
+
+    Read off :attr:`~rietx.schemas.indexing.ExtinctionCandidate.tested_two_theta`
+    at 1e-3° (WP-2076), because two classes can name different hkl at one
+    position.  Sorted by 2θ, one reflection each.  These are the positions the
+    margin between the two rests on, so they are where counting longer would
+    separate them, and their count is the d of :func:`_decisive_margin`.
+    """
+    seen = {}
+    keys = []
+    for c in (a, b):
+        k = {round(float(t), 3) for t in c.tested_two_theta}
+        keys.append(k)
+        for h, t in zip(c.tested_hkl, c.tested_two_theta):
+            seen.setdefault(round(float(t), 3), tuple(h))
+    return sorted((t, seen[t]) for t in keys[0] ^ keys[1])
+
+
+def _decisive_margin(n_points: int, a: ExtinctionCandidate,
+                     b: ExtinctionCandidate) -> tuple[float, int]:
+    """The lead over ``b`` that ``a`` must strictly exceed to be named, and d.
+
+    max(:data:`DECISIVE_DELTA_BIC`, :data:`SILENT_POSITIONS_UNDECIDED`·ln N + d),
+    N the points both ΔBIC were taken at and d the tested positions where the
+    two classes differ (:func:`_differing_positions`).  Ruled by Yue
+    2026-11-13 (WP-2076).  ln N is guarded at N ≥ 2, as
+    :func:`~rietx.report.layer2.delta_bic` guards it.
+    """
+    d = len(_differing_positions(a, b))
+    silent = SILENT_POSITIONS_UNDECIDED * math.log(max(float(n_points), 2.0)) + d
+    return max(DECISIVE_DELTA_BIC, silent), d
+
+
+def _content_notes(entry: ExtinctionCandidate, z: int,
+                   counts: dict[str, float] | None,
+                   prior: ExtinctionPrior) -> None:
+    """Fill the statements the declared Z makes about each kept member.
+
+    The count a group's orbits cannot hold is a statement here, and the
+    group's removal only under ``prior.ordered`` (:func:`exclusion_reasons`),
+    which has then already run it.
+    """
+    for g in entry.space_groups:
+        member = gemmi.find_spacegroup_by_name(g)
+        why = (content_exclusion(member, z, counts)
+               if counts and not prior.ordered else None)
+        if why is not None:
+            entry.count_notes[g] = why
+        note = special_site_note(member, z)
+        if note is not None:
+            entry.special_positions[g] = note
 
 
 def _row_line_labels(rows, primary, labels) -> np.ndarray:
@@ -915,7 +1666,8 @@ def _row_line_labels(rows, primary, labels) -> np.ndarray:
                     dtype=np.int64)
 
 
-__all__ = ["DECISIVE_DELTA_BIC", "AbsenceClass", "absence_classes",
-           "compatible_groups", "determine_extinction_symbol",
-           "extinction_symbol", "line_index", "reflection_conditions",
-           "testable_mask"]
+__all__ = ["DECISIVE_DELTA_BIC", "DENSITY_Z_TOLERANCE", "N_A_CM3_PER_A3", "REFERENCE_NET_RWP_MAX", "AbsenceClass",
+           "absence_classes", "admits", "compatible_groups", "content_exclusion",
+           "declared_z", "density_zs", "determine_extinction_symbol", "exclusion_reasons",
+           "extinction_symbol", "is_polar", "laue_classes", "line_index",
+           "reflection_conditions", "special_site_note", "testable_mask"]

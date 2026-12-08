@@ -16,6 +16,7 @@ import math
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import rietx as rx
@@ -262,10 +263,10 @@ def test_the_skipped_block_reports_through_the_channel_but_still_refuses_at_buil
     # missing, and the remedy must not ask for a `space_group` it has
     ('str\nmag_space_group 62.448\na 5.5\nb 7.7\nc 5.5\n'
      'site Mn1 x 0 y 0 z 0.5 occ Mn+3 1 beq 0.5\n',
-     ['add a `phase_name "…"` line to it'], ['`space_group "…"` line']),
+     ['add a phase_name "…" line to it'], ['space_group "…" line']),
     # nothing to name it by and no group: both lines are asked for
     ('str\na 4.0\nb 4.0\nc 4.0\nsite B1 x 0 y 0 z 0 occ La 1. beq !b 0.5\n',
-     ['`phase_name "…"` line and a `space_group "…"` line'], []),
+     ['phase_name "…" line and a space_group "…" line'], []),
 ])
 def test_a_skipped_block_says_which_line_would_make_it_a_phase(
         tmp_path, block, wanted, unwanted):
@@ -281,7 +282,10 @@ def test_a_skipped_block_says_which_line_would_make_it_a_phase(
     (skipped,) = [d for d in diags if d.code == "TOPAS_BLOCK_SKIPPED"]
     with pytest.raises(TopasInpError) as exc:
         to_structure(model)
-    for said in (skipped.suggestion, str(exc.value)):
+    suggestion = (skipped.suggestion.replace("Add ", "add ")
+                  .replace("to the block", "to it"))
+    for said in (suggestion, str(exc.value)):
+        said = said.replace("`", "")
         assert all(w in said for w in wanted), said
         assert not any(u in said for u in unwanted), said
 
@@ -1977,15 +1981,25 @@ def test_a_schema_refusal_from_the_cell_or_the_atoms_is_still_converted(tmp_path
 
     The truncation pin cannot catch this class: a ragged cut rarely leaves a
     well-formed line carrying an out-of-range number, so it is tested directly.
-    It was a beq of 26 Å² until `Atom.biso` lost its default bound (WP-1534);
-    an occupancy of 1.8 is outside the [0, 1.5] window `Atom.occ` declares.
+    It was a beq of 26 Å² until `Atom.biso` lost its default bound (WP-1534),
+    then an occupancy of 1.8 until `Atom.occ` lost its 1.5 ceiling (WP-2002);
+    a negative occupancy is outside the floor of 0 that `Atom.occ` keeps.
     """
     inp = _inp(tmp_path, "outofrange.inp",
                'str\nphase_name "hot"\nspace_group "P1"\na 5.0\n'
-               'site A1 x 0 y 0 z 0 occ Na+1 1.8 beq bA 0.5\n')
+               'site A1 x 0 y 0 z 0 occ Na+1 -0.5 beq bA 0.5\n')
     with pytest.raises(TopasInpError) as exc:
         to_structure(read_topas_inp(inp))
     assert "outofrange.inp" in str(exc.value) and "hot" in str(exc.value)
+
+
+def test_an_occupancy_above_the_old_ceiling_reads(tmp_path):
+    """A stated occupancy of 1.8 reads as stated, with no ceiling (WP-2002)."""
+    inp = _inp(tmp_path, "full.inp",
+               'str\nphase_name "full"\nspace_group "P1"\na 5.0\n'
+               'site A1 x 0 y 0 z 0 occ Na+1 1.8 beq bA 0.5\n')
+    occ = to_structure(read_topas_inp(inp)).phases[0].atoms[0].occ
+    assert (occ.value, occ.min, occ.max) == (pytest.approx(1.8), 0.0, math.inf)
 
 
 def test_a_beq_above_the_old_ceiling_reads(tmp_path):
@@ -3544,8 +3558,9 @@ def test_every_macro_has_one_stance_and_is_no_keyword_or_read_macro():
             seen[name] = feat.name
     assert set(seen) == set(coverage.MACROS)
     assert not coverage.MACROS & coverage.PHASE_SCOPE
-    read = set(T._CELL_MACROS) | set(T._UNDEFINED_CELL_MACROS) | {
-        "A1", "A2", "A3", "STR", "Get", "Radius", "LP_Factor"}
+    read = (set(T._CELL_MACROS) | set(T._UNDEFINED_CELL_MACROS)
+            | set(T._READ_MACROS) | set(T._DATA_FILE_MACROS) | {"Get"})
+    assert {"A1", "A2", "A3", "STR", "Radius", "LP_Factor"} <= read
     assert not coverage.MACROS & read
     assert not [m for m in coverage.MACROS if re.fullmatch(r"\w+Ka\d?", m)]
     # Report-only: every macro row says what a caller loses.
@@ -3574,6 +3589,13 @@ _XDD = 'xdd "a.xy"\n  bkg @ 10 0 0\n'
     ("Specimen_Displacement(@, 0.05)", "xdd", "2θ corrections"),
     ("SD(@, 0.05)", "xdd", "2θ corrections"),
     ("Absorption(@, 50)", "xdd", "specimen corrections"),
+    # WP-1530: the reference's §22.1 macros that had no row and read as unread.
+    ("CuKa4_Holzer(0.0001)", "xdd", "emission profile"),
+    ("CuKb4_Holzer(0.0001)", "xdd", "emission profile"),
+    ("MVW(0, 0, 0)", "str", "cell mass, volume and weight percent"),
+    ("Distance_Restrain(A1 A1, 2.0, 2.0, 0.1, 1)", "str",
+     "restraints and penalties"),
+    ("Cylindrical_I_Correction(0.5)", "xdd", "specimen corrections"),
 ])
 def test_a_library_macro_is_named_as_a_partial_import(
         tmp_path, line, where, feature_name):
@@ -3595,6 +3617,19 @@ def test_a_library_macro_is_named_as_a_partial_import(
     assert name in report.message
     # Reported, never refused: the structure still builds.
     assert to_structure(model).phases[0].cell.a.value == pytest.approx(5.0)
+
+
+def test_a_bare_harmonics_series_is_not_reported_as_a_texture(tmp_path):
+    """`spherical_harmonics_hkl` alone defines a function an equation may use for
+    broadening, as the Technical Reference's clay.inp does (§20.17.1), so the
+    report does not call it a texture (WP-1960)."""
+    text = (_XDD + _PLAIN + "spherical_harmonics_hkl sh\n  sh_order 8\n"
+            "exp_conv_const = (sh-1) Tan(Th);\n")
+    model = read_topas_inp(_inp(tmp_path, "series.inp", text))
+    (hit,) = [h for h in model.coverage.reported
+              if "spherical_harmonics_hkl" in h.keywords]
+    assert hit.feature.name == "spherical-harmonics series"
+    assert "texture is dropped" not in hit.feature.why
 
 
 def test_a_macro_name_that_is_not_an_invocation_is_not_reported(tmp_path):
@@ -3659,7 +3694,7 @@ def test_two_edges_naming_one_parameter_report_the_dropped_coupling(tmp_path):
     assert phase.cell["a"] == phase.cell["b"] == pytest.approx(5.0)
     assert phase.vary["a"] is True and phase.vary["b"] is True
     (drop,) = [d for d in diags if d.code == "TOPAS_CELL_COUPLING_DROPPED"]
-    assert "`edge`" in drop.message and drop.where == ["phases.P.cell.b"]
+    assert "parameter edge" in drop.message and drop.where == ["phases.P.cell.b"]
 
 
 def test_the_shared_parameter_coupling_stays_silent_where_symmetry_ties_it(
@@ -3696,7 +3731,7 @@ def test_the_get_arm_is_unchanged(tmp_path):
     assert phase.cell["b"] == pytest.approx(5.0)
     assert phase.vary.get("b") is None
     (drop,) = [d for d in diags if d.code == "TOPAS_CELL_COUPLING_DROPPED"]
-    assert "`Get(a)`" in drop.message
+    assert "Get(a)" in drop.message
 
 
 # ------------------------- the origin the file did not state (issue #101)
@@ -3911,15 +3946,14 @@ def test_write_topas_inp_writes_the_resolved_setting_not_the_bare_symbol(tmp_pat
     out = tmp_path / "spinel.inp"
     write_topas_inp(structure, out)
     text = out.read_text(encoding="utf-8")
-    assert resolved in text
+    assert 'space_group "Fd-3mS"' in text   # origin choice 1, in TOPAS's own spelling
 
     diagnostics: list = []
     model = read_topas_inp(out, diagnostics=diagnostics)
     # already-resolved on the way out, so the way back in states nothing to
-    # assume: `normalize_space_group` passes a colon-suffixed symbol through
-    # unrecognised, and the assumption diagnostic never fires on a phase that
-    # was never ambiguous to begin with.
-    assert model.phases[0].space_group == resolved
+    # assume: the `S` suffix is read as `:1` and the assumption diagnostic
+    # never fires on a phase that was never ambiguous to begin with.
+    assert get_spacegroup(model.phases[0].space_group).xhm() == resolved
     assert [d for d in diagnostics if "SETTING" in d.code] == []
 
 
@@ -4207,6 +4241,41 @@ def test_write_topas_inp_refuses_a_nuclear_group_above_the_family_group():
         "space_group": "P n m a",
         "cell": _magnetic_phase("orthorhombic").cell})
     _refused(phase, r"family group .* is 'P 1 21/c 1'")
+    # the message names the orbits the groups' difference costs (#715)
+    _refused(phase, r"only part of their orbit .*'Fe1' \(4 of 8\), 'O1' \(4 of 8\)")
+
+
+def test_the_family_group_refusal_says_when_no_orbit_is_split():
+    """The refusal tests the groups, and its message used to claim lost
+    orbits whatever the sites. On Pnma's mirror (y = 1/4) each site has four
+    positions under both groups, so nothing would vanish, and the message
+    says what would differ instead: the site symmetry TOPAS refines under."""
+    base = _magnetic_phase("monoclinic")
+    phase = base.model_copy(update={
+        "space_group": "P n m a",
+        "cell": _magnetic_phase("orthorhombic").cell,
+        "atoms": [a.model_copy(update={"y": a.y.model_copy(update={"value": 0.25})})
+                  for a in base.atoms]})
+    with pytest.raises(ValueError) as refused:
+        from_structure(rx.Structure(phases=[phase]))
+    message = str(refused.value)
+    assert "Every listed site keeps its orbit" in message
+    assert "only part of their orbit" not in message
+    assert "'P 1 21/c 1'" in message
+
+
+def test_the_family_group_refusal_names_gained_positions_under_a_smaller_group():
+    """The refusal is a groups inequality, so the nuclear group can be the
+    smaller one. Under P 1 each site is one position and P2₁/c's magnetic
+    operators make four, so the message names positions gained, never an
+    orbit lost."""
+    phase = _magnetic_phase("monoclinic").model_copy(update={"space_group": "P 1"})
+    with pytest.raises(ValueError) as refused:
+        from_structure(rx.Structure(phases=[phase]))
+    message = str(refused.value)
+    assert "only part of their orbit" not in message
+    assert re.search(r"positions the fitted model does not hold .*'Fe1' "
+                     r"\(4 against 1\), 'O1' \(4 against 1\)", message)
 
 
 def test_the_family_group_refusal_does_not_name_a_remedy_that_loops(tmp_path):
@@ -4358,7 +4427,7 @@ def test_a_call_to_a_name_nothing_defines_is_reported(tmp_path, line, name):
     assert model.coverage.unread_calls == (name,)
     assert model.coverage.partial
     hits = [d for d in diagnostics if d.code == "TOPAS_FEATURES_NOT_IMPORTED"]
-    assert len(hits) == 1 and f"`{name}(…)`" in hits[0].message
+    assert len(hits) == 1 and f"{name}(…)" in hits[0].message
 
 
 def test_a_defined_macro_a_read_macro_and_an_equation_are_not_unread_calls(tmp_path):
@@ -4371,6 +4440,96 @@ def test_a_defined_macro_a_read_macro_and_an_equation_are_not_unread_calls(tmp_p
                'prm t = Sin(1) + Max(1, 2);\n'
                'site A1 x 0 y 0 z 0 occ Na+1 1 beq b 0.5\n')
     assert read_topas_inp(inp).coverage.unread_calls == ()
+
+
+@pytest.mark.parametrize("name", sorted(coverage.STANDARD_MACROS
+                                        | coverage.EQUATION_FUNCTIONS))
+def test_no_reference_macro_or_function_is_an_unread_call(name):
+    """WP-1530: `LP_Factor(26.4)` and the reference's other library macros read
+    as "called and not read", so the report named things that are no typo.
+    Every macro §22.1 lists with arguments, and every Table 3-1 function, is
+    accounted for: a registry row, a read, or the model-free list."""
+    from rietx.io.projects import topas as T
+
+    text = f"{name}(1)\n"
+    assert T._unread_calls(text, text) == ()
+
+
+def test_the_allowlist_is_the_reference_s_and_every_reference_macro_has_a_place():
+    """The partition behind the test above, both ways. A model-free name comes
+    from the index and from nowhere else; a standard macro the reader neither
+    reads nor allowlists has a registry row, so it is *named* when called."""
+    from rietx.io.projects import topas as T
+
+    assert coverage.MODEL_FREE_MACROS <= coverage.STANDARD_MACROS
+    assert not coverage.MODEL_FREE_MACROS & coverage.MACROS
+    read = (set(T._CELL_MACROS) | set(T._READ_MACROS)
+            | set(T._DATA_FILE_MACROS))
+    rest = coverage.STANDARD_MACROS - read - coverage.MODEL_FREE_MACROS
+    unrowed = {m for m in rest - coverage.MACROS
+               if not T._EMISSION_MACRO.fullmatch(m)}
+    assert unrowed == set()
+    # §22.1.1's xdd macros, plus the two the #616 report's index added.
+    assert set(T._DATASET_MACROS) == {
+        "RAW", "DAT", "XDD", "XY", "XYE", "SCR", "SHELX_HKL4", "BRML", "SST"}
+
+
+@pytest.mark.parametrize("line", [
+    "Rp_Peak(0.1)",        # in no index of the version 9 reference
+    "Atan(0.5)",           # Table 3-1 spells it ArcTan
+    "lor_fwhmm(0.1)",
+])
+def test_a_name_outside_the_reference_is_still_an_unread_call(tmp_path, line):
+    """The negative arm: the allowlist did not become a catch-all."""
+    model = read_topas_inp(_inp(tmp_path, "outside.inp",
+                                f'xdd "a.xye"\n{line}\n' + _ONE_PHASE))
+    assert model.coverage.unread_calls == (line.split("(")[0],)
+
+
+def test_a_macro_opened_dataset_names_its_file(tmp_path):
+    """WP-1530: `RAW(a)` counted as a dataset but `data_files` read `[]`. Each
+    opener contributes the file it names, in file order: a macro's first
+    argument as written (§22.1.1's `path_no_ext` stays without one), a bare
+    `xdd` path as one token rather than the rest of its line."""
+    text = ('RAW(..\\pbso4)\n' + _ONE_PHASE
+            + 'XY("b c", 0.01)\n' + _ONE_PHASE.replace('"A"', '"B"')
+            + 'xdd d.xy x_calculation_step 0.01\n'
+            + _ONE_PHASE.replace('"A"', '"C"')
+            + 'xdd "e f.xye"\n' + _ONE_PHASE.replace('"A"', '"D"')
+            + 'SHELX_HKL4(g)\n' + _ONE_PHASE.replace('"A"', '"E"'))
+    model = read_topas_inp(_inp(tmp_path, "files.inp", text))
+    assert model.n_datasets == 5
+    assert model.data_files == ["..\\pbso4", "b c", "d.xy", "e f.xye", "g"]
+    assert [ph.dataset for ph in model.phases] == [0, 1, 2, 3, 4]
+
+
+def test_a_bare_macro_path_may_hold_parentheses(tmp_path):
+    model = read_topas_inp(_inp(tmp_path, "paren.inp",
+                                'RAW(C:\\d (old)\\a, 1)\n' + _ONE_PHASE))
+    assert model.data_files == ["C:\\d (old)\\a"]
+
+
+def test_an_xdd_naming_no_file_records_none(tmp_path):
+    """A bare path is the opener's own line: the next line's `bkg` is no file."""
+    model = read_topas_inp(_inp(tmp_path, "nofile.inp",
+                                'xdd\n  bkg @ 1 2\n' + _ONE_PHASE))
+    assert model.n_datasets == 1 and model.data_files == []
+
+
+def test_a_time_of_flight_macro_names_its_file(tmp_path):
+    model = read_topas_inp(_inp(tmp_path, "tof.inp",
+                                'TOF_XYE(bank1.xye, 0.5)\n' + _ONE_PHASE))
+    assert model.data_files == ["bank1.xye"]
+
+
+@pytest.mark.parametrize("macro", ["SCR", "SHELX_HKL4", "BRML"])
+def test_every_data_macro_refuses_an_unexpandable_loop(tmp_path, macro):
+    """One list feeds the openers and the loop refusal, so a data macro added
+    to one reaches the other (`SCR` and `SHELX_HKL4` are new to both)."""
+    with pytest.raises(TopasInpError, match=f"through `{macro}`"):
+        read_topas_inp(_inp(tmp_path, "loop.inp",
+                            f'{macro}(a)\n' + _ONE_PHASE
+                            + 'for strs { lor_fwhm 0.1 }\n'))
 
 
 # --------------------------- a moment component its site symmetry forbids
@@ -4427,3 +4586,446 @@ def test_every_component_of_a_general_moment_keeps_its_flag(tmp_path):
     write_topas_inp(rx.Structure(phases=[phase]), path)
     line = _moment_line(path)
     assert "mlx @ " in line and "mly @ " in line and "mlz @ " in line, line
+
+
+# ---------------------------------------- what TOPAS accepts of a written group
+
+
+_HEX_ZNO = rx.Cell(a=rx.Parameter(value=3.2495), b=rx.Parameter(value=3.2495),
+                   c=rx.Parameter(value=5.2069), alpha=rx.Parameter(value=90.0),
+                   beta=rx.Parameter(value=90.0), gamma=rx.Parameter(value=120.0))
+
+
+def _atom(label, species, x, y, z, **kw):
+    return rx.Atom(label=label, species=species,
+                   x=rx.Parameter(value=x), y=rx.Parameter(value=y),
+                   z=rx.Parameter(value=z),
+                   biso=rx.Parameter(value=0.5, min=0.0, max=25.0), **kw)
+
+
+def _space_group_line(path: Path) -> str:
+    [line] = [ln for ln in path.read_text(encoding="utf-8").splitlines()
+              if ln.strip().startswith("space_group")]
+    return line.split('"')[1]
+
+
+@pytest.mark.parametrize("symbol, written", [
+    ("F d -3 m:1", "Fd-3mS"),     # TOPAS names no ":1": its first setting is the S suffix
+    ("P n -3 m:1", "Pn-3mS"),
+    ("P 4/n c c:1", "P4/nccS"),   # the bare symbol is the one TOPAS stops on here
+    ("P b a n:1", "P b a n"),     # S is not found for #50 and #68's axis permutations
+    ("F d -3 m:2", "F d -3 m:2"),  # the second setting is the one TOPAS suffixes
+    ("R -3 c:H", "R -3 c:H"),
+    ("R -3 c:R", "R -3 c:R"),
+    ("P 63 m c", "P 63 m c"),
+])
+def test_origin_choice_one_is_written_in_a_spelling_topas_accepts(
+        tmp_path, symbol, written):
+    """TOPAS 6 stops on ``space_group "F d -3 m:1"`` ("Space group not found in
+    sgcom5.cpp") and its Technical Reference suffixes only the second setting
+    (``I_41/A_M_D:2``).  Each spelling here was run through TOPAS 6 and
+    generates the operators of the group it names (the writer's own comment on
+    ``_topas_space_group`` has the survey), and each reads back as that group."""
+    structure = rx.Structure(phases=[rx.Phase(
+        name="p", space_group=symbol, cell=rx.Cell.cubic(5.43),
+        atoms=[_atom("A", "Si", 0.0, 0.0, 0.0)])])
+    path = tmp_path / "p.inp"
+    write_topas_inp(structure, path)
+    assert _space_group_line(path) == written
+    back = get_spacegroup(normalize_space_group(written))
+    assert back.xhm() == get_spacegroup(symbol).xhm()
+
+
+def test_a_written_first_setting_reads_back_without_an_assumption(tmp_path):
+    """The writer's ``Fd-3mS`` is TOPAS's own statement of the setting, so
+    reading it is a translation (``TOPAS_ORIGIN_TRANSLATED``), never the
+    ``SPACE_GROUP_SETTING_ASSUMED`` a bare symbol earns."""
+    structure = rx.Structure(phases=[rx.Phase(
+        name="p", space_group="F d -3 m:1", cell=rx.Cell.cubic(5.43),
+        atoms=[_atom("A", "Si", 0.0, 0.0, 0.0)])])
+    path = tmp_path / "p.inp"
+    write_topas_inp(structure, path)
+    assert _space_group_line(path) == "Fd-3mS"
+    diagnostics: list = []
+    model = read_topas_inp(path, diagnostics=diagnostics)
+    assert get_spacegroup(model.phases[0].space_group).xhm() == "F d -3 m:1"
+    assert not [d for d in diagnostics if d.code == "SPACE_GROUP_SETTING_ASSUMED"]
+
+
+def test_a_site_near_a_special_position_is_written_on_it(tmp_path):
+    """The ICSD's ``x 0.3333 y 0.6667`` for ZnO's 2b site.  rietx expands it at
+    1/3, 2/3 (2 positions); TOPAS read the rounded number as general and made
+    12 ("equivalent positions at a distance of 0.000325 Angstroms").  The
+    oracle is independent of rietx's tolerance: the written coordinates must
+    generate exactly 2 distinct positions at 1e-9."""
+    sg = get_spacegroup("P 63 m c")
+    structure = rx.Structure(phases=[rx.Phase(
+        name="zno", space_group="P 63 m c", cell=_HEX_ZNO,
+        atoms=[_atom("Zn1", "Zn", 0.3333, 0.6667, 0.0),
+               _atom("O1", "O", 0.3333, 0.6667, 0.382)])])
+    path = tmp_path / "zno.inp"
+    write_topas_inp(structure, path)
+    sites = [ln for ln in path.read_text(encoding="utf-8").splitlines() if "site " in ln]
+    for ln in sites:
+        tokens = ln.split()
+        x, y, z = (float(tokens[tokens.index(k) + 2]) for k in "xyz")
+        positions = {tuple(np.round((np.array(op.apply_to_xyz([x, y, z])) % 1.0
+                                     + 1e-12) % 1.0, 9))
+                     for op in sg.operations()}
+        assert len(positions) == 2, ln
+    # stored coordinates are the caller's and are not rewritten
+    assert structure.phases[0].atoms[0].x.value == 0.3333
+
+
+def test_a_general_position_is_written_as_stored(tmp_path):
+    """The negative arm: nothing near a special position, nothing moved."""
+    structure = rx.Structure(phases=[rx.Phase(
+        name="g", space_group="P 63 m c", cell=_HEX_ZNO,
+        atoms=[_atom("A", "Zn", 0.3, 0.21, 0.1)])])
+    path = tmp_path / "g.inp"
+    write_topas_inp(structure, path)
+    [site] = [ln for ln in path.read_text(encoding="utf-8").splitlines() if "site " in ln]
+    assert "x ! 0.3 y ! 0.21 z ! 0.1" in site
+
+
+def _rutile_with(**update):
+    """A synthetic tetragonal phase (rutile's cell and sites) with ``update``."""
+    def site(label, xyz, biso):
+        return rx.Atom(label=label, species=label, x=rx.Parameter(value=xyz[0]),
+                       y=rx.Parameter(value=xyz[1]), z=rx.Parameter(value=xyz[2]),
+                       biso=rx.Parameter(value=biso, min=0.0, max=25.0))
+    phase = rx.Phase(name="rutile", space_group="P 42/m n m",
+                     cell=rx.Cell(**{k: rx.Parameter(value=v) for k, v in zip(
+                         ("a", "b", "c", "alpha", "beta", "gamma"),
+                         (4.5937, 4.5937, 2.9587, 90.0, 90.0, 90.0))}),
+                     atoms=[site("Ti", (0.0, 0.0, 0.0), 0.5),
+                            site("O", (0.3053, 0.3053, 0.0), 0.7)])
+    return rx.Structure(phases=[phase.model_copy(update=update)])
+
+
+def _stephens_block(cell):
+    """c384dbd7's tetragonal block, four unequal symmetry-allowed patterns:
+    ``case_stephens_tetragonal``'s to the digit (the whole-input branch's
+    ``tests/topas_export_cases.py``, to dedupe on its rebase)."""
+    from rietx.crystallography.stephens import S_NAMES
+    from rietx.schemas.structure import StephensStrain
+
+    iso = StephensStrain.isotropic(1500.0, cell)
+    scaled = dict(s400=2.0, s040=2.0, s004=6.0, s220=0.4, s202=1.5, s022=1.5)
+    return StephensStrain.from_values(
+        [v * scaled.get(n, 1.0) for n, v in zip(S_NAMES, iso.values())], vary=True)
+
+
+_LAMBDA = ("5.729577951308232e-05*D_spacing^2*Sqrt(Max((10105.597492347684)*H^4 + "
+           "(4042.238996939074)*H^2*K^2 + (36540.682150972265)*H^2*L^2 + "
+           "(10105.597492347684)*K^4 + (36540.682150972265)*K^2*L^2 + "
+           "(176169.22411161533)*L^4, 0))")
+
+
+def _all_widths(block):
+    def width(v):
+        return rx.Parameter(value=v, min=0.0, transform="softplus")
+    return dict(microstrain=block, lor_size=width(0.03), gauss_strain=width(0.02),
+                gauss_size=width(0.01))
+
+
+def test_the_written_width_lines_are_the_ones_topas_ran(tmp_path):
+    """The `str` states the Stephens block and the size and strain widths as
+    `lor_fwhm`/`gauss_fwhm` equations, character for character the lines
+    TOPAS-64 v6 ran for `test_topas_convolves_the_written_width_lines`'s
+    fixtures (and, for the strain alone, a third kit file), one line of each
+    at most, and names none of them."""
+    block = _stephens_block(_rutile_with().phases[0].cell)
+    cases = [
+        (_rutile_with(microstrain=block),
+         [f"  lor_fwhm = {_LAMBDA}*Tan(Th);"]),
+        (_rutile_with(**_all_widths(block)),
+         [f"  lor_fwhm = 0.03/Cos(Th) + {_LAMBDA}*Tan(Th);",
+          "  gauss_fwhm = Sqrt(0.02*Tan(Th)^2 + 0.01/Cos(Th)^2);"]),
+        # 1500 ppm isotropic strain, as `lor_strain` alone
+        (_rutile_with(lor_strain=rx.Parameter(value=0.08594366926962348, min=0.0)),
+         ["  lor_fwhm = 0.08594366926962348*Tan(Th);"]),
+        # a block replaces the lor_strain it locks (WP-1467): Λ alone
+        (_rutile_with(microstrain=block,
+                      lor_strain=rx.Parameter(value=0.3, min=0.0)),
+         [f"  lor_fwhm = {_LAMBDA}*Tan(Th);"]),
+    ]
+    for structure, expected in cases:
+        diags: list = []
+        write_topas_inp(structure, tmp_path / "w.inp", diagnostics=diags)
+        lines = (tmp_path / "w.inp").read_text(encoding="utf-8").splitlines()
+        assert [ln for ln in lines if "_fwhm" in ln] == expected
+        assert sum(ln.startswith("  lor_fwhm") for ln in lines) == 1
+        assert sum(ln.startswith("  gauss_fwhm") for ln in lines) <= 1
+        # after the cell, before the first site
+        at = lines.index(expected[0])
+        assert lines[at - 1].startswith("  ga ") and lines[at + len(expected)].startswith(
+            "  site ")
+        assert not [d for d in diags if d.code == "TOPAS_FIELD_NOT_WRITTEN"]
+
+
+def test_topas_convolves_the_written_width_lines():
+    """The oracle: TOPAS-64 v6's zero-cycle Y_calc for a whole input whose `str`
+    carries the lines above, against rietx's `predict()` of the same model.
+
+    The model is `case_stephens_tetragonal`'s (the whole-input branch's
+    `tests/topas_export_cases.py`): rutile with the block at scale 2e-3,
+    neutrons at 1.594 Å, TCH U, V, W, X, Y = 0.05, -0.03, 0.04, 0.02, 0.01 and
+    a three-term Chebyshev background. TOPAS convolves a `str`-level width into
+    its peak type where rietx folds it into the TCH widths; that difference is
+    the 2e-3, the wrong-model arms an order of magnitude and more beyond it.
+    """
+    import numpy as np
+
+    from rietx.schemas.instrument import BackgroundChebyshev
+    from rietx.schemas.structure import StephensStrain
+
+    inst = rx.Instrument.constant_wavelength_neutron(1.594)
+    prof = inst.profile.model_copy(update={
+        k: getattr(inst.profile, k).model_copy(update={"value": v})
+        for k, v in zip("uvwxy", (0.05, -0.03, 0.04, 0.02, 0.01))})
+    inst = inst.model_copy(update={
+        "profile": prof, "background": BackgroundChebyshev(coefficients=[
+            rx.Parameter(value=v) for v in (300.0, -40.0, 15.0)])})
+    scale = rx.Parameter(value=2.0e-3, min=0.0, transform="softplus")
+    cell = _rutile_with().phases[0].cell
+    block = _stephens_block(cell)
+
+    def predict(x, **update):
+        structure = _rutile_with(scale=scale, **update)
+        return np.asarray(rx.Refinement(structure, inst, history=False).predict(x))
+
+    def miss(fixture, y):
+        return float(np.abs(fixture - y).max() / y.max())
+
+    data = Path(__file__).parent / "data"
+    lor = np.loadtxt(data / "topas_export_stephens_str_lor_fwhm_ycalc.txt")
+    widths = np.loadtxt(data / "topas_export_widths_str_ycalc.txt")
+    x = lor[:, 0]
+    assert len(x) == 2800 and np.array_equal(widths[:, 0], x)
+
+    iso = StephensStrain.isotropic(1500.0, cell, vary=False)
+    y_block = predict(x, microstrain=block)
+    assert miss(lor[:, 1], y_block) < 5e-3           # measured 2.04e-3
+    assert miss(lor[:, 1], predict(x, microstrain=iso)) > 10 * 2.04e-3   # 3.47e-2
+    assert miss(lor[:, 1], predict(x)) > 30 * 2.04e-3                    # 8.89e-2
+    assert miss(widths[:, 1], predict(x, **_all_widths(block))) < 5e-3   # 1.80e-3
+    assert miss(widths[:, 1], y_block) > 30 * 1.80e-3                    # 7.25e-2
+
+
+def test_the_reader_reports_the_width_lines_it_does_not_read(tmp_path):
+    """The round trip: the reader builds no width or block from the lines, and
+    reports them under "peak profile" rather than dropping them in silence."""
+    block = _stephens_block(_rutile_with().phases[0].cell)
+    for update, keywords in (({"microstrain": block}, ("lor_fwhm",)),
+                             (_all_widths(block), ("gauss_fwhm", "lor_fwhm"))):
+        write_topas_inp(_rutile_with(**update), tmp_path / "r.inp")
+        model = read_topas_inp(tmp_path / "r.inp")
+        (phase,) = to_structure(model).phases
+        assert phase.microstrain is None
+        assert all(getattr(phase, k).value == 0.0 for k in (
+            "lor_size", "lor_strain", "gauss_size", "gauss_strain"))
+        (hit,) = model.coverage.reported
+        assert hit.feature.name == "peak profile"
+        assert hit.keywords == keywords and hit.phases == ("rutile",)
+
+
+def test_what_the_file_states_whole_is_not_named(tmp_path):
+    """The negative arm: a phase at every identity names nothing and writes the
+    plain file, nor does an all-zero Stephens block or r = 1. An isotropic
+    strain is written as its one line, and only extinction is named."""
+    from rietx.schemas.structure import PreferredOrientation, StephensStrain
+
+    write_topas_inp(_rutile_with(), tmp_path / "plain.inp")
+    plain = (tmp_path / "plain.inp").read_text(encoding="utf-8")
+    for quiet in (_rutile_with(),
+                  _rutile_with(microstrain=StephensStrain.from_values([0.0] * 15)),
+                  _rutile_with(preferred_orientation=PreferredOrientation(axis=(0, 0, 1)))):
+        diags: list = []
+        write_topas_inp(quiet, tmp_path / "q.inp", diagnostics=diags)
+        assert diags == []
+        assert (tmp_path / "q.inp").read_text(encoding="utf-8") == plain
+    strained = _rutile_with(lor_strain=rx.Parameter(value=0.05, min=0.0),
+                            extinction=rx.Parameter(value=40.0, min=0.0))
+    diags = []
+    write_topas_inp(strained, tmp_path / "iso.inp", diagnostics=diags)
+    written = (tmp_path / "iso.inp").read_text(encoding="utf-8").splitlines()
+    assert [ln for ln in written if ln not in plain.splitlines()] == [
+        "  lor_fwhm = 0.05*Tan(Th);"]
+    assert len(written) == len(plain.splitlines()) + 1
+    [named] = diags
+    assert named.code == "TOPAS_FIELD_NOT_WRITTEN"
+    assert named.where == ["phases.0.extinction"]
+
+
+def test_every_named_term_is_a_parameter_table_path(tmp_path):
+    """``where`` is matched against ``ref.parameters()``, so each path must be
+    a real entry: texture is ``….preferred_orientation.r``, not the block."""
+    from rietx.params.vector import ParameterTable
+    from rietx.schemas.instrument import Instrument
+    from rietx.schemas.structure import PreferredOrientation
+
+    structure = _rutile_with(
+        preferred_orientation=PreferredOrientation(
+            axis=(0, 0, 1), r=rx.Parameter(value=0.8, min=0.1, max=3.0)),
+        extinction=rx.Parameter(value=40.0, min=0.0))
+    diags: list = []
+    write_topas_inp(structure, tmp_path / "t.inp", diagnostics=diags)
+    [named] = diags
+    assert sorted(named.where) == ["phases.0.extinction",
+                                   "phases.0.preferred_orientation.r"]
+    table = ParameterTable(structure, Instrument.debye_scherrer(wavelength=1.5406))
+    assert set(named.where) <= {e.path for e in table.entries}
+
+
+# ---- a parameter defined by an equation, with no `: value` tail (Tech Ref 2.5-2.6)
+#
+# TOPAS writes an equation's value back only where the input asks for it with
+# `: 0` (Technical Reference v6, §2.5 p. 12), so `prm uA = 0.006*k;` is how such
+# a declaration usually reads. Every slot naming one refused: the symbol table
+# bound a `prm` only when it stated a number or the evaluated tail. Every number
+# below is invented, and chosen off every default (beq 0.5, occ 1, u 0, x 0), so
+# a value that fell back to a seed cannot pass.
+
+_EQ_PHASE = '''str
+  phase_name "ABO3"
+  space_group "P m -3 m"
+  {cell}
+  site A x 0 y 0 z 0 occ Sr+2 1 {a}
+  site B x 0.5 y 0.5 z 0.5 occ Ti+4 1 {b}
+  site O x {ox} y 0.5 z 0.5 occ O-2 {occ} beq 0.6
+'''
+
+
+def _eq_model(tmp_path, prms, *, cell="a 3.9", a="beq 0.45", b="beq 0.4",
+              ox="0", occ="1"):
+    text = prms + "\n" + _EQ_PHASE.format(cell=cell, a=a, b=b, ox=ox, occ=occ)
+    return read_topas_inp(_inp(tmp_path, "eq.inp", text))
+
+
+_U = "u11 {0} u22 {0} u33 {0}"
+
+#: ``(the declarations, the site/cell slot, where the value lands, the value)``
+#: — the brief's table, one row per spelling.
+EQUATION_ROWS = [
+    ("", dict(a=_U.format("0.0102")), "A.u11", 0.0102),
+    ("", dict(a=_U.format("uA 0.0102")), "A.u11", 0.0102),
+    ("", dict(a="beq !bA 0.45 min 0 max 3"), "A.beq", 0.45),
+    ("prm uA 0.0102", dict(a=_U.format("=uA;")), "A.u11", 0.0102),
+    ("prm k 1.7", dict(a=_U.format("=0.006*k;")), "A.u11", 0.006 * 1.7),
+    ("prm d 0.17", dict(occ="=(3-d)/3;"), "O.occ", (3 - 0.17) / 3),
+    ("prm k 1.7\nprm uA = 0.006*k; : 0.0102", dict(a=_U.format("=uA;")),
+     "A.u11", 0.0102),
+    # -- the four that refused: an equation `prm` with no tail
+    ("prm k 1.7\nprm uA = 0.006*k;", dict(a=_U.format("=uA;")), "A.u11",
+     0.006 * 1.7),
+    ("prm k 1.7\nprm bB = 0.25*k;", dict(b="beq =bB;"), "B.beq", 0.25 * 1.7),
+    ("prm k 1.7\nprm d = 0.1*k;", dict(occ="=(3-d)/3;"), "O.occ",
+     (3 - 0.17) / 3),
+    ("prm k 1.7\nprm xx = 0.01*k;", dict(ox="=xx;"), "O.x", 0.017),
+]
+
+
+def _landed(model, where):
+    label, key = where.split(".")
+    site = next(s for s in model.phases[0].sites if s.label == label)
+    return {"u11": (site.adps or {}).get("u11"), "beq": site.beq,
+            "occ": site.occupancy, "x": site.x}[key]
+
+
+@pytest.mark.parametrize("prms, slots, where, value", EQUATION_ROWS)
+def test_a_slot_naming_an_equation_prm_reads_its_value(tmp_path, prms, slots,
+                                                        where, value):
+    model = _eq_model(tmp_path, prms, **slots)
+    assert _landed(model, where) == pytest.approx(value, rel=1e-12)
+
+
+def test_a_chain_two_deep_reads_to_the_arithmetic_value(tmp_path):
+    prms = ("prm T 300\nprm k 1.1\n"
+            "prm f = 4.8e-5*(T+273.15) - 1.5e-2;\nprm u = f*k;")
+    model = _eq_model(tmp_path, prms, a=_U.format("=u;"))
+    expected = (4.8e-5 * (300 + 273.15) - 1.5e-2) * 1.1
+    assert model.phases[0].sites[0].adps == pytest.approx(
+        {"u11": expected, "u22": expected, "u33": expected}, rel=1e-12)
+    # `u` reaches every parameter its chain does, which is what a refine flag
+    # is inherited through.
+    assert model.symbols["u"].refs == ("T", "f", "k")
+    assert model.symbols["u"].vary is None       # a dependent parameter (§2.6)
+
+
+def test_equations_are_not_evaluated_in_file_order(tmp_path):
+    """§2.6: ``prm a2 = 2 a1;`` above ``prm a1 = 3;`` is legal and gives 6."""
+    model = _eq_model(tmp_path, "prm a2 = 2*a1;\nprm a1 = 0.35;",
+                      b="beq =a2;")
+    assert model.phases[0].sites[1].beq == pytest.approx(0.7)
+    assert symbol_table(strip_comments("prm a2 = 2*a1;\nprm a1 = 0.35;"))[
+        "a2"] == pytest.approx(0.7)
+
+
+def test_the_evaluated_tail_outranks_the_equation(tmp_path):
+    """The ``: value`` is what the converged refinement used, so it is kept even
+    where re-evaluating the equation against the file's other numbers differs."""
+    model = _eq_model(tmp_path, "prm k 1.7\nprm uA = 0.006*k; : 0.0111",
+                      a=_U.format("=uA;"))
+    assert model.phases[0].sites[0].adps["u11"] == 0.0111
+    assert model.symbols["uA"].refs == ("k",)
+
+
+@pytest.mark.parametrize("prms, slot, names", [
+    ("prm pa = pb;\nprm pb = pa;", "=pa;", ["pa -> pb -> pa", "cycle"]),
+    ("", "=nope;", ["nope", "does not declare"]),
+    ("prm k 1.7\nprm bA = bQ*k;", "=bA;", ["bQ", "does not declare"]),
+    ("prm k 1.7\nprm bA = k^2;", "=bA;", ["bA", "k^2", "does not evaluate"]),
+    ("prm k 1.7\nprm bA = 2 k;", "=bA;", ["bA", "2 k", "does not evaluate"]),
+])
+def test_an_equation_that_does_not_resolve_still_refuses_naming_why(
+        tmp_path, prms, slot, names):
+    with pytest.raises(TopasInpError, match="cannot read beq") as err:
+        _eq_model(tmp_path, prms, a=f"beq {slot}")
+    for name in names:
+        assert name in str(err.value)
+
+
+@pytest.mark.parametrize("held, expected", [("", True), ("!", None)])
+def test_a_cell_edge_through_a_chain_inherits_its_refine_flag(tmp_path, held,
+                                                             expected):
+    """``a = edge;`` is a dependent cell edge, so it is refined where anything
+    its chain reaches is: ``edge = 1.95*k`` with ``k`` free is a refined cell,
+    and reading it as held is a protocol the file did not record."""
+    model = _eq_model(tmp_path, f"prm {held}k 1.7\nprm edge = 1.95*k;",
+                      cell="a =edge;")
+    assert model.phases[0].cell["a"] == pytest.approx(3.315)
+    assert model.phases[0].vary.get("a") is expected
+
+
+@pytest.mark.parametrize("held, expected", [("", True), ("!", None)])
+def test_a_cell_macro_argument_through_a_chain_reads_and_inherits(
+        tmp_path, held, expected):
+    model = _eq_model(tmp_path, f"prm {held}k 1.7\nprm edge = 1.95*k;",
+                      cell="Cubic(=edge;)")
+    assert model.phases[0].cell["a"] == pytest.approx(3.315)
+    assert model.phases[0].cell["c"] == pytest.approx(3.315)
+    assert model.phases[0].vary.get("a") is expected
+
+
+def test_scale_moment_wavelength_and_weight_percent_read_through_a_chain(
+        tmp_path):
+    """The scope of the fix: every keyword read through the symbol table."""
+    prms = ("prm k 1.7\nprm s_eq = 3e-5*k;\nprm m_eq = 1.5*k;\n"
+            "prm lam = 0.77*k;\nprm wp = 25*k;\n"
+            "lam ymin_on_ymax 0.001 la 1 lo =lam; lh 0.5")
+    model = _eq_model(tmp_path, prms,
+                      cell="a 3.9\n  scale =s_eq;\n  weight_percent =wp;",
+                      a="beq 0.45 mlx 0 mly 0 mlz =m_eq;")
+    phase = model.phases[0]
+    assert phase.scale == pytest.approx(5.1e-5)
+    assert phase.weight_percent == pytest.approx(42.5)
+    assert phase.sites[0].moment["mlz"] == pytest.approx(2.55)
+    assert model.wavelength == pytest.approx(1.309)
+
+
+def test_a_stated_scale_that_does_not_resolve_refuses(tmp_path):
+    """It arrived None and was seeded 1e-4 at build: a stated number replaced
+    by a default, the one outcome every other slot already refuses."""
+    with pytest.raises(TopasInpError, match="cannot read scale.*nope"):
+        _eq_model(tmp_path, "", cell="a 3.9\n  scale =nope;")

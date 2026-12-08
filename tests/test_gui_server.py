@@ -32,6 +32,7 @@ from rietx.gui import ROUTES, UPLOAD_ROUTES, GuiSession, build_server
 from rietx.gui.imports import UPLOAD_DIR_PREFIX
 from rietx.gui.session import RESERVED_ROUTES, GuiError
 from rietx.history.events import read_events
+from rietx.schemas.plan import CLOSING_WINDOW_TOL
 from tests.test_project import _write_xye
 from tests.test_refine_synthetic import perturbed_models, synthesize
 
@@ -46,6 +47,28 @@ OUT = Path(__file__).parent / "output"
 @pytest.fixture(scope="module")
 def pattern_file(tmp_path_factory):
     return _write_xye(tmp_path_factory.mktemp("gui-data") / "synth.xye", synthesize())
+
+
+@pytest.fixture(scope="module")
+def declared_pattern_file(tmp_path_factory):
+    """The same truth drawn at the declared stages' windows (WP-2002).
+
+    ``synthesize`` compiles at ``compile_model``'s default, the closing stage's
+    1e-3 since WP-2002.  A plan run without its closing stage fits on windows
+    dropping 2 % of each peak, which cannot see those tails, and on that file
+    the ``profile`` rung sat 1.1e-5 above ``profile_w``'s.  Drawn the way
+    ``tests/test_result_reproduces_itself.py`` draws its declared-stage data.
+    """
+    import functools
+
+    from rietx.model import forward as fwd
+    from tests import test_refine_synthetic as synthetic
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(synthetic, "compile_model", functools.partial(
+            fwd.compile_model, window_area_tol=fwd.WINDOW_AREA_TOL))
+        data = synthesize()
+    return _write_xye(tmp_path_factory.mktemp("gui-declared") / "synth.xye", data)
 
 
 @pytest.fixture(scope="module")
@@ -383,6 +406,19 @@ def test_the_built_app_is_served_and_plotly_is_not(blank):
     assert client.get("/assets/nope.js")[0] == 404
 
 
+def test_the_rebuilt_page_is_served_beside_todays(blank):
+    """`/next` serves the rebuild's page (WP-2215) and `/` stays today's."""
+    _, client = blank
+    for path in ("/next", "/next/"):
+        status, payload = client.get(path)
+        assert status == 200
+        assert 'src="/assets/next.js"' in payload["raw"]
+        assert "/assets/app.js" not in payload["raw"]
+    assert 'src="/assets/app.js"' in client.get("/")[1]["raw"]
+    assert client.get("/assets/next.js")[0] == 200
+    assert client.get("/assets/next.css")[0] == 200
+
+
 def test_the_placeholder_explains_itself_when_the_dist_is_absent(blank, tmp_path,
                                                                 monkeypatch):
     """A checkout without the built assets must still say what is going on."""
@@ -427,6 +463,142 @@ def test_new_open_and_recent_round_trip(blank, tmp_path, pattern_file):
     assert status == 400 and payload["error"]["code"] == "PROJECT_ERROR"
 
 
+def test_a_moved_project_stays_on_the_recent_list_until_removed(tmp_path, pattern_file):
+    """The start screen lists a moved project as "Not found" beside Locate…
+    and Remove from list (WP-2131), so the list keeps it and says so, and
+    carries each phase with its space group as written at the last open."""
+    session = GuiSession(state_dir=tmp_path / "state")
+    kept, moved = tmp_path / "kept.rex", tmp_path / "moved.rex"
+    for root in (kept, moved):
+        _project(root, pattern_file)
+        session.project_open({"path": str(root)})
+    session.close()
+    moved.rename(tmp_path / "elsewhere.rex")
+
+    other = GuiSession(state_dir=tmp_path / "state")
+    rows = {Path(r["path"]).name: r for r in other.recent()}
+    assert rows["moved.rex"]["missing"] is True
+    assert rows["kept.rex"]["missing"] is False
+    phase = rx.Project.open(kept).refinement.structure.phases[0]
+    assert rows["kept.rex"]["phases"] == [[phase.name, phase.space_group]]
+
+    httpd = _start(other)
+    try:
+        status, payload = Client(httpd.server_address[1]).post(
+            "/api/recent/remove", {"path": str(moved)})
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert status == 200
+    assert [Path(r["path"]).name for r in payload["recent"]] == ["kept.rex"]
+    # removing what the list does not hold changes nothing and is no error
+    assert other.recent_remove({"path": str(moved)})["recent"] == payload["recent"]
+    assert (tmp_path / "elsewhere.rex" / "project.json").is_file()  # untouched
+    other.close()
+
+
+def test_a_launch_reopens_the_last_project_or_stays_on_the_start_screen(
+        tmp_path, pattern_file):
+    """VS Code's and JetBrains' rule, adopted in round 9 (WP-2131): a launch
+    with no project named returns to the last one, and a head that has moved
+    leaves the session empty rather than failing the launch."""
+    state = tmp_path / "state"
+    root = tmp_path / "last.rex"
+    _project(root, pattern_file)
+    first = GuiSession(state_dir=state)
+    first.project_open({"path": str(root)})
+    first.close()
+
+    again = GuiSession(state_dir=state)
+    assert again.reopen_last() == str(root)
+    assert again.project is not None and again.project.path == root
+    again.close()
+
+    root.rename(tmp_path / "gone.rex")
+    empty = GuiSession(state_dir=state)
+    assert empty.reopen_last() is None and empty.project is None
+    assert GuiSession(state_dir=tmp_path / "fresh").reopen_last() is None
+
+
+def test_rietx_gui_with_no_project_reopens_the_last_one(cli, tmp_path, pattern_file):
+    main, seen = cli
+    state = tmp_path / "state"
+    root = tmp_path / "last.rex"
+    _project(root, pattern_file)
+    first = GuiSession(state_dir=state)
+    first.project_open({"path": str(root)})
+    first.close()
+    assert main(["--no-open", "--state-dir", str(state)]) == 0
+    assert seen["session"].project.path == root
+
+
+def test_a_list_of_structure_forms_is_one_structure(blank, tmp_path, pattern_file):
+    """The New project dialog lists several phases (WP-2131): the structure
+    argument takes a list of the other forms, concatenated in order, and a
+    typed cell anywhere in it refuses rietveld as a lone one does."""
+    session, client = blank
+    cells = [{"space_group": "P m -3 m", "cell": {"a": 4.160}, "name": "LaB6"},
+             {"space_group": "F m -3 m", "cell": {"a": 5.463}, "name": "CaF2"}]
+    body = {"pattern": str(pattern_file), "structure": cells,
+            "instrument": {"preset": "debye_scherrer", "wavelength": 0.4139}}
+    status, payload = client.post("/api/project/new", {
+        **body, "path": str(tmp_path / "rv.rex"), "mode": "rietveld"})
+    assert status == 400 and payload["error"]["where"] == ["mode"]
+    status, payload = client.post("/api/project/new", {
+        **body, "path": str(tmp_path / "two.rex"), "mode": "lebail"})
+    assert status == 200, payload
+    assert payload["n_phases"] == 2
+    assert [p.name for p in session.project.refinement.structure.phases] \
+        == ["LaB6", "CaF2"]
+
+
+def test_unnamed_typed_cells_in_one_create_get_distinct_names(blank, tmp_path,
+                                                              pattern_file):
+    """The dialog sends no name for a typed cell, and two of them were both
+    "phase" (WP-2131 review finding 8). In a list each unnamed one takes its
+    place in the joined list, phase_N as the CIF reader names an unnamed
+    block; a name given is kept, and a lone cell stays "phase"."""
+    session, client = blank
+    cells = [{"space_group": "P m -3 m", "cell": {"a": 4.160}},
+             {"space_group": "F m -3 m", "cell": {"a": 5.463}, "name": "CaF2"},
+             {"space_group": "F m -3 m", "cell": {"a": 5.431}}]
+    status, payload = client.post("/api/project/new", {
+        "pattern": str(pattern_file), "structure": cells, "mode": "lebail",
+        "path": str(tmp_path / "three.rex"),
+        "instrument": {"preset": "debye_scherrer", "wavelength": 0.4139}})
+    assert status == 200, payload
+    assert [p.name for p in session.project.refinement.structure.phases] \
+        == ["phase_1", "CaF2", "phase_3"]
+    status, payload = client.post("/api/project/new", {
+        "pattern": str(pattern_file), "structure": cells[0], "mode": "lebail",
+        "path": str(tmp_path / "one.rex"),
+        "instrument": {"preset": "debye_scherrer", "wavelength": 0.4139}})
+    assert status == 200, payload
+    assert [p.name for p in session.project.refinement.structure.phases] == ["phase"]
+
+
+def test_a_species_refused_in_a_list_names_its_place_in_the_project(
+        blank, tmp_path, pattern_file):
+    """The list form joins its members before the species check, so a refused
+    atom's path carries its phase index in the joined list, never in its own
+    form: the second member's atom is phases.1, not phases.0."""
+    from rietx.schemas.structure import lebail_scaffold
+
+    _session, client = blank
+    bad = lebail_scaffold("F m -3 m", [5.463, 5.463, 5.463, 90, 90, 90],
+                          name="bad").model_dump(mode="json")
+    bad["phases"][0]["atoms"][0]["species"] = "Xx"
+    status, payload = client.post("/api/project/new", {
+        "pattern": str(pattern_file), "mode": "lebail",
+        "structure": [{"space_group": "P m -3 m", "cell": {"a": 4.160}}, bad],
+        "path": str(tmp_path / "species.rex"),
+        "instrument": {"preset": "debye_scherrer", "wavelength": 0.4139}})
+    assert status == 400, payload
+    assert payload["error"]["code"] == "UNKNOWN_SPECIES"
+    assert payload["error"]["where"] == ["phases.1.atoms.0.species"]
+    assert not (tmp_path / "species.rex").exists()   # refused before anything is made
+
+
 def test_new_refuses_an_instrument_it_would_have_to_guess(blank, tmp_path,
                                                           pattern_file):
     """A default anode would put a wavelength nobody chose into every cell."""
@@ -453,6 +625,56 @@ def test_open_surfaces_the_binding_message_it_refused_on(blank, tmp_path,
     assert status == 400
     assert "has changed since the project was created" in payload["error"]["message"]
     assert "sha256" in payload["error"]["message"]
+
+
+def test_open_says_what_the_readers_repaired(blank, tmp_path, pattern_file):
+    """WP-1522: both readers' repairs reach the route, as `Diagnostic` dumps.
+
+    A scan written high angle first is put in order by the pattern reader; a
+    log aged to schema 0.16 has a phase scale's declared floor restored and an
+    occupancy stored below its floor left unbounded.  Each changes how the
+    next fit moves, and `Project` keeps them in memory only, so the document
+    is the one place a person can learn of them before running.
+    """
+    from tests.test_project import _BARE, _age_log, _bare_occ
+
+    _, client = blank
+    clean = tmp_path / "clean.rex"
+    _project(clean, pattern_file)
+    status, doc = client.post("/api/project/open", {"path": str(clean)})
+    assert status == 200
+    assert (doc["data_diagnostics"], doc["history_diagnostics"]) == ([], [])
+
+    lines = pattern_file.read_text(encoding="utf-8").splitlines()
+    down = tmp_path / "down.xye"
+    down.write_text("\n".join(reversed(lines)) + "\n", encoding="utf-8")
+    root = tmp_path / "old.rex"
+    project = _project(root, down)
+
+    def edit(state):
+        state["structure"]["phases"][0]["scale"].update(_BARE)
+        _bare_occ(-2.0)(state)
+
+    _age_log(project, "0.16", edit)
+
+    status, doc = client.post("/api/project/open", {"path": str(root)})
+    assert status == 200
+    [scan] = doc["data_diagnostics"]
+    assert scan["code"] == "PATTERN_SCAN_REVERSED" and "down.xye" in scan["message"]
+    by_code = {d["code"]: d for d in doc["history_diagnostics"]}
+    assert set(by_code) == {"DECLARED_RANGE_RESTORED", "DECLARED_RANGE_NOT_RESTORED"}
+    restored = by_code["DECLARED_RANGE_RESTORED"]
+    left = by_code["DECLARED_RANGE_NOT_RESTORED"]
+    assert (restored["level"], restored["where"]) == ("warning", ["phases.0.scale"])
+    assert (left["level"], left["where"], left["value"]) == (
+        "warning", ["phases.0.atoms.1.occ"], -2.0)
+    assert "-2.0 in n0000" in left["message"]
+
+    # the session's own read, so a reload's GET says the same, item for item
+    status, again = client.get("/api/project")
+    assert status == 200
+    assert again["data_diagnostics"] == doc["data_diagnostics"]
+    assert again["history_diagnostics"] == doc["history_diagnostics"]
 
 
 # ----------------------------------------------------------------------
@@ -516,7 +738,7 @@ def test_an_upload_is_claimed_by_content_not_by_extension(
     # used to stand in for with a fake RAW4 header
     ("d8.raw", b"RAW4.00\x00" + bytes(range(256)) * 8, "truncated"),
     # …and one this build knows the version of but does not read is named
-    ("legacy.raw", b"RAW2" + bytes(4000), "RAW version 2"),
+    ("legacy.raw", b"RAW " + bytes(4000), "RAW version 1"),
 ])
 def test_a_file_this_build_cannot_honestly_read_is_refused_by_name(
         blank, name, body, expect):
@@ -2026,6 +2248,57 @@ def test_plan_resolve_is_the_ladder_a_cumulative_plan_climbs(blank, tmp_path,
     assert tied["held_because"].startswith("tied: =")
 
 
+def test_plan_resolve_names_what_a_stage_fixes(blank, tmp_path, pattern_file):
+    """A stage's ``turn_off`` (WP-2208): ``fixes`` names the free paths it took,
+    the free count falls by them, and the buckets still partition the frees."""
+    session, client = blank
+    _open(session, tmp_path / "fixes.rex", pattern_file)
+    plan = {"stages": [
+        {"name": "one", "turn_on": ["phases.*.scale", "instrument.background.*",
+                                    "instrument.zero_shift"]},
+        {"name": "two", "turn_on": ["phases.*.cell.*"],
+         "turn_off": ["instrument.zero_shift"]}],
+        # declared, not inherited: off by default since WP-2222
+        "closing_window_tol": CLOSING_WINDOW_TOL}
+    status, payload = client.put("/api/plan", {"plan": plan})
+    assert status == 200, payload
+    assert payload["plan"]["stages"][1]["turn_off"] == ["instrument.zero_shift"]
+    ladder = _ladder(client)
+    one, two = ladder["stages"]
+    # the closing stage keeps the fix, as a literal path
+    assert ladder["closing"]["fixes"] == ["instrument.zero_shift"]
+    assert one["fixes"] == [] and "instrument.zero_shift" in one["frees"]
+    assert two["fixes"] == ["instrument.zero_shift"]
+    assert two["turn_off"] == ["instrument.zero_shift"]
+    assert two["n_free"] == one["n_free"] + len(two["frees"]) - 1
+    for stage in (one, two):
+        assert (len(stage["frees"]) + len(stage["already"]) + len(stage["held"])
+                == stage["n_matched"]), stage["name"]
+
+
+def test_plan_resolve_names_what_no_stage_frees(blank, tmp_path, pattern_file):
+    """``never_freed`` (WP-2231, the Plan tab's last row) is every refinable row
+    outside every stage's frees, and nothing a stage frees or a row that cannot
+    be freed."""
+    session, client = blank
+    _open(session, tmp_path / "never.rex", pattern_file)
+    plan = {"stages": [{"name": "one", "turn_on": ["phases.*.scale"]},
+                       {"name": "two", "turn_on": ["phases.*.cell.*"]}],
+            "closing_window_tol": CLOSING_WINDOW_TOL}
+    status, payload = client.put("/api/plan", {"plan": plan})
+    assert status == 200, payload
+    ladder = _ladder(client)
+    status, params = client.get("/api/params")
+    assert status == 200
+    refinable = {row["path"] for row in params["parameters"] if row["refinable"]}
+    freed = {path for stage in ladder["stages"] for path in stage["frees"]}
+    assert freed == {"phases.0.scale", "phases.0.cell.a"}
+    assert set(ladder["never_freed"]) == refinable - freed
+    assert "instrument.zero_shift" in ladder["never_freed"]
+    # the cubic cell's tied lengths are held, never offered as unfreed
+    assert "phases.0.cell.b" not in ladder["never_freed"]
+
+
 def test_plan_resolve_matches_exactly_the_way_fnmatch_does(blank, tmp_path,
                                                            pattern_file):
     """The route's matcher is the corpus's, over the corpus's own globs.
@@ -2146,10 +2419,19 @@ def test_a_wavelength_is_held_while_the_cell_it_is_degenerate_with_is_free(
     assert all("cell held" in why for why in held.values()), held
 
 
-def test_each_stage_carries_the_rwp_of_the_node_that_ran_it(fitted):
+def test_each_stage_carries_the_rwp_of_the_node_that_ran_it(blank, tmp_path,
+                                                            declared_pattern_file):
     """The ladder's Rwp is the history node's, bit for bit — not a second
     number computed for the panel."""
-    _, client, project = fitted
+    session, client = blank
+    project = _open(session, tmp_path / "rungs.rex", declared_pattern_file)
+    plan = client.get("/api/plan")[1]["plan"]
+    # the declared stages' Rwp, on data drawn at their windows; the closing
+    # stage is tests/test_closing_stage.py's
+    plan["closing_window_tol"] = None
+    assert client.put("/api/plan", {"plan": plan})[0] == 200
+    assert client.post("/api/run", {"kind": "fit"})[0] == 200
+    _wait_idle(client)
     payload = _ladder(client)
     got = [s["rwp"] for s in payload["stages"]]
     assert all(r is not None for r in got), got
@@ -2159,8 +2441,41 @@ def test_each_stage_carries_the_rwp_of_the_node_that_ran_it(fitted):
     nodes = [n for n in tree.lineage(project.refinement._head_id)
              if n.action.kind == "stage"]
     assert got == [n.metrics.statistics.rwp for n in nodes[:len(got)]]
-    # the run's own last number is the last rung's
-    assert got[-1] == project.refinement.result_.statistics.rwp
+    # the run's own last number is the last rung's, to the as-optimised
+    # staleness root CLAUDE.md describes: a node's metrics are measured on the
+    # model frozen where its stage started.  Bit-equal while `profile.y` sits
+    # on its floor all stage, as it does here since WP-1938 dropped the floor
+    # seed.  WP-1930's seed lifted it, and it moved the windows with it (8e-6
+    # relative, measured), so the bar holds either way
+    result = project.refinement.result_
+    assert got[-1] == pytest.approx(result.statistics.rwp, rel=1e-4)
+
+
+def test_the_closing_stage_is_the_ladders_last_rung(blank, tmp_path, pattern_file):
+    """The stage a plan appends (WP-2002) has a rung of its own, read-only,
+    carrying its node's Rwp, which is the answer's to the staleness above: the
+    last declared rung's is not (0.04179 there against the result's 0.04156)."""
+    session, client = blank
+    project = _open(session, tmp_path / "closing.rex", pattern_file)
+    # off by default since WP-2222, so no rung until the plan asks for one
+    assert _ladder(client)["closing"] is None
+    plan = client.get("/api/plan")[1]["plan"]
+    plan["closing_window_tol"] = CLOSING_WINDOW_TOL
+    assert client.put("/api/plan", {"plan": plan})[0] == 200
+    assert client.post("/api/run", {"kind": "fit"})[0] == 200
+    _wait_idle(client)
+    closing = _ladder(client)["closing"]
+    assert closing["name"] == "closing" and closing["window_area_tol"] == 1e-3
+    node = project.refinement.history[project.refinement._head_id]
+    assert node.action.name == "closing"
+    assert closing["rwp"] == node.metrics.statistics.rwp
+    result = project.refinement.result_
+    assert closing["rwp"] == pytest.approx(result.statistics.rwp, rel=1e-4)
+
+    plan = client.get("/api/plan")[1]["plan"]
+    plan["closing_window_tol"] = None
+    assert client.put("/api/plan", {"plan": plan})[0] == 200
+    assert _ladder(client)["closing"] is None
 
 
 def test_freeing_a_parameter_does_not_wipe_the_stage_rwp(blank, tmp_path,
@@ -2207,7 +2522,9 @@ def test_running_the_same_plan_twice_shows_the_second_run(blank, tmp_path,
     project = _open(session, tmp_path / "twice.rex", pattern_file)
     rwps = []
     for _ in range(2):
-        assert client.post("/api/run", {"kind": "fit"})[0] == 200
+        # in stages, as today's page asks: the default re-fits a converged
+        # model in one stage, whose ladder WP-2227's test below reads
+        assert client.post("/api/run", {"kind": "fit", "refit": "stages"})[0] == 200
         _wait_idle(client)
         rwps.append([s["rwp"] for s in _ladder(client)["stages"]])
     first, second = rwps
@@ -2217,8 +2534,11 @@ def test_running_the_same_plan_twice_shows_the_second_run(blank, tmp_path,
     nodes = [n.metrics.statistics.rwp for n in
              project.refinement.history.lineage(project.refinement._head_id)
              if n.action.kind == "stage"]
-    assert len(nodes) == 2 * len(second)
-    assert second == nodes[len(second):]     # run 2…
+    # no closing stage by default since WP-2222, so a run is the ladder's rungs
+    n_run = len(project.doc.plan.to_plan().run_stages())
+    assert n_run == len(second)
+    assert len(nodes) == 2 * n_run
+    assert second == nodes[n_run:n_run + len(second)]     # run 2…
     assert first == nodes[:len(first)]       # …and run 1 is what run 1 showed
 
     # a *partial* run on top of a complete one aligns with neither, so the
@@ -2412,9 +2732,20 @@ def test_a_bulk_glob_is_one_round_trip_and_one_history_node(blank, tmp_path,
     assert len(project.history) == before + 3
 
     # a glob nobody matches is not an error: it changed nothing, and says so
-    status, payload = client.patch("/api/params", {"vary": {"nothing.at.all": True}})
-    assert status == 200 and payload["changed"]["vary"]["nothing.at.all"] == []
+    status, payload = client.patch("/api/params", {"vary": {"nothing.at.*": True}})
+    assert status == 200 and payload["changed"]["vary"]["nothing.at.*"] == []
     assert len(project.history) == before + 4   # …but it is still a recorded move
+
+    # a literal path nobody has is the caller's typo, refused in set_vary's own
+    # words before anything is recorded (WP-1951)
+    status, payload = client.patch("/api/params", {"vary": {"nothing.at.all": True}})
+    assert status == 400 and "unknown parameter path: 'nothing.at.all'" in str(payload)
+    assert len(project.history) == before + 4
+    # …and refused before a value or an earlier key in the same patch commits
+    status, payload = client.patch("/api/params", {
+        "values": {"instrument.profile.w": 0.01},
+        "vary": {"instrument.profile.u": True, "nothing.at.all": True}})
+    assert status == 400 and len(project.history) == before + 4
 
 
 def test_a_whole_model_patch_records_an_edit_node(blank, tmp_path, pattern_file):
@@ -2503,6 +2834,85 @@ def test_a_real_run_streams_its_events_to_disk_and_to_followers(fitted):
     assert [e["seq"] for e in later] == [s for s in seqs if s > half]
 
 
+def test_a_cursor_held_across_an_open_reads_the_new_projects_events(
+        blank, tmp_path, pattern_file):
+    """WP-2237: a page follows once, at mount, and keeps its cursor across an open.
+
+    Opening another project used to reset ``seq`` to 0, so the new project's
+    events up to the old count fell below the page's cursor: the poll returned
+    nothing for them and the SSE loop, which holds its own ``since``, did not
+    wake. ``oldest`` sat below the cursor, so no gap was counted either.
+    """
+    session, client = blank
+    stage = {"kind": "stage", "stage": {"name": "s", "turn_on": ["phases.*.scale"]}}
+    _open(session, tmp_path / "a.rex", pattern_file)
+    assert client.post("/api/run", stage)[0] == 200
+    _wait_idle(client)
+    cursor = client.get("/api/events?poll=1&since=0")[1]["next"]
+    assert cursor > 0
+
+    _open(session, tmp_path / "b.rex", pattern_file)
+    empty = client.get(f"/api/events?poll=1&since={cursor}")[1]
+    # the old project's events are gone, and nothing reads as a gap
+    assert empty["events"] == [] and empty["next"] == cursor
+    assert empty["oldest"] == cursor + 1
+
+    assert client.post("/api/run", stage)[0] == 200
+    _wait_idle(client)
+    batch = client.get(f"/api/events?poll=1&since={cursor}")[1]
+    seqs = [e["seq"] for e in batch["events"]]
+    kinds = [e["kind"] for e in batch["events"]]
+    assert seqs and seqs[0] == cursor + 1 and seqs == sorted(seqs)
+    assert batch["oldest"] == cursor + 1, "a fresh project's run is no gap"
+    assert kinds[0] == "stage_start" and kinds[-1] == "stage_end"
+    # the SSE route's loop reads the same cursor through ``follow``
+    events, nxt, _, _ = session.follow(cursor, "", timeout=0)
+    assert [e["seq"] for e in events] == seqs and nxt == seqs[-1]
+
+
+def _first_sse_event(port: int, path: str, headers: dict) -> dict:
+    conn = HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **headers})
+    response = conn.getresponse()
+    name = ""
+    try:
+        assert response.status == 200, response.read()[:300]
+        while True:
+            line = response.fp.readline().decode()
+            if not line:
+                raise AssertionError("the stream closed before an event frame")
+            if line.startswith("event: "):
+                name = line[7:].strip()
+            elif line.startswith("data: ") and name == "event":
+                return json.loads(line[6:])
+    finally:
+        conn.close()
+
+
+def test_a_reconnecting_stream_resumes_at_its_last_event_id(blank, tmp_path,
+                                                           pattern_file):
+    """WP-2237: EventSource re-opens its first URL and names the last id it read.
+
+    The URL's ``since`` is the cursor the page held when the stream opened, so
+    a server reading the URL alone replayed the whole ring after a dropped
+    connection, and the Console listed the run twice.
+    """
+    session, client = blank
+    _open(session, tmp_path / "a.rex", pattern_file)
+    assert client.post("/api/run", {"kind": "stage", "stage": {
+        "name": "s", "turn_on": ["phases.*.scale"]}})[0] == 200
+    _wait_idle(client)
+    n = client.get("/api/events?poll=1&since=0")[1]["next"]
+    assert n >= 2
+    port = client.port
+    got = _first_sse_event(port, "/api/events?since=0", {"Last-Event-ID": str(n - 1)})
+    assert got["seq"] == n
+    # an id this process never numbered is another server's, so the URL stands
+    got = _first_sse_event(port, "/api/events?since=0", {"Last-Event-ID": str(n + 50)})
+    assert got["seq"] == 1
+    assert _first_sse_event(port, "/api/events?since=0", {})["seq"] == 1
+
+
 def test_the_watcher_finds_a_gui_project_run_and_tails_it(fitted):
     """WP-1401's reader, now reading WP-1403's writer.
 
@@ -2535,7 +2945,9 @@ def test_the_watcher_finds_a_gui_project_run_and_tails_it(fitted):
     assert runs.liveness_of(found).state == "done"
 
     tail = runs.tail_events(found.path / runs.EVENTS_FILE)
-    kinds = [e["kind"] for e in tail.events]
+    # the run header first (WP-1322), a record with no kind; then the events
+    assert tail.events[0]["record"] == "run"
+    kinds = [e["kind"] for e in tail.events[1:]]
     assert kinds[0] == "fit_start" and kinds[-1] == "fit_end"
     assert "eval" in kinds and tail.bad_lines == 0
     assert tail.offset == (found.path / runs.EVENTS_FILE).stat().st_size
@@ -2552,6 +2964,21 @@ def test_result_carries_no_curves_and_the_curves_route_serves_them(fitted):
     n_points = result["curves"]["n_points"]
     assert n_points == len(project.data.two_theta)
     assert _packed(client, "/api/result/curves").header["n_fitted"] == n_points
+
+
+def test_each_diagnostic_says_how_it_prints(fitted):
+    """WP-2037: ``full`` and ``warning_under`` are ``diagnostic_view``'s, with
+    no deliverable, one entry a stored diagnostic, so the panel never derives
+    either."""
+    from rietx.schemas.results import diagnostic_view
+
+    _, client, project = fitted
+    stored = project.refinement.result_.diagnostics
+    assert stored, "the shared fit stopped producing any — pick another"
+    sent = client.get("/api/result")[1]["result"]["diagnostics"]
+    view = {id(r.diagnostic): r for r in diagnostic_view(stored)}
+    assert [(d["code"], d["full"], d["warning_under"]) for d in sent] == [
+        (d.code, view[id(d)].full, list(view[id(d)].warning_under)) for d in stored]
 
 
 def test_the_ticks_carry_their_miller_indices_only_where_they_pair(fitted):
@@ -2743,6 +3170,175 @@ def test_a_series_member_has_curves_of_its_own(series):
     assert status == 404 and payload["error"]["where"] == ["index"]
 
 
+def test_the_map_puts_every_member_on_one_grid(series, monkeypatch):
+    """WP-2243 task 7: the Map's route serves each staged member's counts as a
+    row, and each fitted member's Δ/σ beside them, read off the same
+    ``curve_arrays`` the per-pattern plot uses. The ramp's members share their
+    channels, so the grid is theirs and each cell holds one channel: the rows
+    are the files' own numbers, bit for bit."""
+    session, client, _ = series
+    entry = session._series_run
+    got = _packed(client, "/api/series/map")
+    head, arrays = got.header, got.arrays
+    n, m = head["n_rows"], head["n_cols"]
+    data = entry["data"]
+    assert (n, m) == (3, len(data[0].tt()))
+    assert head["labels"] == ["T300", "T400", "T500"] and head["x"] == [300.0, 400.0, 500.0]
+    assert head["axis"] == "T" and head["fitted"] == [True] * 3 and head["running"] is False
+    np.testing.assert_array_equal(arrays["two_theta"], data[0].tt())
+    obs, diff = arrays["obs"].reshape(n, m), arrays["diff"].reshape(n, m)
+    for k, row in enumerate(entry["result"].entries):
+        res = entry["runner"].results_[k]
+        np.testing.assert_array_equal(obs[row.index], data[row.index].y())
+        at = np.searchsorted(data[row.index].tt(), res.two_theta)
+        np.testing.assert_array_equal(diff[row.index][at], _residuals(res)["delta"])
+        # a channel the fit did not keep has no difference, never a zero
+        assert np.isnan(np.delete(diff[row.index], at)).all()
+        assert head["rwp"][row.index] == row.statistics.rwp
+
+    # before a run the counts alone: the series' pre-visualisation
+    monkeypatch.setattr(session, "_series_run", None)
+    before = _packed(client, "/api/series/map")
+    assert before.header["fitted"] == [False] * 3 and "diff" not in before.arrays
+    np.testing.assert_array_equal(before.arrays["obs"], arrays["obs"])
+    monkeypatch.setattr(session, "_series_run", entry)
+
+    # an edit after the run (here the order) drops every row's difference, so
+    # one pattern's misfit is never drawn over another's counts
+    from rietx.gui.series import SeriesSetup
+
+    setup = session._series
+    monkeypatch.setattr(session, "_series", SeriesSetup(
+        members=setup.members[::-1], carry=setup.carry, refit=setup.refit,
+        direction=setup.direction, x_label=setup.x_label))
+    edited = _packed(client, "/api/series/map")
+    assert edited.header["fitted"] == [False] * 3
+    assert edited.header["labels"] == ["T500", "T400", "T300"]
+
+
+def test_the_map_grid_merges_members_that_disagree():
+    """Two steps and two ranges go onto one uniform grid over both, at the finer
+    step; a cell holds the mean of the channels in it; past the cell budget,
+    neighbouring columns merge and the means still add up."""
+    from rietx.gui.series import binned, map_grid
+
+    fine, coarse = np.arange(10.0, 20.0001, 0.01), np.arange(15.0, 30.0001, 0.02)
+    grid, edges = map_grid([fine, coarse], 2)
+    assert grid[0] == 10.0 and abs(grid[-1] - 30.0) < 1e-9
+    np.testing.assert_allclose(np.diff(grid), 0.01, atol=1e-9)
+    assert len(edges) == len(grid) + 1
+    y = np.arange(len(coarse), dtype=float)
+    cells = binned(coarse, y, edges)
+    # every channel lands in exactly one cell, and no cell outside its span has one
+    assert np.nansum(cells) == y.sum() and np.isnan(cells[grid < 14.99]).all()
+
+    same, same_edges = map_grid([fine, fine.copy()], 2)
+    np.testing.assert_array_equal(same, fine)
+    np.testing.assert_array_equal(binned(fine, fine, same_edges), fine)
+
+    merged, merged_edges = map_grid([fine, fine], 2, cells=500)
+    assert 2 * len(merged) <= 500 + 2
+    ones = binned(fine, np.ones_like(fine), merged_edges)
+    np.testing.assert_array_equal(ones, 1.0)
+    assert merged_edges[0] == same_edges[0] and merged_edges[-1] == same_edges[-1]
+
+
+def test_the_map_needs_a_staged_series(blank, tmp_path, pattern_file):
+    session, client = blank
+    _open(session, tmp_path / "lone.rex", pattern_file)
+    status, payload = client.get("/api/series/map")
+    assert status == 409 and payload["error"]["code"] == "NO_SERIES"
+
+
+def test_a_failed_pattern_does_not_shift_the_members_after_it(series, monkeypatch):
+    """``results_``/``trees_`` skip a failed pattern and the staged members do
+    not, so the routes find a member through its entry's ``SeriesEntry.index``
+    (#1396). Simulated by dropping member 1's entry, result and tree, which is
+    what a failure leaves: position 1 is then member 2."""
+    from types import SimpleNamespace
+
+    session, client, _ = series
+    entry = session._series_run
+    runner, result = entry["runner"], entry["result"]
+    keep = [0, 2]
+    monkeypatch.setattr(session, "_series_run", {
+        **entry,
+        "runner": SimpleNamespace(results_=[runner.results_[i] for i in keep],
+                                  trees_=[runner.trees_[i] for i in keep]),
+        "result": result.model_copy(update={
+            "entries": [result.entries[i] for i in keep]}),
+    })
+    got = _packed(client, "/api/series/curves?index=1")
+    member = entry["members"][2]
+    assert (got.header["index"], got.header["label"]) == (2, member["label"])
+    np.testing.assert_array_equal(got.arrays["two_theta"], entry["data"][2].tt())
+    status, tree = client.get("/api/series/history?index=1")
+    assert status == 200 and (tree["index"], tree["label"]) == (2, member["label"])
+
+    # ``pattern`` addresses the place in the series, never the entry, so the
+    # failed member is drawn alone and the one after it keeps its fit
+    alone = _packed(client, "/api/series/curves?pattern=1")
+    assert alone.header["fitted"] is False and alone.header["label"] == entry["members"][1]["label"]
+    assert "y_calc" not in alone.arrays
+    after = _packed(client, "/api/series/curves?pattern=2")
+    assert after.header["fitted"] is True
+    np.testing.assert_array_equal(after.arrays["two_theta"][after.arrays["fitted"]],
+                                  runner.results_[2].two_theta)
+
+
+def test_a_series_member_is_drawn_by_its_place_before_during_and_after_a_run(series):
+    """WP-2243: ``?pattern=`` serves any member of a list by its place. The
+    staged list draws from the file with no fit; the run's list draws each
+    reported-chain fit from the moment ``on_result`` hands it over, which a
+    live entry stands in for here."""
+    session, client, _ = series
+    entry = session._series_run
+    staged = _packed(client, "/api/series/curves?pattern=1&of=staged")
+    assert staged.header["fitted"] is False and staged.header["label"] == "T400"
+    np.testing.assert_array_equal(staged.arrays["two_theta"], entry["data"][1].tt())
+    assert "y_calc" not in staged.arrays
+    done = _packed(client, "/api/series/curves?pattern=1")
+    assert done.header["fitted"] is True
+    np.testing.assert_array_equal(done.arrays["y_calc"],
+                                  _packed(client, "/api/series/curves?index=1").arrays["y_calc"])
+
+    # mid-run: only the fits that have landed carry a curve, and the live run
+    # outranks the last record
+    session._series_live = {**{k: entry[k] for k in ("members", "data", "limits")},
+                            "results": {0: entry["runner"].results_[0]}}
+    try:
+        assert _packed(client, "/api/series/curves?pattern=0").header["fitted"] is True
+        assert _packed(client, "/api/series/curves?pattern=1").header["fitted"] is False
+    finally:
+        session._series_live = None
+
+    status, payload = client.get("/api/series/curves?pattern=9")
+    assert status == 404 and payload["error"]["where"] == ["pattern"]
+    status, payload = client.get("/api/series/curves?pattern=9&of=staged")
+    assert status == 404 and payload["error"]["where"] == ["pattern"]
+    assert client.get("/api/series/curves?pattern=0&of=both")[0] == 400
+
+
+def test_the_series_answer_carries_the_trace_it_is_scrubbed_along(series):
+    """WP-1317: the trace rides the answer, built by ``series.trace`` from the
+    run's own result and its staged members' coordinates, so the panel draws
+    nothing a second authority computed."""
+    import json
+
+    from rietx.gui.series import TRACE_VOCABULARY, trace
+
+    session, client, _ = series
+    status, payload = client.get("/api/series/result")
+    assert status == 200
+    entry = session._series_run
+    want = trace(entry["result"], [m["x"] for m in entry["members"]])
+    assert payload["trace"] == json.loads(json.dumps(want))
+    got = payload["trace"]
+    assert [p["label"] for p in got["points"]] == [m["label"] for m in entry["members"]]
+    assert [p["x"] for p in got["points"]] == [m["x"] for m in entry["members"]]
+    assert [r["key"] for r in got["vocabulary"]] == [r["key"] for r in TRACE_VOCABULARY]
+
+
 def test_the_result_says_when_a_fit_is_past_the_point_of_being_a_fit(fitted):
     """WP-1029 item (c): one honest signal, in the report's own vocabulary."""
     from rietx.report.schemas import MATURITY_MAX_RWP
@@ -2887,6 +3483,18 @@ def test_report_and_history_read_the_fitted_session(fitted):
     assert client.get("/api/history/diff?a=n0000")[0] == 400
     assert client.get("/api/history/diff?a=n0000&b=nope")[0] == 404
 
+    # WP-2211: a node's own curve, for Compare, writing nothing. At the head
+    # it is the fit's curve on the fit's channels
+    n_before = len(project.history)
+    got = _packed(client, f"/api/history/curves?node={payload['head']}")
+    res = project.refinement.result_
+    assert got.header["node"] == payload["head"]
+    np.testing.assert_array_equal(got.arrays["two_theta"], res.two_theta)
+    np.testing.assert_allclose(got.arrays["y_calc"], res.y_calc, rtol=1e-6)
+    assert len(project.history) == n_before
+    assert client.get("/api/history/curves")[0] == 400
+    assert client.get("/api/history/curves?node=nope")[0] == 404
+
 
 def test_two_text_writers_race_and_the_second_is_refused_whole(
         blank, tmp_path, pattern_file):
@@ -2916,9 +3524,18 @@ def test_two_text_writers_race_and_the_second_is_refused_whole(
         assert replacement in out, f"no line starts with {path!r}"
         return "\n".join(out) + "\n"
 
+    def scale_row(text: str) -> str:
+        # the row as rendered with only its value replaced: its annotations
+        # are the stored parameter's, and a copy typed here asserted the
+        # softplus word the table stopped carrying (WP-1938)
+        tokens = next(line for line in text.splitlines()
+                      if line.strip().startswith("scale")).split()
+        annotations = tokens[3:] if tokens[1] == "@" else tokens[2:]
+        return " ".join(["  scale         @ 0.00123", *annotations])
+
     # both writers rendered the same document and both are editing a different row
     first = edit(doc["text"], "cell.a", "  cell.a        @ 4.15678")
-    second = edit(doc["text"], "scale", "  scale         @ 0.00123  min 0  softplus")
+    second = edit(doc["text"], "scale", scale_row(doc["text"]))
 
     status, applied = client.put("/api/textdoc",
                                  {"text": first, "base_revision": revision})
@@ -2946,7 +3563,7 @@ def test_two_text_writers_race_and_the_second_is_refused_whole(
     # be re-asserting the values the winner just replaced
     fresh = client.get("/api/textdoc")[1]
     assert fresh["revision"] == applied["revision"]
-    again = edit(fresh["text"], "scale", "  scale         @ 0.00123  min 0  softplus")
+    again = edit(fresh["text"], "scale", scale_row(fresh["text"]))
     status, out = client.put("/api/textdoc",
                              {"text": again, "base_revision": fresh["revision"]})
     assert status == 200, out
@@ -3604,16 +4221,19 @@ def test_the_run_keeps_the_paths_its_fences_skipped(series):
 def test_the_backward_chain_travels_as_a_number_not_a_footnote(series):
     """``direction="both"`` ran, so every trajectory carries the other chain.
 
-    The magnitude matters and no ``Diagnostic`` carries one (WP-1012's wall), so
-    it is recomputed from the two chains with the fence's own arithmetic — which
-    is what lets a panel rank by disagreement without a schema change.
+    The magnitude is read off ``SeriesResult.direction_gaps`` (WP-2003, C5),
+    so a panel ranks by disagreement without recomputing it.  No path is
+    called path-dependent, since the record holds no threshold.
     """
     session, client, _ = series
     payload = client.get("/api/series/result")[1]
     assert payload["has_backward"] is True
-    from rietx.sequential import PATH_DEPENDENCE_SIGMA
-
-    assert payload["path_dependence_sigma"] == PATH_DEPENDENCE_SIGMA
+    assert "path_dependence_sigma" not in payload
+    assert "path_dependent" not in payload
+    largest: dict[str, float] = {}
+    for g in session._series_run["result"].direction_gaps:
+        if g.gap_esd is not None:
+            largest[g.path] = max(largest.get(g.path, 0.0), abs(g.gap_esd))
     served = {t["path"]: t for t in payload["trajectories"]}
     backward = session._series_run["backward"]
     assert backward is not None
@@ -3625,13 +4245,31 @@ def test_the_backward_chain_travels_as_a_number_not_a_footnote(series):
         if backward.is_derived_path(path):
             continue
         assert row["backward"] == list(backward.trajectory(path).value), path
-        # a flagged path is one the library flagged, never this layer's judgement
-        assert row["path_dependent"] == (path in payload["path_dependent"]), path
-        if row["path_dependent"]:
-            assert row["n_sigma"] > PATH_DEPENDENCE_SIGMA, path
-    assert payload["path_dependent"] == sorted(
-        {d["where"][0] for d in payload["result"]["diagnostics"]
-         if d["code"] == "SEQUENTIAL_PATH_DEPENDENT"})
+        # the served number is the record's, never this layer's arithmetic
+        assert "path_dependent" not in row
+        assert row["n_sigma"] == largest.get(path), path
+
+
+def test_the_steps_travel_in_the_result_as_the_record_wrote_them(series):
+    """``SeriesResult.steps`` reaches the panel whole and in the record's order.
+
+    The panel lists them without a sort of its own (largest ``|size_esd|``
+    first, the rows with no size last), so the order on the wire has to be the
+    record's, and every row carries the pair of patterns it is between
+    (WP-2003, C4).  A route that filtered or re-ordered them would make the
+    panel's "largest first" a claim about this layer.
+    """
+    session, client, _ = series
+    payload = client.get("/api/series/result")[1]
+    served = payload["result"]["steps"]
+    record = session._series_run["result"].steps
+    assert record, "the ramp has three patterns, so it has steps"
+    assert served == [s.model_dump(mode="json") for s in record]
+    sizes = [abs(s["size_esd"]) if s["size_esd"] is not None else None for s in served]
+    numbers = [v for v in sizes if v is not None]
+    assert numbers == sorted(numbers, reverse=True)
+    assert sizes[len(numbers):] == [None] * (len(sizes) - len(numbers))
+    assert all(len(s["labels"]) == 2 and len(s["indices"]) == 2 for s in served)
 
 
 def test_the_series_events_say_which_pattern_they_came_from(series):
@@ -3786,8 +4424,8 @@ def _series_pair(forward_a, backward_a, esd=1e-4):
     Built rather than fitted because the clean ramp above **agrees** — measured:
     every parameter's between-chain distance is under 5e-4 σ, which is the right
     answer for a series a warm start can legitimately walk, and it leaves the
-    flagged branch unexercised.  A hand-built pair is the only way to pin the
-    served magnitude against the fence that fires on it.
+    large-gap branch unexercised.  A hand-built pair is the only way to pin
+    the served magnitude against a gap of known size.
     """
     from rietx.schemas.results import RefinedParameter, Statistics
     from rietx.schemas.sequential import SeriesEntry, SeriesResult
@@ -3806,53 +4444,135 @@ def _series_pair(forward_a, backward_a, esd=1e-4):
     return chain(forward_a), chain(backward_a)
 
 
-def test_the_served_disagreement_is_the_fences_own_arithmetic():
-    """``n_sigma`` must be the number ``SEQUENTIAL_PATH_DEPENDENT`` fired on.
+def _with_gaps(forward, backward, relative=frozenset()):
+    """The forward chain as ``fit`` leaves it: carrying the record's gaps."""
+    from rietx.sequential import _direction_gaps
 
-    It is served at all because a ``Diagnostic`` carries ``where`` and no
-    magnitude (the wall WP-1012 hit, left to WP-1003 as a freeze question): both
-    chains' trajectories are in hand, so the answer is to recompute the distance
-    rather than to grow the schema.
+    forward.direction_gaps, _ = _direction_gaps(forward, backward, relative)
+    return forward
+
+
+def test_the_served_disagreement_is_the_records_own_number():
+    """``n_sigma`` is the path's largest ``DirectionGap.gap_esd``, unsigned.
+
+    The server once recomputed it from the two chains, because a
+    ``Diagnostic`` carried no magnitude (WP-1012's wall).  Since WP-2003 (C5)
+    the record holds the gap per pattern, so the server reads it.
     """
     from rietx.gui import series as series_mod
-    from rietx.sequential import (
-        PATH_DEPENDENCE_SIGMA,
-        _path_dependence_diagnostics,
-    )
 
     forward, backward = _series_pair([4.1560, 4.1580, 4.1600],
                                      [4.1560, 4.1580, 4.1607])
-    forward.diagnostics = _path_dependence_diagnostics(forward, backward)
-    assert [d.code for d in forward.diagnostics] == ["SEQUENTIAL_PATH_DEPENDENT"]
+    forward = _with_gaps(forward, backward)
+    top = max(forward.direction_gaps, key=lambda g: abs(g.gap_esd))
 
     row, = series_mod.trajectories(forward, backward)
-    assert row["path_dependent"] is True
+    assert "path_dependent" not in row
     assert row["backward"] == [4.1560, 4.1580, 4.1607]
-    # 0.0007 Å over √2·1e-4 σ ≈ 4.95, and the fence's own message quotes it
+    # 0.0007 Å over √2·1e-4 σ ≈ 4.95
     assert row["n_sigma"] == pytest.approx(4.95, abs=0.01)
-    assert f"{row['n_sigma']:.1f}σ" in forward.diagnostics[0].message
-    assert row["n_sigma"] > PATH_DEPENDENCE_SIGMA
+    assert row["n_sigma"] == abs(top.gap_esd)
 
     payload = series_mod.result_payload(forward, backward, running=False,
                                         curves=[True, True, True])
-    assert payload["path_dependent"] == ["phases.0.cell.a"]
-    assert payload["path_dependence_sigma"] == PATH_DEPENDENCE_SIGMA
+    assert "path_dependent" not in payload
+    assert "path_dependence_sigma" not in payload
+
+
+def test_the_gap_names_its_pattern_and_the_rung_each_chain_kept():
+    """``gap_at`` is the largest gap's pattern and both chains' rungs.
+
+    Where the rungs differ the gap measures the escalation ladder as well as
+    the order, which only the record knows (``DirectionGap.forward_rung``), so
+    the server hands it on and the panel says so.  It is ``None`` exactly where
+    ``n_sigma`` is.
+    """
+    from rietx.gui import series as series_mod
+
+    forward, backward = _series_pair([4.1560, 4.1580, 4.1600],
+                                     [4.1560, 4.1580, 4.1607])
+    forward.entries[2].rung = "cold"
+    forward = _with_gaps(forward, backward)
+    top = forward.direction_gaps[0]
+    row, = series_mod.trajectories(forward, backward)
+    assert row["gap_at"] == {"label": top.label, "index": 2,
+                             "forward_rung": "cold", "backward_rung": "warm"}
+    assert top.label == "T500"
+
+    forward, backward = _series_pair([4.156, 4.158, 4.160],
+                                     [4.156, 4.158, 4.171], esd=None)
+    row, = series_mod.trajectories(_with_gaps(forward, backward), backward)
+    assert row["n_sigma"] is None
+    assert row["gap_at"] is None
+    assert "discontinuous" not in row
+
+
+def test_the_gap_is_served_when_one_chain_lacks_the_path_at_a_pattern():
+    """The record pairs the two walks by label, so its gap stands where the
+    drawn curves cannot be paired point for point.
+
+    The backward chain is missing the path at one pattern, so its trajectory
+    is one point shorter.  The backward curve is withheld (it would be drawn
+    against the wrong x), and the largest gap is still served.
+    """
+    from rietx.gui import series as series_mod
+
+    forward, backward = _series_pair([4.1560, 4.1580, 4.1600],
+                                     [4.1560, 4.1580, 4.1607])
+    forward = _with_gaps(forward, backward)
+    top = forward.direction_gaps[0]
+    backward.entries[0].parameters = []
+    row, = series_mod.trajectories(forward, backward)
+    assert row["backward"] is None
+    assert row["n_sigma"] == abs(top.gap_esd)
+    assert row["gap_at"]["label"] == "T500"
+
+
+def test_rejected_is_the_librarys_quarantine_test_not_a_status_read():
+    """The panel marks what the chain quarantined, and that is more than
+    ``status == "diverged"``.
+
+    ``schemas.sequential._rejected`` is diverged, raised, or carrying an
+    ``error``-level code, and a fit can be ``converged`` and still carry one
+    (``MODEL_FAR_FROM_DATA`` on the jumped ramp of the path guide).  The
+    server serves that test's answer per entry, so the GUI re-derives none of
+    it (WP-2003, C2 q5).
+    """
+    from rietx.gui import series as series_mod
+    from rietx.schemas.common import Diagnostic
+    from rietx.schemas.sequential import _rejected
+
+    forward, backward = _series_pair([4.156, 4.158, 4.160], [4.156, 4.158, 4.160])
+    forward.entries[1].status = "diverged"
+    forward.entries[2].diagnostics = [Diagnostic(
+        level="error", code="MODEL_FAR_FROM_DATA", message="the model is far")]
+    payload = series_mod.result_payload(forward, backward, running=False,
+                                        curves=[True] * 3)
+    assert payload["rejected"] == [False, True, True]
+    assert payload["rejected"] == [_rejected(e) for e in forward.entries]
+    # the status alone would have missed the second
+    assert [e.status == "diverged" for e in forward.entries] == [False, True, False]
+    # and a warning is not a rejection
+    forward.entries[2].diagnostics[0].level = "warning"
+    assert series_mod.result_payload(forward, backward, running=False,
+                                     curves=[True] * 3)["rejected"] == [False, True, False]
 
 
 def test_an_unjudgeable_parameter_gets_no_disagreement_rather_than_zero():
-    """Where the fence abstains, the number does too.
+    """Where the record has no size, the number has none either.
 
     A parameter with no esd in either chain cannot be judged this way, and
-    reporting 0 would read as agreement it has not earned — which is exactly
+    reporting 0 would read as agreement it has not earned.  That is exactly
     where a panel ranking by disagreement would file it.
     """
     from rietx.gui import series as series_mod
 
     forward, backward = _series_pair([4.156, 4.158, 4.160],
                                      [4.156, 4.158, 4.171], esd=None)
+    forward = _with_gaps(forward, backward)
+    assert {g.gap_esd for g in forward.direction_gaps} == {None}
     row, = series_mod.trajectories(forward, backward)
     assert row["n_sigma"] is None
-    assert row["path_dependent"] is False       # no fence fired either
     assert row["backward"] == [4.156, 4.158, 4.171]
 
 
@@ -3860,20 +4580,21 @@ def test_a_relative_path_gets_no_disagreement_since_the_fence_skips_it():
     """The same abstention for a path the fence does not judge at all.
 
     A coordinate DOF is the step from where each fit began, and the two chains
-    begin a pattern from opposite neighbours, so ``_path_dependence_diagnostics``
-    skips ``sequential._relative_paths`` (WP-1333).  Served anyway, its number
-    would rank top on a series whose coordinates agree.  The mechanism is pinned
-    on the helper's one path; its backward values are still served.
+    begin a pattern from opposite neighbours, so ``_direction_gaps`` skips
+    ``sequential._relative_paths`` (WP-1333).  Served anyway, its number would
+    rank top on a series whose coordinates agree.  The mechanism is pinned on
+    the helper's one path; its backward values are still served.
     """
     from rietx.gui import series as series_mod
-    from rietx.sequential import PATH_DEPENDENCE_SIGMA
 
     forward, backward = _series_pair([4.156, 4.158, 4.160],
                                      [4.156, 4.158, 4.171])
-    row, = series_mod.trajectories(forward, backward)
-    assert row["n_sigma"] > PATH_DEPENDENCE_SIGMA
+    row, = series_mod.trajectories(_with_gaps(forward, backward), backward)
+    assert row["n_sigma"] > 3
 
     relative = frozenset({"phases.0.cell.a"})
+    forward = _with_gaps(forward, backward, relative)
+    assert forward.direction_gaps == []
     row, = series_mod.trajectories(forward, backward, relative)
     assert row["n_sigma"] is None
     assert row["backward"] == [4.156, 4.158, 4.171]
@@ -4437,3 +5158,294 @@ def test_plan_resolve_force_fixes_a_column_a_tie_drives(blank, tmp_path,
     # and the row agrees with the panel, being the same test
     rows = {r.path: r for r in ref.parameters(mode="lebail")}
     assert rows["vars.B"].mode_fixed and not rows["vars.B"].refinable
+
+
+def test_the_parameters_panel_holds_limits_and_restrains_through_one_patch(
+        blank, tmp_path, pattern_file):
+    """WP-2126: ``hold``, ``limits`` and ``restraints`` ride ``PATCH /api/params``.
+
+    The panel's Apply is one round trip, so the three arms the padlock and the
+    value popover need are verbs of that route.  A limit typed with a value
+    lands in one ``edit_model`` node, because pydantic checks the value
+    against its limits as one object; a restraint is a ``ValueRestraint`` on
+    the phase its path names, and ``null`` removes it.
+    """
+    session, client = blank
+    project = _open(session, tmp_path / "panel.rex", pattern_file)
+    path = "phases.0.cell.a"
+    before = len(project.history)
+
+    status, payload = client.patch("/api/params", {"hold": {path: True}})
+    assert status == 200, payload
+    assert payload["changed"]["hold"][path] == [path]
+    row = next(r for r in payload["parameters"] if r["path"] == path)
+    assert row["held"] and not row["refinable"]
+
+    # release and free in one call: the unhold runs before the vary flag
+    status, payload = client.patch("/api/params", {"hold": {path: False},
+                                                   "vary": {path: True}})
+    assert status == 200, payload
+    row = next(r for r in payload["parameters"] if r["path"] == path)
+    assert not row["held"] and row["vary"]
+
+    # a value outside the old limits is admitted by the limits sent with it
+    status, payload = client.patch("/api/params", {
+        "limits": {path: [4.0, None]}, "values": {path: 4.25}})
+    assert status == 200, payload
+    row = next(r for r in payload["parameters"] if r["path"] == path)
+    assert (row["lo"], row["hi"]) == (4.0, "Infinity")
+    assert row["value"] == pytest.approx(4.25)
+    assert payload["changed"]["values"] == [path]
+
+    status, payload = client.patch("/api/params", {
+        "restraints": {path: {"target": 4.16, "sigma": 0.01}}})
+    assert status == 200, payload
+    restraints = project.refinement.structure.phases[0].restraints
+    assert [(r.path, r.target, r.sigma) for r in restraints] == [(path, 4.16, 0.01)]
+    status, payload = client.patch("/api/params", {"restraints": {path: None}})
+    assert status == 200, payload
+    assert project.refinement.structure.phases[0].restraints == []
+
+    kinds = [n.action.kind for n in project.history.nodes.values()][before:]
+    assert kinds == ["set_hold", "set_hold", "set_vary", "edit_model",
+                     "edit_model", "edit_model"]
+
+
+def test_a_limit_the_model_cannot_store_is_refused_by_name(blank, tmp_path,
+                                                          pattern_file):
+    """A crossed pair and a path with no stored limits are refusals, not 500s."""
+    session, client = blank
+    project = _open(session, tmp_path / "limits.rex", pattern_file)
+    before = len(project.history)
+    status, payload = client.patch("/api/params",
+                                   {"limits": {"phases.0.cell.a": [5, 4]}})
+    assert status == 400, payload
+    assert "above the upper" in payload["error"]["message"]
+    assert payload["error"]["where"] == ["phases.0.cell.a"]
+    status, payload = client.patch("/api/params",
+                                   {"limits": {"phases.0.atoms.9.biso": [0, 1]}})
+    assert status == 400, payload
+    assert "stores no limits" in payload["error"]["message"]
+    # a word where a number goes, and a list where a map goes, are 400s too
+    status, payload = client.patch("/api/params",
+                                   {"limits": {"phases.0.cell.a": ["x", 5]}})
+    assert status == 400, payload
+    assert payload["error"]["where"] == ["phases.0.cell.a"]
+    status, payload = client.patch("/api/params", {"values": [1, 2]})
+    assert status == 400, payload
+    assert len(project.history) == before
+    # the table's polarization is the model's source.polarization
+    status, payload = client.patch("/api/params",
+                                   {"limits": {"instrument.polarization": [0, 1]}})
+    assert status == 200, payload
+    row = next(r for r in payload["parameters"]
+               if r["path"] == "instrument.polarization")
+    assert (row["lo"], row["hi"]) == (0.0, 1.0)
+
+
+
+def _untouched(project) -> tuple:
+    """What a refused request must leave as it was: the head, the history, the
+    models and the declarations the verbs write (WP-2126)."""
+    ref = project.refinement
+    return (ref._head_id, len(project.history), dict(project.history.refs),
+            ref.structure.model_dump(mode="json"),
+            ref.instrument.model_dump(mode="json"),
+            sorted(ref._user_holds), list(ref._free_paths))
+
+
+def test_a_refused_params_patch_applies_none_of_its_arms(blank, tmp_path,
+                                                         pattern_file):
+    """One ``PATCH /api/params`` is all or nothing (WP-2126).
+
+    Each arm commits its own node, in the route's order: limits and restraints,
+    unholds, values, vary, holds.  A refusal in a later arm used to leave the
+    earlier arms' nodes in the history and their changes in the model.
+    """
+    session, client = blank
+    project = _open(session, tmp_path / "whole.rex", pattern_file)
+    held = "phases.0.atoms.0.biso"
+    assert client.patch("/api/params", {"hold": {held: True}})[0] == 200
+    before = _untouched(project)
+
+    # the value lands first, then freeing the held literal refuses
+    status, payload = client.patch("/api/params", {
+        "values": {"phases.0.cell.a": 4.17}, "vary": {held: True}})
+    assert status == 400, payload
+    assert "unhold it first" in payload["error"]["message"]
+    assert payload["error"]["where"] == [held]
+    assert _untouched(project) == before
+    assert payload["error"]["details"][0] == {"arm": "vary", "where": [held]}
+
+    # the limits-and-restraints node commits first, then a tied value refuses
+    status, payload = client.patch("/api/params", {
+        "limits": {"phases.0.cell.a": [4.0, 4.3]},
+        "restraints": {"phases.0.cell.a": {"target": 4.16, "sigma": 0.01}},
+        "values": {"phases.0.cell.b": 4.2}})
+    assert status == 400, payload
+    assert "follows" in payload["error"]["message"]
+    assert _untouched(project) == before
+    assert payload["error"]["details"][0]["arm"] == "values"
+
+    # an unhold of a path nobody held refuses after the limits node
+    status, payload = client.patch("/api/params", {
+        "limits": {"phases.0.cell.a": [4.0, 4.3]},
+        "hold": {"phases.0.cell.a": False}})
+    assert status == 400, payload
+    assert payload["error"]["details"][0]["arm"] == "hold"
+    assert _untouched(project) == before
+
+    # and the same arms without the refused one land, one node each
+    status, payload = client.patch("/api/params", {
+        "values": {"phases.0.cell.a": 4.17}, "vary": {"phases.0.cell.a": True}})
+    assert status == 200, payload
+    assert len(project.history) == before[1] + 2
+
+
+def test_a_refused_settings_patch_changes_no_setting(blank, tmp_path,
+                                                     pattern_file):
+    """``POST /api/project`` validates every setting before writing any (WP-2126).
+
+    Written straight into the live document, a refused region left the mode
+    sent with it in place, unsaved, for the next save to persist.
+    """
+    session, client = blank
+    project = _open(session, tmp_path / "settings.rex", pattern_file)
+    on_disk = (project.path / "project.json").read_text(encoding="utf-8")
+    before = project.doc.model_dump(mode="json")
+    for body in ({"mode": "pawley", "excluded_regions": [[30.0, 20.0]]},
+                 {"mode": "pawley", "two_theta_limits": [40.0, 10.0]},
+                 {"ui": {"k": 1}, "excluded_regions": [5.0]},
+                 {"mode": "not-a-mode"}):
+        status, payload = client.post("/api/project", body)
+        assert status == 400, (body, payload)
+        assert project.doc.model_dump(mode="json") == before, body
+        assert project.data.excluded_regions == list(project.doc.excluded_regions)
+    assert (project.path / "project.json").read_text(encoding="utf-8") == on_disk
+    status, payload = client.post("/api/project", {
+        "mode": "pawley", "excluded_regions": [[20.0, 30.0]]})
+    assert status == 200, payload
+    assert project.doc.mode == "pawley"
+    assert project.data.excluded_regions == [(20.0, 30.0)]
+
+
+def test_a_refused_branch_name_leaves_the_head_where_it_was(blank, tmp_path,
+                                                           pattern_file):
+    """``POST /api/history/branch`` tags before it checks out (WP-2126).
+
+    The tag is the half that refuses, so a refused name moves no head.
+    """
+    session, client = blank
+    project = _open(session, tmp_path / "branch.rex", pattern_file)
+    root = project.refinement._head_id
+    assert client.patch("/api/params",
+                        {"values": {"phases.0.cell.a": 4.17}})[0] == 200
+    before = _untouched(project)
+    status, payload = client.post("/api/history/branch",
+                                  {"node_id": root, "name": "head"})
+    assert status == 404, payload
+    assert "reserved" in payload["error"]["message"]
+    assert _untouched(project) == before
+
+
+def test_a_refused_text_apply_runs_none_of_its_verbs(blank, tmp_path,
+                                                     pattern_file):
+    """``textdoc.apply`` rehearses its two refusing verbs first (WP-2126).
+
+    ``changes`` already refuses freeing a held row by its ``refinable``, so
+    this hands ``apply`` the delta directly: the all-or-nothing promise is
+    ``apply``'s own, and it no longer rests on the two checks agreeing.
+    """
+    from rietx.gui import textdoc as td
+
+    session, client = blank
+    project = _open(session, tmp_path / "text.rex", pattern_file)
+    held = "phases.0.atoms.0.biso"
+    assert client.patch("/api/params", {"hold": {held: True}})[0] == 200
+    before = _untouched(project)
+    delta = td.Delta(values={"phases.0.cell.a": 4.17}, vary={held: True})
+    with pytest.raises(ValueError, match="unhold it first"):
+        td.apply(project, delta)
+    assert _untouched(project) == before
+
+
+# ----------------------------------------------------------------------
+# how a Refine ran (WP-2227)
+# ----------------------------------------------------------------------
+def _refine(client, **body) -> dict:
+    status, run = client.post("/api/run", {"kind": "fit", **body})
+    assert status == 200, run
+    state = _wait_idle(client)
+    assert state["run"]["status"] == "converged", state
+    return state["run"]
+
+
+def test_a_refine_says_how_it_ran_on_the_run_and_result_routes(
+        blank, tmp_path, pattern_file, monkeypatch):
+    """The three ways a second Refine runs, each served from the one record.
+
+    The run route takes the library's default, so a Refine on a converged
+    model runs one stage; a plan freeing what the last fit held runs in
+    stages and names it; a rejected one stage runs the plan from the same
+    start. The run frame, the result route and the plan ladder say the same.
+    """
+    import importlib
+
+    # the module, which `rietx.refine` (the function) shadows as an attribute
+    refine_mod = importlib.import_module("rietx.refine")
+    session, client = blank
+    project = _open(session, tmp_path / "how.rex", pattern_file)
+
+    first = _refine(client)
+    assert first["how"]["ran"] == "stages" and first["how"]["reason"] is None
+    assert first["how"]["plan_line"] == project.refinement._plan_line()
+
+    # one stage: the model the last fit converged
+    run = _refine(client)
+    assert run["completed_stages"] == ["warm_refit"]
+    assert (run["how"]["ran"], run["how"]["reason"]) == ("one_stage", "converged")
+    assert run["how"]["plan_line"].startswith("plan: one stage (warm_refit)")
+    assert client.get("/api/result")[1]["result"]["how"] == run["how"]
+    ladder = _ladder(client)
+    assert ladder["one_stage"]["rwp"] == pytest.approx(run["rwp"])
+    assert ladder["one_stage"]["n_free"] == ladder["stages"][-1]["n_free"]
+    assert all(stage["rwp"] is None for stage in ladder["stages"])
+    assert ladder["stages"][0]["n_free"] > 0     # the rows keep their counts
+
+    # asked for the stages, the page with no view of one stage gets them
+    run = _refine(client, refit="stages")
+    assert len(run["completed_stages"]) > 1 and run["how"]["reason"] is None
+    assert _ladder(client)["one_stage"] is None
+    assert client.post("/api/run", {"kind": "fit", "refit": "staged"})[0] == 400
+
+    # in stages: the plan frees what the last fit held
+    plan = client.get("/api/plan")[1]["plan"]
+    plan["stages"].append({"name": "biso", "turn_on": ["phases.*.atoms.*.biso"]})
+    assert client.put("/api/plan", {"plan": plan})[0] == 200
+    run = _refine(client)
+    assert run["how"]["reason"] == "released"
+    assert run["how"]["families"] == ["phases.*.atoms.*.biso"]
+    assert run["how"]["released"] == sorted(run["how"]["released"])
+    assert "which the last fit held" in run["how"]["plan_line"]
+
+    # in stages: the one stage was rejected, so the plan ran from its start
+    real = refine_mod._rejected
+    calls: list = []
+
+    def rejected_once(result):
+        calls.append(result)
+        return len(calls) == 1 or real(result)
+
+    monkeypatch.setattr(refine_mod, "_rejected", rejected_once)
+    run = _refine(client)
+    assert (run["how"]["ran"], run["how"]["reason"]) == ("stages", "fallback")
+    assert run["how"]["diverged"] is False
+    assert len(run["completed_stages"]) == len(plan["stages"])
+    assert client.get("/api/result")[1]["result"]["how"] == run["how"]
+
+    # a stage run replaces the result, and the fit's words go with it
+    status, _ = client.post("/api/run", {"kind": "stage", "stage": {
+        "name": "scale", "turn_on": ["phases.*.scale"], "max_iter": 3}})
+    assert status == 200
+    assert _wait_idle(client)["run"]["how"] is None
+    assert client.get("/api/result")[1]["result"]["how"] is None

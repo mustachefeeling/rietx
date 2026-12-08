@@ -64,9 +64,16 @@ import gemmi
 import numpy as np
 
 from ..adp import cartesian_basis
-from ..symmetry import SITE_TOL, ReflectionSet, as_group, generate_reflections
+from ..symmetry import (
+    SITE_TOL,
+    ReflectionSet,
+    _order_by_d,
+    as_group,
+    generate_reflections,
+)
 from .form_factor import approximation_name, j0, j2, resolve_g
 from .moments import moment_frame, moment_from_dofs
+from .operators import magnetically_allowed
 
 #: p = γ·r₀/2, the magnetic scattering length of one Bohr magneton, in **fm**
 #: — the unit ``crystallography.neutron``'s Sears table gives b in, which is
@@ -401,16 +408,14 @@ def _axial_matrices(group, xyz, rot, tran, phase_name, label) -> np.ndarray:
     ``MagneticGroup`` whose ``all_operations()`` iterated in a different
     order, and Q23 measured this reach exactly this function: reordering
     could pick a different first match — and so a different sign — for an
-    image with more than one stabiliser (measured on
-    ``test_epsilon_bookkeeping.py::test_moment_path_is_clean_by_design``
-    with an unordered ``set()`` in ``_close_operations``). This is now moot:
+    image with more than one stabiliser (measured by WP-1327's Q23 with an
+    unordered ``set()`` in ``_close_operations``). This is now moot:
     ``operators.MagneticGroup.from_operations`` sorts canonically by
     ``(rotation, translation, time_reversal)`` before choosing coset
     representatives, so ``all_operations()`` is bit-identical for any input
     order of the same set, and "the first match" is now a property of the
-    *image*, never of the caller's enumeration order (see
-    ``tests/test_operator_order_independence.py``, which checks this
-    end to end through ``compile_magnetic_sites``).
+    *image*, never of the caller's enumeration order
+    (``tests/test_magnetic_operators.py::test_the_canonical_order_is_a_property_of_the_group_not_of_the_input_order``).
     """
     ops_all = group.all_operations()
     images = [op.act_on_site(xyz) for op in ops_all]
@@ -460,20 +465,35 @@ def magnetic_reflections(sg_symbol,
     the nuclear reflection list at all**, so a magnetic phase needs them added
     or its strongest peaks are simply not computed.
 
-    **Centring conditions are applied, except the ones the magnetic group
-    reverses.**  A parent centring translation t forbids every h with
-    h·t ∉ ℤ, and an ordinary magnetic group carries t unprimed, so its
-    magnetic structure factor obeys the same condition and those rows would
-    only be zero-intensity rows reaching every consumer :func:`merge_magnetic`
-    names.  A black-white lattice (BNS type IV) carries t *primed* — an
-    anti-centring, the moment reversed on translation — and there the
-    magnetic intensity sits exactly at h·t ∈ ℤ + ½, on the rows the nuclear
-    centring forbids.  So each parent centring is applied unless
-    ``magnetic_group`` holds it with time reversal −1.  ``magnetic_group``
-    ``None`` applies every centring, which is the ordinary case.  (gemmi's
-    ``systematic_absences`` is where the centring test lives, and skipping it
-    to keep the glide and screw rows skipped the centring with them; this
-    function applies it itself.)
+    **A row is kept where the magnetic group's own lattice lets some member
+    of its Laue orbit scatter.**  A pure translation (t, ε) of the magnetic
+    group — an operation whose rotation is the identity — gives
+    F_m(h) = ε·e^{2πi h·t}·F_m(h), so |F_m(h)|² is identically zero unless
+    e^{2πi h·t} = ε: h·t ∈ ℤ for an ordinary translation, h·t ∈ ℤ + ½ for an
+    anti-translation (the black-white lattices of the type-IV groups; Litvin,
+    2013, *Magnetic Group Tables*, IUCr, § 1.3 on the BNS lattice types).  A
+    row is a whole Laue orbit of the **parent**, and its intensity is the
+    orbit average, so it is kept when **any** member hR of that orbit passes
+    every such condition.  Two cases make the per-member test necessary, and
+    a test on the parent's centrings alone wrong:
+
+    * the magnetic lattice can be **primitive inside a centred parent** — a
+      zone-boundary k such as (1, 0, 0) of an F or I lattice, stated in the
+      parent's conventional cell with an integer k.  The parent's centrings
+      are then not translations of the magnetic group at all, neither plain
+      nor primed (the atoms they relate are reached by operations with a
+      rotation), and the magnetic intensity sits on exactly the rows those
+      centrings forbid;
+    * a translation the magnetic group keeps need not be invariant under the
+      parent's point group: (½, ½, 0) kept and (0, ½, ½), (½, 0, ½) primed is
+      the fcc type-I antiferromagnet, and the orbit of (1 0 2) holds members
+      that pass (h + k even) and members that fail.  Testing the
+      representative alone dropped or kept the whole orbit by which member
+      ``generate_reflections`` happened to list.
+
+    ``magnetic_group=None`` applies every parent centring, the ordinary case;
+    there the condition is the same for every member of an orbit, because a
+    group's centring set is invariant under its own point group.
 
     Glide and screw absences are not applied.  The Laue multiplicity is the
     parent group's, because that is what makes two reflections coincide in a
@@ -495,11 +515,15 @@ def magnetic_reflections(sg_symbol,
     keep = {tuple(map(int, h)) for h in allowed.hkl}
     mask = np.array([tuple(map(int, h)) not in keep for h in everything.hkl],
                     dtype=bool)
-    centrings = applied_centrings(as_group(sg_symbol), magnetic_group)
-    if len(centrings) and len(everything):
-        # h·t for every centring t, in 1/DEN units: integral iff divisible
-        phase = everything.hkl.astype(np.int64) @ centrings.T
-        mask &= np.all(phase % gemmi.Op.DEN == 0, axis=1)
+    if magnetic_group is None:
+        centrings = applied_centrings(as_group(sg_symbol))
+        if len(centrings) and len(everything):
+            # h·t for every centring t, in 1/DEN units: integral iff divisible
+            phase = everything.hkl.astype(np.int64) @ centrings.T
+            mask &= np.all(phase % gemmi.Op.DEN == 0, axis=1)
+    elif len(everything):
+        mask &= lattice_allows_orbit(everything.hkl, as_group(sg_symbol),
+                                     magnetic_group)
     return ReflectionSet(hkl=everything.hkl[mask],
                          multiplicity=everything.multiplicity[mask],
                          d=everything.d[mask],
@@ -507,28 +531,78 @@ def magnetic_reflections(sg_symbol,
                          operations=everything.operations)
 
 
-def applied_centrings(group, magnetic_group=None) -> np.ndarray:
-    """``(n, 3)`` int — the parent's non-trivial centrings a magnetic row must obey.
+def lattice_allows_orbit(hkl, group, magnetic_group) -> np.ndarray:
+    """``(N,)`` bool — whether some member of each row's Laue orbit can scatter magnetically.
 
-    In gemmi's 1/``Op.DEN`` units.  Every centring translation of ``group``
-    except the identity and except any the magnetic group carries as an
-    **anti**-centring (time reversal −1): under that one the magnetic
-    structure factor changes sign on translation, so the condition it imposes
-    is h·t ∈ ℤ + ½ rather than h·t ∈ ℤ, and the rows the nuclear centring
-    forbids are exactly the magnetic ones — the black-white lattices of the
-    type-IV groups (Litvin, 2013, *Magnetic Group Tables*, IUCr, § 1.3 on the
-    BNS lattice types).
+    ``hkl`` are representatives of Laue orbits of ``group`` (the parent); a
+    member is h·R for each rotation R of the parent.  A member passes when,
+    for every pure translation (t, ε) of ``magnetic_group``,
+    e^{2πi h·t} = ε (:func:`magnetic_reflections` has the derivation).  All
+    arithmetic is in gemmi's 1/``Op.DEN`` units, so the test is exact.
     """
     den = gemmi.Op.DEN
-    anti = set()
-    if magnetic_group is not None:
-        for op in magnetic_group.centerings:
-            if op.time_reversal == -1:
-                anti.add(tuple(int(round(float(c) * den)) % den
-                               for c in op.translation))
+    identity = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    shifts, signs = [], []
+    for op in magnetic_group.all_operations():
+        if op.rotation != identity:
+            continue
+        t = tuple(int(round(float(c) * den)) % den for c in op.translation)
+        if not any(t):
+            continue
+        shifts.append(t)
+        signs.append(op.time_reversal)
+    h = np.asarray(hkl, dtype=np.int64)
+    if not shifts:
+        return np.ones(len(h), dtype=bool)
+    rotations = np.unique(np.array([np.asarray(op.rot, dtype=np.int64) // den
+                                    for op in group.operations()]), axis=0)
+    members = np.einsum("nj,rjk->nrk", h, rotations)          # (N, R, 3): h·R
+    phase = (members @ np.array(shifts, dtype=np.int64).T) % den   # (N, R, m)
+    want = np.where(np.array(signs) == 1, 0, den // 2)         # (m,)
+    return np.any(np.all(phase == want, axis=2), axis=1)
+
+
+def magnetic_family_rows(magnetic_group, members: np.ndarray, seg: np.ndarray,
+                         n: int) -> np.ndarray:
+    """``(n,)`` bool: the rows the separate magnetic-width family is built on.
+
+    A row's magnetic intensity is the average of |F_⊥|² over its parent Laue
+    orbit (``members``/``seg``, the layout ``preferred_orientation.orbit_layout``
+    freezes), so a row is kept when **any** member h of that orbit is one the magnetic group
+    lets scatter (:func:`~rietx.crystallography.magnetic.operators.magnetically_allowed`,
+    exact).  Testing the representative alone is wrong for the same reason it
+    is in :func:`lattice_allows_orbit`: the magnetic group is lower than the
+    parent, so one member can be forbidden and another allowed.  The members
+    are the parent images g·h, which is also every magnetic domain
+    (g·MSG·g⁻¹ forbids g·h iff the group forbids h) and every arm of the star,
+    so one ``any`` covers domains and arms.
+
+    A row this returns False on has F_⊥ = 0 identically by symmetry, so
+    dropping its window removes work and no physics; the rule is a function of
+    the operator list and the frozen hkl list only, decided at compile
+    (frozen-per-stage discreteness).
+    """
+    rows = np.zeros(n, dtype=bool)
+    if len(members) == 0:
+        return rows
+    unique, inverse = np.unique(np.asarray(members, dtype=np.int64), axis=0,
+                                return_inverse=True)
+    allowed = magnetically_allowed(magnetic_group, unique)[np.ravel(inverse)]
+    np.logical_or.at(rows, np.asarray(seg, dtype=np.int64), allowed)
+    return rows
+
+
+def applied_centrings(group) -> np.ndarray:
+    """``(n, 3)`` int — the parent's non-trivial centrings a nuclear-lattice row must obey.
+
+    In gemmi's 1/``Op.DEN`` units: every centring translation of ``group``
+    except the identity.  A magnetic group's own lattice, primed or
+    anti-centred, is not read here; :func:`lattice_allows_orbit` applies it.
+    """
+    den = gemmi.Op.DEN
     kept = [tuple(int(c) % den for c in t)
             for t in group.operations().cen_ops]
-    kept = [t for t in kept if any(t) and t not in anti]
+    kept = [t for t in kept if any(t)]
     return np.array(kept, dtype=np.int64).reshape(-1, 3)
 
 
@@ -557,7 +631,7 @@ def merge_magnetic(nuclear: ReflectionSet, extra: ReflectionSet
     mult = np.concatenate([nuclear.multiplicity, extra.multiplicity])
     d = np.concatenate([nuclear.d, extra.d])
     nuc = np.concatenate([np.ones(len(nuclear)), np.zeros(len(extra))])
-    sort = np.argsort(-d, kind="stable")
+    sort = _order_by_d(d)  # the nuclear list's tie rule, nuclear rows first
     merged = ReflectionSet(hkl=hkl[sort], multiplicity=mult[sort], d=d[sort],
                            spacegroup=nuclear.spacegroup,
                            operations=nuclear.operations,
@@ -600,9 +674,12 @@ def magnetic_f2(members, seg, counts, stol, msites: MagneticSites, cell,
     solve — and rather than approximate either by freezing it against a cell
     that is still refining, the traced twin **declines by name**
     (``backend.traced.make_traced_residual``) and jax/torch fall back to the
-    host path for a magnetic phase.  The numpy answer is exact and the
-    Jacobian column for a moment DOF is the peak chain's, which re-runs the
-    forward model at a perturbed θ and needs no tracing at all.
+    host path for a magnetic phase.  The numpy answer is exact, and so is
+    the Jacobian column for a moment modulus: analytic since WP-1327's last
+    task (:func:`d_magnetic_f2_d_dofs`,
+    ``optimize.least_squares._moment_column``).  An angle column, and a split
+    draw with extinction evaluated, take the peak chain's re-run of the
+    forward model.
     """
     m_hkl = np.asarray(members, dtype=np.float64)
     seg_i = np.asarray(seg, dtype=np.int64)
@@ -637,6 +714,157 @@ def magnetic_f2(members, seg, counts, stol, msites: MagneticSites, cell,
     summed = np.zeros(n, dtype=np.float64)
     np.add.at(summed, seg_i, f2)
     return (P_MAGNETIC_FM ** 2) * summed / np.asarray(counts, dtype=np.float64)
+
+
+def d_magnetic_f2_d_dofs(members, seg, counts, stol, msites: MagneticSites,
+                         cell, xyz, occ, biso, dofs: list[np.ndarray]
+                         ) -> dict[tuple[int, int], np.ndarray]:
+    """``{(j, k): (N,)}`` — ∂(p²·⟨|F_⊥|²⟩)/∂ moment DOF k of atom j, analytic.
+
+    The arguments are :func:`magnetic_f2`'s, and so is the arithmetic up to
+    the point where a moment enters.  F is **linear** in every site's moment
+    (the form factor, the Debye-Waller factor, the phases and the axial
+    matrices do not depend on it), and a DOF moves its own site's moment
+    only, through :func:`~.moments.d_moment_d_dofs`.  So ∂F/∂d is the forward
+    orbit sum of that one atom with m replaced by ∂m/∂d.  The perpendicular
+    projection P = I − Q̂Q̂ᵀ is real, symmetric and idempotent, so
+
+        ∂|F_⊥|²/∂d = 2·Re[(P·F)ᴴ · ∂F/∂d]
+
+    with no ∂P term, Q̂ being a function of h and the cell alone (Halpern &
+    Johnson, 1939, *Phys. Rev.* **55**, 898; the Wirtinger form of a real
+    quadratic in a complex vector, Brandwood, 1983, *IEE Proc. F* **130**, 11).  Averaged over the
+    same frozen Laue orbit as the forward model and multiplied by p².  The
+    derivation, with the exact oracles the tests hold it to, is WP-1327's
+    analytic-branch entry (PR #1206).
+
+    Every carrying atom's DOFs are returned in one call, because the
+    projected total F_⊥ is the expensive half and is shared by all of them.
+    """
+    from .moments import d_moment_d_dofs
+
+    seg_i, n, cart, per_atom, _qhat, perp, norm = _projected_orbit_sum(
+        members, seg, counts, stol, msites, cell, xyz, occ, biso, dofs)
+    perp_conj = np.conj(perp)
+    out: dict[tuple[int, int], np.ndarray] = {}
+    for j, (mats, phase, amp) in per_atom.items():
+        dm = d_moment_d_dofs(msites.frames[j], dofs[j])                  # (n, 3)
+        dm_cart = np.einsum("kab,nb->kna", mats, dm) @ cart.T            # (m, n, 3)
+        d_f = amp[:, None, None] * np.einsum(
+            "km,knc->mnc", phase, dm_cart.astype(np.complex128))         # (M, n, 3)
+        d_f2 = 2.0 * np.real(np.einsum("mc,mnc->mn", perp_conj, d_f))    # (M, n)
+        for k in range(d_f2.shape[1]):
+            summed = np.zeros(n, dtype=np.float64)
+            np.add.at(summed, seg_i, d_f2[:, k])
+            out[(j, k)] = norm * summed
+    return out
+
+
+def _projected_orbit_sum(members, seg, counts, stol, msites: MagneticSites,
+                         cell, xyz, occ, biso, dofs: list[np.ndarray]):
+    """The half every moment derivative shares: F_⊥ and each atom's orbit terms.
+
+    Returns ``(seg_i, n, cart, per_atom, qhat, perp, norm)``: the member
+    segment index, the reflection count, the crystal-axis→Cartesian matrix,
+    ``{j: (axial matrices, phases, amplitude)}`` for every carrying atom, the
+    unit scattering vector Q̂ per member (M_total, 3), the projected total P·F
+    per member (M_total, 3), and p²/counts.  The
+    arithmetic is :func:`magnetic_f2`'s, in its order.
+    """
+    m_hkl = np.asarray(members, dtype=np.float64)
+    seg_i = np.asarray(seg, dtype=np.int64)
+    n = len(counts)
+    stol_mem = np.asarray(stol, dtype=np.float64)[seg_i]
+    cart = _crystalaxis_to_cartesian(cell)
+    total = np.zeros((len(seg_i), 3), dtype=np.complex128)
+    per_atom = {}
+    for j in range(msites.n_asym):
+        if not msites.carries[j]:
+            continue
+        m_crystal = moment_from_dofs(msites.frames[j], dofs[j])
+        mats = np.asarray(msites.mom_mat[j])                             # (m, 3, 3)
+        m_cart = (mats @ m_crystal) @ cart.T                             # (m, 3)
+        rot, tran = msites.ops[j]
+        positions = np.asarray(rot) @ np.asarray(xyz[j], dtype=np.float64) \
+            + np.asarray(tran, dtype=np.float64)
+        phase = np.exp(2.0j * np.pi * (positions @ m_hkl.T))             # (m, M)
+        amp = (float(occ[j]) * _form_factor(msites, j, stol_mem)
+               * np.exp(-float(biso[j]) * stol_mem * stol_mem))
+        total = total + amp[:, None] * np.einsum(
+            "km,kc->mc", phase, m_cart.astype(np.complex128))
+        per_atom[j] = (mats, phase, amp)
+
+    q = m_hkl @ reciprocal_cartesian_basis(cell).T
+    qhat = q / np.sqrt((q * q).sum(axis=1))[:, None]
+    perp = total - qhat * (qhat.astype(np.complex128) * total).sum(axis=1)[:, None]
+    norm = (P_MAGNETIC_FM ** 2) / np.asarray(counts, dtype=np.float64)
+    return seg_i, n, cart, per_atom, qhat, perp, norm
+
+
+def magnetic_f2_angle_block(members, seg, counts, stol, msites: MagneticSites,
+                            cell, xyz, occ, biso, dofs: list[np.ndarray],
+                            weights: list[dict[tuple[int, int], float]]
+                            ) -> tuple[np.ndarray, np.ndarray]:
+    """``(g, h)``: (N, k) first and (N, k, k) second derivatives of p²·⟨|F_⊥|²⟩.
+
+    Along k directions in the moment DOFs, ``weights[a]`` holding direction
+    a's coefficient on DOF k of atom j as ``{(j, k): c}`` — a column of θ read
+    through the affine block C, so a tie or a named variable driving several
+    sites' angles is one direction.  The arguments before ``weights`` are
+    :func:`magnetic_f2`'s.  The stationary-angle test's curvature block
+    (WP-2068) reads it, in place of 2k² + 1 evaluations of the whole residual.
+
+    F is linear in every moment, so along direction a ∂F = G_a, the orbit sum
+    with m replaced by Σ c·∂m/∂d, and ∂²F = H_ab, the same sum over
+    Σ c_a·c_b·∂²m/∂d∂d′, non-zero only for DOFs of one atom.  With the real,
+    symmetric, idempotent projection P = I − Q̂Q̂ᵀ,
+
+        ∂²|F_⊥|²/∂a∂b = 2·Re[(P·G_a)ᴴ·(P·G_b) + (P·F)ᴴ·H_ab]
+
+    and ∂|F_⊥|²/∂a = 2·Re[(P·F)ᴴ·G_a] (:func:`d_magnetic_f2_d_dofs`' form;
+    Halpern & Johnson, 1939, *Phys. Rev.* **55**, 898; Brandwood, 1983,
+    *IEE Proc. F* **130**, 11).  Averaged over the frozen Laue orbit and
+    multiplied by p², as the forward model is.
+    """
+    from .moments import d2_moment_d_dofs, d_moment_d_dofs
+
+    seg_i, n, cart, per_atom, qhat, perp, norm = _projected_orbit_sum(
+        members, seg, counts, stol, msites, cell, xyz, occ, biso, dofs)
+    k = len(weights)
+    n_mem = len(seg_i)
+    perp_conj = np.conj(perp)
+    g_f = np.zeros((n_mem, k, 3), dtype=np.complex128)           # G_a per member
+    # (P·F)ᴴ·H_ab per member, contracted with (P·F)ᴴ inside the orbit sum so
+    # no (M, k, k, 3) array of H itself is ever held
+    pf_h = np.zeros((n_mem, k * k), dtype=np.complex128)
+    for j, (mats, phase, amp) in per_atom.items():
+        w = np.array([[wa.get((j, q), 0.0) for q in range(len(dofs[j]))]
+                      for wa in weights], dtype=np.float64)       # (k, n_j)
+        if not np.any(w):
+            continue
+        n_img = len(mats)
+        dm = w @ d_moment_d_dofs(msites.frames[j], dofs[j])        # (k, 3)
+        d2m = np.einsum("aq,bp,qpc->abc", w, w,
+                        d2_moment_d_dofs(msites.frames[j], dofs[j]))  # (k, k, 3)
+        dm_cart = np.einsum("kxy,ay->kax", mats, dm) @ cart.T          # (m, k, 3)
+        d2m_cart = np.einsum("kxy,aby->kabx", mats, d2m) @ cart.T      # (m, k, k, 3)
+        # the orbit sums as one matmul each over the site's m images
+        pt = phase.T                                                   # (M, m)
+        g_f += amp[:, None, None] * (pt @ dm_cart.reshape(n_img, -1)
+                                     ).reshape(n_mem, k, 3)
+        lhs = (pt[:, :, None] * perp_conj[:, None, :]).reshape(n_mem, n_img * 3)
+        pf_h += amp[:, None] * (lhs @ d2m_cart.transpose(0, 3, 1, 2)
+                                .reshape(n_img * 3, k * k))
+    qhat = qhat.astype(np.complex128)
+    g_perp = g_f - qhat[:, None, :] * np.einsum("mc,mac->ma", qhat, g_f)[:, :, None]
+    d1 = 2.0 * np.real(np.einsum("mc,mac->ma", perp_conj, g_f))
+    d2 = 2.0 * np.real(np.conj(g_perp) @ g_perp.transpose(0, 2, 1)
+                       + pf_h.reshape(n_mem, k, k))
+    g = np.zeros((n, k), dtype=np.float64)
+    h = np.zeros((n, k, k), dtype=np.float64)
+    np.add.at(g, seg_i, d1)
+    np.add.at(h, seg_i, d2)
+    return norm[:, None] * g, norm[:, None, None] * h
 
 
 def _form_factor(msites: MagneticSites, j: int, stol):

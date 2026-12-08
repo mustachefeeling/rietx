@@ -43,10 +43,15 @@ SHORT = rx.RefinementPlan(stages=[
 #: with another parameter's state, which is why it cannot be an ``Entry.locked``
 #: flag and has to be recomputed each time the surface is read.
 #:
+#: ``body`` (WP-1805) names the rigid body writing a row, which outranks
+#: ``locked`` in ``held_because`` because its remedy differs — and is
+#: outranked by ``mode_fixed``, which force-fixes that remedy too.
+#:
 #: ``help_key`` (WP-1202) is not a held-reason at all: it names the
 #: ``rietx.help`` family that describes the path, which is a fact about the
 #: path's *shape* and so belongs to no single entry.
-DELIBERATE_EXTRAS = {"esd", "mode_fixed", "needs_held_cell", "help_key"}
+DELIBERATE_EXTRAS = {"esd", "mode_fixed", "needs_held_cell", "help_key", "body",
+                     "origin_axis"}
 
 
 @pytest.fixture(scope="module")
@@ -117,10 +122,10 @@ def test_parameters_lists_the_whole_table(ref):
     assert rows["phases.0.cell.b"].tie is not None
     assert not rows["phases.0.cell.b"].refinable
     assert rows["phases.0.cell.alpha"].locked
-    assert rows["phases.0.extinction"].refinable and not rows["phases.0.extinction"].vary
-    # bounds and transforms come through, so a client can build an editor
-    assert rows["phases.0.scale"].transform == "softplus"
+    assert rows["phases.0.lor_size"].refinable and not rows["phases.0.lor_size"].vary
+    # bounds come through, so a client can build an editor
     assert rows["phases.0.scale"].lo == 0.0
+    assert not hasattr(rows["phases.0.scale"], "transform")
 
 
 def test_parameters_reports_why_a_row_is_held(ref):
@@ -137,7 +142,7 @@ def test_parameters_merges_the_last_fits_esds(ref, pattern):
     # a tied dependent reports the propagated esd, not None
     assert rows["phases.0.cell.b"].esd == pytest.approx(rows["phases.0.cell.a"].esd)
     # something never freed has no esd rather than a stale one
-    assert rows["phases.0.extinction"].esd is None
+    assert rows["phases.0.lor_size"].esd is None
 
 
 def test_parameters_reflects_the_free_set_after_a_stage(ref, pattern):
@@ -174,12 +179,12 @@ def test_set_vary_frees_by_glob_and_refuses_locked(ref):
     assert rows["phases.0.cell.a"].vary
     assert not rows["phases.0.cell.alpha"].vary
     # a string is accepted as a single glob (the GUI passes one row's path)
-    assert ref.set_vary("phases.0.extinction") == ["phases.0.extinction"]
+    assert ref.set_vary("phases.0.lor_size") == ["phases.0.lor_size"]
     assert ref.set_vary(["phases.*.cell.*"], False) == ["phases.0.cell.a"]
 
 
 def test_set_values_writes_through_to_the_models(ref):
-    ref.set_values({"phases.0.cell.a": 4.2, "phases.0.extinction": 1e-4})
+    ref.set_values({"phases.0.cell.a": 4.2, "phases.0.lor_size": 1e-4})
     assert ref.structure.phases[0].cell.a.value == 4.2
     # the tied dependents follow their source — otherwise the cubic symmetry the
     # tie exists to enforce would be silently broken
@@ -260,6 +265,147 @@ def test_set_vary_without_history_still_edits():
     assert ref.structure.phases[0].cell.a.value == 4.2
 
 
+
+def _declaring_only(path):
+    """``perturbed_models`` with every model ``vary`` flag cleared but ``path``'s.
+
+    ``path`` is a ``phases.…`` or ``instrument.…`` dot-path to a ``Parameter``.
+    """
+    from pydantic import BaseModel
+
+    from rietx.schemas.common import Parameter
+
+    def clear(obj):
+        if isinstance(obj, Parameter):
+            obj.vary = False
+        elif isinstance(obj, BaseModel):
+            for name in type(obj).model_fields:
+                clear(getattr(obj, name))
+        elif isinstance(obj, (list, tuple)):
+            for o in obj:
+                clear(o)
+
+    structure, ins = perturbed_models()
+    clear(structure)
+    clear(ins)
+    target = structure if path.startswith("phases.") else ins
+    for part in path.split(".")[1 if target is ins else 0:]:
+        target = target[int(part)] if part.isdigit() else getattr(target, part)
+    target.vary = True
+    return structure, ins
+
+
+def _free(ref):
+    return sorted(r.path for r in ref.parameters() if r.vary)
+
+
+@pytest.mark.parametrize("also_free", [[], ["instrument.zero_shift"]],
+                         ids=["the-last-free-path", "one-of-two"])
+def test_holding_a_model_declared_path_outlasts_the_next_set_vary(also_free):
+    """``set_vary(path, False)`` is a declaration, and an empty one is too.
+
+    The models' ``vary`` flags are the declaration only until the refinement
+    has one of its own.  Holding the *last* free path used to leave an empty
+    free set that read as "none declared yet", so the next table build went
+    back to the model flags: the row reported free again, and the next
+    ``set_vary`` folded it into the declared set, where ``run_stage`` refined
+    it.  The second case is the positive arm: with another path still free the
+    hold always held.
+    """
+    ref = rx.Refinement(*_declaring_only("phases.0.lor_size"), history=False)
+    if also_free:
+        ref.set_vary(also_free)
+    assert _free(ref) == sorted(["phases.0.lor_size", *also_free])
+
+    assert ref.set_vary(["phases.0.lor_size"], False) == ["phases.0.lor_size"]
+    assert _free(ref) == sorted(also_free)
+
+    ref.set_vary(["phases.0.scale"])
+    assert _free(ref) == sorted(["phases.0.scale", *also_free])
+
+
+def test_a_stage_after_holding_the_last_free_path_leaves_it_held(pattern):
+    ref = rx.Refinement(*_declaring_only("phases.0.lor_size"), history=False)
+    ref.set_vary(["phases.0.lor_size"], False)
+    ref.set_vary(["instrument.background.*"])
+    result = ref.run_stage(pattern, rx.Stage("scale", ["phases.0.scale"], max_iter=5))
+    refined = {p.path for p in result.parameters}
+    assert "phases.0.scale" in refined
+    assert "phases.0.lor_size" not in refined
+
+
+def test_a_checkout_of_an_all_held_node_keeps_it_all_held(ref, pattern):
+    """A node after the root records a declared free set, empty or not."""
+    ref.fit(pattern, plan=SHORT)
+    fitted = ref.history.head
+    assert _free(ref)
+    ref.set_vary(["*"], False)
+    empty = ref.history.head
+    assert _free(ref) == []
+
+    ref.checkout(fitted)
+    assert _free(ref)
+    ref.checkout(empty)
+    assert _free(ref) == []
+
+
+@pytest.mark.parametrize("edit", ["set_values", "edit", "add_variable", "merge"])
+def test_a_checkout_of_a_node_that_declared_nothing_keeps_the_model_flags(pattern, edit):
+    """``Project.open`` checks out the head, so a project whose last act was a
+    value edit must open with the model's own ``vary`` flags still the free set.
+
+    Those node kinds snapshot the free set without declaring one, so the node's
+    *kind* cannot say whether an empty set is a declaration (#788 review).
+    """
+    structure, ins = perturbed_models()
+    ref = rx.Refinement(structure, ins)
+    ref._ensure_history(pattern)
+    before = _free(ref)
+    assert before
+    if edit == "set_values":
+        ref.set_values({"instrument.profile.w": 0.02})
+    elif edit == "edit":
+        new = ref.structure.model_copy(deep=True)
+        new.phases[0].cell.a.value += 0.001
+        new.phases[0].cell.b.value = new.phases[0].cell.c.value = new.phases[0].cell.a.value  # the cell's ties follow a
+        ref.edit(structure=new)
+    elif edit == "add_variable":
+        ref.add_variable("tilt", 0.1)
+    else:
+        ref.set_values({"instrument.profile.w": 0.02})
+        other = ref.history.head
+        ref.checkout(ref.history.root.id)
+        ref.set_values({"instrument.profile.v": -0.01})
+        ref.merge(other)
+    assert _free(ref) == before
+    ref.checkout(ref.history.head)
+    assert _free(ref) == before
+
+
+def test_a_declaration_survives_a_node_kind_that_does_not_declare(pattern):
+    """The other half: an all-held free set, then an edit, then a checkout."""
+    ref = rx.Refinement(*perturbed_models())
+    ref._ensure_history(pattern)
+    ref.set_vary(["*"], False)
+    assert _free(ref) == []
+    ref.set_values({"instrument.profile.w": 0.02})
+    ref.checkout(ref.history.head)
+    assert _free(ref) == []
+
+
+def test_a_state_without_free_declared_reads_as_not_declared():
+    """A document written before the field loads, and an empty set there is the
+    old reading (the models' flags)."""
+    from rietx.schemas.history import RefinementState
+
+    structure, ins = perturbed_models()
+    state = RefinementState(structure=structure, instrument=ins)
+    assert state.free_declared is False
+    dumped = state.model_dump(mode="json")
+    dumped.pop("free_declared")
+    assert RefinementState.model_validate(dumped).free_declared is False
+
+
 # ------------------------------------------------- user constraints (WP-1070)
 BISOS = ["phases.0.atoms.0.biso", "phases.0.atoms.1.biso"]
 
@@ -317,7 +463,7 @@ def test_a_tie_refuses_and_names_the_holder(ref):
     with pytest.raises(ValueError, match="that is set_values"):
         ref.tie(*BISOS, scale=0.0)
     with pytest.raises(ValueError, match="outside its bounds"):
-        # Atom.occ declares [0, 1.5]; B had [0, 25] until WP-1534
+        # Atom.occ declares a floor of 0; B had [0, 25] until WP-1534
         ref.tie("phases.0.atoms.1.occ", "phases.0.atoms.0.occ", scale=-1.0)
     # a refused call changes nothing — not the table, not the models
     assert {r.path: r for r in ref.parameters()}["phases.0.atoms.0.biso"].refinable
@@ -565,6 +711,7 @@ def test_a_blocked_stage_says_which_declaration_won(ref, pattern):
     result = ref.fit(pattern, plan=SHORT)
 
     blocked = {s.name: s.blocked_by_hold for s in result.stages if s.blocked_by_hold}
+    # no closing stage by default since WP-2222, so the cell stage alone
     assert blocked == {"cell": [CELL]}
     assert all(CELL not in s.freed for s in result.stages)
 
@@ -604,9 +751,13 @@ def test_the_reasons_a_caller_cannot_lift_outrank_a_hold(ref):
     assert rows[CELL].held_because.startswith("held by this refinement")
     # …and the refusal reads the table too, so it never gives advice that
     # would not work: `unhold` gives a tied or locked row back no freer than
-    # it was, so those keep set_vary's older answer of declining in silence
-    assert ref.set_vary("phases.0.cell.b", True) == []
-    assert ref.set_vary("phases.0.cell.alpha", True) == []
+    # it was, so those are declined with the symmetry's reason, never the
+    # hold's (the warning is WP-1951's; before it they declined in silence)
+    with pytest.warns(UserWarning, match="follows phases.0.cell.a") as caught:
+        assert ref.set_vary("phases.0.cell.b", True) == []
+    with pytest.warns(UserWarning, match="fixed by symmetry") as more:
+        assert ref.set_vary("phases.0.cell.alpha", True) == []
+    assert not any("unhold" in str(w.message) for w in [*caught, *more])
     with pytest.raises(ValueError, match="held by this refinement"):
         ref.set_vary(CELL, True)
 
@@ -802,7 +953,7 @@ def test_a_turn_on_that_reached_nothing_says_so_when_it_can(pattern, path, n_fre
         assert stage.unknown_paths == [path]
         assert len(unknown) == 1 and unknown[0].level == "warning"
         assert unknown[0].where == [path]
-        assert f"did you mean {WAVELENGTH!r}" in unknown[0].message
+        assert f"Did you mean {WAVELENGTH!r}" in unknown[0].message
         # decided at stage start, so a watcher sees it before the budget goes
         start = next(e for e in seen if e["kind"] == "stage_start")
         assert start["data"]["unknown_paths"] == [path]
@@ -839,8 +990,9 @@ def test_a_literal_repeated_across_stages_is_one_finding_naming_both(pattern):
     unknown = {d.where[0]: d for d in result.diagnostics
                if d.code == "STAGE_PATH_UNKNOWN"}
     assert set(unknown) == {WAVELENGTH_TYPO, "phases.0.cell.aa"}
-    assert "stages 'first', 'second'" in unknown[WAVELENGTH_TYPO].message
-    assert "did you mean 'phases.0.cell.a'" in unknown["phases.0.cell.aa"].message
+    assert "Stages 'first', 'second'" in unknown[WAVELENGTH_TYPO].message
+    assert "Did you mean 'phases.0.cell.a'" in unknown["phases.0.cell.aa"].message
+    # one row per declared stage: no closing stage by default since WP-2222
     assert [s.unknown_paths for s in result.stages] == [
         [WAVELENGTH_TYPO], [WAVELENGTH_TYPO, "phases.0.cell.aa"]]
 
@@ -851,6 +1003,321 @@ def test_a_single_stage_run_says_it_too(ref, pattern):
     assert result.stages[-1].unknown_paths == [WAVELENGTH_TYPO]
     assert [d.where for d in result.diagnostics
             if d.code == "STAGE_PATH_UNKNOWN"] == [[WAVELENGTH_TYPO]]
+
+
+@pytest.mark.parametrize("path, says", [
+    # B on 6f (x, 1/2, 1/2): x follows the site's one direction, y is fixed
+    ("phases.0.atoms.1.x", "follows phases.0.atoms.1.dof.0"),
+    ("phases.0.atoms.1.y", "is fixed by symmetry or by the model"),
+    # La on 1a: no direction at all
+    ("phases.0.atoms.0.z", "is fixed by symmetry or by the model"),
+    ("phases.0.cell.b", "follows phases.0.cell.a"),
+])
+def test_a_literal_the_model_will_not_free_says_which_path_would(pattern, path, says):
+    """``STAGE_PATH_UNKNOWN``'s other half: the row exists and is declined.
+
+    The measured case was an oxygen on 16h in I4₁/amd, named as
+    ``atoms.2.x``: the stage froze the site at its start and said nothing.
+    """
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    result = ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("only", ["phases.*.scale", path], max_iter=5)]))
+    assert path not in result.stages[0].freed
+    found = [d for d in result.diagnostics if d.code == "STAGE_PATH_NOT_FREE"]
+    assert len(found) == 1 and found[0].level == "warning"
+    assert found[0].where == [path]
+    assert f"Stage 'only' asked for {path}, which {says}" in found[0].message
+    if path == "phases.0.atoms.1.x" or path == "phases.0.atoms.1.y":
+        assert found[0].suggestion.startswith(
+            "Free phases.0.atoms.1.dof.* (phases.0.atoms.1.dof.0)")
+    elif path == "phases.0.atoms.0.z":
+        assert found[0].suggestion is None
+    else:
+        assert found[0].suggestion.startswith("Free phases.0.cell.a instead")
+    assert not [d for d in result.diagnostics if d.code == "STAGE_PATH_UNKNOWN"]
+
+
+@pytest.mark.parametrize("turn_on", [
+    # the positive arm: the path the warning suggests frees the site
+    ["phases.0.atoms.1.dof.*"],
+    # a pattern is a sweep, and a sweep declining rows is how plans work
+    ["phases.*.atoms.*.x"],
+    # the shipped presets name it, and a capillary locks it
+    ["instrument.geometry.sample_displacement"],
+], ids=["dof-glob", "pattern", "instrument-literal"])
+def test_a_path_that_is_free_or_not_a_phase_literal_stays_silent(pattern, turn_on):
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    result = ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("only", ["phases.*.scale", *turn_on], max_iter=5)]))
+    assert "STAGE_PATH_NOT_FREE" not in {d.code for d in result.diagnostics}
+    if turn_on == ["phases.0.atoms.1.dof.*"]:
+        assert "phases.0.atoms.1.dof.0" in result.stages[0].freed
+
+
+#: LaB6 (``perturbed_models``): La on 1a has no ``dof`` rows, and B on 6f has
+#: one, which ``x`` follows while ``y`` and ``z`` are fixed
+SITE_GLOBS = [
+    ("phases.0.atoms.0.dof.*", "which matches no parameter, so nothing was freed "
+     "for it. Every coordinate of phases.0.atoms.0 is fixed by its site "
+     "symmetry, so the site has no dof rows.", None),
+    ("phases.0.atoms.1.?", "which matches only rows the model fixes or ties "
+     "(phases.0.atoms.1.x, phases.0.atoms.1.y, phases.0.atoms.1.z), so nothing "
+     "was freed for it.", "Free phases.0.atoms.1.dof.* (phases.0.atoms.1.dof.0) "
+     "instead."),
+    ("phases.0.atoms.0.adp.*", "which matches no parameter, so nothing was "
+     "freed for it.", "ref.parameters() lists every path this site has."),
+]
+
+
+@pytest.mark.parametrize("glob, says, fix", SITE_GLOBS,
+                         ids=["no-dof-site", "declined-rows", "no-such-family"])
+def test_a_glob_naming_one_site_that_frees_nothing_says_why(pattern, glob, says, fix):
+    """Issue #896 (WP-1951): Ti's ``dof.*`` on rutile froze the site in silence.
+
+    A concrete site index is the caller's claim about that site, so it cannot
+    be a shipped plan's healthy miss: no preset names one.
+    """
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    result = ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("only", ["phases.*.scale", glob], max_iter=5)]))
+    assert result.stages[0].freed == ["phases.0.scale"]
+    found = [d for d in result.diagnostics if d.code == "STAGE_PATH_NOT_FREE"]
+    assert len(found) == 1 and found[0].level == "warning"
+    assert found[0].where == [glob]
+    assert found[0].message == f"Stage 'only' asked for {glob}, {says}"
+    assert found[0].suggestion == fix
+    assert "STAGE_PATH_UNKNOWN" not in {d.code for d in result.diagnostics}
+
+    single = ref.run_stage(pattern, rx.Stage("again", [glob], max_iter=5))
+    assert [d.where for d in single.diagnostics
+            if d.code == "STAGE_PATH_NOT_FREE"] == [[glob]]
+
+
+@pytest.mark.parametrize("turn_on", [
+    # WP-1414's decision: a wildcard index matching nothing is a healthy miss
+    ["phases.*.atoms.*.dof.*"],
+    ["phases.0.atoms.*.adp.*"],
+    # a site glob that frees one row of the site has done what it said
+    ["phases.0.atoms.0.*"],
+    ["phases.0.atoms.1.dof.*"],
+    # a symmetry tie whose source the same stage frees
+    ["phases.0.atoms.1.x", "phases.0.atoms.1.dof.*"],
+    # a site the model does not have is a typo of the index, not this rule's
+    ["phases.0.atoms.7.dof.*"],
+    # the displacement stages' pair, copied for one isotropic atom: the
+    # biso it freed answers the adp.* that matched nothing
+    ["phases.0.atoms.0.biso", "phases.0.atoms.0.adp.*"],
+], ids=["wildcard-index", "wildcard-atom", "site-frees-biso", "site-dof",
+        "tie-and-source", "no-such-site", "biso-or-adp"])
+def test_a_site_glob_that_frees_something_or_names_no_site_stays_silent(
+        pattern, turn_on):
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    result = ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("only", ["phases.*.scale", *turn_on], max_iter=5)]))
+    assert "STAGE_PATH_NOT_FREE" not in {d.code for d in result.diagnostics}
+
+
+def test_ti_on_rutile_reports_its_site_symmetry():
+    """The issue's own model: Ti on 2a of P4₂/mnm, O on 4f with one direction."""
+    from tests.test_coordinates import make_rutile, synthesize_rutile
+
+    ins = rx.Instrument.debye_scherrer(wavelength=1.5406)
+    structure = make_rutile()
+    structure.phases[0].scale.value = 8.0e-3
+    ref = rx.Refinement(structure, ins, history=False)
+    result = ref.fit(synthesize_rutile(), plan=rx.RefinementPlan(stages=[
+        rx.Stage("xyz", ["phases.*.scale", "phases.0.atoms.0.dof.*"], max_iter=5),
+        rx.Stage("all", ["phases.*.scale", "phases.*.atoms.*.dof.*"], max_iter=5)]))
+    found = [d for d in result.diagnostics if d.code == "STAGE_PATH_NOT_FREE"]
+    assert [d.where for d in found] == [["phases.0.atoms.0.dof.*"]]
+    assert "Stage 'xyz' asked" in found[0].message
+    assert "fixed by its site symmetry" in found[0].message
+    assert "phases.0.atoms.1.dof.0" in result.stages[1].freed
+
+
+def test_no_preset_names_one_site():
+    """Why the site rule cannot fire on a shipped plan: none names an index."""
+    from rietx.refine import _SITE_GLOB
+
+    named = [g for name, build in PLAN_PRESETS.items()
+             for stage in build().stages for g in stage.turn_on
+             if _SITE_GLOB.match(g)]
+    assert named == []
+
+
+@pytest.mark.parametrize("args, says", [
+    (("instrument.background_peaks.*",), "It is a spelling retired after v1.2, "
+     "now spelled 'instrument.extra_components.*'."),
+    (("phases.0.atoms.0.dof.*",), "A set_vary call asked for "
+     "phases.0.atoms.0.dof.*, which matches no parameter"),
+    (("phases.0.cell.b",), "A set_vary call asked for phases.0.cell.b, which "
+     "follows phases.0.cell.a, so nothing was freed for it. Free phases.0.cell.a "
+     "instead."),
+], ids=["retired", "site-glob", "tied-literal"])
+def test_set_vary_warns_on_a_request_that_changes_nothing(args, says):
+    """The verb half (WP-1951): a stage's two findings, as a warning."""
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    with pytest.warns(UserWarning) as caught:
+        assert ref.set_vary(*args) == []
+    assert any(says in str(w.message) for w in caught), [
+        str(w.message) for w in caught]
+
+
+@pytest.mark.parametrize("args", [
+    ("phases.*.atoms.*.dof.*",), ("phases.*.cell.*",),
+    (["phases.0.cell.a", "phases.0.cell.b"],), ("phases.0.atoms.0.x", False),
+    ("instrument.extra_components.*",),
+])
+def test_set_vary_is_silent_on_a_sweep_or_a_request_it_honoured(args):
+    import warnings
+
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ref.set_vary(*args)
+
+
+def test_set_vary_commits_before_it_warns():
+    """A caller turning warnings into errors keeps the half the call did."""
+    import warnings
+
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning, match="phases.0.atoms.0.dof"):
+            ref.set_vary(["phases.*.cell.*", "phases.0.atoms.0.dof.*"])
+    assert {r.path for r in ref.parameters() if r.vary} >= {"phases.0.cell.a"}
+
+
+@pytest.mark.parametrize("vary", [True, False], ids=["freeing", "fixing"])
+def test_set_vary_refuses_an_unknown_literal_before_changing_anything(
+        ref, pattern, vary):
+    """Settled under delegation (WP-1951, 2026-11-02): a literal path the model
+    lacks raises, as the sibling verbs do, and every literal is checked before
+    anything applies, so a list with one typo leaves model and history as
+    they were.  A pattern matching nothing stays silent (WP-1414)."""
+    ref.fit(pattern, plan=SHORT)
+    before = [(r.path, r.vary) for r in ref.parameters()]
+    n_nodes, head = len(ref.history), ref._head_id
+    with pytest.raises(ValueError) as caught:
+        ref.set_vary(["phases.0.cell.a", "instrument.profile.w",
+                      "instrument.zero", "phases.0.cel.a", "instrument.zero"], vary)
+    assert str(caught.value) == (
+        "unknown parameter paths: 'instrument.zero', 'phases.0.cel.a'; for "
+        "'instrument.zero', did you mean 'instrument.zero_shift'?; for "
+        "'phases.0.cel.a', did you mean 'phases.0.cell.a'?"), "each typo once"
+    assert [(r.path, r.vary) for r in ref.parameters()] == before
+    assert (len(ref.history), ref._head_id) == (n_nodes, head)
+    assert ref.set_vary("phases.*.nothing.*", vary) == []
+
+
+@pytest.mark.parametrize("verb, arg", [
+    ("set_vary", "instrument.zero"),
+    ("hold", "instrument.zero"), ("unhold", "instrument.zero"),
+    ("untie", "instrument.zero"), ("set_values", {"instrument.zero": 0.0}),
+])
+def test_a_verb_refusing_an_unknown_path_names_the_nearest(verb, arg):
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    with pytest.raises(ValueError, match=r"unknown parameter path.*"
+                       r"did you mean 'instrument\.zero_shift'\?"):
+        getattr(ref, verb)(arg)
+
+
+@pytest.mark.parametrize("path, hint", [
+    ("phases.0.extinction",
+     "; it is a parameter of extinction, which phase 0 does not declare. "
+     "Declare it with phase.extinction = 0.0."),
+    ("phases.0.atoms.1.u11",
+     "; it is a parameter of an anisotropic displacement tensor, which atom 1 "
+     "of phase 0 does not declare. Declare it with atom.biso.vary = False; "
+     "atom.aniso = AnisoU.isotropic(atom.biso.value / (8 * math.pi**2), "
+     "phase.cell)."),
+    # no phase 3: the declaration could not create it, so no hint
+    ("phases.3.extinction", ""),
+    # a capillary refuses roughness, so the declaration would raise
+    ("instrument.geometry.surface_roughness.a",
+     "; did you mean 'instrument.geometry.sample_transparency'?"),
+], ids=["phase", "atom", "no-owner", "wrong-geometry"])
+def test_an_undeclared_opt_in_path_names_its_declaration(path, hint):
+    """WP-2087: the nearest real path answered ``phases.0.extinction`` with
+    ``phases.0.lor_strain``, on a phase that declares no extinction."""
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    with pytest.raises(ValueError) as caught:
+        ref.set_vary([path], True)
+    assert str(caught.value) == f"unknown parameter path: {path!r}{hint}"
+
+
+def test_roughness_on_a_plate_names_its_declaration():
+    structure, ins = perturbed_models()
+    ins.geometry = rx.Geometry(kind="bragg_brentano", goniometer_radius_mm=240.0)
+    ref = rx.Refinement(structure, ins, history=False)
+    with pytest.raises(ValueError, match=r"Suortti surface roughness, which the "
+                       r"geometry does not declare\. Declare it with instrument\."
+                       r"geometry\.surface_roughness = RoughnessSuortti\(\)\.$"):
+        ref.set_vary(["instrument.geometry.surface_roughness.a"], True)
+
+
+def test_a_joint_fits_scoped_path_carries_its_histogram():
+    from rietx.help import undeclared_opt_in
+
+    known = ["hist.1.phases.0.scale", "phases.0.cell.a"]
+    row, owner = undeclared_opt_in("hist.1.phases.0.extinction", known)
+    assert (row.name, owner) == ("extinction", "hist.1.phases.0")
+    assert undeclared_opt_in("hist.1.phases.0.extinction",
+                             [*known, "hist.1.phases.0.extinction"]) is None
+
+
+def test_a_declared_opt_in_answers_a_typo_with_the_nearest_path():
+    structure, ins = perturbed_models()
+    structure.phases[0].microstrain = rx.StephensStrain.isotropic(
+        1000, structure.phases[0].cell)
+    ref = rx.Refinement(structure, ins, history=False)
+    with pytest.raises(ValueError, match=r"did you mean 'phases\.0\.microstrain"):
+        ref.set_vary(["phases.0.microstrain.dof.9"], True)
+
+
+def test_a_stage_literal_of_an_undeclared_opt_in_names_its_declaration(pattern):
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    result = ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("only", ["phases.0.scale", "phases.0.extinction"], max_iter=2)]))
+    unknown = [d for d in result.diagnostics if d.code == "STAGE_PATH_UNKNOWN"]
+    assert len(unknown) == 1
+    assert unknown[0].message.endswith(
+        "It is a parameter of extinction, which phase 0 does not declare.")
+    assert unknown[0].suggestion.startswith(
+        "Declare it with phase.extinction = 0.0, or write a glob")
+
+
+def test_a_tied_path_beside_its_own_source_stays_silent(pattern):
+    """Yue's cubic probe: ``cell.a`` and ``cell.b`` named together is a common
+    spelling, and the stage frees ``a`` with ``b`` following it."""
+    ref = rx.Refinement(*perturbed_models(), history=False)
+    result = ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("cell", ["phases.0.scale", "phases.0.cell.a",
+                          "phases.0.cell.b"], max_iter=5)]))
+    assert "phases.0.cell.a" in result.stages[0].freed
+    assert "STAGE_PATH_NOT_FREE" not in {d.code for d in result.diagnostics}
+
+
+def test_a_users_own_tie_is_not_reported(ref, pattern):
+    ref.tie_equal(BISOS)
+    result = ref.run_stage(pattern, rx.Stage("b", [BISOS[1]], max_iter=5))
+    assert "STAGE_PATH_NOT_FREE" not in {d.code for d in result.diagnostics}
+
+
+def test_a_declined_literal_is_one_finding_naming_its_stages_and_run_stage_says_it(
+        ref, pattern):
+    result = rx.Refinement(*perturbed_models(), history=False).fit(
+        pattern, plan=rx.RefinementPlan(stages=[
+            rx.Stage("first", ["phases.*.scale", "phases.0.cell.b"], max_iter=5),
+            rx.Stage("second", ["phases.*.scale", "phases.0.cell.b"], max_iter=5)]))
+    found = [d for d in result.diagnostics if d.code == "STAGE_PATH_NOT_FREE"]
+    assert len(found) == 1
+    assert found[0].message.startswith("Stages 'first', 'second' asked for")
+
+    single = ref.run_stage(pattern, rx.Stage("x", ["phases.0.atoms.1.x"], max_iter=5))
+    assert [d.where for d in single.diagnostics
+            if d.code == "STAGE_PATH_NOT_FREE"] == [["phases.0.atoms.1.x"]]
 
 
 #: the hump family under WP-1102's name and under the one it retired
@@ -902,8 +1369,8 @@ def test_a_glob_under_a_retired_spelling_is_named_with_the_current_one(pattern):
                if d.code == "STAGE_PATH_UNKNOWN"}
     assert set(unknown) == {RETIRED_HUMPS, literal}
     assert all(d.level == "warning" for d in unknown.values())
-    assert f"the current spelling is {HUMPS!r}" in unknown[RETIRED_HUMPS].message
-    assert ("the current spelling is 'instrument.extra_components.0.height'"
+    assert f"The current spelling is {HUMPS!r}" in unknown[RETIRED_HUMPS].message
+    assert ("The current spelling is 'instrument.extra_components.0.height'"
             in unknown[literal].message)
     assert "background.c0" not in unknown[literal].message
 
@@ -935,7 +1402,7 @@ def test_the_shipped_presets_name_no_path_a_shipped_instrument_lacks():
                    rx.Instrument.bragg_brentano(),
                    rx.Instrument.flat_plate_transmission(),
                    rx.Instrument.constant_wavelength_neutron(1.5),
-                   rx.Instrument.constant_wavelength_neutron(1.5, harmonics=True)]
+                   rx.Instrument.constant_wavelength_neutron(1.5, harmonics=[2])]
     structure, _ = perturbed_models()
     for ins in instruments:
         table = rx.Refinement(structure, ins, history=False)._working_table()
@@ -969,3 +1436,55 @@ def test_plan_info_modes_match_what_the_plan_can_free():
         structural = any(".atoms." in g for g in globs)
         if structural:
             assert info.modes == ("rietveld",), name
+
+
+def test_a_user_tie_whose_source_an_edit_locks_is_dropped_not_raised():
+    """The *source* half of ``_apply_ties``' rule (WP-1804).
+
+    ``set_tie`` refuses a locked source, which is right for a verb.  A stored
+    tie whose source a later model edit locked used to be flattened into d; it
+    must not now stop the build — a model edit never does — so it is dropped
+    with the reason beside the others, and the register is reconciled.
+    """
+    structure, ins = perturbed_models()
+    structure.phases[0].space_group = "P 1"
+    ref = rx.Refinement(structure, ins, history=False)
+    # alpha is free under P 1 and locked at 90° under P m -3 m
+    ref.tie("phases.0.atoms.1.biso", "phases.0.cell.alpha")
+    cubic = ref.structure.model_copy(deep=True)
+    cubic.phases[0].space_group = "P m -3 m"
+    with pytest.warns(UserWarning, match=r"atoms\.1\.biso.*source "
+                                         r"phases\.0\.cell\.alpha now structurally fixed"):
+        ref.edit(structure=cubic)
+    rows = {r.path: r for r in ref.parameters()}
+    assert rows["phases.0.atoms.1.biso"].tie is None
+    assert ref._ties == {}
+
+
+def test_replay_skips_a_recorded_tie_whose_source_is_now_fixed(pattern):
+    """``replay`` and ``checkout`` must agree about one node (WP-1804).
+
+    A node recorded before the source rule can hold a tie whose source a later
+    model edit locked (main's ``set_tie`` flattened it silently).  ``replay``
+    called ``set_tie`` on every recorded tie and raised; it now skips such a tie
+    with a warning, as ``_apply_ties`` does — the flattened tie had an empty C
+    row, so no count, value or statistic changes.
+    """
+    from rietx.refine import replay
+    structure, ins = perturbed_models()
+    structure.phases[0].space_group = "P 1"
+    ref = rx.Refinement(structure, ins)
+    ref.fit(pattern, plan=rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale"], max_iter=5)]))
+    ref.tie("phases.0.atoms.1.biso", "phases.0.cell.alpha")
+    node = ref.history[ref.history.order[-1]]
+    cubic = node.state.structure.model_copy(deep=True)
+    cubic.phases[0].space_group = "P m -3 m"
+    # the node an old edit recorded: cubic model, the user tie still carried
+    node.state = node.state.model_copy(
+        update={"structure": cubic, "ties": dict(ref._ties)})
+    assert node.state.ties
+    with pytest.warns(UserWarning, match=r"atoms\.1\.biso.*source "
+                                         r"phases\.0\.cell\.alpha now structurally fixed"):
+        result = replay(ref.history, node.id, pattern)
+    assert result.statistics.n_free_parameters == len(node.state.free_paths)

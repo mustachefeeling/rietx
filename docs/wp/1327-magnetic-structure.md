@@ -1,6 +1,6 @@
 # WP-1327 — a magnetic structure: state it, refine it, report what the powder cannot see
 
-Milestone: magnetic · Status: 🔄 2026-10-04 — the k = 0 moment (PR #433), the operation-list phase (PR #448), k ≠ 0's magnetic supercell (PR #477) and the LaMnO₃ second dataset have landed; the analytic moment branch remains
+Milestone: magnetic · Status: 🔄 2026-11-04 — every task but the Jacobian's has landed; the analytic angle branch exists on request (PR #1403), and turning it on in the solve path waits on issue #1404's design questions
 Depends on: 1326 (the satellite reflection list)
 Priority: P2 2026-09-23 — the open milestone's core; the moment and its hold start without 1326's list
 
@@ -139,6 +139,146 @@ on the atoms of the same phase, the magnetic supercell for k ≠ 0), Jana2020
 rule above applies to the form factors.
 
 ### Inherited
+
+- **2026-11-28, from the issue triage (#1832, a bug): `magnetic_supercell` refuses
+  a parent with a co-occupied site and blames the cell transform.** Mn₃ReO₆ in
+  `P 1 21/n 1` (10 K deposit, doi:10.7488/ds/1359) has Re1 (Re, occ 0.817) and
+  Reb (Mn, occ 0.183) at one position, (0, ½, 0). With MAGNDATA 0.551's own
+  transform `2a,2b,c;0,0,0`, the call raises "one orbit … joins atoms from more
+  than one parent site ([5, 6]) … which means the cell transform is wrong".
+  Checked at `02341ffdb`: in `crystallography/magnetic/supercell.py`,
+  `_partition_into_child_orbits` (`:902`) merges the child images of the two
+  co-located atoms through `_same_site`, and the parent-index test (`:936-942`)
+  then fires. The reporter says the same call passes with Reb removed; not
+  re-run here. Co-sited magnetic atoms are already a ruled case elsewhere on
+  this path (WP-1418's 2026-11-19 entry, #1692: the support test reads
+  Σ occ·f·m). The reporter offers two fixes: carry the mixed site through, so
+  each species keeps its own child atoms at the shared positions, or refuse
+  with a message naming the co-occupied site. Which one is a magnetic-path
+  design call, so it is Mike's under #1075. It goes to him on the issue and is
+  not ruled here. Either way the message stops naming the transform for a
+  case the transform did not cause.
+- **From WP-2060 (2026-11-07, PR #1459): an angle's unasked interval can come from a fit that
+  missed its minimum, and nothing says so.** Mike's ruling on #1075 withholds a flagged site's
+  *modulus* profile when its refits find the data χ² a whole cut or more below the fit; the
+  angle intervals beside it carry no such guard, since the ruling is about moduli. One probe
+  shows the sibling: two-site set with Mn2 simulated at 0, seeds 0 and 2, macOS arm64, on
+  the branch. On seed 2 both polar-angle profiles found χ² 5.10 and 5.31 below the fit against a cut
+  of 4.89, and their intervals are still quoted. Whether an angle's interval takes the same
+  withhold-and-refit rule is a magnetic-path decision, so it is Michael's. Also open from
+  WP-2060's 2026-11-02 entry: a refit of a fit whose angles the test zeroed does not reproduce
+  that fit's χ² (8 of 20 seeds there; 32 of 80 in Mike's runs), not diagnosed.
+
+- **2026-11-05, from the issue triage (issue #1404): turning the analytic angle columns on in
+  the solve path is Michael's ruling, and it waits there.** PR #1403 lands the branch as
+  machinery and no solve asks for it. Issue #1404 holds what is left: the escape from a
+  symmetry-fixed start (a seed like `SEED_TILT`, the curvature-sign step #1207 would allow, or
+  the forward difference kept for such a start), the evidence that choice owes, and whether a
+  solve reaches the branch unconditionally or through a visible option. These are magnetic-path
+  decisions, Michael's since #1075 (Yue's offer 2026-11-03, accepted 2026-11-04, which names
+  #1404 as the next ruling). The issue's comment of 2026-11-04 adds a condition: the escape must
+  also reach the modulus profile's refits and a start exactly on the direction. The issue's own
+  numbers run on the PR's head, so they were not re-run in this triage. On main at `541f0daf7`
+  there is no `moment_angles` keyword yet. Nothing here waits on Yue, except a stored-format or
+  release consequence if the ruling has one.
+
+- **From WP-2068 (2026-11-02), for the PR that returns the angle seed with the analytic angle
+  columns.** That PR owes "a comparison with the curvature-sign step #1207 would allow". WP-2068's
+  task 1 measured what such a step would change, on macOS arm64 at `a8f679858`. With the
+  analytic angle column let through `_moment_reach_ok`, the frame fixture's PLAN_3 stall at
+  φ = −5e-17 passes `stationary_angle_test` at statistic 0.000. From the minimum at φ = 0.047 the
+  same test reads 0.137, against a cut of 2.71. So a sign check would not change that verdict,
+  and WP-2068 dropped the sign check. Six one-site starts placed exactly on a deeper maximum
+  (`test_stationary_moment_angle`'s Pnma fixture, truth tilt or azimuth 0.05-0.8 rad) did not
+  stall under either column. When this PR turns the angle columns on, re-run those six
+  (WP-2068 § Non-goals, the condition). A stall on a maximum deeper than the cut would bring the
+  sign check back, read at the stop and never at the stationary point.
+- **From WP-1329 (closed 2026-11-01), three notes it could not finish, folded here
+  because this WP owns the moment and its hold.** Each was read against main
+  `4a93e8587` before the move (the code, not a run); none was run.
+  (1) *The moment in a joint fit is never held as flat when its DOFs are per-histogram*
+  (WP-1325's finding, 2026-10-14; found by reading, never run). Under
+  `SharingMap(per_histogram=["phases.*"])` a moment DOF's scoped name is
+  `hist.{h}.…`, and `multi._flat_moments_multi` compares scoped free paths against each
+  table's bare entry names, so none matches and nothing is held;
+  `_turn_flat_axes_multi` then writes one turn into every table. WP-1325 fixed the same
+  class for a phase's cell (`multi._unseen` judges each entry in its own histogram). The
+  task: run it on a two-histogram moment with a flat direction first, then fix by the
+  same rule if it holds.
+  (2) *A powder twin is read as path dependence* (WP-1938 D13, 2026-10-11). Reversing
+  every moment gives the same powder pattern, and so does a mirror of the lattice that
+  fixes the site. On `tests/test_moment_angle_chart.py`'s series (one Mn on **a** in
+  P m m m) the backward chain, where the azimuth is unmeasured (esd 10²-10⁴), lands on a
+  twin: φ = 0.077 under LM, −0.077 under TRF, against the forward chain's 3.065 at
+  equal χ². `sequential._angle_difference` takes an angle modulo a whole turn only, so
+  both fences (`_path_dependence_diagnostics`, `_discontinuity_steps`) report up to
+  97σ. The task: compare a moment's direction modulo the twins the powder cannot
+  separate. Time reversal is universal and a phase reverses all its moments together. A
+  mirror depends on the crystal and the site. The GUI's disagreement column must measure
+  what the fences do (`sequential._angle_paths`).
+  (3) *`MagneticTrajectory` and `MagneticOnset` ship without a provisional declaration a
+  test can see* (WP-1541, 2026-10-03). Both live in `rietx.schemas.sequential` beside 102
+  stable names, so no `PROVISIONAL_MODULES` prefix covers them, and only the
+  compatibility page's prose says they are provisional. The fix: move both to a module of
+  their own (for example `rietx.schemas.magnetic_series`), re-export them from
+  `rietx.schemas.sequential`, declare it in `tests/api_surface.py` with the reason that
+  they were measured on one synthetic ramp, one two-pattern pair and one real k ≠ 0 ramp
+  (PR #1073), and the bracket-folding rule changed after they landed (#589); then drop
+  the prose sentence.
+- **From WP-2010 (2026-10-27, revised 2026-11-01): the magnetic "not yet validated" state
+  lives only in the validation record, and a published moment would verify, not
+  validate.** The maintainer ruled that the validation record is for the developers
+  (DESIGN.md § Rules, 2, narrowed that day): no help entry, `capabilities()` arm or fit
+  report says a feature is unvalidated. The ruling of 2026-11-01 removed the report
+  sentence this note once expected, on the ground that the report is read between
+  stages and a sentence that depends only on which parameters are free can only prompt
+  changing them. The moment's state is in `docs/VALIDATION.md` § Features, derived from
+  the matrix. A published moment refined from the same pattern verifies the code; an
+  independently measured moment (magnetometry, a single-crystal experiment) would
+  validate it. The 2026-10-19 note below describes the label as first proposed.
+- **From WP-2002 (2026-10-23, 8th session, PR #1113): a joint fit can hold a moment direction its record does not name.** In `MultiHistogramRefinement.fit`, a phase `_rehold_multi` releases is then scanned by `_rehold_flat_moments_multi` (`multi.py` ~852); a direction it finds flat is restored and held in the table, but `held` (~1496) subtracts `released`, so that path is missing from `held` and from `carried_hold`, the next stage does not lift it, and `StageResult.collapsed` is then not a subset of `held`. Found by the lane that added `collapsed`; predates it; a fix may move values.
+- **2026-10-23, from [1326](1326-satellites-without-a-moment.md)'s close: a
+  k ≠ 0 moment refined on real data, and the published structure each pattern
+  answers to.** 1326 ranks k from a nuclear fit's residual and never refines a
+  moment. Its last two handovers kept its tests task open for both of these,
+  and the maintainer moved them here at its close. Two public k ≠ 0 patterns
+  are vendored. `Magnetic-III` is `tests/data/gsas2_d1b_ba6co6.xye`
+  (Ba₆Co₆ClO₁₆, ILL D1B, 1.4 K, k = (0, 0, ½)). Its nuclear fit and ranking
+  are `test_ba6co6_d1b_returns_the_tutorials_k_first_with_every_other_candidate_behind`.
+  The tutorial cites Mentré et al., *Solid State Sci.* **10**, 471 (2008),
+  which is closed access and was never read, so k is the tutorial's label,
+  unchecked. `Magnetic-IV` is `tests/data/gsas2_llb3t2_prsrmno_10K.gda`
+  ((Pr,Sr)MnO₃, LLB 3T2, 10 K, k = (1, 0, 0) on the F cell). Its published
+  structure is not yet named. `magnetic_supercell` refuses that X point,
+  because |det P| = ½ needs #612's child-cell route, and a strict xfail pins
+  the refusal. A third k ≠ 0 case waits on PR #1073: Ba₂FeSbSe₅, k = (½, 0, ½),
+  a 12-temperature LLB G4.1 ramp released under CC BY 4.0 for WP-1329. This
+  is the "real-data k ≠ 0 acceptance" the 2026-09-26 entry lists as not done.
+- **From WP-2002 (2026-10-20, PR #1050): `strategy.magnetic.SOLVE_D_MIN` waits on the form factor.** WP-2002's batch (B12, revised pick) dropped setting it from the data's d range: the magnetic signal dies with the form factor (Mn³⁺ ⟨j₀⟩ 0.39 at d = 1.5 Å, 0.04 at 0.77 Å), so a limit from the data's range would split classes on reflections with no magnetic intensity. Set it where the form factor falls under the noise; its audit row stays `unaudited` until then.
+- **2026-10-19, from [2001](2001-the-rule-the-table-and-the-guard.md): magnetic
+  refinement has no validating reference, and
+  [2010](2010-every-feature-names-what-verifies-and-validates-it.md) will say so where a
+  caller reads it.** DESIGN.md § Rules, 2 now separates verification (the code computes
+  its model correctly) from validation (the model matches the specimen: a certificate, a
+  round-robin spread, a prediction written before the measurement). Both magnetic suites
+  use GSAS-II tutorials that quote no moment (`cr2wo6_hb2a`, `lamno3_bt1` in
+  `tests/validation_matrix.py`), so every magnetic claim is `characterisation`, and 2010
+  will declare the feature *not yet validated* in its help entries and manual chapter.
+  That word is separate from *provisional*, which `strategy.magnetic` already carries for
+  API churn. A published moment for one of those compounds, made a reference in the
+  matrix, lifts the label; nobody has searched for one yet.
+- **2026-10-12, from [1929](1929-an-esd-follows-where-the-solver-stopped-beside-a-flat-column.md):
+  the flat-direction hold reads moment angles by name.**
+  `refine._flat_moment_scan` takes its candidates from `table.free_paths`
+  through `MOMENT_DOF_PATH`. It probes each one by moving that entry alone in
+  the decoded values. So a `vars.X` driving two sites' azimuths is never
+  probed, and a flat direction it carries is never held. A tied angle is
+  probed wrongly too: the source moves and its followers stay put, though the
+  column moves both. 1929 fixed the same blindness in the stationary-angle
+  test by reading C (`least_squares._moment_angle_columns`). Here the probe
+  also has to move the column through `decode`. The #599 combination is per
+  site, so a variable spanning two sites needs a rule of its own. Found by
+  reading, not run.
 
 - **2026-10-02, from the issue triage (issue #612): `magnetic_supercell` cannot
   state the textbook MnO case (F m −3 m, k = ½½½).** *Checked at `ca9bda29`*
@@ -305,6 +445,66 @@ rule above applies to the form factors.
   propagation vector `k` and add no qualifier.** Root CLAUDE.md § Conventions
   carries the rule that keeps it free. The same note is in 1326, 1328, 1329 and 1418.
 
+- **2026-10-26 issue triage: #1081, a supercell statement's child copies are tied
+  only in their moments, so a fit freeing Biso leaves the declared group.**
+  `anti_translation_ties` (`crystallography/magnetic/supercell.py:1007`) emits
+  moment ties across pure (anti)translations only, and `ParameterTable` derives
+  no Biso, occupancy or coordinate tie from `Phase.magnetic_symmetry`. The
+  operation that relates the copies is inversion composed with the lost parent
+  translation (−x,−y,−z+½ with time reversal), which the child's nuclear group
+  does not contain, so the docstring's "already in one nuclear orbit" does not
+  hold for a supercell statement. `nuclear_group="magnetic"` does not help: its
+  nuclear part drops the primed operations. Checked against the tree at
+  c0e32ab29: on the issue's synthetic P4/mmm k = (0,0,½) set (124.360 child,
+  truth Biso Mn 0.4, O 0.6), one stage freeing scale, background, moments (with
+  the anti-translation ties) and every Biso returns Mn1_1/Mn1_2 Biso 1.059 and
+  −0.180 Å², O 0.680 and 0.551, Rwp 0.049992 against 0.050007 tied, from an
+  exactly symmetric start; the next `Refinement` refuses it
+  (`check_group_is_structure_symmetry`). `solve_magnetic` itself kept the copies
+  equal on this data. The issue recommends deriving these ties in
+  `ParameterTable` from the magnetic group read as nuclear operations (equal
+  Biso and occupancy, affine-tied coordinates), the one authority for symmetry
+  ties; GSAS-II gets the same effect by building the nuclear and magnetic sums
+  from one `SGData['SGOps']` list, the magnetic group's
+  (`GSASIIstrMath.py:1180`, `:1530`, 5.8.4, read 2026-10-26). **Sibling, same
+  fold:** WP-2002's closing stage breaks an anti-translation tie on a moment
+  azimuth. On the 11.56 child with the ties applied, the tied `dof1` reads
+  2.45706 rad against its tie's 2.44240 (0.84°), and the next `Refinement`
+  refuses the moment; with `closing_window_tol=None` the tie holds exactly, and
+  `_auto_intervals = False` does not change it. Scripts:
+  the triage lane's `repro_1081*.py`. The docstring of
+  `check_group_is_structure_symmetry` ("a refined phase is not a statement and
+  must still validate") and `Refinement.__init__` calling it on a refined phase
+  disagree; whichever option lands decides which one is right.
+
+- 2026-10-31, from the issue triage (issue #1260): the published LaMnO₃
+  references this WP's 2026-10-19 Inherited note said nobody had searched for.
+  Huang et al. (1997), *Phys. Rev. B* 55, 14987: magnetic group Pn′ma′ (p.
+  14988), spin along a, μ(Mn) = 3.65(3) μ_B at 14 K and 2.09(3) μ_B at 121 K
+  (Table IV, sample IIa, NIST BT-1). Moussa et al. (1996), *Phys. Rev. B* 54,
+  15149: μ(Mn) = 3.87(3) μ_B at 1.4 K (Table I, Orphée G4.2, λ = 2.59 Å, Pbnm,
+  moment along b, which is a in the Pnma setting). The proposed acceptance:
+  `solve_magnetic` ranks Pn′ma′ (BNS 62.448) first; the 50 K |m| lies within
+  the interval spanned by each paper's value scaled to 50 K by that paper's
+  own temperature curve (Huang Fig. 2, Moussa Fig. 5; reading them is part of
+  the work); the moment lies along a; the report says the c component has no
+  published value (Moussa p. 15154 calls the G_x component too weak to
+  measure). Tiering, under DESIGN.md § Rules 2: Huang verifies once the
+  tutorial pattern is confirmed to be Huang's (the tutorial credits Q. Huang;
+  whether it is sample IIa is not established). Moussa validates only if a
+  powder neutron refinement of a different specimen, laboratory and instrument
+  counts as an independent measurement. Rule 2's examples (a certified cell, a
+  weighed composition, a composition from another probe) do not settle it, and
+  WP-2010's wording for this WP names magnetometry or a single-crystal
+  experiment. That ruling is the maintainer's. Checked against the tree at
+  d87c8cc91: `tests/test_acceptance_magnetic_lamno3.py` pins `PN_MA =
+  "62.448"`; `docs/VALIDATION.md` records `lamno3_bt1` as `characterisation`
+  with |m| 3.560 ± 0.043 μ_B and m = (3.546, 0, 0.317) μ_B. The group-ranking
+  test is WP-1418's (`test_lamno3_at_50k_ranks_a_type_first_of_four`); only
+  its tier would change. Open PR #1266 (WP-2010) lists #1260 as a filed
+  follow-up and tags the LaMnO₃ claims `features=("magnetic_structure",)` at
+  `characterisation`, which agrees with the issue.
+
 ## Non-goals
 
 - Determining a magnetic structure: representation analysis, k-SUBGROUPSMAG,
@@ -348,7 +548,13 @@ rule above applies to the form factors.
       **FD and the cross-backend `magnetic` row landed. A magnetic phase's
       structural columns take the peak-chain FD column by declared
       exclusion (`structural_grad_supported`), and the traced backends
-      decline it by name. No analytic moment branch yet.**
+      decline it by name. No analytic moment branch yet.** 2026-11-04 (PR
+      #1403): the moduli are analytic (PR #1206), and so are the angles on
+      request (`_make_jacobian(..., moment_angles=True)`), pinned to the exact
+      oracle on synthetic states and LaMnO₃, with the cross-backend
+      `magnetic_angles_analytic` row; the traced twin declines both by name.
+      Open: no solve asks for the angle branch yet, which waits on the escape
+      from a symmetry-fixed maximum (issue #1404, a design question).
 - [x] The report: moment magnitudes and esds in the parameter table, the
       unmeasured direction named, the approximation named, the hold named;
       QPA untouched, asserted.
@@ -414,6 +620,44 @@ rule above applies to the form factors.
   [1312](1312-neutron-followthrough.md) the joint-fit audit this term joins.
 
 ## Handover log
+
+- **2026-11-05** (post-merge record) — PR #1403 merged at `2adc98c70`. Its own entry is below and lacked the sha. Status stays 🔄, and the Jacobian task stays unticked until a solve uses the branch.
+
+- **2026-11-04** (ghostshift runner, PR #1403) — the analytic Jacobian for a moment's *angles* now exists and is proved exact, but no fit uses it yet. A caller who builds the Jacobian can ask for exact angle columns, and on the vendored LaMnO₃ pattern they meet the exact oracle where the forward difference every fit still uses is off by 7e-8 to 1e-6. Switching it on for every fit still breaks one test the way #1206 found: a fit that starts exactly on a direction the symmetry fixes stays on a maximum. Fixing that needs an escape mechanism (a seeded tilt, a curvature step or something else), and that is a design choice the maintainer asked Michael to own (#1075, 3 Nov). So the switch is off, nothing any fit returns has moved, and the choice is filed as open questions in issue #1404.
+  *Done.* `least_squares._moment_reach_ok(..., angles=False)` and `_make_jacobian(..., moment_angles=False)`: with the flag on, `_moment_column` claims any column whose reach is moment DOFs of one phase, angles and mixed modulus/angle reach included. The reach is still read off `_column_extras`. No caller passes the flag (grep), so the default dispatch is byte-for-byte the old one. `backend/traced.py`'s decline comment now covers both arms, and the twin still declines every magnetic model by name. Tests: `test_moment_jacobian` gains the LaMnO₃ BT-1 states (`REAL_STATES`, 62.448 and 62.441, Mn2 free in all three DOFs at a seed off every fixed direction, unfitted, real counts and σ). It also gains `test_a_dispatched_angle_column_meets_the_exact_oracle` (three synthetic states and the two real ones, each asserting the default dispatch fails the same bar), `test_a_dispatched_angle_column_meets_central_differences`, an `angles` arm of the dispatch-claim test, and the dispatched zero column at the symmetric seed. `test_cross_backend` gains the `magnetic_angles_analytic` config, whose numpy reference is the angle branch (`MOMENT_ANGLE_CONFIGS`, through `_jacobian_for(..., moment_angles=True)`, so the precision-policy exit is the shipped one), with a spy test asserting that the matrix's own reference claims all three moment columns and with the traced decline row.
+  *Measured* (macOS arm64, `[dev,jax]`, Python 3.12, base `dd55ec4f5`). Dispatched angle column against the exact oracle: 8.7e-15 to 2.6e-14 on synthetic, 2.8e-14 to 1.1e-13 on LaMnO₃ (bar `REAL_ORACLE_BAR` 1e-12), against 7.4e-8 to 1.8e-6 for the default forward difference. Against central differences: 1.4e-9 (`extinction_live`) and 1.1e-9 to 4.6e-9 (LaMnO₃), bar 2e-8. Positive arm: with the dispatch patched to `angles=False` and then restored, all 9 new pinning rows failed, synthetic and real. Probe with angles forced on for every solve: the 7 failures in the magnetic fast files are the 4 dispatch-claim rows that assert the decline, the symmetric-seed row, and `test_magnetic_moment_frame`'s `[101.1]`/`[103.0]` at |m| 3.1804 and 3.1766 against 3.1772(5), #1206's stall to the digit. Cr₂WO₆ 4 K/150 K and LaMnO₃ acceptance (5 rows) still passed. Reader output (`tests.reader_output`): exit 0, unchanged. `tests.audit_delta`: no row or declaration changed, so the generality judge was not dispatched. No `_audit` change, and the new defaulted flag reproduces the existing dispatch, so it adds no heuristic. Fast suite on the final tree (`-m "not slow"`, `-n auto --dist loadgroup`): 13 877 passed, 235 skipped, 34 xfailed. The branch adds 29 fast items, 24 passing and 5 skipping by declaration: the new config's jax and torch rows (no traced twin) and its axial row. `tests.added_test_times` on this run's junit gives 0.33 s over the three new test functions (0.25 s for the exact-oracle rows), so nothing joins the slow tail. The full suite did not run: no default changed, so no measured number can move. Every solve dispatches exactly as before, and the converged magnetic fits are unchanged by construction. WP acceptance (`test_magnetic.py`, `test_cross_backend.py`) and ruff: green.
+  *Review* (`/code-review high --fix`, 8 findings, 4 fixed in `899c7a7f9`). Fixed: the spy test watched a Jacobian it built itself, so emptying `MOMENT_ANGLE_CONFIGS` left it green (it now spies `_analytic_jacobian` and fails under that sabotage); `_for_backend` re-implemented `_jacobian_for`'s exit (now a `moment_angles` keyword there); `_moment_column`'s docstring said moduli only; `CENTRAL_FD_BAR`'s comment claimed ~10× margin where LaMnO₃ gives ~4×. Declined: `REAL_ORACLE_BAR`'s margin is measured on darwin/arm64 only (CI's Linux legs settle it; widening without a number would be a guess); no solve reaches the flag (the design question of issue #1404, recorded rather than decided); the FD-oracle tests read the default Jacobian on the new config (a coverage note, now said in the `MOMENT_ANGLE_CONFIGS` comment); the new bit-identity asserts compare two arms in one process, so the compiled-kernel path cannot differ between them.
+  *Gotchas.* The exact oracle's two-step sinc solve is exact only where y is linear in |F_⊥|² (no extinction). The real states run with extinction at its CIF value of 0. An angle column at a symmetry-fixed start is an exact zero under the branch, which is the stall's mechanism, not a defect in the column.
+  Next: Michael answers issue #1404 (which escape, if any, and whether a solve reaches the branch through a visible option). The PR that turns the branch on then re-runs WP-2068's six deep-maximum starts with the angles on and adds the whole-fit either-way comparison. The task stays unticked until a solve uses the branch.
+
+- **2026-11-01** (ghostshift close-batch, PR #1287) — no work on the moment this session. WP-1329 closed and its three unfinished notes were folded into this WP's `### Inherited`: the joint-fit hold of a per-histogram moment, the powder-twin reading of path dependence in the series fences, and the provisional declaration for `MagneticTrajectory` and `MagneticOnset`. The maintainer ruled the fold on 2026-11-01. This WP was chosen because it owns the moment and its hold, and no session or open pull request holds it. Nothing else in the WP moved, and the code of the three notes was read, not run.
+  Next: unchanged (the analytic moment branch); the three notes wait in `### Inherited`, and note (1) should be run on a two-histogram moment before it is fixed.
+
+### 2026-10-31 — the moment moduli's analytic Jacobian landed from outside
+
+PR #1206 merged (`ce2e03d7`) after two `/pr-review` rounds. This is the handover entry the review promised the contributor, and it holds what the PR's code comments point at. A moment modulus's Jacobian column is now analytic. An angle column keeps the peak chain's forward difference. `scattering.d_magnetic_f2_d_dofs` gives ∂(p²⟨|F_⊥|²⟩)/∂(every moment DOF of a phase) in one pass. F is linear in each moment and P = I − Q̂Q̂ᵀ is real, symmetric and idempotent, so ∂|F_⊥|²/∂d = 2·Re[(P·F)ᴴ·∂F/∂d] with no ∂P term. `least_squares._moment_column` takes the moduli of one phase at any atom, with an affine tie between two sites or a named variable summed through C. `_moment_reach_ok` declines everything else by name. The exact oracle holds the built columns to 2.6e-14 (bar 3e-13), where the replaced peak-chain column sits at 5.0e-7. A modulus driven by a variable meets it at 2.7e-14. Angles stay declined because an exact angle column is 2.3e-16 of the modulus column at a start the symmetry fixes. On `test_magnetic_moment_frame`'s P 1 2/m 1 fixture the fits from β₀ = 101.1° and 103.0° then stopped at φ = 0, with χ² 10.9 and 3.7 above the minima at φ = ±0.047, and the pinned |m| = 3.1772(5) failed (3.1804, 3.1766). That stall was measured on darwin/arm64. On linux/x86-64 the round-off column walked off unaided, so leaving depends on round-off, and the decline stands on both. Measured on the pre-split head with the angles analytic too: Cr₂WO₆ 4 K shows no measurable change in time; eight collinear sites fit in 0.22-0.32 s against 0.39-0.52 s; a near-flat case (Pmmm with b → a, the azimuth about c flat) agrees in the modulus esd to ≤ 6e-6 and has no angle esd in either arm; a 24-DOF fit with a near-singular normal matrix moved every esd by 1.65 %. The 8-site n = 3 fit takes about 52 s either way, 96 % of it in `stationary_angle_test` → `_joint_newton` (its finite-difference second derivatives), which #1207 proposes to make analytic. After the split, with the moduli alone, Cr₂WO₆ 4 K against the same fit with the modulus columns forced to the forward difference: χ² 4.4e-11 relative, values 5.5e-6 esd, esds 7.2e-7 relative, Rwp 0.10475 in both. The either-way test's bars carry both platforms: values 1.0e-9 esd (darwin/arm64) and 4.1e-9 (linux/x86-64), esds 5.9e-7 and 6.0e-7 relative, against bars of 1e-4 and 6e-6. No `_audit` row changed (`tests.audit_delta`: no row or declaration changed). The angle seed and the angles' dispatch left the PR under #1224's ruling that a machinery PR adds no tier-3 row, and they return together in their own PR. That PR owes the tilt varied over at least three unrelated families (the frame fixture, Cr₂WO₆ 4 K, LaMnO₃ BT-1, and the 20 simulated structures `SEED_TILT` was first measured on), a comparison with the curvature-sign step #1207 would allow, and a positive arm that asserts the seed's record and the seeded minimum, since the unseeded stall depends on the platform. Still declined: a split magnetic draw (WP-1343) with extinction evaluated, whose cross-component term E(|F|²_tot) is not written, and every traced backend, by name. CI at the head had `fast py3.11 2/2` hang after 99 % with no failing test. The Jacobian task stays unticked, and its note "No analytic moment branch yet" now holds for angles only. Gate (the six PRs of this round merged together onto main `766c3505d`; macOS arm64, `[dev,jax]`, Python 3.12): fast 12 884 passed, 223 skipped, 32 xfailed; slow 435 passed, 18 skipped, 16 xfailed, with one GUI-boot socket timeout under load that passed alone in 5 s; ruff and the `-W` manual build clean.
+
+### 2026-10-07 — #612's refusals landed from outside
+
+PR #787 merged as `d8765afa` and closed #612, the inherited item above. Gated
+together on a nine-PR stack replayed onto `main` at `f99fab05` (stack
+`16a95cef`, macOS arm64, `[dev,jax]`). The whole suite gave 8912 passed, 113
+skipped and 2 failed. Both failures fail identically on bare `main`: the
+`toy_anomalous` golden (#760) and
+`test_the_reduction_map_takes_a_to_f_where_the_reduction_does`. After the last
+merge, `main` at `a65dca1a` is content-identical to the gated tree.
+
+Rock salt at k = ½½½ is now refused by name on both `nuclear_group` branches,
+before any `Phase` is built. `lattice_cosets` takes an exact `|det P|` and
+refuses a fractional one. The parent branch tells its two refusals apart:
+`MagneticGroup.transformed` raises `LatticeNotPreserved` for a non-integral
+conjugated rotation (a k that lowers the class). The operation-count refusal
+names the transform, since a user `transform=` with no k reaches it. Both
+texts keep what `strategy.magnetic._supercell` matches on.
+
+MnO and NiO at the L point still get no supercell, only a named refusal, and
+`solve_magnetic` records it in its trials. A skill row in `magnetic.md` waits
+until agents meet the refusal. The analytic moment branch is untouched.
 
 ### 2026-10-04 — LaMnO₃, the second dataset, and fit plots
 

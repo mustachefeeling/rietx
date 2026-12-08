@@ -6,6 +6,19 @@ applied: a renamed dot-path, repaired on the document *text*
 release dropped from a caller's own ``Parameter``, repaired on the parsed
 models (:func:`restore_declared_ranges`, :data:`DECLARED_RANGE_READ_POINTS`).
 
+A vanished *field* is neither: no dot-path names it, so it is folded or
+dropped by a ``mode="before"`` validator on the schema that lost it, which
+every read point already crosses.  ``Parameter.transform`` (schema 0.46,
+``Parameter._fold_transform``) and ``StageResult.floor_unseeded`` are the
+current two.
+
+A field a release made **required** is the vanished field's mirror, and the
+same ``mode="before"`` validator cannot tell a stored document from a caller's
+constructor call.  So a reader of stored models validates with the
+:data:`~rietx.schemas.common.STORED_DOCUMENT` context, and the validator fills
+the old placeholder only under it (:data:`STORED_DOCUMENT_READ_POINTS`).
+``HumpComponent.position`` (schema 0.60, WP-2013) is the one such field.
+
 **The rename is textual on purpose.**  A dot-path is not confined to
 one schema field: it is a value in a history node's ``free_paths``, a glob in a
 saved plan's ``turn_on``, a key in a tie table, a row label in an ``.rxt``.
@@ -57,8 +70,23 @@ from .structure import Atom
 #:   reader here.
 READ_POINTS: tuple[str, ...] = (
     "rietx.project.Project.open",
-    "rietx.history.store.read_records",
+    "rietx.history.store.read_numbered_records",
     "rietx.gui.textdoc.parse",
+)
+
+#: Where a stored document carrying models is validated with the
+#: :data:`~rietx.schemas.common.STORED_DOCUMENT` context, so a field a release
+#: made required reads at its old placeholder rather than refusing the file.
+#: A reader of stored models that does not appear here refuses such a file.
+#:
+#: The history reader is the one that matters: a project's models live in its
+#: ``history.jsonl`` and nowhere else.  ``project.json`` holds settings and no
+#: model, and an ``.rxt`` edits a live model, never building a component.  An
+#: instrument profile strips its components on save, so only a profile written
+#: by hand can carry one; its reader passes the context all the same.
+STORED_DOCUMENT_READ_POINTS: tuple[str, ...] = (
+    "rietx.history.store.read_numbered_records",
+    "rietx.io.instrument_profile.load_instrument_profile",
 )
 
 #: The legacy name as a whole word: not followed by a letter, digit or
@@ -160,8 +188,8 @@ def declared_range_repairs(model: Base, written: str, prefix: str = "") -> list[
     **The defect** (issue #204, the read half #209): until a class inherited
     (:class:`~rietx.schemas.common._InheritsDeclaredDefaults`, from its
     ``_declared_since``), a caller's ``Parameter(value=..., vary=...)`` for a
-    field that declares a range got ``(-inf, inf)``, no unit and ``identity``,
-    and ``model_dump`` wrote those out explicitly.  So such a document reloads
+    field that declares a range got ``(-inf, inf)`` and no unit, and
+    ``model_dump`` wrote those out explicitly.  So such a document reloads
     with every key present, inherits nothing at construction, and refines
     unbounded again.  Fixed at construction for ``Atom`` by PR #206, for every
     other class by WP-1321; this is what reaches the documents already written.
@@ -203,11 +231,12 @@ def declared_range_repairs(model: Base, written: str, prefix: str = "") -> list[
             label = obj.label  # the name a person knows the site by
         stale = (issubclass(cls, _InheritsDeclaredDefaults)
                  and written_key < schema_key(cls._declared_since))
-        for name, info in cls.model_fields.items():
+        for name in cls.model_fields:
             value = getattr(obj, name)
-            if (stale and isinstance(value, Parameter)
-                    and info.annotation is Parameter and info.default_factory is not None):
-                found = _candidate(value, info.default_factory())
+            factory = (cls._declared_default(name)
+                       if issubclass(cls, _InheritsDeclaredDefaults) else None)
+            if stale and isinstance(value, Parameter) and factory is not None:
+                found = _candidate(value, factory())
                 if found is not None:
                     out.append({"path": f"{at}{name}", "label": label,
                                 "since": cls._declared_since, **found})
@@ -243,8 +272,9 @@ def restore_declared_ranges(found: dict[str, list[tuple[str, dict]]],
     stored value lies outside the declared range, restoring the others would
     hand a checkout of them a range that value refutes, and restoring that one
     would refuse the record.  The default box is not physics for every
-    instrument — a coarse neutron line's Caglioti ``u`` sits well outside the
-    X-ray one — so the parameter is left as stored everywhere and reported.
+    stored value (a neutron line's Caglioti ``u`` sat outside the X-ray one
+    until 2026-10-23), so the parameter is left as stored everywhere and
+    reported.
     **No value ever moves.**  One ``DECLARED_RANGE_RESTORED`` or
     ``DECLARED_RANGE_NOT_RESTORED`` per dot-path.
     """
@@ -260,7 +290,7 @@ def restore_declared_ranges(found: dict[str, list[tuple[str, dict]]],
         for _, c in places:
             # min before max is always legal: the old pair held the value and
             # the new pair does, so [new min, old max] holds it on the way
-            for attr in ("min", "max", "unit", "transform"):
+            for attr in ("min", "max", "unit"):
                 if attr in c["fills"]:
                     setattr(c["param"], attr, c["fills"][attr])
         notes.append(_restored_note(first, document, ids))
@@ -270,8 +300,6 @@ def restore_declared_ranges(found: dict[str, list[tuple[str, dict]]],
 def _describe(attrs: dict) -> str:
     text = f"[{attrs['min']}, {attrs['max']}]"
     text += f" {attrs['unit']}" if attrs["unit"] else ", no unit"
-    if attrs["transform"] != "identity":
-        text += f", {attrs['transform']}"
     return text
 
 
@@ -292,20 +320,19 @@ def _where(candidate: dict) -> str:
 
 def _restored_note(candidate: dict, document: str, ids: list[str]) -> Diagnostic:
     before, after = candidate["before"], candidate["after"]
-    bound = any(before[a] != after[a] for a in ("min", "max", "transform"))
+    bound = any(before[a] != after[a] for a in ("min", "max"))
     return Diagnostic(
         level="warning" if bound else "info",
         code="DECLARED_RANGE_RESTORED",
         message=(
-            f"{_where(candidate)}: stored as {_describe(before)} — the range a "
-            f"caller's own Parameter was left with before schema "
-            f"{candidate['since']} (issue #204) — and restored to the declared "
-            f"{_describe(after)} in {_in(document, ids)}. No value moved."),
+            f"{_where(candidate)} was stored as {_describe(before)} before "
+            f"schema {candidate['since']} (issue #204) and was restored to the "
+            f"declared {_describe(after)} in {_in(document, ids)}. No value "
+            f"moved."),
         where=[candidate["path"]],
         suggestion=(
-            "Nothing to do if the declared range is what you meant. A range of "
-            "your own goes on the Parameter explicitly (e.g. max=60 for a hot "
-            "specimen's biso), and wins."))
+            "Set a range on the Parameter explicitly to keep a different one "
+            "(for example max=60 for a hot specimen's biso)."))
 
 
 def _not_restored_note(candidate: dict, document: str, ids: list[str],
@@ -316,17 +343,13 @@ def _not_restored_note(candidate: dict, document: str, ids: list[str],
         level="warning",
         code="DECLARED_RANGE_NOT_RESTORED",
         message=(
-            f"{_where(candidate)}: stored as {_describe(candidate['before'])} — "
-            f"the range a caller's own Parameter was left with before schema "
-            f"{candidate['since']} (issue #204) — and left so in "
-            f"{_in(document, ids)}: {value!r} in {place}{more} lies outside the "
-            f"declared {_describe(candidate['after'])}, and a range that "
-            "refused the record would lose it. This parameter still refines "
-            "unbounded."),
+            f"{_where(candidate)} was stored as {_describe(candidate['before'])} "
+            f"before schema {candidate['since']} (issue #204) and was left so "
+            f"in {_in(document, ids)}: {value!r} in {place}{more} lies outside "
+            f"the declared {_describe(candidate['after'])}. This parameter "
+            "still refines unbounded."),
         where=[candidate["path"]],
         value=float(value),
         suggestion=(
             "If the value is right, give the Parameter a range that holds it "
-            "before the next fit (a coarse instrument's widths: the box "
-            "ProfileTCHZ.coarse builds). If it is not, it is the walk issue "
-            "#204 describes and not a measurement to quote."))
+            "before the next fit."))

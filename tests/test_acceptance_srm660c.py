@@ -13,7 +13,7 @@ transparency is also held at 0.
 
 Reference values (see tests/data/README.md):
 * the CIF's own recomputed cell for this data block, a = 4.156780 Å at
-  20.85 °C (the certificate value 4.156826(8) Å applies at 22.5 °C);
+  20.85 °C (the certificate value 4.156826 ± 0.00008 Å, k = 2, applies at 22.5 °C);
 * the CIF's recorded specimen displacement, −0.07877 mm;
 * Hölzer et al. (1997): integrated CuKα2/Kα1 intensity ratio ≈ 0.52.
 
@@ -24,7 +24,7 @@ displacement −0.0801 mm (1.3 µm from NIST's), Kα2/Kα1 = 0.513.  The ±2e-4
 cell band below is *interim*: the remaining bias is the unmodelled
 equatorial (flat-specimen) divergence, tube tails and monochromator
 passband — fundamental-parameters territory, fenced for v2.  Certificate-
-level ±8e-6 accuracy is explicitly not claimed by this test.
+level ±8e-5 Å (k = 2, 19 ppm) accuracy is explicitly not claimed by this test.
 """
 
 from pathlib import Path
@@ -77,8 +77,9 @@ def build_srm_inputs():
     # test_acceptance_dispersion.py measures its ON arm against, so the
     # setting has to be stated here rather than inherited — the whole value of
     # that comparison is that exactly one thing differs between the two arms.
-    # Measured either way, the cell does not move (4.156895 Å); what moves is
-    # Rwp (8.661 → 8.640 %) and B(La)/B(B) (~12 % / ~22 %).
+    # Measured either way, the cell does not move (4.156895 Å on 1.7.0,
+    # 4.156882 Å since WP-1938's Γ_G² inequality); what moves is Rwp
+    # (8.661 → 8.640 % on 1.7.0) and B(La)/B(B) (~12 % / ~22 %).
     instrument.source.dispersion = None
     return data, structure, instrument
 
@@ -92,9 +93,9 @@ def _nist_calibrated_plan() -> rx.RefinementPlan:
         rx.Stage("profile_w", ["instrument.profile.w"]),
         rx.Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                              "instrument.profile.x", "instrument.profile.y"]),
+        # S/L alone, H/L held at its declared 0.025, as the preset (WP-2012).
         rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                 "instrument.geometry.axial_sl",
-                                 "instrument.geometry.axial_hl"]),
+                                 "instrument.geometry.axial_sl"]),
         rx.Stage("biso", ["phases.*.atoms.*.biso"]),
     ])
     # WP-1123: the shipped convergence schedule, named rather than inherited.
@@ -103,6 +104,7 @@ def _nist_calibrated_plan() -> rx.RefinementPlan:
     # ones the package actually produces.  None here would converge every
     # stage; measured cost of the schedule on this protocol is <= 0.02 esd.
     plan.intermediate_ftol = 1e-6
+    plan.closing_window_tol = 1e-3   # WP-2002: the shipped closing stage, named rather than inherited
     return plan
 
 
@@ -132,7 +134,8 @@ def test_srm660c_lab6_rietveld(srm660c_baseline):
     assert 0.45 < ins.source.lines[1].weight.value < 0.56
     # axial ratios in the physically plausible window for the DBD
     assert 0.005 < ins.geometry.axial_sl.value < 0.1
-    assert 0.005 < ins.geometry.axial_hl.value < 0.1
+    # H/L is held at its declared value: the plan frees S/L alone (WP-2012)
+    assert ins.geometry.axial_hl.value == 0.025
 
     # FitReport must digest stitched-region lab data
     report = rx.build_report(result)
@@ -158,10 +161,45 @@ def test_srm660c_lab6_rietveld(srm660c_baseline):
     out.mkdir(exist_ok=True)
     plot_result(result, path=str(out / "srm660c_fit.png"))
     plot_result(result, path=str(out / "srm660c_fit_lowangle.png"),
-                two_theta_range=(20.6, 22.2))
+                two_theta_limits=(20.6, 22.2))
     plot_result(result, path=str(out / "srm660c_fit_highangle.png"),
-                two_theta_range=(147.5, 150.9))
+                two_theta_limits=(147.5, 150.9))
     plot_for_vlm(result, full, path=str(out / "srm660c_vlm.png"))
+
+
+def test_srm660c_zero_apertures_report_names_axial_asymmetry():
+    """#1106 (WP-2054): the NIST protocol with both axial apertures at 0.
+
+    The model then draws no asymmetry, and until WP-2054 the report could not
+    name it: four Layer-1 columns, no asymmetry action, and the low-angle
+    flank residual read as unmatched peaks.  Measured on this protocol: the
+    three gated regions below 40° each read a positive asymmetry coefficient
+    (about +0.02 at the nominal aperture, 7-9 esd), and the action is active.
+    """
+    data, structure, instrument = build_srm_inputs()
+    instrument.geometry.axial_sl.value = 0.0
+    instrument.geometry.axial_hl.value = 0.0
+    plan = _nist_calibrated_plan()
+    for stage in plan.stages:
+        stage.turn_on = [g for g in stage.turn_on if "axial" not in g]
+    ref = rx.Refinement(structure, instrument)
+    result = ref.fit(data, plan=plan)
+    report = ref.report(plan=plan)
+
+    action = next((a for a in report.suggested_actions
+                   if a.kind == "refine_axial_asymmetry"), None)
+    assert action is not None and action.active
+    assert "axial apertures are 0" in action.rationale
+    top = max((a for a in report.suggested_actions if a.active),
+              key=lambda a: a.confidence)
+    assert top.kind != "add_impurity_phase"
+
+    from rietx.viz.plots import plot_result
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    plot_result(result, path=str(out / "srm660c_zero_apertures_fit.png"))
+    plot_result(result, path=str(out / "srm660c_zero_apertures_lowangle.png"),
+                two_theta_limits=(20.6, 22.2))
 
 
 def test_srm660c_extinction_does_no_harm(srm660c_baseline):
@@ -174,12 +212,16 @@ def test_srm660c_extinction_does_no_harm(srm660c_baseline):
     The stage is warm-extended onto the shared baseline instead of re-running
     the whole plan with it appended.  Same computation — ``run_stage`` restores
     the cumulative free set at the converged values before freeing the stage's
-    globs — and verified as such on this dataset before landing: Rwp
-    0.08661400134185289, a 4.15689532165777, ext 2.0752594286350413e-10 either
-    way, to the last digit."""
+    globs — and verified as such on this dataset before landing, then
+    re-measured on the 1.7.0 tree: warm-extend Rwp 0.086678434456, a
+    4.15689552151728, ext 5.0e-10; whole plan Rwp 0.086678434458, a
+    4.15689552247627.  Rwp agrees to 2e-12 and a to 1e-9 Å, not to the last
+    digit, the extinction having converged to a different point on its
+    flat floor."""
     data, ref_base, _baseline = srm660c_baseline
 
     ref = ref_base.branch()
+    ref.structure.phases[0].extinction = 0.0  # opt-in since WP-1944
     result = ref.run_stage(
         data, rx.Stage("extinction", ["phases.*.extinction"], seed=1e-3))
 
@@ -189,7 +231,8 @@ def test_srm660c_extinction_does_no_harm(srm660c_baseline):
     assert result.statistics.rwp < 0.10
     a = ref.fitted_structure.phases[0].cell.a.value
     assert abs(a - A_REFERENCE) < 2e-4, f"extinction biased the cell to a={a:.6f}"
-    # extinction refines back *below* its 1e-3 seed (measured ≈ 2e-10): the
-    # data actively drove it to zero rather than letting it absorb residual
+    # extinction refines back from its 1e-3 seed to exactly 0, its lower bound
+    # (≈ 2e-10 under softplus): the data drove it to zero rather than letting
+    # it absorb residual
     ext = ref.fitted_structure.phases[0].extinction.value
     assert ext < 1e-2, f"extinction refined non-negligible ({ext:.3g}) on SRM 660c"

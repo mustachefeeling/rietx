@@ -11,6 +11,7 @@ goniometer is angle-calibrated, so the zero point is held at 0 and the
 specimen displacement refines instead.
 """
 
+import textwrap
 from pathlib import Path
 
 import rietx as rx
@@ -31,7 +32,7 @@ def build_model():
                        z=rx.Parameter(value=z),
                        biso=rx.Parameter(value=b, min=0.0, max=25.0))
                for lab, sp, x, y, z, b in _ATOMS],
-        scale=rx.Parameter(value=1e-4, min=0.0, transform="softplus"))])
+        scale=rx.Parameter(value=1e-4, min=0.0))])
 
     # graphite (002) post-monochromator at 2θ_m ≈ 26.6° sets the polarization
     instrument = rx.Instrument.bragg_brentano(radiation="CuKa",
@@ -52,9 +53,9 @@ def nist_protocol_plan() -> rx.RefinementPlan:
         rx.Stage("profile_w", ["instrument.profile.w"]),
         rx.Stage("profile", ["instrument.profile.u", "instrument.profile.v",
                              "instrument.profile.x", "instrument.profile.y"]),
+        # S/L alone, H/L held at its declared 0.025, as the preset (WP-2012).
         rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                 "instrument.geometry.axial_sl",
-                                 "instrument.geometry.axial_hl"]),
+                                 "instrument.geometry.axial_sl"]),
         rx.Stage("biso", ["phases.*.atoms.*.biso"]),
     ])
 
@@ -75,7 +76,7 @@ def main() -> None:
               f"({flag.intensity_ratio:.1%} of its {flag.parent_two_theta:.3f} parent)")
 
     structure, instrument = build_model()
-    instrument.background = auto_background(data, kind="chebyshev")
+    instrument.background = auto_background(data, kind="chebyshev").background
     print(f"background: auto-selected Chebyshev order "
           f"{len(instrument.background.coefficients)}")
 
@@ -99,7 +100,7 @@ def main() -> None:
           f"{ref.fitted_instrument.source.lines[1].weight.value:.3f} "
           f"(Holzer integrated 0.52)")
     for d in result.diagnostics:
-        print(f"          [{d.level}] {d.code}: {d.message}")
+        print(textwrap.indent(str(d), " " * 10))
 
     # --- FitReport, all three layers (needs the compiled model → ref.report())
     report = ref.report(plan=nist_protocol_plan())
@@ -141,7 +142,7 @@ def main() -> None:
         plot_for_vlm(result, report, path=str(OUT / "srm660c_vlm.png"))
         print("\nwrote examples/srm660c_fit.png and srm660c_vlm.png")
     except ImportError:
-        print("\n(install '[viz]' for the plots)")
+        print("\n(matplotlib is missing from this environment, so no plots)")
     # the interactive page needs nothing beyond a base install
     from rietx.viz import write_html
     write_html(result, str(OUT / "srm660c_fit.html"))

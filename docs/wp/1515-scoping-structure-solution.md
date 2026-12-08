@@ -82,6 +82,39 @@ the whole surface with real agents.
 
 ### Inherited
 
+- **2026-11-07, from [WP-2109](2109-the-solve-cost-at-a-stated-march-dollase-r.md)'s close: two
+  review points for S9 (#677).** `SolveCost.from_model` builds the orbit layout whenever it gets
+  a `group`, and `from_pawley` always passes one. So every extraction pays for orbits that
+  nothing reads until S9 exists. S9 decides whether to build them at first use. The contributor's
+  PR #1420 comment of 2026-11-05 raised this and a redundant `group=` argument. Neither has a
+  ruling, and both belong to the S9 WP when it is cut.
+
+- **2026-11-01, from [WP-1919](1919-maximal-subgroups-generated-from-the-operators.md)'s close: #677 step 7 can start from the generator.** `subgroups.maximal(group)` gives each maximal subgroup of the leading group with its (P, p) to the standard setting, in exact arithmetic (PR #1189, `crystallography/representation/subgroups.py`). Nothing is read from a printed table.
+
+- **2026-11-01, from WP-1809 (closed, PR #1287): a radii-backed default for the
+  anti-bump pair-list builder is a later convenience, and this WP is its home.** The
+  maintainer ruled on 2026-11-01 that `anti_bump_restraints` keeps the caller-stated
+  minimum as the settled design. Reading Shannon, Pyykkö and Pauling radii
+  (`crystallography/radii.py`) for an r₀, and saying which species pairs got no row,
+  stays open here beside the clash floor this WP already names them for (#677).
+
+- **2026-10-16, from the issue triage (#998): `solve_seed` checkpoint,
+  resume and progress.** The reporter's blind kit (36 atoms, 4 species, lab
+  X-ray) ran single seeds at `budget=3` past 1 h and then 8 h timeouts, and
+  each kill lost the whole deterministic trajectory. Asked for: an atomic
+  checkpoint at `_race`'s natural boundaries (RNG state, stage and round,
+  `alive`, `rec`/`best_u`, ladders, `evals`/`swaps`, finished records);
+  resume refused on a cost, spec or version mismatch; best-so-far
+  candidates flagged `partial=True`; a progress callback with a real
+  fraction done. Acceptance: an interrupted-then-resumed run is
+  byte-identical to an uninterrupted one. The reporter is building it in
+  their WP-1515 spike and will PR it against whichever chunk brings the
+  engine to `main`. Checked at `138d55dc`: only `solve/cost.py` (WP-1902) is
+  on `main`; `solve_seed` is not. So it is a requirement on the chunk that
+  lands the engine, and the root CLAUDE.md's cancel and telemetry rules
+  (`CancelToken`, `runs.py`) are the seams to reuse rather than a new
+  channel.
+
 - **2026-10-05, from the issue triage (issue #677, follow-up to #562): a
   second blind prototype run, and the design restated with space-group
   competition before any `high`.** 89 cases from a private corpus (counts
@@ -184,6 +217,32 @@ the whole surface with real agents.
   commercial and are stale). Companion: #561,
   under WP-1514. Private-corpus figures stay out of the public tree unless
   the corpus is cited by number (root CLAUDE.md § Licensing).
+
+- **2026-10-11, from the issue triage (#562): the 2026-10-03 reservation of
+  WP-1904 is void.** WP-1904 was taken on 2026-10-04 by the skill evaluation
+  strategy (PR #698, ✅), and the reporter was told on the thread to claim
+  1904 for the Wyckoff-class enumeration. Checked against the tree at
+  7d9be3cb: `docs/wp/1904-the-skill-evaluation-strategy.md` exists, no
+  `crystallography/site_classes.py` exists, and no open PR claims it. The
+  module takes the next free number when it is cut, and the thread is
+  corrected in the same triage.
+
+- 2026-10-31, from the issue triage (issue #562): the reporter proposes
+  (2026-10-30) making March-Dollase r a parameter of the solve cost.
+  `SolveCost` folds each reflection's preferred-orientation factor into Ω at
+  extraction. So the cost is a function of |F|² at the extraction's texture
+  only. The reporter ran a body search outside the package on a strongly
+  textured molecular pattern. It reached the structure's basin only once r was
+  a search coordinate. The proposal evaluates the cost and ∂/∂r at a stated r
+  and axis, reusing `march_term`. It would be verified against Rietveld-mode
+  `evaluate`, with a wrong-factor arm. Whether a search moves r is left to the
+  engine. The reporter asks where it sits: in `SolveCost`, or as a factor the
+  engine applies to |F|². Checked against the tree at d87c8cc91:
+  `solve/cost.py`'s docstring confirms that preferred orientation is folded
+  into Ω's columns. `model/preferred_orientation.march_term` and
+  `march_term_and_dr` exist. WP-1997 lists preferred orientation (S9, #677) as
+  a non-goal, so this belongs with S9. Filed 2026-11-05 as
+  [WP-2109](2109-the-solve-cost-at-a-stated-march-dollase-r.md), in `SolveCost`.
 
 ## What the scoping decides
 

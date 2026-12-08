@@ -122,7 +122,7 @@ reflection-pair screen detects:
 dataset          pairs (``constant``)  against reference  SVD Ze
 ===============  ==================  ==================  ==========
 SRM 660c LaB6    +0.0359             +0.0367             **+0.0329**
-qarr corundum    −0.0670             −0.0650             **−0.0666**
+qarr corundum    −0.0673             −0.0650             **−0.0674**
 ===============  ==================  ==================  ==========
 
 The three see different things — the pair screen sees only harmonic pairs among
@@ -177,6 +177,7 @@ from .engines import (
     refine_with_shift,
     reflection_ceiling_ok,
     register_engine,
+    search_acceptance,
     search_line_order,
     search_volume_ceiling,
     shift_allowance_diagnostic,
@@ -657,7 +658,7 @@ def search_svd(peaks: PeakList, *, spec: SearchSpec | None = None,
     spec = spec or SearchSpec()
     q_all = peaks.q()
     tt_all = peaks.two_theta()
-    allowance, assumed = effective_shift_allowance(spec, quality)
+    allowance, assumed = effective_shift_allowance(spec, quality, peaks)
     sigma = sigma_effective(peaks.q_esd(), tt_all, peaks.wavelength, allowance)
     inten = peaks.intensity()
     tt_max = float(peaks.two_theta_max)
@@ -666,9 +667,10 @@ def search_svd(peaks: PeakList, *, spec: SearchSpec | None = None,
     if len(q_all) < 2:
         result.diagnostics.append(Diagnostic(
             level="error", code="INDEX_DATA_INSUFFICIENT",
-            message="a lattice cannot be constrained by fewer than two lines",
+            message=(f"Only {len(q_all)} usable line(s) are available, and a "
+                     "lattice needs at least two."),
             where=[f"{len(q_all)} usable lines"],
-            suggestion="run assess_peak_list before searching"))
+            suggestion="Run assess_peak_list before searching."))
         return result
 
     search_lines = search_line_order(peaks, spec)
@@ -727,9 +729,10 @@ def search_svd(peaks: PeakList, *, spec: SearchSpec | None = None,
 
     # the hand-off pool, not the reported cap — see ``SearchSpec.engine_pool``
     result.candidates = rank_candidates(raw, peaks, k_sigma=spec.k_sigma,
-                                        n_unindexed=spec.n_unindexed,
+                                        n_unindexed=search_acceptance(
+                                            peaks, search_lines, spec)[0],
                                         max_candidates=spec.engine_pool(),
-                                        q_match=sigma)
+                                        q_match=sigma, cancel=cancel)
     result.stats["candidates.raw"] = float(len(raw))
     if len(result.candidates) >= spec.engine_pool():
         for system in result.systems_searched:
@@ -891,7 +894,7 @@ def _keep(af, basis, system, centring, spec, peaks, q_all, sigma, tt_all,
     weighting, so it is never the cell reported: this re-assigns with the
     package's per-line window and re-fits on 1/σ(Q) through ``refine_candidate``,
     which is also what supplies the ``cov_af`` consensus dedup needs.  The bar
-    afterwards is ``indexes_the_search_lines`` — the same absolute budget both
+    afterwards is ``indexes_the_search_lines`` — the same acceptance rule both
     other engines are held to, so three engines' candidates mean the same thing.
 
     **``ze`` centres the matching window; it never writes the reported cell.**
@@ -957,7 +960,9 @@ def _keep(af, basis, system, centring, spec, peaks, q_all, sigma, tt_all,
         return -np.inf
     if fit.chi2_red > spec.k_sigma ** 2:
         return -np.inf
-    if not indexes_the_search_lines(line_index, search_lines, spec.n_unindexed):
+    if not indexes_the_search_lines(line_index, search_lines,
+                                    *search_acceptance(peaks, search_lines,
+                                                       spec, system)):
         return -np.inf
     fit = refine_with_shift(fit, spec, system, q_all, sigma, tt_all,
                             peaks.wavelength, line_index, assigned)

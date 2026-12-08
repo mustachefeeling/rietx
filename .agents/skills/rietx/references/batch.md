@@ -1,8 +1,11 @@
 # 9c. Many fits as one job: deciding an answer across fits
 
-Load it when a batch's fits are in hand and the task is to decide what they
-show together — ranking candidate models, differencing two populations,
-auditing an aggregate, or judging whether an answer is trustworthy at all.
+Load it before you launch a screen of candidate models, a candidates ×
+patterns grid or a pool of separate fits, because 9c.1, 9c.2 and 9c.35 decide
+how the fits are set up. Load it again when the fits are in hand and the task
+is to decide what they show together: ranking candidate models, differencing
+two populations, auditing an aggregate, or judging whether an answer is
+trustworthy at all.
 One refinement is a unit of a larger job here: candidate models screened
 against one pattern, or many patterns fitted independently rather than
 chained (§9b is the chain, whose fits share an order and a path).
@@ -85,7 +88,8 @@ candidates, sort such a fit into "not testable on this pattern", never into
 the rejects — and never let the batch walk it: before the hold existed, one
 absent phase cost 27 % of a 35-minute session, and its chain, reproduced on 13
 sub-onset patterns, took 6.7 s with cell bounds and was killed unfinished at
-13 minutes without them. *(Measured: WP-1301, and WP-1307's baseline ramp run
+13 minutes without them. A candidate the data sees only through a walked cell
+is the other half, and 9c.35 has it. *(Measured: WP-1301, and WP-1307's baseline ramp run
 — the flat direction's share of wall.)*
 
 **9c.3 Rank candidates only on fits of the same channels, the same excluded
@@ -136,7 +140,10 @@ effect is conditional rather than graded.)*
 **9c.18 Read a code that fires on every fit as a statement about the model,
 and reduce the volume before reading it at all.** Per-pattern diagnostics do
 not scale and are not meant to: on 275 patterns `BOUND_HIT` fired **1289
-times, 4.7 per pattern**, and `BACKGROUND_ABSORPTION` **841**. A code with no
+times, 4.7 per pattern**, and `BACKGROUND_ABSORPTION` **841**.
+`rx.diagnostics_summary(results)` is that rollup in one call: each code's count
+of fits fired on, and the codes ranked by their share of the warnings
+(signatures: [`api-batch.md`](api-batch.md)). A code with no
 per-pattern variation carries no per-pattern information —
 `PHASE_UNCONSTRAINED` on a fifth phase fired **275/275** and a
 species-fallback code **36/36** — and the finding is one level up: a single
@@ -157,7 +164,7 @@ undetermined parameters, and differencing them silently is how a batch
 publishes noise: real rows read a cell edge whose **esd was an order of
 magnitude larger than the edge itself**, a microstrain esd of **78011**, and a
 phase present at **6e-5 wt %**. Screen by a minimum weight fraction and by the
-untrustworthy-value codes (`PHASE_UNCONSTRAINED`, `BOUND_HIT`) before
+untrustworthy-value codes (`PHASE_UNCONSTRAINED`, `BOUND_HIT`, `FLOOR_HIT`) before
 differencing anything, then say so with the result — a median screened to
 patterns above 1 wt % that did not declare its screen could not be reproduced
 from the saved rows by a later audit, which is a defect in the record even
@@ -325,8 +332,8 @@ terms to match one Gaussian's three.)*
 **9c.33 Never multiply a quoted esd by `esd_inflation` — the esds already carry
 it.** `Statistics.esd_inflation` is the Bérar-Lelann serial-correlation factor,
 and the fit-side and report-side docstrings both say the reported esds *have
-already been multiplied by it*; you divide it out to recover raw χ²·(JᵀJ)⁻¹
-esds. It does not reach 1 on a perfect fit — perfectly white residuals land at
+already been multiplied by it*; each row's `stderr_uncorrected` is the raw
+χ²·(JᵀJ)⁻¹ esd. It does not reach 1 on a perfect fit — perfectly white residuals land at
 ≈1.13 (≈1.51 before 1.6) — so it is not a measurement of serial-correlation
 damage, and a batch acceptance bar set near 2 fires on sound fits. Read a
 large value as evidence about the *model*, i.e. unmodelled profile detail whose
@@ -337,3 +344,35 @@ against the 2-4 band the docstring then gave for lab data and the ≈1.51
 white-residual expectation the package then verified in its own tests; three independent readings of that number
 in one session inverted its direction, one while quoting the docstring that
 states it.)*
+
+**9c.34 Keep the best stage by reading the stage records, never the event log.**
+Each `StageResult` carries its own `rwp` and `termination`, so a batch driver
+keeping the best stage of a fit picks from `result.stages` alone. Compare `rwp`
+only between stages that fit the same range and mode, and read a stage whose
+`status` is `max_iter` as unfinished whatever its `rwp` says. A `converged`
+stage whose `termination` is `slow_descent` stopped while still falling
+slowly (`STAGE_SLOW_DESCENT`). *(Hypothesis: the fields are new in WP-1334,
+and no batch has used them yet.)*
+
+**9c.35 Read each candidate's cell against its template before ranking it:
+a candidate that lowers Rwp from a walked cell, or from one resting on its
+bound, is not identified.** 9c.2 is the candidate the data cannot see. This is
+the other half: a candidate the data sees only through a moved cell. The moved
+cell lets it take a present phase's peaks. On the CPD round-robin zincite pattern, absent
+fluorite with its cell free shrank that cell by 10.8 %, under `CELL_RUNAWAY`'s
+15 %, so no code named it. It lowered Rwp from 10.60 % to 10.23 % and took
+14 ± 12 wt %. Bounded at ±1 %, the cell sat on its bound (`BOUND_HIT`), Rwp
+fell to 10.07 % and fluorite took 66 ± 24 wt %, so a bound alone does not end
+the imitation. In one in-situ screen of 204 cold fits, an absent candidate's
+cell more than doubled along one axis in the first Le Bail stage and kept a
+nonzero scale to the end. In the same session a minority candidate lowered χ²
+while its cell left its template, and the chain's two directions disagreed on
+that cell by 18σ. The protocol that agent ended with raised no
+`SEQUENTIAL_PATH_DEPENDENT`: each candidate's cell bounded near its template,
+and each candidate tested as a fit with its cell held at the template against
+a fit without it. *(Measured: WP-1464, 12 CPD round-robin candidate pairs
+fitted free and at ±1 %, and in-situ series 1's second agent session with this
+WP's replay of its 204 jobs. Hypothesis: the bound's width. That session used
+±1 % and then ±0.3 % for candidates whose cells differ by little, and a bound
+tighter than the smallest metric difference between candidates is the general
+form, undecided.)*

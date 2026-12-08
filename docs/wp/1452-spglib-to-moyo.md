@@ -3,7 +3,7 @@
 Milestone: unscheduled · Status: ⬜
 Track: The repo's own process
 Depends on: 1327, 1418, 1419 (the v1.6 magnetic PRs carry most of the call sites)
-Priority: P3 2026-09-23 — spglib misidentifies three of 1651 magnetic groups in silence, on a path few fits run (P2); down a rung, since it waits on the magnetic PRs
+Priority: P3 2026-11-03 — Yue set the direction (moyopy for everything, at some point) with no date; the round-trip failure that first motivated it is fixed upstream (spglib 2.8.0, now the floor)
 
 ## Goal
 
@@ -12,6 +12,16 @@ magnetic group round-trips, and every place the two libraries give
 different answers is either matched or shown to be the right one.
 
 ## Context
+
+**Direction, ruled by Yue 2026-11-03** (in chat): rietx moves from spglib to
+moyopy "for everything at some point". moyopy is the Python binding of moyo,
+spglib's Rust successor (`spglib/moyo` on GitHub, MIT OR Apache-2.0). The
+reason is one symmetry dependency with a maintained Python API that exposes
+Wyckoff data. spglib's Python API (2.7) does not expose it, so rietx rebuilds
+or ports what it needs. WP-2085 needs the first printed coordinates of each
+Wyckoff position. It waits for this migration and reads them from moyopy's
+`WyckoffPosition.coordinates` (ruled by Yue 2026-11-03). No milestone is
+set. The first task is an inventory only.
 
 Issue #426 (2026-09-23) and the maintainer's reply on its thread the same
 day, which took the timing decision: **one migration, after the v1.6
@@ -87,6 +97,40 @@ spglib convention, as PRs against the migration branch once it exists.
 
 ### Inherited
 
+- **2026-10-16, from the issue triage (#426): the spglib call-site count is
+  now 15 in 8 files, not 14 in 7.**
+  `crystallography/representation/distortion.py:546` (PR #950, merged
+  2026-10-15, WP-1419 chunk C1) calls `spglib.get_symmetry_dataset` to name
+  each mode component's isotropy subgroup (`_probe_group`, symprec
+  `_PROBE_SYMPREC`), catching `SPGLIB_REFUSALS`. It is a nuclear
+  identification call, so it belongs in the port's step 2, and its
+  `data.international` / `data.number` / `len(data.rotations)` reads are what
+  moyo's `MoyoDataset` must reproduce. WP-1419's later chunks may add more;
+  recount before the port. `pyproject.toml:56` still reads `spglib>=2.8`.
+  Nothing else on #426 moved since the 2026-10-11 reply. Checked at
+  origin/main 138d55dc with `git grep -E 'spglib\.[a-z_]+\('` over `src`
+  (magcif 1, magnetic/operators 7, magnetic/supercell 1,
+  representation/distortion 1, superspace/generation 1, superspace/operators
+  1, wyckoff 1, indexing/reduce 2).
+
+- **2026-10-10, from the fix for main's red CI: spglib 2.8.0 fixed the
+  round trip, and rietx now requires it.** 2.8.0 (PyPI 2026-10-10) corrects
+  the time-reversal flags of UNI 282-284. All 1651 groups now round-trip, and
+  every type IV group's unprimed part is its family. Main's fast tier went red
+  on every leg the day it shipped, because five tests pinned the defect. The
+  fix raised the floor to `spglib>=2.8` and deleted `UNI_NOT_IDENTIFIABLE`. The
+  unnamed path is now tested on `not_a_group()` in
+  `tests/test_magnetic_operators.py`. **The 29-row sweep was the same
+  defect**, and not the quarter-translation setting effect its comments
+  claimed. On 2.7.0 an 8-operation subgroup in every row went unnamed. On
+  2.8.0 all are named, some outside the 282-284 family (UNI 133, 275).
+  `_identify_in_a_reduced_cell` may now be dead weight; that is not measured.
+  **A crash for this WP's error handling:** spglib segfaults (exit 139, 2.7.0
+  and 2.8.0 alike) on UNI 283's operators with the time-reversal flag of
+  index 3 flipped. `identification` passes any list through, so a malformed
+  list from a magCIF can kill the process. The "Why moyo" paragraph's first
+  reason is now gone.
+
 - **2026-10-02, from the issue triage (issue #426): the reporter holds no ITA
   Vol. A either, and one letter-rule data point.** Their reply of 2026-09-30
   (after the maintainer's) says the check of the printed Fd-3m tables has to
@@ -127,6 +171,31 @@ spglib convention, as PRs against the migration branch once it exists.
   wait on the magnetic PRs, so whichever goes second rebases onto the
   first. WP-1419's Inherited carries #418.
 
+- **2026-10-11, from the issue triage (#426): the reporter's 2026-09-29
+  measurements, moyopy 0.21.0 against spglib 2.7.0, are not carried here.**
+  - Call sites: on this tree 14 `spglib.get_*` calls in 7 files, against this
+    file's "ten in three". `superspace/generation.py:916` and
+    `superspace/operators.py:962` (PR #682) are new.
+  - Trap: a rotation with determinant other than ±1 makes moyo raise
+    `pyo3_runtime.PanicException`, a `BaseException`, which `except ValueError`
+    and `supercell.py`'s `except Exception` both miss. The guard belongs in the
+    nuclear-identification step. `time_reversals` must be `bool`, and
+    mismatched list lengths pass silently.
+  - Hall numbering agrees for all 530 settings, and the 1651 magnetic types
+    agree.
+  - Doubled cells: of 4953 lists, 4910 agree, 35 are named by moyo where
+    spglib refuses, and 8 are named differently (UNI 1561-1568 doubled along
+    b, not adjudicated).
+  - moyo is stricter on 14 of 400 noisy cells at symprec 1e-3.
+  - 295 tests call spglib; 31 diverge when their calls are replayed through
+    moyo. `test_wyckoff.py`'s `Fd-3m (0,0,0) 8a` becomes `b`.
+  - Suggested order: primitive-reduction helper, nuclear identification,
+    Wyckoff and reduction, magnetic identification, settings, the dependency.
+
+  Checked against the tree at 7d9be3cb: the call count above. spglib 2.8.0 is
+  the floor since PR #861, so the 282-284 failure this file's "Why moyo"
+  cites is gone, as the 2026-10-10 entry notes.
+
 ## Non-goals
 
 - The spglib error-mode move (moot; see Context).
@@ -136,6 +205,14 @@ spglib convention, as PRs against the migration branch once it exists.
 
 ## Tasks
 
+- [ ] Inventory only, no migration: list every spglib call site in `src/`
+      (`subgroups._spglib_letters` and `_hall_table` among them) and every
+      place that would gain from moyopy, such as code that rebuilds or ports
+      Wyckoff data spglib's Python API does not expose (WP-2085's S1 waits
+      on this for moyopy's Wyckoff coordinates). Record the list here as
+      the port's checklist. A first count at origin/main `85d2ab514`: 23
+      `spglib.<fn>(` calls in 10 files (`git grep -E 'spglib\.[a-z_]+\('
+      -- src`), against 15 in 8 on 2026-10-16.
 - [ ] Settle difference 1 against the Stokes & Campbell BNS tables, and
       record which library matches and what rietx does with the other.
 - [ ] Primitive reduction before identification (take the reporter's helper
@@ -168,6 +245,21 @@ spglib convention, as PRs against the migration branch once it exists.
 - Issue #426 and the maintainer's reply of 2026-09-23.
 
 ## Handover log
+
+- **2026-11-03** — Yue's direction ruling folded in (Context's first
+  paragraph, the Priority line and a new first task, the inventory). The
+  brief asked for a new WP. This one already owns the migration, so the
+  ruling went here instead. WP-2085 then planned to port spglib's
+  `coordinates_first` as a stop-gap. A later ruling the same day dropped
+  the port, and WP-2085 now depends on this WP. Next: the inventory.
+
+- **2026-10-10** (reconstructed post hoc) — A session fixing main's red CI
+  landed `b0d5c521` under this WP's prefix (PR #861, merged as `f52167e9`).
+  It raised the floor to `spglib>=2.8`, deleted `UNI_NOT_IDENTIFIABLE` and
+  repinned five fast tests that had asserted the 2.7.0 defect. It also
+  rewrote the Priority line. The details are under `### Inherited`
+  (2026-10-10). No task is ticked, because the commit did none of the
+  migration. *Next:* task 1, unchanged.
 
 - **2026-09-23** — created, from the 2026-09-23 issue triage (issue #426).
   Checked against the tree at `644dff84`: ten `spglib.` calls in three files,

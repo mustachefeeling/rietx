@@ -51,6 +51,8 @@ tests/data/README.md):
 * Dispersion declined explicitly (WP-1001 made it the default): at 0.4137 Å
   every species here is far above its K edge, but "nearly inert" is a
   measurement and not a licence to leave the setting implicit.
+* The Gaussian triple ``u, v, w`` is **held** at the start values, a
+  departure from the .inp taken in WP-1930; ``PLAN_SHARED`` says why.
 
 **What this test is really about is the broadening parameterisation**, and the
 headline is that the *lowest* Rwp is the *worst* answer.  See
@@ -61,6 +63,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import rietx as rx
@@ -160,12 +163,14 @@ def _inputs():
 #: that a future change to ``INTERMEDIATE_FTOL_DEFAULT`` shows up here as a
 #: decision rather than as a silent shift in the numbers above.
 INTERMEDIATE_FTOL = None   # i.e. plan.intermediate_ftol left at the shipped default
+#: and the shipped closing-stage setting, for the same reason:
+#: ``plan.closing_window_tol`` is left at its default, ``None`` since WP-2222
+#: (1e-3 under WP-2002).
 
 _BASE = [
     rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
     rx.Stage("displacement", ["instrument.geometry.sample_displacement"]),
     rx.Stage("cell_cbn", ["phases.1.cell.*"]),
-    rx.Stage("profile_w", ["instrument.profile.w"]),
 ]
 _TAIL = [
     rx.Stage("coordinates", ["phases.*.atoms.*.dof.*"]),
@@ -204,29 +209,48 @@ _TAIL = [
 #: LaB6 value.  That says the certificate's 0.7 µm is inconsistent with this
 #: instrument's resolution *as this profile parameterises it*, which points at
 #: the PVII/FPA gap below rather than at a different held number.
+#:
+#: **The Gaussian triple is held** (WP-1930, issue #832).  With ``u, v, w``
+#: free, this histogram had two minima and rounding chose between them: a
+#: 3e-14 relative change to ``w``'s start moved χ²_red from 9.69 to 12.48, with
+#: ``instrument.profile.y`` left on its softplus floor, and Linux and macOS
+#: reported one each.  WP-1930's floor seed gave one
+#: minimum, χ²_red 9.84, but there Γ_G² < 0 at 98-100 % of points, so the data
+#: cannot determine ``u, v, w`` and their esds come back absent or at ρ = ±1.
+#: Held at 11-BM's sharp start (Γ_G² = ``w`` = 2e-5 deg²), the fit reaches
+#: χ²_red 10.1518 on both platforms to 1e-12, with every esd finite and no
+#: resolution or correlation diagnostic.
 PLAN_SHARED = rx.RefinementPlan(stages=[
     *_BASE,
-    rx.Stage("profile", ["instrument.profile.u", "instrument.profile.v",
-                         "instrument.profile.x", "instrument.profile.y"]),
+    rx.Stage("profile", ["instrument.profile.x", "instrument.profile.y"]),
     *_TAIL,
 ])
 
-#: The same fit with the phases' Lorentzian terms freed *as well*.  Kept as a
-#: fixture rather than deleted because it is the control for the finding below.
+#: The same fit with the phases' Lorentzian terms freed *as well*: X and Y
+#: each have a twin in both phases, so until WP-2002 the fit had two exactly
+#: flat directions and the tests below asserted that they were flagged.  Since
+#: the width twin hold the stage holds X and Y instead, and the tests assert
+#: that, on the one real two-phase family the hold has.
 PLAN_DEGENERATE = rx.RefinementPlan(stages=[
     *_BASE,
-    rx.Stage("profile", ["instrument.profile.u", "instrument.profile.v",
-                         "instrument.profile.x", "instrument.profile.y"]),
+    rx.Stage("profile", ["instrument.profile.x", "instrument.profile.y"]),
     rx.Stage("size_strain", ["phases.*.lor_size", "phases.*.lor_strain"]),
     *_TAIL,
 ])
 
 
-def _fit(plan):
+def _fit(plan, w_factor=1.0):
     data = rx.read_pattern(PATTERN)
     structure, ins = _inputs()
+    ins.profile.w.value *= w_factor
     ref = rx.Refinement(structure, ins, history=False)
     return ref.fit(data, plan=plan, two_theta_limits=LIMITS)
+
+
+#: The two codes a flat direction is reported under: ``HIGH_CORRELATION``
+#: when its eigenvalue is kept and inverted, ``COVARIANCE_DIRECTION_DISCARDED``
+#: when it falls under ``statistics.PINV_RCOND`` (WP-1930).
+FLAT_CODES = ("HIGH_CORRELATION", "COVARIANCE_DIRECTION_DISCARDED")
 
 
 @pytest.fixture(scope="module")
@@ -281,7 +305,7 @@ def test_the_file_esds_are_used_rather_than_poisson():
 
 # ------------------------------------------------------- measured answers ---
 def test_the_qpa_agrees_with_topas_within_its_own_esd(shared):
-    """Cross-code QPA — there is no weighing, so TOPAS is the only referent.
+    """Cross-code QPA — there is no weighing, so TOPAS is the only reference value.
 
     The bar is **this fit's own esd**, and the comparison is against TOPAS's
     two-model interval rather than a single number, because that interval is
@@ -326,8 +350,12 @@ def test_the_lowest_rwp_is_the_worst_answer(shared, degenerate):
 
     Lorentzian FWHMs **add** (CLAUDE.md § Conventions), so instrument ``X,Y``
     and per-phase ``lor_size``/``lor_strain`` are one quantity split three
-    ways.  Measured here: ρ = −1.000 between ``phases.0.lor_strain`` and
-    ``instrument.profile.y``, and +1.000 between the two phases' strains.
+    ways.  Measured before WP-2002: ρ = −1.000 between ``phases.0.lor_strain``
+    and ``instrument.profile.y``, and +1.000 between the two phases' strains.
+    Since then the width twin hold holds X and Y, which removes those two
+    flat directions and not the finding: what is left free is each phase's
+    width relative to the other's, and that alone still lowers Rwp (0.1377
+    against 0.1686) and moves LaB6 to 16.78(19) wt %.
 
     The consequence is the point.  The degenerate fit reaches a **lower Rwp**
     — the extra freedom lets the profile take intensity that belongs to the
@@ -350,83 +378,110 @@ def test_the_lowest_rwp_is_the_worst_answer(shared, degenerate):
 
 
 def test_the_correlation_diagnostic_separates_the_two(shared, degenerate):
-    """And it separates them *without* being told which is which.
+    """Silent on the identifiable fit, and on the degenerate one since WP-2002.
 
-    ``HIGH_CORRELATION`` is silent about **the broadening split** on the
-    identifiable fit and fires on the degenerate one at ρ → 1.  A user who
-    never compared the two would still be told which numbers are not
-    quotable, which is the whole purpose of the diagnostic channel.
+    Until WP-2002 the degenerate fit's half of this test was the finding: the
+    broadening split spans two exactly flat directions, and either
+    ``HIGH_CORRELATION`` or ``COVARIANCE_DIRECTION_DISCARDED`` had to say so,
+    rounding deciding which.  The width twin hold now holds X and Y for the
+    stage, so the half asserts the hold's record and that nothing left free is
+    flat.  Measured on the merged tree (macOS arm64): LaB6's widths end on
+    their 0 floor (``FLOOR_HIT``), cBN's ``lor_strain`` is 0.0354(35), and every
+    width carries a finite esd; the identifiable fit is unchanged.
 
-    **The bar is the phase broadening terms, not an empty list, and the
-    reason is measured.**  This assertion read ``corr(shared) == []`` until
-    the bounds fix of issue #204, when it began failing on
-    ``instrument.profile.u ~ instrument.profile.v``.  That is not a
-    degeneracy the fix introduced.  The Gaussian triple ``u, v, w`` is
-    flat in *both* builds — this plan frees all three on an instrument whose
-    ``w`` starts at 2e-5, and the pair sat at **ρ = −0.9793 before the fix
-    against a 0.98 guard, i.e. 0.0007 under the bar**, with ρ(v, w) = −0.947
-    and ρ(u, w) = +0.882 beside it.  Bounding ``biso`` reparameterises the
-    solve, which moved the landing point along that already-flat direction to
-    ρ(u, v) = −0.9918 and ρ(v, w) = −0.9822 — at an Rwp 0.026 pp *better*
-    (0.164550 against 0.164806) and a QPA 0.03 pp closer to TOPAS.  So the
-    old assertion was passing on 7e-4 of margin over a flat direction, which
-    is a coin flip across platforms and BLAS builds rather than a property of
-    the model.  Neither ρ is the truer number: they are two stopping points on
-    one flat valley, and only one of them is the one a user gets.
+    **Silence is the bar again since WP-1930.**  Until then this plan freed
+    the Gaussian triple ``u, v, w``, which is flat on this histogram, and the
+    assertion was a separation: ρ(u, v) sat at −0.9793 against a 0.98 guard
+    before the bounds fix of issue #204 and at −0.9918 after it, two stopping
+    points in one flat valley.  TRF scales each direction by its distance to
+    the bound the gradient points at (``CL_scaling_vector``, scipy
+    ``optimize/_lsq/common.py``), so bounding ``biso`` moved the walk, and
+    unbounding it again (#700) moved it once more.  The same valley let
+    rounding choose between two minima (issue #832).  Holding the triple, the
+    protocol change this docstring once declined to smuggle into a bounds fix,
+    is now the protocol, and nothing on the shared fit is flagged.
 
-    **And "no bound is reached, so the optimum cannot move" is false here**,
-    which is the natural objection to the paragraph above.  ``run_least_squares``
-    passes ``bounds=(lo, hi)`` to scipy unconditionally, and TRF scales each
-    direction by the distance to the bound the *gradient points at* — ``ub - x``
-    where ``g < 0``, ``x - lb`` where ``g > 0``, and 1 only where that bound is
-    infinite (``CL_scaling_vector``, scipy ``optimize/_lsq/common.py``).  So a
-    ``biso`` at 0.44 under (0, 25) goes from a step scale of 1 to one of 0.44
-    where the gradient pushes it down and 24.56 where it pushes it up, the
-    trust region is shaped differently in those directions, and the walk stops
-    elsewhere in the same valley — with nothing at a bound at any point.  Not
-    an algorithm switch either: ``u`` and ``v`` carry finite declared bounds
-    already, so this fit was in ``trf_bounds`` both before and after.
-
-    Asserting on the phase terms keeps what this suite is *for* — the
-    Lorentzian split of ``lor_size``/``lor_strain`` against instrument
-    ``X, Y``, which is why ``PLAN_SHARED`` exists and is the thing
-    ``PLAN_DEGENERATE`` controls for.  Making the Gaussian triple
-    identifiable too would mean holding ``w`` (or ``u``), and that moves every
-    number this suite measures against TOPAS — a protocol change, deliberately
-    not smuggled in with a bounds fix.
     """
-    def corr(result):
-        return [d for d in result.diagnostics if d.code == "HIGH_CORRELATION"]
+    def flat(result):
+        return [d for d in result.diagnostics if d.code in FLAT_CODES]
 
     # ``where`` rather than ``message``: the paths are a structured field and
-    # the message is prose that may be reworded.
-    finding = ("phases.0.lor_size", "phases.0.lor_strain",
-               "phases.1.lor_size", "phases.1.lor_strain",
-               "instrument.profile.y")
-    split = [d for d in corr(shared)
-             if any(p in finding for p in (d.where or []))]
-    assert split == [], (
-        "the identifiable plan's broadening split is no longer identifiable: "
-        f"{[(d.where, d.message) for d in split]}")
+    # the message is prose that may be reworded.  Both codes on both halves:
+    # a separation read with one code on one side and two on the other is
+    # not a separation.
+    assert flat(shared) == [], (
+        "a flat-direction finding on the identifiable fit: "
+        f"{[(d.code, d.where, d.message) for d in flat(shared)]}")
 
-    # Asserted as a separation, not as silence.  The Gaussian Caglioti triple
-    # is flat in both builds and the 0.98 guard sits *inside* ρ(u, v)'s range
-    # on this histogram, so whether it is flagged is a property of where the
-    # walk stopped.  What must stay true is that nothing *else* is flagged:
-    # a new degeneracy anywhere outside that triple fails here.
-    caglioti = {"instrument.profile.u", "instrument.profile.v",
-                "instrument.profile.w"}
-    stragglers = [d for d in corr(shared)
-                  if not set(d.where or []) <= caglioti]
-    assert stragglers == [], (
-        "HIGH_CORRELATION on the identifiable fit outside the Gaussian "
-        f"Caglioti triple: {[(d.where, d.message) for d in stragglers]}")
+    # the degenerate plan is no longer degenerate: the width twin hold takes X
+    # and Y (WP-2002), so its half is now the hold's record, and nothing left
+    # free is flat
+    _assert_twins_held(degenerate)
+    assert flat(degenerate) == [], (
+        "a flat-direction finding after the twin hold: "
+        f"{[(d.code, d.where) for d in flat(degenerate)]}")
 
-    flagged = corr(degenerate)
-    assert flagged, "the degenerate fit raised no HIGH_CORRELATION at all"
-    assert any(set(d.where or []) & set(finding) for d in flagged), (
-        "the degenerate fit's broadening split is not flagged: "
-        f"{[(d.where, d.message) for d in flagged]}")
+
+def _assert_twins_held(result):
+    """X and Y held against both phases' twins from ``size_strain`` on."""
+    names = [s.name for s in result.stages]
+    for stage in result.stages[names.index("size_strain"):]:
+        assert stage.width_twins_held == {
+            "instrument.profile.x": ["phases.0.lor_size", "phases.1.lor_size"],
+            "instrument.profile.y": ["phases.0.lor_strain", "phases.1.lor_strain"],
+        }, stage.name
+
+
+#: Relative nudges to ``w``'s start, (1 + k·1e-14).  On macOS arm64, k = 1
+#: and 7 reproduced the Linux nightly's silence before WP-1930's covariance
+#: fix, and k = 0 is the start where both flat directions now fall under the
+#: cut.
+FLAT_NUDGES = (0, 1, 7)
+
+
+@pytest.mark.parametrize("k", FLAT_NUDGES)
+def test_the_twin_hold_leaves_no_flat_width_whatever_rounding_does(k, request):
+    """The degenerate plan's six Lorentzian widths once spanned two exactly
+    flat directions, and rounding decided whether anyone was told: such a
+    direction reaches the covariance at a rounding-level eigenvalue of either
+    sign (1e-16 to 4e-15 of the largest against ``statistics.PINV_RCOND``),
+    and before WP-1930 a kept negative one returned an esd of exactly 0.
+    Since WP-2002 the width twin hold holds X and Y, so at every nudge the
+    hold is recorded, no specimen width is flat, and each has a finite,
+    nonzero esd.  The nudges stay because they are where rounding used to
+    decide.
+
+    The record before the hold:
+    Measured on macOS arm64 over k in {0, ±1, ±3, ±7, ±20, 50}, with WP-1953's
+    #923 merged: HIGH_CORRELATION fired in all ten, and at nine the widths'
+    esds ran 8.9-3420.  At k = 0 both flat directions fell under the cut, the
+    esds read 5e-5 to 3e-3, and COVARIANCE_DIRECTION_DISCARDED named all six
+    widths.  Linux x86-64 (Intel Xeon, ``[dev]``) passes all three nudges.
+    """
+    if not PATTERN.exists():
+        pytest.skip("11-BM LaB6+cBN dataset not present")
+    # k = 0 is the module fixture's own fit (w × 1.0 is exact), so reuse it
+    result = (request.getfixturevalue("degenerate") if k == 0
+              else _fit(PLAN_DEGENERATE, 1.0 + k * 1e-14))
+
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    result.plot(path=str(out / f"lab6_cbn_degenerate_nudge{k}.png"))
+    import matplotlib.pyplot as plt
+    plt.close("all")
+
+    _assert_twins_held(result)
+    widths = ("phases.0.lor_size", "phases.0.lor_strain",
+              "phases.1.lor_size", "phases.1.lor_strain")
+    named = set()
+    for d in result.diagnostics:
+        if d.code in FLAT_CODES:
+            named |= set(d.where or [])
+    assert not named & set(widths), (
+        f"k = {k}: widths still flat after the twin hold: {sorted(named & set(widths))}")
+    esds = {p: result.parameter(p).stderr for p in widths}
+    bad = [p for p, e in esds.items() if not (e is not None and 0.0 < e < np.inf)]
+    assert not bad, f"k = {k}: widths without a finite, nonzero esd: {bad} ({esds})"
 
 
 def test_rwp_is_worse_than_topas_and_the_reason_is_the_peak_shape(shared):
@@ -435,8 +490,8 @@ def test_rwp_is_worse_than_topas_and_the_reason_is_the_peak_shape(shared):
     TOPAS fitted ``PVII_Peak_Type`` with six free shape parameters; rietx
     offers TCHZ pseudo-Voigt and a true Voigt.  On this instrument that costs
     roughly a factor two in Rwp, and the misfit is concentrated at the peak
-    **tops** (84.5 % of χ² in the 9 % of channels that are more than half
-    Bragg, mean Δ/σ = +0.49) rather than in the background or the flanks —
+    **tops** (88 % of χ² in the 11 % of channels that are more than half
+    Bragg, mean Δ/σ = +1.10, on 1.9.0 and on 1.10.0) rather than in the background or the flanks —
     a shape deficit, not a scale or background one.
 
     The band is deliberately loose and one-sided.  It exists to catch a
@@ -445,3 +500,43 @@ def test_rwp_is_worse_than_topas_and_the_reason_is_the_peak_shape(shared):
     move once the broadening is identifiable.
     """
     assert TOPAS["rwp"] < shared.statistics.rwp < 4.0 * TOPAS["rwp"]
+
+
+#: The shared fit's Rwp, measured on macOS arm64 and Linux x86-64 (issue #832,
+#: 2026-10-08) and again here (WP-1930): 0.168656, χ²_red 10.15182, the two
+#: platforms agreeing to 1e-12 relative.  WP-2002's closing stage moved it to
+#: 0.168625, χ²_red 10.14803 (macOS arm64), inside the band below.
+SHARED_RWP = 0.168656
+
+
+def test_the_shared_fit_reaches_one_minimum_on_every_platform(shared):
+    """Issue #832: the same tree reached Rwp 0.18696 on Linux and 0.16478 on
+    macOS, and every assertion above passed at both.
+
+    The band is the reporter's, 2 % about the measured value: it fails at
+    either old minimum (11 % high and 2.3 % low) while leaving the
+    cross-platform spread, 1e-12, a margin of ten orders.  WP-1930 made the
+    minimum single by starting ``instrument.profile.y`` off its softplus
+    floor.  WP-1938 refines it in deg, where its column at 0 is the physical
+    one, so the ``profile`` stage seeds nothing and ``y`` leaves 0 on its own
+    (0.0369 at Rwp 0.168656 on 1.9.0, and 0.0368 at 0.168625 on 1.10.0, macOS
+    arm64, ``[dev]``).
+    """
+    assert shared.statistics.rwp == pytest.approx(SHARED_RWP, rel=0.02)
+    profile = next(s for s in shared.stages if s.name == "profile")
+    assert profile.seeded == {}
+    assert shared.parameter("instrument.profile.y").value > 0.0
+
+
+def test_the_fits_render(shared, degenerate):
+    """obs/calc/diff panels for looking at (tests/CLAUDE.md): Rwp hides a
+    locally bad fit, and here the *higher* Rwp is the right answer."""
+    import matplotlib.pyplot as plt
+
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    for name, result in (("shared", shared), ("degenerate", degenerate)):
+        result.plot(path=str(out / f"lab6_cbn_{name}.png"))
+        result.plot(path=str(out / f"lab6_cbn_{name}_zoom.png"),
+                    two_theta_limits=(5.1, 12.0))
+    plt.close("all")

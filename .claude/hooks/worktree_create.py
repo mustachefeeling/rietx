@@ -39,6 +39,12 @@ narrower accident is blocked while the broader one is waved through.
 A refusal names the release verb, because a refusal with no way past it is a
 trap: a session parked idle in a tree it has finished with would block the next
 one for ever.
+
+**A WP a live ghostshift claim holds is refused too** (WP-2077).  A ghostshift
+runner works in an ``agent-<id>`` tree, but its process is the shift lead's, in
+the main checkout, so the process scan finds nobody there.  The shift's own
+claim, a ref on origin, is the observable fact instead; ``wp_claim.ghost_refusal``
+fetches it, refuses only on a claim known live, and names how it frees.
 """
 
 from __future__ import annotations
@@ -55,11 +61,11 @@ if _HOOKS not in sys.path:  # loose script here must not shadow a stdlib module
 import session_start  # noqa: E402  (sibling hooks, not a package)
 import wp_claim  # noqa: E402
 
-VENV = 'uv venv --python 3.12 && uv pip install --python .venv/bin/python -e ".[dev]"'
+VENV = session_start.VENV_FIX  # names the architecture on an arm64 Mac (python_request)
 
 
 def sh(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
     if check and proc.returncode != 0:
         raise RuntimeError(f"{' '.join(args)}: {proc.stderr.strip()}")
     return proc
@@ -96,7 +102,7 @@ def clash_refusal(root: Path, wp: str) -> str:
 
 
 def main() -> int:
-    payload = json.load(sys.stdin)
+    payload = json.loads(sys.stdin.buffer.read())
     root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or Path.cwd())
     name = payload.get("name")
     if not name:
@@ -109,7 +115,9 @@ def main() -> int:
     # Before the tree exists, so a refusal leaves nothing half-made.
     wp = wp_claim.wp_from_name(name)
     if wp is not None:
-        refusal = clash_refusal(root, wp)
+        # A ghostshift runner has no session in its tree, so the local scan
+        # misses it; the shift's claim on origin is the only record (WP-2077).
+        refusal = clash_refusal(root, wp) or wp_claim.ghost_refusal(root, wp)
         if refusal:
             raise RuntimeError(refusal)
 
@@ -130,7 +138,7 @@ def main() -> int:
         except OSError as exc:
             print(f"worktree {name}: claim not written ({exc})", file=sys.stderr)
 
-    venv = subprocess.run(VENV, shell=True, cwd=path, capture_output=True, text=True)
+    venv = subprocess.run(VENV, shell=True, cwd=path, capture_output=True, encoding="utf-8", errors="replace")
     if venv.returncode != 0:
         print(f"worktree {name}: venv build failed — run `{VENV}` there:\n{venv.stderr}", file=sys.stderr)
     else:

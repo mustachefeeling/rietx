@@ -53,10 +53,13 @@ from rietx.schemas.common import Parameter
 from rietx.schemas.instrument import (
     HUMP_FWHM_MIN,
     HumpComponent,
+    PeakComponent,
     RoughnessSuortti,
 )
+from rietx.schemas.peak_equation import PeakEquation
 from rietx.schemas.structure import AnisoU, StephensStrain
 from tests.api_surface import (
+    DEFERRED_CEILING,
     EXCLUDED_TYPES,
     EXCLUSIONS,
     PROVISIONAL_MODULES,
@@ -72,9 +75,17 @@ from tests.test_coordinates import make_rutile
 from tests.test_schemas import make_lab6
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MANUAL_DIR = REPO_ROOT / "docs" / "manual"
-USING_DIR = MANUAL_DIR / "using"
-PAGES = sorted(USING_DIR.rglob("*.md")) if USING_DIR.exists() else []
+#: The manual (WP-1978), every tab of it, and since WP-1986 retired the old tree
+#: in `docs/manual/` the only one.  A name it spells resolves, and a name it
+#: documents counts toward the partition.  Its Theory tab is included: a code
+#: span there is a name a reader may type, wherever the page sits.
+DOCS_TREE = REPO_ROOT / "docs" / "docs"
+PAGES = sorted(p for p in DOCS_TREE.rglob("*.md")
+               if not {"_build", "_generated"} & set(p.relative_to(DOCS_TREE).parts))
+#: The pages tabulating a closed vocabulary, read by the tests that hold each
+#: table to its `Literal`.
+PEAKS_PAGE = DOCS_TREE / "reference" / "peaks.md"
+INDEXING_PAGE = DOCS_TREE / "reference" / "indexing.md"
 
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^```\{?([\w-]+)\}?[^\n]*\n(.*?)^```", re.S | re.M)
@@ -87,13 +98,24 @@ NO_EXEC = re.compile(r"<!--\s*api-doc:\s*no-exec\s*[-—]\s*(?P<reason>[^>]+?)\s
 # Roots of a parameter dot-path (`params/vector.py`), as opposed to a dotted
 # python name.  The two look alike in a code span and are checked differently.
 PATH_ROOTS = ("phases.", "instrument.")
+# A dot-path's segments may be indices (`phases.0.cell.a`), which `DOTTED`
+# stops at: it cut that path to `phases` and so checked no indexed path (WP-1986).
+PATH_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_*]+)*")
+# The table checked against is one small model, so an index is read as 0: the
+# check is that the path names a real family, not that atom 4 exists there.
+INDEX = re.compile(r"(?<=\.)\d+(?=\.|$)")
 
 # The label the compatibility chapter defines and a provisional subsystem's own
 # chapter refers to (WP-1078).  A cross-reference rather than a second copy of
 # the promise: sphinx `-W` fails on a dangling `{ref}`, so the two halves cannot
 # drift the way two paragraphs saying the same thing would.
 PROVISIONAL_TARGET = "provisional-by-declaration"
-COMPATIBILITY_PAGE = USING_DIR / "compatibility.md"
+COMPATIBILITY_PAGE = DOCS_TREE / "reference" / "compatibility.md"
+
+
+def _where(page: Path) -> str:
+    """A page's path under `docs/`, since the new tree has an `index.md` per tab."""
+    return page.relative_to(REPO_ROOT / "docs").as_posix()
 
 
 def _pages() -> list[tuple[Path, str]]:
@@ -120,18 +142,62 @@ def _python_blocks(page: Path, text: str) -> list[tuple[str, str | None]]:
 
 
 def _included_sources(page: Path, text: str) -> list[str]:
-    """The text of every `{literalinclude}`d file.
+    """The text every `{literalinclude}` shows: the file, or the slice its options cut.
 
     The walkthroughs are `examples/` scripts shown verbatim (WP-1067: one
     authority, and it is `examples/`), so what a script spells is what a
     reader of the chapter sees.
     """
     sources = []
-    for target in LITERALINCLUDE.findall(text):
+    for match in LITERALINCLUDE.finditer(text):
+        target = match.group(1)
         path = (page.parent / target).resolve()
-        assert path.exists(), f"{page.name}: literalinclude target does not exist: {target}"
-        sources.append(path.read_text(encoding="utf-8"))
+        assert path.exists(), f"{_where(page)}: literalinclude target does not exist: {target}"
+        sources.append(_included_slice(path.read_text(encoding="utf-8"),
+                                       text[match.end():], page, target))
     return sources
+
+
+def _included_slice(source: str, after: str, page: Path, target: str) -> str:
+    """The lines of ``source`` the directive's options show, as Sphinx cuts them.
+
+    A reader sees the slice, so a name elsewhere in the file is not one the
+    page wrote.  Sphinx keeps or drops a marker's whole line
+    (`LiteralIncludeReader.start_filter`/`end_filter`), so the cut is by line:
+    `start-at` wins over `start-after`, `end-at` over `end-before`, and
+    `end-before` never matches the slice's first line.  An option that slices
+    some other way is refused, since reading it as the whole file would credit
+    the page with names it does not show.
+    """
+    options = dict(re.findall(r"^:([a-z-]+):[ \t]*(.*)$",
+                              after.split("```", 1)[0], re.M))
+    unread = sorted({"lines", "pyobject", "start-line", "end-line"} & options.keys())
+    assert not unread, (f"{_where(page)}: {target} slices by :{unread[0]}:, "
+                        "which this guard does not read")
+
+    def marker(key: str) -> str:
+        value = options[key]
+        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]  # MyST reads an option as YAML, quotes and all
+        return value
+
+    def line_of(lines: list[str], key: str, skip_first: bool = False) -> int:
+        text = marker(key)
+        at = next((i for i, line in enumerate(lines)
+                   if text in line and not (skip_first and i == 0)), None)
+        assert at is not None, f"{_where(page)}: {target} has no :{key}: {text!r}"
+        return at
+
+    lines = source.splitlines(keepends=True)
+    if "start-at" in options:
+        lines = lines[line_of(lines, "start-at"):]
+    elif "start-after" in options:
+        lines = lines[line_of(lines, "start-after") + 1:]
+    if "end-at" in options:
+        lines = lines[:line_of(lines, "end-at") + 1]
+    elif "end-before" in options:
+        lines = lines[:line_of(lines, "end-before", skip_first=True)]
+    return "".join(lines)
 
 
 def _code_text(page: Path, text: str) -> str:
@@ -219,8 +285,19 @@ def _fully_declared() -> tuple[object, object]:
                           fwhm=Parameter(value=6.0,
                                          min=HUMP_FWHM_MIN,
                                          transform="softplus"))
+    # paths are compared with every index read as 0, so the second member's
+    # `extra_components.1.center` answers for a page's `.0.center`
+    line = PeakComponent(center=Parameter(value=44.6, min=44.4, max=44.9, unit="deg"))
+    # a peak equation's coefficients are named by the user, so the pages name
+    # these two (WP-2107)
+    structure.phases[0].peak_equations = [PeakEquation(
+        target="lor_fwhm", expression="w*tan(theta)",
+        coefficients={"w": Parameter(value=0.01)})]
+    shift = PeakEquation(target="shift", expression="sq*(two_theta - 60)^2",
+                         coefficients={"sq": Parameter(value=0.0)})
     return structure, instrument.model_copy(
-        update={"geometry": geometry, "extra_components": [peak]})
+        update={"geometry": geometry, "extra_components": [peak, line],
+                "peak_equations": [shift]})
 
 
 def _magnetic() -> tuple[object, object]:
@@ -246,17 +323,37 @@ def _magnetic() -> tuple[object, object]:
         Instrument.constant_wavelength_neutron(2.4))
 
 
+from rietx.schemas.instrument import IncidentSpectrum  # noqa: E402
+
+
+def _distortion():
+    """A child on mode amplitudes (WP-1419), for the same reason as the two above:
+    ``phases.*.distortion_modes.modes.*.amplitude`` exists on no other table."""
+    from rietx.schemas.structure import Structure
+    from tests.test_help import _distortion_phase
+
+    return Structure(phases=[_distortion_phase()])
+
+
 def _parameter_paths() -> set[str]:
     """Every dot-path four representative models put on the table.
 
     LaB6 (cubic, tied cell, locked special positions), rutile with free
     coordinates — which is what puts `…atoms.*.dof.*` paths in reach — the
-    fully-declared LaB6 above for the optional correction blocks, and a
-    magnetic rutile for the moment DOFs.
+    fully-declared LaB6 above for the optional correction blocks, a magnetic
+    rutile for the moment DOFs, and a ``neutron_tof`` bank, whose calibration
+    and ``ProfileTOF`` coefficients (``instrument.source.difc``,
+    ``instrument.source.profile_tof.gam0`` …) exist on no constant-wavelength
+    table.
     """
     plain = Instrument.debye_scherrer(wavelength=0.4139)
+    bank = Instrument.tof_neutron_bank(difc=12000.0, two_theta_bank_deg=90.0)
+    # a declared spectrum, since ITYP 0 (the default) has no coefficient rows
+    bank.source.incident_spectrum = IncidentSpectrum(
+        itype=3, coefficients=[Parameter(value=1.0)] * 12)
     models = [(make_lab6(), plain), (make_rutile(vary_coords=True), plain),
-              _fully_declared(), _magnetic()]
+              _fully_declared(), _magnetic(), (make_lab6(), bank),
+              (_distortion(), plain)]
     paths: set[str] = set()
     for structure, instrument in models:
         paths.update(entry.path for entry in ParameterTable(structure, instrument).entries)
@@ -273,7 +370,7 @@ def _step(obj: object, attr: str) -> tuple[bool, object]:
 
 
 def _resolve_absolute(page: Path, dotted: str) -> None:
-    resolve_dotted(dotted, page.name)
+    resolve_dotted(dotted, _where(page))
 
 
 def test_every_dotted_name_resolves():
@@ -306,10 +403,10 @@ def test_every_dotted_name_resolves():
             if head not in roots:
                 continue
             obj = types_by_name.get(head) or getattr(rietx, head, None)
-            assert obj is not None, f"{page.name}: `{token}` — nothing named {head!r}"
+            assert obj is not None, f"{_where(page)}: `{token}` — nothing named {head!r}"
             for attr in tail.split("."):
                 ok, obj = _step(obj, attr)
-                assert ok, f"{page.name}: `{token}` — {head} has no member {attr!r}"
+                assert ok, f"{_where(page)}: `{token}` — {head} has no member {attr!r}"
                 if obj is None:  # a field of a non-rietx type: nothing further to walk
                     break
 
@@ -330,7 +427,7 @@ def test_every_rx_dot_name_is_exported():
     """
     import rietx as rx
 
-    missing = {(page.name, name)
+    missing = {(_where(page), name)
                for page, text in _pages()
                for name in RX_DOT_NAME.findall(_code_text(page, text))
                if name not in rx.__all__}
@@ -361,27 +458,60 @@ def test_imports_shown_in_part_one_exist():
                     except ModuleNotFoundError:
                         pass
                 assert hasattr(module, imported), (
-                    f"{page.name}: `from {module_name} import {imported}` — "
+                    f"{_where(page)}: `from {module_name} import {imported}` — "
                     f"{module_name} exports no {imported!r}"
                 )
 
 
 def test_every_figure_reference_exists():
-    """A Part 1 figure is a committed file, not a build product, so a renamed
+    """A manual figure is a committed file, not a build product, so a renamed
     or unregenerated one is a broken image and nothing else notices: sphinx
     warns on a missing image, but the figures are generated by
-    `docs/manual/make_figures.py` and a stale reference to a file that still
+    `docs/docs/make_figures.py` and a stale reference to a file that still
     exists builds clean and shows the wrong picture.  This catches the half a
     build can catch, by name."""
+    for page, target in _image_targets():
+        assert (page.parent / target).exists(), f"{_where(page)}: missing image: {target}"
+
+
+def _image_targets() -> list[tuple[Path, str]]:
+    """Each local image a page shows, as (page, target)."""
+    found = []
     for page, text in _pages():
         targets = [
             *re.findall(r"^```\{(?:image|figure)\}\s+(\S+)\s*$", text, re.M),
             *re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", text),
         ]
-        for target in targets:
-            if target.startswith(("http://", "https://")):
-                continue
-            assert (page.parent / target).exists(), f"{page.name}: missing image: {target}"
+        found += [(page, t) for t in targets if not t.startswith(("http://", "https://"))]
+    return found
+
+
+def test_nothing_gitignores_a_shown_image():
+    """The repo-wide `*.png` rule swallows a committed image directory unless an
+    un-ignore line names it, and the figures moved directory (WP-1986).
+
+    The existence check above passes on the machine that drew the figures
+    whatever `.gitignore` says, and a fresh clone then has broken images.  This
+    asks git, with `--no-index` because check-ignore answers for a tracked file
+    from the index without reading the rules.  A match counts only when its rule
+    is not a negation, the shape `test_gui_manual.py`'s screenshot guard reads,
+    so no `.gitignore` line is copied here (`tests/CLAUDE.md`).
+    """
+    import subprocess
+
+    files = sorted({(page.parent / target).resolve().relative_to(REPO_ROOT).as_posix()
+                    for page, target in _image_targets()})
+    assert files, "no page shows a local image: the image regexes or the pages moved"
+    result = subprocess.run(
+        ["git", "check-ignore", "-v", "-z", "--no-index", "--stdin"],
+        input="\0".join(files) + "\0", cwd=REPO_ROOT, capture_output=True,
+        text=True, encoding="utf-8", check=False,
+    )
+    assert result.returncode in (0, 1), f"git check-ignore failed: {result.stderr}"
+    fields = result.stdout.split("\0")[:-1]
+    ignored = [path for source, line, pattern, path in zip(*[iter(fields)] * 4)
+               if not pattern.startswith("!")]
+    assert not ignored, f"images a page shows are gitignored: {ignored}"
 
 
 def test_every_closed_vocabulary_member_is_named_where_its_table_is():
@@ -389,7 +519,7 @@ def test_every_closed_vocabulary_member_is_named_where_its_table_is():
 
     The failure this exists for is not a missing row, which a reader notices.
     It is the **count in the sentence above the table**, which nobody
-    recomputes: `using/indexing.md` read "Five of the twelve take a line out of
+    recomputes: the old `using/indexing.md` read "Five of the twelve take a line out of
     `PeakList.usable`" while `PeakFlag` held fourteen members and
     `PEAK_UNUSABLE_FLAGS` six, so both numbers were wrong and had been since the
     vocabulary last grew (WP-1409).  `-W` cannot see it, `test_help.py` covers
@@ -415,17 +545,14 @@ def test_every_closed_vocabulary_member_is_named_where_its_table_is():
 
     # vocabulary -> (page, members deliberately covered somewhere else)
     VOCABULARIES = {
-        "PeakFlag": (PeakFlag, "indexing.md",
-                     {"unnamed_neighbour":
-                      "belongs to fit_peaks; described under § The neighbour "
-                      "you did not name, and the flag table says so"}),
-        "IndexCaveat": (IndexCaveat, "indexing.md", {}),
-        "Confidence": (Confidence, "indexing.md", {}),
+        "PeakFlag": (PeakFlag, PEAKS_PAGE, {}),
+        "IndexCaveat": (IndexCaveat, INDEXING_PAGE, {}),
+        "Confidence": (Confidence, INDEXING_PAGE, {}),
     }
-    for name, (literal, page_name, exempt) in VOCABULARIES.items():
+    for name, (literal, page, exempt) in VOCABULARIES.items():
         members = set(typing.get_args(literal))
         assert members, f"{name} is not a Literal of strings"
-        page = USING_DIR / page_name
+        page_name = page.name
         text = page.read_text(encoding="utf-8")
         spelled = set(CODE_SPAN.findall(text))
         missing = sorted(members - spelled - set(exempt))
@@ -442,7 +569,7 @@ def test_every_closed_vocabulary_member_is_named_where_its_table_is():
 
 
 def test_the_peak_flag_table_marks_exactly_the_unusable_flags():
-    """`using/indexing.md`'s flag table has a "Usable?" column, and it is the
+    """`reference/peaks.md`'s flag table has a "Usable?" column, and it is the
     same partition `PEAK_UNUSABLE_FLAGS` is.
 
     The table is the reader's copy of a frozenset in `schemas/indexing.py`, and
@@ -461,17 +588,17 @@ def test_the_peak_flag_table_marks_exactly_the_unusable_flags():
     from rietx.schemas.indexing import PEAK_UNUSABLE_FLAGS, PeakFlag
 
     members = set(typing.get_args(PeakFlag))
-    text = (USING_DIR / "indexing.md").read_text(encoding="utf-8")
+    text = PEAKS_PAGE.read_text(encoding="utf-8")
     rows = re.findall(r"^\| `([a-z_0-9]+)` \|[^|]*\| (yes|no) \|\s*$", text, re.M)
-    assert rows, "the peak-flag table is gone from indexing.md"
+    assert rows, "the peak-flag table is gone from peaks.md"
     said_unusable = {flag for flag, usable in rows if usable == "no"}
     tabulated = {flag for flag, _ in rows}
     assert tabulated <= members, (
-        f"indexing.md tabulates {sorted(tabulated - members)}, "
+        f"peaks.md tabulates {sorted(tabulated - members)}, "
         f"which PeakFlag does not hold"
     )
     assert said_unusable == PEAK_UNUSABLE_FLAGS & tabulated, (
-        f"indexing.md's Usable? column says {sorted(said_unusable)} are "
+        f"peaks.md's Usable? column says {sorted(said_unusable)} are "
         f"unusable; PEAK_UNUSABLE_FLAGS says "
         f"{sorted(PEAK_UNUSABLE_FLAGS & tabulated)}"
     )
@@ -517,9 +644,9 @@ def test_the_flag_counts_in_the_prose_are_the_live_counts():
     from rietx.schemas.indexing import PEAK_UNUSABLE_FLAGS, PeakFlag
 
     members = typing.get_args(PeakFlag)
-    text = (USING_DIR / "indexing.md").read_text(encoding="utf-8")
+    text = PEAKS_PAGE.read_text(encoding="utf-8")
     section = text.split("### The flags", 1)
-    assert len(section) == 2, "indexing.md lost its '### The flags' section"
+    assert len(section) == 2, "peaks.md lost its '### The flags' section"
     flags_section = re.split(r"^#{1,3} ", section[1], maxsplit=1, flags=re.M)[0]
     prose = flags_section.split("\n| Flag |", 1)[0]
     n_rows = len(re.findall(r"^\| `[a-z_0-9]+` \|", flags_section, re.M))
@@ -548,20 +675,20 @@ def test_parameter_dot_paths_resolve():
     """Every dot-path or glob Part 1 spells matches a real ParameterTable, and
     carries no brackets: stage plans match with fnmatch, where `[..]` is a
     character class rather than an index (root CLAUDE.md § Conventions)."""
-    paths = _parameter_paths()
+    paths = {INDEX.sub("0", path) for path in _parameter_paths()}
     for page, text in _pages():
         # tokens *inside* a span, not whole spans: a path is usually quoted in
         # a call — `result.parameter("phases.0.cell.a")` — and checking only
         # spans that are paths outright would skip exactly those.
-        for token in DOTTED.findall("\n".join(CODE_SPAN.findall(text))):
+        for token in PATH_TOKEN.findall("\n".join(CODE_SPAN.findall(text))):
             if not token.startswith(PATH_ROOTS):
                 continue
             assert "[" not in token and "]" not in token, (
-                f"{page.name}: parameter path `{token}` uses brackets; fnmatch reads them "
+                f"{_where(page)}: parameter path `{token}` uses brackets; fnmatch reads them "
                 "as a character class"
             )
-            assert any(fnmatch(path, token) for path in paths), (
-                f"{page.name}: parameter path `{token}` matches nothing on a real table"
+            assert any(fnmatch(path, INDEX.sub("0", token)) for path in paths), (
+                f"{_where(page)}: parameter path `{token}` matches nothing on a real table"
             )
 
 
@@ -576,7 +703,7 @@ def test_every_python_block_parses():
             try:
                 ast.parse(block)
             except SyntaxError as exc:  # pragma: no cover - the message is the point
-                pytest.fail(f"{page.name}: python block does not parse: {exc}")
+                pytest.fail(f"{_where(page)}: python block does not parse: {exc}")
 
 
 def test_python_blocks_execute_or_say_why():
@@ -590,13 +717,13 @@ def test_python_blocks_execute_or_say_why():
     for page, text in _pages():
         for block, reason in _python_blocks(page, text):
             if reason is not None:
-                assert len(reason.split()) >= 3, f"{page.name}: no-exec reason is a shrug: {reason}"
+                assert len(reason.split()) >= 3, f"{_where(page)}: no-exec reason is a shrug: {reason}"
                 continue
             try:
-                exec(compile(block, f"{page.name}:python", "exec"), {"__name__": "manual_block"})
+                exec(compile(block, f"{_where(page)}:python", "exec"), {"__name__": "manual_block"})
             except Exception as exc:  # pragma: no cover - the message is the point
                 pytest.fail(
-                    f"{page.name}: python block raised {type(exc).__name__}: {exc}\n"
+                    f"{_where(page)}: python block raised {type(exc).__name__}: {exc}\n"
                     f"--- block ---\n{block}\n"
                     "Add `<!-- api-doc: no-exec — <reason> -->` above it if it cannot run."
                 )
@@ -626,6 +753,20 @@ def test_derived_surface_is_partitioned():
     assert not overlap, (
         f"{len(overlap)} name(s) both documented and deferred — regenerate the bucket with "
         f"`python -m tests.api_surface --write-deferred`: {sorted(overlap)[:20]}"
+    )
+
+
+def test_deferred_bucket_does_not_grow():
+    """A ratchet: the bucket may shrink in any change and grow in none.
+
+    `DEFERRED_CEILING` is lowered at each release cut, not here, so a change
+    that documents names never has to edit it.
+    """
+    count = len(load_deferred())
+    assert count <= DEFERRED_CEILING, (
+        f"{count} names deferred, over the ceiling of {DEFERRED_CEILING}. Document the "
+        "new names in a manual page, or exclude them with a reason in tests/api_surface.py. "
+        "Raising DEFERRED_CEILING is a reviewed edit that says why in its commit."
     )
 
 

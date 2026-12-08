@@ -38,6 +38,7 @@ import pytest
 
 import rietx as rx
 from rietx.schemas.common import Parameter
+from rietx.schemas.plan import SHIFT_OVER_ESD_TOL
 
 pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("magnetic-cr2wo6")]
 
@@ -74,10 +75,12 @@ MAGNETIC_STAGES = [
 ]
 
 
-def _plan(stages) -> rx.RefinementPlan:
+def _plan(stages, closing_window_tol: float | None = 1e-3) -> rx.RefinementPlan:
     return rx.RefinementPlan(
         stages=[rx.Stage(name=n, turn_on=list(t), max_iter=200) for n, t in stages],
-        intermediate_ftol=1e-6)
+        intermediate_ftol=1e-6,
+        # WP-2002: the shipped closing stage, named rather than inherited
+        closing_window_tol=closing_window_tol)
 
 
 def _p(value: float, **kw) -> Parameter:
@@ -118,9 +121,9 @@ def _with_moment(structure: rx.Structure, seed) -> rx.Structure:
     return rx.Structure.model_validate(s.model_dump())
 
 
-def _fit(structure, instrument, data, stages):
+def _fit(structure, instrument, data, stages, closing_window_tol: float | None = 1e-3):
     ref = rx.Refinement(structure, instrument, history=False)
-    result = ref.fit(data, plan=_plan(stages))
+    result = ref.fit(data, plan=_plan(stages, closing_window_tol))
     return ref, result
 
 
@@ -132,7 +135,7 @@ def draw(result, stem: str, low_angle: tuple[float, float]) -> None:
     out = Path(__file__).parent / "output"
     out.mkdir(exist_ok=True)
     plot_result(result, path=str(out / f"{stem}.png"))
-    plot_result(result, path=str(out / f"{stem}_low.png"), two_theta_range=low_angle)
+    plot_result(result, path=str(out / f"{stem}_low.png"), two_theta_limits=low_angle)
 
 
 @pytest.fixture(scope="module")
@@ -148,9 +151,12 @@ def cr2wo6(cr2wo6_nuclear):
         ref, res = _fit(_with_moment(ref4.structure, seed),
                         ref4.instrument.model_copy(deep=True), d4, MAGNETIC_STAGES)
         ordered[name] = (res, ref.report().magnetic)
+    # the null is compared with nuc150, so it is fitted under nuc150's protocol,
+    # with no closing stage: with one, its Rwp sat 1.2e-3 below the reference at
+    # some starts, which was the closing stage and not the moment (WP-2036)
     ref_null, null = _fit(_with_moment(ref150.structure, (2.0, 0.0, 0.0)),
                           ref150.instrument.model_copy(deep=True), d150,
-                          MAGNETIC_STAGES)
+                          MAGNETIC_STAGES, closing_window_tol=None)
     draw(nuc4, "cr2wo6_4K_nuclear", LOW_ANGLE)
     draw(ordered["a"][0], "cr2wo6_4K_moment", LOW_ANGLE)
     draw(null, "cr2wo6_150K_moment", LOW_ANGLE)
@@ -189,10 +195,24 @@ def test_the_4k_moment_does_not_depend_on_its_in_plane_seed(cr2wo6):
 
     The re-run's "four in-plane seeds agree", two of them here: a moment
     that went wherever it was put would be a statement about the seed.
+
+    One minimum is read at the stop's own precision.  Each fit stops once
+    every free parameter's shift is under ``SHIFT_OVER_ESD_TOL`` (t) of its
+    esd (WP-2317 R6), and a parameter t esd from the minimum leaves χ² about
+    t² above it, so two stops of P parameters agree in χ² to about P·t².
+    That estimate is exact for uncorrelated parameters.  The bar it gives is
+    0.22 here.  Six starts, the seed nudged at rounding level, measured at
+    most 0.029, and the 1e-9 stop 8e-7 *(Chosen: WP-2317, 2026-11-29 — the
+    χ² a 0.1-esd stop leaves)*.  The bar before was Rwp to 1e-6 relative.
+    Linux's rounding missed it by 3.3× (nightly of 2026-11-29), and a seed
+    nudged by 1e-14 reproduced that on macOS, the moduli 0.005 esd apart.
     """
     (res_a, (row_a,)), (res_b, (row_b,)) = (cr2wo6["ordered"]["a"],
                                            cr2wo6["ordered"]["b"])
-    assert res_a.statistics.rwp == pytest.approx(res_b.statistics.rwp, rel=1e-6)
+    stats_a, stats_b = res_a.statistics, res_b.statistics
+    dof = stats_a.n_points - stats_a.n_free_parameters
+    assert abs(stats_a.chi2 - stats_b.chi2) * dof < (
+        stats_a.n_free_parameters * SHIFT_OVER_ESD_TOL ** 2), (stats_a.chi2, stats_b.chi2)
     assert abs(row_a.magnitude - row_b.magnitude) < 0.1 * row_a.magnitude_esd
     assert abs(abs(row_a.crystalaxis[0]) - abs(row_b.crystalaxis[0])) < (
         0.1 * row_a.magnitude_esd)

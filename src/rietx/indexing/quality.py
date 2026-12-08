@@ -410,9 +410,12 @@ def assess_peak_list(peaks: PeakList, *,
     bar, because at 4.9° 2θ a 0.02° assumed σ is 0.8 % of the angle.  That set has
     a published M(20) of **197**.  The package would have abstained on the whole
     benchmark every indexing program in the field is graded against, on the
-    strength of a number nobody measured.  ``PEAK_SIGMA_ASSUMED`` still fires and
-    ``relative_sigma_q_median`` is still reported, so the caller sees the figure —
-    it simply does not get a vote.
+    strength of a number nobody measured.  ``relative_sigma_q_median`` is still
+    reported, so the caller sees the figure — it simply does not get a vote.
+    ``PEAK_SIGMA_ASSUMED`` names the assumed σ only where a caller runs
+    :func:`~rietx.indexing.diagnostics.peak_diagnostics` on the list, as the
+    GUI's peak editor does.  Neither this function, ``PeakList.from_positions``
+    nor ``index_pattern`` emits it.
     """
     from .diagnostics import quality_diagnostics
 
@@ -428,8 +431,8 @@ def assess_peak_list(peaks: PeakList, *,
             sigma_two_theta_worst=float("nan"),
             relative_sigma_q_median=float("nan"), sigma_over_spacing=float("nan"),
             supports_indexing=False,
-            abstained_reason=(f"{len(usable)} usable line(s): a lattice cannot "
-                              "be constrained by fewer than two"))
+            abstained_reason=(f"The list has {len(usable)} usable line(s), "
+                              "fewer than the two a lattice needs."))
         return report.model_copy(update={
             "diagnostics": quality_diagnostics(report, peaks, instrument)})
 
@@ -477,12 +480,13 @@ def assess_peak_list(peaks: PeakList, *,
     # refused for a whole milestone by exactly this conflation.
     reason = None
     if not supported:
-        reason = (f"{n} usable lines is fewer than {MIN_LINES_PER_DOF:g} per "
-                  "metric degree of freedom in every crystal system")
+        reason = (f"The list has {n} usable lines, fewer than "
+                  f"{MIN_LINES_PER_DOF:g} per metric degree of freedom in "
+                  "every crystal system.")
     elif rel_sigma > MAX_RELATIVE_SIGMA_Q and peaks.source == "fitted":
-        reason = (f"median σ(Q)/Q = {rel_sigma:.2e}, above "
-                  f"{MAX_RELATIVE_SIGMA_Q:.0e}: cells differing by 0.1 % in a "
-                  "lattice parameter are not distinguishable at this precision")
+        reason = (f"The median σ(Q)/Q is {rel_sigma:.2e}, above "
+                  f"{MAX_RELATIVE_SIGMA_Q:.0e}, so cells that differ by 0.1 % "
+                  "in a lattice parameter cannot be told apart.")
 
     report = DataQualityReport(
         n_usable=n, n_total=len(peaks.peaks),

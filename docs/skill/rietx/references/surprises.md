@@ -1,11 +1,11 @@
-# 8. Thirty things that will surprise you, all measured
+# 8. Things that will surprise you, all measured
 
 Load it when something the fit did makes no sense. Every entry is a measured result that contradicts an intuition.
 
 *A reference file of the `rietx` skill. The body it belongs to is [`SKILL.md`](../SKILL.md); section numbers are the ones the body cites.*
 
 These are the findings from building the package that change how an agent
-should behave. Each one cost a debugging pass.
+should behave.
 
 **8.1 A correction that provably cannot improve Rwp can still be essential.**
 The capillary absorption factor factors *exactly* into a constant × exp(c·sin²θ)
@@ -17,9 +17,9 @@ reports the bias because no fit statistic can. **Corollary for the agent: never
 judge a correction by Δ Rwp. Ask which physical quantity it unbiases.**
 
 Measured end to end on a real capillary pattern (11-BM, NIST SRM 660a LaB₆ in
-the documented 0.81 mm bore, µR = 0.674): Rwp moved 3 × 10⁻⁸, the lattice
-parameter 8 × 10⁻¹² Å, and **both** displacement parameters moved by
-+0.0166542 Å² against a predicted 0.0166542. That is what "exact" means here.
+the documented 0.81 mm bore, µR = 0.679): Rwp moved 4 × 10⁻⁹, the lattice
+parameter 2 × 10⁻¹¹ Å, and **both** displacement parameters moved by
++0.01687 Å² against a predicted 0.016875. That is what "exact" means here.
 It is not a general property of absorption corrections — see 8.12.
 
 `rietx compare` is this rule made mechanical: a browser UI comparing refinement
@@ -28,7 +28,7 @@ settings side by side on the bundled standards, whose cumulative-Δχ² panel sh
 
 **8.2 The opposite also happens: an improvement that passes every statistical
 test and is still rejected.** On round-robin brucite, adding anisotropic strain
-improves Rwp 18.62 → 17.84 % with ΔBIC +22.4 at N/f² — and drives σ²(M) negative on 7
+improves Rwp 18.64 → 18.04 % with ΔBIC +12.5 at N/f² — and drives σ²(M) negative on 19
 of 43 reflections, so the coefficients are unphysical and unquotable. A
 statistical test cannot see a violated positivity cone.
 
@@ -53,15 +53,15 @@ around 0.2 while the block collectively absorbs ~46 % of it. Ask "can this
 *group*, acting together, imitate that one?" — that is what
 `background_absorption` measures.
 
-**8.6 Some parameters are dead at zero and some explode there.** A
-softplus-transformed coefficient (extinction, roughness strength) has
-dp/du → 0 at the floor, so it will never move: it needs `Stage.seed`. A
-Stephens block has Λ ∝ √Σ with *unbounded* slope at Σ = 0, so it needs
-`Stage.strain_seed` to start on the isotropic ray instead. These are opposite
-pathologies with opposite fixes; the plans already carry both.
+**8.6 A width on its zero floor can move; a Stephens block at zero cannot
+start.** Every parameter refines in its own units, so a width, scale or
+extinction coefficient freed at 0 has its physical column there and can leave
+the floor unseeded. A Stephens block has Λ ∝ √Σ with *unbounded* slope at
+Σ = 0, so it needs `Stage.strain_seed` to start on the isotropic ray.
+`Stage.seed` is a plan's choice of where a solve starts.
 
 **8.7 A default is a decision, in either direction.** Anisotropic ADPs,
-Stephens strain, surface roughness and preferred orientation are opt-in per
+Stephens strain, extinction, surface roughness and preferred orientation are opt-in per
 atom/phase, because each needs a number about *this* specimen that the file
 does not carry. Anomalous dispersion is the exception and is **on by default
 since v1.0**: it needs only the species and the wavelength, both already in the
@@ -124,8 +124,8 @@ Three things then follow from *which* anode, all measured:
   a `warning` at Co Kα (180 eV under the Fe K edge, f′ = −3.3 e) and an `info`
   at Mo Ka (f′ = +0.3 e). Same specimen, same code, different severity.
 * Contamination checks are per anode. `contamination == []` is *not checked*,
-  not clean, for an unrecognised wavelength (`identify_anode(λ)` is `None`), a
-  neutron source and `kbeta="monochromator"`. `kbeta=None` is undeclared, not
+  not clean, when `contamination_searches == []`: an unrecognised wavelength, a
+  neutron source, `kbeta="monochromator"`. `kbeta=None` is undeclared, not
   "no filter".
 
 **8.12 "Infinitely thick" is a modelling claim you make by saying nothing.**
@@ -182,17 +182,13 @@ or preferred orientation whose coefficient has reached a bound. **Corollary:
 treat elapsed time as a diagnostic. If a stage runs long, do not wait for it —
 look at what you freed.**
 
-**8.14 A bound that exists is not a bound that holds.**
-`PreferredOrientation.r` is declared `min=0.0` with a softplus transform, the
-idiom that is supposed to keep a parameter strictly positive. The softplus
-pre-image runs to −∞, so `r` reaches **exactly 0**, and the March-Dollase factor
-then evaluates `(1 − c)/r` and returns inf/NaN. Nothing raises: the residual
-becomes garbage and the trust region grinds through its whole budget on it (a
-3-second stage that had not returned after ten minutes). Bounding `r` to
-0.15–6 fixed the stall *and* the fit, Rwp 30.8 % → 13.2 %. **Corollary: for any
-parameter whose model divides by it, set a real floor rather than trusting the
-transform — and read `RuntimeWarning: divide by zero` as a fit-stopping error,
-not noise.**
+**8.14 A floor of zero under a parameter the model divides by is a pole the
+fit can reach.** The driver lands a parameter exactly on its bound, so a
+`min=0.0` value can end at exactly 0. March-Dollase `r` once did: `(1 − c)/r`
+became inf/NaN, nothing raised, and the solver spent its whole budget. A real
+floor fixed the stall *and* the fit, Rwp 30.8 % → 13.2 %. **Give any parameter
+the model divides by a floor above zero, and read `RuntimeWarning: divide by
+zero` as a fit-stopping error.**
 
 **8.15 A coverage score cannot tell a mixture from a low-symmetry single phase,
 and this project already published that mistake and withdrew it.** Measured on
@@ -227,8 +223,8 @@ further.**
 **8.17 "Is there intensity here?" is not one question — it depends on what else
 your hypothesis predicts nearby.** Two detectors in this package ask it with the
 same window (±½ FWHM) and the same threshold (3σ), and they must use different
-null models. WP-1024's `predicted_but_absent` asks it against the fitted
-**background**, which is right for an oversized cell's phantom reflection because
+null models. WP-1024's `predicted_but_absent` asks it against the picker's
+**envelope**, which is right for an oversized cell's phantom reflection because
 a phantom sits in a *gap*. WP-1025's extinction screen asks it at a **forbidden**
 position, which sits inside a dense predicted pattern — and measured on the FAP
 lab pattern, the 003 that P 6₃/m forbids is 0.89 FWHM from an allowed neighbour
@@ -292,18 +288,18 @@ penalty actually minimised is `weight_scale · restraint_chi2`.
 **8.20 Intermediate stages are not converged, on purpose, and the last one is.**
 A staged plan stops every stage but the last at `ftol = 1e-6` rather than the
 solver's `1e-9` (`RefinementPlan.intermediate_ftol`, default since 1.1). The
-reason is 8.13's mechanism seen from the other side: those long stages are
+reason is 8.13's mechanism: those long stages are
 walking a near-degenerate direction at ≈0.93 per iteration, and 99.99 % of the
 cost decrease is banked by evaluation 55 of 93 — the rest is digits the next
-stage refines again anyway, because stages are cumulative and the last one
-polishes everything at `1e-9`. Measured over the three lab-shaped benchmark
-cases: 1.51×, 1.62× and 1.55× fewer evaluations, every non-degenerate parameter
-within 0.03 esd of the fully converged plan, QPA within 0.0014 wt %.
-**Corollary for the agent, in three parts.** Do not read a small parameter
+stage refines again, because stages are cumulative and the last one
+polishes everything. Measured behind the closing stage on fluorapatite,
+NAC and cpd-1a: 1.06-1.58× fewer evaluations, every parameter within 0.0004 esd
+of the fully converged plan. With an absent phase it is 3.9×.
+**Corollary, in three parts.** Do not read a small parameter
 difference between a 1.0.x number and a 1.1 number as a physics change; check
-`StageResult.ftol` first. Set `intermediate_ftol = None` when a number is going
-into a paper, or when you are reproducing an earlier release, and say that you
-did. And **measure a series rather than assuming it**: the same chained
+`StageResult.ftol` and `.termination` first. Set `intermediate_ftol` and
+`shift_over_esd_tol` to `None` when a number is going into a paper, or when you
+are reproducing an earlier release, and say that you did. And **measure a series rather than assuming it**: the same chained
 ten-pattern comparison came out 1.04× *worse* on one tree and 1.12× *better* on
 the next, one commit apart, because each pattern warm-starts from its
 predecessor and a different seed changes how many recovery rungs the next one
@@ -345,8 +341,8 @@ column, and a tied parameter is not one — it is reconstructed from its source
 after the solve — so a dependent's own limits have to reach the solver through
 the tie or not at all. They do: `dependent = coefficient · source + offset`
 inverts to a range on the source, intersected over every dependent that source
-drives and with whatever the source declares itself. `Atom.biso` is `[0, 25] Å²`,
-so under `ref.tie("phases.0.atoms.2.biso", "phases.0.atoms.0.biso", scale=2.0)`
+drives and with whatever the source declares itself. Declare `Atom.biso` `[0, 25] Å²` and under
+`ref.tie("phases.0.atoms.2.biso", "phases.0.atoms.0.biso", scale=2.0)`
 the master is given a ceiling of **12.5** whatever its own `max` says, and
 `BOUND_HIT` names the master when a stage stops there. Measured: master 0.66 and
 dependent 0.33 under a declared dependent ceiling of 0.33 at coefficient 0.5,
@@ -480,15 +476,15 @@ tube sits at 0.14 (Hölzer et al. 1997), which is the case worth catching.
 (Measured: WP-1442.)
 
 **8.28 A glob that matches nothing is normal, and a literal path that matches
-nothing is a typo.** Plans reach components a model may not declare, so a
-stage carrying `phases.*.microstrain.dof.*` on a model without a Stephens block
-frees nothing and is healthy. A path with no `*`, `?` or `[` names one
-parameter, though, and when the model has no such row the stage frees nothing,
-converges, and until v1.6 said nothing: `instrument.source.wavelength` for
-`instrument.source.lines.0.wavelength` is the measured case. That now fires
-§7 `STAGE_PATH_UNKNOWN` with the nearest real path. **A typo inside a glob
-(`phases.*.cel.*`) still cannot be told from a healthy miss, so read
-`StageResult.freed` for every stage you wrote yourself.** On a joint fit the
+nothing is a typo.** A plan's `phases.*.microstrain.dof.*` on a model without
+a Stephens block frees nothing and is healthy. A path with no `*`, `?` or `[`
+names one parameter, so a missing row (`instrument.source.wavelength` for
+`…lines.0.wavelength`) fires §7 `STAGE_PATH_UNKNOWN` with the nearest real
+path, and `set_vary` raises instead, changing nothing. A glob naming one site
+or one cell is a claim: `phases.0.atoms.0.dof.*` on rutile's fixed Ti fires §7
+`STAGE_PATH_NOT_FREE` (WP-1951). **A typo inside a glob (`phases.*.cel.*`)
+still cannot be told from a healthy miss, so read `StageResult.freed` for each
+stage you wrote.** On a joint fit the
 same miss can hit one histogram only: `instrument.profile.*` freed the
 constant-wavelength histogram and nothing on the fork's time-of-flight banks,
 and the fit converged at Rwp 0.115 against 0.066 with the right globs. That is
@@ -498,13 +494,14 @@ and the fit converged at Rwp 0.115 against 0.066 with the right globs. That is
 **8.29 More background terms make a measured blank's scale worse while Rwp
 improves.** `BackgroundFixedPlusChebyshev.from_pattern(blank)` carries the
 blank's esds. Free `…background.scale` against a **low-order** polynomial,
-because the blank is never on the specimen's scale and enough Chebyshev terms
-describe the curve themselves: a 0.85 truth came back as 0.838 on 1 term and
-0.648 on 6, Rwp falling throughout. `HIGH_CORRELATION` against `c0` there is
-the correct report. Judge the scale by **its own esd**, never by Rwp: the
-blank's esds enter the weight as σ² + s²·σ_f², so two fits declaring different
-scales are not scored on one statistic.
-(Measured: WP-1309.)
+because enough Chebyshev terms describe the curve themselves: a 0.85 truth
+came back as 0.838 on 1 term and 0.648 on 6, Rwp falling throughout. Judge the
+scale by **its own esd**, never by Rwp: the blank's esds enter the weight as
+σ² + s²·σ_f², so two fits declaring different scales are not scored on one
+statistic. (Measured: WP-1309.) Presets free `…background.*`, scale included,
+so `hold` it to keep 1.0 (Measured: WP-1986). A DIFFaX faulted-minus-ideal curve
+for phase 0 goes here as c*·D, with
+`tie("instrument.background.scale", "phases.0.scale")` (Measured: WP-1512).
 
 **8.30 A joint X-ray + neutron fit keys every correction, and each pattern's
 findings, to its own histogram.** f₀ with f′/f″ on the X-ray one; b, a locked
@@ -515,4 +512,7 @@ neutron one. `result.diagnostics` holds the shared structure, solve and plan,
 plus each histogram's `BACKGROUND_ABSORPTION`, on both lists: count it once.
 `DATA_SUPPORT_LOW` never fires on a joint fit. Histogram h's radiation is
 `MultiHistogramRefinement.fitted_instruments[h].source.kind`.
-(Measured: WP-1312, WP-1344.)
+`ref.report(h)` is histogram h's report, `for_histogram(h).diagnostics` its
+findings. If the last stage broadened peaks, its
+curves cut their tails and Layer 0 lists the cuts as unmatched.
+(Measured: WP-1312, WP-1344, WP-1341.)

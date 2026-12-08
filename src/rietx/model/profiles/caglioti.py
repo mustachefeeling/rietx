@@ -268,10 +268,26 @@ def strain_coefficient_for_microstrain(microstrain: float) -> float:
     return math.degrees(2.0 * microstrain)
 
 
+#: Γ² = 8 ln 2 · σ²: what turns a coefficient of a Gaussian *variance* into
+#: one of the Gaussian FWHM² :func:`gaussian_fwhm` takes.  GSAS-I's ``GU GV
+#: GW`` and GSAS-II's ``U V W`` are variances (Larson & Von Dreele 2004, CW
+#: profile function 3), so every reader and writer of either crosses this one
+#: factor; ``tests/test_gsas2_instprm.py`` pins it against GSAS-II's drawn
+#: LaB6 peaks (WP-1543).
+GAUSSIAN_VARIANCE_TO_FWHM_SQUARED = 8.0 * math.log(2.0)
+
+
 def gaussian_fwhm(theta_deg: np.ndarray, u: float, v: float, w: float,
-                  gauss_size: float = 0.0, gauss_strain: float = 0.0) -> np.ndarray:
+                  gauss_size: float = 0.0, gauss_strain: float = 0.0,
+                  extra_squared=None) -> np.ndarray:
     """Γ_G(θ) from the Caglioti law + sample Gaussian size/strain variances;
-    input θ (NOT 2θ) in degrees."""
+    input θ (NOT 2θ) in degrees.
+
+    ``extra_squared`` is a per-reflection term of Γ_G² (deg²) added before the
+    floor, the place a peak equation's Gaussian width enters (WP-2107): a
+    ``gauss_fwhm`` equation as its square, a ``gauss_fwhm_squared`` one as it
+    stands.  ``None`` leaves the expression as it was.
+    """
     xp = get_backend()
     th = xp.radians(theta_deg)
     t = xp.tan(th)
@@ -280,7 +296,35 @@ def gaussian_fwhm(theta_deg: np.ndarray, u: float, v: float, w: float,
     # variance floor below absorbs any −0.0 sign flip
     c = xp.cos(th)
     g2 = g2 + gauss_size / (c * c)
-    return xp.sqrt(xp.maximum(g2, _MIN_GAMMA_G2))
+    if extra_squared is not None:
+        g2 = g2 + extra_squared
+    # the floor as a select, never ``maximum`` (WP-1955): at U = V = 0 with W
+    # on its floor, g2 sits on the floor exactly, and a traced backend's
+    # ``maximum`` gives each side of that tie half the derivative.  The
+    # feasible side is g2's own (LM holds Γ_G² ≥ the floor), so a tie selects
+    # g2; ``g2 < floor`` also keeps a NaN g2 a NaN, as ``maximum`` did
+    return xp.sqrt(xp.where(g2 < _MIN_GAMMA_G2, _MIN_GAMMA_G2, g2))
+
+
+def lorentzian_negative_above(x_size: float, y_strain: float) -> float:
+    """The 2θ (degrees) above which Γ_L = X/cosθ + Y·tanθ is negative.
+
+    ``inf`` where it stays at or above zero below 2θ = 180°, and 0 where it is
+    negative from the start.  X < 0 with Y > 0 also returns 0, although the
+    width there is negative only *below* sinθ = −X/Y: a caller reads 0 as
+    "refuse", which is right for a width negative anywhere on the axis.
+    Γ_L·cosθ = X + Y·sinθ, and cosθ > 0 there, so
+    with Y < 0 the width crosses zero at sinθ = −X/Y (Thompson, Cox &
+    Hastings, 1987, J. Appl. Cryst. 20, 79, for the law).  For a reader
+    checking a stated (X, Y) against the range it will be fitted on, since
+    neither coefficient has to be non-negative on its own (WP-2002).
+    """
+    if y_strain >= 0.0:
+        return math.inf if x_size >= 0.0 else 0.0
+    if x_size <= 0.0:
+        return 0.0
+    s = -x_size / y_strain
+    return math.inf if s >= 1.0 else 2.0 * math.degrees(math.asin(s))
 
 
 def lorentzian_fwhm(theta_deg: np.ndarray, x_size: float, y_strain: float,

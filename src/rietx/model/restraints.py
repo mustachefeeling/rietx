@@ -31,21 +31,33 @@ for the FD/autodiff Jacobians.
 
 from __future__ import annotations
 
+import functools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..backend import get_backend
 from ..crystallography.lattice import direct_metric_tensor
-from ..schemas.structure import AngleRestraint, BondRestraint
+from ..optimize import lapack
+from ..params.derived import cartesian_frame
+from ..schemas.common import Diagnostic
+from ..schemas.structure import (
+    AngleRestraint,
+    AntiBumpRestraint,
+    BondRestraint,
+    PlanarityRestraint,
+    TetherRestraint,
+    TorsionRestraint,
+)
 
 _CELL_NAMES = ("a", "b", "c", "alpha", "beta", "gamma")
 _XYZ = ("x", "y", "z")
-#: one shell of neighbouring cells for the minimum-image search — n ∈ {−1,0,1}³.
-#: One shell suffices for near-orthogonal cells; a strongly oblique cell
-#: (γ far from 90°) may need two, but powder restraints name a specific image
-#: (``op_index``) in that regime rather than trusting the auto-search.
+#: the minimum-image search's first pass, n ∈ {−1,0,1}³ around each centred
+#: image.  It only bounds the search: the second pass covers every image
+#: within the first pass's nearest distance, sized per cell, so the answer is
+#: the nearest image in any cell.  One shell alone missed 72 of 2518 pairs
+#: within 4 Å in cells stored at β 135-150° (WP-2002).
 MIN_IMAGE_SHELL = 1
 #: cos θ is clamped just inside [−1, 1] before ``arccos``: the angle derivative
 #: ∝ 1/sin θ blows up at 0°/180°, which are not supported restraint targets.
@@ -53,6 +65,18 @@ _COS_CLAMP = 1.0 - 1e-9
 #: a minimum-image candidate closer than this (Å²) is treated as a coincident
 #: self-image and skipped (matters only for same-atom M–M restraints).
 _COINCIDENT_D2 = 1e-6
+#: two frozen images are one copy when their rotations are equal and their
+#: translations (op translation plus lattice shift, fractional) agree to this:
+#: both are exact small rationals and integers, so any tolerance far below
+#: the smallest nonzero op translation and far above roundoff decides the
+#: same inputs (``RESTRAINT_ON_FIXED_BODY_GEOMETRY``).
+_SAME_IMAGE_TOL = 1e-9
+#: a planarity set is refused when its two smallest scatter eigenvalues lie
+#: within this fraction of the largest: no direction is uniquely the
+#: flattest, so no normal is defined.  The points lie on a line (or
+#: coincide), or spread alike in every direction (a regular tetrahedron's
+#: corners) (WP-1809, #759 § 3a).
+PLANE_DEGENERATE_REL = 1e-6
 
 
 # ----------------------------------------------------------------------
@@ -69,6 +93,9 @@ class _Bond:
     target: float
     sigma: float
     weight: float
+    #: ``None`` two-sided; ``"max"`` a tether (row only past the target),
+    #: ``"min"`` an anti-bump (row only inside it) — WP-1809
+    side: str | None = None
 
 
 @dataclass
@@ -98,36 +125,107 @@ class _Value:
 
 
 @dataclass
-class CompiledRestraints:
-    """The frozen restraint rows of a compiled model, in schema order."""
+class _Plane:
+    """A planarity restraint: one row per entry, its distance to the LS plane.
 
-    items: list
+    Each entry ``m`` is atom ``atoms[m]`` at its frozen image
+    ``R[m]·x + t[m] + n[m]``.  ``normal`` is the plane normal (Cartesian, in
+    :func:`~rietx.params.derived.cartesian_frame`'s frame) at compile, frozen only as
+    the sign reference for the eigenvector: an eigensolver's sign is
+    arbitrary, and the rows are signed.
+    """
+
+    phase: int
+    atoms: list
+    R: list
+    t: list
+    n: list
+    sigma: float
+    weight: float
+    normal: np.ndarray
 
     @property
     def n_rows(self) -> int:
-        return len(self.items)
+        return len(self.atoms)
+
+
+@dataclass
+class _Torsion:
+    """A torsion A–B–C–D: entry ``m`` is atom ``atoms[m]`` at ``R[m]·x + t[m] + n[m]``.
+
+    The one item both a :class:`~rietx.schemas.structure.TorsionRestraint`
+    and a :class:`~rietx.schemas.results.GeometryTorsion` row compile to
+    (WP-1815), so the row a fit is restrained by and the row an esd is
+    propagated through share :func:`_torsion_row_partials`.
+    """
+
+    phase: int
+    atoms: list
+    R: list
+    t: list
+    n: list
+    target_deg: float
+    sigma: float
+    weight: float
+
+
+def _item_rows(it) -> int:
+    return it.n_rows if isinstance(it, _Plane) else 1
+
+
+@dataclass
+class CompiledRestraints:
+    """The frozen restraint rows of a compiled model, in schema order.
+
+    One row per item, except a planarity item, which has one per atom.
+    """
+
+    items: list
+    #: compile-time findings about the restraints (``Diagnostic``), which the
+    #: result build carries to ``diagnostics``:
+    #: ``RESTRAINT_ON_FIXED_BODY_GEOMETRY``
+    findings: list = field(default_factory=list)
+
+    @property
+    def n_rows(self) -> int:
+        return sum(_item_rows(it) for it in self.items)
 
 
 # ----------------------------------------------------------------------
 # compile-time resolution (minimum-image freeze)
 # ----------------------------------------------------------------------
-def resolve_phase_restraints(phase, ip: int, sites, cell) -> list:
+def resolve_phase_restraints(phase, ip: int, sites, cell,
+                             findings: list | None = None) -> list:
     """Freeze the PBC image of every restraint of ``phase`` at its coordinates.
 
     ``sites`` is the phase's :class:`PhaseSites` (frozen orbit-op subsets);
     ``cell`` its compile-time (a, b, c, α, β, γ).  Returns the ordered list of
-    compiled restraint objects (empty if the phase declares none).
+    compiled restraint objects (empty if the phase declares none).  A
+    restraint on geometry a rigid body holds fixed is kept as a row and its
+    ``RESTRAINT_ON_FIXED_BODY_GEOMETRY`` warning appended to ``findings``.
     """
+    if findings is None:
+        findings = []
     g = _metric_g(cell)
     out: list = []
-    for r in phase.restraints:
-        if isinstance(r, BondRestraint):
+    eye, zero = np.eye(3), np.zeros(3)
+    for k, r in enumerate(phase.restraints):
+        if isinstance(r, (BondRestraint, TetherRestraint, AntiBumpRestraint)):
             x_i = _atom_xyz(phase, r.atom_i)
             x_j = _atom_xyz(phase, r.atom_j)
             rot, tr, n = _resolve_image(sites, r.atom_j, x_i, x_j,
                                         r.op_index, r.translation, g)
+            if isinstance(r, TetherRestraint):
+                target, side = r.max_distance, "max"
+            elif isinstance(r, AntiBumpRestraint):
+                target, side = r.min_distance, "min"
+            else:
+                target, side = r.target, None
+                findings.extend(_fixed_body_findings(
+                    phase, k, "bond", [r.atom_i, r.atom_j],
+                    [(eye, zero), (rot, tr + n)]))
             out.append(_Bond(ip, r.atom_i, r.atom_j, rot, tr, n,
-                             r.target, r.sigma, r.weight))
+                             target, r.sigma, r.weight, side))
         elif isinstance(r, AngleRestraint):
             x_i = _atom_xyz(phase, r.atom_i)
             x_j = _atom_xyz(phase, r.atom_j)
@@ -136,11 +234,176 @@ def resolve_phase_restraints(phase, ip: int, sites, cell) -> list:
                                         r.op_index_i, r.translation_i, g)
             rk, tk, nk = _resolve_image(sites, r.atom_k, x_j, x_k,
                                         r.op_index_k, r.translation_k, g)
+            findings.extend(_fixed_body_findings(
+                phase, k, "angle", [r.atom_i, r.atom_j, r.atom_k],
+                [(ri, ti + ni), (eye, zero), (rk, tk + nk)]))
             out.append(_Angle(ip, r.atom_i, r.atom_j, r.atom_k,
                              ri, ti, ni, rk, tk, nk,
                              r.target_deg, r.sigma, r.weight))
+        elif isinstance(r, (PlanarityRestraint, TorsionRestraint)):
+            plane = isinstance(r, PlanarityRestraint)
+            item = (_resolve_plane if plane else _resolve_torsion)(
+                phase, ip, sites, cell, g, r)
+            findings.extend(_fixed_body_findings(
+                phase, k, "planarity" if plane else "torsion", item.atoms,
+                [(rot, t + n) for rot, t, n in zip(item.R, item.t, item.n,
+                                                   strict=True)]))
+            out.append(item)
         else:  # ValueRestraint
             out.append(_Value(r.path, r.target, r.sigma, r.weight, ip))
+    return out
+
+
+def _fixed_body_findings(phase, k: int, kind: str, atoms: list,
+                         images: list) -> list:
+    """``RESTRAINT_ON_FIXED_BODY_GEOMETRY``: restrained or refined, never both.
+
+    Restraint ``k`` of ``phase`` (a bond, angle, torsion or planarity
+    restraint, entry m being atom ``atoms[m]`` at the frozen image
+    ``images[m]`` = (R, t + n)) is reported, as a one-element list holding a
+    warning (an empty list when it is not), when its quantity is one its rigid
+    body holds fixed, so its row is a constant that no parameter moves.  The
+    row is kept: a competent refiner may want it as the template's penalty
+    (the maintainer's ruling, 2026-11-13).  The test:
+
+    * every entry is an atom of one body, all at one image (one copy of the
+      body: an isometry of the template, which keeps every distance, angle,
+      torsion and plane distance); and
+    * no **declared** torsion of the body changes it.  A torsion turns its
+      ``moves`` rigidly about the line through its two axis atoms, which it
+      leaves in place, so it keeps the quantity unless the restraint's atoms
+      other than those two lie partly in ``moves`` and partly outside.
+      Torsions apply in order, each an isometry of whatever it leaves
+      together, so a chain of them keeps what each keeps.
+
+    The rule reads the declaration, never ``vary``: a stage that holds a
+    torsion keeps the restraint as a constant row, as rietx keeps any row of
+    a held parameter, which is also the scope: the structural reading, on
+    bodies with no Z-matrix.  Only the two axis atoms count as on the axis, not an
+    atom that happens to sit on the line, so any error lands on accepting a
+    restraint.  The body's pose (origin, rotation) and the cell move a copy
+    as a whole and change none of these quantities (the template is in Å).
+    A Tether or anti-bump row is one-sided and is not checked.
+    """
+    if not phase.rigid_bodies:
+        return []
+    r0, s0 = images[0]
+    for rot, shift in images[1:]:
+        if not (np.array_equal(rot, r0)
+                and np.allclose(shift, s0, rtol=0.0, atol=_SAME_IMAGE_TOL)):
+            return []
+    labels = [phase.atoms[j].label for j in atoms]
+    named = set(labels)
+    body = next((b for b in phase.rigid_bodies if named <= set(b.atoms)), None)
+    if body is None:
+        return []
+    for t in body.torsions:
+        off_axis = named - set(t.axis)
+        turned = off_axis & set(t.moves)
+        if turned and turned != off_axis:
+            return []
+    unique = list(dict.fromkeys(labels))
+    torsions = (f"none of its {len(body.torsions)} declared torsions turns some "
+                "of them and not the others" if body.torsions
+                else "it declares no torsion")
+    return [Diagnostic(
+        level="warning", code="RESTRAINT_ON_FIXED_BODY_GEOMETRY",
+        where=[f"{phase.name} {lab}" for lab in unique],
+        message=(f"The {kind} restraint {k} of phase {phase.name!r} on "
+                 f"{', '.join(labels)} measures geometry rigid body "
+                 f"{body.name!r} holds fixed: every atom is in one copy of the "
+                 f"body and {torsions}, so no parameter moves the row. The row "
+                 f"is kept."),
+        suggestion=("Drop the restraint, declare a torsion of the body that "
+                    "changes it, take the atoms out of the body and restrain "
+                    "them as free atoms, or keep the row as the template's "
+                    "penalty."),
+    )]
+
+
+def _resolve_plane(phase, ip, sites, cell, g, r) -> _Plane:
+    """Freeze each entry's image and the normal's sign; refuse a line.
+
+    The first entry sits where it is stored unless an image is named; every
+    other entry left ``None`` takes the image nearest the centroid of the
+    entries resolved so far, so a plane of eight or ten atoms stays inside
+    one molecule where a symmetry copy of a neighbour sits closer to the
+    first atom than the far side of the ring does.
+    """
+    ops = r.op_indices or [None] * len(r.atoms)
+    trs = r.translations or [(0, 0, 0)] * len(r.atoms)
+    eye, zero = np.eye(3), np.zeros(3)
+    placed: list[np.ndarray] = []
+    Rs, ts, ns = [], [], []
+    for m, (j, op, tr) in enumerate(zip(r.atoms, ops, trs, strict=True)):
+        if m == 0 and op is None:
+            rot, t, n = eye, zero, np.asarray(tr, dtype=np.float64)
+        else:
+            rot, t, n = _resolve_image(sites, j, np.mean(placed, axis=0),
+                                       _atom_xyz(phase, j), op, tr, g)
+        Rs.append(rot)
+        ts.append(t)
+        ns.append(n)
+        placed.append(rot @ _atom_xyz(phase, j) + t + n)
+    pts = np.array([rot @ _atom_xyz(phase, j) + t + n for j, rot, t, n
+                    in zip(r.atoms, Rs, ts, ns, strict=True)])
+    cart = pts @ np.asarray(cartesian_frame(cell), dtype=np.float64).T
+    d = cart - cart.mean(axis=0)
+    lam, vec = lapack.eigh(d.T @ d)
+    if lam[1] - lam[0] <= PLANE_DEGENERATE_REL * max(lam[2], 1e-300):
+        labels = [phase.atoms[j].label for j in r.atoms]
+        raise ValueError(
+            f"planarity restraint on {phase.name!r} atoms {labels}: no direction "
+            f"is uniquely the flattest (scatter eigenvalues {lam[0]:.3g}, "
+            f"{lam[1]:.3g}, {lam[2]:.3g} Å²), so no plane normal is defined: the "
+            "points lie on a line, or spread alike in every direction; restrain "
+            "a set that is close to one plane, or use bond and angle restraints")
+    return _Plane(ip, list(r.atoms), Rs, ts, ns, r.sigma, r.weight,
+                  vec[:, 0].copy())
+
+
+def _resolve_torsion(phase, ip, sites, cell, g, r) -> _Torsion:
+    """Freeze each entry's image along the chain; refuse a straight bond angle.
+
+    The first entry sits where it is stored unless an image is named; every
+    other entry left ``None`` takes the image of its atom nearest the entry
+    before it, so A–B–C–D follows the chain's own bonds.
+    """
+    ops = r.op_indices or [None] * 4
+    trs = r.translations or [(0, 0, 0)] * 4
+    eye, zero = np.eye(3), np.zeros(3)
+    Rs, ts, ns = [], [], []
+    prev = None
+    for m, (j, op, tr) in enumerate(zip(r.atoms, ops, trs, strict=True)):
+        if m == 0 and op is None:
+            rot, t, n = eye, zero, np.asarray(tr, dtype=np.float64)
+        else:
+            rot, t, n = _resolve_image(sites, j, prev, _atom_xyz(phase, j),
+                                       op, tr, g)
+        Rs.append(rot)
+        ts.append(t)
+        ns.append(n)
+        prev = rot @ _atom_xyz(phase, j) + t + n
+    item = _Torsion(ip, list(r.atoms), Rs, ts, ns, float(r.target_deg),
+                    r.sigma, r.weight)
+    values = _phase_values(phase, ip, cell)
+    if not _torsion_defined(item, values):
+        labels = [phase.atoms[j].label for j in r.atoms]
+        raise ValueError(
+            f"torsion restraint on {phase.name!r} atoms {labels}: a bond angle "
+            "of the chain is straight (or two of its atoms coincide), so no "
+            "torsion is defined; restrain a chain whose A-B-C and B-C-D angles "
+            "are bent")
+    return item
+
+
+def _phase_values(phase, ip: int, cell) -> dict:
+    """The value dict a host-side geometry function reads, for one phase."""
+    out = {f"phases.{ip}.cell.{k}": float(v) for k, v in zip(_CELL_NAMES, cell,
+                                                              strict=True)}
+    for j, a in enumerate(phase.atoms):
+        for c in _XYZ:
+            out[f"phases.{ip}.atoms.{j}.{c}"] = float(getattr(a, c).value)
     return out
 
 
@@ -154,8 +417,22 @@ def _resolve_image(sites, j, reference, base_xyz, op_index, translation, g):
 
     With ``op_index`` given, that orbit op and the explicit ``translation`` are
     used verbatim.  Otherwise the minimum-image search enumerates the atom's
-    frozen orbit ops × the ``{−1,0,1}³`` lattice shell and keeps the closest
-    (non-coincident) image, measured with the compile-time metric ``g``.
+    frozen orbit ops × a lattice shell and keeps the closest (non-coincident)
+    image, measured with the compile-time metric ``g``.  The first pass over
+    :data:`MIN_IMAGE_SHELL` finds some image at distance d; every image nearer
+    than d lies within the shell ``geometry._shell(g, d)`` spans (the
+    plane-spacing bound), so the second pass over that shell is complete in
+    any cell, reduced or not.
+
+    The shell is centred, per op, on the lattice vector that brings the image
+    nearest ``reference`` (``round(reference − R·x − t)``), so the search does
+    not depend on which unit cell a coordinate happens to be stored in.  A
+    shell around n = 0 missed the image whenever the two stored coordinates
+    differed by more than about one cell after the operation — an atom at
+    x = 1.05 and its partner's ``−x`` image at x = −1.1 — and then froze a
+    distant image as "nearest".  Coordinates outside [0, 1) are ordinary: CIFs
+    store a molecule whole across a cell edge, and a rigid body places its
+    atoms about an origin anywhere.
     """
     ops_r, ops_t = sites.ops[j]
     m = len(ops_r)
@@ -167,24 +444,32 @@ def _resolve_image(sites, j, reference, base_xyz, op_index, translation, g):
         return (np.asarray(ops_r[op_index], dtype=np.float64),
                 np.asarray(ops_t[op_index], dtype=np.float64),
                 np.asarray(translation, dtype=np.float64))
+    from .geometry import _shell  # geometry imports this module
+
+    def nearest(shifts, best=None):
+        # a tie keeps the image found first, so a second pass changes the
+        # answer only where it finds a strictly nearer one
+        for mi in range(m):
+            img0 = ops_r[mi] @ base_xyz + ops_t[mi]
+            centre = np.round(reference - img0)
+            for s in shifts:
+                n = centre + s
+                dx = img0 + n - reference
+                d2 = float(dx @ (g @ dx))
+                if d2 < _COINCIDENT_D2:
+                    continue
+                if best is None or d2 < best[0]:
+                    best = (d2, mi, n)
+        return best
+
     shell = range(-MIN_IMAGE_SHELL, MIN_IMAGE_SHELL + 1)
-    best: tuple[float, int, np.ndarray] | None = None
-    for mi in range(m):
-        img0 = ops_r[mi] @ base_xyz + ops_t[mi]
-        for na in shell:
-            for nb in shell:
-                for nc in shell:
-                    n = np.array([na, nb, nc], dtype=np.float64)
-                    dx = img0 + n - reference
-                    d2 = float(dx @ (g @ dx))
-                    if d2 < _COINCIDENT_D2:
-                        continue
-                    if best is None or d2 < best[0]:
-                        best = (d2, mi, n)
+    best = nearest(np.array([(na, nb, nc) for na in shell for nb in shell
+                             for nc in shell], dtype=np.float64))
     if best is None:  # every image coincident (a self-restraint at the origin)
         return (np.asarray(ops_r[0], dtype=np.float64),
                 np.asarray(ops_t[0], dtype=np.float64),
                 np.zeros(3, dtype=np.float64))
+    best = nearest(_shell(g, math.sqrt(best[0])), best)
     _, mi, n = best
     return (np.asarray(ops_r[mi], dtype=np.float64),
             np.asarray(ops_t[mi], dtype=np.float64), n)
@@ -194,18 +479,88 @@ def _resolve_image(sites, j, reference, base_xyz, op_index, translation, g):
 # traceable residual value (xp ops — one differentiable function)
 # ----------------------------------------------------------------------
 def restraint_residual(compiled: CompiledRestraints, values: dict):
-    """√w·(computed − target)/σ rows, one per compiled restraint (traceable)."""
+    """√w·(computed − target)/σ rows, traceable: one per compiled restraint, and
+    one per listed atom for a planarity item."""
     xp = get_backend()
     rows = []
     for it in compiled.items:
+        if isinstance(it, _Plane):
+            pref = math.sqrt(it.weight) / it.sigma
+            rows.extend(d * pref for d in _plane_distances(it, values))
+            continue
+        if isinstance(it, _Torsion):
+            rows.append(_torsion_deviation_traced(it, values)
+                        * (math.sqrt(it.weight) / it.sigma))
+            continue
         if isinstance(it, _Bond):
             computed, target = _bond_distance(it, values), it.target
         elif isinstance(it, _Angle):
             computed, target = _angle_deg(it, values), it.target_deg
         else:  # _Value
             computed, target = values[it.path], it.target
-        rows.append((computed - target) * (math.sqrt(it.weight) / it.sigma))
+        dev = computed - target
+        side = getattr(it, "side", None)
+        if side == "max":          # a tether: nothing inside its range
+            dev = xp.maximum(dev, 0.0 * dev)
+        elif side == "min":        # an anti-bump: nothing beyond its range
+            dev = xp.minimum(dev, 0.0 * dev)
+        rows.append(dev * (math.sqrt(it.weight) / it.sigma))
     return xp.stack(rows)
+
+
+def _plane_distances(it: "_Plane", values: dict):
+    """The signed distances (Å) of a planarity item's entries to their LS plane.
+
+    Traceable: the normal is ``xp.linalg.eigh``'s eigenvector of the smallest
+    eigenvalue of the Cartesian scatter matrix, signed against the frozen
+    compile-time normal (the sign has zero derivative, and +1 where the two
+    are perpendicular).
+    """
+    xp = get_backend()
+    ip = it.phase
+    amat = cartesian_frame(_cell_tuple(values, ip))
+    pts = xp.stack([
+        xp.matmul(amat, xp.asarray(R) @ _xyz_traced(values, ip, j, xp)
+                  + xp.asarray(t) + xp.asarray(n))
+        for j, R, t, n in zip(it.atoms, it.R, it.t, it.n, strict=True)])
+    d = pts - xp.sum(pts, axis=0) / len(it.atoms)
+    scatter = xp.einsum("ki,kj->ij", d, d)
+    _, vec = xp.linalg.eigh(scatter)
+    normal = vec[:, 0]
+    # sign(0) = 0 would zero the whole plane where the normal turns
+    # perpendicular to the frozen one; the numpy twin takes +1 there
+    dot = xp.sum(normal * xp.asarray(it.normal))
+    normal = normal * xp.where(dot >= 0.0, 1.0 + 0.0 * dot, -1.0 + 0.0 * dot)
+    dist = xp.matmul(d, normal)
+    return [dist[m] for m in range(len(it.atoms))]
+
+
+def _torsion_deviation_traced(it: "_Torsion", values: dict):
+    """The circular difference φ − target in degrees, traceable.
+
+    φ = atan2(|b₂|·b₁·(b₂×b₃), (b₁×b₂)·(b₂×b₃)) with bₖ the Cartesian bond
+    vectors along the chain (see :func:`_torsion_geometry_np`), and the
+    difference is taken as atan2(sin(φ − t), cos(φ − t)) from the same two
+    arguments, so the row is smooth wherever φ is, 180° included.
+    """
+    xp = get_backend()
+    ip = it.phase
+    amat = cartesian_frame(_cell_tuple(values, ip))
+    p = [xp.matmul(amat, xp.asarray(R) @ _xyz_traced(values, ip, j, xp)
+                   + xp.asarray(t) + xp.asarray(n))
+         for j, R, t, n in zip(it.atoms, it.R, it.t, it.n, strict=True)]
+    b1, b2, b3 = p[1] - p[0], p[2] - p[1], p[3] - p[2]
+    n1, n2 = _cross_traced(b1, b2, xp), _cross_traced(b2, b3, xp)
+    y = xp.sqrt(xp.sum(b2 * b2)) * xp.sum(b1 * n2)
+    x = xp.sum(n1 * n2)
+    tr = math.radians(it.target_deg)
+    ct, st = math.cos(tr), math.sin(tr)
+    return xp.degrees(xp.arctan2(y * ct - x * st, x * ct + y * st))
+
+
+def _cross_traced(u, v, xp):
+    return xp.stack([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+                     u[0] * v[1] - u[1] * v[0]])
 
 
 def _cell_tuple(values: dict, ip: int) -> tuple:
@@ -303,8 +658,8 @@ def _angle_geometry_np(it: _Angle, values: dict):
                        root=root, cos=cos, g=g, cell=cell)
 
 
-def restraint_partials(compiled: CompiledRestraints, values: dict, table
-                       ) -> np.ndarray:
+def restraint_partials(compiled: CompiledRestraints, values: dict, table,
+                       *, gross: np.ndarray | None = None) -> np.ndarray:
     """∂row_i/∂p_phys as (n_rows × n_entries), physical-parameter columns.
 
     The affine constraint chain ∂p_phys/∂θ = C·dφ/du is applied by the caller
@@ -313,18 +668,88 @@ def restraint_partials(compiled: CompiledRestraints, values: dict, table
     x/y/z and the six cell parameters for bond/angle, the target path for a
     value restraint.  DOF chaining then falls out of the shared C the analytic
     structural columns use.
+
+    ``gross``, an array of the same shape, is filled in the same pass with
+    each row's **gross** partials: the sum of the absolute values of every
+    term that adds into an entry, before they cancel.  It is what
+    ``model.geometry``'s cancellation floor scales by, because a torsion held
+    fixed by symmetry has partials that cancel between two images of one atom
+    — every entry's net partial is roundoff, so a floor scaled by the net
+    partials would be roundoff too (WP-1815).  A row of any other kind takes
+    the absolute value of its net row, the scale the floor always had.
     """
     idx = table._paths
-    r_phys = np.zeros((len(compiled.items), len(table.entries)), dtype=np.float64)
-    for row, it in enumerate(compiled.items):
+    r_phys = np.zeros((compiled.n_rows, len(table.entries)), dtype=np.float64)
+    row = 0
+    for it in compiled.items:
         pref = math.sqrt(it.weight) / it.sigma
+        if isinstance(it, _Plane):
+            _plane_row_partials(r_phys, row, it, values, idx, pref)
+            row += it.n_rows
+            continue
+        if isinstance(it, _Torsion):
+            _torsion_row_partials(r_phys, row, it, values, idx, pref, gross=gross)
+            row += 1
+            continue
         if isinstance(it, _Bond):
             _bond_row_partials(r_phys, row, it, values, idx, pref)
         elif isinstance(it, _Angle):
             _angle_row_partials(r_phys, row, it, values, idx, pref)
         else:  # _Value: ∂row/∂path = √w/σ
             r_phys[row, idx[it.path]] += pref
+        if gross is not None:
+            gross[row] = np.abs(r_phys[row])
+        row += 1
     return r_phys
+
+
+def _plane_geometry_np(it: _Plane, values: dict):
+    """Host twin of :func:`_plane_distances`, with what the partials need."""
+    ip = it.phase
+    cell = _cell_tuple(values, ip)
+    amat = np.asarray(cartesian_frame(cell), dtype=np.float64)
+    frac = np.array([R @ _xyz_np(values, ip, j) + t + n for j, R, t, n
+                     in zip(it.atoms, it.R, it.t, it.n, strict=True)])
+    d = frac @ amat.T
+    d = d - d.mean(axis=0)
+    lam, vec = lapack.eigh(d.T @ d)
+    normal = vec[:, 0] * (1.0 if float(vec[:, 0] @ it.normal) >= 0.0 else -1.0)
+    return d @ normal, dict(cell=cell, amat=amat, frac=frac, d=d, lam=lam,
+                            vec=vec, normal=normal)
+
+
+def _plane_row_partials(r_phys, row0, it, values, idx, pref) -> None:
+    """∂dₖ/∂p for every row of a planarity item (exact eigenvector derivative).
+
+    With D_m the centred Cartesian points, M = Σ D_m D_mᵀ, n its unit
+    eigenvector of the smallest eigenvalue λ and P = Σ_{i≠0} vᵢvᵢᵀ/(λᵢ − λ)
+    the pseudo-inverse of M − λI, a move of point m gives
+    dn = −P(dₘ I + D_m nᵀ)·dp_m (Magnus 1985, *Econometric Theory* 1, 179,
+    Theorem 1), so ∂dₖ/∂p_m = n(δₖₘ − 1/N − D_mᵀPDₖ) − dₘPDₖ.  A fractional
+    coordinate enters through p = A·(R·x + t + n); the cell through A, and
+    since the distances depend on the points only through their inner
+    products, dA = ½·A⁻ᵀ·∂G serves for every cell parameter.
+    """
+    dist, s = _plane_geometry_np(it, values)
+    d, lam, vec, normal, amat = s["d"], s["lam"], s["vec"], s["normal"], s["amat"]
+    n_pts = len(it.atoms)
+    pinv = sum(np.outer(vec[:, i], vec[:, i]) / (lam[i] - lam[0]) for i in (1, 2))
+    pd = d @ pinv                                  # row k: P·D_k
+    a_inv_t = np.linalg.inv(amat).T
+    dg = _metric_g_derivs(s["cell"])
+    ip = it.phase
+    for k in range(n_pts):
+        row = row0 + k
+        # g[m] = ∂d_k/∂p_m (Cartesian), for every point m
+        coef = (np.arange(n_pts) == k) - 1.0 / n_pts - d @ pd[k]
+        g = coef[:, None] * normal[None, :] - dist[:, None] * pd[k][None, :]
+        for m, (j, R) in enumerate(zip(it.atoms, it.R, strict=True)):
+            _scatter_xyz(r_phys, row, idx, ip, j, pref * (R.T @ (amat.T @ g[m])))
+        cell_row = []
+        for gq in dg:
+            da = 0.5 * a_inv_t @ gq
+            cell_row.append(pref * float(np.sum(g * (s["frac"] @ da.T))))
+        _scatter_cell(r_phys, row, idx, ip, cell_row)
 
 
 def _scatter_xyz(r_phys, row, idx, ip, j, vec3) -> None:
@@ -345,6 +770,10 @@ def _bond_row_partials(r_phys, row, it, values, idx, pref) -> None:
     gdx = g @ dx
     d = math.sqrt(float(dx @ gdx))
     if d <= 0.0:  # coincident atoms: leave the row zero (dead but not a crash)
+        return
+    # a one-sided row (WP-1809) has zero slope on its flat side; at the kink
+    # itself the slope is taken as zero, the side the row value is on
+    if (it.side == "max" and d <= it.target) or (it.side == "min" and d >= it.target):
         return
     # ∂d/∂x_i = −(GΔx)/d ; ∂d/∂x_j = Rᵀ(GΔx)/d ; ∂d/∂cell_q = ΔxᵀG_q Δx / 2d
     _scatter_xyz(r_phys, row, idx, ip, it.i, pref * (-gdx / d))
@@ -382,6 +811,141 @@ def _angle_row_partials(r_phys, row, it, values, idx, pref) -> None:
     _scatter_cell(r_phys, row, idx, ip, cell_row)
 
 
+#: |b₁ × b₂|² or |b₂ × b₃|² at or below this fraction of the arms' squared
+#: lengths' product is a straight (or collapsed) bond angle, where a torsion
+#: is undefined: sin² of the angle, so it is ``restraints._COS_CLAMP``'s own
+#: limit, 1 − cos² at the clamp, derived rather than chosen.
+_TORSION_SIN2_FLOOR = 1.0 - _COS_CLAMP * _COS_CLAMP
+
+
+def wrap_degrees(angle: float) -> float:
+    """``angle`` mapped into (−180°, 180°], the cif_core torsion range."""
+    out = math.remainder(float(angle), 360.0)
+    return 180.0 if out <= -180.0 else out + 0.0
+
+
+@functools.lru_cache(maxsize=16)
+def _frame_np(cell: tuple) -> tuple[np.ndarray, np.ndarray, tuple]:
+    """``cartesian_frame``, its inverse transpose and ``_metric_g_derivs`` for
+    one cell, host-side and cached: a torsion row needs all three, and the
+    geometry table asks for the same cell once per row at fit close."""
+    amat = np.asarray(cartesian_frame(cell), dtype=np.float64)
+    amat.setflags(write=False)
+    a_inv_t = np.linalg.inv(amat).T
+    a_inv_t.setflags(write=False)
+    return amat, a_inv_t, tuple(_metric_g_derivs(cell))
+
+
+def _torsion_geometry_np(it: _Torsion, values: dict):
+    """φ (degrees, in (−180, 180]) and what the partials need, host-side.
+
+    Klyne & Prelog (1960, *Experientia* 16, 521) define the sign: looking
+    along B → C, φ > 0 when B–A turns clockwise, by less than 180°, to
+    eclipse C–D.  With b₁ = B − A, b₂ = C − B, b₃ = D − C in Cartesian
+    coordinates and n₁ = b₁ × b₂, n₂ = b₂ × b₃,
+
+        φ = atan2(|b₂|·b₁·n₂, n₁·n₂)
+
+    which is exact at 0° and 180°, where arccos of the normals' cosine loses
+    its derivative (the singularity Blondel & Karplus 1996, *J. Comput.
+    Chem.* 17, 1132, set out to remove).
+    """
+    ip = it.phase
+    cell = tuple(float(v) for v in _cell_tuple(values, ip))
+    amat, a_inv_t, dg = _frame_np(cell)
+    frac = np.array([R @ _xyz_np(values, ip, j) + t + n for j, R, t, n
+                     in zip(it.atoms, it.R, it.t, it.n, strict=True)])
+    p = frac @ amat.T
+    b1, b2, b3 = p[1] - p[0], p[2] - p[1], p[3] - p[2]
+    n1, n2 = _cross3(b1, b2), _cross3(b2, b3)
+    lb2 = math.sqrt(float(b2 @ b2))
+    phi = math.degrees(math.atan2(lb2 * float(b1 @ n2), float(n1 @ n2)))
+    return wrap_degrees(phi), dict(cell=cell, amat=amat, a_inv_t=a_inv_t, dg=dg,
+                                   frac=frac, b1=b1, b2=b2, b3=b3, n1=n1, n2=n2,
+                                   lb2=lb2)
+
+
+def _cross3(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """u × v for two 3-vectors (``np.cross`` costs 25 µs a call in a loop
+    that runs once per torsion row at fit close)."""
+    return np.array([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+                     u[0] * v[1] - u[1] * v[0]])
+
+
+def _torsion_defined(it: _Torsion, values: dict) -> bool:
+    """Whether neither bond angle of the chain is straight (nor an arm zero)."""
+    return _bent_chain(_torsion_geometry_np(it, values)[1])
+
+
+def _bent_chain(s: dict) -> bool:
+    b1, b2, b3, n1, n2 = s["b1"], s["b2"], s["b3"], s["n1"], s["n2"]
+    l1, l2, l3 = (float(v @ v) for v in (b1, b2, b3))
+    return (min(l1, l2, l3) > 0.0
+            and float(n1 @ n1) > _TORSION_SIN2_FLOOR * l1 * l2
+            and float(n2 @ n2) > _TORSION_SIN2_FLOOR * l2 * l3)
+
+
+def _torsion_cartesian_gradient(s: dict) -> np.ndarray:
+    """∂φ/∂p for the four Cartesian points, (4, 3), in degrees per Å.
+
+    With the end gradients ∂φ/∂A = −|b₂|·n₁/|n₁|² and ∂φ/∂D = |b₂|·n₂/|n₂|², the
+    middle two follow from translation invariance and the bond projections,
+
+        ∂φ/∂B = (b₃·b₂/|b₂|²)·∂φ/∂D − (1 + b₁·b₂/|b₂|²)·∂φ/∂A
+        ∂φ/∂C = (b₁·b₂/|b₂|²)·∂φ/∂A − (1 + b₃·b₂/|b₂|²)·∂φ/∂D,
+
+    analytic everywhere a torsion is defined, 0° and 180° included (a central
+    difference of the value itself straddles the ±180° cut there and returned
+    an esd of 6·10⁶°, #759 § 2).  Derived here from the atan2 form and checked
+    against a central difference of φ away from the cut
+    (``tests/test_geometry_torsions.py``); derivatives of this kind, free of
+    the arccos singularity, are the subject of Blondel & Karplus (1996).
+    """
+    b1, b2, b3, n1, n2, lb2 = (s[k] for k in ("b1", "b2", "b3", "n1", "n2", "lb2"))
+    l2sq = lb2 * lb2
+    ga = -lb2 / float(n1 @ n1) * n1
+    gd = lb2 / float(n2 @ n2) * n2
+    f1, f3 = float(b1 @ b2) / l2sq, float(b3 @ b2) / l2sq
+    gb = f3 * gd - (1.0 + f1) * ga
+    gc = f1 * ga - (1.0 + f3) * gd
+    return np.degrees(np.array([ga, gb, gc, gd]))
+
+
+def _torsion_row_partials(r_phys, row, it, values, idx, pref, *,
+                          gross: np.ndarray | None = None) -> None:
+    """∂φ/∂p for a torsion row, fractional coordinates and cell.
+
+    A fractional coordinate enters through p = A·(R·x + t + n); the cell
+    through A.  φ is invariant under a rotation of the Cartesian frame, so it
+    depends on A only through G = AᵀA, and dA = ½·A⁻ᵀ·∂G serves for every
+    cell parameter, as for a plane (:func:`_plane_row_partials`).  A chain
+    whose bond angle is straight has no torsion and leaves the row zero.
+    ``gross`` receives every term's absolute value as well
+    (:func:`restraint_partials`).
+    """
+    _, s = _torsion_geometry_np(it, values)
+    if not _bent_chain(s):
+        return
+    grad = _torsion_cartesian_gradient(s)
+    amat = s["amat"]
+    ip = it.phase
+    for m, (j, R) in enumerate(zip(it.atoms, it.R, strict=True)):
+        term = pref * (R.T @ (amat.T @ grad[m]))
+        _scatter_xyz(r_phys, row, idx, ip, j, term)
+        if gross is not None:
+            _scatter_xyz(gross, row, idx, ip, j, np.abs(term))
+    a_inv_t = s["a_inv_t"]
+    cell_row, cell_gross = [], []
+    for gq in s["dg"]:
+        da = 0.5 * a_inv_t @ gq
+        per_atom = pref * np.sum(grad * (s["frac"] @ da.T), axis=1)
+        cell_row.append(float(np.sum(per_atom)))
+        cell_gross.append(float(np.sum(np.abs(per_atom))))
+    _scatter_cell(r_phys, row, idx, ip, cell_row)
+    if gross is not None:
+        _scatter_cell(gross, row, idx, ip, cell_gross)
+
+
 # ----------------------------------------------------------------------
 # reporting
 # ----------------------------------------------------------------------
@@ -406,9 +970,32 @@ def summarise_restraints(compiled: CompiledRestraints | None, values: dict,
     rows = []
     chi2 = 0.0
     for it in compiled.items:
+        if isinstance(it, _Plane):
+            dist, _ = _plane_geometry_np(it, values)
+            for k, dk in enumerate(dist):
+                dev_sig = float(dk) / it.sigma
+                chi2 += it.weight * dev_sig * dev_sig
+                rows.append(RestraintRow(
+                    phase_index=it.phase, kind="planarity",
+                    atoms=[it.atoms[k]] + it.atoms[:k] + it.atoms[k + 1:],
+                    computed=float(dk), target=0.0, sigma=it.sigma,
+                    weight=it.weight, deviation=float(dk),
+                    deviation_over_sigma=dev_sig))
+            continue
+        if isinstance(it, _Torsion):
+            computed, _ = _torsion_geometry_np(it, values)
+            dev = wrap_degrees(computed - it.target_deg)
+            dev_sig = dev / it.sigma
+            chi2 += it.weight * dev_sig * dev_sig
+            rows.append(RestraintRow(
+                phase_index=it.phase, kind="torsion", atoms=list(it.atoms),
+                computed=computed, target=it.target_deg, sigma=it.sigma,
+                weight=it.weight, deviation=dev, deviation_over_sigma=dev_sig))
+            continue
         if isinstance(it, _Bond):
             computed, target = _bond_value_np(it, values), it.target
-            kind, atoms, path, ph = "bond", [it.i, it.j], None, it.phase
+            kind = {"max": "tether", "min": "anti_bump"}.get(it.side, "bond")
+            atoms, path, ph = [it.i, it.j], None, it.phase
         elif isinstance(it, _Angle):
             computed, target = _angle_value_np(it, values), it.target_deg
             kind, atoms, path, ph = "angle", [it.i, it.j, it.k], None, it.phase
@@ -416,6 +1003,10 @@ def summarise_restraints(compiled: CompiledRestraints | None, values: dict,
             computed, target = float(values[it.path]), it.target
             kind, atoms, path, ph = "value", None, it.path, it.phase
         dev = computed - target
+        if getattr(it, "side", None) == "max":
+            dev = max(dev, 0.0)
+        elif getattr(it, "side", None) == "min":
+            dev = min(dev, 0.0)
         dev_sig = dev / it.sigma
         chi2 += it.weight * dev_sig * dev_sig
         rows.append(RestraintRow(
@@ -424,3 +1015,270 @@ def summarise_restraints(compiled: CompiledRestraints | None, values: dict,
             deviation=dev, deviation_over_sigma=dev_sig))
     return RestraintReport(rows=rows, restraint_chi2=chi2, n_restraints=len(rows),
                            weight_scale=float(weight_scale))
+
+
+# ----------------------------------------------------------------------
+# building an anti-bump pair list (WP-1809)
+# ----------------------------------------------------------------------
+def _is_own_copy(rot, tr, n) -> bool:
+    """Whether the image R·x + t + n of an atom is the atom's own copy.
+
+    The identity operation (a pure lattice translation in ``t`` counts) and
+    the shift ``n`` that undoes it, so two atoms of one rigid body measured
+    this way sit in the same molecule.  The builder's same-body skip and
+    :func:`body_own_rows` both read it.
+    """
+    return bool(np.array_equal(rot, np.eye(3))
+                and np.allclose(tr - np.round(tr), 0.0)
+                and np.array_equal(np.asarray(n), -np.round(tr)))
+
+
+def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
+                         weight: float = 1.0, margin: float = 0.5,
+                         atoms=None, exclude_same_body: bool = True) -> list:
+    """Every atom pair (with its symmetry image) that could bump, as rows.
+
+    The candidate list, built **once** from the phase's present coordinates
+    by the caller, who appends the rows to ``Phase.restraints``; explicit rows
+    are kept for every stage, so the restraint row count never moves between
+    stages.  (WP-1803's record has the engine freeze the list at plan compile;
+    this builder is the caller-side form of the same freeze.)  A pair enters
+    when its image distance is under its minimum plus ``margin`` (Å); a pair
+    that later comes closer from outside the list is not seen by the
+    list, which is what the margin is for; :func:`stale_anti_bump_pairs` names
+    it at the end of a fit.
+
+    ``min_distance`` is a number (every pair), a mapping from an unordered
+    species pair ``(a, b)`` to Å, or a callable ``(species_i, species_j) ->
+    Å | None``; a pair with no minimum gets no row (never a default nobody
+    stated — #677's rule).  ``atoms`` restricts the first atom of each pair
+    to those indices; every atom is then a second atom, so a pair of two
+    listed atoms comes back once per order.  Two atoms of one rigid body are skipped by default **in
+    the same copy of the body** (identity operation, no lattice shift); every
+    other image is a neighbouring molecule and keeps its row.  The skip assumes
+    the pair's distance is the template's, which holds for a pair no declared
+    torsion moves.  A torsion turns its ``moves`` about its axis, so two atoms
+    on opposite sides of it change distance, and such a pair is skipped too:
+    **contacts inside the molecule are not checked** (WP-2144, #1507).  A fit
+    that turns a torsion of such a body warns ``RESTRAINT_BODY_CONTACTS_UNCHECKED``
+    (:func:`body_own_rows`).  ``exclude_same_body=False``
+    lists the body's own pairs like any other, the bonded ones included, each
+    held to the same intermolecular minimum; as for every pair, only those
+    inside the minimum plus ``margin`` at the present coordinates get a row,
+    and :func:`stale_anti_bump_pairs` still skips the body's own pairs.
+
+    Images: every operation of the second atom's orbit, times a lattice shell
+    centred on the image's nearest lattice vector to the first atom and
+    ⌈(r₀ + margin)·|a*ₖ|⌉ + 1 cells wide along each axis, so the list does not
+    depend on which cell a coordinate is stored in.  A coincident image (an
+    atom with itself, or on a special position with its own image) gets no
+    row.  Rows
+    come back as :class:`~rietx.schemas.structure.AntiBumpRestraint` with
+    ``op_index``/``translation`` set, so the compiled image is the one
+    measured here.
+    """
+    from ..crystallography.structure_factor import compile_phase_sites
+    from ..schemas.structure import AntiBumpRestraint
+
+    if callable(min_distance):
+        rule = min_distance
+    elif isinstance(min_distance, (int, float)):
+        def rule(a, b, _r=float(min_distance)):
+            return _r
+    else:
+        table = {tuple(sorted(k)): float(v) for k, v in min_distance.items()}
+
+        def rule(a, b):
+            return table.get(tuple(sorted((a, b))))
+    sites = compile_phase_sites(phase)
+    g = _metric_g(phase.cell.lengths_angles())
+    body_of = {label: b.name for b in getattr(phase, "rigid_bodies", [])
+               for label in b.atoms}
+    first = range(len(phase.atoms)) if atoms is None else atoms
+    astar = np.sqrt(np.diag(np.linalg.inv(g)))      # reciprocal axis lengths, 1/Å
+    rows = []
+    for i in first:
+        ai = phase.atoms[i]
+        x_i = _atom_xyz(phase, i)
+        for j, aj in enumerate(phase.atoms):
+            if atoms is None and j < i:
+                continue
+            same_body = (exclude_same_body and ai.label in body_of
+                         and body_of.get(aj.label) == body_of[ai.label])
+            r0 = rule(ai.species, aj.species)
+            if r0 is None:
+                continue
+            ops_r, ops_t = sites.ops[j]
+            x_j = _atom_xyz(phase, j)
+            for mi in range(len(ops_r)):
+                rot, tr = np.asarray(ops_r[mi]), np.asarray(ops_t[mi])
+                img = rot @ x_j + tr
+                # the shell is centred on the image's nearest lattice vector, so
+                # the list does not depend on which cell a coordinate is stored
+                # in (a body placed about any origin, a free atom anywhere)
+                centre = np.round(x_i - img)
+                # and wide enough for the cut: |Δx_k| ≤ (r0 + margin)·|a*_k|
+                reach = [range(-m, m + 1) for m in
+                         np.ceil((r0 + margin) * astar).astype(int) + 1]
+                # every shift at once, in the order a, b, c nested loops give
+                shifts = centre + np.stack(np.meshgrid(*reach, indexing="ij"),
+                                           axis=-1).reshape(-1, 3)
+                dx = img + shifts - x_i
+                d2 = np.einsum("ki,ij,kj->k", dx, g, dx)
+                hit = (d2 >= _COINCIDENT_D2) & (np.sqrt(d2) < r0 + margin)
+                for n in shifts[hit]:
+                    if same_body and _is_own_copy(rot, tr, n):
+                        # the body's own copy: its geometry is the
+                        # template's; every other image is another
+                        # molecule and is kept
+                        continue
+                    rows.append(AntiBumpRestraint(
+                        atom_i=i, atom_j=j, min_distance=r0,
+                        sigma=sigma, weight=weight, op_index=mi,
+                        translation=tuple(int(v) for v in n)))
+    return rows
+
+
+def body_own_rows(phase) -> dict[str, int]:
+    """Per rigid body with a torsion, its anti-bump rows inside one copy (WP-2144).
+
+    A row is inside the body's own copy when both atoms are the body's and the
+    image is the identity operation with the lattice shift that keeps it in
+    the same molecule (:func:`_is_own_copy`, the builder's skip).  Under
+    ``exclude_same_body=True`` (the default) the count is 0.  Whatever the
+    count, :func:`stale_anti_bump_pairs` skips the body's own pairs, so a pair
+    a torsion folds and no row holds is never reported: that is why a body is
+    listed with any count.  A body without torsions keeps its template
+    distances and is left out.  Empty when the phase has no anti-bump row.
+    Keys come in ``Phase.rigid_bodies`` order.
+    """
+    from ..crystallography.structure_factor import compile_phase_sites
+
+    listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
+    bodies = [b for b in getattr(phase, "rigid_bodies", []) if b.torsions]
+    if not listed or not bodies:
+        return {}
+    index = {a.label: k for k, a in enumerate(phase.atoms)}
+    sites = compile_phase_sites(phase)
+    g = _metric_g(phase.cell.lengths_angles())
+    out: dict[str, int] = {}
+    for body in bodies:
+        members = {index[label] for label in body.atoms if label in index}
+        count = 0
+        for r in listed:
+            if r.atom_i not in members or r.atom_j not in members:
+                continue
+            x_i = _atom_xyz(phase, r.atom_i)
+            rot, tr, n = _resolve_image(sites, r.atom_j, x_i,
+                                        _atom_xyz(phase, r.atom_j),
+                                        r.op_index, r.translation, g)
+            count += _is_own_copy(rot, tr, n)
+        out[body.name] = count
+    return out
+
+
+#: two contacts of one atom pair are one contact when their distances agree to
+#: this (Å): a symmetry copy of a listed contact is restrained by its row
+_SAME_CONTACT_A = 1e-6
+
+
+def _inside_contacts(phase, listed):
+    """Every contact inside its r₀ at the phase's coordinates, listed or not.
+
+    r₀ is read off the rows: per unordered species pair, the largest
+    ``min_distance`` any row of that pair states; a species pair with no row
+    is not searched (#677's rule: no minimum nobody gave).  Returns
+    ``(key, distance, r0)`` with ``key = (atom_i, atom_j, op_index,
+    translation)`` naming the contact itself, in the builder's own order.
+    """
+    from ..crystallography.structure_factor import compile_phase_sites
+
+    sp = [a.species for a in phase.atoms]
+    rule: dict[tuple[str, str], float] = {}
+    for r in listed:
+        key = tuple(sorted((sp[r.atom_i], sp[r.atom_j])))
+        rule[key] = max(rule.get(key, 0.0), r.min_distance)
+    sites = compile_phase_sites(phase)
+    g = _metric_g(phase.cell.lengths_angles())
+    out = []
+    for c in anti_bump_restraints(phase, rule, margin=0.0):
+        x_i = _atom_xyz(phase, c.atom_i)
+        R, t = sites.ops[c.atom_j][0][c.op_index], sites.ops[c.atom_j][1][c.op_index]
+        dx = (np.asarray(R) @ _atom_xyz(phase, c.atom_j) + np.asarray(t)
+              + np.asarray(c.translation, dtype=np.float64) - x_i)
+        d = math.sqrt(float(dx @ (g @ dx)))
+        out.append(((c.atom_i, c.atom_j, c.op_index, tuple(c.translation)),
+                    d, c.min_distance))
+    return out
+
+
+def anti_bump_contact_keys(phase) -> frozenset:
+    """The contacts inside their r₀ right now, as keys for ``since=`` (WP-1809).
+
+    Take it at the coordinates a fit *starts* from and hand it to
+    :func:`stale_anti_bump_pairs` at the answer, which then reports only a
+    contact that was not inside r₀ then.  Empty when the phase has no
+    anti-bump row.
+    """
+    listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
+    if not listed:
+        return frozenset()
+    return frozenset(k for k, _, _ in _inside_contacts(phase, listed))
+
+
+def stale_anti_bump_pairs(phase, *, since=None) -> list[tuple[int, int, float, float]]:
+    """Contacts inside their minimum that no anti-bump row restrains (WP-1809).
+
+    The caller builds the pair list once (:func:`anti_bump_restraints`), so a
+    pair that drifts inside r₀ from outside it gets no row.  This searches the
+    phase at its present coordinates with the builder itself (no margin) and
+    returns ``(atom_i, atom_j, distance, r0)`` for every contact closer than
+    its r₀ that matches no row, sorted by how far inside r₀ it sits.
+
+    **``since`` is what makes "entered from outside" true.**  The list does
+    not remember the coordinates it was built from, so a pair the caller left
+    out on purpose (a bonded C–C under a 3.3 Å rule) is indistinguishable
+    from a drifted one by the answer alone.  ``since`` is
+    :func:`anti_bump_contact_keys` taken at the coordinates the run started
+    from: a contact inside r₀ there is the caller's own state and is never
+    named.  Without it, every unlisted contact under r₀ is returned.
+
+    r₀ is the strictest ``min_distance`` any row states for the contact's
+    species pair, so a contact is held to a minimum a row of its *species*
+    stated, not necessarily one for its atoms.  A contact is matched to a row
+    of the same two atoms whose image sits at the same distance (to
+    ``_SAME_CONTACT_A``), so a symmetry copy of a listed contact is not
+    named.  A body's own pairs in its own copy are skipped, as the builder
+    skips them, including a pair a declared torsion has folded together
+    (WP-2144): those are never named here.  Empty when the phase has no
+    anti-bump row.
+    """
+    from ..crystallography.structure_factor import compile_phase_sites
+
+    listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
+    if not listed:
+        return []
+    sites = compile_phase_sites(phase)
+    g = _metric_g(phase.cell.lengths_angles())
+    known: dict[tuple[int, int], list[float]] = {}
+    for r in listed:
+        x_i = _atom_xyz(phase, r.atom_i)
+        rot, tr, n = _resolve_image(sites, r.atom_j, x_i, _atom_xyz(phase, r.atom_j),
+                                    r.op_index, r.translation, g)
+        dx = rot @ _atom_xyz(phase, r.atom_j) + tr + n - x_i
+        key = (min(r.atom_i, r.atom_j), max(r.atom_i, r.atom_j))
+        known.setdefault(key, []).append(math.sqrt(float(dx @ (g @ dx))))
+    out = []
+    seen: set[tuple[int, int, float]] = set()
+    for ck, d, r0 in _inside_contacts(phase, listed):
+        if since is not None and ck in since:
+            continue
+        key = (min(ck[0], ck[1]), max(ck[0], ck[1]))
+        if any(abs(d - k) <= _SAME_CONTACT_A for k in known.get(key, ())):
+            continue
+        tag = (*key, round(d, 6))
+        if tag in seen:
+            continue
+        seen.add(tag)
+        out.append((key[0], key[1], d, r0))
+    return sorted(out, key=lambda p: p[2] - p[3])

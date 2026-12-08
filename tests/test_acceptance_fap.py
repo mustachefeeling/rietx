@@ -42,8 +42,10 @@ reading the protocol is what made them visible:
 **Measured result** (2026-07-22, recorded in docs/milestones/v0.2.md):
 Rwp = 9.73 % against GSAS's 10.05 % and Rp = 7.76 % against its 7.66 %, on an
 identical 5750 channels — the two codes agree on fit quality to ~1 % relative.
-Refined sample broadening lands on GSAS's too: Lorentzian size 0.0323° vs its
-LX = 0.0335°.  The cell is a = 9.372807 Å, c = 6.886642 Å against GSAS's
+Refined sample broadening: Lorentzian size 0.0246° against GSAS's
+LX = 0.0335°.  That gap is the axial-divergence model GSAS's function 2 does
+not have (see ``test_fap_lorentzian_matches_gsas_lx_on_gsas_own_model``, which
+removes it and lands within 3 % of LX).  The cell is a = 9.372807 Å, c = 6.886642 Å against GSAS's
 9.371724(36) and 6.885867(37): **+116 and +113 ppm**.  That the two axes are
 offset by the *same relative* amount is the diagnostic — a uniform d-scale
 (peak-position convention) difference, not a shape or structural disagreement;
@@ -53,13 +55,14 @@ the honest consistency band here.  Certificate-grade accuracy is claimed only
 by the SRM 660c test; neither code's cell is "truth" for this specimen.
 """
 
+import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import rietx as rx
-from rietx.io.projects.gsas import to_structure
+from rietx.io.projects.gsas import gaussian_fwhm_squared_degrees, to_structure
 from rietx.schemas.instrument import BackgroundChebyshev, EmissionLine, Source
 
 DATA = Path(__file__).parent / "data"
@@ -161,9 +164,10 @@ def build_fap_inputs():
         # NOT model as much as what it did — the v0.2 lesson.
         dispersion=None)
     # GSAS GU, GV, GW — held, as their N flags say
-    instrument.profile.u.value = _TERMS["GU"].degrees
-    instrument.profile.v.value = _TERMS["GV"].degrees
-    instrument.profile.w.value = _TERMS["GW"].degrees
+    # GU GV GW are a Gaussian variance; u v w the Gaussian FWHM² (#735)
+    instrument.profile.u.value = gaussian_fwhm_squared_degrees(_TERMS["GU"])
+    instrument.profile.v.value = gaussian_fwhm_squared_degrees(_TERMS["GV"])
+    instrument.profile.w.value = gaussian_fwhm_squared_degrees(_TERMS["GW"])
     # S/L and H/L are near-degenerate (see Geometry docstring); refine one
     instrument.geometry.axial_sl.value = 0.02
     instrument.geometry.axial_hl.value = 0.02
@@ -192,6 +196,7 @@ def _gsas_protocol_plan() -> rx.RefinementPlan:
     # ones the package actually produces.  None here would converge every
     # stage; measured cost of the schedule on this protocol is <= 0.02 esd.
     plan.intermediate_ftol = 1e-6
+    plan.closing_window_tol = 1e-3   # WP-2002: the shipped closing stage, named rather than inherited
     return plan
 
 
@@ -238,14 +243,18 @@ def test_fap_lab_rietveld_matches_gsas(fap_inputs, fap_fit):
     # this is the assertion that distinguishes "convention" from "wrong"
     assert abs((a / A_GSAS) - (c / C_GSAS)) < 1e-4
 
-    # refined sample broadening agrees with GSAS's LX to ~5 % (its LY is
-    # split differently between the two codes' strain conventions, so only
-    # the physical range is checked there)
-    assert phase.lor_size.value == pytest.approx(0.0335, rel=0.20)
+    # Refined sample broadening against GSAS's LX (its LY is split differently
+    # between the two codes' strain conventions, so only the physical range is
+    # checked there).  This fit carries axial divergence (S/L refined) and the
+    # preset's instrument Lorentzian X = 0.001, neither of which GSAS's
+    # function 2 has, so rietx's lor_size sits below LX by what they absorb:
+    # 0.0246 against 0.0335.  The like-for-like comparison, with both removed,
+    # is test_fap_lorentzian_matches_gsas_lx_on_gsas_own_model.
+    assert phase.lor_size.value == pytest.approx(0.0335, rel=0.30)
     assert 0.0 <= phase.lor_strain.value < 0.15
     # the instrument resolution function was held, as in GSAS
-    assert ref.fitted_instrument.profile.u.value == pytest.approx(2e-4)
-    assert ref.fitted_instrument.profile.w.value == pytest.approx(5e-4)
+    assert ref.fitted_instrument.profile.u.value == pytest.approx(2e-4 * 8.0 * math.log(2.0))
+    assert ref.fitted_instrument.profile.w.value == pytest.approx(5e-4 * 8.0 * math.log(2.0))
     assert ref.fitted_instrument.zero_shift.value == 0.0
 
     # esds are Bérar-Lelann inflated; GSAS's are not, so ours must be larger
@@ -262,7 +271,7 @@ def test_fap_lab_rietveld_matches_gsas(fap_inputs, fap_fit):
     out.mkdir(exist_ok=True)
     plot_result(result, path=str(out / "fap_fit.png"))
     plot_result(result, path=str(out / "fap_fit_lowangle.png"),
-                two_theta_range=(15.0, 35.0))
+                two_theta_limits=(15.0, 35.0))
     plot_for_vlm(result, report, path=str(out / "fap_vlm.png"))
 
 
@@ -282,7 +291,7 @@ def test_tying_the_similar_atoms_bisos_buys_precision(fap_inputs, fap_fit):
     also what Rwp does here: it moves by +0.05 % relative, i.e. the constraint
     costs no fit quality and could not have shown that it bought anything.
 
-    Measured 2026-10-02, ``[dev]`` on darwin/arm64, with the esds carrying
+    Measured 2026-10-08, ``[dev]`` on darwin/arm64, with the esds carrying
     Bérar & Lelann's eqs (10)-(12) factor (#674; fits are deterministic, only
     the wall clock is machine state):
 
@@ -290,18 +299,18 @@ def test_tying_the_similar_atoms_bisos_buys_precision(fap_inputs, fap_fit):
     ..                          free          tied
     ==========================  ============  ============
     free parameters             20            18
-    Rwp                         0.096957      0.097002
-    B(O5) / Å²                  0.2834(1421)  0.4263(704)
-    B(O6) / Å²                  0.5288(1497)  0.4263(704)
-    B(O7) / Å²                  0.4361(1008)  0.4263(704)
+    Rwp                         0.092498      0.092546
+    B(O5) / Å²                  0.3647(1513)  0.5150(754)
+    B(O6) / Å²                  0.6016(1590)  0.5150(754)
+    B(O7) / Å²                  0.5377(1078)  0.5150(754)
     ==========================  ============  ============
 
-    The three free values are mutually consistent — they sit 1.01, 0.68 and
-    0.10 of their own esds from the tied value — which is the premise §7 asks
+    The three free values are mutually consistent — they sit 0.99, 0.54 and
+    0.21 of their own esds from the tied value — which is the premise §7 asks
     the experimenter to check before constraining.  (Under the pre-1.6 run-sum
     factor, whose esds were 27 % wider here, every interval contained it.)  The
-    tied esd 0.0704 is tighter than the best of the three free ones (0.1008)
-    and slightly tighter than their inverse-variance combination (0.0721),
+    tied esd 0.0754 is tighter than the best of the three free ones (0.1078)
+    and slightly tighter than their inverse-variance combination (0.0769),
     because the constrained fit uses the correlations between the three sites
     and a naive weighted mean does not.
     """
@@ -358,7 +367,57 @@ def test_tying_the_similar_atoms_bisos_buys_precision(fap_inputs, fap_fit):
     out.mkdir(exist_ok=True)
     plot_result(tied, path=str(out / "fap_tied_bisos.png"))
     plot_result(tied, path=str(out / "fap_tied_bisos_lowangle.png"),
-                two_theta_range=(15.0, 35.0))
+                two_theta_limits=(15.0, 35.0))
+
+
+def _fit_on_gsas_own_model(gaussian_variance_read_as_fwhm_squared: bool):
+    """The FAP protocol with the two things GSAS's function 2 lacks removed:
+    axial divergence (S/L, H/L held at 0 and not refined) and the preset's
+    instrument Lorentzian X = Y = 0.  What is left is the model the file's
+    ``GU GV GW LX LY`` were fitted under, so ``lor_size`` is comparable to LX.
+    """
+    data, structure, instrument = build_fap_inputs()
+    instrument.geometry.axial_sl.value = 0.0
+    instrument.geometry.axial_hl.value = 0.0
+    instrument.profile.x.value = 0.0
+    instrument.profile.y.value = 0.0
+    if not gaussian_variance_read_as_fwhm_squared:
+        # the pre-#735 reading: GU GV GW taken as the Gaussian FWHM^2 itself
+        instrument.profile.u.value = _TERMS["GU"].degrees
+        instrument.profile.v.value = _TERMS["GV"].degrees
+        instrument.profile.w.value = _TERMS["GW"].degrees
+    plan = _gsas_protocol_plan()
+    plan.stages = [s for s in plan.stages if s.name != "axial"]
+    ref = rx.Refinement(structure, instrument)
+    result = ref.fit(data, plan=plan)
+    return ref.fitted_structure.phases[0].lor_size.value, result.statistics.rwp
+
+
+def test_fap_lorentzian_matches_gsas_lx_on_gsas_own_model():
+    """The one GSAS-I reference output in the tree, read both ways (#739 review).
+
+    GSAS held ``GU GV GW`` and refined ``LX``, so with the rest of the model
+    matched, the Lorentzian rietx needs is GSAS's ``LX`` only if the held
+    Gaussian is the same width.  Measured (macOS arm64, 2026-10-06):
+
+    ============================  ==========  ===========  ======
+    ``GU GV GW`` read as          lor_size    vs LX 0.0335  Rwp
+    ============================  ==========  ===========  ======
+    variance (8 ln 2, the manual) 0.0326      -2.7 %        0.0953
+    FWHM² (before #735)           0.0497      +48 %         0.1090
+    ============================  ==========  ===========  ======
+
+    The old reading's 5 % agreement on the full protocol was a coincidence of
+    two errors: the axial-divergence term and the preset X, which GSAS has no
+    counterpart for, absorbed what the too-narrow Gaussian left over.
+    """
+    lor_variance, rwp_variance = _fit_on_gsas_own_model(True)
+    lor_fwhm2, rwp_fwhm2 = _fit_on_gsas_own_model(False)
+    lx = _TERMS["LX"].degrees
+    assert lx == pytest.approx(0.0335, rel=1e-3)
+    assert lor_variance == pytest.approx(lx, rel=0.05)
+    assert abs(lor_fwhm2 / lx - 1.0) > 0.25          # the old reading is not LX
+    assert rwp_variance < rwp_fwhm2
 
 
 def test_the_file_states_a_wider_free_set_than_this_plan(fap_inputs, fap_fit):
@@ -391,3 +450,37 @@ def test_the_file_states_a_wider_free_set_than_this_plan(fap_inputs, fap_fit):
     assert EXP.n_variables == 28
     assert len(free_in_gsas) == 21          # 2 cell + 12 DOF + 7 Biso
     assert result.statistics.n_free_parameters == 20
+
+    # The file's other seven are the histogram's scale, three background terms
+    # and LX, LY, shft.  This plan frees their counterparts, plus four the file
+    # does not: axial_sl, which GSAS held, and three more background terms
+    # (a six-term Chebyshev against function 5's three).
+    beyond_the_structure = free_here - free_in_gsas
+    assert beyond_the_structure == {
+        "phases.0.scale", "phases.0.lor_size", "phases.0.lor_strain",
+        "instrument.geometry.sample_displacement", "instrument.geometry.axial_sl",
+        *(f"instrument.background.c{k}" for k in range(6))}
+    assert EXP.profile().refined_names == ("LX", "LY", "shft")
+
+
+def test_a_pawley_fit_past_the_bvls_cut_converges_every_stage(fap_inputs):
+    """WP-1953: the default plan's Pawley fit solves 335-343 columns, past
+    ``lm.BVLS_MAX_COLUMNS``.  Under BCCG's step the ``profile`` stage ran to
+    its 400-evaluation cap at Rwp 0.08036, 236 of its 635 steps promising no
+    descent.  The projected-CG step converges every stage, in TRF's basin:
+    Rwp 0.0782443 under LM, 0.0783830 under TRF (macOS arm64).  The exact
+    BVLS step converges too, at 0.0802866, because its eigenvalue cut drops
+    near-null directions that still carry gradient."""
+    from rietx.optimize import lm
+
+    data, structure, instrument = fap_inputs
+    ref = rx.Refinement(structure, instrument)
+    result = ref.fit(data, mode="pawley")
+    assert ref._model.pawley.n > lm.BVLS_MAX_COLUMNS
+    assert [s.status for s in result.stages] == ["converged"] * len(result.stages)
+    assert result.statistics.rwp < 0.0790
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    result.plot(path=str(out / "fap_pawley.png"))
+    import matplotlib.pyplot as plt
+    plt.close("all")

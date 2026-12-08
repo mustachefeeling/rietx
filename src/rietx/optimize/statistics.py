@@ -24,27 +24,32 @@ correlated with its predecessor, S'' ≥ S, and multiplies every esd by √(S''/
 from __future__ import annotations
 
 import fnmatch
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from ..backend.linalg64 import require_fp64, to_host_fp64
 from ..schemas.results import DataSupport, Statistics
+from . import lapack
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..model.forward import CompiledModel
+    from ..params.vector import ParameterTable
 
-#: Which free parameters McCusker §9's ratio is about.  fnmatch, so ``*``
-#: crosses dots — the glob reaches every atom entry (``…dof.k``, ``…occ``,
-#: ``…biso``, ``…adp.k``) and nothing else, since ``atoms.`` appears in no
-#: other path.  See :class:`~rietx.schemas.results.DataSupport` for why the
-#: cell, profile, background and scale are outside it.
+#: Which **entries** are atomic: the test :func:`structural_free_paths` reads
+#: what a free column reaches against, never the free path itself (WP-2067).
+#: fnmatch, so ``*`` crosses dots — the glob reaches every atom entry
+#: (``…dof.k``, ``…x``, ``…occ``, ``…biso``, ``…adp.k``) and nothing else,
+#: since ``atoms.`` appears in no other path.  See
+#: :class:`~rietx.schemas.results.DataSupport` for why the cell, profile,
+#: background and scale are outside it.
 STRUCTURAL_PARAMETER_GLOB = "phases.*.atoms.*"
 
-#: The relative cut :func:`normal_factors` hands ``pinv``: every eigenvalue of
-#: the equilibrated normal matrix below ``PINV_RCOND × λmax`` is discarded, and
-#: the direction it spans comes back at **zero** variance.  numpy's own default,
-#: so passing it is bit-identical to leaving it out; named because a second
+#: The relative cut :func:`normal_factors` hands :func:`_psd_pinv`: every
+#: eigenvalue of the equilibrated normal matrix whose magnitude is at most
+#: ``PINV_RCOND × |λ|max`` is discarded, and the direction it spans comes back
+#: at **zero** variance.  numpy's own ``pinv`` default; named because a second
 #: consumer derives a threshold from it — the scale–B hold's
 #: ``refine.SCALE_B_SEPARATION_FLOOR`` is the column separation below which a
 #: phase's scale and displacement pair falls under this cut (WP-1534), so the
@@ -58,14 +63,30 @@ PINV_RCOND = 1e-15
 #: and 1/d² stays below 1e+241 (WP-1463).
 COLUMN_SAFE_EXPONENT = 400
 
+#: The forward-difference error :func:`resolved_correlation` assumes in each
+#: Jacobian column, relative to the column and in units of
+#: :data:`~rietx.optimize.least_squares.FD_STEP`.  It is the one free factor of
+#: that function's cut, n·(this × FD_STEP)² on the unit-diagonal normal matrix
+#: (WP-2050; the cut ruled 2026-11-01).  1 is what was measured on the width
+#: columns, 5e-7 against jax on lab brucite.
+FD_COLUMN_ERROR = 1.0
+
+
+def _is_blocked(jac) -> bool:
+    """Whether ``jac`` is a joint fit's :class:`~.blocked.BlockJacobian`, read
+    without importing it here (it imports this module)."""
+    from .blocked import BlockJacobian
+
+    return isinstance(jac, BlockJacobian)
+
 
 def column_rescale(jac: np.ndarray) -> np.ndarray | None:
     """Exact power-of-two factors bringing out-of-range columns back, or ``None``.
 
-    A column built as ``dp/du · ∂r/∂p`` is as small as its transform's slope,
-    and a softplus scale at 1e-170 has one of 1e-170 (WP-1463).  Squared, its
-    entries underflow, so a norm reads it as zero and a variance as infinite,
-    although the physical esd ``dp/du · esd`` is an ordinary number.  Every
+    A column can sit at the edge of the double range: before WP-1938 a phase
+    scale at 1e-170 had one of 1e-170, its solver coordinate's slope (WP-1463).
+    Squared, its entries underflow, so a norm reads it as zero and a variance
+    as infinite, although the physical esd is an ordinary number.  Every
     quantity read off a normalised column is unchanged by rescaling it, and a
     power of two is the rescaling that rounds nothing: it moves the exponent
     and leaves the significand alone.
@@ -76,7 +97,14 @@ def column_rescale(jac: np.ndarray) -> np.ndarray | None:
     brings each far one's largest entry to [0.5, 1), capped at 2¹⁰²³ so that a
     subnormal column is lifted rather than sent to ``inf``.  A zero column has
     no scale to fix and keeps 1.
+
+    A joint fit's :class:`~.blocked.BlockJacobian` takes the same factors,
+    read block by block (WP-1325).
     """
+    if _is_blocked(jac):
+        from .blocked import column_rescale as blocked_rescale
+
+        return blocked_rescale(jac)
     jac = np.asarray(jac)
     if jac.shape[0] == 0:
         return None
@@ -97,8 +125,13 @@ def column_norms(jac: np.ndarray) -> np.ndarray:
 
     Bit-identical to the plain norm whenever :func:`column_rescale` has nothing
     to do.  Otherwise each far column is normed after its power-of-two rescale
-    and divided back, which is exact.
+    and divided back, which is exact.  Block by block for a joint fit's
+    :class:`~.blocked.BlockJacobian` (WP-1325).
     """
+    if _is_blocked(jac):
+        from .blocked import column_norms as blocked_norms
+
+        return blocked_norms(jac)
     s = column_rescale(jac)
     if s is None:
         return np.linalg.norm(jac, axis=0)
@@ -111,9 +144,88 @@ def _column_in_range(col: np.ndarray) -> np.ndarray:
     return col if s is None else col * s[0]
 
 
+def _equilibrated_normal(jac: np.ndarray
+                         ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None,
+                                    np.ndarray]:
+    """``(E, 1/d, s, live)``: the Jacobi-equilibrated normal matrix
+    ``E = D·JᵀJ·D``, its column scales before the power-of-two factor, that
+    factor, and which columns have a gradient (``d > 0``).
+
+    The one build :func:`normal_factors`, :func:`discarded_directions` and
+    :func:`equilibrated_eigen` share, so the matrix each eigensolves is the
+    same matrix to the bit.  ``1/d`` is 0 on a gradient-free column, and
+    ``s`` is :func:`column_rescale`'s, ``None`` where it had nothing to do.
+    """
+    jac = to_host_fp64(jac)
+    s = column_rescale(jac)
+    if s is not None:
+        # exact, and only on the far columns: E = D·JᵀJ·D is unchanged by a
+        # column scale, so only the returned 1/d carries it back
+        jac = jac * s
+    JTJ = jac.T @ jac
+    JTJ = 0.5 * (JTJ + JTJ.T)  # kill the fp asymmetry before the eigensolve
+    d = np.sqrt(np.diag(JTJ))
+    live = d > 0.0
+    inv_d = np.where(live, 1.0 / np.where(live, d, 1.0), 0.0)
+    return JTJ * np.outer(inv_d, inv_d), inv_d, s, live
+
+
+@dataclass(frozen=True, eq=False)
+class EquilibratedEigen:
+    """One eigendecomposition of :func:`_equilibrated_normal`'s ``E``, for the
+    two readers of one covariance solve (WP-2315).
+
+    :func:`normal_factors` inverts ``E`` and :func:`discarded_directions`
+    asks which directions that inverse cut.  Each used to build ``E`` and
+    eigensolve it again, and on a Pawley fit ``E`` is the intensity block's
+    size: 1 583 columns on ``bigcell-pawley-120``, ten such ``eigh`` a fit.
+    Handed this, each reads the one decomposition.  Its input is the matrix
+    each would have built, through the same call, so every esd, correlation
+    and discard verdict is the one the two solves gave.  ``lam``/``vec`` are
+    ``eigh``'s own and are only read, never written.  ``source`` is the
+    Jacobian it was built from, and a reader handed another refuses it, since
+    a copy with a column zeroed (``least_squares._without_columns``) has the
+    same shape and a different answer.
+    """
+
+    lam: np.ndarray
+    vec: np.ndarray
+    inv_d: np.ndarray            # 1/d before the power-of-two factor
+    rescale: np.ndarray | None   # :func:`column_rescale`'s factor
+    live: np.ndarray             # d > 0
+    n_cols: int
+    source: object               # the ``jac`` handed to equilibrated_eigen
+
+
+def equilibrated_eigen(jac: np.ndarray) -> EquilibratedEigen | None:
+    """``E``'s eigendecomposition, or ``None`` where a reader takes its own
+    path: a joint fit's :class:`~.blocked.BlockJacobian` (its Schur
+    complement, WP-1325) and a Jacobian with no column.
+
+    Pass the result, with the same ``jac``, to :func:`normal_factors` and
+    :func:`discarded_directions` as ``eigen=``.  Raises
+    ``np.linalg.LinAlgError`` where both LAPACK drivers fail
+    (:mod:`.lapack`), as either reader would have.
+    """
+    if _is_blocked(jac) or np.shape(jac)[1] == 0:
+        return None
+    e, inv_d, s, live = _equilibrated_normal(jac)
+    lam, vec = lapack.eigh(e)
+    return EquilibratedEigen(lam, vec, inv_d, s, live, e.shape[0], jac)
+
+
+def _check_eigen(eigen: EquilibratedEigen, jac) -> None:
+    if eigen.source is not jac:
+        raise ValueError(f"an eigendecomposition of {eigen.n_cols} columns was "
+                         f"handed a Jacobian of {np.shape(jac)[1]} it was not "
+                         f"built from; build it with equilibrated_eigen(jac) "
+                         f"on this Jacobian")
+
+
 def normal_factors(jac: np.ndarray, resid: np.ndarray, n_free: int, *,
                    chi2_floor: bool = False,
                    what: str = "residual entering the covariance solve",
+                   eigen: EquilibratedEigen | None = None,
                    ) -> tuple[np.ndarray, np.ndarray, float]:
     """The equilibrated inverse ``K`` and the column scales ``1/d``.
 
@@ -124,37 +236,91 @@ def normal_factors(jac: np.ndarray, resid: np.ndarray, n_free: int, *,
     caller wanting the esd forms ``(1/d)·√K`` and never the variance.
     ``1/d`` is 0 on a gradient-free column, and ``chi2_red`` is the raw
     Σr²/(N−P).  See :func:`normal_covariance` for everything else.
+
+    A joint fit's :class:`~.blocked.BlockJacobian` takes the same contract
+    through the Schur complement of its arrow (:func:`.blocked.normal_factors`,
+    WP-1325), never one pseudo-inverse of the whole matrix.
+
+    ``eigen`` is :func:`equilibrated_eigen` of this ``jac``, for a caller that
+    also asks :func:`discarded_directions`: the inverse is then read off it
+    rather than off a second ``eigh`` of the same matrix, to the same bits.
     """
+    if _is_blocked(jac):
+        from .blocked import normal_factors as blocked_factors
+
+        return blocked_factors(jac, resid, n_free, chi2_floor=chi2_floor, what=what)
     require_fp64(resid, what)
-    jac = to_host_fp64(jac)
-    s = column_rescale(jac)
-    if s is not None:
-        # exact, and only on the far columns: E = D·JᵀJ·D is unchanged by a
-        # column scale, so only the returned 1/d carries it back
-        jac = jac * s
-    JTJ = jac.T @ jac
-    JTJ = 0.5 * (JTJ + JTJ.T)  # kill the fp asymmetry before the eigensolve
     chi2_red = float(resid @ resid) / max(len(resid) - n_free, 1)
     scale = max(chi2_red, 1.0) if chi2_floor else chi2_red
-
-    d = np.sqrt(np.diag(JTJ))
-    live = d > 0.0
-    inv_d = np.where(live, 1.0 / np.where(live, d, 1.0), 0.0)
-    k = np.linalg.pinv(JTJ * np.outer(inv_d, inv_d), rcond=PINV_RCOND,
-                       hermitian=True) * scale
+    if eigen is None:
+        e, inv_d, s, _ = _equilibrated_normal(jac)
+        k = _psd_pinv(e, PINV_RCOND) * scale
+    else:
+        _check_eigen(eigen, jac)
+        inv_d, s = eigen.inv_d, eigen.rescale
+        k = _psd_pinv_of(eigen.lam, eigen.vec, PINV_RCOND) * scale
     if s is not None:
         inv_d = inv_d * s
     return k, inv_d, chi2_red
 
 
-def discarded_directions(jac: np.ndarray) -> tuple[int, np.ndarray]:
-    """How many directions of the equilibrated normal matrix ``pinv`` discards
+def _psd_pinv(a: np.ndarray, rcond: float) -> np.ndarray:
+    """``np.linalg.pinv(a, rcond=rcond, hermitian=True)`` with every kept
+    eigenvalue inverted by its magnitude, so the inverse is PSD (WP-1930).
+
+    A normal matrix or a covariance is PSD, but ``eigh`` returns an exactly
+    flat direction at a rounding-level eigenvalue of either sign: measured at
+    −3.5e-15 to +3.7e-15 of the largest on the LaB₆ + cBN fit whose six
+    Lorentzian widths are one quantity, against a cut of :data:`PINV_RCOND`.
+    ``pinv`` keeps any of them above the cut and inverts it with its sign.  A
+    positive one gives the flat direction a huge variance and ρ = ±1, which is
+    the honest answer.  A negative one gives every column on it a negative
+    variance, which :func:`~rietx.optimize.least_squares.covariance_estimates`
+    floors to an esd of exactly 0 and a correlation of 0: six undetermined
+    widths read "± 0.000" and ``HIGH_CORRELATION`` fell silent.  In a χ² the
+    same eigenvalue makes the quadratic form negative.  Which of the two
+    happened was decided by rounding, so it split by platform.  Inverting the
+    magnitude gives the negative case the positive case's answer.
+
+    numpy's own steps are kept, stack axes included, with only the sign left
+    out: numpy multiplies ``u`` by sign(λ) to form ``vt``, and a PSD matrix
+    has none to move.  The result is bit-identical to ``pinv`` whenever no
+    kept eigenvalue is negative, a stacked ``(k, n, n)`` input and an empty
+    matrix included (``tests/test_covariance_scaling.py``).
+    """
+    a = np.asarray(a)
+    if a.size == 0:
+        m, n = a.shape[-2:]
+        return np.empty(a.shape[:-2] + (n, m), dtype=a.dtype)
+    return _psd_pinv_of(*lapack.eigh(a), rcond)
+
+
+def _psd_pinv_of(lam: np.ndarray, u: np.ndarray, rcond: float) -> np.ndarray:
+    """:func:`_psd_pinv` from ``eigh``'s ``(lam, u)``, which it only reads."""
+    s = np.abs(lam)
+    order = np.argsort(s)[..., ::-1]
+    s = np.take_along_axis(s, order, axis=-1)
+    u = np.take_along_axis(u, order[..., None, :], axis=-1)
+    cutoff = rcond * np.amax(s, axis=-1, keepdims=True)
+    large = s > cutoff
+    s = np.divide(1, s, where=large, out=s)
+    s[~large] = 0
+    uh = np.swapaxes(u, -1, -2)
+    if np.iscomplexobj(uh):    # Hermitian: u·s·uᴴ, as numpy's own pinv
+        uh = uh.conj()
+    return np.matmul(u, np.multiply(s[..., None], uh))
+
+
+def discarded_directions(jac: np.ndarray, *, basis: bool = False,
+                         eigen: EquilibratedEigen | None = None,
+                         ) -> tuple[int, np.ndarray] | tuple[int, np.ndarray, np.ndarray]:
+    """How many directions of the equilibrated normal matrix ``_psd_pinv`` discards
     beyond dead columns, and which columns they *touch* (WP-1535).
 
     One touched column is enough: a discarded direction needs two loaded
     columns to exist, but only the columns that pass the test below are named.
 
-    :func:`normal_factors` hands ``pinv`` a cut, and a direction under it comes
+    :func:`normal_factors` hands :func:`_psd_pinv` a cut, and a direction under it comes
     back at **zero** variance: every parameter loading on it reports only the
     variance of the directions the data did measure.  A column with no gradient
     is handled (infinite variance, ``_cov_free``) and so is a pair whose
@@ -166,36 +332,224 @@ def discarded_directions(jac: np.ndarray) -> tuple[int, np.ndarray]:
     ``PINV_RCOND·|λ|max``, so the discarded subspace adds *at least*
     ``Σ_gone v_i²/cut`` to column *i*'s equilibrated variance.  Column *i* is
     touched when that is at least the variance the solve reports,
-    ``Σ_kept v_i²/λ``: its esd is then at least √2 short.  The sum over the
+    ``Σ_kept v_i²/|λ|``: its esd is then at least √2 short.  The sum over the
     subspace, never one eigenvector, because two discarded directions are
     defined only up to a rotation inside it and the projector is not.  Jacobi
     scaling is shared with :func:`normal_factors`, so a column's units do not
-    enter.  The matrix is rebuilt here, not returned by :func:`normal_factors`,
-    whose signature and bits stay as they were: one more ``eigh``.
+    enter.  The matrix is rebuilt here, or read off the ``eigen=`` a caller
+    shared with :func:`normal_factors` (below).  A joint
+    fit's :class:`~.blocked.BlockJacobian` is read on its blocked covariance's
+    own discards (:func:`.blocked.discarded_directions`, WP-1325).
+
+    **With** ``basis=True`` **the subspace comes back too** (WP-2230), as a
+    third element ``B``, ``(n_cols, n_gone)``: the discarded eigenvectors in
+    equilibrated coordinates, mapped back to the matrix's own columns by the
+    same Jacobi and power-of-two scales and divided by √cut.  So for a linear
+    function c·θ of the columns, ``‖Bᵀc‖²`` is the least variance the
+    discarded subspace adds to it, in the units of ``K`` before χ² (the
+    *lost* half of the touched test, read for any c and not only a unit
+    vector).  :func:`estimable` is that test.  ``B`` has no columns where
+    nothing is touched.
+
+    ``eigen`` is :func:`equilibrated_eigen` of this ``jac``, shared with
+    :func:`normal_factors` so one covariance solve eigensolves its matrix
+    once (WP-2315); the answer is the one this function's own ``eigh`` gives.
     """
-    jac = to_host_fp64(jac)
-    s = column_rescale(jac)
-    if s is not None:
-        jac = jac * s
-    JTJ = jac.T @ jac
-    JTJ = 0.5 * (JTJ + JTJ.T)
-    d = np.sqrt(np.diag(JTJ))
-    live = d > 0.0
-    none = (0, np.zeros(0, dtype=np.intp))
+    if _is_blocked(jac):
+        from .blocked import discarded_directions as blocked_discarded
+
+        return blocked_discarded(jac, basis=basis)
+    n_cols = np.shape(jac)[1]
+    none = ((0, np.zeros(0, dtype=np.intp), np.zeros((n_cols, 0)))
+            if basis else (0, np.zeros(0, dtype=np.intp)))
+    if eigen is None:
+        e, inv_d, s, live = _equilibrated_normal(jac)
+    else:
+        _check_eigen(eigen, jac)
+        inv_d, s, live = eigen.inv_d, eigen.rescale, eigen.live
     if live.sum() < 2:
         return none
-    inv_d = np.where(live, 1.0 / np.where(live, d, 1.0), 0.0)
-    lam, vec = np.linalg.eigh(JTJ * np.outer(inv_d, inv_d))
+    lam, vec = lapack.eigh(e) if eigen is None else (eigen.lam, eigen.vec)
     cut = PINV_RCOND * np.abs(lam).max()
     gone = np.abs(lam) <= cut
     # a dead column is its own eigenvector at zero, and not this function's
     n_gone = int(gone.sum()) - int((~live).sum())
     if n_gone < 1:
         return none
-    kept_var = (vec[:, ~gone] ** 2 / lam[~gone]).sum(axis=1)
+    # by magnitude, as :func:`_psd_pinv` inverts a kept eigenvalue
+    kept_var = (vec[:, ~gone] ** 2 / np.abs(lam[~gone])).sum(axis=1)
     lost_var = (vec[:, gone] ** 2).sum(axis=1) / cut
     touched = np.flatnonzero(live & (lost_var >= kept_var))
-    return (n_gone, touched) if len(touched) >= 1 else none
+    if len(touched) < 1:
+        return none
+    if not basis:
+        return n_gone, touched
+    # θ = s·θ_s and θ_eq = d·θ_s, so c·θ = (c·s/d)·θ_eq; a dead column's 1/d
+    # is 0, which drops its own zero eigenvector from every product
+    to_eq = inv_d if s is None else inv_d * s
+    return n_gone, touched, to_eq[:, None] * vec[:, gone] / np.sqrt(cut)
+
+
+@dataclass(frozen=True)
+class DiscardedSubspace:
+    """What a derived number needs from a covariance solve that discarded a
+    direction, to tell whether the data determine it (WP-2230).
+
+    ``lost`` is :func:`discarded_directions`' basis times √(χ²_red)·the
+    Bérar-Lelann factor, so ``‖lostᵀc‖²`` is the least variance the discarded
+    subspace adds to c·θ, in the units of the reported covariance.
+    ``stderr`` is the pseudo-inverse's own esd of every column, before
+    WP-2219 marked the touched ones ``inf``: a dead column alone is ``inf``
+    here.  Both are indexed by the solve's columns, and :meth:`take` selects
+    the rows a narrower consumer (a table's columns, one histogram's) reads.
+    """
+
+    lost: np.ndarray     # (n_cols, n_gone)
+    stderr: np.ndarray   # (n_cols,)
+
+    def take(self, cols) -> DiscardedSubspace:
+        return DiscardedSubspace(np.asarray(self.lost)[cols],
+                                 np.asarray(self.stderr)[cols])
+
+    def signed(self, signs: np.ndarray) -> DiscardedSubspace:
+        """Restated after each column's sign flipped (a chart's ±1)."""
+        return DiscardedSubspace(np.asarray(self.lost) * signs[:, None], self.stderr)
+
+
+def estimable(grad: np.ndarray, cov: np.ndarray, lost: np.ndarray) -> np.ndarray:
+    """Which rows of ``grad`` are linear functions the data determine.
+
+    ``grad`` is ``(m, n)``, each row a function's gradient over the solve's
+    columns; ``cov`` the pseudo-inverse's covariance of those columns, the
+    touched ones at their own pseudo-inverse esds
+    (:attr:`DiscardedSubspace.stderr`); ``lost`` the subspace's
+    :attr:`~DiscardedSubspace.lost`.
+
+    A function c·θ is estimable exactly when c lies in the row space of J,
+    which is when it is orthogonal to every direction J does not move
+    (Searle, S. R., 1971, *Linear Models*, Wiley, p. 169).  Its variance is
+    then cᵀ·Cov·c for any generalised inverse, the cut pseudo-inverse
+    included, so the number the covariance already gives is the right one.
+    **The test is** :func:`discarded_directions`' **touched test, asked of c
+    rather than of a unit vector**: c is not estimable when the variance the
+    discarded subspace adds to it, ‖lostᵀc‖², is at least the variance the
+    solve reports, cᵀ·Cov·c, its esd then at least √2 short.  For c = eᵢ it
+    is the column test itself, so a column the solve marked stays marked and
+    no tolerance is new.  An exactly orthogonal c meets rounding only: on the
+    three-way zero shift of ``tests/test_discarded_direction.py`` the sum's
+    ‖lostᵀc‖² is 5e-19 to 1.5e-18 of cᵀ·Cov·c, and each source's 2.3e+14
+    (Rietveld and Pawley, three starting splits, macOS arm64).  A row whose
+    gradient is zero has nothing to compare and is not estimable here; its
+    caller decides on reach.
+    """
+    g = np.atleast_2d(np.asarray(grad, dtype=np.float64))
+    lost_var = ((g @ lost) ** 2).sum(axis=1)
+    # one matrix product, never einsum's unblocked m·n² loop: a Pawley
+    # table's identity has a row per entry
+    kept_var = ((g @ cov) * g).sum(axis=1)
+    return lost_var < kept_var
+
+
+def resolved_correlation(corr: np.ndarray, jac: np.ndarray
+                         ) -> tuple[np.ndarray, np.ndarray]:
+    """The correlation matrix with every direction the Jacobian cannot resolve
+    projected out, and the columns those directions dominate (WP-2050).
+
+    Returns ``(rho, unresolved)``.  ``rho`` is ``corr`` where nothing is
+    unresolved.  Otherwise a pair of resolved columns carries the correlation
+    of the covariance with the unresolved subspace removed, a pair with one
+    unresolved column is ``nan`` (its ρ is not determined), and a pair of
+    unresolved columns keeps ``corr``'s value, which is ±1 to rounding.
+    ``unresolved`` is a boolean mask over the columns of ``jac``.
+
+    **The cut is the Jacobian's own accuracy, not a tolerance.**  The forward
+    differences of the peak chain carry a relative error of order
+    :data:`~rietx.optimize.least_squares.FD_STEP` per column (5e-7 measured
+    against jax on lab brucite, :func:`~.least_squares._fd_typicals`).  With
+    every column scaled to unit norm, an error of at most ``FD_STEP`` in each
+    of *n* columns has a spectral norm of at most ``√n·FD_STEP`` (it is bounded
+    by the Frobenius norm), and by Weyl's inequality a singular value moves by
+    no more.  So an eigenvalue of the unit-diagonal normal matrix at or below
+    ``n·FD_STEP²`` is a direction the data has not been shown to move (the
+    per-column error is :data:`FD_COLUMN_ERROR` × ``FD_STEP``, a tier-3 row
+    approved 2026-11-01).  The covariance still inverts it, and rounding then sets it: on brucite's
+    Gaussian-size, Gaussian-strain and W triple it sat between 2.7e-15 and
+    4.9e-14 of |λ|max under 1e-14 nudges to one start value, while the next
+    direction stayed at 1.3-1.4e-10.  On corundum the same triple reached
+    1.2-1.9e-12 of |λ|max in its later stages, above ``FD_STEP²·|λ|max`` and
+    still under ``n·FD_STEP²``.  Every column carries a rounding-level
+    loading on such a direction, divided by that eigenvalue, so a ρ against
+    one of its members, and between two columns that load on it weakly, is
+    rounding too: ``lor_size ~ lor_strain`` read −0.995 or −0.9975 or fell
+    under the guard as the nudge moved, and −0.896 ± 0.003 projected.
+
+    GSAS-II computes its correlations off a pseudo-inverse truncated the same
+    way, at a relative cut of 1e-6 on the normal matrix's singular values
+    (``SVDtol``, ``GSASIImath.setHcorr``).  That cut would also remove
+    brucite's 1.4e-10 zero-shift/displacement direction, whose correlations
+    hold to 2e-5 under the same nudges and which a refiner wants reported.
+
+    **Which columns it dominates** is :func:`discarded_directions`' *touched*
+    test with this cut: the subspace adds at least ``Σ_gone v_i²/cut`` to
+    column *i*'s equilibrated variance, and the column is unresolved when that
+    is at least the variance the resolved directions give it.  A dead column
+    and a joint fit's :class:`~.blocked.BlockJacobian` are left as they are.
+
+    **Limits, measured or by construction.**  The error premise holds for the
+    width columns it was measured on; ``FD_STEP``'s audit row records other
+    columns up to 2.5e-4 from a Richardson oracle, and a direction set by such
+    an error sits above this cut and is left alone, as it was before.  The cut
+    grows with *n*: at 60 free columns it is 6e-11, 12× under brucite's
+    zero-shift/displacement direction.  On brucite's seventh stage the triple
+    reached 2.3× the cut under one nudge, so that stage reads it as resolved.
+    Two unresolved directions leave a ρ between members of different ones set
+    by two rounding eigenvalues.
+
+    **No message says which pairs were withheld** (ruled 2026-11-01): a
+    correlation whose value is rounding is not shown to a user.  The signal
+    for a developer is this function's ``unresolved`` mask, which a nightly
+    test asserts on the round-robin standards
+    (``tests/test_suite_alarms.py``).
+    """
+    from .least_squares import FD_STEP
+
+    corr = np.asarray(corr, dtype=float)
+    n = corr.shape[0]
+    unresolved = np.zeros(n, dtype=bool)
+    if _is_blocked(jac):
+        return corr, unresolved
+    jac = to_host_fp64(jac)
+    if jac.ndim != 2 or jac.shape[1] != n:
+        return corr, unresolved
+    s = column_rescale(jac)
+    if s is not None:
+        jac = jac * s
+    JTJ = jac.T @ jac
+    JTJ = 0.5 * (JTJ + JTJ.T)
+    d = np.sqrt(np.diag(JTJ))
+    live = np.flatnonzero(d > 0.0)
+    if len(live) < 2:
+        return corr, unresolved
+    sub = JTJ[np.ix_(live, live)] / np.outer(d[live], d[live])
+    lam, vec = lapack.eigh(sub)
+    cut = len(live) * (FD_COLUMN_ERROR * FD_STEP) ** 2
+    gone = np.abs(lam) <= cut
+    if not gone.any():
+        return corr, unresolved
+    kept_var = (vec[:, ~gone] ** 2 / np.abs(lam[~gone])).sum(axis=1)
+    lost_var = (vec[:, gone] ** 2).sum(axis=1) / cut
+    member = lost_var >= kept_var
+    unresolved[live[member]] = True
+    k = (vec[:, ~gone] / np.abs(lam[~gone])) @ vec[:, ~gone].T
+    sd = np.sqrt(np.diag(k))
+    rho = np.array(corr, copy=True)
+    res = live[~member]
+    rho[np.ix_(res, res)] = (k / np.outer(sd, sd))[np.ix_(~member, ~member)]
+    un = live[member]
+    rho[np.ix_(un, res)] = np.nan
+    rho[np.ix_(res, un)] = np.nan
+    rho[res, res] = 1.0
+    return rho, unresolved
 
 
 def normal_covariance(jac: np.ndarray, resid: np.ndarray, n_free: int, *,
@@ -225,6 +579,13 @@ def normal_covariance(jac: np.ndarray, resid: np.ndarray, n_free: int, *,
     log "the correlation guard is undermined wherever conditioning is poor".
     ``hermitian=True`` routes through ``eigh``, which cannot break the symmetry,
     and caps the same cases at 1 + 4 ulp.
+
+    Symmetric is not PSD, though.  An exactly flat direction comes back at a
+    rounding-level eigenvalue of either sign, and ``pinv`` inverts a kept
+    negative one with its sign, giving negative variances.  So the solve is
+    :func:`_psd_pinv`, which is ``pinv`` with each kept eigenvalue inverted by
+    its magnitude (WP-1930).  Where no kept eigenvalue is negative, it returns
+    ``pinv``'s bits.
 
     The solve is fp64 unconditionally (architecture invariant 2): cond(JᵀJ) =
     cond(J)², so forming and inverting the normal matrix is the step reduced
@@ -265,8 +626,8 @@ def normal_covariance(jac: np.ndarray, resid: np.ndarray, n_free: int, *,
     everything.
 
     A column that is **tiny but not zero** is live, and before WP-1463 the
-    arithmetic said otherwise.  A softplus scale at 1e-166 has a column of
-    1e-158: its variance K·(1/d)² overflowed to ``inf`` and read as
+    arithmetic said otherwise.  A phase scale at 1e-166, in the solver
+    coordinates of the time, had a column of 1e-158: its variance K·(1/d)² overflowed to ``inf`` and read as
     unmeasured, and below about 1e-170 its d² underflowed to zero and read as
     gradient-free.  Its physical esd was 7.66e-9 at every value in between.
     :func:`column_rescale` removes the underflow, exactly and only where it
@@ -274,6 +635,34 @@ def normal_covariance(jac: np.ndarray, resid: np.ndarray, n_free: int, *,
     this function still returns ``inf`` there.  A caller that wants the esd
     takes :func:`normal_factors` and never forms the variance, as
     :func:`~rietx.optimize.least_squares.covariance_estimates` does.
+
+    **A row on its bound stays in the matrix** (WP-1929).  Since WP-1938 a
+    floor is an ordinary bound of 0, and a width or scale resting on it has a
+    live column, so its own esd and every neighbour's are *marginal*.  That is
+    TOPAS's reading, and the row is tagged instead
+    (:attr:`~rietx.schemas.results.RefinedParameter.at_bound`).  The other
+    reading conditions on the row: it leaves the matrix, and each correlated
+    neighbour's esd shrinks by √(1 − ρ²).  A caller wanting it refits with
+    the row held (BT-1: ``profile.x`` 0.0032202 held against 0.0098437
+    marginal, ρ = −0.945 with ``profile.y`` on 0; the held fit also counts
+    one free parameter fewer in χ²_red).  Two things decided it.  The marginal
+    esd is the larger, and it moves continuously as a row approaches its
+    bound, while the conditional one jumps when the at-bound test fires.
+    Self & Liang (1987, *J. Am. Stat. Assoc.* **82**, 605) put the sampling
+    distribution of a neighbour between the two.  Before WP-1938 the choice
+    looked like one between a number that depended on where the solver
+    stopped and one that did not.  It was neither: the floor row's column was
+    differenced below rounding, and the column taken in physical units gives
+    one marginal esd at every stopping point (BT-1's ``profile.x``, 0.0098437
+    at internal coordinates −25.5 and −514).
+
+    No floor makes a column dead after WP-1938.  What ``1/d = 0`` and
+    :meth:`~rietx.params.vector.ParameterTable.unmeasured_rows` still catch
+    is a column the model is exactly flat in.  The cases named in the package
+    are a zero upstream (a phase scale of 0 empties its phase's structural
+    columns, a moment of 0 its angles and widths), a clamp (every Gaussian
+    width column under ``caglioti._MIN_GAMMA_G2``), and a body turned about an
+    axis its template is symmetric under.
 
     This lives here, rather than inside :func:`covariance_estimates`, because
     two surfaces now need it — the whole-pattern fit and the per-peak profile
@@ -365,6 +754,52 @@ def berar_lelann_factor(delta: np.ndarray) -> float:
     cs = np.concatenate([[0.0], np.cumsum(z * d)])
     lin = cs[edges[1::2]] - cs[edges[::2]]
     return max(float(np.sqrt((quad + lin @ lin) / chi2)), 1.0)
+
+
+def chi_bar_squared_quantile(level: float, k: int) -> float:
+    """The ``level`` point of the χ̄² mixture of ``k`` one-sided directions.
+
+    A likelihood-ratio statistic for k parameters that each sit on the boundary
+    of their range under the null follows Σⱼ C(k, j)/2ᵏ · χ²ⱼ, with χ²₀ the
+    point mass at 0 (Self, S. G. & Liang, K.-Y., 1987, *J. Am. Statist. Assoc.*
+    **82**, 605; the χ̄² family: Shapiro, A., 1985, *Biometrika* **72**, 133).
+    The weights are binomial because the k directions are taken as
+    independent.  Each half of a direction's sampling distribution lands on the
+    boundary with probability ½.  Returns the c with P(T > c) = 1 − ``level``:
+    2.706, 4.231 and 6.497 at 95 % for k = 1, 2 and 4.
+
+    k = 1 is ½χ²₀ + ½χ²₁, whose point is χ²₁'s at 2·``level`` − 1, in closed
+    form.  :func:`rietx.strategy.parameter_interval.interval_quantile` returns
+    it for a row on its bound by calling this.  k > 1 is solved by Brent's
+    method on the tail.  The tail is at most P(χ²ₖ > c) · (1 − 2⁻ᵏ), so χ²ₖ's
+    own point brackets the root from above.
+    """
+    from math import comb
+
+    from scipy.optimize import brentq
+    from scipy.stats import chi2
+
+    if isinstance(k, bool) or int(k) != k or k < 1:
+        raise ValueError(f"the mixture needs at least one direction, not k={k!r}")
+    k = int(k)
+    if not 0.0 < level < 1.0:
+        raise ValueError(f"a confidence level lies strictly between 0 and 1, "
+                         f"not {level!r}")
+    alpha = 1.0 - level
+    # the point mass at 0 carries 2⁻ᵏ, so a level at or below it needs no cut
+    if alpha >= 1.0 - 0.5 ** k:
+        raise ValueError(
+            f"at level {level:g} the mixture of {k} one-sided directions puts "
+            f"its {0.5 ** k:g} point mass at 0 above the level, so no positive "
+            "cut exists")
+    if k == 1:
+        return float(chi2.ppf(2.0 * level - 1.0, 1))
+    weights = [comb(k, j) / 2.0 ** k for j in range(k + 1)]
+
+    def excess(c: float) -> float:
+        return sum(w * chi2.sf(c, j) for j, w in enumerate(weights) if j) - alpha
+
+    return float(brentq(excess, 1e-12, float(chi2.isf(alpha, k)), xtol=1e-12))
 
 
 def _chi2_absolute(stats) -> float:
@@ -465,6 +900,13 @@ def background_absorption(jac: np.ndarray, free_paths: list[str],
     — those rows are what makes a stiff background unable to imitate a peak,
     and dropping them overstates the risk by ~5× (measured: R² 0.46 → 0.08 at
     λ = 10⁴).
+
+    **A held curve is outside the block, so this cannot see it** (#1569).
+    The block is the background's *free* columns, and the fixed curve of a
+    ``BackgroundFixedPlusChebyshev`` has none, so whatever its shape took
+    from the reflections was taken before this screen looks (measured: a
+    held SNIP curve that put a synthetic LaB₆'s La Biso 8.8 esd high scored
+    0.011 here).
     """
     # Background-landing extra components join the block.  The statistic asks
     # what the *whole declared background* can imitate, and an explicit broad
@@ -516,10 +958,9 @@ def _span_basis(jac: np.ndarray, cols: list[int]) -> np.ndarray:
     **Exactly** zero is the operative word, and it is why this filter changes
     no number that shipped before it.  No design row is ever zero (checked: the
     Chebyshev rows, the clamped-cubic B-spline rows and the 1/2θ air row all
-    carry signal), and a softplus parameter at its own off state does *not*
-    produce one either — ``to_internal`` clamps, so ``BackgroundPSpline.air_scatter``
-    at value 0 gives dp/du = 1e-12 and a column that is tiny but a real
-    direction.  What does produce one is a **product**: an additive background
+    carry signal), and a parameter at its own off state does *not* produce
+    one either — ``BackgroundPSpline.air_scatter`` at value 0 has its 1/2θ row
+    as its column.  What does produce one is a **product**: an additive background
     peak at zero height has ∂y/∂2θ₀ = ∂y/∂Γ = h·(…) = 0 to the bit, so a
     declared peak freed at its default height hands this function two of them.
 
@@ -716,7 +1157,7 @@ def one_parameter_gains(jac: np.ndarray, resid: np.ndarray, block: list[int],
             if jg.shape[1] == 0:
                 out[key] = 0.0
                 continue
-            beta, *_ = np.linalg.lstsq(jg, r, rcond=None)
+            beta, *_ = lapack.lstsq(jg, r, rcond=None)
             fitted = jg @ beta
             out[key] = float(fitted @ fitted)
     return out
@@ -814,6 +1255,67 @@ def roughness_absorption(jac: np.ndarray, free_paths: list[str],
     return out
 
 
+def durbin_watson(delta: np.ndarray) -> float | None:
+    """d = Σ(Δᵢ−Δᵢ₋₁)²/ΣΔᵢ² over weighted residuals ``delta`` (Hill & Flack,
+    1987, J. Appl. Cryst. 20, 356, eq. 1), with ``None`` for a residual of
+    nothing, where the ratio is 0/0.
+
+    ``delta`` holds the fitted channels in pattern order, so a channel an
+    excluded region removed never enters.  The two channels either side of
+    that region do form a pair: one pair per gap, and on counting noise such a
+    pair is drawn from the same distribution as any other.  This is the d on
+    :class:`Statistics`.  :func:`~rietx.report.background._pooled_durbin_watson`
+    is the variant for a mask with a gap at every peak, where the bridged
+    pairs would be a large share of the sum.
+    """
+    delta = np.asarray(delta, dtype=np.float64)
+    denom = float(np.sum(delta ** 2))
+    if delta.size < 2 or denom <= 0.0:
+        return None
+    return float(np.sum(np.diff(delta) ** 2) / denom)
+
+
+#: The 0.1 % point of the standard normal, as Hill & Flack (1987) print it in
+#: Q's eq. 2.  Φ⁻¹(0.999) = 3.09023: the paper's own number, never tuned.
+HILL_FLACK_Z = 3.0902
+
+
+def durbin_watson_q(n: int, n_free: int) -> float:
+    """Q = 2[(N−1)/(N−P) − 3.0902/(N+2)^½], Hill & Flack (1987), J. Appl.
+    Cryst. 20, 356, eq. 2, after Theil & Nagar (1961), J. Am. Stat. Assoc. 56,
+    793.
+
+    The 0.1 % significance point of d for residuals with no serial correlation
+    beyond what least squares itself leaves.  Under that null d has mean near
+    2(N−1)/(N−P) and variance near 4/(N+2), and d < Q puts it :data:`HILL_FLACK_Z`
+    standard deviations under the mean.  Requires N > P.
+    """
+    return 2.0 * ((n - 1) / (n - n_free) - HILL_FLACK_Z / float(np.sqrt(n + 2)))
+
+
+def residual_is_noise(delta: np.ndarray, n_free: int) -> bool:
+    """Whether the weighted residuals ``delta`` carry no run of same-sign
+    neighbours: d ≥ Q (:func:`durbin_watson`, :func:`durbin_watson_q`).
+
+    One-sided on purpose.  Hill & Flack also read d > 4 − Q, as neighbours of
+    opposite sign, but the question here is whether peaks are left in the
+    residual, and a peak is a run of one sign.  d depends on neither σ's scale
+    nor the counts, so a pattern's esd convention cannot move this reading,
+    which is why χ² is not used.
+
+    With nothing to test (N ≤ P + 1, a residual of zero, or Q ≥ 4, which no d
+    can reach) the answer is ``True``: a residual that cannot show structure
+    shows none.
+    """
+    delta = np.asarray(delta, dtype=np.float64)
+    n = delta.size
+    d = durbin_watson(delta)
+    if d is None or n <= n_free + 1:
+        return True
+    q = durbin_watson_q(n, n_free)
+    return q >= 4.0 or d >= q
+
+
 def compute_statistics(y_obs: np.ndarray, y_calc: np.ndarray, sigma: np.ndarray,
                        n_free: int, y_background: np.ndarray | None = None) -> Statistics:
     y_obs = np.asarray(y_obs, dtype=np.float64)
@@ -837,7 +1339,7 @@ def compute_statistics(y_obs: np.ndarray, y_calc: np.ndarray, sigma: np.ndarray,
             rwp_bs = float(np.sqrt(swd2 / denom))
 
     delta = np.sqrt(w) * diff
-    dw = float(np.sum(np.diff(delta) ** 2) / np.sum(delta ** 2)) if n > 2 else None
+    dw = durbin_watson(delta) if n > 2 else None
 
     return Statistics(
         rwp=rwp, rp=rp, rexp=rexp, chi2=chi2, gof=rwp / rexp,
@@ -878,8 +1380,9 @@ def structure_r_factors(i_obs: np.ndarray, i_calc: np.ndarray,
     weighted fit barely constrains counts as much as one that dominates it, and
     a minor phase's windows sit under the major phase's peaks, so the counts the
     major phase failed to describe are handed out too.  Measured on 11-BM NAC
-    with its 1.35 wt % CaF₂ (WP-1069's handover): 0.052 against 0.385, the whole
-    of the impurity's misfit in four reflections at I(obs)/I(calc) ≈ 2.2, every
+    with its 1.34 wt % CaF₂ (WP-1069, re-measured on the 1.7.0 tree): 0.048
+    against 0.377, the whole of the impurity's misfit in four reflections at
+    I(obs)/I(calc) of 2.2 to 2.3, every
     one of them under a strong NAC peak.  The weighted variant that answers this
     (Cox & Papoular, 1996, *Mater. Sci. Forum* **228-231**, 233) is not computed
     here.
@@ -977,10 +1480,12 @@ OBS_PER_PARAMETER_PREFERRED = 5.0
 
 #: The convergence band of McCusker et al. (1999) §7: a refinement has
 #: converged when the maximum shift/esd in the final cycle is ≤ 0.1.  Quoted,
-#: never tuned, and it gates nothing — it sets the level of one report
-#: sentence, and on a fit that stopped on its iteration budget the measured
-#: quantity (``Statistics.max_shift_over_esd``) says *how far* the solve was
-#: still moving in esd units.
+#: never tuned.  Here it sets the level of one report sentence, and on a fit
+#: that stopped on its iteration budget the measured quantity
+#: (``Statistics.max_shift_over_esd``) says *how far* the solve was still
+#: moving in esd units.  The stop a plan's last stage runs quotes the same
+#: number as ``schemas.plan.SHIFT_OVER_ESD_TOL`` (WP-2317 R6), held equal by
+#: test; that one reads the undamped step, this one the damped step taken.
 MAX_SHIFT_CONVERGED = 0.1
 
 #: Half-width of a reflection's interval, in its own FWHMs — Altomare et al.
@@ -1160,19 +1665,72 @@ def _peak_sum(model: "CompiledModel", x: np.ndarray, peaks) -> np.ndarray:
     return out
 
 
+def structural_free_paths(table: "ParameterTable") -> list[str]:
+    """The free columns McCusker §9's count is about: each one that moves an atom.
+
+    McCusker, Von Dreele, Cox, Louër & Scardi (1999), *J. Appl. Cryst.* **32**,
+    36-50, §9, count the structural parameters, the ones the integrated
+    intensities pay for.  A column is one when it **is** an atom entry or
+    **reaches** one, whatever its own name (WP-2067, issue #1250): a mode
+    amplitude (``…distortion_modes.modes.K.amplitude``) reaches x, y, z through
+    affine rows of C; a named variable ``vars.X`` reaches the coordinate DOF or
+    Biso it is tied to, which is then not free itself; a rigid body's origin,
+    rotation and twists reach its atoms through the derived block that writes
+    them.  A test on the free path's *name* saw none of the three — the rule
+    "a freeze resting on flatness needs the other reading of C" (WP-1342)
+    applied to a count.
+
+    The reach is :meth:`~rietx.params.vector.ParameterTable.column_reach`, one
+    read of the constraint map that already carries each derived row's
+    declared reach.  What that read cannot say is *which input* of a block
+    carried it, and a block's :attr:`~rietx.params.derived.DerivedBlock.
+    frame_inputs` are the exception: a body reads its phase's cell only to
+    turn Å into fractions, so through C the cell reaches every body atom, while
+    §9 excludes it because peak positions pay for it.  So an atom row a block
+    writes is not tested directly; a column reaches it through the block's
+    other inputs instead, each counted where the block's
+    :meth:`~rietx.params.derived.DerivedBlock.reach_pattern` says it moves an
+    atom.  Blocks are walked last to first, since a later block may read an
+    earlier one's output (a rider on a body atom).
+
+    **A superset of the name test**: every free atom entry reaches itself, so a
+    fit with no tie onto an atom, no variable and no block counts exactly what
+    the glob counted.  In :attr:`~rietx.params.vector.ParameterTable.
+    free_paths` order.
+    """
+    written = table.derived_paths()
+    moves_atom = {e.path for e in table.entries
+                  if fnmatch.fnmatch(e.path, STRUCTURAL_PARAMETER_GLOB)
+                  and e.path not in written}
+    for block in reversed(table.derived):
+        pattern = np.asarray(block.reach_pattern(), dtype=bool)
+        frame = set(block.frame_inputs)
+        out_moves = np.array(
+            [q in moves_atom or fnmatch.fnmatch(q, STRUCTURAL_PARAMETER_GLOB)
+             for q in block.outputs], dtype=bool)
+        for k, q in enumerate(block.inputs):
+            if q not in frame and bool((pattern[:, k] & out_moves).any()):
+                moves_atom.add(q)
+    reach = table.column_reach()
+    return [p for p in table.free_paths
+            if any(q in moves_atom for q in reach[p])]
+
+
 def data_support(model: "CompiledModel", values: dict[str, float],
-                 free_paths: list[str]) -> DataSupport:
+                 table: "ParameterTable") -> DataSupport:
     """Assemble :class:`~rietx.schemas.results.DataSupport` for a finished fit.
 
     Evidence, not a gate: nothing here refuses anything, and the band it is
     read against (three, preferably five — McCusker et al. 1999 §9) lives in
-    the report rather than in this function.
+    the report rather than in this function.  The structural count is
+    :func:`structural_free_paths` of ``table``, the fit's own table, since
+    what a column moves is a fact about the constraint map and not about its
+    name (WP-2067).
     """
     census = _reflection_peaks(model, values)
     n_refl = len(census)
     m_ind = _effective_from_census(model, census)
-    n_struct = sum(1 for p in free_paths
-                   if fnmatch.fnmatch(p, STRUCTURAL_PARAMETER_GLOB))
+    n_struct = len(structural_free_paths(table))
     return DataSupport(
         n_unique_reflections=n_refl,
         n_effective_observations=m_ind,

@@ -9,6 +9,7 @@ an infinite stored bound as *no claim made*; see the PR discussion on #283),
 so this file has no test asserting ``Cell`` carries bounds.
 """
 
+import inspect
 import warnings
 from types import SimpleNamespace
 
@@ -422,16 +423,22 @@ def test_the_joint_closures_reach_a_degenerate_cell_the_same_way():
         residual(np.array([180.0]))  # and a degenerate trial, directly
 
 
+@pytest.mark.parametrize("solver", ["lm", "trf"])
 def test_run_multi_least_squares_guards_both_closures_and_reports_the_count(
-        monkeypatch):
+        monkeypatch, solver):
     """The joint entry point hands its driver the same two guards, sharing
     one counter, and the count reaches its :class:`LSQOutcome`.
 
-    Driven through the driver seat rather than through a real trust-region
-    path: scipy's ``least_squares`` is replaced by a stand-in that exercises
-    the two callables it is handed, which is what ``run_multi_least_squares``
-    actually promises about them.  The ``_inner`` swap is the same trick the
-    two guard unit tests above use."""
+    Driven through the driver seat rather than through a real search: the
+    seat ``solver`` names (scipy's ``least_squares`` for TRF, ``_lm_outcome``
+    for LM, the default since WP-1938) is replaced by a stand-in that
+    exercises the two callables it is handed, which is what
+    ``run_multi_least_squares`` actually promises about them.  The ``_inner``
+    swap is the same trick the two guard unit tests above use.  Under TRF the
+    driver gets the step tracker's closure over the guard, as
+    ``run_least_squares`` hands it (WP-1341), so the guard is found by
+    ``inspect.unwrap``; the Jacobian's guard sits under the finite check
+    (WP-2048) and is found the same way."""
     structure = _rhombohedral_boundary_cell()
     structure.phases[0].cell.alpha.value = 120.0
     models, mtable = _joint_alpha_only(structure)
@@ -445,22 +452,28 @@ def test_run_multi_least_squares_guards_both_closures_and_reports_the_count(
         seen["fun"], seen["jac"] = fun, jac
         r = fun(np.asarray(x0))      # seeds both fallbacks from a good point
         J = jac(np.asarray(x0))
-        fun._inner = boom
-        jac._inner = boom
+        inspect.unwrap(fun)._inner = boom
+        inspect.unwrap(jac)._inner = boom
         assert np.array_equal(fun(np.asarray(x0)), r * 10.0)  # penalised
         assert np.array_equal(jac(np.asarray(x0)), J)         # last good one
         return SimpleNamespace(x=np.asarray(x0), cost=0.5 * float(r @ r),
                                nfev=3, status=1, jac=J, fun=r,
-                               termination="ftol")
+                               termination="ftol", n_truncated=0, truncated_by={},
+                               active_mask=np.zeros(len(x0), dtype=int))
 
-    monkeypatch.setattr(lsq, "least_squares", driver)
+    if solver == "trf":
+        monkeypatch.setattr(lsq, "least_squares", driver)
+    else:
+        monkeypatch.setattr(lsq, "_lm_outcome",
+                            lambda fun, jac, x0, lo, hi, **kw: driver(fun, x0, jac))
     outcome = run_multi_least_squares(models, mtable, max_iter=3,
-                                      backend="numpy",
+                                      backend="numpy", solver=solver,
                                       compute_uncertainties=False)
 
-    assert isinstance(seen["fun"], _DegenerateCellGuard)
-    assert isinstance(seen["jac"], _DegenerateCellJacobianGuard)
-    assert seen["jac"]._residual_guard is seen["fun"]  # one counter, not two
+    guard = inspect.unwrap(seen["fun"])
+    assert isinstance(guard, _DegenerateCellGuard)
+    assert isinstance(inspect.unwrap(seen["jac"]), _DegenerateCellJacobianGuard)
+    assert inspect.unwrap(seen["jac"])._residual_guard is guard  # one counter, not two
     assert outcome.n_degenerate_cell_probes == 2  # one off each path
 
 
@@ -489,8 +502,10 @@ def test_a_joint_fit_reaches_the_boundary_survives_it_and_says_so():
         patterns.append(PatternData(two_theta=tt.tolist(),
                                     intensity=np.ones_like(tt).tolist()))
 
+    # the declared stage's probes; the closing stage is tests/test_closing_stage.py's
     plan = RefinementPlan(stages=[
-        Stage(name="cell", turn_on=["phases.0.cell.alpha"], max_iter=3)])
+        Stage(name="cell", turn_on=["phases.0.cell.alpha"], max_iter=3)],
+        closing_window_tol=None)
     result = MultiHistogramRefinement(structure, instruments).fit(
         patterns, plan=plan)
 

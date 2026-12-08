@@ -10,18 +10,13 @@ section a work package links, not the whole file.
 
 ## Why this package exists
 
-Existing Rietveld codes (GSAS-II, FullProf, TOPAS, BGMN/Profex, RIETAN,
-MAUD…) are GUI-first; every recent automation/agentic effort (MCP servers
-over GSAS-II, RPA over RIETAN, TOPAS `.inp` generation by LLMs) is a shim
-bolted onto them. TOPAS earned its industry-standard status largely through
-its minimizer: full-matrix Newton + Marquardt damping + line search, a
-bound-constrained conjugate-gradient normal-equation solver (Coelho 2005,
-~84× faster than LU), and **exact analytic derivatives via computer algebra**
-(Coelho 2018) — the closed-source analog of autodiff. As of mid-2026 no
-differentiable/GPU-native, API-first open-source Rietveld engine existed.
-rietx fills that gap: typed schemas, JSON round-trip, staged strategies,
-and machine-readable diagnostics, with the forward model written to stay
-differentiable from day one.
+The paragraph is in [DESIGN-RULES.md](DESIGN-RULES.md). Every session loads that file
+through the root `CLAUDE.md`.
+
+## Rules
+
+The five rules are in [DESIGN-RULES.md](DESIGN-RULES.md) § Rules. A citation of
+"DESIGN.md § Rules" means that section.
 
 ## Locked decisions
 
@@ -32,7 +27,7 @@ differentiable from day one.
   condition number ⇒ GPUs compute fp32 Jacobian columns only, fp64 host solve.
   - *Amendment (2026-07-24).* `[torch]` is pulled into **v0.4** as WP-0408.
     Because jax-metal is abandoned, Apple-GPU acceleration can only come
-    through torch, and torch-MPS is also what validates the fp32-Jacobian-
+    through torch, and torch-MPS is also what verifies the fp32-Jacobian-
     column policy (WP-0403) on real hardware instead of CPU simulation — the
     maintainer has no CUDA machine. The "one autodiff backend at a time"
     discipline is preserved by **sequencing rather than by milestone**: torch
@@ -112,8 +107,10 @@ differentiable from day one.
   snippet reuse). **GPL codes (BGMN, Profex, xrayutilities) are studied
   conceptually only — never ported.** TOPAS/FullProf: papers only.
 - **Scope discipline** (review finding: this is multi-person-year work):
-  one autodiff backend at a time; MCP/FPA/neutron/TOF fenced in v2; every
-  milestone has a concrete measured acceptance test.
+  one autodiff backend at a time; FPA/neutron/TOF fenced in v2 (MCP was on
+  that list until 2026-10-18, when the maintainer dropped it: a sandboxed
+  python call costs an agent fewer tokens than a JSON round trip, measured);
+  every milestone has a concrete measured acceptance test.
   - *GUI fence revised (2026-07-29).* "GUI/notebook widgets" was a v2+ line
     item, deliberately: this file's founding argument is that every existing
     Rietveld code is GUI-first with automation bolted on, and inverting that
@@ -227,6 +224,21 @@ differentiable from day one.
     **Decided 2026-09-30:** difference Fourier (#197) and charge flipping
     (#198) leave the fence with direct-space solution, in the order map,
     direct space, charge flipping (milestone structure-solution, queued as v1.9).
+  - *Texture fence revised (2026-10-14).* Spherical-harmonics texture (Von
+    Dreele 1997) was a v2+ line item. Its cost is now on the record. A
+    contributor's SRM 1976a sintered-alumina plate was rejected as an
+    acceptance case for want of it (#131), an outside lab that relies on TOPAS
+    names it as its other gap (WP-1325, 2026-10-13), and both the TOPAS and
+    the GSAS-II readers drop the coefficients they meet. The seams it needs
+    exist. It is a per-phase opt-in block over a reflection list frozen per
+    stage, a multiplier linear in its coefficients with the identity at zero,
+    the `LinearInequality` the Stephens cone already uses for positivity, and
+    a basis derived from the operators as `stephens.py` and `adp_basis` derive
+    theirs. GSAS-II runs in rietx-bench, so agreement with it is a
+    measurement rather than a reading. The maintainer decided the move; the
+    work is WP-1960, ROADMAP § Unscheduled. **What stays fenced**: an
+    orientation distribution refined from several sample orientations, any
+    sample symmetry below cylindrical, and odd orders.
 
 ## Architecture invariants
 
@@ -257,16 +269,29 @@ differentiable from day one.
 
 ## Parameter system
 
-lmfit-style `Parameter{value, vary, min, max, expr, transform}` on every
-refinable scalar. Compile: tree → partition free/tied/fixed → flat fp64 θ.
+lmfit-style `Parameter{value, vary, min, max}` on every refinable scalar.
+`expr` left the schema at 0.61 (WP-1964): a formula is declared where it is
+evaluated, as an equation, never as a field on the parameter it sets. Compile: tree → partition free/tied/fixed → flat fp64 θ.
 Symmetry and linear ties are one affine map p_phys = C·θ + d (constant
 matmul — exact under autodiff); v0.1 implements the identity-tie subset
 (crystal-system cell constraints), v0.3 generalizes to Wyckoff constraints.
-Nonlinear ties (`expr`) will use a tiny AST-whitelisted DSL emitted as
-backend ops — **asteval and sympy were evaluated and rejected** (asteval
-cannot run on autodiff tracers; sympy's torch lambdify printer is immature).
-Transforms: identity + native TRF bounds by default; softplus for widths and
-scales (hard lower bounds stall TRF); logit for occupancies.
+A nonlinear form is an expression in rietx's own grammar (WP-1964,
+`params/expression.py`, specified with its conformance table in the manual's
+`reference/expressions.md`): a hand-written Pratt parser over a closed
+vocabulary, one tree evaluated on any `xp`, and one exact derivative rule per
+operator. It enters the table as a derived block (`ExpressionBlock`, below).
+asteval and sympy were rejected: asteval evaluates python values, so it exposes
+nothing to differentiate and cannot run on autodiff tracers, and sympy's
+`parse_expr` calls `eval` and its `lambdify` calls `exec`. The earlier ground,
+an immature torch printer, has aged: sympy 1.14 ships one (checked 2026-11-04).
+Transforms: none since WP-1938 (2026-10-11). Every parameter refines in its
+own units, with its declared `min`/`max` as box bounds the driver holds. v0.1
+used softplus for widths and scales, because hard lower bounds stall TRF, and
+logit for occupancies. Near zero a softplus column is expit(u)·∂r/∂p, which
+falls below rounding: BT-1's `profile.x` esd read 0.0032, 0.0066 or 0.0089 at
+one χ², and LaB₆ + cBN reached four minima from five starts 1e-14 apart. The
+bounded LM below answers the stall instead, by putting a value exactly on its
+bound. An old file's `transform` word folds into bounds at read.
 
 **Rigid bodies: a typed `derived` block, not a linearisation inside C** *(measured
 2026-10-01, WP-1803; issue #561).* A body atom's coordinates
@@ -284,7 +309,7 @@ exact map in `decode`** converges in one solve of 6–8 TRF iterations to the sa
 (≤ 4e‑8 Å apart), commits a structure rigid to 1e‑15 Å, and needs **no new Jacobian
 branch**: a body column takes `_peak_chain_column`, which differences θ *through*
 `decode`, so the data‑row column is exact at every iteration (8e‑11 relative against the
-whole‑model FD; `_STRUCTURAL_PATH` never matches a body path, `_structural_column` is
+whole‑model FD; `_STRUCTURAL_PATH` never matches a body path, so the structural branch is
 never entered). The derived block is therefore the seam, and "constant during a run"
 narrows to the affine rows.
 
@@ -322,6 +347,10 @@ coordinates while its geometry in Å stays fixed, which is what a rigid molecule
 breathing cell does; and a hold is honoured on the body's own DOFs (origin, rotation),
 never on a body atom's coordinate row, which the body owns as symmetry owns a special
 position.
+A hold or tie on the rotation must leave 0, 1 or all of a body's turn
+directions free: two turns compose into the third, so two free directions are not
+closed under composition and no re-chart maps them exactly (WP-1805, answered
+2026-10-08, measured there).
 
 *An anchored rotation composes.* R₀ ← Exp(δω)·R₀ and δω ← 0 at every commit; the record
 is the absolute unit quaternion with w ≥ 0 (WP‑1801). The subtraction rule of
@@ -393,6 +422,18 @@ brucite that takes the fit from 12 of 43 reflections outside the cone to 0 of
 start-dependent across seeds — but an inadmissible answer stops being one of
 the outcomes.
 
+*Superseded in part (2026-10-11, WP-1938): the bounded LM is the default.* It
+flipped together with the physical coordinates above, because each change
+alone was worse than TRF in softplus coordinates. On WP-1937's grid of 14
+acceptance fits, each started five ways 1e-14 apart, the fits whose χ²_red
+spread passed 1e-9 numbered 3 under softplus + TRF, 7 under softplus + LM, 4
+under physical + TRF and 1 under physical + LM. In softplus coordinates LM's
+exact step drove widths to u ≈ −400, where their columns die. Since then the
+step holds the linear inequalities inside its quadratic programme (Lawson and
+Hanson's LSI → LDP → NNLS), rather than truncating a box step against them.
+The Γ_G² ≥ 1e-8 floor at every reflection is the second inequality. TRF stays
+selectable as `solver="trf"`.
+
 Two properties of the driver are load-bearing rather than incidental, and any
 future driver must keep both. The cost is always a **fresh fp64 residual
 evaluation**, never an extrapolation from the same reduced-precision quantities
@@ -406,7 +447,9 @@ exact-input-equality hit survives (WP-0605).
 Two-stage default: (1) diagnostics on the raw pattern → structured object an
 agent can reason over; (2) robust estimate via arPLS (default) / iarPLS
 (amorphous hump) / SNIP (dense patterns), λ auto-selected; then either hold
-the estimate additively + small Chebyshev correction (v0.1 behavior) or —
+the estimate additively + small Chebyshev correction (v0.1 behavior; not
+recommended since 2026-11 for any held estimate; a held SNIP curve is the
+measured case and biases Biso, #1569) or —
 the v0.2 default — co-refine a **penalized P-spline** whose 2nd-difference
 smoothness penalty rides as extra residual rows: linear, differentiable,
 esd-propagating, and physically unable to absorb broad Bragg intensity (the
@@ -498,6 +541,12 @@ before the exports joined the page. It is 1.36 MB with them. The `gui` extra
 is empty and the `viz` extra is matplotlib alone. The measurements and the
 decisions are in the two WP files.
 
+*Amendment (2026-11-01, validation verdicts).* The fit report joins the
+surfaces that carry no validation verdict (DESIGN-RULES Rule 2). An agent reads
+the report between stages. It still chooses what to free there. A sentence there
+would read the same for every fit with the same free parameters. Moved
+here from the rule on 2026-11-27 to make room for the accuracy ruling.
+
 ## Absorption: a correction that cannot improve the fit
 
 Cylindrical (capillary) absorption, WP-0501, is worth recording as a design
@@ -579,12 +628,12 @@ units of the optimal one and `intensity_fraction_of_optimal = µt·e^(1−µt)` 
 how many counts the specimen preparation cost. It is reported, never acted on —
 a badly chosen thickness costs statistics, not accuracy.
 
-**Validation lesson.** The coefficient b₂ is printed as "−0·0375" in the
+**Verification lesson.** The coefficient b₂ is printed as "−0·0375" in the
 available scan of Rouse when it is −0·3750. That error is invisible against a
 constant-θ slice of the paper's own table — which constrains only a₁ and a₂ —
 and is 0.08 wrong at µR = 1. It was caught by a quadrature of the exact ITC
 integral, which shares no constant with any published fit. The general rule:
-**a fit of two arguments must be validated across both**, and the strongest
+**a fit of two arguments must be checked across both**, and the strongest
 anchor is the integral a fit approximates, not another code's transcription of
 the same fit.
 
@@ -594,12 +643,13 @@ the same fit.
   absences, TCH polynomials); hypothesis property tests (profile
   normalization, F symmetry invariance, Jacobian agreement incl. stage
   boundaries).
-- FitReport validation by **synthetic misfit injection**: perturb exactly one
+- FitReport verification by **synthetic misfit injection**: perturb exactly one
   known cause, assert the report recovers it, ranks it first, and reports
   *low confidence* in deliberately-collinear setups; calibration over the
   injection ensemble. Without this the confidence numbers are decorative.
 - Absolute accuracy anchors to NIST certificates (with stated uncertainties);
-  GSAS-II results are consistency checks with convention-aware tolerances.
+  GSAS-II results are cross-code verification (Rule 2) with convention-aware
+  tolerances.
 - Real-data acceptance per milestone, committed in `tests/` and marked
   `slow`; provenance for every dataset in `tests/data/README.md`.
 
@@ -610,7 +660,7 @@ Two things about that document are load-bearing. It is **generated** from
 `tests/validation_matrix.py` and a fast test fails when the two drift, so it
 cannot go stale the way the hand-maintained README table did (it claimed eight
 suites while nine were committed). And the vocabulary needed **seven**
-referents where this section's prose implies three: alongside `certificate`,
+tiers where this section's prose implies three: alongside `certificate`,
 `cross_code` and `spread` sit `identity` (referenced to floating-point
 arithmetic, not to any physical quantity), `own_result`, and two that are
 kinds of *evidence* rather than kinds of tolerance — `characterisation` (a row
@@ -634,7 +684,7 @@ protocol, not just its numbers.** The fluorapatite acceptance was built by
 reading GSAS's converged `FAP.EXP` refine flags and mirroring exactly what it
 refined (zero held, displacement refined, GU/GV/GW held, sample LX/LY
 refined, >130° excluded). Guessing a plausible protocol instead gave Rwp
-16 % and a +390 ppm cell; the mirrored one gives 9.73 % against GSAS's
+16 % and a +390 ppm cell; the mirrored one gave 9.73 % against GSAS's
 10.05 % on a channel count that matches its record exactly (5750). A
 cross-code number computed over different channels with a different free set
 is not a comparison.
@@ -642,7 +692,8 @@ is not a comparison.
 **Where the suite runs, and what that can and cannot prove** (WP-1002; resized
 by WP-1060; un-shaped at WP-1003's visibility flip). Per push and per PR
 (`ci.yml`, the branch-protection required checks): ruff plus the fast suite
-across 3.11–3.14 and a `[dev,jax]` fast job, Linux, no path filter — a
+on 3.11 and 3.14 (3.12 and 3.13 nightly since WP-1547) and a `[dev,jax]`
+fast job, Linux, no path filter — a
 filtered job is a required check that never reports on a docs-only PR. A
 **draft** PR runs ruff alone (the draft guard, `ci.yml`'s header): the claim
 ritual opens a draft PR on a WP branch's first commit, so before it the whole
@@ -737,7 +788,7 @@ item would need its own work package, and several sit behind the v2 fence.
 the analytic chain covers everything shipped. So for someone *running a
 refinement today* the backends offer no accuracy or capability the numpy path
 lacks, and cost 10-30× in Jacobian time (v0.4 record). Their present value is
-to the maintainer: they are how the analytic Jacobian is validated, which is
+to the maintainer: they are how the analytic Jacobian is verified, which is
 why torch keeps a place after the GPU story collapsed. Everything below is
 about what the *property* of being differentiable makes possible, not about
 what the backends do now.
@@ -749,7 +800,7 @@ what the backends do now.
   finite differences — measured at 6.2e-3 relative error on SRM 660c's cell `a`
   against 4.3e-5 for central differences, an error that lands in that
   parameter's esd. With autodiff, new physics is exact on day one and the
-  analytic column becomes a later optimisation, validated against the autodiff
+  analytic column becomes a later optimisation, verified against the autodiff
   one by the agreement matrix that already exists. That inverts the workflow
   from derive-then-ship to ship-then-optimise.
 - **Honest uncertainties — the strongest candidate.** Today's esds are
@@ -787,3 +838,34 @@ state its Jacobian runs at 0.48× numpy against torch's 0.08× — a **6× gap
 between the two on identical mathematics** (measured, v0.4 record). For
 gradient-heavy CPU work jax is the vehicle; torch's distinct argument is
 ecosystem interop, not speed.
+
+## History
+
+Superseded choices, one line each, with where the measurement lives. Kept so that a
+mistake is not made twice; the narrative stays in the WP file or milestone record named.
+
+- **2026-07, founding statement.** Existing Rietveld codes (GSAS-II, FullProf, TOPAS,
+  BGMN/Profex, RIETAN, MAUD) are GUI-first and every automation effort over them (MCP
+  servers over GSAS-II, RPA over RIETAN, TOPAS `.inp` generation by LLMs) is a shim
+  bolted on; TOPAS earned its standing through its minimizer and exact analytic
+  derivatives by computer algebra (Coelho 2005, 2018); no differentiable, GPU-native,
+  API-first open-source engine existed, and rietx would be one, with typed schemas, JSON
+  round-trip, staged strategies and machine-readable diagnostics. Superseded 2026-10-18
+  by § Why this package exists. What held: API-first, open, the typed model, staged
+  strategies, machine-readable diagnostics. What aged: GPU execution (slower than numpy,
+  § Locked decisions and the v0.4 record); differentiability as the selling point (a
+  default install runs numpy with an analytic Jacobian and compiled kernels; jax and
+  torch remain an independent check, WP-1115, WP-1940); the JSON surface (deleted at
+  zero measured use, WP-1303).
+- **2026-10-18, first north star.** "The package computes and the caller decides", with
+  the unanimity test and the skill's role. Absorbed the same day into Rule 1 and Rule 3,
+  after a review found it was a design rule in the purpose's slot (generality record
+  § The fourth review, and this file's commit history).
+- **2026-11-05, the Le Bail fence.** Rule 5 held back any Le Bail change that moved
+  every fit's numbers until Pawley became the default (WP-2062). It grew from a
+  delegated settlement during WP-1542 ("we should be moving away from le bail to
+  pawley as default anyway"), which also built the settled partition: intensities
+  re-extracted to 1e-7 with the model frozen, where every surveyed program
+  re-extracts once per least-squares cycle. Lifted 2026-11-27 (WP-2317 R2-R3): Le
+  Bail follows practice. The same day R0 replaced bit-identity as a speed change's
+  bar with verification at fixed parameters.

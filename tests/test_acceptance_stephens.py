@@ -16,10 +16,15 @@ case as a success story):
 Adding the three anisotropic Stephens patterns to brucite improves Rwp from
 18.62 % to 17.84 %, and that improvement passes *both* statistical tests for
 the added parameters — Hamilton's R-ratio test at α = 0.05 and ΔBIC, +22.4 at
-N/f² on the 1.6.0 tree (+592 at raw N).
+N/f² on the 1.7.0 tree (+592 at raw N).  In physical units (WP-1938) the same
+TRF fit stops at max_iter at 18.09 %, and ΔBIC reads +9.2 (+392 at raw N).
+Since WP-1953 the axial stage refines S/L with H/L held at 0, and on 1.9.0 the
+TRF fit converges at 17.88 % from 18.64 %, ΔBIC +21.0 (+578 at raw N).  On
+1.10.0, after WP-2002's width twin hold and floor removal, it converges at
+18.04 %, ΔBIC +12.5 (+448 at raw N).
 It is nonetheless **physically inadmissible**: the refinement drives σ²(M)
-negative on 12 of the 43 fitted reflections, and the fit stops at max_iter
-rather than converging.  σ² is a variance; a negative one is not a large
+negative on 12 of the 43 fitted reflections, and the v0.5 fit stopped at
+max_iter rather than converging.  σ² is a variance; a negative one is not a large
 anisotropy but coefficients outside the cone, and the reflections it touches
 silently get no strain broadening at all.  ``STEPHENS_STRAIN_NOT_POSITIVE``
 fires, which is the whole point of having it.
@@ -62,8 +67,14 @@ seed    LM Rwp               LM σ² < 0           TRF Rwp              TRF σ²
 3000    0.17819              0 of 43             0.17819              0 of 43
 ======  ===================  ==================  ===================  ==============
 
-Measured before 1.6.0. Re-run on the 1.6.0 tree, the TRF column reads 13, 7,
-0 and 0 of 43, and seed 800 gives LM 0.18162 against TRF 0.17844.
+Measured before 1.6.0. Re-run on the 1.7.0 tree, the TRF column reads 14, 7,
+0 and 0 of 43, and seed 800 gives LM 0.17946 against TRF 0.17844.  In physical
+units (WP-1938) it reads 13, 7, 26 and 24, seeds 400 and 1600 stop at
+max_iter, and seed 800 gives LM 0.17942 against TRF 0.18092.  On 1.9.0, after
+WP-1953, it reads 15, 7, 19 and 24, every fit converges, LM holds the cone at
+all four, and seed 800 gives LM 0.17995 against TRF 0.17877.  On 1.10.0 it
+reads 19, 19, 19 and 17, every fit converges, and seed 800 gives LM 0.18147
+against TRF 0.18042.
 
 So: the constraint holds from **every** start, which is what it promised, and
 the unconstrained driver leaves the cone from the low seeds only.  But the
@@ -79,19 +90,20 @@ applied to the solver.
 
 Corundum is the control the brucite result needs to be readable: on the same
 instrument and protocol the Layer-1 diagnostic reports ``detected=False`` with
-a 1.6× fitted spread and R² = 0 against the isotropic baseline, so the machine
-is not simply calling everything anisotropic.
+a 1.5× fitted spread and R² = 0.11 against the isotropic baseline (1.9.0), so
+the machine is not simply calling everything anisotropic.
 
 It also pins which statistic to believe, and the answer moved with issue #270
 (WP-1417).  At the raw channel count Hamilton's F test blesses corundum's inert
-0.16 % χ² improvement just as it blesses brucite's 8.2 % one, and raw-N ΔBIC
-separates them (+592 against −15).  That read as ΔBIC being the statistic to
-trust until #270 showed raw-N ΔBIC blessing a 1σ occupancy the same way.  Both
-are now read at N/f², f the restricted fit's ``esd_inflation``.  There Hamilton
-refuses corundum too, and ΔBIC reads +22.4 for brucite against −18.6.  Brucite's
-block still pays for its three parameters jointly, while three of its four S_HKL
-coefficients lie within 1.3σ of zero (value/esd 0.38, −1.27, 0.37, 2.57): the
-~100 % spread across starts above, seen in one fit's esds.
+0.25 % χ² improvement just as it blesses brucite's 8.0 % one, and raw-N ΔBIC
+separates them (+578 against −8.8; +592 against −15 on 1.7.0).  That read as
+ΔBIC being the statistic to trust until #270 showed raw-N ΔBIC blessing a 1σ
+occupancy the same way.  Both are now read at N/f², f the restricted fit's
+``esd_inflation``.  There Hamilton refuses corundum too, and ΔBIC reads +21.0
+for brucite against −18.0 on 1.9.0 (+12.5 against −18.1 on 1.10.0).  Brucite's block still pays for its three
+parameters jointly, while three of its four S_HKL coefficients lie within 1.3σ
+of zero (value/esd 0.37, −1.22, 0.40, 2.29): the ~100 % spread across starts
+above, seen in one fit's esds.
 
 
 Dispersion is **declined**, inherited from ``qarr_instrument`` in
@@ -135,6 +147,11 @@ def _plan(*, texture: bool, stephens: bool) -> rx.RefinementPlan:
     ]
     if texture:
         stages.append(rx.Stage("po", ["phases.*.preferred_orientation.r"]))
+    # Axial and Kα2 before the specimen widths, as in qpa_plan (WP-2017
+    # § Inherited, 2026-11-19): the width twin hold freezes U, X and Y from
+    # sample_broadening on.
+    stages.append(rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
+                                           "instrument.geometry.axial_sl"]))
     # the Stephens patterns are freed *in* the sample-broadening stage, since a
     # block locks lor_strain and would otherwise leave the isotropic width
     # unrefined until the moment four correlated patterns turn on at once
@@ -145,11 +162,8 @@ def _plan(*, texture: bool, stephens: bool) -> rx.RefinementPlan:
         broadening.append("phases.*.microstrain.dof.*")
     stages.append(rx.Stage("sample_broadening", broadening,
                            seed=1e-4, strain_seed=800.0))
-    stages += [
-        rx.Stage("lines_axial", ["instrument.source.lines.*.weight",
-                                 "instrument.geometry.axial_sl"]),
-        rx.Stage("biso", ["phases.0.atoms.0.biso", "phases.0.atoms.1.biso"]),
-    ]
+    stages.append(
+        rx.Stage("biso", ["phases.0.atoms.0.biso", "phases.0.atoms.1.biso"]))
     plan = rx.RefinementPlan(stages=stages)
     # WP-1123: the shipped convergence schedule, named rather than inherited.
     # Every stage but the last stops at 1e-6 and the last at the solver's own
@@ -157,22 +171,30 @@ def _plan(*, texture: bool, stephens: bool) -> rx.RefinementPlan:
     # ones the package actually produces.  None here would converge every
     # stage; measured cost of the schedule on this protocol is <= 0.02 esd.
     plan.intermediate_ftol = 1e-6
+    # No closing stage here (WP-2002), declared rather than inherited.  The
+    # suite pins TRF's unconstrained answer, and under TRF the closing stage
+    # stops brucite where one S_HKL's esd collapses (t = -268 against -1.22),
+    # while LM is unaffected; the iso/aniso comparison needs both fits on one
+    # window setting, so the whole module declines it.
+    plan.closing_window_tol = None
     return plan
 
 
-def _fit(name: str, phase: rx.Phase, plan: rx.RefinementPlan, tag: str):
+def _fit(name: str, phase: rx.Phase, plan: rx.RefinementPlan, tag: str,
+         *, solver: str | None = None):
     if not DATA.exists():
         pytest.skip("IUCr QPA round-robin dataset not present")
     data = rx.read_pattern(DATA / f"{name}.prn")
     structure = rx.Structure(phases=[phase])
     ins = qarr_instrument()
     seed_scales(structure, ins, data)
-    ref = rx.Refinement(structure, ins)
+    ref = (rx.Refinement(structure, ins) if solver is None
+           else rx.Refinement(structure, ins, solver=solver))
     result = ref.fit(data, plan=plan)
     OUT.mkdir(exist_ok=True)
     result.plot(path=str(OUT / f"stephens_{tag}.png"))
     result.plot(path=str(OUT / f"stephens_{tag}_lowangle.png"),
-                two_theta_range=(15.0, 60.0))
+                two_theta_limits=(15.0, 60.0))
     import matplotlib.pyplot as plt
 
     plt.close("all")
@@ -193,7 +215,7 @@ def _fit_with_solver(name: str, phase: rx.Phase, plan: rx.RefinementPlan,
     OUT.mkdir(exist_ok=True)
     result.plot(path=str(OUT / f"stephens_{tag}.png"))
     result.plot(path=str(OUT / f"stephens_{tag}_lowangle.png"),
-                two_theta_range=(15.0, 60.0))
+                two_theta_limits=(15.0, 60.0))
     import matplotlib.pyplot as plt
 
     plt.close("all")
@@ -236,10 +258,11 @@ def _with_block(phase: rx.Phase) -> rx.Phase:
 
 
 #: Three fits, each of which this module used to run twice.  ``brucite_aniso_trf``
-#: is the one worth naming: the default driver *is* TRF, so the anisotropic
-#: brucite fit and the "unconstrained control" for the LM test below were the
-#: same computation under two names (they differed only in ``history=``, which
-#: records and changes nothing).  The LM fit stays unshared — it is the one
+#: is the one worth naming: the anisotropic brucite fit and the "unconstrained
+#: control" for the LM test below are the same computation under two names.
+#: Its fixture names ``solver="trf"``, because both tests assert the point
+#: where the unconstrained driver leaves the cone.  The default driver is LM
+#: since WP-1938, and it holds the cone.  The LM fit stays unshared, as the one
 #: genuinely different run in the file.
 @pytest.fixture(scope="module")
 def brucite_iso():
@@ -250,7 +273,8 @@ def brucite_iso():
 @pytest.fixture(scope="module")
 def brucite_aniso_trf():
     return _fit("brucite", _with_block(brucite_phase(textured=True)),
-                _plan(texture=True, stephens=True), "brucite_aniso")
+                _plan(texture=True, stephens=True), "brucite_aniso",
+                solver="trf")
 
 
 @pytest.fixture(scope="module")
@@ -271,7 +295,9 @@ def test_brucite_improvement_is_justified_but_leaves_the_physical_cone(
         == pytest.approx(0.65, abs=0.05)
 
     # 1. the improvement is real and passes both tests for the added
-    #    parameters at N/f² (measured ΔBIC +22.4 at N_eff 479; +592 at raw N)
+    #    parameters at N/f² (measured ΔBIC +12.5 at N_eff 473, +448 at raw N
+    #    on 1.10.0; +21.0 and +578 on 1.9.0; +9.2 and +392 on 1.8.0, before WP-1953's axial limit;
+    #    +22.4 and +592 on 1.7.0, before WP-1938's physical units)
     assert iso.statistics.rwp == pytest.approx(0.1855, abs=0.01)
     assert ani.statistics.rwp == pytest.approx(0.1790, abs=0.01)
     assert ani.statistics.rwp < iso.statistics.rwp
@@ -280,7 +306,7 @@ def test_brucite_improvement_is_justified_but_leaves_the_physical_cone(
     bic, hamilton = info["eff"]
     assert bic > 0.0 and hamilton
     # …jointly: at most one of the four S_HKL coefficients lies 2σ from zero
-    # (value/esd 0.38, −1.27, 0.37, 2.57), so the data measure the block and
+    # (value/esd 0.37, −1.22, 0.40, 2.29 on 1.9.0), so the data measure the block and
     # not its coefficients.  From zero, because the isotropic fit has no block
     t = [p.value / p.stderr for p in ani.parameters
          if ".microstrain.dof." in p.path and p.stderr]
@@ -310,11 +336,13 @@ def test_corundum_is_reported_isotropic(corundum_plain):
     strain = ref.report().strain[0]
     assert not strain.detected
     assert strain.r2 < 0.5              # nothing directional beyond isotropic
-    # the ratio of an *insignificant* diagnostic fit (r² here is ~1e-5) is
-    # noise, and it drifted from ~1.9 to ~2.02 when WP-1112 resized the
-    # evaluation windows — the isotropic verdict is carried by ``detected``
-    # and ``r2`` above; this bar only keeps the quoted magnitude honest
-    assert strain.anisotropy < 2.5
+    # No bar on ``strain.anisotropy``: the ratio of an *insignificant*
+    # diagnostic fit (r² 0.079) is noise, and it rode the instrument/specimen
+    # split of the Lorentzian width (~1.9, 2.02 after WP-1112, 4.51 after
+    # WP-1930).  WP-2002's width twin hold fixed that split at the instrument's
+    # stage-start Y, a reflection's specimen width then clips to zero, and the
+    # ratio is infinite (quoted as 1e6, forwarded to WP-2004).  The isotropic
+    # verdict is carried by ``detected`` and ``r2`` above.
     assert strain.n_patterns == 4       # R-3c → Laue -3m
     assert strain.n_reflections_used > 40
 
@@ -327,17 +355,26 @@ def test_corundum_block_is_inert_and_hamilton_blesses_it_only_at_raw_n(
     and both tests must say so at N/f².
 
     On 7251 channels Hamilton's F test at the raw count blesses corundum's
-    0.16 % χ² improvement at α = 0.05, exactly as it blesses brucite's 8.2 %
-    one.  With N that large its threshold sits below anything physically
-    meaningful.  This test used to read that as ΔBIC being the statistic to
-    trust, because raw-N ΔBIC refuses corundum (−15).  Issue #270 showed
-    raw-N ΔBIC blessing a 1σ occupancy the same way, so both tests are read
-    at N/f² now (WP-1417), and there both refuse (ΔBIC −17.8).  Read it as a
-    statement about the tests, not about corundum.
+    0.25 % χ² improvement at α = 0.05, exactly as it blesses brucite's 8.0 %
+    one (1.9.0).  With N that large its threshold sits below anything
+    physically meaningful.  This test used to read that as ΔBIC being the
+    statistic to trust, because raw-N ΔBIC refuses corundum (−15 on 1.7.0,
+    −8.8 on 1.9.0).  Issue #270 showed raw-N ΔBIC blessing a 1σ occupancy the
+    same way, so both tests are read at N/f² now (WP-1417), and there both
+    refuse (ΔBIC −18.0).  Read it as a statement about the tests, not about
+    corundum.
     """
     plain_ref, plain = corundum_plain
-    block_ref, block = _fit("corundum", _with_block(corundum_phase()),
-                            _plan(texture=False, stephens=True), "corundum_aniso")
+    # The block's last stage stopped on its 100-iteration budget, and the
+    # raw-N verdict below then read wherever it stopped: 0.018 % of χ² above
+    # Hamilton's line on darwin/arm64, below it on Linux x86-64 once the FCJ
+    # kernels' exp moved a last bit there (WP-1940).  Converged, the margin is
+    # 0.052 % on darwin/arm64 and 0.057 % on x86-64, 0.005 % apart.
+    plan = _plan(texture=False, stephens=True)
+    plan.stages[-1].max_iter = 1000
+    block_ref, block = _fit("corundum", _with_block(corundum_phase()), plan,
+                            "corundum_aniso")
+    assert block.status == "converged", "a verdict read off a truncated fit"
 
     def c_over_a(r):
         cell = r.fitted_structure.phases[0].cell
@@ -379,17 +416,22 @@ def test_constrained_solver_keeps_brucite_inside_the_cone():
     frozen reflection list, which is a thing no box bound and therefore no
     ``scipy.optimize.least_squares`` call can express.  The comparison that
     matters is not Δ Rwp but *how many reflections the answer is unphysical
-    on* — and at this seed the constrained fit is the worse of the two by Rwp:
+    on*.  On 1.7.0 the constrained fit was the worse of the two by Rwp at this
+    seed.  In physical units (WP-1938) TRF stopped at max_iter above it, and
+    since WP-1953's axial limit it converges below it again:
 
-    ==================  ======  ===================
-    brucite, seed 800   Rwp     reflections σ² < 0
-    ==================  ======  ===================
-    TRF, unconstrained  17.84   7 of 43
-    LM, cone enforced   18.16   0 of 43
-    ==================  ======  ===================
+    ==================  ===========  ===========  ===========  ===================
+    brucite, seed 800   Rwp, 1.7.0   Rwp, 1.8     Rwp, 1.9     reflections σ² < 0
+    ==================  ===========  ===========  ===========  ===================
+    TRF, unconstrained  17.84        18.09        17.88        7 of 43
+    LM, cone enforced   17.95        17.94        18.00        0 of 43
+    ==================  ===========  ===========  ===========  ===================
 
-    A fit that is inadmissible on 7 of its 43 reflections is not a better fit
-    for having a lower Rwp; it is a fit whose S_HKL cannot be quoted.  Same
+    On 1.10.0 TRF reads 18.04 with 19 of 43 reflections out of the cone, and LM
+    18.15 with none.
+
+    On 1.7.0 a fit inadmissible on 7 of its 43 reflections had the lower Rwp,
+    and it was still not the better fit: its S_HKL cannot be quoted.  Same
     shape as the v0.5 method result — a correction that is right can move Rwp
     the wrong way — which is why every assertion below is about the cone and
     the guard rather than the residual.
@@ -403,8 +445,14 @@ def test_constrained_solver_keeps_brucite_inside_the_cone():
                                    _plan(texture=True, stephens=True),
                                    "brucite_cone_lm", solver="lm")
 
+    from rietx.strategy.staged import STEPHENS_CONE_TOL
+
     sigma2 = _sigma2_of(ref)
-    assert (sigma2 > 0.0).all(), f"{int((sigma2 <= 0).sum())} reflections left the cone"
+    # on the cone means within the guard's tolerance: since WP-1938 D8 the
+    # step lands on the face exactly, so a reflection there reads a rounding
+    # either side of zero (measured -6.5e-16 of the largest σ²)
+    out = sigma2 < -STEPHENS_CONE_TOL * np.max(np.abs(sigma2))
+    assert not out.any(), f"{int(out.sum())} reflections left the cone"
     assert not [d for d in result.diagnostics
                 if d.code == "STEPHENS_STRAIN_NOT_POSITIVE"]
     assert result.status == "converged"
@@ -414,7 +462,9 @@ def test_constrained_solver_keeps_brucite_inside_the_cone():
     # *on* the face (< 1e-4 of max); at the area-criterion windows the same
     # fit stops slightly interior (measured 1.3e-3 of max, with the
     # unconstrained cone count down 10+ → 7 in the same direction), so the
-    # bar states the separation without demanding an exact active constraint
+    # bar states the separation without demanding an exact active constraint.
+    # Since WP-1938 D8 the step holds the cone exactly and the fit ends on the
+    # face again
     assert sigma2.min() < 5e-3 * sigma2.max()
     # …and it costs Rwp, which is the point of not judging this by Rwp
     assert 0.17 < result.statistics.rwp < 0.20
@@ -431,7 +481,7 @@ def test_unconstrained_solver_leaves_the_cone_on_the_same_data(brucite_aniso_trf
     ref, result = brucite_aniso_trf
     sigma2 = _sigma2_of(ref)
     # ≥ 10 before WP-1112; the area-criterion windows moved the converged
-    # block and 7 reflections now leave the cone — the claim is that the
+    # block and 7 reflections left the cone on 1.9.0, 19 on 1.10.0 — the claim is that the
     # unconstrained optimum genuinely wants negative σ², and it still does
     assert (sigma2 < 0.0).sum() >= 5
     assert [d for d in result.diagnostics

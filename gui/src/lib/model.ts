@@ -24,7 +24,9 @@
  * would silently revert every field it did not touch.
  */
 
+import type { InstrumentEdit } from "../api";
 import { formatValue, num, type ParamRow } from "./table";
+import { py } from "./py";
 // the two geometry fields both forms offer: one wording, so the wizard and the
 // editor cannot explain the same quantity two ways (WP-1032)
 
@@ -262,6 +264,31 @@ export function splitEdits(
  */
 export function clone<T>(model: T): T {
   return JSON.parse(JSON.stringify(model));
+}
+
+/** The console lines for an instrument edit (`PATCH /api/instrument`), the
+ *  registers' part the server answered included (WP-2229): a release runs
+ *  before the edit and a free after it. On an old model with no table the
+ *  release runs after the edit (`release_after`), and the lines follow the
+ *  server's order, since the Console's script repeats them. */
+export function registerEcho(answer: Partial<InstrumentEdit>, edit: string): string[] {
+  const released = answer.released ?? [], freed = answer.freed ?? [];
+  const fixed = answer.fixed ?? [];
+  const release = released.length ? [`ref.unhold(${py(released)})`] : [];
+  return [
+    ...(answer.release_after ? [] : release),
+    edit,
+    ...(answer.release_after ? release : []),
+    ...(freed.length ? [`ref.set_vary(${py(freed)}, True)`] : []),
+    ...(fixed.length ? [`ref.set_vary(${py(fixed)}, False)`] : []),
+  ];
+}
+
+/** The paths an instrument edit ended (`InstrumentEdit.ended`), as the test
+ *  a pending edit's key is asked, or `null` when it ended none (WP-2229). */
+export function endedBy(answer: Partial<InstrumentEdit>): ((path: string) => boolean) | null {
+  const ended = new Set(answer.ended ?? []);
+  return ended.size ? (path) => ended.has(path) : null;
 }
 
 /** A deep copy of a model with the non-parameter edits written into it. */
@@ -586,15 +613,19 @@ export function positionEdits(structure: any, phase: number,
  *
  * Everything but the position is a default the schema would have supplied; the
  * position is asked for because it is the one thing that *decides* something —
- * the site symmetry, and with it how many DOFs the atom will have.
+ * the site symmetry, and with it how many DOFs the atom will have.  So `occ`
+ * and `biso` carry a value only, and the schema fills in the range and unit it
+ * declares (`_InheritsDeclaredDefaults`).  Spelled out here, the range was a
+ * second copy that outlived the schema's: `occ ≤ 1.5` after WP-2002 removed it,
+ * and `biso` in [0, 25] after WP-1534 did.
  */
 export function newAtom(label: string, species: string,
                         xyz: readonly number[] = [0, 0, 0]): any {
   return {
     label, species,
     x: { value: xyz[0] }, y: { value: xyz[1] }, z: { value: xyz[2] },
-    occ: { value: 1.0, min: 0.0, max: 1.5 },
-    biso: { value: 0.5, min: 0.0, max: 25.0, unit: "A^2" },
+    occ: { value: 1.0 },
+    biso: { value: 0.5 },
   };
 }
 

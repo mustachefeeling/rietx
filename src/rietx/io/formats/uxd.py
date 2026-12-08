@@ -211,14 +211,13 @@ def _sigma(marker: str, y: np.ndarray, header: dict[str, str], *, path: Path,
     if diagnostics is not None:
         diagnostics.append(Diagnostic(
             level="warning", code="PATTERN_INTENSITY_SCALED",
-            message=(f"{path.name} stores this range as {marker} — counts per "
-                     "second — but gives no usable _STEPTIME to undo the "
+            message=(f"{path.name} stores this range as {marker} (counts per "
+                     "second) but gives no usable _STEPTIME to undo the "
                      f"division (_STEPTIME={header.get('STEPTIME', '(absent)')}). "
-                     "No σ was supplied, so the Poisson fallback √max(y,1) will "
-                     "be applied to a rate, and the weights are wrong by √t"),
+                     "No σ was supplied, so the Poisson fallback applies to "
+                     "a rate."),
             where=["sigma"],
-            suggestion=("re-export with counts, or supply the esds; the fit runs "
-                        "either way but its esds and χ² are not quotable")))
+            suggestion=("Re-export the file in counts, or supply the esds.")))
     return None, t
 
 
@@ -231,8 +230,8 @@ def _axis(header: dict[str, str], *, path: Path,
                       two_theta=key in _TWO_THETA_DRIVES,
                       other=_OTHER_DRIVES.get(key),
                       remedy="Export the coupled θ–2θ range instead.",
-                      note=(" The block marker is not evidence either — a "
-                            "rocking curve is stored under _2THETACOUNTS too."),
+                      note=(" The block marker does not settle it. A rocking "
+                            "curve is also stored under _2THETACOUNTS."),
                       diagnostics=diagnostics)
 
 
@@ -277,9 +276,9 @@ def list_uxd_scans(path: str | Path) -> list[ScanInfo]:
         at = (f" at 2θ {fixed:.4g}°"
               if fixed is not None and drive.lower() != "2theta" else "")
         out.append(ScanInfo(
-            index=i, label=f"{drive} {x.min():.4g}–{x.max():.4g}°{at}",
+            index=i, label=f"{drive} {np.nanmin(x):.4g}–{np.nanmax(x):.4g}°{at}",
             n_points=int(x.size),
-            two_theta_range=(float(x.min()), float(x.max()))))
+            two_theta_range=(float(np.nanmin(x)), float(np.nanmax(x)))))
     return out
 
 

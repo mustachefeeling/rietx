@@ -37,18 +37,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from . import _about
-from .history.store import fingerprint
+from ._nearmiss import check_choice
+from .backend.api import check_backend
+from .history.store import fingerprint, holds_a_log
 from .history.tree import RefinementTree
+from .io.formats.gsas import _first_bank_number
 from .io.readers import identify_format, read_pattern, reader_options_for
+from .optimize.least_squares import DEFAULT_SOLVER, SOLVERS
 from .refine import _VERSION, Refinement
-from .schemas.common import Diagnostic, Mode
+from .schemas.common import Diagnostic, Mode, check_mode
 from .schemas.history import NodeAction
 from .schemas.instrument import Instrument
 from .schemas.migrate import migrate_document_text
-from .schemas.pattern import PatternData
+from .schemas.pattern import PatternData, require_two_theta
 from .schemas.plan import PlanSpec
-from .schemas.project import PROJECT_FORMAT_VERSION, DataRef, ProjectDoc
+from .schemas.project import PROJECT_FORMAT_VERSION, DataRef, ProjectDoc, check_interval
 from .schemas.structure import Structure
 
 #: Conventional directory suffix, so a file picker can recognise a project.
@@ -77,7 +83,7 @@ def _sha256(path: Path) -> str:
 
 
 class Project:
-    """An openable, savable refinement session on disk.
+    """A refinement session stored on disk, which you can open and save.
 
     ``project.refinement`` is the working state (positioned at the history head)
     and ``project.data`` the pattern it is fitted against; :meth:`fit` and
@@ -103,9 +109,10 @@ class Project:
         #: "a reader change, not a corrupt project" message.
         self.data_diagnostics: list[Diagnostic] = list(data_diagnostics or [])
         #: what :meth:`RefinementTree.load` repaired on the last open of the
-        #: history log — today only ``DECLARED_RANGE_RESTORED``, a caller's own
+        #: history log: ``DECLARED_RANGE_RESTORED``, a caller's own
         #: ``Parameter`` a release before its class inherited left unbounded
-        #: (issue #204).  In memory only, for ``data_diagnostics``' reason: a
+        #: (issue #204), and ``HISTORY_EARLIER_TREE_SKIPPED``, a log an older
+        #: release doubled (WP-2031), among them.  In memory only, for ``data_diagnostics``' reason: a
         #: deterministic function of the log and this release, so storing it
         #: would be a second authority.  Empty for a project this release made.
         self.history_diagnostics: list[Diagnostic] = list(history_diagnostics or [])
@@ -123,7 +130,7 @@ class Project:
                excluded_regions: list[tuple[float, float]] | None = None,
                reader_options: dict[str, Any] | None = None,
                ui: dict[str, Any] | None = None,
-               backend: str = "numpy", solver: str = "trf") -> "Project":
+               backend: str = "numpy", solver: str = DEFAULT_SOLVER) -> "Project":
         """Create a project directory around a pattern file and a model.
 
         ``pattern`` is a **path**, not a :class:`PatternData`: a project's
@@ -149,14 +156,32 @@ class Project:
         depending on which scan was chosen, and neither the bytes nor the
         fingerprint can say which that was.
         """
+        # every choice before the directory exists: a refusal after the
+        # history log is written strands a create that cannot be retried
+        check_mode(mode)
+        check_backend(backend)
+        check_choice("solver", solver, SOLVERS)
         root = Path(path)
         src = Path(pattern)
         if (root / PROJECT_JSON).exists():
             raise FileExistsError(
                 f"{root} already holds a {PROJECT_JSON}; open it instead of "
                 "creating over it")
+        if holds_a_log(root / HISTORY_FILE):
+            # a create that raised part-way wrote the log's header and no
+            # project.json; a log holds one tree (WP-2031), so it is refused
+            # here, before the pattern is copied, with what left it there
+            raise FileExistsError(
+                f"{root} holds a {HISTORY_FILE} but no {PROJECT_JSON}, so an "
+                "earlier create stopped part-way. Remove that directory, or "
+                "create the project at another path")
         if not src.is_file():
             raise FileNotFoundError(f"pattern file not found: {src}")
+        # a cell the table refuses (WP-2150) is refused before the directory
+        # exists, so no project stores a root that no fit could start from
+        from .crystallography.symmetry import check_phase_cell_ties
+        for ip, phase in enumerate(structure.phases if structure is not None else []):
+            check_phase_cell_ties(phase, prefix=f"phases.{ip}")
         root.mkdir(parents=True, exist_ok=True)
 
         copied = root / src.name
@@ -167,10 +192,21 @@ class Project:
         notes: list[Diagnostic] = []
         options = reader_options_for(fmt, reader_options or {}, diagnostics=notes)
         data = read_pattern(copied, diagnostics=notes, **options)
+        # the options pre-filter above reports an ignored option into
+        # ``notes`` only, so the pattern carries the whole list (WP-2304)
+        data.diagnostics = list(notes)
+        # A project is a refinement's durable form, so a pattern it cannot
+        # refine has nothing to be one of — and DataRef records a
+        # ``two_theta_range``, which is a 2θ by its name.
+        require_two_theta(data, "Project.create()")
         if excluded_regions:
-            data.excluded_regions = [tuple(r) for r in excluded_regions]
+            # The union, never a replacement: the reader's own exclusions (a
+            # pdCIF's zero-weight points) are not the caller's to overwrite.
+            data.excluded_regions = list(data.excluded_regions) + [
+                tuple(r) for r in excluded_regions
+                if tuple(r) not in data.excluded_regions]
 
-        plan_spec = _as_plan_spec(plan)
+        plan_spec = _as_plan_spec(plan, mode)
         doc = ProjectDoc(
             package_version=_VERSION,
             created_utc=_utcnow(),
@@ -206,7 +242,7 @@ class Project:
 
     @classmethod
     def open(cls, path: str | Path, *, backend: str = "numpy",
-             solver: str = "trf") -> "Project":
+             solver: str = DEFAULT_SOLVER) -> "Project":
         """Open an existing project, resuming at the history head.
 
         Every binding is re-checked rather than assumed, and each failure raises
@@ -217,6 +253,8 @@ class Project:
         one; a container that silently rebound a tree to different data would be
         the confident-wrong-singleton failure one level up.
         """
+        check_backend(backend)
+        check_choice("solver", solver, SOLVERS)
         root = Path(path)
         if root.is_file() and root.name == PROJECT_JSON:
             root = root.parent
@@ -256,16 +294,37 @@ class Project:
                 "history was fitted against the recorded bytes")
 
         notes: list[Diagnostic] = []
-        data = read_pattern(pattern_path, diagnostics=notes,
-                            **_reader_options(ref_doc))
-        actual_fp = fingerprint(data.two_theta, data.intensity)
-        if actual_fp != ref_doc.fingerprint:
+        options = _reader_options(ref_doc)
+        chosen_bank: str | None = None
+        if ref_doc.reader == "gsas" and "bank" not in options:
+            # A project written before read_gsas refused a multi-bank file
+            # recorded no bank, and that reader answered with the first one.
+            # The recorded fingerprint still vouches for the choice.
+            first = _first_bank_number(pattern_path)
+            if first is not None:
+                chosen_bank = options["bank"] = str(first)
+        data = read_pattern(pattern_path, diagnostics=notes, **options)
+        # ``Project.create`` refuses a TOF pattern, so a project on disk should
+        # never point at one — but the file it points at is on disk beside it
+        # and the document is editable, so the reopen asks again rather than
+        # inheriting the create's answer.
+        require_two_theta(data, "Project.open()")
+        actual_fp = fingerprint(data.x(), data.intensity)
+        accepted = {actual_fp, _pre_1952_gsas_fingerprint(ref_doc.reader, data)}
+        if ref_doc.fingerprint not in accepted:
             raise ValueError(
                 f"{pattern_path}: the bytes match but this version parses them "
                 f"differently (fingerprint {actual_fp[:8]}, recorded "
                 f"{ref_doc.fingerprint[:8]}) — a reader change, not a corrupt "
                 "project; the recorded reader was "
                 f"{ref_doc.reader!r} with options {ref_doc.options}")
+        if chosen_bank is not None:
+            # The fingerprint has vouched for the bank, so it joins the
+            # reference: the reader call is part of it (CLAUDE.md § Project),
+            # and the next save records the **effective** options, as
+            # ``_data_ref`` does at create.  From then on the bank is asked
+            # for by its number, never found by its place in the file.
+            ref_doc.options["bank"] = chosen_bank
         data.excluded_regions = [tuple(r) for r in doc.excluded_regions]
 
         history_path = root / doc.history_file
@@ -275,7 +334,7 @@ class Project:
                 "the model state (project.json holds only the settings)")
         history_notes: list[Diagnostic] = []
         tree = RefinementTree.load(history_path, diagnostics=history_notes)
-        if tree.header.data_fingerprint and tree.header.data_fingerprint != actual_fp:
+        if tree.header.data_fingerprint and tree.header.data_fingerprint not in accepted:
             raise ValueError(
                 f"{history_path}: this history was recorded against a different "
                 f"pattern (fingerprint {tree.header.data_fingerprint[:8]}, data "
@@ -394,6 +453,15 @@ class Project:
         kw.setdefault("mode", self.doc.mode)
         kw.setdefault("two_theta_limits", self.doc.two_theta_limits)
         kw.setdefault("telemetry", self.live_dir)
+        if self.doc.plan is not None:
+            # the stored plan's absent-phase hold and correlation guard, which
+            # a stage driven by hand would otherwise take at the defaults
+            # (WP-2002, B1)
+            kw.setdefault("phase_support_sigma", self.doc.plan.phase_support_sigma)
+            kw.setdefault("correlation_guard", self.doc.plan.correlation_guard)
+            # and its shift test (WP-2317 R6), so a project whose plan keeps
+            # the solver's 1e-9 stop drives its stages by hand at it too
+            kw.setdefault("shift_over_esd_tol", self.doc.plan.shift_over_esd_tol)
         return self.refinement.run_stage(self.data, stage, **kw)
 
     def __repr__(self) -> str:  # pragma: no cover - convenience
@@ -414,27 +482,30 @@ def fitted_mask(data: PatternData,
     """
     import numpy as np
 
+    require_two_theta(data, "project.fitted_mask()")
     mask = data.in_range_mask()
     if two_theta_limits is not None:
         lo, hi = two_theta_limits
+        # compile_model refuses these limits, so this answer must too (WP-1986)
+        check_interval("two_theta_limits", lo, hi)
         tt = data.tt()
         mask &= (tt >= lo) & (tt <= hi)
     return np.asarray(mask, dtype=bool)
 
 
-def _as_plan_spec(plan: Any) -> PlanSpec | None:
-    """A ``PlanSpec`` from a preset name, a ``RefinementPlan`` or a spec."""
+def _as_plan_spec(plan: Any, mode: Mode) -> PlanSpec | None:
+    """A ``PlanSpec`` from a preset name, a ``RefinementPlan`` or a spec.
+
+    A preset name is expanded through ``mode``, by ``resolve_plan``: a project
+    records the plan that will run, verbatim (``PlanSpec.preset_name``), so
+    ``"mccusker_default"`` in a Le Bail project is ``profile_only``'s stages,
+    as ``Refinement.fit`` and the GUI's preset route read it (WP-2102).
+    """
     if plan is None or isinstance(plan, PlanSpec):
         return plan
-    if isinstance(plan, str):
-        from .strategy.staged import PLAN_PRESETS
+    from .strategy.staged import resolve_plan
 
-        try:
-            plan = PLAN_PRESETS[plan]()
-        except KeyError:
-            raise ValueError(f"unknown plan preset {plan!r}; available: "
-                             f"{sorted(PLAN_PRESETS)}") from None
-    return PlanSpec.from_plan(plan)
+    return PlanSpec.from_plan(resolve_plan(plan, mode))
 
 
 def _data_ref(path: Path, data: PatternData, reader: str,
@@ -455,6 +526,25 @@ def _data_ref(path: Path, data: PatternData, reader: str,
         two_theta_range=(tt[0], tt[-1]),
         has_sigma=data.sigma is not None,
     )
+
+
+def _pre_1952_gsas_fingerprint(reader: str, data: PatternData) -> str | None:
+    """The fingerprint the ``gsas`` reader gave this file before WP-1952.
+
+    It dropped every channel with an esd of zero or below, in silence, where
+    it now keeps them and ``read_pattern`` leaves them out of the fit.  A
+    project made before records the shorter arrays, and must still open: the
+    channels it lacks are the ones the fit now excludes, so the fit is the
+    same.  ``None`` where the two readings cannot differ.
+    """
+    if reader != "gsas" or data.sigma is None:
+        return None
+    bad = data.nonpositive_sigma_mask()
+    if not bad.any():
+        return None
+    keep = ~bad
+    return fingerprint(np.asarray(data.x())[keep],
+                       np.asarray(data.intensity, dtype=np.float64)[keep])
 
 
 def _reader_options(ref: DataRef) -> dict[str, str]:

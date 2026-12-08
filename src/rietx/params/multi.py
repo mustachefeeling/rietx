@@ -10,7 +10,7 @@ scale (incident flux × illuminated volume) differ.
 
 :class:`MultiParameterTable` owns one ordinary :class:`ParameterTable` per
 histogram — so each keeps its crystal-system cell ties, Wyckoff DOFs and
-transforms unchanged — and threads a single combined free vector θ through them
+bounds unchanged — and threads a single combined free vector θ through them
 with a column map that folds *shared* columns onto one shared combined column
 (fed to every histogram's model) while giving *per-histogram* columns their own.
 The stacked residual/Jacobian in
@@ -32,12 +32,19 @@ import math
 from dataclasses import dataclass, field
 
 import numpy as np
+from pydantic import BaseModel
 
+from ..schemas.common import Parameter
 from ..schemas.instrument import Instrument
-from ..schemas.structure import Structure
+from ..schemas.parametric import CoordinateTable, ParametricEquation
+from ..schemas.structure import Phase, Structure
+from .expression import RESERVED, Expression, ExpressionError, names_in
+from .parametric import ResolvedParametric, least_squares_start, resolve_parametric
 from .vector import (
+    AffineTie,
     ParameterTable,
     _is_wavelength,
+    _tie_text,
     check_wavelength_freedom,
     unknown_paths_among,
 )
@@ -92,8 +99,8 @@ def _longest_wavelength(instrument: Instrument) -> float | None:
     one a schema object, and the sharing map has to answer before anything is
     compiled.  The two are held together by
     ``tests/test_multi_histogram.py::test_the_two_wavelength_selectors_agree``
-    rather than by this comment — the same idiom
-    ``params.vector._SIZE_CAP_SCHERRER_K`` uses against ``caglioti.SCHERRER_K``.
+    rather than by this comment — the same idiom the two ``_ZERO_BOUND``
+    copies in ``schemas.structure`` and ``schemas.instrument`` use.
 
     **Longest** for the reason that function gives: every size surface in the
     package attributes a coefficient to the longest line, so a Kα2 offset can
@@ -166,6 +173,8 @@ class SharingMap:
     shared: list[str] = field(default_factory=list)
 
     def is_shared(self, path: str) -> bool:
+        """Whether the parameter dot-path ``path`` is one value for every
+        pattern, rather than one per pattern."""
         if any(fnmatch.fnmatchcase(path, g) for g in self.per_histogram):
             return False
         if any(fnmatch.fnmatchcase(path, g) for g in self.shared):
@@ -173,19 +182,354 @@ class SharingMap:
         return not (path.startswith("instrument.") or path.endswith(".scale"))
 
 
-class MultiParameterTable:
-    """One :class:`ParameterTable` per histogram + a shared/per-histogram θ map."""
+def row_shared(sharing: SharingMap, entry) -> bool:
+    """Whether a table entry is one column of the joint fit, or a row per
+    histogram.
 
-    def __init__(self, structure: Structure, instruments: list[Instrument], *,
-                 sharing: SharingMap | None = None):
+    An entry is shared when its own path is, and a **tied** one also needs
+    every source of its tie shared: ``u11`` of an anisotropic site is a
+    follower of the site's ``adp.k`` columns, so under
+    ``per_histogram=["phases.*.atoms.*.adp.*"]`` it is each histogram's own
+    although no glob names it (WP-2028).  The one rule behind
+    :meth:`MultiParameterTable.row_path`, which the joint result's rows,
+    ``MultiHistogramRefinement.parameters()`` and :meth:`~MultiParameterTable.known_paths`
+    all spell with.
+    """
+    if not sharing.is_shared(entry.path):
+        return False
+    return entry.tie is None or all(sharing.is_shared(src)
+                                    for src, _ in entry.tie.terms)
+
+
+def _display_unit(path: str) -> str | None:
+    """The unit a reported coefficient's target is quoted in, or ``None``.
+
+    Read off the parameter's family in :mod:`rietx.help`, the one place what
+    a name *is* is written, rather than off the table's own unit record, which
+    holds only the few units a seed reads (a cell edge has none there, and a
+    displacement parameter's is the raw ``A^2``).  ``None`` for a family that
+    declares no unit, so a dimensionless target prints none.
+    """
+    from ..help import help_for
+
+    entry = help_for(path)
+    return None if entry is None else entry.unit
+
+
+def _refuse_clashing_declarations(declared: list[ParametricEquation], n: int) -> None:
+    """Two declarations may share no name, nor a target on one pattern (WP-1325).
+
+    A name is its coefficients' paths, so two of one name would be one set of
+    columns claimed twice.  A target is one tie per *pattern*, so two
+    declarations may drive it on disjoint subsets — one equation per phase field,
+    a property varying smoothly inside a field and not across its boundary —
+    but a pattern both subsets hold would have its tie silently replaced.
+    """
+    names: set[str] = set()
+    targets: dict[str, list[tuple[str, set[int]]]] = {}
+    for equation in declared:
+        if equation.name in names:
+            raise ValueError(
+                f"two parametric equations are named {equation.name!r}: a name is its "
+                f"coefficients' paths (vars.{equation.name}_0, …), so each needs its own")
+        names.add(equation.name)
+        if equation.target is None:          # an intermediate drives nothing
+            continue
+        mine = set(range(n)) if equation.patterns is None else set(equation.patterns)
+        for other, theirs in targets.get(equation.target, []):
+            both = sorted(mine & theirs)
+            if both:
+                raise ValueError(
+                    f"parametric equations {other!r} and {equation.name!r} both drive "
+                    f"{equation.target} on pattern{'' if len(both) == 1 else 's'} "
+                    f"{', '.join(map(str, both[:5]))}{' …' if len(both) > 5 else ''}: "
+                    "a target follows one function per pattern. Give the two "
+                    "declarations disjoint subsets (patterns=…), or combine them "
+                    "into one")
+        targets.setdefault(equation.target, []).append((equation.name, mine))
+
+
+@dataclass
+class ResolvedExpression:
+    """An ``expression`` equation resolved against its patterns (WP-1964).
+
+    ``expression`` is the parsed text; ``variables`` the names in it the
+    caller declared with ``variables=``, first use first, each the shared
+    column ``vars.{name}``; ``coordinates`` the names that are coordinate
+    columns; ``constants[h]`` those columns' values at pattern ``h`` of the
+    subset.  Held apart from :class:`~rietx.params.parametric.ResolvedParametric`,
+    whose readers assume a linear Φ.
+    """
+
+    equation: ParametricEquation
+    patterns: list[int]
+    expression: Expression
+    variables: list[str]
+    coordinates: list[str]
+    constants: dict[int, dict[str, float]] = field(default_factory=dict)
+
+    @property
+    def name(self) -> str:
+        return self.equation.name
+
+    @property
+    def target(self) -> str | None:
+        """The driven path, ``None`` for an intermediate."""
+        return self.equation.target
+
+    @property
+    def paths(self) -> list[str]:
+        """The ``vars.{name}`` columns this equation reads."""
+        return [f"vars.{n}" for n in self.variables]
+
+
+@dataclass
+class EquationPreview:
+    """One equation evaluated at the start, before any fit (WP-1964).
+
+    ``values[k]`` is the target's value at ``patterns[k]``.  ``variables``
+    are the shared columns the equation reads (a linear equation's
+    coefficients, an expression's ``vars.*``), ``coordinates`` the coordinate
+    columns, ``intermediates`` the earlier equations an expression named and
+    had inlined.  ``nonfinite`` and ``out_of_bounds`` list the patterns whose
+    value is NaN or ±inf, or outside the target's own bounds; empty when none.
+    """
+
+    name: str
+    target: str
+    patterns: list[int]
+    values: list[float]
+    variables: list[str]
+    coordinates: list[str]
+    intermediates: list[str]
+    nonfinite: list[int]
+    out_of_bounds: list[int]
+
+    @property
+    def span(self) -> tuple[float, float] | None:
+        """The lowest and highest finite value, ``None`` when none is finite."""
+        finite = [v for v in self.values if math.isfinite(v)]
+        return (min(finite), max(finite)) if finite else None
+
+
+def _target_refusal(table: ParameterTable, e) -> str | None:
+    """Why ``e`` cannot be a parametric target, in ``held_because``'s order.
+
+    The structural reasons first, because no verb lifts them; a hold next.
+    Then the two kinds of parameter whose value is not one quantity across
+    patterns: a rigid body's increment, which restarts at zero at every commit
+    while its record moves (WP-1805), and a moment DOF, read in a frame rebuilt
+    from the cell at every stage start (#598).  The intensity modes'
+    force-fix is refused at fit, where the mode is known
+    (``multi._refuse_joint_mode``, WP-2104).
+    """
+    if e.locked:
+        return ("is structurally fixed by symmetry or by the model (locked), so "
+                "no parametric equation can drive it")
+    if e.tie is not None:
+        sources = ", ".join(src for src, _ in e.tie.terms)
+        return (f"is tied: = {_tie_text(e.tie)}. A target must be a parameter "
+                f"that moves itself; declare the equation on {sources} instead")
+    if e.held:
+        return ("is held (Phase.floating_origin fixes it), so no stage frees it; "
+                "declare the equation on another coordinate of the phase")
+    if table._body_increment_kind(e.path) is not None:
+        return ("is a rigid body's increment, which restarts at zero at every "
+                "commit while the body's record moves, so it is not one "
+                "quantity across patterns")
+    if any(e.path.startswith(f"{base}.moment.") for base in table.moment_frames()):
+        return ("is a moment DOF, read in a frame rebuilt from the cell at every "
+                "stage start, so it is not one quantity across patterns")
+    return None
+
+
+#: :class:`~rietx.schemas.structure.Phase` fields a per-pattern start may
+#: change although they are not parameters: ``name`` labels the phase (a CIF
+#: takes it from its data block, which per-temperature files spell
+#: differently), and ``particle_radius_um`` never enters the least-squares fit
+#: (its schema docstring; only QPA's Brindley correction and the exporters read it)
+_PHASE_FIELDS_FREE_PER_PATTERN = frozenset({"name", "particle_radius_um"})
+
+
+def _model_differences(a, b, path: str = ""):
+    """Every place two starting structures differ outside a parameter's
+    value, as ``(dotted path, a's, b's)``, in field order.
+
+    A :class:`~rietx.schemas.common.Parameter` is skipped whole: its value is
+    what a per-pattern start may change, and its bounds and vary flag are
+    either per-histogram or intersected and replaced by a plan.  So are
+    :data:`_PHASE_FIELDS_FREE_PER_PATTERN`.  Everything else is compared
+    exactly, recursing through models, lists and dicts.  A list of another
+    length is one difference at the list.  A dict is compared by key, never by
+    key order, and a key one side leaves out is no difference where the other
+    side's value is a parameter: a texture term the block leaves out enters
+    the table at 0, held (``ParameterTable._collect_texture``), so ``{}`` and a
+    fitted coefficient set are one model with different values.
+    """
+    if isinstance(a, Parameter) and isinstance(b, Parameter):
+        return
+    if isinstance(a, BaseModel) and isinstance(b, BaseModel) and type(a) is type(b):
+        for name in type(a).model_fields:
+            if isinstance(a, Phase) and name in _PHASE_FIELDS_FREE_PER_PATTERN:
+                continue
+            yield from _model_differences(getattr(a, name), getattr(b, name),
+                                          f"{path}.{name}" if path else name)
+        return
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            yield path, a, b
+            return
+        for k, (x, y) in enumerate(zip(a, b, strict=True)):
+            yield from _model_differences(x, y, f"{path}.{k}")
+        return
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in {**a, **b}:
+            if k not in a or k not in b:
+                if not isinstance(a.get(k, b.get(k)), Parameter):
+                    yield f"{path}.{k}", a.get(k), b.get(k)
+                continue
+            yield from _model_differences(a[k], b[k], f"{path}.{k}")
+        return
+    if type(a) is not type(b) or a != b:
+        yield path, a, b
+
+
+def _enclosed_paths(where: str, paths: set[str]) -> set[str]:
+    """The table paths under the nearest enclosing part of the model, from
+    ``where`` up, that holds any: what a field at ``where`` shapes."""
+    parts = where.split(".")
+    while parts:
+        prefix = ".".join(parts)
+        found = {q for q in paths if q == prefix or q.startswith(prefix + ".")}
+        if found:
+            return found
+        parts.pop()
+    return set()
+
+
+def _short(value: object, limit: int = 60) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _starting_structures(structure: Structure | list[Structure],
+                         n: int) -> list[Structure]:
+    """One starting structure per histogram: the one given, or each its own.
+
+    A list is the per-pattern form (WP-1325): a library's specimens start from
+    their own cells, occupancies and widths.  It must describe **one model**,
+    so the topology is checked here (phase count, space groups, atoms); every
+    other field, and the shared values, are checked by
+    :meth:`MultiParameterTable._check_starts_agree` once the tables exist,
+    the table being the authority on which paths a model has and the sharing
+    map on which of them are shared.
+    """
+    if isinstance(structure, Structure):
+        return [structure] * n
+    starts = list(structure)
+    if len(starts) != n:
+        raise ValueError(
+            f"{len(starts)} starting structures for {n} instruments: pass one "
+            "Structure for every histogram, or one per histogram")
+    ref = starts[0]
+    for h, s in enumerate(starts[1:], start=1):
+        if len(s.phases) != len(ref.phases):
+            raise ValueError(
+                f"starting structure {h} has {len(s.phases)} phase(s) and "
+                f"structure 0 has {len(ref.phases)}: per-pattern starting "
+                "structures are one model with different values, so their "
+                "phases must match")
+        for ip, (p0, p) in enumerate(zip(ref.phases, s.phases, strict=True)):
+            if p.space_group != p0.space_group:
+                raise ValueError(
+                    f"phase {ip} is {p0.space_group!r} in starting structure 0 "
+                    f"and {p.space_group!r} in structure {h}: per-pattern "
+                    "starting structures must share each phase's space group")
+            a0 = [(a.label, a.species) for a in p0.atoms]
+            a1 = [(a.label, a.species) for a in p.atoms]
+            if a0 != a1:
+                raise ValueError(
+                    f"phase {ip}'s atoms differ between starting structure 0 "
+                    f"{a0} and structure {h} {a1}: per-pattern starting "
+                    "structures must carry the same sites, in the same order")
+    return starts
+
+
+class MultiParameterTable:
+    """One :class:`ParameterTable` per histogram + a shared/per-histogram θ map.
+
+    ``structure`` is one :class:`Structure` deep-copied into every histogram,
+    or a list of one per histogram (WP-1325): the same model with each
+    pattern's own starting values.  A list must agree on every **shared**
+    path's value (a shared column has one starting value) and may differ
+    anywhere a path is per-histogram — instrument, scales, a
+    ``SharingMap.per_histogram`` override, a parametric target.
+
+    ``parametric`` declares targets as functions of ``coordinates``
+    (:class:`~rietx.schemas.parametric.ParametricEquation`): each target becomes
+    per-histogram, its coefficients ``vars.{name}_{j}`` are added to every
+    table and fold onto one shared column each, and the target in each
+    pattern of the subset is tied onto Σ_j Φ_kj·``vars.{name}_{j}``.  Every
+    refusal is made here, before any solve.  :attr:`parametric` holds the
+    linear declarations as resolved.
+
+    An ``expression`` declaration (WP-1964) is held apart, in
+    :attr:`expressions`: its target in each pattern of the subset becomes a
+    derived row (``ParameterTable.add_expression``) evaluated at that
+    pattern's coordinates.  Its free names are the ``variables``, each
+    ``vars.{name}`` added to every table so it folds onto one shared column,
+    however many equations name it, or coordinate columns.  A later expression
+    may name an earlier expression equation, whose tree is inlined into it; one
+    with ``target=None`` is such an intermediate alone, held in
+    :attr:`intermediates`, and wires no row.
+    :attr:`declared` lists every declaration, both kinds, in the order given.
+    """
+
+    def __init__(self, structure: Structure | list[Structure],
+                 instruments: list[Instrument], *,
+                 sharing: SharingMap | None = None,
+                 parametric: list[ParametricEquation] | None = None,
+                 coordinates: CoordinateTable | None = None,
+                 variables: dict[str, Parameter] | None = None):
         if len(instruments) < 1:
             raise ValueError("need at least one instrument")
+        starts = _starting_structures(structure, len(instruments))
+        declared = list(parametric or [])
+        variables = dict(variables or {})
         self.sharing = sharing or SharingMap()
+        if declared:
+            _refuse_clashing_declarations(declared, len(instruments))
+            # a private copy: the targets (and, below, what follows them)
+            # become per-histogram, which is the caller's map plus this fit's
+            # declarations and never an edit of the caller's object
+            self.sharing = SharingMap(
+                per_histogram=[*self.sharing.per_histogram,
+                               *(t.target for t in declared
+                                 if t.target is not None)],
+                shared=list(self.sharing.shared))
+        #: coefficient path → (its target, j + 1): where its column sits in the
+        #: combined order (:meth:`_rebuild_columns`), empty without a
+        #: parametric declaration
+        self._column_anchor: dict[str, tuple[str, int]] = {}
+        #: the linear parametric declarations as resolved (reference and
+        #: scale frozen)
+        self.parametric: list[ResolvedParametric] = []
+        #: the ``expression`` declarations with a target, as resolved, each
+        #: tree with every earlier equation it names inlined (WP-1964)
+        self.expressions: list[ResolvedExpression] = []
+        #: the ``expression`` declarations with ``target=None``, which only a
+        #: later expression names; they wire no block (WP-1964)
+        self.intermediates: list[ResolvedExpression] = []
+        #: every declaration, both kinds, in the order given, as resolved
+        self.declared: list[ParametricEquation] = []
+        #: ``vars.{name}`` of each variable declared ``vary=False``, which a
+        #: glob reaching an equation's target does not free
+        self._fixed_variables: set[str] = set()
         # a private structure copy per histogram: shared parameters are written
         # identically into every copy at each commit; only the per-histogram
         # scale (and any per-histogram override) diverges.
-        self.structures: list[Structure] = [structure.model_copy(deep=True)
-                                             for _ in instruments]
+        self.structures: list[Structure] = [s.model_copy(deep=True)
+                                             for s in starts]
         self.instruments: list[Instrument] = [ins.model_copy(deep=True)
                                               for ins in instruments]
         # ``joint=True``: a sub-table sees one instrument, so it would always
@@ -197,7 +541,7 @@ class MultiParameterTable:
         # histogram's units and the table is told the factor.  Empty maps
         # everywhere (one histogram, equal wavelengths, or a source with no
         # declared line) leave every table exactly as it was.
-        self.value_scales = size_value_scales(structure, self.instruments,
+        self.value_scales = size_value_scales(starts[0], self.instruments,
                                               self.sharing)
         for struct, scale in zip(self.structures, self.value_scales, strict=True):
             for path, factor in scale.items():
@@ -220,8 +564,587 @@ class MultiParameterTable:
         for table, scale in zip(self.tables, self.value_scales, strict=True):
             if scale:
                 table.apply_value_scale(scale)
+        if declared or variables:
+            self._install_parametric(declared, coordinates, variables)
+        if len({id(s) for s in starts}) > 1:
+            self._check_starts_agree(starts)
         self._check_moment_frames_shared()
         self._rebuild_columns()
+
+    # -- per-pattern starting values and parametric equations (WP-1325) -----
+    def _check_starts_agree(self, starts: list[Structure]) -> None:
+        """Refuse per-pattern starts that are not one model, or that disagree
+        on a shared path.
+
+        **A field that is not a parameter** (:func:`_model_differences`) may
+        differ only where nothing it shapes is shared.  What it shapes is read
+        off the nearest enclosing part of the model that holds table paths
+        (:func:`_enclosed_paths`): a preferred-orientation axis shapes
+        ``phases.i.preferred_orientation.r``; a magnetic symmetry or a
+        restraint, holding none of their own, shapes the phase.  Two axes under
+        one shared ``r`` are two models under one column, refused naming the
+        field.  Under ``SharingMap(per_histogram=["phases.*.preferred_orientation.*"])``
+        each pattern has its own ``r`` and the axes may differ, as GSAS-II
+        keeps texture per histogram (``docs/practice.md``).
+
+        A shared path is one column, so it has one starting value: the column
+        map writes each histogram's into it and keeps the last, which would
+        hand every other histogram a value it never declared.  Compared on the
+        tables, the authority on which paths a model has, except where WP-1131
+        rescaled a shared size term into a histogram's own units, which is
+        compared as the caller wrote it.
+        """
+        for h, start in enumerate(starts[1:], start=1):
+            paths = {e.path for t in (self.tables[0], self.tables[h]) for e in t.entries}
+            for where, v0, v in _model_differences(starts[0], start):
+                shaped = _enclosed_paths(where, paths)
+                if any(self.sharing.is_shared(q) for q in shaped):
+                    raise ValueError(
+                        f"starting structure {h} differs from structure 0 at {where} "
+                        f"({_short(v)} against {_short(v0)}), which is not a "
+                        f"parameter and shapes the shared {sorted(shaped)[0]}: "
+                        "per-pattern starting structures are one model with "
+                        "different values. Give every structure the same "
+                        f"{where}, or make what it shapes per-histogram")
+        scaled = set().union(*(set(s) for s in self.value_scales))
+        shared0 = {e.path: e.value for e in self.tables[0].entries
+                   if self.sharing.is_shared(e.path)}
+        disagree: dict[str, list[int]] = {}
+        for h, table in enumerate(self.tables[1:], start=1):
+            mine = {e.path: e.value for e in table.entries
+                    if self.sharing.is_shared(e.path)}
+            if set(mine) != set(shared0):
+                odd = sorted(set(mine) ^ set(shared0))
+                raise ValueError(
+                    f"starting structure {h} and structure 0 do not have the same "
+                    f"shared parameters ({odd[0]} is in one only): per-pattern "
+                    "starting structures are one model with different values")
+            for path, v0 in shared0.items():
+                if path in scaled:
+                    _, ip, term = path.split(".")
+                    v0 = getattr(starts[0].phases[int(ip)], term).value
+                    v = getattr(starts[h].phases[int(ip)], term).value
+                else:
+                    v = mine[path]
+                if v != v0:
+                    disagree.setdefault(path, []).append(h)
+        if disagree:
+            path, hs = next(iter(disagree.items()))
+            more = (f" (and {len(disagree) - 1} other shared path"
+                    f"{'' if len(disagree) == 2 else 's'})" if len(disagree) > 1 else "")
+            raise ValueError(
+                f"the starting structures disagree on {path}, which is shared: "
+                f"histogram{'' if len(hs) == 1 else 's'} {', '.join(map(str, hs))} "
+                f"differ from histogram 0{more}. A shared parameter is one column "
+                f"with one starting value; start every structure at one value, "
+                f"make it per-histogram (SharingMap(per_histogram=['{path}'])), "
+                f"or declare it a ParametricEquation target")
+
+    def _install_parametric(self, declared: list[ParametricEquation],
+                            coordinates: CoordinateTable | None,
+                            variables: dict[str, Parameter] | None = None) -> None:
+        """Both kinds of declaration: every refusal first, then the wiring.
+
+        The ``expression`` declarations and the variables are resolved and
+        refused first (:meth:`_resolve_expressions`), then the linear ones go
+        through :meth:`_install_linear` as they always have, refusing before
+        they wire, and the expressions are wired last.
+        """
+        variables = dict(variables or {})
+        linear = [e for e in declared if e.basis != "expression"]
+        expressions = self._resolve_expressions(
+            [e for e in declared if e.basis == "expression"], coordinates, variables,
+            taken={p for e in linear for p in e.coefficient_paths()},
+            linear_names=[e.name for e in linear])
+        if linear:
+            self._install_linear(linear, coordinates)
+        if expressions:
+            self._install_expressions(expressions, variables)
+        resolved = {r.name: r.equation
+                    for r in (*self.parametric, *self.expressions, *self.intermediates)}
+        self.declared = [resolved[e.name] for e in declared]
+
+    def _resolve_expressions(self, declared: list[ParametricEquation],
+                             coordinates: CoordinateTable | None,
+                             variables: dict[str, Parameter], *,
+                             taken: set[str],
+                             linear_names: list[str] | None = None
+                             ) -> list[ResolvedExpression]:
+        """Resolve each ``expression`` declaration and refuse, before any wiring.
+
+        Refused, each naming its fix: a variable that is not a ``Parameter``,
+        whose name is not an identifier or is a reserved word of the grammar,
+        that a coordinate column shadows, whose ``vars.{name}`` already exists
+        (in the model or as a linear equation's coefficient), or that no
+        expression names; an expression
+        naming something that is neither a variable nor a coordinate; a
+        coordinate it names with no value at a pattern of its subset; and
+        every target refusal the linear path makes (:meth:`_install_linear`).
+
+        An expression equation's name may be used by a **later** expression
+        equation.  Each tree is inlined in declaration order
+        (:meth:`Expression.inline`), so a resolved tree names variables and
+        coordinates alone and its block needs nothing new.  Refused: naming an
+        equation declared later, or the equation itself (a cycle); naming a
+        linear equation; an equation name that is a variable, a coordinate
+        column or a reserved word; and an intermediate (``target=None``) no
+        later equation names.  A variable is used when an inlined tree names
+        it.  The intermediates go to :attr:`intermediates`; the equations with
+        a target are returned.
+        """
+        n = self.n_histograms
+        linear_names = list(linear_names or [])
+        if coordinates is not None and coordinates.n_patterns != n:
+            raise ValueError(
+                f"the coordinate table has {coordinates.n_patterns} rows for "
+                f"{n} patterns: one row per pattern, in the order passed")
+        columns = coordinates.columns if coordinates is not None else {}
+        for name, param in variables.items():
+            if not isinstance(param, Parameter):
+                raise ValueError(
+                    f"variable {name!r} is a {type(param).__name__}: declare it as "
+                    f"rx.Parameter(value=…, vary=True)")
+            if not name.isidentifier():
+                raise ValueError(
+                    f"variable name {name!r} must be a single identifier, so an "
+                    "expression can name it")
+            if name in RESERVED:
+                raise ValueError(
+                    f"variable name {name!r} is a reserved word of the expression "
+                    "grammar (a function, a constant or a keyword); rename it")
+            if name in columns:
+                raise ValueError(
+                    f"variable {name!r} is also a coordinate column: a coordinate "
+                    "may not shadow a variable, since an expression naming it "
+                    "would be ambiguous; rename one of the two")
+            path = f"vars.{name}"
+            if path in taken or any(path in t._paths for t in self.tables):
+                raise ValueError(
+                    f"variable {name!r}: {path} already exists (a parametric "
+                    "equation's coefficient or a model parameter); rename the variable")
+        own = [e.name for e in declared]
+        # a linear equation's name can collide only where an expression exists
+        for nm in (*own, *(linear_names if declared else [])):
+            if nm in RESERVED:
+                raise ValueError(
+                    f"parametric equation name {nm!r} is a reserved word of the "
+                    "expression grammar (a function, a constant or a keyword); "
+                    "rename the equation")
+            if nm in variables:
+                raise ValueError(
+                    f"parametric equation {nm!r} has the name of a variable, so an "
+                    "expression naming it would be ambiguous; rename one of the two")
+            if nm in columns:
+                raise ValueError(
+                    f"parametric equation {nm!r} has the name of a coordinate column, "
+                    "so an expression naming it would be ambiguous; rename one of "
+                    "the two")
+        resolved: list[ResolvedExpression] = []
+        intermediates: list[ResolvedExpression] = []
+        defined: dict[str, Expression] = {}   # each earlier equation's inlined tree
+        named: set[str] = set()               # the equations a later one names
+        used: set[str] = set()
+        for equation in declared:
+            name = equation.name
+            written = Expression(equation.expression)
+            for nm in written.names:
+                if nm == name:
+                    raise ValueError(
+                        f"parametric equation {name!r}: its expression "
+                        f"{equation.expression!r} names {name!r}, the equation "
+                        "itself; an equation cannot use itself")
+                if nm in own and nm not in defined:
+                    raise ValueError(
+                        f"parametric equation {name!r}: its expression names {nm!r}, "
+                        f"which is declared after {name!r}; declare it first, and an "
+                        "equation cannot use itself")
+                if nm in linear_names:
+                    raise ValueError(
+                        f"parametric equation {name!r}: its expression names {nm!r}, "
+                        "a parametric equation with a linear basis; only expression "
+                        "equations can be named in an expression (write that one as "
+                        "an expression too)")
+            feeds = {nm: defined[nm] for nm in written.names if nm in defined}
+            named.update(feeds)
+            try:
+                expr = written.inline(feeds) if feeds else written
+            except ExpressionError as exc:
+                # each equation passed alone; the inlined tree is the one too
+                # long or too deep, so the message names the equations, never
+                # text the user did not write
+                raise ValueError(
+                    f"parametric equation {name!r}: with {sorted(feeds)} written in, "
+                    f"its formula is {exc.code.replace('_', ' ')} ({exc.reason}); "
+                    "group long sums in parentheses or shorten the intermediates"
+                ) from exc
+            # an intermediate has no patterns of its own: it is evaluated at
+            # each later equation's, whose coordinate values are checked there
+            patterns = ([] if equation.target is None
+                        else list(range(n)) if equation.patterns is None
+                        else list(equation.patterns))
+            bad = [k for k in patterns if k >= n]
+            if bad:
+                raise ValueError(
+                    f"parametric equation {name!r}: pattern index {bad[0]} is out of "
+                    f"range for {n} patterns (indices 0…{n - 1})")
+            names_v: list[str] = []
+            names_c: list[str] = []
+            for nm in expr.names:
+                if nm in variables:
+                    names_v.append(nm)
+                elif nm in columns:
+                    names_c.append(nm)
+                else:
+                    from .._nearmiss import did_you_mean
+
+                    hint = did_you_mean(nm, [*variables, *columns, *defined])
+                    raise ValueError(
+                        f"parametric equation {name!r}: the expression "
+                        f"{equation.expression!r} names {nm!r}, which is neither a "
+                        "variable (variables=…) nor a coordinate column "
+                        "(coordinates=…)" + (f"; {hint}" if hint else ""))
+            constants: dict[int, dict[str, float]] = {}
+            for h in patterns:
+                row: dict[str, float] = {}
+                for c in names_c:
+                    v = columns[c][h]
+                    if v is None:
+                        via = ("" if c in written.names else " through " + ", ".join(
+                            repr(k) for k, f in feeds.items() if c in f.names))
+                        raise ValueError(
+                            f"parametric equation {name!r}: pattern {h} has no value "
+                            f"for coordinate {c!r}, which the expression uses{via}; "
+                            "give it one, or leave the pattern out of the subset "
+                            "(patterns=…)")
+                    row[c] = float(v)
+                constants[h] = row
+            r = ResolvedExpression(equation=equation, patterns=patterns, expression=expr,
+                                   variables=names_v, coordinates=names_c,
+                                   constants=constants)
+            defined[name] = expr
+            if equation.target is None:
+                intermediates.append(r)
+                continue
+            for h in patterns:
+                table = self.tables[h]
+                i = table._paths.get(r.target)
+                if i is None:
+                    raise ValueError(
+                        f"parametric equation {name!r}: target {r.target!r} is not a "
+                        f"parameter of histogram {h}'s model. To list them, build the "
+                        "refinement without parametric= and read the paths from its "
+                        ".parameters(), dropping any 'hist.<h>.' prefix")
+                why = _target_refusal(table, table.entries[i])
+                if why:
+                    raise ValueError(f"parametric equation {name!r}: {r.target} in "
+                                     f"histogram {h} {why}")
+            self._refuse_unanchorable(r)
+            self._refuse_size_across_wavelengths(r)
+            used.update(names_v)
+            resolved.append(r)
+        idle = [r.name for r in intermediates if r.name not in named]
+        if idle:
+            raise ValueError(
+                f"parametric equation {idle[0]!r} has no target and no later "
+                "expression equation names it, so it would drive nothing; name it "
+                "in a later equation's expression, give it a target, or leave it out")
+        unused = [v for v in variables if v not in used]
+        if unused:
+            raise ValueError(
+                f"variable {unused[0]!r} is declared but no expression equation names "
+                "it: an unused variable would be a column with no gradient. Use it in "
+                "an equation, or leave it out of variables=")
+        self.intermediates = intermediates
+        return resolved
+
+    def _install_expressions(self, resolved: list[ResolvedExpression],
+                             variables: dict[str, Parameter]) -> None:
+        """Wire the resolved ``expression`` declarations, every refusal made.
+
+        Each variable is added to **every** table as ``vars.{name}``, fixed
+        until a stage frees it, so it folds onto one shared column
+        (``_rebuild_columns`` asserts the shared free sets agree), with its
+        value, bounds and unit from the ``Parameter``.  A variable the sharing
+        map makes per-histogram (``SharingMap.per_histogram`` naming
+        ``vars.{name}``, an ordinary glob) is a column per pattern, Stinton &
+        Evans's (2007) ΔT, and is added only to the tables of the patterns
+        whose expressions read it: anywhere else it would be a column no
+        residual moves.  Each starts at the ``Parameter``'s value.  What follows each
+        target becomes per-histogram with it, as on the linear path, and the
+        target in each subset histogram becomes the expression's derived row
+        at that pattern's coordinates (``ParameterTable.add_expression``).
+        """
+        readers: dict[str, set[int]] = {}
+        for r in resolved:
+            for path in r.paths:
+                readers.setdefault(path, set()).update(r.patterns)
+        for name, param in variables.items():
+            path = f"vars.{name}"
+            where = (range(self.n_histograms) if self.sharing.is_shared(path)
+                     else sorted(readers.get(path, ())))
+            for h in where:
+                table = self.tables[h]
+                table.add_parameter(path, float(param.value), vary=False,
+                                    lo=param.min, hi=param.max, unit=param.unit)
+            if not param.vary:
+                self._fixed_variables.add(path)
+        follows: dict[str, None] = {}
+        reach_of: dict[int, dict[str, list[str]]] = {}
+        for r in resolved:
+            for h in r.patterns:
+                if h not in reach_of:
+                    reach_of[h] = self.tables[h].entry_reach()
+                for q in reach_of[h][r.target]:
+                    if q != r.target and self.sharing.is_shared(q):
+                        follows[q] = None
+        self.sharing.per_histogram.extend(follows)
+        for r in resolved:
+            for h in r.patterns:
+                try:
+                    self.tables[h].add_expression(
+                        r.target, r.expression,
+                        variables={v: f"vars.{v}" for v in r.variables},
+                        constants=r.constants[h])
+                except ValueError as exc:
+                    raise ValueError(f"parametric equation {r.name!r}: {exc}") from exc
+        self.expressions = resolved
+
+    def _install_linear(self, declared: list[ParametricEquation],
+                        coordinates: CoordinateTable | None) -> None:
+        """Resolve each linear declaration, refuse what no table can carry, wire the rest.
+
+        Refusals first, all of them, so a declaration that cannot be built
+        leaves no half-wired table behind: the target must exist in every
+        subset histogram's model and be a parameter a parametric equation may drive — not
+        locked, not already tied (its sources named), not held, not a rigid
+        body's increment or a moment DOF, not a coordinate DOF whose
+        anchor the subset's starting structures store differently, and not a
+        size coefficient over patterns at different wavelengths.  A
+        coefficient's path must be new and shared under the caller's map.
+
+        Then, per declaration: what follows the target becomes per-histogram
+        with it (a cubic ``b`` and ``c`` follow ``a`` in every histogram, so a
+        bare row would report histogram 0's value as everyone's); the
+        coefficients are added to **every** table, so they fold onto one
+        shared column each (``_rebuild_columns`` asserts the shared free sets
+        agree), at the least-squares start (:func:`least_squares_start`); and
+        the target in each subset histogram is tied onto Σ_j Φ_kj·c_j.
+        """
+        n = self.n_histograms
+        resolved: list[ResolvedParametric] = []
+        for equation in declared:
+            resolved.append(resolve_parametric(equation, coordinates, n,
+                                               target_unit=_display_unit(equation.target)))
+        for r in resolved:
+            for h in r.patterns:
+                table = self.tables[h]
+                i = table._paths.get(r.target)
+                if i is None:
+                    raise ValueError(
+                        f"parametric equation {r.name!r}: target {r.target!r} is not a "
+                        f"parameter of histogram {h}'s model. To list them, build the "
+                        "refinement without parametric= and read the paths from its "
+                        ".parameters(), dropping any 'hist.<h>.' prefix")
+                why = _target_refusal(table, table.entries[i])
+                if why:
+                    raise ValueError(f"parametric equation {r.name!r}: {r.target} in "
+                                     f"histogram {h} {why}")
+            self._refuse_unanchorable(r)
+            self._refuse_size_across_wavelengths(r)
+            for path in r.paths:
+                if not self.sharing.is_shared(path):
+                    raise ValueError(
+                        f"parametric equation {r.name!r}: the sharing map makes {path} "
+                        "per-histogram (a per_histogram glob matches it), but a "
+                        "coefficient is one number across the subset; narrow the "
+                        "glob so vars.* stays shared")
+                if any(path in t._paths for t in self.tables):
+                    raise ValueError(
+                        f"parametric equation {r.name!r}: {path} already exists; "
+                        "rename the declaration")
+        follows: dict[str, None] = {}
+        # one transpose of each table's ties, however many declarations ask it
+        reach_of: dict[int, dict[str, list[str]]] = {}
+        for r in resolved:
+            for h in r.patterns:
+                if h not in reach_of:
+                    reach_of[h] = self.tables[h].entry_reach()
+                for q in reach_of[h][r.target]:
+                    if q != r.target and self.sharing.is_shared(q):
+                        follows[q] = None
+        self.sharing.per_histogram.extend(follows)
+        touched: set[int] = set()
+        for r in resolved:
+            targets = [self.tables[h].entries[self.tables[h]._paths[r.target]]
+                       for h in r.patterns]
+            start = np.array([e.value for e in targets], dtype=np.float64)
+            coeffs = least_squares_start(r, start)
+            lo, hi, unit = -np.inf, np.inf, None
+            if r.equation.basis == "constant":
+                # the one coefficient *is* the target in every pattern of the
+                # subset, so it carries the target's declared box and unit —
+                # WP-1119's renaming rule, which makes the column the target's
+                # own to the seed (``seed_floored`` reads the row's bounds) and
+                # the FD step.  A sum of terms has no such box, which is what
+                # PARAMETRIC_OUT_OF_RANGE reports after the fit.
+                lo = max(e.lo for e in targets)
+                hi = min(e.hi for e in targets)
+                if lo > hi:
+                    raise ValueError(
+                        f"parametric equation {r.name!r}: the subset's patterns declare "
+                        f"{r.target} bounds with no common value ([{lo:g}, {hi:g}] "
+                        "intersected), so no one value can be every pattern's")
+                coeffs = np.clip(coeffs, lo, hi)
+                unit = self.tables[r.patterns[0]]._units.get(r.target)
+            for table in self.tables:
+                for path, c in zip(r.paths, coeffs, strict=True):
+                    table.add_parameter(path, float(c), vary=False, lo=lo, hi=hi,
+                                        unit=unit)
+            for k, h in enumerate(r.patterns):
+                tie = AffineTie(terms=tuple(
+                    (path, float(r.phi[k, j])) for j, path in enumerate(r.paths)))
+                try:
+                    self.tables[h].set_tie(r.target, tie)
+                except ValueError as exc:
+                    raise ValueError(f"parametric equation {r.name!r}: {exc}") from exc
+                touched.add(h)
+            for j, path in enumerate(r.paths):
+                self._column_anchor[path] = (r.target, j + 1)
+        for h in sorted(touched):
+            self.tables[h].refresh_ties()
+        self.parametric = resolved
+
+    def _refuse_unanchorable(self, r: ResolvedParametric) -> None:
+        """A coordinate DOF is a step from each table's stored coordinate.
+
+        The row is x = x_stored + Σ Bₖ·θₖ (WP-1432), so a function of the DOF
+        across patterns is a function of the *coordinate* only where every
+        pattern of the subset stores the same x.  Per-pattern starting
+        structures that differ there would make c₀ a displacement from
+        different points; refused, naming the coordinate.
+        """
+        t0 = self.tables[r.patterns[0]]
+        anchored = t0._anchored_dofs.get(r.target)
+        if not anchored:
+            return
+        for coord, _ in anchored:
+            values = {h: self.tables[h].entries[self.tables[h]._paths[coord]].value
+                      for h in r.patterns}
+            if len(set(values.values())) > 1:
+                raise ValueError(
+                    f"parametric equation {r.name!r}: {r.target} is a displacement from "
+                    f"each pattern's own stored {coord}, and the subset's starting "
+                    "structures store it differently, so a function of the DOF "
+                    f"would not be a function of the coordinate; start every "
+                    f"pattern at one {coord}")
+
+    def _refuse_size_across_wavelengths(self, r: ResolvedParametric) -> None:
+        """A size coefficient is not one number across wavelengths (WP-1131).
+
+        It is (180/π)·K·λ/L, so a shared size column carries the factor
+        λ_h/λ_0 into each histogram (:func:`size_value_scales`).  A parametric
+        target is per-histogram, so no factor reaches it, and Σ_j Φ_kj·c_j
+        would state one number of *degrees* in every pattern: a different
+        specimen size at each wavelength.  Refused where the subset's
+        wavelengths differ; where a source declares no line there is no λ to
+        normalise by, which is :func:`size_value_scales`' own empty case.
+        """
+        parts = r.target.split(".")
+        if len(parts) != 3 or parts[0] != "phases" or parts[2] not in SIZE_LAMBDA_POWER:
+            return
+        lams = {h: _longest_wavelength(self.instruments[h]) for h in r.patterns}
+        if any(lam is None for lam in lams.values()) or len(set(lams.values())) < 2:
+            return
+        shown = ", ".join(f"{lam:g}" for lam in sorted(set(lams.values())))
+        raise ValueError(
+            f"parametric equation {r.name!r}: {r.target} is a crystallite-size "
+            f"coefficient, (180/π)·K·λ/L, and the subset's patterns are at "
+            f"different wavelengths ({shown} Å), so one function of the "
+            "coordinates would state one number of degrees at every λ — a "
+            "different size in each pattern (WP-1131). Give the declaration a "
+            "subset at one wavelength (patterns=…), or leave the size shared, "
+            "which converts it per histogram")
+
+    def parametric_targets(self, h: int) -> set[str]:
+        """The bare paths histogram ``h``'s parametric equations drive (WP-1325),
+        both kinds."""
+        return {r.target for r in (*self.parametric, *self.expressions)
+                if h in r.patterns}
+
+    def preview_equations(self) -> list[EquationPreview]:
+        """Every equation with a target, evaluated at the current values (WP-1964).
+
+        Nothing is fitted: each table decodes at its present start, so the
+        value at pattern h is what the first residual would see.  Linear and
+        ``expression`` equations alike, in declaration order.  What each
+        equation resolved to is listed by kind (TOPAS's ``out_dependences``).
+        """
+        values = self.decode(self.x0())
+        names = {r.name for r in self.intermediates}
+        out = []
+        for r in (*self.parametric, *self.expressions):
+            if isinstance(r, ResolvedExpression):
+                variables, coordinates = r.paths, list(r.coordinates)
+                via = [n for n in names_in(Expression(r.equation.expression).tree)
+                       if n in names]
+            else:
+                variables = list(r.paths)
+                coordinates = list(dict.fromkeys(c for t in (r.equation.terms or [])
+                                                 for c in t))
+                via = []
+            got, nonfinite, outside = [], [], []
+            for h in r.patterns:
+                v = float(values[h][r.target])
+                got.append(v)
+                e = self.tables[h].entries[self.tables[h]._paths[r.target]]
+                if not math.isfinite(v):
+                    nonfinite.append(h)
+                elif v < e.lo or v > e.hi:
+                    outside.append(h)
+            out.append(EquationPreview(
+                name=r.name, target=r.target, patterns=list(r.patterns),
+                values=got, variables=variables, coordinates=coordinates,
+                intermediates=via, nonfinite=nonfinite, out_of_bounds=outside))
+        return out
+
+    def _parametric_reached(self, path_globs: list[str]) -> set[str]:
+        """The coefficient and variable paths of every declaration a glob reaches.
+
+        A glob reaches a declaration when it matches the target in a subset
+        histogram, bare or scoped (``hist.{h}.<target>``), under
+        :meth:`set_vary`'s matching rule.  The target is a tied or derived row,
+        so the glob alone would free nothing; its coefficients, or the
+        variables its expression names, are what carry it.  A variable
+        declared ``vary=False`` is left out: reaching a target never frees it,
+        and only a glob naming ``vars.{name}`` itself does.  Each is named as
+        :meth:`_canonical` names it, so a per-pattern variable is reached in
+        the patterns whose target the glob matched, and nowhere else.
+        """
+        out: set[str] = set()
+        for r in (*self.parametric, *self.expressions):
+            hit = [h for h in r.patterns
+                   if any(fnmatch.fnmatchcase(name, g)
+                          for name in (r.target, f"hist.{h}.{r.target}")
+                          for g in path_globs)]
+            out.update(self._canonical(h, p) for h in hit for p in r.paths
+                       if p not in self._fixed_variables)
+        return out
+
+    def variable_rows(self, r) -> list[str]:
+        """The joint rows of a declaration's coefficients or variables, in order.
+
+        A shared one is its bare ``vars.`` path, once.  A per-pattern
+        variable (WP-1964) is ``hist.{h}.vars.{name}`` for each pattern of
+        the subset, in pattern order, so the list is what the joint result
+        prints and ``free_paths`` spells.
+        """
+        out: dict[str, None] = {}
+        for p in r.paths:
+            if self.sharing.is_shared(p):
+                out[p] = None
+            else:
+                out.update((f"hist.{h}.{p}", None) for h in r.patterns)
+        return list(out)
 
     def _check_moment_frames_shared(self) -> None:
         """Refuse a shared moment DOF over a per-histogram cell or position.
@@ -261,6 +1184,19 @@ class MultiParameterTable:
         """The scoped name of ``path`` in histogram ``h`` (bare if shared)."""
         return path if self.sharing.is_shared(path) else f"hist.{h}.{path}"
 
+    def row_names(self) -> list[tuple[str, str]]:
+        """Every row as ``(scoped, bare)``, the two names :meth:`set_vary` matches.
+
+        A shared row is listed once.  ``staged.fixed_at_end`` reads it for the
+        closing stage of a plan that fixes (WP-2208), so that replay matches a
+        glob the way this table does.
+        """
+        out: dict[str, str] = {}
+        for h, table in enumerate(self.tables):
+            for e in table.entries:
+                out.setdefault(self._canonical(h, e.path), e.path)
+        return list(out.items())
+
     def set_vary(self, path_globs: list[str], vary: bool) -> list[str]:
         """Free/fix by glob across every histogram; returns scoped hits.
 
@@ -272,17 +1208,29 @@ class MultiParameterTable:
         histogram's table holds its own copy of the entry and sets it, but the
         record is of what the joint fit freed, and one shared cell listed once
         per histogram claimed twice the parameters a two-histogram fit had.
+
+        A glob reaching a **parametric target** (WP-1325) reaches its
+        coefficients too, in every histogram, since they are shared columns
+        every table carries: the target is a tied row a glob alone would skip,
+        so a plan's ``phases.*.cell.*`` frees a parametric cell as it frees a
+        plain one, and the returned list names the coefficients.  A glob
+        reaching an ``expression`` target frees the variables it names, bar one
+        declared ``vary=False`` (WP-1964); a glob naming ``vars.{name}`` frees
+        that variable as it would any shared entry.
         """
         freed: list[str] = []
         seen: set[str] = set()
+        coupled = (self._parametric_reached(path_globs)
+                   if self.parametric or self.expressions else set())
         for h, table in enumerate(self.tables):
             matched = []
             for e in table.entries:
                 if e.tie is not None or e.locked:
                     continue
                 canon = self._canonical(h, e.path)
-                if any(fnmatch.fnmatchcase(canon, g)
-                       or fnmatch.fnmatchcase(e.path, g) for g in path_globs):
+                if canon in coupled or any(
+                        fnmatch.fnmatchcase(canon, g)
+                        or fnmatch.fnmatchcase(e.path, g) for g in path_globs):
                     matched.append(e.path)
             if matched:
                 for p in table.set_vary(matched, vary):
@@ -293,12 +1241,48 @@ class MultiParameterTable:
         self._rebuild_columns()
         return freed
 
+    def blocked_by_hold(self, path_globs: list[str]) -> list[str]:
+        """The held rows ``path_globs`` matched, scoped, sorted (WP-1435).
+
+        ``StageResult.blocked_by_hold`` for a joint stage: the rows
+        :meth:`set_vary` would have freed but for ``Entry.held``, under its
+        matching rule (bare or scoped name), a shared row named once.  A
+        joint fit has no hold verb, so every such row is a floating-origin
+        hold its tables derive from the structure (WP-1912).
+        """
+        blocked: dict[str, None] = {}
+        for h, table in enumerate(self.tables):
+            for e in table.entries:
+                if not e.held or e.tie is not None or e.locked:
+                    continue
+                canon = self._canonical(h, e.path)
+                if any(fnmatch.fnmatchcase(canon, g)
+                       or fnmatch.fnmatchcase(e.path, g) for g in path_globs):
+                    blocked[canon] = None
+        return sorted(blocked)
+
+    def row_path(self, h: int, entry) -> str:
+        """The name histogram ``h``'s ``entry`` goes by in the joint result.
+
+        Bare when the entry is one column of the joint fit, ``hist.h.``-scoped
+        when it is a row per histogram (:func:`row_shared`).  It differs from
+        :meth:`_canonical` only for a tied row whose sources are per
+        histogram, which ``_canonical`` names bare by its own path.
+        """
+        return entry.path if row_shared(self.sharing, entry) else f"hist.{h}.{entry.path}"
+
     def _names(self, h: int) -> set[str]:
-        """Every name a glob can match in histogram ``h``: bare and scoped."""
+        """Every name a glob can match in histogram ``h``: bare and scoped.
+
+        The scoped names include :meth:`row_path`'s, so every path the joint
+        result and ``MultiHistogramRefinement.parameters()`` print is a known
+        one, and a literal copied from either is never ``STAGE_PATH_UNKNOWN``.
+        """
         names: set[str] = set()
         for e in self.tables[h].entries:
             names.add(e.path)
             names.add(self._canonical(h, e.path))
+            names.add(self.row_path(h, e))
         return names
 
     def known_paths(self) -> set[str]:
@@ -379,15 +1363,86 @@ class MultiParameterTable:
                 out[h] = elsewhere
         return out
 
-    def seed_softplus(self, scoped_paths: list[str], value: float) -> list[str]:
-        """Lift softplus params off the zero floor (per histogram); see the
-        single-histogram :meth:`ParameterTable.seed_softplus`."""
-        seeded: list[str] = []
-        for h, table in enumerate(self.tables):
+    def seed_floored(self, scoped_paths: list[str], value: float) -> list[str]:
+        """Lift free rows bounded below at 0 up to ``value`` (per histogram);
+        see the single-histogram :meth:`ParameterTable.seed_floored`.
+
+        A shared column is seeded in every histogram or in none.  Each
+        histogram's box is its own (WP-1131), so a seed can fit under one
+        histogram's upper bound and not another's; written in some, the
+        histograms would disagree about one column and the last write would
+        win ``x0``.
+        """
+        wants = []
+        for h in range(len(self.tables)):
             want = [self._unscope(h, p) for p in scoped_paths
                     if self._owner(p) in (None, h)]
-            for p in table.seed_softplus([w for w in want if w is not None], value):
+            wants.append([w for w in want if w is not None])
+        declined = {p for h, table in enumerate(self.tables) for p in wants[h]
+                    if self.sharing.is_shared(p)
+                    and table._floor_seed_target(p, value) is None}
+        seeded: list[str] = []
+        for h, table in enumerate(self.tables):
+            want = [p for p in wants[h] if p not in declined]
+            for p in table.seed_floored(want, value):
                 # once per shared column, as :meth:`set_vary` returns it
+                if self._canonical(h, p) not in seeded:
+                    seeded.append(self._canonical(h, p))
+        if seeded:
+            self._rebuild_columns()
+        return seeded
+
+    def seed_stephens(self, scoped_paths: list[str],
+                      microstrain: float) -> list[str]:
+        """Put each freed, all-zero Stephens block on the isotropic ray (per
+        histogram); see the single-histogram :meth:`ParameterTable.seed_stephens`.
+
+        S_HKL are λ-free, so the default sharing gives one block to every
+        histogram, and :meth:`seed_floored`'s rule holds: a shared block is
+        seeded in every histogram or in none.  It is declined when any
+        histogram's copy is not all zero.  The ray reads the cell, so under a
+        per-histogram cell (``SharingMap(per_histogram=["phases.*.cell.*"])``)
+        each histogram would compute its own; a shared block takes
+        **histogram 0's ray** in all of them.  That start is inside every
+        histogram's cone, which is all a seed needs, while seeding each
+        histogram from its own cell would give one column several values and
+        the last write would win ``x0``.  A block the sharing gives each
+        histogram whole (every DOF of it per-histogram) is seeded from that
+        histogram's own cell, as a single fit would seed it.  A block with
+        any DOF shared, freed or not, takes histogram 0's ray, since its
+        shared column can hold only one value.
+        """
+        if microstrain <= 0.0:
+            return []
+        wants = []
+        for h in range(len(self.tables)):
+            want = [self._unscope(h, p) for p in scoped_paths
+                    if self._owner(p) in (None, h)]
+            wants.append([w for w in want if w is not None
+                          and ".microstrain.dof." in w])
+
+        def base(p: str) -> str:
+            return p.rpartition(".microstrain.dof.")[0]
+
+        def per_histogram(b: str) -> bool:
+            # every DOF of the block, freed or not, is each histogram's own
+            n = max(len(t._strain_unit.get(b, ())) for t in self.tables)
+            return n > 0 and not any(
+                self.sharing.is_shared(f"{b}.microstrain.dof.{k}") for k in range(n))
+
+        bases = {base(p) for w in wants for p in w}
+        own = {b for b in bases if per_histogram(b)}
+        shared = bases - own
+        declined = {b for b in shared for h, table in enumerate(self.tables)
+                    if b not in table._stephens_seedable(
+                        [p for p in wants[h] if base(p) == b])}
+        seeded: list[str] = []
+        for h, table in enumerate(self.tables):
+            joint = [p for p in wants[h] if base(p) in shared - declined]
+            mine = [p for p in wants[h] if base(p) in own]
+            done = (table.seed_stephens(joint, microstrain, ray_from=self.tables[0])
+                    + table.seed_stephens(mine, microstrain))
+            for p in done:
                 if self._canonical(h, p) not in seeded:
                     seeded.append(self._canonical(h, p))
         if seeded:
@@ -426,6 +1481,16 @@ class MultiParameterTable:
                     f"histogram {h} disagrees on the shared free set "
                     f"(missing {missing[:3]}, extra {extra[:3]}); shared "
                     "parameters must be freed identically in every histogram")
+        if self._column_anchor:
+            # a parametric coefficient takes the column its target would have
+            # had (WP-1325): the order is then the one a plain shared target
+            # gives, which is what makes a ``constant`` declaration the same
+            # solve as ``refine_multi`` bit for bit (a permuted normal matrix
+            # is factorised in another order).  Every other column keeps
+            # histogram 0's entry order, which is the order above.
+            pos = {e.path: i for i, e in enumerate(self.tables[0].entries)}
+            shared_order.sort(key=lambda p: (pos[self._column_anchor.get(p, (p, 0))[0]],
+                                             self._column_anchor.get(p, (p, 0))[1]))
 
         shared_index = {p: k for k, p in enumerate(shared_order)}
         combined_paths = list(shared_order)
@@ -531,25 +1596,69 @@ class MultiParameterTable:
         thetas = self.split(theta)
         return [self.tables[h].decode(thetas[h]) for h in range(len(self.tables))]
 
+    def free_values(self, theta: np.ndarray) -> list[float]:
+        """Physical values of :attr:`free_paths` at ``theta``, in that order.
+
+        :meth:`ParameterTable.free_values` across the stack (WP-1341).  Each
+        combined path is read from the histogram that owns it, and a shared
+        one from histogram 0, whose value scale is 1 (WP-1131), which is
+        where the joint result reads a shared row's value too.
+        """
+        decoded = self.decode(np.asarray(theta, dtype=np.float64))
+        out = []
+        for p in self.free_paths:
+            h = self._owner(p) or 0
+            out.append(float(decoded[h][self._unscope(h, p)]))
+        return out
+
     def commit(self, theta: np.ndarray) -> np.ndarray | None:
-        """Each histogram's table commits its slice; the moment re-charting
-        signs (``ParameterTable.commit``, #604) come back on the combined
-        columns.  A shared column is committed from one value by every table
-        that holds it, and the chart is a function of the value, so the
-        tables agree on its sign."""
+        """Each histogram's table commits its slice; the re-charting
+        (``ParameterTable.commit``: moment signs, #604, or a body's composed
+        rotation, WP-1805) comes back on the combined columns.  A shared
+        column is committed from one value by every table that holds it, and
+        the chart is a function of the value, so the tables agree on it.  The
+        combined form is the widest any table returned: a vector of signs, or
+        the square matrix once one table's is.
+
+        One commit, not one per histogram: a table that refuses (a rigid body
+        failing the commit-time guard, #801) puts back every table, so the
+        histograms never disagree on a shared column, and the error goes on."""
         thetas = self.split(theta)
-        combined = None
-        for h, table in enumerate(self.tables):
-            signs = table.commit(thetas[h])
-            if signs is not None:
-                if combined is None:
-                    combined = np.ones(len(theta), dtype=np.float64)
-                combined[self._col_map[h]] = signs
+        before = [table._commit_state() for table in self.tables]
+        try:
+            parts = [(h, chart) for h, table in enumerate(self.tables)
+                     if (chart := table.commit(thetas[h])) is not None]
+        except ValueError:
+            for table, state in zip(self.tables, before, strict=True):
+                table._restore_commit_state(state)
+            raise
+        if not parts:
+            return None
+        if all(np.ndim(chart) == 1 for _, chart in parts):
+            combined = np.ones(len(theta), dtype=np.float64)
+            for h, chart in parts:
+                combined[self._col_map[h]] = chart
+            return combined
+        combined = np.eye(len(theta))
+        for h, chart in parts:
+            cols = self._col_map[h]
+            combined[np.ix_(cols, cols)] = (np.diag(chart) if np.ndim(chart) == 1
+                                            else chart)
         return combined
 
     def apply_to_models(self) -> None:
+        """Each histogram's table into its own model copies.
+
+        A parametric or expression target the coefficients put past its own
+        bounds is written at the bound it crossed (``clamp``): the fit
+        finishes, and ``PARAMETRIC_OUT_OF_RANGE`` reports the value the
+        equation gave it, which this table keeps (WP-1325).
+        """
         for h, table in enumerate(self.tables):
-            table.apply_to_models(self.structures[h], self.instruments[h])
+            targets = {r.target for r in (*self.parametric, *self.expressions)
+                       if h in r.patterns}
+            table.apply_to_models(self.structures[h], self.instruments[h],
+                                  clamp=targets)
 
     def reframe_moments(self) -> list[str]:
         """:meth:`ParameterTable.reframe_moments` per histogram, at a stage start.

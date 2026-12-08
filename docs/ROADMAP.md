@@ -85,10 +85,8 @@ so a session loads only what it needs:
    flip its row; it ships in the next release. **Release is cut** weekly, and
    at once for a P1 fix (`RELEASING.md` § When): it carries what `main` holds,
    numbered over the last
-   release (a minor when anything was added); finish `milestones/vX.Y.md` with
-   the measured ship block naming the milestones it completes, check README's
-   claims, then move `pyproject.version` to the next minor's `.dev0` and open
-   that version's record. **A break or a user-facing addition is staged on the
+   release (a minor when anything was added), and closed by `RELEASING.md`'s
+   steps 9-11, which finish its record and open the next. **A break or a user-facing addition is staged on the
    day it lands**, in the release record and the staged notes.
    The notes are written from the **tag range**, not from the milestone, and
    v1.4's pass found two changes shipping with no record entry behind them
@@ -101,16 +99,14 @@ placement, link resolution, and the size caps on this file and CLAUDE.md.
 
 ## Current focus
 
-**The next release is 1.7** (`pyproject.version` `1.7.0.dev0`), cut from what
-`main` holds ([record](milestones/v1.7.md), notes staged in
-[releases/1.7.0.md](releases/1.7.0.md)). 1.6.0 shipped 2026-10-03, the first
-release numbered at its cut ([notes](releases/1.6.0.md)).
+**The next release is 1.13** (`pyproject.version` `1.13.0.dev0`), cut from what `main` holds ([record](milestones/v1.13.md), [staged notes](releases/1.13.0.md)). 1.12.0 shipped 2026-11-18 ([notes](releases/1.12.0.md)).
 
-**One milestone is open and three are queued, by name.** [magnetic](#magnetic--the-magnetic-structure)
-opened 2026-09-18 as v1.6; rietview, rigid-bodies and structure-solution were
-queued as v1.7, v1.8 and v1.9. Threads #286, #426, #561 and #562 quote those
+**Five milestones are open and three are queued, by name.** [series](#series--a-series-a-scientist-can-predict-and-drive) opened 2026-11-16; [magnetic](#magnetic--the-magnetic-structure)
+opened 2026-09-18 as v1.6; [generality](#generality--every-decision-rietx-makes-holds-beyond-the-data-it-was-tuned-on)
+opened 2026-10-18; [parametric](#parametric--a-parametric-refinement-written-by-hand-ports-to-rietx)
+opened 2026-11-04; [gui-overhaul](#gui-overhaul--the-gui-redesigned-around-the-pattern-and-the-model) opened 2026-11-08; rietview, rigid-bodies and structure-solution were queued as v1.7, v1.8 and v1.9. Threads #286, #426, #561 and #562 quote those
 numbers, so each row in § Milestones says which it was. **Neutron TOF stays at
-[§ v2+](#v2--fenced)** behind issue #193.
+[§ v2+](#v2--fenced)** behind issue #193, but for the cuts named there.
 
 **Ten silent-answer fixes have landed since 1.5.0** (1434, 1435, 1432,
 1342, 1415, 1442, 1414, 1454, 1456, 1465), staged in the notes and narrated
@@ -148,12 +144,22 @@ covers (1119 § Gotchas).
 | v1.4 | Free-standing peaks: fit_peaks + the extra-components seam | ✅ **shipped 2026-09-13** ([record](milestones/v1.4.md), [notes](releases/1.4.0.md)) | seventeen rows, **every one written before the work rather than at the ship** — 1101's five at the open, 1102's and 1103's sharpened by the sessions that had read them — and all seventeen met on the release tree (record § Appendix). The measured half: `fit_peaks` answers a named position that fits nothing and flags the unnamed neighbour beside one; the union's second member costs no new field and its landing is read from data, not from a class name; and the operando case is reported against its own alternative rather than flattered — declaring two injected holder lines recovers the SRM 660c cell to −1.0 ppm where ignoring them costs +7.6 ppm and inflates the cell esd 7.5×, while **excluding** the regions recovers it too, to +0.6 ppm, for 4.8 % of the channels |
 | v1.5 | A window into a run: the live watcher, foreign model files, a measured background | ✅ **shipped 2026-09-18** ([record](milestones/v1.5.md), [notes](releases/1.5.0.md)) | nine rows, **none of them written at the open**, because the milestone was opened 496 commits behind its own work — the record says plainly that this is weaker evidence than v1.3's at-ship rows and reads as an inventory. The measured half: the live view at 180-329 kB a stage against the replaced page's 4.51-6.03 MB; a default-on recorder costing 1.03-1.28×, which **fails** its own 1.05× gate on two cases of three and was kept anyway with the reason recorded; a console that froze the main thread for 997 ms on a 60 000-event run, capped at the route; four foreign formats read and written; and `help.py`'s Lp corrected from 0.508× of the one the code computes |
 | v1.6 | The first release numbered at its cut: what `main` held on 2026-10-03, completing no milestone | ✅ **shipped 2026-10-03** ([record](milestones/v1.6.md), [notes](releases/1.6.0.md)) | 217 pull requests since v1.5.0, every user-facing change named in the notes or dispositioned in WP-1541's handover; the magnetic rungs ship unfinished and say what is missing; the Windows pre-upload gate, red every night since 2026-09-28, green on the release commit; VALIDATION.md's measured column re-run on the release tree; suite counts in the record's ship appendix |
-| v1.7 | The next release: what `main` carries when it is cut, and the milestones complete by then | 🔄 **accumulating since 2026-10-03** ([record](milestones/v1.7.md)) | written at the cut |
+| v1.7 | The first weekly cut: what `main` held on 2026-10-08, completing no milestone | ✅ **shipped 2026-10-08** ([record](milestones/v1.7.md), [notes](releases/1.7.0.md)) | 89 pull requests since v1.6.0, every user-facing change named in the notes or dispositioned in WP-1546's handover; rigid bodies ship as a provisional first piece; the Windows pre-upload gate, red since 2026-10-05, green on the release commit; VALIDATION.md's measured column, Part 1 and the skill re-run on the release tree; suite counts in the record's ship appendix |
+| v1.8 | Every parameter in its own units: what `main` held on 2026-10-12, completing no milestone | ✅ **shipped 2026-10-12** ([record](milestones/v1.8.md), [notes](releases/1.8.0.md)) | 47 pull requests since v1.7.0, every user-facing change named in the notes or dispositioned in WP-1954's handover; cut on the merge of WP-1929, a P1 fix for esds that followed where the solver stopped; WP-1953's large Pawley stage ships as a stated limit, and so does the Windows pre-upload gate's one red test, a report-loop stop that differs on Windows; VALIDATION.md's moved rows, Part 1 and the skill re-run on the release tree; suite counts in the record's ship appendix |
+| v1.9 | A parameter as a function of each pattern's coordinates: what `main` held on 2026-10-14, completing no milestone | ✅ **shipped 2026-10-14** ([record](milestones/v1.9.md), [notes](releases/1.9.0.md)) | 41 pull requests since v1.8.0, every user-facing change named in the notes or dispositioned in WP-1961's handover; cut early at the maintainer's ask, once WP-1959's kernel wheel was on PyPI and rietx's floor rose to it; VALIDATION.md re-measured on the release tree; suite counts in the record's ship appendix |
+| v1.10 | Every fit ends in a closing stage: what `main` held on 2026-10-24, completing no milestone | ✅ **shipped 2026-10-24** ([record](milestones/v1.10.md), [notes](releases/1.10.0.md)) | 128 pull requests since v1.9.0, every user-facing change named in the notes or dispositioned in WP-2043's handover; the tag waited on WP-2044, a P1 fix for an esd that depended on the platform; the Windows pre-upload gate, red since 2026-10-20, fixed twice more on the day (#1151) and its suite green on the release commit, the job cut off by its limit in cleanup; VALIDATION.md re-measured on the release tree; suite counts in the record's ship appendix |
+| v1.11 | An indexing candidate is validated by a fit: what `main` held on 2026-11-04, completing no milestone | ✅ **shipped 2026-11-04** ([record](milestones/v1.11.md), [notes](releases/1.11.0.md)) | 183 pull requests since v1.10.0, every user-facing change named in the notes; the tag waited on WP-2086, the noise check that gave tutorial 05's 2 % step back; every nightly job green on the release commit, `full` included; cut on kernel wheel 1.3; suite counts in the record's ship appendix |
+| v1.12 | Extinction is declared per phase, and a formula sets a parameter: what `main` held on 2026-11-18, completing no milestone | ✅ **shipped 2026-11-18** ([record](milestones/v1.12.md), [notes](releases/1.12.0.md)) | 150 pull requests since v1.11.0, every user-facing change named in the notes; the files 1.11.0 refuses measured both ways against its PyPI wheel; the three gate jobs green on the release commit, `full` red on WP-1418's known swapped minimum and macOS given no runner; cut on kernel wheel 1.5; suite counts in the record's ship appendix |
+| v1.13 | The next release: what `main` carries when it is cut, and the milestones complete by then | 🔄 **accumulating since 2026-11-18** ([record](milestones/v1.13.md)) | written at the cut |
 | magnetic | The magnetic structure (was v1.6): the satellite, the moment, the determination, the mode amplitude — [§ magnetic](#magnetic--the-magnetic-structure) | 🔄 **opened 2026-09-18** ([record](milestones/magnetic.md)) | eleven rows written at the open, the record's § Acceptance; the measured half is still to come |
 | rietview | rietview (was v1.7): the structure figure an agent composes — cuts, extents, a figure that reports on itself, a real-agent measurement, the split — [§ rietview](#rietview--the-structure-figure-an-agent-composes) | ⬜ **queued 2026-09-27** | written at the open |
-| rigid-bodies | Rigid bodies (was v1.8): a fragment refined as one body, its atoms reported with esds — [WPs](wp/README.md#rigid-bodies): 1801-1803, the seam spike first, the rest cut from its record | ⬜ **queued 2026-09-30** | written at the open |
+| rigid-bodies | Rigid bodies (was v1.8): a fragment refined as one body, its atoms reported with esds — [WPs](wp/README.md#rigid-bodies): 1801-1813, the seam decided by 1803 and the rest cut from its record | ⬜ **queued 2026-09-30** | written at the open |
 | structure-solution | Structure solution (was v1.9): a difference-Fourier map, a cost from the Pawley intensities, direct-space search — [WPs](wp/README.md#structure-solution): 1901-1902, the map then the cost; #197 and #198 left the fence 2026-09-30 | ⬜ **queued 2026-09-30** | written at the open |
-| v2+ | FPA (with the peaks buffer), neutron TOF, texture, modulated structures, PDF, MCP server — [§ v2+](#v2--fenced) | ⬜ fenced | — |
+| generality | Every decision rietx makes holds beyond the data it was tuned on: every verdict, action and threshold tiered, the unproven demoted, a guard against the next one — [§ generality](#generality--every-decision-rietx-makes-holds-beyond-the-data-it-was-tuned-on) | 🔄 **opened 2026-10-18** ([record](milestones/generality.md)) | eight rows written at the open, the record's § Acceptance |
+| parametric | A parametric refinement written by hand ports to rietx: equations as text, shared variables, a joint fit with a single fit's verbs, equations over a reflection, and the documentation an agent ports an input from — [§ parametric](#parametric--a-parametric-refinement-written-by-hand-ports-to-rietx) | 🔄 **opened 2026-11-04** ([record](milestones/parametric.md)) | fourteen rows, the first thirteen written at the open, the record's § Acceptance |
+| gui-overhaul | The GUI redesigned around the pattern and the model, ported into `rietx gui` in five pieces (the layout shell, the Parameters panel, the Plan tab, previews, the Background tab), then rebuilt beside it from 2026-11-11 — [§ gui-overhaul](#gui-overhaul--the-gui-redesigned-around-the-pattern-and-the-model) | 🔄 **opened 2026-11-08** ([record](milestones/gui-overhaul.md)) | ten rows written at the open, the record's § Acceptance |
+| series | A series a scientist can predict and drive: each parameter declared per pattern, common, fixed or by equation, a series call and a joint call each taking the kinds it can honour, strategy left to the caller, problems reported as numbers — [§ series](#series--a-series-a-scientist-can-predict-and-drive) | 🔄 **opened 2026-11-16** ([record](milestones/series.md)) | six rows drafted at the open, the record's § Acceptance |
+| v2+ | FPA (with the peaks buffer), neutron TOF, modulated structures, PDF — [§ v2+](#v2--fenced) | ⬜ fenced | — |
 
 ## Work packages
 
@@ -396,32 +402,65 @@ own view (1503), the surface measured with real agents before more is added
 (1504), and the code leaving as `rietview` when a named trigger fires
 (1505). The name was chosen on 2026-09-27; the survey and the trigger are in
 1505. The maintainer asked on 2026-10-02 for an SVG (1536), POV-Ray and glTF
-(1537), and ambient occlusion (1538). It opens when 1504's first round is costed, or earlier by the maintainer's word.
+(1537) and ambient occlusion (1538), and on 2026-11-12 for depth cueing and filled rings and faces (1548). 1504 is costed and closed (2026-10-23, 40 of 42 on the fixed surface), so it opens by the maintainer's word.
 
 The WPs are in [the index](wp/README.md#rietview).
 
 ### rigid-bodies — a fragment refined as one body
 
-Queued 2026-09-30 from issue #561. The seam is measured first (1803); the order is in WP-1514. [The WPs](wp/README.md#rigid-bodies).
+Queued 2026-09-30 from issue #561. The seam was measured first (1803) and the rest re-cut from its record on 2026-10-06: the derived block (1804), then `RigidBody` (1805), which every later WP needs. [The WPs](wp/README.md#rigid-bodies).
 
 ### structure-solution — a map, a cost and a search
 
 Queued 2026-09-30 from issue #562. The map, then the cost, then a search (WP-1515). [The WPs](wp/README.md#structure-solution).
 
+### generality — every decision rietx makes holds beyond the data it was tuned on
+
+Opened 2026-10-18 from the maintainer's concern that features are fitted to the test
+cases that produced them ([record](milestones/generality.md)); it applies [DESIGN.md](DESIGN.md)
+§ Rules to the tree. The record § The rule is the one authority: three tiers
+(physics, practice, rietx's own) per statistic, threshold and action; an action of any
+tier survives only if every competent refiner, shown the number, would take it, and a
+tier-3 threshold must also hold on three dataset families, each against its reference; a named dissenter demotes it
+to a ranking or to the number, by Rule 1's kinds. 2001 writes the rule, table and guard; 2002–2007 audit one seam each, 2002
+first, a gate after 2004; 2010 audits features against Rule 2; 2008 slims the skill to the API and sourced traps; 2009 rewrites the rules that reward a firing code. [The WPs](wp/README.md#generality).
+
+#### The registry and the guard
+
+2001: the rule written down, the audit table every later WP fills, the tripwire test and the fresh-context review the handover dispatches on a hit. 2014: that review on every other path into main, outside PRs and unwatched directories included. 2019: opt-in sets of bounds and defaults for one scenario, tested on the datasets they name, where a default too narrow for the package goes. 2037: the fifth aim, attention is a cost; a number in a field and a diagnostic only where it tells fits apart, a response per code with relevance derived from the declared purpose, a default view that prints by level, and a caller override (lands before 2003). 2038: the softening of unanimity for a recorded, cheap-to-undo default, a brief for the maintainer and not a change. [The WPs](wp/README.md#generality-the-registry-and-the-guard).
+
+#### The audits
+
+One seam each, the same task shape: lanes read and tier, the lead tables, the maintainer rules in a batch, approved demotions land with any moved golden recorded against its reference. 2002 the single-fit actions (first, since every fit runs them), 2003 the chain, 2004 the FitReport, 2005 `refine.py`'s codes, 2006 the readers and crystallography, 2007 indexing; 2010 every feature against Rule 2, outside the gate. [The WPs](wp/README.md#generality-the-audits).
+
+#### The prose
+
+2008 the skill slimmed to the API, the feedback surface and sourced traps; 2009 the rulebooks, findings out and the generator rules rewritten. [The WPs](wp/README.md#generality-the-prose).
+
+### parametric — a parametric refinement written by hand ports to rietx
+
+Opened 2026-11-04 by the maintainer ([record](milestones/parametric.md)). The reader is an experienced TOPAS or GSAS-II user, so a missing primitive ranks above a missing check, and presets for beginners wait. The machinery stands on its own terms, and an agent ports what does not import. The block 21xx is claimed. The manual for what exists today and a crash on the way in come first (2101, 2102), then the grammar (1964), and the rest stands on those. [The WPs](wp/README.md#parametric).
+
+### gui-overhaul — the GUI redesigned around the pattern and the model
+
+Opened 2026-11-08 by the maintainer ([record](milestones/gui-overhaul.md)), on twelve rounds of prototypes reviewed on screen between 2026-11-06 and 2026-11-08. It redesigns today's `rietx gui` before agent access, the desktop app and the browser build, in that order. Five pieces port it: the layout shell first (2123), then the Parameters panel (2126), the Plan tab (2127), previews (the route 2125, the sliders and graphs 2128) and the Background tab (2129, whose band is rietx's own covariance of the background curve). Each WP restates the designs it builds with the ruling behind each, and every merge leaves every panel reachable. The block 22xx is claimed for the pieces after the first. 2130 repairs two gaps the design rounds found in today's Peaks panel before its own redesign: the search's coverage said whatever the run found, and Adopt on every row. The palette piece (2200) moves the GUI to the site's palette, light and dark, and carries the peak-mark colour (ruled 2026-11-09). The start screen and the New project dialog (2131) port the round-9 design of 2026-11-08, outside the five pieces. Every piece is judged against the style guide, `gui/STYLE.md` (2142), and the record lists the designed pieces not yet filed. The File menu on the project name (2133) ports the file-and-project I/O ruling of 2026-11-07: autosave with no Save command, and the folder copied, renamed, moved or closed on server routes. On 2026-11-11 the maintainer ruled to rebuild the front end from the prototype beside today's, keeping the server, `gui/src/lib`, the chart module and the tokens, and to swap it in at parity; 2214 holds the plan and an inventory giving every old feature a home, and 2215 builds its first piece, the frame, at `/next`. [The WPs](wp/README.md#gui-overhaul).
+
+### series — a series a scientist can predict and drive
+
+Opened 2026-11-16 by the maintainer ([record](milestones/series.md)), beside parametric and separate from it. The record holds six rules for series work, each accepted by the maintainer, and the decisions still open. The default stays as it is, and a joint fit starting from a series result waits on 2103. The block 23xx is claimed. [The WPs](wp/README.md#series).
+
 ### Unscheduled
 
 Opened by evidence — an issue, an agent round, a measurement — and owned by no
 milestone yet. Grouped by what the evidence says; each WP file carries it in
-full, with the issues it closes. Most of the 13xx rows come from the
-2026-09-01 issue triage (PRs #205, #213) and the day after; 1119, 1130 and
-1133 are older; 1414–1420 are the 2026-09-15 triage's.
+full, with the issues it closes.
 
 #### Coming from another code
 
 What 1118 read and wrote (§ v1.5), continued. 1119 is the named variable such
 a file's equations refer to; issue **#212**'s cross-phase linear restraint is
-its first concrete ask, **has no WP and needs one cut** — seam written out in
-[1325](wp/1325-parametric-series.md)'s `### Inherited`.
+its first concrete ask, and [1942](wp/1942-a-soft-restraint-on-a-sum-across-phases.md)
+carries it.
 
 The WPs are in [the index](wp/README.md#unscheduled-coming-from-another-code).
 
@@ -500,7 +539,7 @@ The 2026-09-21 triage adds 1444, the pattern drawn before any model exists and
 a title on a figure (issues #394, #405). Issue **#343**, a third colour scheme
 (Solarized) over 1429's token module, is answered on its thread rather than
 filed: welcome as a PR carrying a measured token set that meets the one
-separability floor, and not scheduled here.
+separability floor, and not scheduled here. 2124 is the server half of the GUI port's indexing step (gui-overhaul, opened by 2123): the screen without a phase, any cell adopted, the pick's three options.
 
 The WPs are in [the index](wp/README.md#unscheduled-render-what-the-fit-already-knows).
 
@@ -511,6 +550,11 @@ Opened 2026-09-28 by the review of `solution case 1`. 1514-1516 each scope a
 milestone for what left § v2+ that day; 1517 counts the eight steers.
 
 The WPs are in [the index](wp/README.md#unscheduled-data-and-metadata-in-a-structure-out).
+
+#### A large cell
+
+Three slow paths on a 12 × 36 × 4 Å cell; 2317 holds the bar and the rulings.
+The WPs are in [the index](wp/README.md#unscheduled-a-large-cell).
 
 #### The repo's own process
 
@@ -530,28 +574,28 @@ scope creep. Each item names what fenced it.
 - **Physics.** Fundamental Parameters as a differentiable convolution stack
   (Cheary-Coelho 1992) — **with** the peaks buffer, never before
   ([1122](wp/1122-compiled-peaks-buffer.md) measured shape reuse below break-even
-  without one); neutron **TOF** (CW landed in 1134; issue #193; the energy-dependent
-  resonant absorption at S(Q), #113) — **built through rather than deferred**: the
-  fork's branch is visible (`tof-cleanroom-20260923`), and **decided 2026-09-24:
-  held until magnetic (then v1.6) closes**, then taken on that branch in its own cuts (T-1, T-2/T-3,
-  T-5), with #442 (a bank's force-fixed CW width rows under 1414's "matched, not
-  freed") going with T-1, and #618 (Mantid's instrument values: with provenance,
-  never the files) — and issue #362 lists the constant-wavelength reads
-  (`CompiledModel.tt`, `line_wavelengths`, `sigma_measured`; `viz/snapshot.py` and
-  23 more sites) a second compiled-model class meets, so the accessor seam it
-  proposes waits for that class rather than preceding it; spherical-harmonics
-  texture (Von Dreele 1997; #131); difference Fourier / maximum-entropy maps
-  (McCusker §6; the partition input exists in `lebail_update`, the consumer is
+  without one); neutron **TOF** (CW landed in 1134; issue #193; the energy-dependent resonant absorption at S(Q) is #193's rung T-4, from #113;
+  raw TOF reduction (per-pixel NeXus, vanadium, empty can, grouping) is out of scope, not fenced: ruled 2026-11-16 on #1446, and [2146](wp/2146-the-facility-iparm-files-read-with-their-repairs-recorded.md) carries the how-to and the refusal) — **decided 2026-09-24: held until magnetic
+  closes**, then cut T-1, T-2/T-3, T-5; **amended 2026-10-08: T-1 (axis, readers) cut as
+  [1927](wp/1927-tof-t1-the-axis-and-its-readers.md)**; **amended 2026-11-11: T-2/T-3 opened
+  (PR #1548), then T-5, then T-6 (magnetic), each after the previous merge** (#1868, 2026-11-27, is
+  T-6's moment term; #1867's absorption factor left this fence that day as [2318](wp/2318-a-tof-bank-refines-its-absorption.md)). Also #442 (a bank's CW
+  width rows, decided inside T-1), #618 (Mantid's instrument values: with provenance,
+  never the files), #1067 (TOF pulse shapes as a registry, after T-2/T-3) and #362 (an
+  accessor seam for the constant-wavelength reads, waiting for the second compiled-model
+  class); difference Fourier /
+  maximum-entropy maps (McCusker §6; the partition input exists in `lebail_update`, the consumer is
   structure completion; #197); internal-standard and amorphous QPA; **modulated
   structures** (superspace — 1314 reads Jana's files without them; #258 the shared
-  design, #678 its cut, whose N-W1 landed as PR #682). **Magnetic structures left
-  this fence 2026-09-02** for § Unscheduled's track (1326–1329); the incommensurate
+  design, #678 its cut, N-W1 landed as PR #682; N-W2's group half and N-W3 cut 2026-10-16
+  after T-1 merged, as [1992](wp/1992-nw2-magnetic-superspace-groups.md) and [1993](wp/1993-nw3-satellites-at-a-real-q.md)). **Magnetic structures left this fence 2026-09-02** for § Unscheduled's track (1326–1329); the incommensurate
   case, polarised neutrons and magnetic X-rays stay fenced (1327's non-goals).
   **Rigid bodies (#195), direct-space solution and stacking faults left it
-  2026-09-28** for scoping in § Unscheduled (1514–1516; DESIGN.md has why).
+  2026-09-28** for scoping in § Unscheduled (1514–1516; DESIGN.md has why); body TLS and the TOPAS rigid import stay (#759, 2026-10-16).
+  **Spherical-harmonics texture (#131) left it 2026-10-14** as [1960](wp/1960-spherical-harmonics-texture.md).
 - **Solution.** Charge flipping (#198; 1515 decides whether it follows, and
-  #197 with it); search-match phase identification (prior art: the 36-cell
-  screen at `guillemot-study:studies/guillemot/match_hl2.py`).
+  #197 with it); search-match phase identification (#990 asked to unfence it; kept
+  fenced 2026-10-16; prior art: the 36-cell screen at `guillemot-study:studies/guillemot/match_hl2.py`).
 - **Indexing, fenced by 1018–1027.** Multi-phase indexing (index the residual
   after subtracting a solved phase); the full Bayesian extinction-symbol
   posterior (Markvardsen et al. 2001 — ΔBIC/Hamilton is the v1.0 form); a
@@ -573,16 +617,15 @@ scope creep. Each item names what fenced it.
   issue #349, filed as v2+ by its author): a `rietx.navigate` subpackage on
   `indexing`'s pattern, the GPL reference implementation a test oracle only.
   Its three small asks — `PhaseQuantity.element_counts` exported, a
-  weight-fraction covariance, `FitReport.unidentified_phase` — sit in 1325
-  § Inherited beside #212, which wants the same field.
+  weight-fraction covariance, `FitReport.unidentified_phase` — sit in 1942
+  beside #212, which wants the same field.
 - **I/O.** Rietica and XND readers (#196); an RMCProfile export and PDF /
   total-scattering analysis, X-ray and neutron (#192); VESTA import/export
   (#195).
-- **Infrastructure.** An MCP server over the python API (1303's rule: a tool
-  surface earns its place only where it gates, renders, audits or
-  parallelises); `vmap`-batched in-situ series — the only accelerator story
+- **Infrastructure.** No MCP server (dropped 2026-10-18, [DESIGN.md](DESIGN.md)
+  § Locked decisions, scope discipline); `vmap`-batched in-situ series — the only accelerator story
   this hardware supports, sized by WP-0408 at break-even ≈50-65 k elements per
   kernel and a ceiling ≈2.5-3× ([v0.4 record](milestones/v0.4.md)); notebook
   widgets.
 - **Not at any version:** 2D image integration (pyFAI's job — the package
-  takes 1D patterns) and single-crystal refinement.
+  takes 1D patterns) and single-crystal refinement alone; joined to a powder pattern, v2+ (#1068).

@@ -54,12 +54,13 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..backend import get_backend
+from ..schemas.common import Diagnostic
 from ..schemas.structure import Phase
 from .adp import VOIGT, ustar_from_ucif
 from .neutron import b_coh as neutron_b_coh
 from .neutron import normalize_species as neutron_normalize_species
 from .scattering import f0, normalize_species
-from .symmetry import SITE_TOL, resolve_group, site_orbit
+from .symmetry import SITE_TOL, TWIN_COORD_TOL, resolve_group, site_orbit
 
 
 @dataclass
@@ -152,9 +153,88 @@ def select_orbit_ops(sg, xyz: np.ndarray, *,
     return orbit.rot, orbit.tran
 
 
+def phase_orbit_split(phase: Phase) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Each atom's orbit split, decided from its current coordinates.
+
+    One ``(R, t)`` pair per atom, from :func:`select_orbit_ops`.  The value
+    :func:`compile_phase_sites` decides when it is handed none, and what a fit
+    decides once at its start and hands to every compile it makes (WP-2052).
+    """
+    sg = resolve_group(phase.space_group, phase.symmetry_operations)
+    return [select_orbit_ops(sg, np.array([a.x.value, a.y.value, a.z.value]))
+            for a in phase.atoms]
+
+
+def _multiplicity_kept_diagnostics(structure, split: list,
+                                   ) -> list[Diagnostic]:
+    """``SITE_MULTIPLICITY_KEPT`` for each site a fresh compile would recount.
+
+    ``structure`` is a :class:`~rietx.schemas.structure.Structure` at the
+    coordinates a fit returns.  A fit decides each site's split once, at its
+    start (``Refinement._decide_orbit_split``).  A site whose returned
+    coordinates give fewer images at a fresh compile is one the fit carried
+    within ``SITE_TOL`` of a special position.  The usual case is a
+    half-occupied general atom, a split pair across a mirror, that the data
+    do not resolve: its cost is even in the distance off the mirror, so the
+    solver stops on it (WP-2052, issue #1088).  The fit counted the site at the
+    multiplicity it started with, as GSAS-II does for a whole refinement.
+    Every later compile decides from the coordinates, so the message gives the
+    atoms per cell both ways and says which one the result used.
+
+    ``split`` is the split the result was measured on.  A compile keeps a
+    site's images and never drops them (:func:`compile_phase_sites`), so a
+    site reported here has fewer images at a fresh compile than the result
+    counted.  The test is arithmetic and has no threshold: any loss is
+    reported.
+    """
+    out: list[Diagnostic] = []
+    for i, (phase, ops) in enumerate(zip(structure.phases, split, strict=True)):
+        fresh = phase_orbit_split(phase)
+        for j, (atom, (rot, _), (rot_now, _)) in enumerate(
+                zip(phase.atoms, ops, fresh, strict=True)):
+            m_fit, m_now = len(rot), len(rot_now)
+            if m_now >= m_fit:
+                continue
+            occ = atom.occ.value
+            on_position = occ * m_fit / m_now
+            out.append(Diagnostic(
+                level="warning", code="SITE_MULTIPLICITY_KEPT",
+                where=[f"phases.{i}.atoms.{j}"],
+                value=occ * (m_fit - m_now),
+                message=(
+                    f"site {atom.label!r} of phase {phase.name!r} was fitted at "
+                    f"{m_fit} positions in the cell, the orbit it started the "
+                    f"fit with: {m_fit} × {occ:g} = {m_fit * occ:g} atoms per "
+                    f"cell. At the coordinates the fit returns, "
+                    f"{[round(a.value, 6) for a in (atom.x, atom.y, atom.z)]}, "
+                    f"a fresh compile counts {m_now} positions: {m_now} × "
+                    f"{occ:g} = {m_now * occ:g} atoms per cell. The result, "
+                    f"its statistics and its weight fractions use the fitted "
+                    f"count. Later compiles decide from the coordinates and use "
+                    f"the fresh count. They include predict() on a new grid, "
+                    f"suggest(), a new Refinement and the next fit."),
+                # the one-atom reading only where it is one atom: above 1
+                # the fitted content does not fit on the position
+                suggestion=(
+                    (f"if the site is one atom on the special position, state "
+                     f"it there at occupancy {on_position:g}, which keeps the "
+                     f"fitted content; if it is a split pair the data do not "
+                     f"resolve, state" if on_position <= 1.0 else
+                     f"the fitted content is {m_fit * occ:g} atoms per cell, "
+                     f"more than one atom on the special position holds, so "
+                     f"the site is a split pair or its occupancy is wrong; "
+                     f"to keep it split, state")
+                    + f" it more than {TWIN_COORD_TOL:g} (fractional) from the "
+                    f"special position, or the next fit counts it at {m_now} "
+                    f"positions.")))
+    return out
+
+
 def compile_phase_sites(phase: Phase,
                         f_anom: dict[str, complex] | None = None,
-                        *, neutron: bool = False) -> PhaseSites:
+                        *, neutron: bool = False,
+                        ops: list[tuple[np.ndarray, np.ndarray]] | None = None,
+                        ) -> PhaseSites:
     """Freeze the per-atom symmetry and species data for one stage.
 
     ``f_anom`` maps a **raw** ``Atom.species`` string (``"Zn2+"``, not the
@@ -171,14 +251,27 @@ def compile_phase_sites(phase: Phase,
     f′/f″ because that is a core-level effect, while for b a **mass number is
     kept**, because the isotope is the scatterer (see
     :mod:`rietx.crystallography.neutron`).
+
+    ``ops`` is an orbit split decided earlier, one ``(R, t)`` pair per atom.
+    A fit passes the split it decided at its start, so no stage and no
+    closing compile takes images away from a site that has moved onto a
+    special position (WP-2052).  A site whose current coordinates need *more*
+    images than ``ops`` holds has left a special position, which a rigid
+    body's pose can do, and gets the current split: fewer images than its
+    position has is no structure at all.  ``None`` decides every site here.
     """
-    sg = resolve_group(phase.space_group, phase.symmetry_operations)
-    ops: list[tuple[np.ndarray, np.ndarray]] = []
+    fresh = phase_orbit_split(phase)
+    if ops is None:
+        ops = fresh
+    elif len(ops) != len(phase.atoms):
+        raise ValueError(
+            f"phase {phase.name!r}: an orbit split for {len(ops)} atoms was "
+            f"handed to a phase of {len(phase.atoms)}")
+    ops = [kept if len(kept[0]) >= len(now[0]) else now
+           for kept, now in zip(ops, fresh, strict=True)]
     species: list[str] = []
     aniso: list[bool] = []
     for atom in phase.atoms:
-        xyz = np.array([atom.x.value, atom.y.value, atom.z.value])
-        ops.append(select_orbit_ops(sg, xyz))
         # The species convention follows the RADIATION.  The X-ray normaliser
         # validates against Waasmaier-Kirfel coefficients, which no isotope
         # has and a neutron phase never needs: it resolves ``b_coh`` below and
@@ -224,6 +317,34 @@ def _aniso_dw(hkl: np.ndarray, rot: np.ndarray, u6, astar: np.ndarray) -> np.nda
     return xp.exp(-2.0 * xp.pi ** 2 * xp.einsum("mnc,cd,mnd->mn", q, ustar, q))
 
 
+def _scattering_factor(stol, sites, j):
+    """Atom ``j``'s real scattering amplitude per reflection, (N,).
+
+    f₀ + f′ for X-rays (f′ only under dispersion), the coherent length b for
+    neutrons.  Sources: f₀ Waasmaier & Kirfel (1995), Acta Cryst. A51,
+    416-431; f′ Cromer & Liberman (1970), J. Chem. Phys. 53, 1891-1898; b
+    Sears (1992), Neutron News 3(3), 26-37.
+    :func:`_orbit_terms` multiplies it by the occupancy and the
+    isotropic Debye-Waller factor; the occupancy column of
+    :func:`d_f2_d_sites` reads it bare.
+    """
+    xp = get_backend()
+    if sites.b_coh is None:
+        f = f0(sites.species[j], stol)
+        if sites.f_anom is not None:
+            f = f + float(sites.f_anom[j].real)
+        return f
+    # A nucleus is a point scatterer on this scale, so b has no s
+    # dependence.  Broadcast to (N,) anyway rather than passing a scalar:
+    # the anisotropic branch of ``_orbit_terms`` builds ``amp_b`` with
+    # ``full_like(f, …)`` and the derivative kernels index amplitudes as
+    # ``amp[:, None]``, so every amplitude in this module is
+    # reflection-shaped by contract.  ``full_like(stol, …)`` also keeps the
+    # constant off the left of a python operator against a θ-derived value
+    # (see backend/api.py).
+    return xp.full_like(stol, float(sites.b_coh[j]))
+
+
 def _orbit_terms(hkl, stol, sites, xyz, occ, biso, uaniso, astar, j):
     """Per-atom pieces of F: ``(amp_a, amp_b, phase (m,N), dw (m,N) | None)``.
 
@@ -251,19 +372,7 @@ def _orbit_terms(hkl, stol, sites, xyz, occ, biso, uaniso, astar, j):
     positions = xp.matmul(rot, xyz[j]) + xp.asarray(tran, dtype=np.float64)  # (m, 3)
     phase = xp.exp(2.0j * xp.pi * (positions @ hkl.T))  # (m, N)
     fa = None if sites.f_anom is None else sites.f_anom[j]
-    if sites.b_coh is None:
-        f = f0(sites.species[j], stol)
-        if fa is not None:
-            f = f + float(fa.real)
-    else:
-        # A nucleus is a point scatterer on this scale, so b has no s
-        # dependence.  Broadcast to (N,) anyway rather than passing a scalar:
-        # the anisotropic branch below builds ``amp_b`` with ``full_like(f, …)``
-        # and the derivative kernels index amplitudes as ``amp[:, None]``, so
-        # every amplitude in this module is reflection-shaped by contract.
-        # ``full_like(stol, …)`` also keeps the constant off the left of a
-        # python operator against a θ-derived value (see backend/api.py).
-        f = xp.full_like(stol, float(sites.b_coh[j]))
+    f = _scattering_factor(stol, sites, j)
     if sites.aniso[j]:
         dw = _aniso_dw(hkl, rot, uaniso[j], astar)
         # broadcast to (N,) like every other amplitude: f″ is reflection-
@@ -337,6 +446,132 @@ def structure_factors_squared(
     return _abs2(A) if B is None else _abs2(A) + _abs2(B)
 
 
+def d_f2_d_sites(
+    hkl: np.ndarray,
+    d: np.ndarray,
+    sites: PhaseSites,
+    xyz: np.ndarray,
+    occ: np.ndarray,
+    biso: np.ndarray,
+    uaniso: np.ndarray | None = None,
+    astar: np.ndarray | None = None,
+    *,
+    xyz_atoms=(),
+    u_atoms=(),
+    biso_atoms=(),
+    occ_atoms=(),
+) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray],
+           dict[int, np.ndarray], dict[int, np.ndarray]]:
+    """:func:`d_f2_d_xyz`, :func:`d_f2_d_uaniso`, ∂/∂Biso and ∂/∂occ for
+    several atoms at once.
+
+    Returns ``({j: (N, 3)}, {j: (N, 6)}, {j: (N,)}, {j: (N,)})`` for the atoms
+    in ``xyz_atoms``, ``u_atoms``, ``biso_atoms`` and ``occ_atoms``
+    (structure-factor derivatives per Rietveld, 1969, J. Appl. Cryst. 2, 65;
+    the coordinate and U^ij equations are the two kernels').  Every bracket
+    ∂A/∂p_j is built from the same per-atom expansion as A itself
+    (:func:`_orbit_terms`), so one pass over the sites serves every atom,
+    where one call per atom repeats the whole expansion
+    (WP-2314).  The arithmetic is the single-atom kernels' as written: the
+    same site order into A and B, the same association in each bracket, so
+    each array is bit-identical to what the single-atom call returns.  The
+    two kernels below are this function asked for one atom.  Host-side
+    Jacobian support like them, never traced, so the U^ij buffers are
+    written in place.
+
+    The two scalar derivatives need no bracket over the orbit.  With
+    A = Σ_j a_j·G_j, a_j = occ_j·f_j·exp(−B_j s²) on an isotropic site and
+    occ_j·f_j on an anisotropic one:
+
+        ∂A/∂B_j   = −s²·a_j·G_j        (isotropic; 0 on an anisotropic site,
+                                        whose Debye-Waller factor never reads
+                                        Biso)
+        ∂A/∂occ_j = (a_j/occ_j)·G_j    (built from f_j, so occ_j = 0 is no
+                                        division)
+
+    and the B term alike with f″ in place of f₀ + f′.  ⟨|F|²⟩ is quadratic in
+    occ_j and in t_j = exp(−B_j s²) per reflection, which is the exact oracle
+    ``tests/test_biso_occ_columns.py`` holds both to.
+    """
+    xp = get_backend()
+    stol = 1.0 / (2.0 * xp.asarray(d, dtype=np.float64))  # s = sinθ/λ = 1/(2d)
+    h = xp.asarray(hkl, dtype=np.float64)
+    want_xyz, want_u = set(xyz_atoms), set(u_atoms)
+    want_b, want_o = set(biso_atoms), set(occ_atoms)
+    for j in want_xyz | want_u | want_b | want_o:
+        if not 0 <= j < sites.n_asym:
+            raise IndexError(f"atom {j} is not one of the phase's {sites.n_asym}")
+    s = xp.asarray(astar, dtype=np.float64) if want_u else None
+    A = xp.zeros(len(h), dtype=np.complex128)
+    B = None if sites.f_anom is None else xp.zeros(len(h), dtype=np.complex128)
+    d_xyz: dict[int, tuple] = {}
+    d_u: dict[int, tuple] = {}
+    d_b: dict[int, tuple] = {}
+    d_o: dict[int, tuple] = {}
+    for jj in range(sites.n_asym):
+        amp_a, amp_b, phase, dw = _orbit_terms(
+            h, stol, sites, xyz, occ, biso, uaniso, astar, jj)
+        orbit = _orbit_sum(phase, dw)
+        A = A + amp_a * orbit
+        if B is not None:
+            B = B + amp_b * orbit
+        if jj in want_b:
+            if dw is None:
+                ds = -(stol * stol)
+                d_b[jj] = (ds * (amp_a * orbit),
+                           None if B is None else ds * (amp_b * orbit))
+            else:
+                zero = xp.zeros(len(h), dtype=np.complex128)
+                d_b[jj] = (zero, None if B is None else zero)
+        if jj in want_o:
+            f = _scattering_factor(stol, sites, jj)
+            fb = None if B is None else float(sites.f_anom[jj].imag)
+            if dw is None:
+                t = xp.exp(-biso[jj] * stol * stol)
+                d_o[jj] = (f * t * orbit, None if B is None else fb * t * orbit)
+            else:
+                d_o[jj] = (f * orbit, None if B is None else fb * orbit)
+        if jj not in want_xyz and jj not in want_u:
+            continue
+        q = transposed_rotation_indices(h, sites.ops[jj][0])  # (m, N, 3)
+        if jj in want_xyz:
+            weighted = phase if dw is None else phase * dw
+            bracket = (weighted[:, :, None] * q).sum(axis=0)
+            dA = amp_a[:, None] * (2.0j * xp.pi) * bracket
+            dB = None if B is None else amp_b[:, None] * (2.0j * xp.pi) * bracket
+            d_xyz[jj] = (dA, dB)
+        if jj in want_u:
+            if dw is None:
+                raise ValueError(f"atom {jj} is isotropic: no U^ij to differentiate")
+            dA = np.zeros((len(h), 6), dtype=np.complex128)
+            dB = None if B is None else np.zeros((len(h), 6), dtype=np.complex128)
+            for v, (c, e) in enumerate(VOIGT):
+                fold = 1.0 if c == e else 2.0
+                de = (-2.0 * xp.pi ** 2 * fold * s[c] * s[e]) * q[:, :, c] * q[:, :, e]
+                bracket = (phase * dw * de).sum(axis=0)
+                dA[:, v] = amp_a * bracket
+                if dB is not None:
+                    dB[:, v] = amp_b * bracket
+            d_u[jj] = (dA, dB)
+
+    def close(dA, dB):
+        out = 2.0 * xp.real(xp.conj(A)[:, None] * dA)
+        if B is not None:
+            out = out + 2.0 * xp.real(xp.conj(B)[:, None] * dB)
+        return out
+
+    def close1(dA, dB):
+        out = 2.0 * xp.real(xp.conj(A) * dA)
+        if B is not None:
+            out = out + 2.0 * xp.real(xp.conj(B) * dB)
+        return out
+
+    return ({j: close(*t) for j, t in d_xyz.items()},
+            {j: close(*t) for j, t in d_u.items()},
+            {j: close1(*t) for j, t in d_b.items()},
+            {j: close1(*t) for j, t in d_o.items()})
+
+
 def d_f2_d_xyz(
     hkl: np.ndarray,
     d: np.ndarray,
@@ -368,31 +603,8 @@ def d_f2_d_xyz(
     bracketed sum: the anomalous term costs one extra multiply-and-accumulate,
     not a second expansion.
     """
-    xp = get_backend()
-    stol = 1.0 / (2.0 * xp.asarray(d, dtype=np.float64))  # s = sinθ/λ = 1/(2d)
-    h = xp.asarray(hkl, dtype=np.float64)
-    A = xp.zeros(len(h), dtype=np.complex128)
-    B = None if sites.f_anom is None else xp.zeros(len(h), dtype=np.complex128)
-    dA = xp.zeros((len(h), 3), dtype=np.complex128)
-    dB = None if B is None else xp.zeros((len(h), 3), dtype=np.complex128)
-    for jj in range(sites.n_asym):
-        amp_a, amp_b, phase, dw = _orbit_terms(
-            h, stol, sites, xyz, occ, biso, uaniso, astar, jj)
-        orbit = _orbit_sum(phase, dw)
-        A = A + amp_a * orbit
-        if B is not None:
-            B = B + amp_b * orbit
-        if jj == j:
-            rth = transposed_rotation_indices(h, sites.ops[jj][0])  # (m, N, 3)
-            weighted = phase if dw is None else phase * dw
-            bracket = (weighted[:, :, None] * rth).sum(axis=0)
-            dA = amp_a[:, None] * (2.0j * xp.pi) * bracket
-            if dB is not None:
-                dB = amp_b[:, None] * (2.0j * xp.pi) * bracket
-    out = 2.0 * xp.real(xp.conj(A)[:, None] * dA)
-    if B is not None:
-        out = out + 2.0 * xp.real(xp.conj(B)[:, None] * dB)
-    return out
+    return d_f2_d_sites(hkl, d, sites, xyz, occ, biso, uaniso, astar,
+                        xyz_atoms=(j,))[0][j]
 
 
 def d_f2_d_uaniso(
@@ -429,33 +641,5 @@ def d_f2_d_uaniso(
     columns, never traced by an autodiff backend (which differentiates the
     residual itself) — so the in-place per-component buffer writes are fine.
     """
-    xp = get_backend()
-    stol = 1.0 / (2.0 * xp.asarray(d, dtype=np.float64))  # s = sinθ/λ = 1/(2d)
-    h = xp.asarray(hkl, dtype=np.float64)
-    s = xp.asarray(astar, dtype=np.float64)
-    A = xp.zeros(len(h), dtype=np.complex128)
-    B = None if sites.f_anom is None else xp.zeros(len(h), dtype=np.complex128)
-    dA = np.zeros((len(h), 6), dtype=np.complex128)
-    dB = None if B is None else np.zeros((len(h), 6), dtype=np.complex128)
-    for jj in range(sites.n_asym):
-        amp_a, amp_b, phase, dw = _orbit_terms(
-            h, stol, sites, xyz, occ, biso, uaniso, astar, jj)
-        orbit = _orbit_sum(phase, dw)
-        A = A + amp_a * orbit
-        if B is not None:
-            B = B + amp_b * orbit
-        if jj == j:
-            if dw is None:
-                raise ValueError(f"atom {j} is isotropic: no U^ij to differentiate")
-            q = transposed_rotation_indices(h, sites.ops[jj][0])  # (m, N, 3)
-            for v, (c, e) in enumerate(VOIGT):
-                fold = 1.0 if c == e else 2.0
-                de = (-2.0 * xp.pi ** 2 * fold * s[c] * s[e]) * q[:, :, c] * q[:, :, e]
-                bracket = (phase * dw * de).sum(axis=0)
-                dA[:, v] = amp_a * bracket
-                if dB is not None:
-                    dB[:, v] = amp_b * bracket
-    out = 2.0 * xp.real(xp.conj(A)[:, None] * dA)
-    if B is not None:
-        out = out + 2.0 * xp.real(xp.conj(B)[:, None] * dB)
-    return out
+    return d_f2_d_sites(hkl, d, sites, xyz, occ, biso, uaniso, astar,
+                        u_atoms=(j,))[1][j]

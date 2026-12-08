@@ -57,6 +57,13 @@ magnitude below the tightest physical bar in the tree.  So the gate is asserted
 where it was captured and skipped, loudly, everywhere else: relaxing
 ``array_equal`` to a tolerance instead would delete the only check that says no
 refactor changed a single computed number.
+
+**Every compile declares its windows** (WP-2002).  The goldens were captured
+when ``compile_model``'s default was the declared stages' 2 % windows; the
+default is now the closing stage's ``CLOSING_WINDOW_TOL``, which also takes
+the closing FCJ node rule and the Rietveld edge margin.  So each builder asks
+for ``WINDOW_AREA_TOL`` by name, the setting the files were captured at, for
+the reason dispersion is declined in ``_toy_base``.
 """
 
 from __future__ import annotations
@@ -70,7 +77,7 @@ import pytest
 
 import rietx as rx
 from rietx.model import compiled
-from rietx.model.forward import compile_model
+from rietx.model.forward import WINDOW_AREA_TOL, compile_model
 from rietx.optimize.least_squares import _make_jacobian, _make_residual
 from rietx.params.vector import ParameterTable
 from rietx.schemas.instrument import (
@@ -111,6 +118,9 @@ def _state_srm660c():
                     biso=rx.Parameter(value=0.276, min=0.0, max=25.0)),
         ],
         scale=rx.Parameter(value=1e-4, min=0.0, transform="softplus"),
+        # declared at its off-value, as the default was before WP-1944 made
+        # it opt-in, so the golden and the freed extinction column stand
+        extinction=0.0,
     )])
     instrument = rx.Instrument.bragg_brentano(monochromator_two_theta=26.6)
     instrument.source.dispersion = None   # declined, not inherited — see _toy_base
@@ -135,7 +145,8 @@ def _state_srm660c():
         "phases.0.atoms.*.biso", "phases.0.extinction",
     ])
     model = compile_model(structure, instrument, data, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -177,8 +188,24 @@ def _state_nac():
     ])
     model = compile_model(structure, instrument, data, mode="rietveld",
                           two_theta_limits=(2.0, 24.0),
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
+
+
+def _ties_followed(sim_structure: rx.Structure) -> rx.Structure:
+    """``sim_structure`` with b moved to a, for the simulation's table.
+
+    The goldens were captured on simulations compiled with b left at its old
+    value while a moved, and the table then built b from a.  Since WP-2150 the
+    table refuses that cell, so the simulation still compiles the stale model
+    (its frozen windows are part of every golden) and decodes its values from
+    a copy whose b follows a: the same numbers, so every golden stays
+    bit-identical.
+    """
+    consistent = sim_structure.model_copy(deep=True)
+    consistent.phases[0].cell.b.value = consistent.phases[0].cell.a.value
+    return consistent
 
 
 def _toy_base(*, c_near_a: bool = False) -> tuple[rx.Structure, Instrument, PatternData]:
@@ -211,8 +238,9 @@ def _toy_base(*, c_near_a: bool = False) -> tuple[rx.Structure, Instrument, Patt
     sim_structure.phases[0].cell.a.value += 0.005
     sim_structure.phases[0].cell.c.value -= 0.004
     sim_structure.phases[0].scale.value = 9.2e-3
-    sim = compile_model(sim_structure, instrument, empty, mode="rietveld")
-    sim_table = ParameterTable(sim_structure, instrument)
+    sim = compile_model(sim_structure, instrument, empty, mode="rietveld",
+                    window_area_tol=WINDOW_AREA_TOL)
+    sim_table = ParameterTable(_ties_followed(sim_structure), instrument)
     y = sim.evaluate(sim_table.decode(sim_table.x0())) + 30.0
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
     return structure, instrument, pattern
@@ -237,7 +265,8 @@ def _state_toy_lebail():
     table = ParameterTable(structure, instrument)
     _free(table, _TOY_WHOLE_PATTERN_FREE)
     model = compile_model(structure, instrument, pattern, mode="lebail",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     model.lebail_update(table.decode(table.x0()), n_cycles=3)
     intens = np.concatenate([cp.hkl_intensity for cp in model.phases])
     return model, table, {"lebail_intensity": intens}
@@ -249,7 +278,8 @@ def _state_toy_pawley():
     table = ParameterTable(structure, instrument)
     _free(table, _TOY_WHOLE_PATTERN_FREE)
     model = compile_model(structure, instrument, pattern, mode="pawley",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     # mirror the staged runner's seeding: one Le Bail partition, then the
     # equal-split restraint on the seeded scale
     model.lebail_update(table.decode(table.x0()), n_cycles=3)
@@ -264,7 +294,7 @@ def _state_toy_rich():
     structure = make_aniso_rutile()
     phase = structure.phases[0]
     phase.scale.value = 8.0e-3
-    phase.extinction.value = 3e-4
+    phase.extinction = 3e-4
     phase.preferred_orientation = PreferredOrientation(axis=(0, 0, 1))
     phase.preferred_orientation.r.value = 0.85
     instrument = Instrument.bragg_brentano(monochromator_two_theta=26.6)
@@ -283,8 +313,9 @@ def _state_toy_rich():
     sim_structure = structure.model_copy(deep=True)
     sim_structure.phases[0].cell.a.value = 4.5987
     sim_structure.phases[0].preferred_orientation.r.value = 0.9
-    sim = compile_model(sim_structure, instrument, empty, mode="rietveld")
-    sim_table = ParameterTable(sim_structure, instrument)
+    sim = compile_model(sim_structure, instrument, empty, mode="rietveld",
+                    window_area_tol=WINDOW_AREA_TOL)
+    sim_table = ParameterTable(_ties_followed(sim_structure), instrument)
     y = sim.evaluate(sim_table.decode(sim_table.x0())) + 20.0
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
 
@@ -302,7 +333,8 @@ def _state_toy_rich():
         "instrument.source.lines.1.weight", "instrument.background.*",
     ])
     model = compile_model(structure, instrument, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -337,7 +369,8 @@ def _state_toy_restraints():
         "instrument.zero_shift", "instrument.background.*",
     ])
     model = compile_model(structure, instrument, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -370,8 +403,9 @@ def _state_toy_capillary():
                         intensity=np.zeros_like(grid).tolist())
     sim_structure = structure.model_copy(deep=True)
     sim_structure.phases[0].cell.a.value = 4.5987
-    sim = compile_model(sim_structure, instrument, empty, mode="rietveld")
-    sim_table = ParameterTable(sim_structure, instrument)
+    sim = compile_model(sim_structure, instrument, empty, mode="rietveld",
+                    window_area_tol=WINDOW_AREA_TOL)
+    sim_table = ParameterTable(_ties_followed(sim_structure), instrument)
     y = sim.evaluate(sim_table.decode(sim_table.x0())) + 20.0
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
 
@@ -383,7 +417,8 @@ def _state_toy_capillary():
         "instrument.background.*",
     ])
     model = compile_model(structure, instrument, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     assert model.mu_r == 0.8, "absorption must actually be live in this state"
     return model, table, {}
 
@@ -417,7 +452,8 @@ def _state_toy_stephens():
         "instrument.zero_shift", "instrument.background.*",
     ])
     model = compile_model(structure, instrument, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -431,6 +467,15 @@ def _state_toy_anomalous():
     edge at Cu Kα, so f′ = −1.55 is large, and an anisotropic Zn site plus a
     free polar-axis z run the correction through *both* structural derivative
     kernels.
+
+    The observed pattern is **read, not simulated** (WP-1928).  It was once
+    evaluated here at a perturbed copy of the model (``cell.a + 0.004``,
+    ``atoms[1].z + 0.003``, +25 flat), and that evaluation goes through libm,
+    so it moved with the macOS major: 26 → 27 shifted ``residual`` and
+    ``jacobian`` while ``y_calc`` stayed bit-identical (#760).  The pattern is
+    input data, not code under test, so it is frozen in
+    ``backend_goldens/toy_anomalous_y_obs.npy`` (provenance in
+    ``tests/data/README.md``) and the gate now tests only the shim path.
     """
     from rietx.schemas.instrument import Dispersion
     from rietx.schemas.structure import AnisoU, Structure
@@ -447,15 +492,9 @@ def _state_toy_anomalous():
     instrument.profile.w.value = 1.2e-2
     instrument.background = BackgroundChebyshev.with_terms(4)
     grid = np.arange(28.0, 95.0, 0.02)
-    empty = PatternData(two_theta=grid.tolist(),
-                        intensity=np.zeros_like(grid).tolist())
-    sim = structure.model_copy(deep=True)
-    sim.phases[0].cell.a.value += 0.004
-    sim.phases[0].atoms[1].z.value += 0.003
-    sim_model = compile_model(sim, instrument, empty, mode="rietveld")
-    sim_table = ParameterTable(sim, instrument)
-    y = sim_model.evaluate(sim_table.decode(sim_table.x0())) + 25.0
-    pattern = PatternData(two_theta=sim_model.tt.tolist(), intensity=y.tolist())
+    y = np.load(GOLDEN_DIR / "toy_anomalous_y_obs.npy")
+    assert y.shape == grid.shape, f"frozen y_obs {y.shape} != grid {grid.shape}"
+    pattern = PatternData(two_theta=grid.tolist(), intensity=y.tolist())
 
     table = ParameterTable(structure, instrument)
     _free(table, [
@@ -465,7 +504,8 @@ def _state_toy_anomalous():
         "instrument.background.*",
     ])
     model = compile_model(structure, instrument, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -496,7 +536,8 @@ def _state_toy_roughness():
     grid = np.arange(12.0, 80.0, 0.02)
     empty = PatternData(two_theta=grid.tolist(),
                         intensity=np.zeros_like(grid).tolist())
-    sim = compile_model(structure, instrument, empty, mode="rietveld")
+    sim = compile_model(structure, instrument, empty, mode="rietveld",
+                    window_area_tol=WINDOW_AREA_TOL)
     sim_table = ParameterTable(structure, instrument)
     y = sim.evaluate(sim_table.decode(sim_table.x0())) + 30.0
     pattern = PatternData(two_theta=sim.tt.tolist(), intensity=y.tolist())
@@ -509,7 +550,8 @@ def _state_toy_roughness():
         "instrument.zero_shift", "instrument.background.*",
     ])
     model = compile_model(structure, instrument, pattern, mode="rietveld",
-                          moving_paths=set(table.moving_paths))
+                          moving_paths=set(table.moving_paths),
+                          window_area_tol=WINDOW_AREA_TOL)
     return model, table, {}
 
 
@@ -703,7 +745,8 @@ def test_the_compiled_path_holds_the_goldens_to_its_own_bar(name):
     if not path.exists():
         pytest.skip(f"golden {path.name} not present")
     if not compiled.available():
-        pytest.skip("no numba in this venv — the compiled tier cannot run")
+        pytest.skip("the rietx-kernels wheel did not load here: "
+                    f"{compiled.unavailable()}")
     got = _capture(name, compiled_path=True)
     if got is None:
         pytest.skip(f"dataset for state {name!r} not present")

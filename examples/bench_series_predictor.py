@@ -49,9 +49,9 @@ Four rules this script is written around
    state does not advance, the snapshot difference is identically zero and the
    predictor degenerates to the copy seed.  No special case is needed and none
    is written.
-4. **Extrapolation is clamped as a step, never as a value.**  A softplus width
-   sitting near zero extrapolates negative and a refused write would be a probe
-   bug, not a finding (the WP says so).  ``_limited`` shrinks the step to keep
+4. **Extrapolation is clamped as a step, never as a value.**  A width sitting
+   near zero extrapolates negative, and a refused write would be a probe bug,
+   not a finding (the WP says so).  ``_limited`` shrinks the step to keep
    ``keep`` of the gap to the bound, so a parameter already *at* its bound
    moves by exactly zero instead of by a repaired amount.
 
@@ -62,8 +62,8 @@ scaffold, imported rather than restated), predictor cost, per-pattern wall /
 iterations / rung, escalation and quarantine counts, and **endpoint agreement**
 against the copy arm in esd units — because a seed that changes the answer has
 not made the same fit faster.  ``--direction both`` adds the path-dependence
-read-out: a predictor changes the path, and ``SEQUENTIAL_PATH_DEPENDENT`` must
-not worsen under it.
+read-out: a predictor changes the path, and the largest forward-backward gap
+(``SeriesResult.direction_gaps``) must not worsen under it.
 
 Wall clock is a range over ``--repeats``; run it idle and alone
 (``bench_refinement``'s four rules apply here unchanged).
@@ -100,9 +100,9 @@ def _limited(cur: float, step: float, lo: float, hi: float,
     The step is clamped, not the value, which is what makes the degenerate
     cases silent: a parameter already sitting on its bound has zero gap, so it
     moves by zero rather than by a repaired amount, and a non-finite step
-    leaves the value alone.  ``keep < 1`` matters because the transforms need
-    a strict interior — softplus at its floor and logit at either end are the
-    two that would otherwise be handed an endpoint.
+    leaves the value alone.  ``keep < 1`` keeps the value strictly inside its
+    bounds, which the softplus and logit entries before WP-1938 needed; an
+    endpoint is a legal value now that every entry refines in its own units.
     """
     if step == 0.0 or not np.isfinite(step):
         return cur
@@ -211,9 +211,8 @@ class _Secant(_Predictor):
 class _Tangent(_Predictor):
     """One Gauss-Newton step against the next pattern's data.
 
-    ``J·δ ≈ −r`` at the warm state, in **internal** θ space — which is where
-    the solver's own bounds live, so the clamp needs no transform reasoning and
-    a softplus floor is simply −∞.
+    ``J·δ ≈ −r`` at the warm state, in θ space, where the solver's own bounds
+    live: each entry's ``min``/``max`` in its own units since WP-1938.
 
     The step is **corrector-checked**: the residual is re-evaluated at θ + δ and
     the seed is kept only if the cost actually fell.  An undamped Gauss-Newton
@@ -286,6 +285,19 @@ class ArmRun:
     diagnostics: list[str] = field(default_factory=list)
     #: path -> (value, esd) for every pattern, for the agreement read-out
     endpoints: list[dict[str, tuple[float, float | None]]] = field(default_factory=list)
+    #: the largest forward-backward gap in combined esds, ``direction="both"``
+    gap: float | None = None
+
+
+def largest_gap(series) -> float | None:
+    """The series' largest forward-backward gap in combined esds, or ``None``.
+
+    Read off ``SeriesResult.direction_gaps`` (WP-2003, C5), which replaced the
+    ``SEQUENTIAL_PATH_DEPENDENT`` code this read-out once counted.
+    """
+    sized = [abs(g.gap_esd) for g in series.direction_gaps or []
+             if g.gap_esd is not None]
+    return max(sized) if sized else None
 
 
 def _series_setup(refit: str, n: int, ppm: float):
@@ -364,7 +376,8 @@ def _run_arm(arm: str, setup, direction: str) -> ArmRun:
     return ArmRun(wall, counts.nfev, counts.njev,
                   pred.wall, pred.nfev, pred.njev,
                   list(pred.applied), list(pred.rejected), per,
-                  [d.code for d in series.diagnostics], endpoints)
+                  [d.code for d in series.diagnostics], endpoints,
+                  largest_gap(series))
 
 
 #: The trigger case's one exactly degenerate family — the instrument Lorentzian

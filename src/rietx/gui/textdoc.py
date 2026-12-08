@@ -22,7 +22,7 @@ protocols by eye.
     phase 0 "NAC"                    # I 21 3 · No. 199 · cubic · Laue m-3
       cell.a        @ 10.251285      min 10.1  max 10.4  esd 3.1e-05
       cell.b          10.251285      = cell.a
-      scale         @ 1.234e-06      min 0  softplus
+      scale         @ 1.234e-06      min 0
       atoms.0.biso  @ 0.52           min 0  max 25            # Na1 Na
     instrument
       zero_shift    @ 0.0021
@@ -77,13 +77,21 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from typing import Any, get_args
 
+from pydantic import BaseModel, ValidationError
+
 from .._about import TEXTDOC_MAGIC
-from ..schemas.common import Mode
+from ..schemas.common import Mode, Parameter, legacy_transform_bounds
 from ..schemas.indexing import PeakFlag
 from ..schemas.migrate import migrate_document_text
-from ..schemas.plan import PlanSpec, StageSpec
+from ..schemas.plan import (
+    PlanSpec,
+    StageSpec,
+    check_closing_window_tol,
+    check_phase_support_sigma,
+    check_shift_over_esd_tol,
+)
 from ..schemas.project import ProjectDoc, check_interval
-from ..strategy.staged import PLAN_PRESETS
+from ..strategy.staged import PLAN_PRESETS, resolve_plan
 
 #: The ``<magic> N`` header, where the magic is :data:`.._about.TEXTDOC_MAGIC`
 #: — the token is a format contract and lives with the other name-bearing
@@ -116,7 +124,12 @@ VALUE_DIGITS = 12
 #: and a bump would instead refuse every document already stored, since the
 #: parser compares this constant for equality.
 STAGE_KEYS = tuple(k for k in StageSpec.model_fields
-                   if k not in ("name", "turn_on"))
+                   if k not in ("name", "turn_on", "turn_off"))
+#: The clause a stage line writes ``turn_off`` as (WP-2208): globs, like the
+#: frees, so it is a word of its own rather than a ``<key> <number>`` pair.
+#: Rendered only when the stage fixes, so every stored document renders byte
+#: for byte as before.
+STAGE_FIX_WORD = "fix"
 #: The subset that must come back as ``int``.
 STAGE_INT_KEYS = ("max_iter", "lebail_cycles")
 
@@ -147,11 +160,20 @@ RESERVED_BLOCKS: dict[str, str] = {}
 _PEAK_FLAG_WORDS: tuple[str, ...] = get_args(PeakFlag)
 
 _KEYWORDS = (TEXTDOC_MAGIC, "project", "pattern", "mode", "limits", "excluded", "plan",
-             "guard", "tolerance", "passes", "stage", "phase", "instrument", "peaks",
-             *RESERVED_BLOCKS)
+             "guard", "tolerance", "passes", "support", "closing", "shift", "stage",
+             "phase",
+             "instrument",
+             "peaks", *RESERVED_BLOCKS)
 
-_FLAG_WORDS = ("locked", "mode-fixed", "held", "softplus", "logit")
+_FLAG_WORDS = ("locked", "mode-fixed", "held")
 _PAIR_WORDS = ("min", "max", "esd")
+
+#: Flag words a document rendered before schema 0.46 carries, when a row's
+#: transform was rendered beside its bounds (WP-1938).  Read, never written:
+#: each folds into the row's ``min``/``max`` through the schema's one map
+#: (:func:`~rietx.schemas.common.legacy_transform_bounds`), so an old document
+#: compares equal to the live rows, whose bounds are that box already.
+_LEGACY_TRANSFORM_WORDS = ("softplus", "logit")
 
 #: Order the annotations render in.  One tuple, so the renderer and the
 #: read-only check below cannot disagree about what an annotation *is*.
@@ -161,8 +183,7 @@ _PAIR_WORDS = ("min", "max", "esd")
 #: has to run to the end of the line to be unambiguous.  Rendering it in the
 #: middle produced a document this module's own parser could not read back, which
 #: is what the round-trip test exists to catch.
-_ANNOTATION_ORDER = ("min", "max", "softplus", "logit", "locked", "mode-fixed",
-                     "held", "esd", "tie")
+_ANNOTATION_ORDER = ("min", "max", "locked", "mode-fixed", "held", "esd", "tie")
 
 
 # ----------------------------------------------------------------------
@@ -237,6 +258,19 @@ class ParsedDocument:
     tolerance_set: bool = False
     #: the ``passes`` line (WP-1323), ``None`` when absent: one pass is the default
     passes: int | None = None
+    #: the ``support`` line's value (WP-2002, B1), and whether it appeared at
+    #: all, for ``tolerance``'s reason: ``none`` (no absent-phase hold) is a
+    #: value rather than the absence of one
+    support: float | None = None
+    support_set: bool = False
+    #: the ``closing`` line's value (WP-2002, the sixth round's Q1 and Q2), and
+    #: whether it appeared, for the same reason: ``none`` is a value
+    closing: float | None = None
+    closing_set: bool = False
+    #: the ``shift`` line's value (WP-2317 R6), and whether it appeared, for
+    #: the same reason: ``none`` (stop on the solver's ftol) is a value
+    shift: float | None = None
+    shift_set: bool = False
     stages: list[StageSpec] = field(default_factory=list)
     stage_lines: list[int] = field(default_factory=list)
     phases: dict[int, tuple[int, str | None]] = field(default_factory=dict)
@@ -298,13 +332,14 @@ def annotations_of(row) -> dict[str, Any]:
     """
     out: dict[str, Any] = {}
     if row.tie is not None:
-        out["tie"] = row.tie.describe()      # the schema's own words
+        # the schema's own words, its whitespace as the parser's ``split``
+        # leaves it: a formula tie (WP-2118) keeps the caller's spacing, and
+        # an unedited document must compare equal
+        out["tie"] = " ".join(row.tie.describe().split())
     if row.lo != float("-inf"):
         out["min"] = float(_fmt(row.lo))
     if row.hi != float("inf"):
         out["max"] = float(_fmt(row.hi))
-    if row.transform != "identity":
-        out[row.transform] = True
     if row.locked:
         out["locked"] = True
     if row.mode_fixed:
@@ -375,7 +410,8 @@ def render(project) -> str:
         lines.extend(["", *_render_block(
             header.ljust(34) + f"# {note}" if note else header,
             f"phases.{index}.", rows, phase)])
-    lines.extend(["", *_render_block("instrument", "instrument.", rows, None)])
+    lines.extend(["", *_render_block("instrument", "instrument.", rows,
+                                     ref.instrument)])
     peaks = _render_peaks(project)
     if peaks:
         lines.extend(["", *peaks])
@@ -404,9 +440,10 @@ def _render_peaks(project) -> list[str]:
     widths = [max(2, *(len(r[0]) for r in rows))] + [
         max(len(name), *(len(r[k]) for r in rows))
         for k, name in ((1, "2theta"), (2, "esd"), (3, "fwhm"), (4, "I"))]
-    shoulders = doc.pick_options.get("shoulders", True)
+    limits = (tuple(project.doc.two_theta_limits)
+              if project.doc.two_theta_limits else None)
     provenance = ("σ assumed, not measured" if doc.peaks.source == "positions"
-                  else f"session.pick_peaks(shoulders={shoulders})")
+                  else store.pick_call(doc.pick_options, default_range=limits))
     names = ("2theta", "esd", "fwhm", "I")
     lines = [
         f"peaks {len(rows)}".ljust(34) + f"# {provenance}",
@@ -434,7 +471,7 @@ def _render_plan(doc: ProjectDoc) -> list[str]:
     # taken, and a default nobody can see is a default nobody can decline
     tol = "none" if spec.intermediate_ftol is None else _fmt(spec.intermediate_ftol)
     lines.append(f"tolerance {tol}".ljust(34)
-                 + "# intermediate_ftol: every stage but the last stops here "
+                 + "# intermediate_ftol: every declared stage but the last "
                    "('none' = converge them all)")
     # shown only above its default, like ``guard``: a Le Bail job's cap, which
     # an edit through the document would otherwise reset to one pass
@@ -442,11 +479,36 @@ def _render_plan(doc: ProjectDoc) -> list[str]:
         lines.append(f"passes {spec.lebail_passes}".ljust(34)
                      + "# lebail_passes: Le Bail runs this plan up to N times, "
                        "keeping the best")
+    # shown only away from its default, like ``guard`` and ``passes``, so every
+    # stored document renders byte for byte as before (WP-2002, B1)
+    if spec.phase_support_sigma != PlanSpec().phase_support_sigma:
+        sigma = ("none" if spec.phase_support_sigma is None
+                 else _fmt(spec.phase_support_sigma))
+        lines.append(f"support {sigma}".ljust(34)
+                     + "# phase_support_sigma: hold a phase under this many "
+                       "esds ('none' = never)")
+    # rendered always, for ``tolerance``'s reason: it decides what the run
+    # costs and how close its answer is to the converged peak tails
+    closing = ("none" if spec.closing_window_tol is None
+               else _fmt(spec.closing_window_tol))
+    lines.append(f"closing {closing}".ljust(34)
+                 + "# closing_window_tol: the closing stage's windows "
+                   "('none' = no closing stage)")
+    # shown only away from its default, like ``support``, so every stored
+    # document renders byte for byte as before (WP-2317 R6)
+    if spec.shift_over_esd_tol != PlanSpec().shift_over_esd_tol:
+        shift = ("none" if spec.shift_over_esd_tol is None
+                 else _fmt(spec.shift_over_esd_tol))
+        lines.append(f"shift {shift}".ljust(34)
+                     + "# shift_over_esd_tol: the last stage stops under this "
+                       "shift/esd ('none' = at its ftol)")
     width = max((len(s.name) for s in spec.stages), default=4)
     default = StageSpec(name="_")
     for stage in spec.stages:
         parts = [f"stage {stage.name.ljust(width)}  free "
                  + ", ".join(stage.turn_on)]
+        if stage.turn_off:
+            parts.append(f"{STAGE_FIX_WORD} " + ", ".join(stage.turn_off))
         for key in STAGE_KEYS:
             value = getattr(stage, key)
             if value != getattr(default, key):
@@ -474,7 +536,7 @@ def _render_block(header: str, prefix: str, all_rows, phase) -> list[str]:
         body = f"  {local.ljust(path_width)} {mark} {_fmt(row.value).rjust(value_width)}"
         annotations = _render_annotations(row)
         line = f"{body}  {annotations}" if annotations else body
-        comment = _atom_comment(phase, local)
+        comment = _atom_comment(phase, local) or _equation_comment(phase, local)
         return_width = 12 + path_width + value_width + 44
         lines.append(line.rstrip() if not comment
                      else f"{line.ljust(return_width)}# {comment}")
@@ -516,6 +578,21 @@ def _phase_comment(phase) -> str:
                 f" · Laue {facts['laue_class']}")
     return (f"{facts['xhm']} · No. {facts['number']} · {facts['crystal_system']}"
             f" · Laue {facts['laue_class']}")
+
+
+def _equation_comment(owner, local: str) -> str:
+    """``# lor_fwhm = w*tan(theta)`` on a peak-equation coefficient row
+    (WP-2107): the equation the number belongs to.  Rendered, never editable,
+    like the space group on a phase header: the ``.rxt`` surface is
+    parameters and settings, and the comment mechanism keeps the grammar and
+    :data:`FORMAT_VERSION` as they were."""
+    if owner is None or not local.startswith("peak_equations."):
+        return ""
+    try:
+        eq = owner.peak_equations[int(local.split(".")[1])]
+    except (AttributeError, IndexError, ValueError):
+        return ""
+    return f"{eq.target} = {eq.expression}"
 
 
 def _atom_comment(phase, local: str) -> str:
@@ -690,6 +767,51 @@ def parse(text: str) -> ParsedDocument:
                         "many times a Le Bail fit runs the plan", raw, "passes")
             else:
                 doc.passes = int(rest[0])
+        elif keyword == "support":
+            value = rest[0] if len(rest) == 1 else ""
+            number = _number(value)
+            try:
+                # the schema's own check, so the line and a JSON plan refuse
+                # the same values; a word that is not a number reaches it as
+                # text, which it refuses too
+                doc.support = (None if value == "none" else
+                               check_phase_support_sigma(
+                                   value if number is None else number))
+            except ValueError:
+                fail(n, "support takes one positive number — the esds a "
+                        "phase's scale must sit from zero before its structure "
+                        "refines — or 'none' to hold no phase", raw, "support")
+            else:
+                doc.support_set = True
+        elif keyword == "closing":
+            value = rest[0] if len(rest) == 1 else ""
+            number = _number(value)
+            try:
+                # the schema's own check, the ``support`` line's rule
+                doc.closing = (None if value == "none" else
+                               check_closing_window_tol(
+                                   value if number is None else number))
+            except ValueError:
+                fail(n, "closing takes one number between 0 and 1 — the "
+                        "fraction of each peak's area the closing stage's "
+                        "windows may drop — or 'none' for no closing stage",
+                     raw, "closing")
+            else:
+                doc.closing_set = True
+        elif keyword == "shift":
+            value = rest[0] if len(rest) == 1 else ""
+            number = _number(value)
+            try:
+                # the schema's own check, the ``support`` line's rule
+                doc.shift = (None if value == "none" else
+                             check_shift_over_esd_tol(
+                                 value if number is None else number))
+            except ValueError:
+                fail(n, "shift takes one positive number — the shift/esd under "
+                        "which the last stage stops — or 'none' to stop on the "
+                        "solver's ftol", raw, "shift")
+            else:
+                doc.shift_set = True
         elif keyword == "stage":
             stage = _parse_stage(n, rest, raw, fail)
             if stage is not None:
@@ -720,6 +842,7 @@ def _parse_row(n: int, body: str, prefix: str, raw: str, fail) -> Row | None:
         value, rest = float(rest[0]), rest[1:]
 
     annotations: dict[str, Any] = {}
+    legacy: list[str] = []
     while rest:
         word = rest.pop(0)
         if word in _PAIR_WORDS:
@@ -737,10 +860,18 @@ def _parse_row(n: int, body: str, prefix: str, raw: str, fail) -> Row | None:
             rest = []
         elif word in _FLAG_WORDS:
             annotations[word] = True
+        elif word in _LEGACY_TRANSFORM_WORDS:
+            legacy.append(word)
         else:
             fail(n, f"unknown annotation {word!r} on {local!r}; expected "
                     f"{', '.join((*_PAIR_WORDS, '=', *_FLAG_WORDS))}", raw, local)
             return None
+    for word in legacy:
+        lo, hi = legacy_transform_bounds(word, annotations.get("min", float("-inf")),
+                                         annotations.get("max", float("inf")))
+        annotations["min"] = lo
+        if hi != float("inf"):
+            annotations["max"] = hi
     return Row(line=n, path=prefix + local, local=local, vary=vary, value=value,
                annotations=annotations, text=raw.rstrip())
 
@@ -777,24 +908,36 @@ def _parse_stage(n: int, rest: list[str], raw: str, fail) -> StageSpec | None:
         return None
     rest = rest[1:]
     keys = STAGE_KEYS
-    cut = next((i for i, token in enumerate(rest) if token in keys), len(rest))
+    stops = (*keys, STAGE_FIX_WORD)
+    cut = next((i for i, token in enumerate(rest) if token in stops), len(rest))
     globs = [g for g in " ".join(rest[:cut]).replace(",", " ").split() if g]
-    if not globs:
-        fail(n, f"stage {name!r} frees nothing", raw, name)
-        return None
-    fields: dict[str, Any] = {}
     tail = rest[cut:]
+    fixes: list[str] = []
+    fields: dict[str, Any] = {}
     while tail:
         key = tail.pop(0)
+        if key == STAGE_FIX_WORD and not fixes:
+            # ``fix <globs>``: the stage's turn_off, after its frees (WP-2208),
+            # read up to the next key wherever the clause sits on the line
+            cut = next((i for i, token in enumerate(tail) if token in keys), len(tail))
+            fixes = [g for g in " ".join(tail[:cut]).replace(",", " ").split() if g]
+            tail = tail[cut:]
+            if not fixes:
+                fail(n, f"stage {name!r}: 'fix' takes '<glob>[, <glob>…]'", raw, name)
+                return None
+            continue
         if key not in keys or not tail or _number(tail[0]) is None:
             fail(n, f"stage {name!r}: expected '<{'|'.join(keys)}> <number>' "
                     f"but found {key!r}", raw, name)
             return None
         fields[key] = float(tail.pop(0))
+    if not globs and not fixes:
+        fail(n, f"stage {name!r} frees nothing", raw, name)
+        return None
     for key in STAGE_INT_KEYS:
         if key in fields:
             fields[key] = int(fields[key])
-    return StageSpec(name=name, turn_on=globs, **fields)
+    return StageSpec(name=name, turn_on=globs, turn_off=fixes, **fields)
 
 
 # ----------------------------------------------------------------------
@@ -862,7 +1005,8 @@ def changes(parsed: ParsedDocument, project) -> tuple[Delta, list[TextError]]:
             fail(line, f"phase {index} is named {phases[index].name!r}; renaming "
                        "a phase is a model edit (PATCH /api/structure)",
                  f"phases.{index}.name")
-    _row_changes(parsed, rows, delta, fail, orphaned)
+    models = {"phases": phases, "instrument": project.refinement.instrument}
+    _row_changes(parsed, rows, models, delta, fail, orphaned)
     _peak_changes(parsed, project, delta, fail)
     return delta, errors
 
@@ -908,7 +1052,13 @@ def _plan_changes(parsed: ParsedDocument, doc: ProjectDoc, delta: Delta,
                         intermediate_ftol=(parsed.tolerance if parsed.tolerance_set
                                            else PlanSpec().intermediate_ftol),
                         lebail_passes=(parsed.passes if parsed.passes is not None
-                                       else PlanSpec().lebail_passes))
+                                       else PlanSpec().lebail_passes),
+                        phase_support_sigma=(parsed.support if parsed.support_set
+                                             else PlanSpec().phase_support_sigma),
+                        closing_window_tol=(parsed.closing if parsed.closing_set
+                                            else PlanSpec().closing_window_tol),
+                        shift_over_esd_tol=(parsed.shift if parsed.shift_set
+                                            else PlanSpec().shift_over_esd_tol))
     stages_changed = spec is not None and spec != current
 
     if name_changed and stages_changed:
@@ -927,8 +1077,48 @@ def _plan_line(parsed: ParsedDocument) -> int:
     return parsed.stage_lines[0] - 1 if parsed.stage_lines else 1
 
 
-def _row_changes(parsed: ParsedDocument, rows: dict, delta: Delta, fail,
-                 orphaned: list[str] = ()) -> None:
+def _schema_keeps(models: dict, row: Row) -> dict[str, float]:
+    """The row's typed value and bounds as the schema stores them today.
+
+    A validator on the model holding a Parameter may raise a stored bound to a
+    floor, and the value with it: W to the Γ_G² clamp (``ProfileTCHZ``), March
+    r off its pole (``PreferredOrientation``).  A document written before a
+    floor carries the old numbers, as an old file does, and a number the schema
+    raises to the live one is no edit (WP-1938).  Re-validating the holding
+    model with the typed numbers asks those validators, so no floor is
+    restated here.  Empty where the path is no model's Parameter field or the
+    schema refuses the numbers.
+    """
+    *walk, name = row.path.split(".")
+    holder: Any = models
+    for segment in walk:
+        if isinstance(holder, dict):
+            holder = holder.get(segment)
+        elif isinstance(holder, list):
+            index = int(segment) if segment.isdigit() else len(holder)
+            holder = holder[index] if index < len(holder) else None
+        else:
+            holder = getattr(holder, segment, None)
+        if holder is None:
+            return {}
+    if not (isinstance(holder, BaseModel)
+            and isinstance(getattr(holder, name, None), Parameter)):
+        return {}
+    data = holder.model_dump()
+    if row.value is not None:
+        data[name]["value"] = row.value
+    for key in ("min", "max"):
+        if key in row.annotations:
+            data[name][key] = row.annotations[key]
+    try:
+        kept = getattr(type(holder).model_validate(data), name)
+    except ValidationError:
+        return {}
+    return {"value": kept.value, "min": kept.min, "max": kept.max}
+
+
+def _row_changes(parsed: ParsedDocument, rows: dict, models: dict, delta: Delta,
+                 fail, orphaned: list[str] = ()) -> None:
     for row in parsed.rows:
         if any(row.path.startswith(prefix) for prefix in orphaned):
             continue  # its block already failed; see the note in ``changes``
@@ -939,7 +1129,24 @@ def _row_changes(parsed: ParsedDocument, rows: dict, delta: Delta, fail,
         if live is None:
             fail(row.line, f"unknown parameter {row.path!r}", row.path, row.text)
             continue
-        if row.value is not None and float(_fmt(live.value)) != row.value:
+        memo: list[dict[str, float]] = []
+
+        def kept(row=row, memo=memo) -> dict[str, float]:
+            """:func:`_schema_keeps` for this row, asked at most once."""
+            if not memo:
+                memo.append(_schema_keeps(models, row))
+            return memo[0]
+
+        # An edit sets the number the schema stores.  A value it raises to the
+        # live one is no edit, and one it raises past the live one sets the
+        # raised number, which ``set_values`` then accepts.
+        value = row.value
+        differs = value is not None and float(_fmt(live.value)) != value
+        if differs:
+            value = kept().get("value", value)
+            differs = (value == row.value
+                       or float(_fmt(value)) != float(_fmt(live.value)))
+        if differs:
             # A locked or tied row would be refused by ``set_values`` at apply
             # time, and that refusal would arrive with a line number attached —
             # but ``validate_only`` never applies, and an editor that only
@@ -953,14 +1160,14 @@ def _row_changes(parsed: ParsedDocument, rows: dict, delta: Delta, fail,
                                f"{live.held_because}{sources}",
                      row.path, row.text)
             else:
-                delta.values[row.path] = row.value
+                delta.values[row.path] = value
         if row.vary != live.vary:
             if row.vary and not live.refinable:
                 fail(row.line, f"{row.path} cannot be freed: {live.held_because}",
                      row.path, row.text)
             else:
                 delta.vary[row.path] = row.vary
-        _check_annotations(row, live, fail)
+        _check_annotations(row, live, fail, kept)
 
 
 def _glob_row(row: Row, rows: dict, delta: Delta, fail) -> None:
@@ -1057,8 +1264,6 @@ _ANNOTATION_REASONS = {
            "path it follows instead",
     "min": "bounds come from the schema, not from this document",
     "max": "bounds come from the schema, not from this document",
-    "softplus": "a transform is part of how the parameter is stored",
-    "logit": "a transform is part of how the parameter is stored",
     "locked": "locked is structural (symmetry, or a representation that owns "
               "this channel)",
     "mode-fixed": "mode-fixed follows the intensity mode; change 'mode' instead",
@@ -1067,26 +1272,46 @@ _ANNOTATION_REASONS = {
     "esd": "an esd is a result of a fit, not an input to one",
 }
 
+#: The tie reasons that depend on where the row's tie came from: a user tie
+#: (WP-1070) was made by no symmetry, and a row with none can still take one.
+_TIE_REASONS = {
+    "user": "this tie was declared with ref.tie(); ref.untie() takes it back and "
+            "ref.tie() declares it again",
+    "none": "a tie comes from the crystal system, the site symmetry or ref.tie(), "
+            "and this document cannot add one",
+}
 
-def _check_annotations(row: Row, live, fail) -> None:
+
+def _annotation_reason(key: str, live) -> str:
+    """Why annotation ``key`` cannot be edited on ``live``'s row."""
+    if key == "tie" and live.tie is None:
+        return _TIE_REASONS["none"]
+    if key == "tie" and live.tie.user:
+        return _TIE_REASONS["user"]
+    return _ANNOTATION_REASONS.get(key, "this is read-only")
+
+
+def _check_annotations(row: Row, live, fail, kept) -> None:
     """Annotations are read-only, and only a *differing* one is an error.
 
     Compared against :func:`annotations_of` — the same dict the renderer printed
     — so there is no second opinion about what an annotation says.  A user who
     *deletes* ``min 0`` is not asking for an unbounded parameter (no verb would
     do that), so omission means "no opinion" while a mismatch means "you edited
-    something no API call can change".
+    something no API call can change".  A bound the schema raises to the live
+    one does not differ: ``kept`` returns the row's :func:`_schema_keeps`.
     """
     current = annotations_of(live)
     for key, typed in row.annotations.items():
         if key not in current:
-            fail(row.line, f"{row.path} is not {key!r} — "
-                           f"{_ANNOTATION_REASONS.get(key, 'this is read-only')}",
+            fail(row.line, f"{row.path} is not {key!r} — {_annotation_reason(key, live)}",
                  row.path, row.text)
-        elif current[key] != typed:
+        elif current[key] != typed and not (
+                key in ("min", "max") and key in kept()
+                and float(_fmt(kept()[key])) == current[key]):
             shown = current[key] if current[key] is not True else key
             fail(row.line, f"{key} on {row.path} is {shown}, and cannot be "
-                           f"edited here: {_ANNOTATION_REASONS[key]}",
+                           f"edited here: {_annotation_reason(key, live)}",
                  row.path, row.text)
 
 
@@ -1096,11 +1321,15 @@ def _check_annotations(row: Row, live, fail) -> None:
 def apply(project, delta: Delta, peak_editor=None) -> list[str]:
     """Apply ``delta`` through the public verbs; returns the calls it made.
 
-    ``set_values`` runs first *because* it is the one that can still refuse
-    (locked, tied, out of bounds) and it validates everything before writing
-    anything — so a refusal here leaves the project untouched, which is what
-    "all-or-nothing" has to mean for a caller.  The returned lines are the same
-    API echo the console shows for a form edit.
+    Two verbs can still refuse here, and each commits its own node:
+    ``set_values`` (locked, tied, out of bounds) and, since WP-1435,
+    ``set_vary`` (a held literal).  A ``set_vary`` refusal after the values
+    committed would leave half the delta in, so the two run first on a
+    history-free copy (:func:`~rietx.gui.session.rehearse`, WP-2126).  A
+    refusal there leaves the project untouched, which is what
+    "all-or-nothing" has to mean for a caller.  The settings and the plan were
+    validated by :func:`changes`.  The returned lines are the same API echo
+    the console shows for a form edit.
 
     Peak edits run last and go through the panel's own editor
     (:class:`~rietx.gui.peaks.PeakEditor` — the session passes its cached one
@@ -1108,32 +1337,44 @@ def apply(project, delta: Delta, peak_editor=None) -> list[str]:
     :func:`changes` (indices, vocabulary, editable columns), so what remains is
     solving, which flags a failure on the peak rather than raising.
     """
-    calls: list[str] = []
-    if delta.values:
-        project.refinement.set_values(dict(delta.values))
-        calls.append(f"ref.set_values({dict(delta.values)!r})")
-    for path, flag in delta.vary.items():
-        hits = project.refinement.set_vary(path, flag)
-        calls.append(f"ref.set_vary({path!r}, {flag!r})  # {len(hits)} path(s)")
+    from .session import rehearse
+
+    def verbs(ref) -> list[str]:
+        out: list[str] = []
+        if delta.values:
+            ref.set_values(dict(delta.values))
+            out.append(f"ref.set_values({dict(delta.values)!r})")
+        for path, flag in delta.vary.items():
+            hits = ref.set_vary(path, flag)
+            out.append(f"ref.set_vary({path!r}, {flag!r})  # {len(hits)} path(s)")
+        return out
+
+    if delta.values or delta.vary:
+        rehearse(project.refinement, verbs)
+    calls: list[str] = verbs(project.refinement)
     if delta.plan is not None:
-        spec = (PlanSpec.from_plan(PLAN_PRESETS[delta.plan["preset"]]())
+        # a preset is stored expanded through the mode the project will run
+        # in, as the GUI's preset route stores it, because a project's plan
+        # runs verbatim (WP-2102); a mode edited in the same delta is that mode
+        mode = delta.settings.get("mode", project.doc.mode)
+        spec = (PlanSpec.from_plan(resolve_plan(delta.plan["preset"], mode))
                 if "preset" in delta.plan
                 else PlanSpec.model_validate(delta.plan["plan"]))
         project.doc.plan = spec
-        calls.append("project.doc.plan = PlanSpec(…"
+        calls.append("p.doc.plan = rx.PlanSpec(…"
                      f"{len(spec.stages)} stage(s))")
     settings = delta.settings
     if "mode" in settings:
         project.doc.mode = settings["mode"]
-        calls.append(f"project.doc.mode = {settings['mode']!r}")
+        calls.append(f"p.doc.mode = {settings['mode']!r}")
     if "two_theta_limits" in settings:
         limits = settings["two_theta_limits"]
         project.doc.two_theta_limits = None if limits is None else tuple(limits)
-        calls.append(f"project.doc.two_theta_limits = {limits!r}")
+        calls.append(f"p.doc.two_theta_limits = {limits!r}")
     if "excluded_regions" in settings:
         regions = [tuple(r) for r in settings["excluded_regions"]]
         project.set_excluded_regions(regions)
-        calls.append(f"project.set_excluded_regions({regions!r})")
+        calls.append(f"p.set_excluded_regions({regions!r})")
     if settings or delta.plan is not None:
         project.save()  # settings persist on the verb, not on a Save button
     calls.extend(_apply_peaks(project, delta, peak_editor))
@@ -1157,7 +1398,7 @@ def _apply_peaks(project, delta: Delta, editor) -> list[str]:
         limits = (tuple(project.doc.two_theta_limits)
                   if project.doc.two_theta_limits else None)
         editor = store.PeakEditor(project.data, project.refinement.instrument,
-                                  two_theta_range=limits)
+                                  **store.settings_of(doc, default_range=limits))
     where = {i: doc.peaks.peaks[i].two_theta
              for i in set(delta.peak_moves) | set(delta.peak_flags)}
 

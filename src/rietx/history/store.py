@@ -22,22 +22,25 @@ from typing import IO
 
 import numpy as np
 
+from ..schemas.common import STORED_DOCUMENT
 from ..schemas.history import HistoryRecord
 from ..schemas.migrate import migrate_document_text
 
 try:  # pragma: no cover - platform dependent
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None  # type: ignore[assignment]
+    # by name: JupyterLite's Pyodide kernel puts an empty `fcntl` module in
+    # sys.modules, which `import fcntl` accepts and `from fcntl import` does not
+    from fcntl import LOCK_EX, LOCK_UN, flock
+except ImportError:  # pragma: no cover - Windows, and that mock (WP-1966)
+    flock = None  # type: ignore[assignment]
 
 
 @contextmanager
 def _locked(handle: IO[str]) -> Iterator[None]:
-    if fcntl is None:  # pragma: no cover - platform dependent
+    if flock is None:  # pragma: no cover - platform dependent
         yield
         return
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        flock(handle.fileno(), LOCK_EX)
     except OSError:  # pragma: no cover - e.g. network filesystems
         yield
         return
@@ -45,9 +48,35 @@ def _locked(handle: IO[str]) -> Iterator[None]:
         yield
     finally:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            flock(handle.fileno(), LOCK_UN)
         except OSError:  # pragma: no cover
             pass
+
+
+def holds_a_log(path: str | Path) -> bool:
+    """Whether ``path`` already holds history records (a non-blank line).
+
+    **A log holds one tree** (WP-2031): one header, then that tree's nodes and
+    annotations.  A second tree appended after the first restarted its ids at
+    ``n0000``, so a reload held each id twice.  Every writer of a header asks
+    this first and refuses; an empty or absent file holds no tree.  A file
+    that is not UTF-8 text holds something, and is refused the same way.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return False
+    with p.open(encoding="utf-8", errors="replace") as fh:
+        return any(line.strip() for line in fh)
+
+
+def refuse_existing_log(path: str | Path) -> None:
+    """Raise ``FileExistsError`` naming ``path`` when it already holds a log."""
+    if holds_a_log(path):
+        raise FileExistsError(
+            f"{path} already holds a history log, and a log holds one tree. "
+            "To continue it, load it with RefinementTree.load and open a "
+            "refinement on it with Refinement.from_node(tree, 'head'). "
+            "To start a new tree, pass another path.")
 
 
 def append_record(path: str | Path, record: HistoryRecord) -> None:
@@ -73,6 +102,12 @@ def write_records(path: str | Path, records: list[HistoryRecord]) -> None:
 
 def read_records(path: str | Path) -> Iterator[HistoryRecord]:
     """Yield validated records.  Blank lines are skipped; bad lines raise."""
+    for _, record in read_numbered_records(path):
+        yield record
+
+
+def read_numbered_records(path: str | Path) -> Iterator[tuple[int, HistoryRecord]]:
+    """:func:`read_records` with each record's 1-based line number beside it."""
     with Path(path).open(encoding="utf-8") as fh:
         for lineno, line in enumerate(fh, start=1):
             line = line.strip()
@@ -83,9 +118,12 @@ def read_records(path: str | Path) -> Iterator[HistoryRecord]:
                 # in ``free_paths`` and in the stage globs it recorded; repaired
                 # here rather than per-field (schemas/migrate.py's docstring)
                 line, _ = migrate_document_text(line)
-                yield HistoryRecord.model_validate_json(line)
+                # and a field a release made required reads at its old
+                # placeholder (``STORED_DOCUMENT_READ_POINTS``)
+                record = HistoryRecord.model_validate_json(line, context=STORED_DOCUMENT)
             except ValueError as exc:
                 raise ValueError(f"{path}:{lineno}: malformed history record") from exc
+            yield lineno, record
 
 
 def fingerprint(two_theta, intensity) -> str:

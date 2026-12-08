@@ -2,7 +2,7 @@
 
 Milestone: unscheduled · Status: ⬜
 Track: Data and metadata in, a structure out
-Depends on: — (1323 soft, the Le Bail call and its background protocol; 1510 soft)
+Depends on: 2062 (Pawley as the structure-free fit, and `compare_rivals` in Pawley); 1323 soft (the Le Bail call and its background protocol); 1510 soft
 Priority: P3 2026-09-28 — a workaround covers it: the agent in `solution case 1` did it by hand across six scripts
 
 ## Goal
@@ -62,6 +62,46 @@ accepted cell is tested as the explanation of the leftovers.
 
 ### Inherited
 
+- **2026-11-06, from the issue triage (issue #1381): build the call on
+  Pawley, after WP-2062.** This WP's Goal compares Le Bail agreement across
+  candidate cells under one protocol. [2062](2062-pawley-is-the-structure-free-default.md)
+  makes Pawley the structure-free fit at every site where rietx picks one
+  for the user (maintainer's decision 0, 2026-11-01), and renames the
+  `lebail` public names (`LeBailValidation`, `CellCandidate.lebail`,
+  `validate_by_lebail`) in the same change. The maintainer restated the
+  direction on 2026-11-05: Le Bail work stays minimal, and Pawley is where
+  effort goes. A cell comparison also needs `compare_rivals`, which raises
+  in Pawley today ("compare_rivals is not defined in Pawley mode",
+  `report/layer2.py:1261`, checked at `a84379aac`) and is one of 2062's bug
+  tasks. Decided 2026-11-06: `Depends on:` gains 2062, and the call is built
+  on Pawley or mode-neutral after 2062's bug tasks, so it is built once.
+  Settled by Claude under the maintainer's 2026-11-01 and 2026-11-05 rulings.
+  The design-note task can start before 2062 lands, so the Priority line
+  does not move. What WP-1323 settled about Le Bail still holds for a
+  caller who asks for `mode="lebail"`.
+
+- **2026-10-23, from [1510](1510-what-the-chemist-knows-reaches-the-search.md) (closed): the
+  supported-supercell count this WP reads may change.** 1510's review found that the
+  supercell test judges the parent's lines with the child's shift correction
+  (`ambiguity.py:708`, `:814`). [2030](2030-a-formulas-volume-window-fits-inorganic-cells.md)
+  holds that task, so read `SupercellCheck.n_seen_unexplained` after it lands.
+- **2026-10-16, from the issue triage (#728 item 1): the picker changed after
+  the public repro was measured.** The 2026-10-12 repro (`869b6cf8`)
+  attributes the ~100 lines to two picker effects: junk components on a steep
+  falling background (arm a, 62 usable lines, no true cell, an unvalidated 2a0
+  cubic at #12) and each true line split into 2-3 components. Both are now
+  targeted on main: PR #947 (`0a53a99b`, 2026-10-15, per-pattern
+  false-discovery bar, `weak_line` and `PEAK_EXPECTED_FALSE_LINES`) and PR
+  #948 (`215f54b8`, 2026-10-15, component count by resolvability,
+  `unresolved_split` and `width_capped`, whose commit message names #728's
+  flat-topped synthetic silicon: 129 flank components on its steep
+  background). `INDEXING_THRESHOLDS_VERSION` is 1.11. Arm (a)'s 62 lines, its
+  junk hexagonal first rank and the #12 supercell have not been re-run on the
+  new picker (repro_728.py is in the issue comment, about 7 minutes). Re-run
+  it before this WP leans on the #12 case as its stand-in for the 4x
+  supercell; if arm (a) now returns the true cell, the sub-cell reduction has
+  no public case and says so.
+
 - **2026-10-05, from the issue triage (issue #728, part 1): an unvalidated
   supercell can head the list when its sub-cell was never a candidate.** A
   benchmark agent on `961f2eb5` indexed a synchrotron Si pattern (0.8257 Å,
@@ -97,6 +137,18 @@ accepted cell is tested as the explanation of the leftovers.
   benchmark's own protocol cannot ask this: neither mode's volume window
   admits the truth beside a supercell of it. Untested is a *real* low-symmetry
   superstructure, where the truth is the child; no dataset here has one.
+- **2026-10-13, from the issue triage (#728 item 1): the reporter's public
+  repro does not reproduce the 4× cell.** Posted 2026-10-12 11:36Z, script in
+  that comment: synthetic Si (a = 5.4311 Å, λ = 0.8257 Å, 12.1-60°, `quick`,
+  at `869b6cf8`). No arm returns a 4× cell at any rank. With a steep
+  background and flat-topped lines (62 usable lines) junk hexagonal cells rank
+  first, the true cell is absent, and an unvalidated 2a₀ cubic sits at #12
+  with no sub-cell beside it; the 11 true lines alone put the true cell
+  first. They read the original ~100 lines as picker artefacts (#718's
+  background mechanism, 2-3 components per line). This file's "the ~100-line
+  case was not rebuilt" now has a public stand-in, and the proposed sub-cell
+  reduction would still catch the #12 cell. The absent-line side of the same
+  ranking is WP-1956's (#916).
 
 ## Non-goals
 
@@ -108,7 +160,9 @@ accepted cell is tested as the explanation of the leftovers.
 
 - [ ] Design note in this file: answer type, protocol, doubling score and
       its control. Maintainer decision recorded.
-- [ ] The call, on the Le Bail path WP-1323 settles.
+- [ ] The call, on Pawley or mode-neutral, after WP-2062's bug tasks
+      (Decided 2026-11-06, Inherited; it read "on the Le Bail path WP-1323
+      settles").
 - [ ] Metric drift and the per-cell unindexed-line list.
 - [ ] Doubling scores for leftover lines, with the chance control.
 - [ ] Tests on a public pattern with a known cell and a decoy that fits

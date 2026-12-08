@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from fractions import Fraction
 from pathlib import Path
@@ -29,6 +30,10 @@ TREE = REPO / "docs" / "skill" / "rietx"
 PROTOCOL = B.HERE / "PROTOCOL.md"
 #: WP-1904's result documents: real harness output, kept with the pilot.
 PILOT = REPO / "docs" / "wp" / "1904-eval" / "pilot"
+#: The eval sandbox exists on macOS and Linux only, so its scaffolds run under
+#: `bash` with a POSIX `PATH`, and the paths it records start at a POSIX root,
+#: which a Windows path never does.
+POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="the eval sandbox is POSIX-only")
 
 #: `claude plugin eval`'s vocabulary (https://code.claude.com/docs/en/plugin-evals,
 #: § Eval suite reference, read 2026-10-04). An unknown prompt.md key is an
@@ -129,14 +134,14 @@ def test_every_fixture_source_exists(case):
     for verb, source, _ in rows:
         if verb == "copy":
             assert (REPO / source).is_file(), source
-        else:
+        elif verb == "episode":
             assert source in B.EPISODES
 
 
 def test_inputs_refuse_what_they_cannot_read():
-    assert B.parse_inputs("copy a/b.txt as c.txt\n# note\nepisode placement\n") == [
-        ("copy", "a/b.txt", "c.txt"), ("episode", "placement", "")]
-    for bad in ("cp a b", "copy a b c", "episode nowhere", "copy"):
+    assert B.parse_inputs("copy a/b.txt as c.txt\n# note\nepisode placement\nempty d.xy\n") == [
+        ("copy", "a/b.txt", "c.txt"), ("episode", "placement", ""), ("empty", "", "d.xy")]
+    for bad in ("cp a b", "copy a b c", "episode nowhere", "copy", "empty", "empty a b"):
         with pytest.raises(ValueError, match="line 1"):
             B.parse_inputs(bad)
 
@@ -169,6 +174,31 @@ def test_the_trigger_set_is_balanced_and_scored_in_both_arms():
         else:
             assert role == "Should not fire." and g["min"] == g["max"] == 0, case.name
     assert {r: len(v) for r, v in roles.items()} == {"Should fire.": 10, "Should not fire.": 10}
+
+
+#: A file name as a tier-0 prompt gives one: `quartz.xy`, `structure.cif`.
+FILE_NAME = re.compile(r"\b[A-Za-z][\w-]*\.[a-z]{2,4}\b")
+
+
+@pytest.mark.parametrize("case", sorted((B.CASES / "trigger").iterdir()), ids=lambda c: c.name)
+def test_every_file_a_trigger_prompt_names_starts_empty_in_its_workspace(case):
+    """PROTOCOL.md § Amendment 1.2: a prompt naming a file the workspace lacks
+    measures the workspace, so each name is an `empty` row of the case's inputs."""
+    _, body = _front(case / "prompt.md")
+    rows = B.parse_inputs((case / B.INPUTS).read_text(encoding="utf-8")) \
+        if (case / B.INPUTS).exists() else []
+    assert sorted(FILE_NAME.findall(body)) == sorted(n for v, _, n in rows if v == "empty")
+    assert all(v == "empty" for v, _, _ in rows), "tier 0 is handed names, never data"
+
+
+@POSIX_ONLY
+def test_an_empty_input_scaffolds_an_empty_file(built, tmp_path):
+    out, _ = built
+    case = out / "evals" / "trigger" / "fire-quartz-rietveld"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["bash", str(case / "fixture.sh")], cwd=ws, check=True, env={"PATH": "/usr/bin:/bin"})
+    assert [(p.name, p.stat().st_size) for p in ws.iterdir()] == [("quartz.xy", 0)]
 
 
 def test_fap_judge_quotes_the_placement_rubric():
@@ -240,6 +270,7 @@ def test_the_build_carries_the_tree_it_was_handed(built):
     assert sorted(stamp["cases"]) == sorted(_id(c) for c in _cases())
 
 
+@POSIX_ONLY
 def test_the_build_writes_the_interpreter_and_the_scaffold(built, tmp_path):
     out, _ = built
     for rel in map(_id, _cases()):
@@ -278,6 +309,64 @@ def test_a_relative_interpreter_is_written_absolute(tmp_path, monkeypatch):
     assert stamp["python"] == str(tmp_path / "venv" / "bin" / "python")
 
 
+@POSIX_ONLY
+def test_an_interpreter_either_arm_cannot_start_is_named(tmp_path):
+    """macOS's sandbox denies `/Users` and `/tmp`, and grants the plugin root to
+    the with-skill arm alone (2026-10-06: two void runs, then a void baseline
+    arm), so only an interpreter outside all three serves both arms."""
+    out = Path("/opt/build")
+    assert B.unreachable(Path("/opt/rietx-eval/bin/python"), out) == []
+    for denied in (out / "runtime" / "bin" / "python", Path("/Users/Shared/v/bin/python"),
+                   Path("/private/tmp/v/bin/python"), Path.home() / "v" / "bin" / "python"):
+        assert B.unreachable(denied, out), denied
+
+
+@POSIX_ONLY
+def test_a_base_interpreter_under_tmp_is_named(tmp_path):
+    link = tmp_path / "python"
+    link.symlink_to("/private/tmp/somewhere/python3.12")
+    assert any("its base" in w for w in B.unreachable(link, Path("/opt/build")))
+
+
+def test_venv_and_python_are_one_choice(tmp_path):
+    with pytest.raises(SystemExit, match="pass one"):
+        B.build(TREE, tmp_path / "p", python=Path("/opt/venv/bin/python"), venv=tmp_path / "v")
+
+
+def test_venv_refuses_to_clear_a_directory_that_is_not_one(tmp_path):
+    keep = tmp_path / "v"
+    keep.mkdir()
+    (keep / "notes.txt").write_text("not a venv", encoding="utf-8")
+    with pytest.raises(SystemExit, match="left alone"):
+        B._runtime(keep)
+    assert (keep / "notes.txt").exists()
+
+
+def test_venv_refuses_to_clear_the_running_venv():
+    with pytest.raises(SystemExit, match="own venv"):
+        B._runtime(Path(sys.prefix))
+
+
+def test_a_build_that_fails_part_way_can_be_cleared(tmp_path, monkeypatch):
+    def fail(venv):
+        raise subprocess.CalledProcessError(1, "uv")
+
+    monkeypatch.setattr(B, "_runtime", fail)
+    out = tmp_path / "p"
+    with pytest.raises(subprocess.CalledProcessError):
+        B.build(TREE, out, venv=tmp_path / "v", only=["fap-fit"])
+    B._clear(out)
+    assert not out.exists()
+
+
+def test_venv_writes_its_interpreter_into_every_prompt(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "_runtime", lambda venv: venv / "bin" / "python")
+    out = tmp_path / "p"
+    stamp = B.build(TREE, out, venv=tmp_path / "v", only=["fap-fit"])
+    assert stamp["python"] == str(tmp_path / "v" / "bin" / "python")
+    assert stamp["python"] in (out / "evals" / "fap-fit" / "prompt.md").read_text(encoding="utf-8")
+
+
 def test_the_build_clears_only_its_own_output(tmp_path):
     keep = tmp_path / "mine"
     keep.mkdir()
@@ -304,7 +393,7 @@ def test_the_placement_episode_builds_and_fires_its_codes(tmp_path):
     B.build(TREE, tmp_path / "p", only=["fap-judge"])
     files = tmp_path / "p" / "evals" / "fap-judge" / "files"
     out = (files / "fit_output.txt").read_text(encoding="utf-8")
-    assert all(f" {c} " in out for c in placement.SCORED_CODES)
+    assert all(f" {c} " in out for c in placement.EPISODE_CODES)
 
 
 # --- readout.py: the read-outs and the decision rule, on documents built here --
@@ -393,6 +482,7 @@ def _episode(ws: Path, base: str = f"{PLUGIN}/skills/rietx") -> list[dict]:
     ]
 
 
+@POSIX_ONLY
 def test_a_trace_gives_tokens_the_route_and_its_leaks(tmp_path):
     ws = tmp_path / "claude-eval-x" / "work"
     path = _trace(tmp_path, _episode(ws))
@@ -534,3 +624,76 @@ def test_the_cli_shows_a_round_beside_its_build_and_exits_on_the_rule(tmp_path, 
     assert f"note: both rounds name one plugin directory, {tmp_path}" in decided
     with pytest.raises(SystemExit):
         R.main(["compare", str(cur)])
+
+
+# --- the floors and the model watch (WP-1907) --------------------------------
+
+_FIRE = [_g("fired", "tool_used", tool="Skill", arm="both")]
+_QUIET = [_g("fired", "tool_used", tool="Skill", arm="both", min=0, max=0)]
+
+
+def _tier0_round() -> dict:
+    return R.summarise(_doc("haiku", {"f": (_FIRE, [[True], [True], [False]], None),
+                                      "q": (_QUIET, [[True]] * 3, None)}, ablation="none"))
+
+
+def test_floors_fail_only_a_case_below_its_floor():
+    round_ = _tier0_round()
+    lines, below = R.check_floors(round_, {"haiku": {"f": 2, "q": 3}})
+    assert below == [] and lines[0] == "model haiku, tier 0: fire rate 2/3, quiet rate 3/3"
+    lines, below = R.check_floors(round_, {"haiku": {"f": 3, "gone": 1}})
+    assert below == ["f"]
+    assert "gone: has a floor and is not in this round" in lines  # said, never failed
+    assert lines[-1] == "floors: 1 below (f)"
+    # Another model's floors are not this round's.
+    lines, below = R.check_floors(round_, {"sonnet": {"f": 3}})
+    assert below == [] and any(line.startswith("no floors recorded for haiku yet") for line in lines)
+
+
+def test_an_errored_run_counts_against_no_floor():
+    round_ = _tier0_round()
+    round_["cases"][0]["arms"]["with"][2]["passed"] = None   # f: pass, pass, errored
+    lines, below = R.check_floors(round_, {"haiku": {"f": 3}})
+    assert below == [] and any("2/3 passed, 1 errored, floor 3" in line for line in lines)
+    round_["cases"][0]["arms"]["with"][1]["passed"] = False  # f: pass, fail, errored
+    assert R.check_floors(round_, {"haiku": {"f": 3}})[1] == ["f"]
+
+
+def test_the_floors_cli_exits_on_a_case_below_and_starts_with_none_recorded(tmp_path, capsys):
+    assert R.load(R.FLOORS) == {}  # PROTOCOL.md § Floors: the first real run records them
+    result, floors = tmp_path / "r.json", tmp_path / "floors.json"
+    result.write_text(json.dumps(_doc("haiku", {"f": (_FIRE, [[True], [False], [False]], None)},
+                                      ablation="none")), encoding="utf-8")
+    assert R.main(["floors", str(result)]) == 0
+    assert "no floors recorded for haiku yet" in capsys.readouterr().out
+    floors.write_text(json.dumps({"haiku": {"f": 2}}), encoding="utf-8")
+    assert R.main(["floors", str(result), "--floors", str(floors)]) == 1
+    assert "f                          1/3 passed, floor 2  BELOW" in capsys.readouterr().out
+
+
+_PAGE = """<a href="/claude-haiku-4-5-system-card">card</a>
+<code>claude-haiku-4-5-20251001</code> <code>anthropic.claude-haiku-4-5-20251001-v1:0</code>
+<code>claude-haiku-4-5@20251001</code> <code>claude-sonnet-5-5</code> <code>claude-opus-5-5</code>"""
+
+
+def test_the_model_watch_reads_haiku_and_sonnet_ids_without_their_noise():
+    from tests.eval_skill import model_watch as W
+
+    found = W.model_ids(_PAGE)
+    assert found == {"claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-5-5"}
+    assert W.new_ids(found, W.seen_ids("# note\nclaude-haiku-4-5\n\nclaude-sonnet-5-5  # x\n")) == [
+        "claude-haiku-4-5-20251001"]
+    seen = W.seen_ids(W.SEEN.read_text(encoding="utf-8"))
+    assert seen and all(W.model_ids(s) == {s} for s in seen), "the seeded list reads as IDs"
+
+
+def test_the_model_watch_fails_on_a_page_with_no_id_and_reports_new_ones(tmp_path, monkeypatch, capsys):
+    from tests.eval_skill import model_watch as W
+
+    out = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert W.main(page="<html>moved</html>") == 1  # a dead watch is red, never quiet
+    assert not out.exists()
+    assert W.main(page=_PAGE + " claude-sonnet-9") == 0
+    assert out.read_text(encoding="utf-8") == "new=claude-sonnet-9\n"
+    assert "new: claude-sonnet-9" in capsys.readouterr().out

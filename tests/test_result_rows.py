@@ -46,7 +46,9 @@ def _nac():
 
 
 def _bound_hit_paths(result) -> set[str]:
-    return {p for d in result.diagnostics if d.code == "BOUND_HIT" for p in d.where}
+    # a floor's finding is ``FLOOR_HIT`` (WP-1929), and ``at_bound`` projects both
+    return {p for d in result.diagnostics if d.code in ("BOUND_HIT", "FLOOR_HIT")
+            for p in d.where}
 
 
 @pytest.fixture(scope="module")
@@ -61,18 +63,19 @@ def test_a_free_row_is_measured_and_a_tied_row_is_not(lebail):
     """Three states, and the split is free-vs-tied, not fit-vs-no-fit.
 
     ``ParameterTable._free_idx`` is ``e.vary and e.tie is None`` while the row
-    filter is ``e.vary or e.tie is not None``, so a tied row is *in*
-    ``parameters`` and was never in the free vector the guard tested.  Its
+    filter is ``moving_paths`` (WP-1999), so a tied row whose source is free is
+    *in* ``parameters`` and was never in the free vector the guard tested.  Its
     value follows its sources and can sit on its own declared bound while every
     source is interior, so ``False`` there would be the original defect wearing
-    a different cause.  Measured on this fit: 31 rows, 13 free and 13 measured,
-    18 symmetry-tied and 18 unmeasured.
+    a different cause.  Measured on this fit: 15 rows, 13 free and 13 measured,
+    2 symmetry-tied (the cubic ``b`` and ``c``) and 2 unmeasured.  Before
+    WP-1999 the filter was "varied or tied", and 16 more tied rows were
+    reported: the coordinates of sites whose DOFs no Le Bail stage frees.
 
-    Since WP-1463 a free row on its transform's zero floor is unmeasured too,
-    since nothing could test it.  Whether this fit's ``instrument.profile.y``
-    ends there is a function of where TRF stopped on a flat direction: on
-    py3.11 Linux it did, on macOS arm64 it did not.  So the floor rows are
-    identified by value and the partition is asserted around them.
+    A free row on its floor of 0 is measured like any other (WP-1938).  From
+    WP-1463 until then it read ``None``, a softplus floor having no finite
+    limit to test against, and whether this fit's ``instrument.profile.y``
+    ended there depended on the platform.
     """
     _, ref, result = lebail
     assert result.status == "converged"
@@ -80,54 +83,49 @@ def test_a_free_row_is_measured_and_a_tied_row_is_not(lebail):
     rows = {p.path for p in result.parameters}
     tied = {r.path for r in ref.parameters() if r.tie is not None}
     free = {r.path for r in ref.parameters() if r.vary and r.tie is None}
-    # "on its floor" as ``staged.bound_untested`` reads it: within a
-    # hundredth of its own esd of zero, or within 1e-10 where it has none
-    floor = {p.path for p in result.parameters
-             if p.path in free and p.value >= 0.0
-             and (p.value <= 1e-10
-                  or (p.stderr is not None and p.value <= 0.01 * p.stderr))}
     measured = {p.path for p in result.parameters if p.at_bound is not None}
     unmeasured = {p.path for p in result.parameters if p.at_bound is None}
 
-    assert unmeasured == (tied & rows) | floor
-    assert measured == (free & rows) - floor
+    assert unmeasured == tied & rows
+    assert measured == free & rows
     # not a vacuous partition in either direction
-    assert len(tied & rows) == 18 and len(free & rows) == 13
-    assert len(floor) <= 1 and len(measured) >= 12
+    assert len(tied & rows) == 2 and len(free & rows) == 13
 
 
 def test_at_bound_names_exactly_the_paths_bound_hit_names():
     """The flag is the guard's finding list, projected — not a second opinion.
 
-    The cell edge is capped 0.0013 Å below the value the free fit wants, so the
-    trust region rides the upper bound: Rwp goes 0.1457 → 0.2194 and ``a`` lands
-    on 10.250000 exactly.  Set equality against the ``BOUND_HIT`` diagnostics is
-    the assertion; "is it really at its bound" is deliberately *not* asserted,
-    because a re-derivation here would pass against the duplicate this WP
-    removed.
+    The cell edge is capped 0.0012 Å below the value the free fit wants, so the
+    trust region rides the upper bound: Rwp goes 0.1436 → 0.2169 (measured
+    2026-11-02) and ``a`` lands on 10.250000 exactly.  Set equality against
+    the ``BOUND_HIT`` diagnostics is the assertion; "is it really at its
+    bound" is deliberately *not* asserted, because a re-derivation here would
+    pass against the duplicate this WP removed.
     """
     data, structure, instrument = _nac()
     ref = rx.Refinement(structure, instrument)
-    a = ref.structure.phases[0].cell.a
-    a.value = 10.2490
+    cell = ref.structure.phases[0].cell
+    a = cell.a
+    a.value = cell.b.value = cell.c.value = 10.2490   # I 21 3 ties b and c to a
     a.min, a.max = 10.2000, 10.2500
     result = ref.fit(data, mode="lebail", two_theta_limits=LIMITS)
 
     flagged = {p.path for p in result.parameters if p.at_bound is True}
     assert flagged == _bound_hit_paths(result) == {"phases.0.cell.a"}
-    # and the rest of the free rows are a measured False, not a default one,
-    # except a row on its transform's floor, which nothing could test
-    # (WP-1463).  Here that is ``instrument.profile.y``, at exactly 0.0.
-    assert sum(1 for p in result.parameters if p.at_bound is False) == 11
-    floor = [p for p in result.parameters if p.vary and p.at_bound is None]
-    assert [p.path for p in floor] == ["instrument.profile.y"]
-    assert 0.0 <= floor[0].value <= 1e-10  # exactly 0.0 on macOS arm64
+    # and the rest of the free rows are a measured False, not a default one.
+    # A row on its transform's floor is the exception, which nothing could
+    # test (WP-1463): ``instrument.profile.y`` was one, at exactly 0.0 on
+    # macOS arm64, until WP-1930 started it off its floor.  Now it is measured.
+    assert sum(1 for p in result.parameters if p.at_bound is False) == 12
+    assert [p.path for p in result.parameters
+            if p.vary and p.at_bound is None] == []
+    assert result.parameter("instrument.profile.y").value > 1e-10
 
     out = Path(__file__).parent / "output"
     out.mkdir(exist_ok=True)
     plot_result(result, path=str(out / "row_at_bound_capped_cell.png"))
     plot_result(result, path=str(out / "row_at_bound_capped_cell_lowangle.png"),
-                two_theta_range=(2.0, 8.0))
+                two_theta_limits=(2.0, 8.0))
 
 
 def test_a_result_built_without_a_guard_reports_none(lebail):
@@ -161,7 +159,8 @@ def test_the_bound_test_lives_in_one_place():
     # on its upper bound / free / interior / on its only bound
     found = bound_findings((lo, hi), names, np.array([1.0, 5.0, 1.5, 0.0]))
     assert [f.paths for f in found] == [("two_sided",), ("one_sided",)]
-    assert {f.code for f in found} == {"BOUND_HIT"}
+    # the one-sided row sits on a floor of 0, which is its own code (WP-1929)
+    assert [f.code for f in found] == ["BOUND_HIT", "FLOOR_HIT"]
     # an infinite bound is skipped rather than compared, so it can neither
     # raise nor answer False for every column through a NaN
     assert bound_findings((lo, hi), names,
@@ -241,3 +240,99 @@ def test_a_widely_bounded_scale_is_clean_on_a_real_fit():
     assert scale.at_bound is False
     assert 1e-6 < scale.value < 1e6, scale.value
     assert "phases.0.scale" not in _bound_hit_paths(result)
+
+
+# ----------------------------------------- the esd other programs print (B4) --
+def _without_the_factor(monkeypatch) -> None:
+    """Switch the Bérar-Lelann factor off where the covariance applies it.
+
+    ``covariance_estimates`` imports it from ``optimize.statistics`` at call
+    time, so a fit run under this reports χ²_red·(JᵀJ)⁻¹ esds, the ones
+    GSAS-II prints.  Nothing the solver steps on reads the factor, so the
+    values do not move, and each test checks that before comparing esds.
+    """
+    from rietx.optimize import statistics
+
+    monkeypatch.setattr(statistics, "berar_lelann_factor", lambda delta: 1.0)
+
+
+def _assert_uncorrected_is_the_plain_esd(result, plain) -> float:
+    """Every row's ``stderr_uncorrected`` is the esd a fit without the factor
+    reports, and one fit's rows share one factor.  Returns that factor."""
+    assert [p.path for p in plain.parameters] == [p.path for p in result.parameters]
+    assert [p.value for p in plain.parameters] == [p.value for p in result.parameters]
+    ratios = []
+    for row, bare in zip(result.parameters, plain.parameters, strict=True):
+        if row.stderr is None:
+            assert row.stderr_uncorrected is None, row.path
+            continue
+        assert row.stderr_uncorrected == pytest.approx(
+            bare.stderr, rel=1e-12, abs=0.0), row.path
+        if row.stderr_uncorrected > 0.0:
+            ratios.append(row.stderr / row.stderr_uncorrected)
+    assert ratios
+    assert max(ratios) / min(ratios) - 1.0 < 1e-12
+    return ratios[0]
+
+
+def test_the_uncorrected_esd_is_the_one_a_fit_without_the_factor_reports(
+        lebail, monkeypatch):
+    """``stderr_uncorrected`` is ``stderr`` without the Bérar-Lelann factor
+    (WP-2002, B4), checked against a fit with the factor switched off.
+
+    The factor divided out is the solve's own, measured on its last
+    residual.  ``Statistics.esd_inflation`` is re-measured at the result's
+    compile, and on this Le Bail fit the two differed by 0.75 % (measured
+    2026-10-20), so dividing by the statistic would miss the 1e-12 bar here.
+    """
+    _, _, result = lebail
+    _without_the_factor(monkeypatch)
+    data, structure, instrument = _nac()
+    plain = rx.Refinement(structure, instrument).fit(
+        data, mode="lebail", two_theta_limits=LIMITS)
+    factor = _assert_uncorrected_is_the_plain_esd(result, plain)
+    # NAC's residuals are strongly correlated: the factor is far from 1.13
+    assert factor > 2.0
+    assert factor == pytest.approx(result.statistics.esd_inflation, rel=0.02)
+
+
+def test_a_result_without_esds_has_no_uncorrected_esd(lebail):
+    """``None`` wherever ``stderr`` is: on every row of an evaluate-only
+    ``replay``, and on a hand-built row."""
+    data, ref, result = lebail
+    replayed = rx.replay(ref.history, result.node_id, data)
+    assert all(p.stderr is None and p.stderr_uncorrected is None
+               for p in replayed.parameters)
+    assert RefinedParameter(path="phases.0.scale", value=1.0,
+                            stderr=0.1).stderr_uncorrected is None
+
+
+def test_a_joint_fit_divides_by_the_factor_of_its_weighted_residual(monkeypatch):
+    """The joint writer (``MultiHistogramRefinement._parameters``), shared
+    and per-histogram rows alike.
+
+    Weighted 1:4, the joint solve's factor reads the weighted residual and
+    ``Statistics.esd_inflation`` the unweighted one: 1.173 against 1.129
+    (measured 2026-10-20), so this fixture separates the two divisors.
+    """
+    from rietx import MultiHistogramRefinement
+    from tests.test_multi_histogram import perturbed_inputs, synthesize
+
+    patterns = [
+        synthesize(0.41390, 3.0, 24.0, scale=5e-4, zero=0.006,
+                   bkg=[40.0, -6.0, 1.5], seed=1),
+        synthesize(0.71070, 6.0, 46.0, scale=9e-4, zero=-0.010,
+                   bkg=[70.0, 5.0, -2.0], seed=2),
+    ]
+
+    def joint():
+        structure, instruments = perturbed_inputs()
+        return MultiHistogramRefinement(structure, instruments).fit(
+            patterns, plan="mccusker_default", weights=[1.0, 4.0])
+
+    result = joint()
+    assert result.status == "converged"
+    assert any(p.path.startswith("hist.") and p.stderr is not None
+               for p in result.parameters)
+    _without_the_factor(monkeypatch)
+    _assert_uncorrected_is_the_plain_esd(result, joint())

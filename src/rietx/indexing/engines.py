@@ -34,13 +34,15 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from numbers import Integral
 
 import numpy as np
 
 from ..schemas.common import Diagnostic
 from ..schemas.indexing import (
     METRIC_DOF,
+    PEAK_UNDRIVEN_FLAGS,
     TRUSTED_SHIFT_SOURCES,
     CellCandidate,
     PeakList,
@@ -160,13 +162,85 @@ DEFAULT_SEARCH_LINES = 20
 #: **~12 min against ~25** (against ~6 before this WP): the rule is a correctness
 #: change that is not free, and half its price was avoidable.
 SEARCH_POOL_MULTIPLE = 2
-#: Lines a search may leave unindexed and still accept a cell.  DICVOL06's own
-#: reported gain, and the single most valuable option here: without it one
-#: impurity line prunes the true box and the engine returns nothing, confidently.
-#: **Raising it manufactures cells** — every extra tolerated line is one more
-#: coincidence a wrong metric is allowed to have, so 2 is a default and 4 is a
-#: statement about the specimen, not a knob to turn when nothing is found.
+#: Lines a search may leave unindexed and still accept a cell, on the default
+#: first pass (``SearchSpec.n_unindexed=None``) and on a list with no anchor.
+#: DICVOL06's own reported gain: without a tolerance one impurity line prunes
+#: the true box and the engine returns nothing, confidently.  **Raising the
+#: count manufactures cells** — every extra tolerated line is one more
+#: coincidence a wrong metric is allowed to have — so 2 is a default and 4 is a
+#: statement about the specimen.  When the first pass ends with no lattice two
+#: engines agree on, the run is searched again under :data:`INLIERS`.
 DEFAULT_N_UNINDEXED = 2
+#: ``SearchSpec.n_unindexed`` value that accepts by inlier count
+#: (:data:`INLIER_FRACTION`): what a default run retries under, and what a
+#: caller may declare to search that way from the start.
+INLIERS = "inliers"
+#: **The inlier rule counts inliers, it does not cap outliers** (RANSAC's
+#: acceptance, Fischler & Bolles 1981, *Commun. ACM* 24, 381,
+#: doi:10.1145/358669.358692).  Under :data:`INLIERS` a cell is accepted when it
+#: indexes at least ``max(n_dof + INLIER_DOF_MARGIN, ⌈INLIER_FRACTION · N⌉)`` of
+#: the N lines the search is driven by, *and* the :data:`ANCHOR_LINES` strongest
+#: of them; how many it leaves is an **output** (``CellCandidate.
+#: n_search_unindexed``, ``unindexed_two_theta``) under every rule.
+#:
+#: Why a fraction and not the old absolute 2: an exhaustive search over a list
+#: carrying more off-lattice lines than the cap *completes* and says "no cell".
+#: Measured on a synthetic Si pattern (λ 0.8257 Å, 12.1–60°) with twelve planted
+#: lines at 1–5 % of the strongest, 53 usable: a cubic search at a cap of 2 or 3
+#: returns no candidate within 1 % of the truth (rank 1 is a 15.6 or 7.7 Å P
+#: cell indexing 44–53 of 53); at 8 of 20 driven lines the truth is rank 1, found
+#: by two engines.  0.6 is that measurement's 12 of 20 (0.7 and 0.75 lose the
+#: truth there again, and 8 anchors put a planted line among them); Le Bail
+#: (2004, *Powder Diffr.* 19, 249)'s "under 35 % impurity lines by number the
+#: correct cell is generally first" is the published bound it sits inside.
+#:
+#: **Why a retry and not the default for every run**: it changes the pool the
+#: panel's Borda count ranks, and that ranking is not independent of the pool.
+#: On SRM 660c LaB6 as picked (four systems), the inlier rule's anchors take
+#: the merged pool from 171 lattices to 129 and the certified cubic cell from
+#: rank 1 to rank 3, behind a 0.13 %-distorted tetragonal description and its
+#: isospectral half cell, although it beats both on five of the seven members.
+#: A run whose first pass found a lattice two engines agree on is therefore
+#: left exactly as it was.
+INLIER_FRACTION = 0.6
+#: Fraction of the strongest usable line's intensity below which a line is set
+#: aside for the **weak-line retry** (WP-2078; ruled by the maintainer
+#: 2026-11-13 as a retry, never a floor applied before every search).  When the
+#: full list, inlier retry included, ends with no lattice two engines agree on,
+#: the search runs once more on the lines at or above this fraction and is
+#: scored on those lines alone.  The value is the round robin's: Bergmann, Le
+#: Bail, Shirley & Zlokazov (2004, *Z. Kristallogr.* 219, 783) gave every
+#: program the raw list and the I ≥ 5 % Imax list, and treated removing weak
+#: peaks as a second attempt after the raw list failed.  Measured on the
+#: molybdenum fixture with a trace of its oxide (``tests/_synthetic_weak_lines``,
+#: 38 usable lines, 29 the oxide's): the truth is absent from the full list's
+#: ranking and first at 0.5, 1, 2 and 5 %.  On the 23 runs of WP-2078's 19
+#: lists the trigger fires on no run whose truth ranked first.  A position-only
+#: list (one intensity everywhere) loses no line, so it is never retried.
+WEAK_LINE_RETRY_FLOOR = 0.05
+#: Inliers beyond the metric's own degrees of freedom: a cell with n_dof free
+#: A..F parameters fits any n_dof lines exactly, so the count only means
+#: something past them, and four spare lines is the minimal-subset-plus-
+#: verification margin RANSAC's acceptance needs.  Binds only on short lists
+#: (N < 17 for triclinic); at N = 20 the fraction decides for every system.
+INLIER_DOF_MARGIN = 4
+#: Strongest driven lines every accepted cell must index.  **What stops a
+#: fraction from manufacturing cells**: an oversized cell explains impurity lines
+#: by having a reflection everywhere, but a cell that misses one of the
+#: pattern's strongest lines is not the pattern's cell whatever it covers
+#: elsewhere.  Ties in intensity fall back to Q order, the rule
+#: :func:`search_line_order` follows; a list whose driven lines all carry one
+#: intensity (a position-only list) has no anchor, and therefore keeps the
+#: absolute :data:`DEFAULT_N_UNINDEXED` (:meth:`SearchSpec.miss_budget`).  The
+#: anchor is also a sound prune for the exhaustive engine — a box none of whose
+#: reflections can reach an anchor line has no sub-box that can.
+ANCHOR_LINES = 5
+#: Fewest lines a search is driven by before a line carrying one of
+#: :data:`~rietx.schemas.indexing.PEAK_UNDRIVEN_FLAGS` is taken back, strongest
+#: first (:func:`search_line_order`): six is the triclinic metric's parameter
+#: count, so a shorter driven set cannot determine every lattice a search may be
+#: asked for.  A floor, not an optimum; below it a flagged line is still a line.
+DRIVEN_MIN_LINES = 6
 #: Systematic 2θ allowance (degrees) added in quadrature to every line's fitted σ
 #: when **no shift has been measured** — which is the normal state at index time,
 #: because a shift is only identifiable against a reference and there is no cell
@@ -205,6 +279,33 @@ DEFAULT_N_UNINDEXED = 2
 #: them.  Every result records which allowance it used and says so with
 #: ``INDEX_SHIFT_ALLOWANCE``.
 DEFAULT_UNKNOWN_SHIFT_DEG = 0.05
+#: **When the pair screen declines on a picked list, the allowance is the list's
+#: own resolution, capped at** :data:`DEFAULT_UNKNOWN_SHIFT_DEG` (indexing C6).
+#: The lower quartile of the usable lines' fitted FWHM, times this multiple: the
+#: lower quartile because the picker's unresolved and junk components are the
+#: *broad* ones, and a systematic is bounded by the narrowest lines the
+#: instrument draws, not by them.  The cap keeps every lab pattern where it was
+#: (FWHM ≥ 0.05°) and stays below the windows measured to manufacture cells
+#: (SRM 660c returns a cell 293 000 ppm off at ``high`` at 0.060°; corundum
+#: loses its lattice at 0.0767°); the change acts on high-resolution data, where
+#: a 0.05° allowance is two to six FWHM.
+#:
+#: Measured on the synthetic Si twin of F2's T5 arms (λ 0.8257 Å, FWHM 0.021°,
+#: the pair screen declining on every arm: two agreeing pairs of the three Dong
+#: (1999) needs), with the inlier acceptance in place: at 1 FWHM the truth is
+#: rank 1, found by all three engines, with no shift, a +0.03° zero, a 100 µm
+#: displacement (−0.052° at low angle) and both; the 0.05° allowance's −228 ppm
+#: bias on the unshifted truth falls to −7 ppm, and the √2·a₀ cI cell it graded
+#: ``medium`` drops out of ``medium``.  At 0.5 FWHM the displaced truth keeps
+#: one finder of three.  **It needs the inlier rule**: under the absolute count of
+#: two the same 1-FWHM window refuses the unshifted truth, because the 0.05°
+#: window had been absorbing the picker's over-resolved side components into
+#: true lines.  Not a measurement of the shift — the shift is still unmeasured,
+#: so ``INDEX_SHIFT_ALLOWANCE`` still fires and still caps the grade.
+WIDTH_ALLOWANCE_FWHM = 1.0
+#: The quantile of the usable lines' FWHM that :data:`WIDTH_ALLOWANCE_FWHM`
+#: multiplies (the lower quartile, see there).
+WIDTH_ALLOWANCE_QUANTILE = 0.25
 #: Wall-clock seconds a single system may consume before the engine gives up on
 #: it and reports ``search_complete[system] = False``.
 DEFAULT_BUDGET_SECONDS = 30.0
@@ -277,7 +378,11 @@ class SearchSpec:
     max_d_axis: float = DEFAULT_MAX_D_AXIS
     min_volume: float = DEFAULT_MIN_VOLUME
     max_volume: float | dict[str, float] | None = None
-    n_unindexed: int = DEFAULT_N_UNINDEXED
+    #: ``None`` (the default): :data:`DEFAULT_N_UNINDEXED` driven lines may go
+    #: unindexed, and a run that ends with no lattice two engines agree on is
+    #: searched again under :data:`INLIERS`; ``"inliers"``: the inlier rule
+    #: from the start; an int: that absolute count, the pre-1.9 rule
+    n_unindexed: int | str | None = None
     n_search_lines: int = DEFAULT_SEARCH_LINES
     k_sigma: float = MATCH_SIGMA
     #: systematic 2θ **allowance** the matching window must span (°), the
@@ -297,8 +402,10 @@ class SearchSpec:
     #: ceiling in when this is ``None`` (``preset="full"`` declines one).
     #: ``budget_seconds`` is **per (engine × system)** — an unbounded run is
     #: 3 × 7 × 30 s of search before the probe and the validation fits, and
-    #: nothing used to state that.  This is the bound a caller actually means:
-    #: ``index_pattern`` wraps it in a :class:`Deadline` that every existing
+    #: nothing used to state that.  Under this ceiling a unit runs at most
+    #: :func:`unit_share_seconds`, the search's time over the engines (#1374).
+    #: This is the bound a caller actually means: ``index_pattern`` wraps it in
+    #: a :class:`Deadline` that every existing
     #: cooperative check reads, the run returns a complete
     #: :class:`~rietx.schemas.indexing.IndexingResult` over whatever was
     #: reached, and ``INDEX_BUDGET_EXHAUSTED`` names what was not.
@@ -318,43 +425,60 @@ class SearchSpec:
     prior_cells: tuple[tuple[float, float, float, float, float, float], ...] = ()
     prior_spacegroups: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        n = self.n_unindexed
+        if isinstance(n, str) and n != INLIERS:
+            raise ValueError(f"n_unindexed={n!r}: an int, {INLIERS!r} or None")
+        if isinstance(n, int) and not isinstance(n, bool) and n < 0:
+            raise ValueError(f"n_unindexed={n} is negative")
+
     @classmethod
     def from_formula(cls, formula: str, *,
                      z: int | tuple[int, int] | None = None,
                      temperature: float = 298.0, **fields) -> SearchSpec:
-        """A spec whose volume window comes from the chemical formula (WP-1510).
+        """A spec whose volume ceiling comes from the chemical formula
+        (WP-1510; a ceiling only since WP-2030).
 
         One formula unit's volume is Hofmann's (2002) sum of average atomic
         volumes at ``temperature`` in K
         (:func:`~rietx.crystallography.atomic_volume.formula_unit_volume`).
-        The window holds ``z`` formula units, widened to the ratio bounds
-        :data:`~rietx.crystallography.atomic_volume.VOLUME_RATIO_BOUNDS`
-        (V_obs/V_est from 0.8 to 1.25).  Hofmann found 1746 of 182 239
-        structures beyond them.  The window takes that wide bound rather than
-        the 4 % scatter of one crystal, because a window that excludes the true
-        cell makes the search return a wrong answer.
+        ``max_volume`` is ``z`` formula units times the upper ratio bound,
+        1.25 (:data:`~rietx.crystallography.atomic_volume.VOLUME_RATIO_BOUNDS`).
+        Hofmann's 0.8-1.25 band is where he starts calling a structure
+        unusual, not an error bound he measured: about 1 % of his 182 239 CSD
+        structures lie past 25 % either way (1746), and the typical scatter is
+        about 4 % (Fig. 1).  The window has no floor, for any formula.  An
+        ionic or mainly inorganic cell comes out smaller than the estimate
+        (his § 3 (iii)): every inorganic cell measured lies at 0.38-0.87 of it,
+        and nine of the 16 below 0.57, so a floor would exclude the truth.  A
+        ceiling only tolerates that direction.  What it does not hold is a
+        cell larger than its formula: a framework whose formula leaves out
+        what fills its pores (HKUST-1 reads 2.28).
 
         ``z`` counts formula units in the conventional cell: an integer, a
-        ``(min, max)`` pair, or ``None``.  ``None`` sets only the floor of one
-        formula unit and leaves ``max_volume`` to the data-quality envelope,
-        because a formula says nothing about how many units the cell holds.
-        The floor never drops below :data:`DEFAULT_MIN_VOLUME`: both are lower
-        bounds, so the larger binds.  Every other field passes through
-        ``fields``.
+        ``(min, max)`` pair, or ``None``.  Only the largest ``z`` sets the
+        ceiling: **a pair's minimum is checked and then ignored**, so
+        ``z=(4, 8)`` and ``z=(1, 8)`` give the same spec, and nothing here
+        raises a floor from it (1.10.0's window did).  **With ``z=None`` the
+        window narrows nothing:** ``min_volume`` stays
+        :data:`DEFAULT_MIN_VOLUME` and ``max_volume`` is left to the
+        data-quality envelope, because a formula says nothing about how many
+        units the cell holds.  Every other field passes through ``fields``,
+        ``min_volume`` included, for a caller who declares a floor of their own.
 
         Narrowing the search is the caller's own act, so ``index_pattern``
         never builds this window from its ``formula=`` argument, which only
-        reports (``INDEX_Z_NOT_INTEGER``).
+        records the formula units each cell holds
+        (:attr:`~rietx.schemas.indexing.CellCandidate.formula_units`).
         """
         from ..crystallography.atomic_volume import (
             VOLUME_RATIO_BOUNDS,
             formula_unit_volume,
         )
 
-        clash = sorted({"min_volume", "max_volume"} & fields.keys())
-        if clash:
-            raise ValueError(f"from_formula sets {' and '.join(clash)} from the "
-                             "formula; build SearchSpec directly to declare it")
+        if "max_volume" in fields:
+            raise ValueError("from_formula sets max_volume from the formula; "
+                             "build SearchSpec directly to declare it")
         if z is None:
             z_min, z_max = 1, None
         elif isinstance(z, (tuple, list)):
@@ -367,15 +491,17 @@ class SearchSpec:
             raise ValueError(f"z must be a whole number of formula units, at "
                              f"least 1, with min <= max; got {z!r}")
         v_fu, _ = formula_unit_volume(formula, temperature)
-        low, high = VOLUME_RATIO_BOUNDS
-        v_min = max(DEFAULT_MIN_VOLUME, z_min * v_fu * low)
-        v_max = None if z_max is None else z_max * v_fu * high
-        if v_max is not None and v_max < v_min:
-            # the floor binds above the formula's ceiling: an empty window
-            # would search nothing and report silence
+        v_max = None if z_max is None else z_max * v_fu * VOLUME_RATIO_BOUNDS[1]
+        floor = fields.get("min_volume", DEFAULT_MIN_VOLUME)
+        if floor is None:
+            raise ValueError("min_volume must be a number of Å³, not None; "
+                             "leave it out for the default floor")
+        if v_max is not None and v_max < floor:
+            # the floor binds above the formula's ceiling: an empty window would
+            # search nothing and report silence
             raise ValueError(f"{formula!r} with z={z!r} allows at most "
-                             f"{v_max:.1f} Å³, below the {v_min:g} Å³ floor")
-        return cls(min_volume=v_min, max_volume=v_max, **fields)
+                             f"{v_max:.1f} Å³, below the {floor:g} Å³ floor")
+        return cls(max_volume=v_max, **fields)
 
     def engine_pool(self) -> int:
         """Candidates one (engine × system) unit hands to the merge.
@@ -391,6 +517,48 @@ class SearchSpec:
         if self.centrings is not None and system in self.centrings:
             return self.centrings[system]
         return CENTRINGS.get(system, ("P",))
+
+    @property
+    def inliers(self) -> bool:
+        """Is this search accepting by inlier count (:data:`INLIERS`)?"""
+        return self.n_unindexed == INLIERS
+
+    def miss_budget(self, n_search: int, system: str | None = None, *,
+                    anchored: bool = True) -> int:
+        """Driven lines a cell may leave unindexed — the one authority.
+
+        A declared int verbatim; :data:`DEFAULT_N_UNINDEXED` for the default
+        (``None``) and for a list with no anchor (``anchored=False``: its driven
+        lines carry one intensity, see :func:`search_anchors`); else, under
+        :data:`INLIERS`, what the inlier rule leaves: N minus
+        ``max(n_dof + INLIER_DOF_MARGIN, ⌈INLIER_FRACTION·N⌉)``, never below
+        zero.  ``system=None`` drops the n_dof term, which is the
+        figure the FoM panel trims by (:func:`~rietx.indexing.fom.trimmed_mean`:
+        a score must tolerate what the search tolerated, and the panel ranks
+        candidates of every system against one another, so it takes the
+        system-free count — equal to every system's at N ≥ 17).
+
+        **No anchor, no fraction**, and both halves were measured on
+        position-only lists, where every intensity is 1: a tetragonal list
+        cropped below its long axis's lines gained a 20 × 2.7 Å cell the old
+        rule refused (``test_a_dominant_row_is_raised_from_the_engines_own_
+        experience``), and the exhaustive monoclinic search lost its pruning —
+        ~85 s to past its 900 s budget.  The anchor is what makes the fraction
+        safe, so a list that cannot have one keeps the absolute count.
+        """
+        if self.n_unindexed is None or not self.inliers:
+            return (DEFAULT_N_UNINDEXED if self.n_unindexed is None
+                    else int(self.n_unindexed))
+        if not anchored:
+            return DEFAULT_N_UNINDEXED
+        n = max(int(n_search), 0)
+        need = math.ceil(INLIER_FRACTION * n - 1e-9)
+        if system is not None:
+            need = max(need, METRIC_DOF.get(system, 6) + INLIER_DOF_MARGIN)
+        # never below the count a default run tolerates: on a short list the
+        # DOF term alone sets a budget of 0 or 1 (triclinic N = 10, monoclinic
+        # N = 9), stricter than the rule the retry stands in for (#951)
+        return max(n - min(need, n), DEFAULT_N_UNINDEXED)
 
     def volume_limit(self, system: str, fallback: float) -> float:
         if self.max_volume is None:
@@ -682,7 +850,8 @@ def provisional_payload(cands: Sequence[EngineCandidate]) -> list[dict]:
     the WP-1043 evidence shape.
     """
     top = sorted(cands, key=lambda c: (-c.n_indexed, c.volume))
-    return [{"cell": [round(float(v), 6) for v in c.cell],
+    return [{"cell": [round(float(v), 6) for v in
+                      conventional_fit(c.fit, c.system, c.centring)[0].cell],
              "system": c.system, "centring": c.centring,
              "n_indexed": int(c.n_indexed),
              "volume": round(float(c.volume), 2), "provisional": True}
@@ -1019,31 +1188,77 @@ def search_line_order(peaks: PeakList, spec: SearchSpec) -> np.ndarray:
     existed.  An assumed intensity may no more reorder a search than an assumed σ
     may refuse one.
 
+    **A line flagged** :data:`~rietx.schemas.indexing.PEAK_UNDRIVEN_FLAGS`
+    **is scored and never driven** (#934 (c)): it stays in ``usable()``, so the
+    panel still counts it and a cell may still explain it, but it is drawn into
+    neither the pool nor the N, because an accepted cell must index the driven
+    lines and a noise line there charges the truth for missing it.  Measured on
+    #916's flat synthetic silicon (11 lines, 6-7 ``weak_line`` components) the
+    driven set falls from 17-18 to 11: a cubic search with a declared count of
+    2 goes from no cell to the truth first, and an all-systems search from the
+    truth sixth, or absent, to fourth or fifth.  Below :data:`DRIVEN_MIN_LINES` unflagged lines the
+    strongest flagged ones come back, so a list of weak lines still searches.
+
     **Do not propagate this rule into** ``fom.py``.  M₂₀'s "first twenty" is de
     Wolff's *definition* — the figure is N_poss counted up to the twentieth
     observed line in Q order — so re-ranking there would not tune a figure of
     merit, it would compute a different one under the same name.
     """
     q = peaks.q()
-    n = min(spec.n_search_lines, len(q))
-    pool = np.argsort(q)[:min(SEARCH_POOL_MULTIPLE * n, len(q))]
-    order = pool[np.lexsort((q[pool], -peaks.intensity()[pool]))[:n]]
+    inten = peaks.intensity()
+    eligible = np.flatnonzero([not set(p.flags) & PEAK_UNDRIVEN_FLAGS
+                               for p in peaks.usable()]).astype(np.int64)
+    floor = min(DRIVEN_MIN_LINES, len(q))
+    if len(eligible) < floor:
+        # too few lines left to determine a metric: the strongest flagged lines
+        # come back, in the order the ranking below would take them
+        rest = np.setdiff1d(np.arange(len(q)), eligible)
+        rest = rest[np.lexsort((q[rest], -inten[rest]))][:floor - len(eligible)]
+        eligible = np.sort(np.concatenate([eligible, rest]))
+    n = min(spec.n_search_lines, len(eligible))
+    pool = eligible[np.argsort(q[eligible], kind="stable")][
+        :min(SEARCH_POOL_MULTIPLE * n, len(eligible))]
+    order = pool[np.lexsort((q[pool], -inten[pool]))[:n]]
     return order[np.argsort(q[order])]
 
 
-def effective_shift_allowance(spec: SearchSpec,
-                              quality=None) -> tuple[float, bool]:
+def width_allowance(peaks: PeakList | None) -> float | None:
+    """The allowance a picked list's own widths support, or ``None``.
+
+    :data:`WIDTH_ALLOWANCE_FWHM` × the :data:`WIDTH_ALLOWANCE_QUANTILE` of the
+    usable lines' fitted FWHM, capped at :data:`DEFAULT_UNKNOWN_SHIFT_DEG`.
+    ``None`` for a list whose widths were never measured — a
+    :meth:`PeakList.from_positions` list carries one assumed FWHM, and an assumed
+    width may no more size a window than an assumed σ may refuse a cell.
+    """
+    if peaks is None or getattr(peaks, "source", None) == "positions":
+        return None
+    fwhm = np.array([p.fwhm for p in peaks.usable()], dtype=np.float64)
+    fwhm = fwhm[np.isfinite(fwhm) & (fwhm > 0.0)]
+    if not len(fwhm):
+        return None
+    width = WIDTH_ALLOWANCE_FWHM * float(np.quantile(fwhm,
+                                                     WIDTH_ALLOWANCE_QUANTILE))
+    return min(width, DEFAULT_UNKNOWN_SHIFT_DEG)
+
+
+def effective_shift_allowance(spec: SearchSpec, quality=None,
+                              peaks: PeakList | None = None,
+                              ) -> tuple[float, bool]:
     """The systematic allowance to use, and whether it was **assumed**.
 
-    Three cases, in priority order: the caller declared one; the data-quality
+    Four cases, in priority order: the caller declared one; the data-quality
     report measured one, by either of the two roads
     :data:`~rietx.schemas.indexing.TRUSTED_SHIFT_SOURCES` names — against
     supplied references (``"measured"``), or from harmonic reflection pairs with
     no reference at all (``"reflection_pairs"``, WP-1038, which is what made this
-    branch reachable on real data); or neither, in which case
-    :data:`DEFAULT_UNKNOWN_SHIFT_DEG` is assumed and the second return value says
-    so.  An assumed precision must never be reported as a measured one — the same
-    rule ``PeakList.from_positions`` follows.
+    branch reachable on real data); the picked list's own resolution
+    (:func:`width_allowance`, indexing C6) when ``peaks`` carry measured widths;
+    or none of these, in which case :data:`DEFAULT_UNKNOWN_SHIFT_DEG` is assumed.
+    The second return value is True for the last two: a window sized from the
+    widths is still not a measured *shift*, and an assumed precision must never
+    be reported as a measured one — the same rule ``PeakList.from_positions``
+    follows.
 
     **What it reads from the screen is ``allowance_deg``, not ``sigma_sys_deg``,
     and that was a bug for as long as this branch was unreachable.**  ``sigma_sys``
@@ -1063,6 +1278,9 @@ def effective_shift_allowance(spec: SearchSpec,
             and quality.shift.source in TRUSTED_SHIFT_SOURCES
             and quality.shift.allowance_deg > 0.0):
         return float(quality.shift.allowance_deg), False
+    width = width_allowance(peaks)
+    if width is not None:
+        return width, True
     return DEFAULT_UNKNOWN_SHIFT_DEG, True
 
 
@@ -1101,21 +1319,100 @@ def search_volume_ceiling(spec: SearchSpec, quality, system: str) -> float:
 def shift_allowance_diagnostic(allowance_deg: float) -> Diagnostic:
     """``INDEX_SHIFT_ALLOWANCE`` — the search widened its own tolerance, and by how
     much.  Reported because it is the difference between a cell and no cell, and
-    because it biases the cell it finds."""
+    because it biases the cell it finds.  An allowance below
+    :data:`DEFAULT_UNKNOWN_SHIFT_DEG` came from the list's widths
+    (:func:`width_allowance`), and the message says so."""
+    sized = ("the narrowest picked widths (lower-quartile FWHM)"
+             if allowance_deg < DEFAULT_UNKNOWN_SHIFT_DEG
+             else "an assumed bound")
     return Diagnostic(
         level="info", code="INDEX_SHIFT_ALLOWANCE",
-        message=(f"no systematic 2θ shift has been measured, so {allowance_deg:.3f}° "
-                 "was added in quadrature to every line's fitted σ.  Measured on "
-                 "a certified pattern, the fitted σ alone is ~11× too tight: the "
-                 "true cell indexed no lines at all and the search returned "
-                 "nothing"),
+        message=(f"No systematic 2θ shift was measured, so {allowance_deg:.3f}° "
+                 f"from {sized} was added in quadrature to every line's "
+                 "fitted σ."),
         where=[f"σ_sys = {allowance_deg:.3f}° 2θ (assumed)"],
-        suggestion=("the cell a widened search finds absorbs the shift, so refine "
-                    "the winner with a shift template "
-                    "(refine_candidate(..., shift_template=...), or pass "
-                    "shift_template in the SearchSpec) and quote *that* cell; "
-                    "supply reference positions to assess_peak_list if you have "
-                    "an internal standard"))
+        suggestion=("Refine the winning cell with a shift template "
+                    "(refine_candidate(..., shift_template=...), or "
+                    "shift_template in the SearchSpec) and quote that cell. "
+                    "Pass reference positions to assess_peak_list if you have "
+                    "an internal standard."))
+
+
+def inlier_retry_diagnostic(n_first: int) -> Diagnostic:
+    """``INDEX_INLIER_RETRY`` — the default run found no lattice two engines
+    agree on under the absolute count, and searched again under :data:`INLIERS`.
+    Reported because the answer then rests on the second rule, and because
+    each candidate's ``n_search_unindexed`` is the number to read."""
+    return Diagnostic(
+        level="info", code="INDEX_INLIER_RETRY",
+        message=(f"no lattice two engines agree on came back while a cell could "
+                 f"leave at most {DEFAULT_N_UNINDEXED} search lines unindexed "
+                 f"({n_first} candidate(s) from single engines), so the search "
+                 f"ran again accepting a cell that indexes at least "
+                 f"{INLIER_FRACTION:.0%} of the search lines and the "
+                 f"{ANCHOR_LINES} strongest — the reading of a list carrying "
+                 "foreign lines: an impurity, a container halo, unresolved "
+                 "shoulders"),
+        where=[f"n_unindexed = {INLIERS!r} (retry)"],
+        suggestion=("read each candidate's n_search_unindexed and "
+                    "unindexed_two_theta: a cell that leaves the weak lines is "
+                    "the phase and the residue is a second phase or the "
+                    "picker's junk; declare n_unindexed='inliers' to search "
+                    "this way from the start, or an int to forbid the retry"))
+
+
+def weak_line_floor(peaks: PeakList,
+                    fraction: float = WEAK_LINE_RETRY_FLOOR) -> PeakList:
+    """``peaks`` without its usable lines under ``fraction`` of the strongest
+    usable line's intensity: the list the weak-line retry searches
+    (:data:`WEAK_LINE_RETRY_FLOOR`).  Lines already flagged unusable stay, as
+    they do on every list, so the quality report still counts them, and so do
+    the list's own records (``instrument_undeclared``, ``diagnostics``).  On a
+    position-only list, where every line carries one intensity, it removes
+    nothing."""
+    usable = peaks.usable()
+    if not usable:
+        return peaks
+    top = max(p.intensity for p in usable)
+    keep = [p for p in peaks.peaks
+            if not p.usable or p.intensity >= fraction * top]
+    return peaks.model_copy(update={"peaks": keep})
+
+
+def weak_line_retry_diagnostic(set_aside: Sequence[float], n_kept: int,
+                               adopted: bool, *, stopped: bool = False) -> Diagnostic:
+    """``INDEX_WEAK_LINE_RETRY`` — the full list gave no lattice two engines
+    agree on, so the lines under :data:`WEAK_LINE_RETRY_FLOOR` of the strongest
+    were set aside and the search ran again (WP-2078).  ``adopted`` says whether
+    the ranked list is that second search's, scored on the kept lines only, or
+    still the full list's because the second search found no agreement either."""
+    tt = sorted(float(t) for t in set_aside)
+    shown = ", ".join(f"{t:.3f}" for t in tt[:12]) + (
+        f" and {len(tt) - 12} more" if len(tt) > 12 else "")
+    head = (f"no lattice two engines agree on came back from the full list, so "
+            f"its {len(tt)} line(s) under {WEAK_LINE_RETRY_FLOOR * 100:g} % of the "
+            f"strongest were set aside and the search ran again on the "
+            f"{n_kept} kept")
+    if adopted:
+        message = (head + "; the candidates are that search's, ranked and "
+                   "scored on the kept lines only, and the set-aside lines at "
+                   f"2θ {shown} are not part of any candidate's count")
+        suggestion = ("check the set-aside lines against the leading "
+                      "candidate's predicted positions: lines it does not "
+                      "predict are a second phase or the picker's artefacts, "
+                      "and a supercell would predict some of them; declare "
+                      "n_unindexed to forbid the retry")
+    else:
+        why = ("which was stopped before it found agreement" if stopped
+               else "which found no agreement either")
+        message = (head + f", {why}, so the candidates are the full list's "
+                   f"(set-aside 2θ {shown})")
+        suggestion = ("the list may hold more than one phase in comparable "
+                      "amounts, or too few of one phase's lines; declare "
+                      "n_unindexed to forbid the retry")
+    return Diagnostic(level="info", code="INDEX_WEAK_LINE_RETRY", message=message,
+                      where=[f"I < {WEAK_LINE_RETRY_FLOOR:g} × I_max (retry)"],
+                      suggestion=suggestion)
 
 
 def shift_from_pairs_diagnostic(shift) -> Diagnostic:
@@ -1129,24 +1426,20 @@ def shift_from_pairs_diagnostic(shift) -> Diagnostic:
     which is why they are separate codes rather than one code with a flag.
     """
     p = shift.pairs
-    named = ("; the cause is not named: "
-             + ("no template was refuted" if not p.refuted_templates
+    named = (" The cause is not named: "
+             + ("no template was refuted." if not p.refuted_templates
                 else f"{', '.join(p.refuted_templates)} refuted, "
-                     "the rest indistinguishable over this range"))
+                     "the rest indistinguishable over this range."))
     return Diagnostic(
         level="info", code="INDEX_SHIFT_FROM_PAIRS",
-        message=(f"a systematic shift of {shift.allowance_deg:.4f}° 2θ was "
+        message=(f"A systematic shift of {shift.allowance_deg:.4f}° 2θ was "
                  f"measured from {p.n_clustered} harmonic reflection pairs "
                  f"agreeing to {p.scatter_deg:.4f}° (of {p.n_pairs} admitted, "
                  f"z = {p.z:.1f} against {p.null_replicates} structureless "
-                 f"replicates, p = {p.p_value:.3f}) — no reference positions "
-                 "were needed" + named),
+                 f"replicates, p = {p.p_value:.3f})." + named),
         where=[f"allowance = {shift.allowance_deg:.4f}° 2θ (measured)",
                f"best template = {shift.best}"],
-        suggestion=("this is the window the search used; if the cause matters, "
-                    "extending the 2θ range is what separates a zero-point error "
-                    "from a specimen displacement — they are collinear over a "
-                    "short range and no amount of counting can attribute them"))
+        suggestion="Extend the 2θ range if the cause matters.")
 
 
 def refine_with_shift(fit, spec: SearchSpec, system: str, q_all: np.ndarray,
@@ -1203,8 +1496,43 @@ def refine_with_shift(fit, spec: SearchSpec, system: str, q_all: np.ndarray,
     return shifted
 
 
+def search_anchors(peaks: PeakList, search: np.ndarray,
+                   spec: SearchSpec) -> np.ndarray:
+    """The driven lines every accepted cell must index (:data:`ANCHOR_LINES`).
+
+    The strongest of ``search``, ties broken by Q exactly as
+    :func:`search_line_order` breaks them; empty unless the search accepts
+    under :data:`INLIERS` — an absolute count has no anchor.
+
+    **Empty too when the driven lines carry one intensity**, which is what a
+    position-only list (:meth:`PeakList.from_positions`) has: "strongest" is
+    then not a measurement, and anchoring the lowest-Q lines in its place would
+    let an assumed intensity refuse a cell — measured, a tetragonal list with
+    one mid-gap impurity at 13.96° lost its truth that way.  Such a list is
+    accepted on the inlier count alone.
+    """
+    if not spec.inliers or not len(search):
+        return np.zeros(0, dtype=np.int64)
+    q = peaks.q()[search]
+    inten = peaks.intensity()[search]
+    if not len(inten) or float(np.ptp(inten)) == 0.0:
+        return np.zeros(0, dtype=np.int64)
+    k = min(ANCHOR_LINES, len(search))
+    return np.sort(np.asarray(search)[np.lexsort((q, -inten))[:k]])
+
+
+def search_acceptance(peaks: PeakList, search: np.ndarray, spec: SearchSpec,
+                      system: str | None = None) -> tuple[int, np.ndarray]:
+    """``(miss budget, anchor lines)`` for one search — what every engine's
+    acceptance and the panel's trim read, so the four cannot disagree."""
+    anchors = search_anchors(peaks, search, spec)
+    return (spec.miss_budget(len(search), system, anchored=bool(len(anchors))),
+            anchors)
+
+
 def indexes_the_search_lines(line_index: np.ndarray, search: np.ndarray,
-                             n_unindexed: int) -> bool:
+                             n_unindexed: int,
+                             anchors: np.ndarray | None = None) -> bool:
     """Did this candidate index the lines the search was **driven by**?
 
     The acceptance bar has to be "all but ``n_unindexed`` of the *search* lines",
@@ -1214,9 +1542,16 @@ def indexes_the_search_lines(line_index: np.ndarray, search: np.ndarray,
     a 4-parameter metric indexes 18 of 75 lines by coincidence without difficulty.
     The first reading is also the honest one — those are the lines whose failure
     the tolerated-unindexed count was chosen against.
+
+    ``n_unindexed`` is :meth:`SearchSpec.miss_budget` — the inlier rule's
+    leftover by default, a declared count otherwise — and ``anchors``
+    (:func:`search_anchors`) must all be among the indexed lines.
     """
     if not len(search):
         return True
+    if anchors is not None and len(anchors) and not bool(
+            np.all(np.isin(anchors, line_index))):
+        return False
     hit = int(np.count_nonzero(np.isin(search, line_index)))
     return hit >= len(search) - n_unindexed
 
@@ -1231,6 +1566,29 @@ def match_window(peaks: PeakList, spec=None, quality=None) -> np.ndarray:
     ``fom.fom_panel`` states for ``q_match``, now stated once here so
     :mod:`~rietx.indexing.consensus` and :mod:`rietx.viz.indexing` cannot
     derive it two ways.
+    """
+    from .qspace import sigma_effective
+
+    allowance, _assumed = effective_shift_allowance(spec or SearchSpec(),
+                                                    quality, peaks)
+    return sigma_effective(peaks.q_esd(), peaks.two_theta(), peaks.wavelength,
+                           allowance)
+
+
+def absence_window(peaks: PeakList, spec=None, quality=None) -> np.ndarray:
+    """The σ(Q) a test of **absence** reads: :func:`match_window` without the
+    widths' window (:func:`width_allowance`).
+
+    A declared or measured allowance is used as the search used it; with
+    neither, the assumed :data:`DEFAULT_UNKNOWN_SHIFT_DEG`.  The widths size
+    what a search may *accept*, where a narrow window is the conservative
+    side.  A test that demotes a cell because its lines are missing
+    (``consensus.supercell_checks``) gains power as the window narrows: its
+    chance rate p₀ falls, so fewer unseen extras reach a refutation.  The
+    shift is still unmeasured, so that power is not the data's.  Measured
+    (#951 baseline): a picked synchrotron list at 0.010° FWHM put p₀ at 0.034
+    against 0.166, and "0 of 2 extras seen" refuted a true superstructure
+    whose two extras a weak-line filter had removed.
     """
     from .qspace import sigma_effective
 
@@ -1273,10 +1631,19 @@ def scored_positions(peaks: PeakList, fit) -> tuple[np.ndarray, np.ndarray]:
     return q_of_two_theta(corrected, peaks.wavelength), corrected
 
 
+def _panel_trim(n_unindexed) -> int:
+    """The FoM panel's trim from a declared ``n_unindexed``: the int, or 0 for
+    ``None`` and :data:`INLIERS` (a caller handing ``spec.n_unindexed`` straight
+    through hands those; the trim is then the panel's own business).  Any
+    integer type counts, a numpy one included."""
+    return int(n_unindexed) if isinstance(n_unindexed, Integral) else 0
+
+
 def to_cell_candidate(cand: EngineCandidate, peaks: PeakList, *,
                       k_sigma: float = MATCH_SIGMA, n_unindexed: int = 0,
                       diagnostics: Sequence[Diagnostic] = (),
                       q_match: np.ndarray | None = None,
+                      search: np.ndarray | None = None,
                       ) -> CellCandidate:
     """Score a candidate with the whole FoM panel and pack it for reporting.
 
@@ -1285,8 +1652,14 @@ def to_cell_candidate(cand: EngineCandidate, peaks: PeakList, *,
     above the truth (``fom.py``'s module docstring).  This function is where an
     engine's internal answer becomes a comparable one, so it is also where the
     reflection ceiling is checked one last time: ``fom_panel`` enumerates.
+
+    ``search`` is the driven set (:func:`search_line_order`); given it and the
+    engine's assignment, the candidate carries what the inlier rule leaves —
+    ``n_search_unindexed`` and the residue ``unindexed_two_theta``.
     """
-    fit = cand.fit
+    n_unindexed = _panel_trim(n_unindexed)
+    engine_fit = cand.fit
+    fit, change = conventional_fit(engine_fit, cand.system, cand.centring)
     tt_esd = peaks.two_theta_esd()
     q_esd = peaks.q_esd()
     q, tt = scored_positions(peaks, fit)
@@ -1296,9 +1669,17 @@ def to_cell_candidate(cand: EngineCandidate, peaks: PeakList, *,
     if not panel and reflection_ceiling_ok(fit.cell, peaks.wavelength, tt_max):
         panel = fom_panel(q, q_esd, inten, tt, tt_esd, fit.cell, cand.system,
                           cand.centring, peaks.wavelength, k_sigma=k_sigma,
-                          n_unindexed=n_unindexed, q_match=q_match)
+                          n_unindexed=n_unindexed, q_match=q_match,
+                          fwhm_obs=_peak_fwhm(peaks))
     esd = np.asarray(fit.cell_esd, dtype=np.float64)
     vol_esd = _volume_esd(fit)
+    n_left, residue = None, None
+    if search is not None and cand.line_index is not None:
+        assigned = np.asarray(cand.line_index, dtype=np.int64)
+        n_left = int(np.count_nonzero(~np.isin(np.asarray(search), assigned)))
+        tt_raw = peaks.two_theta()
+        residue = [float(v) for v in np.sort(
+            tt_raw[np.setdiff1d(np.arange(len(tt_raw)), assigned)])]
     return CellCandidate(
         cell=tuple(float(v) for v in fit.cell),
         cell_esd=tuple(float(v) for v in esd),
@@ -1306,13 +1687,40 @@ def to_cell_candidate(cand: EngineCandidate, peaks: PeakList, *,
         lattice_group=lattice_group(cand.system, cand.centring),
         volume=float(fit.volume), volume_esd=vol_esd,
         af=tuple(float(v) for v in fit.af),
+        engine_cell=tuple(float(v) for v in engine_fit.cell),
+        change_of_basis=change or IDENTITY_CHANGE,
         n_indexed=cand.n_indexed, n_lines=cand.n_lines,
+        n_search_unindexed=n_left, unindexed_two_theta=residue,
         chi2_red=float(fit.chi2_red),
         shift_template=fit.shift_template,
         shift_coefficient=float(fit.shift_coefficient),
         shift_esd=float(fit.shift_esd),
         fom=panel, found_by=list(cand.found_by) or [cand.engine],
         diagnostics=list(diagnostics))
+
+
+#: :attr:`CellCandidate.change_of_basis` where nothing was re-set
+IDENTITY_CHANGE = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+
+def conventional_fit(fit: CandidateFit, system: str, centring: str
+                     ) -> tuple[CandidateFit, tuple[tuple[int, int, int], ...] | None]:
+    """The fit re-set to its conventional setting, and the change of basis.
+
+    A..F and its covariance go through one exact map (``reduce.af_map``), and
+    the cell and its esds are read off them as the engine's own were, so an
+    esd is honest even where the re-set mixes a and c (WP-1923).  Everything
+    else is setting-invariant and kept: the residuals, the shift, χ²."""
+    from .qspace import cell_esds, cell_from_af
+    from .reduce import af_map, conventional_setting
+    change = conventional_setting(fit.af, system, centring)
+    if change is None:
+        return fit, None
+    t = af_map(change)
+    af = t @ np.asarray(fit.af, dtype=np.float64)
+    cov = t @ np.asarray(fit.cov_af, dtype=np.float64) @ t.T
+    return replace(fit, af=af, cov_af=cov, cell=cell_from_af(af),
+                   cell_esd=cell_esds(af, cov)), change
 
 
 def _volume_esd(fit: CandidateFit) -> float:
@@ -1427,8 +1835,8 @@ def merge_engine_units(units: Sequence[EngineResult]) -> EngineResult:
     return out
 
 
-def dedup_groups(cands: Sequence[EngineCandidate],
-                 ) -> list[list[EngineCandidate]]:
+def dedup_groups(cands: Sequence[EngineCandidate], *, cancel=None,
+                 keep: int = 0) -> list[list[EngineCandidate]]:
     """Group candidates that are the same lattice, best-fitting member first.
 
     WP-1020's χ² equality on the **Niggli-reduced** A..F, so a setting change is
@@ -1469,17 +1877,36 @@ def dedup_groups(cands: Sequence[EngineCandidate],
       walk then reads, and leaves the pass at ~7 s.  Only where ``reduce.stacked_pinv_exact`` measures
       every stacked χ² equal to the pair's own, bit for bit; elsewhere the
       pass asks one pair at a time, as before.
+
+    **A stop ends the walk only where the rest could not reach a shortlist
+    of ``keep``** (WP-1924, #780).  The pass costs about n² over distinct
+    lattices, 10.7 s at 6 819, and nothing read the token while it ran.  Once
+    ``cancel`` is set, the walk ends at the first candidate indexing fewer
+    lines than the first ``keep`` groups' leaders all do.  The walk goes most
+    lines first and never moves an earlier group's first member, so every
+    leader the full pass would add past that point indexes fewer lines than
+    ``keep`` leaders already held, and :func:`rank_candidates`' pre-rank
+    (most lines, then smallest volume) cannot shortlist it.  Within a line
+    count the walk runs on, because the pre-rank breaks that tie on volume.
+    So a deadline that fires here leaves the ranked list as it was, and an
+    unset token or ``keep = 0`` changes nothing.
     """
-    return _dedup_groups(cands, fast=True)
+    return _dedup_groups(cands, fast=True, cancel=cancel, keep=keep)
 
 
 def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
-                  ) -> list[list[EngineCandidate]]:
+                  cancel=None, keep: int = 0) -> list[list[EngineCandidate]]:
     """:func:`dedup_groups`, with its caches and volume index switchable."""
     from bisect import bisect_left, bisect_right
     from itertools import islice
 
-    from .reduce import equal_reduced, reduced_covariance, reduction, stacked_pinv_exact
+    from .reduce import (
+        _gate_inputs,
+        equal_reduced,
+        reduced_covariance,
+        reduction,
+        stacked_pinv_exact,
+    )
 
     #: reduce **once** per candidate, not once per comparison, and keep the map
     #: that carries the candidate's covariance into the same reduced frame
@@ -1502,19 +1929,28 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
         cov = cand.fit.cov_af
         cov_key = (None if cov is None
                    else np.asarray(cov, dtype=np.float64).tobytes())
+        red_cov = reduced_covariance(cov, t)
         prepared.append((cand, red, volume,
-                         (af_key, cov_key, cand.system, cand.centring),
-                         reduced_covariance(cov, t)))
+                         (af_key, cov_key, cand.system, cand.centring), red_cov,
+                         _gate_inputs(red, red_cov) if fast and red_cov is not None
+                         else None))
 
     kept: list[tuple[list[EngineCandidate], np.ndarray, float,
                      np.ndarray | None]] = []
+    #: each kept group's Selling gate inputs (WP-1932), held beside ``kept`` so
+    #: a stacked solve reads them rather than looking them up per pair
+    kept_gates: list[np.ndarray | None] = []
     tested: dict[tuple[tuple, int], bool] = {}
     # per (system, centring): finite volumes sorted, their groups beside them,
     # and the groups whose volume is not finite
     by_volume: dict[tuple[str, str], tuple[list[float], list[int], list[int]]] = {}
     rtol = DEDUP_VOLUME_RTOL
     stacked = fast and stacked_pinv_exact()
-    for cand, red, volume, key, cov in prepared:
+    for cand, red, volume, key, cov, gate in prepared:
+        if (keep and len(kept) >= keep
+                and cand.n_indexed < kept[keep - 1][0][0].n_indexed
+                and cancel is not None and bool(cancel)):
+            break
         if fast:
             vols, ids, unbounded = by_volume.setdefault(
                 (cand.system, cand.centring), ([], [], []))
@@ -1536,7 +1972,8 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
             same = tested.get((key, g)) if fast else None
             if same is None and size and other_cov is not None:
                 size = _ask_stacked(cand, red, volume, key, cov,
-                                    islice(order, at, None), kept, tested, size)
+                                    islice(order, at, None), kept, tested, size,
+                                    gate=gate, kept_gates=kept_gates)
                 same = tested.get((key, g))
             if same is None:
                 try:
@@ -1558,6 +1995,7 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
                 else:
                     unbounded.append(len(kept))
             kept.append(([cand], red, volume, cov))
+            kept_gates.append(gate)
     return [group for group, _red, _vol, _cov in kept]
 
 
@@ -1575,7 +2013,9 @@ def _dedup_admits(cand: EngineCandidate, volume: float, entry: tuple) -> bool:
 
 def _ask_stacked(cand: EngineCandidate, red: np.ndarray, volume: float,
                  key: tuple, cov: np.ndarray, ahead: Iterable[int],
-                 kept: list, tested: dict, size: int) -> int:
+                 kept: list, tested: dict, size: int, *,
+                 gate: np.ndarray | None = None,
+                 kept_gates: list | None = None) -> int:
     """Cache the verdicts of the next ``size`` tests dedup's walk would ask
     of ``cand``, from one stacked solve (WP-1519).  Returns the next stack's
     size, four times this one, or 0 once a stack has raised.
@@ -1597,9 +2037,14 @@ def _ask_stacked(cand: EngineCandidate, red: np.ndarray, volume: float,
         if (kept[g][3] is not None and (key, g) not in tested
                 and _dedup_admits(cand, volume, kept[g])):
             batch.append(g)
+    gates = None
+    if gate is not None and kept_gates is not None:
+        theirs = [kept_gates[g] for g in batch]
+        if all(t is not None for t in theirs):
+            gates = (gate, theirs)
     try:
         answers = equal_reduced_many(red, [kept[g][1] for g in batch], cov_a=cov,
-                                     covs_b=[kept[g][3] for g in batch])
+                                     covs_b=[kept[g][3] for g in batch], gates=gates)
     except (ValueError, np.linalg.LinAlgError):
         return 0
     for g, (same, _chi2) in zip(batch, answers):
@@ -1607,11 +2052,11 @@ def _ask_stacked(cand: EngineCandidate, red: np.ndarray, volume: float,
     return 4 * size
 
 
-def dedup_candidates(cands: Sequence[EngineCandidate],
-                     ) -> list[EngineCandidate]:
+def dedup_candidates(cands: Sequence[EngineCandidate], *, cancel=None,
+                     keep: int = 0) -> list[EngineCandidate]:
     """The best-fitting member of each distinct lattice — :func:`dedup_groups`
     with the membership dropped."""
-    return [group[0] for group in dedup_groups(cands)]
+    return [group[0] for group in dedup_groups(cands, cancel=cancel, keep=keep)]
 
 
 def _reduced_volume(red: np.ndarray) -> float:
@@ -1627,7 +2072,7 @@ def rank_candidates(cands: Sequence[EngineCandidate], peaks: PeakList, *,
                     shortlist: int | None = 4,
                     q_match: np.ndarray | None = None,
                     deduped: bool = False,
-                    ) -> list[EngineCandidate]:
+                    cancel=None) -> list[EngineCandidate]:
     """Dedup, score with the FoM panel, and rank by **agreement, then** Borda.
 
     **Ranking happens here rather than in each engine, and it is not on a
@@ -1640,7 +2085,7 @@ def rank_candidates(cands: Sequence[EngineCandidate], peaks: PeakList, *,
     **Whether two engines found a lattice outranks every figure of merit**
     (WP-1046, :func:`corroborated`), and this is the package's own doctrine
     applied to the order rather than only to the verdict: ``grade`` floors a
-    candidate below :data:`MIN_AGREEMENT` finders at ``low`` before a single
+    candidate below :data:`MIN_AGREEMENT` engines at ``low`` before a single
     caveat is consulted, so a list ranked on the panel alone routinely put
     candidates the gate refuses to promote above the one it could.  Measured:
     on the GSAS-II fluorapatite pattern over all seven systems, the six
@@ -1679,19 +2124,33 @@ def rank_candidates(cands: Sequence[EngineCandidate], peaks: PeakList, *,
     ``q_match`` is the σ(Q) the *search* matched with — pass the same array the
     engine assigned lines with, or the panel judges these candidates by a window
     they were never selected under (:func:`~rietx.indexing.fom.fom_panel`).
+
+    ``cancel`` reaches the dedup only, which once it is set stops where the
+    rest could not reach the shortlist (:func:`dedup_groups`), so the list
+    returned is the one an unstopped pass returns.  It is not read with no
+    shortlist, where every candidate is owed a score, nor when a candidate is
+    corroborated, since the dedup's walk does not order on agreement.
     """
+    n_unindexed = _panel_trim(n_unindexed)
     # ``deduped``: the caller's list is exactly what :func:`dedup_candidates`
     # just returned, and a second pass over that is the identity — the survivors
     # come back in the same (stable) order, each meets the same first members in
     # the same deterministic tests, and none matched one then.  Measured on
     # corundum's tetragonal unit, the repeat was 53.6 s of a 303 s unit (WP-1509)
-    kept = list(cands) if deduped else dedup_candidates(cands)
+    cap = (None if shortlist is None
+           else max(shortlist * max_candidates, max_candidates))
+    if deduped:
+        kept = list(cands)
+    else:
+        stoppable = cap is not None and not any(corroborated(c) for c in cands)
+        kept = dedup_candidates(cands, cancel=cancel if stoppable else None,
+                                keep=cap or 0)
     # agreement leads the cheap pre-rank too: a candidate cut here never reaches
     # the panel, so applying the key only to the final sort would leave the same
     # truncation deciding an order it is not entitled to decide
     kept.sort(key=lambda c: (not corroborated(c), -c.n_indexed, c.volume))
-    if shortlist is not None:
-        kept = kept[:max(shortlist * max_candidates, max_candidates)]
+    if cap is not None:
+        kept = kept[:cap]
     if not kept:
         return []
     for cand in kept:
@@ -1743,7 +2202,27 @@ def agreement(cand: EngineCandidate) -> int:
     reached — "a wrong prior changes no rank" has to survive the ranking key
     changing under it.
     """
-    return len({f for f in cand.found_by if f != PRIOR_FINDER}) or 1
+    return _engines_behind(cand.found_by) or 1
+
+
+def _engines_behind(found_by: Sequence[str]) -> int:
+    """Distinct engines in a ``found_by`` list, :data:`PRIOR_FINDER` excluded.
+
+    The one count both agreement readers take: :func:`agreement` (the
+    ranking's first key) and :func:`~rietx.indexing.consensus.grade` (the
+    gate's ``MIN_AGREEMENT`` floor).  A stated cell is not an independent
+    search, so it corroborates a lattice and never lifts it (WP-1003 § E;
+    WP-2082, #1308, where it lifted a prior's primitive lattice to
+    ``medium`` above the planted F lattice at ``low``).
+    """
+    return len({f for f in found_by if f != PRIOR_FINDER})
+
+
+def _peak_fwhm(peaks: PeakList) -> np.ndarray:
+    """The usable lines' fitted widths (°2θ): they put the panel's reversed
+    member at the resolution (C3), and every route that builds a panel passes
+    them, so a candidate is scored on one definition of *seen*."""
+    return np.array([p.fwhm for p in peaks.usable()], dtype=np.float64)
 
 
 def _panel_for(cand: EngineCandidate, peaks: PeakList, k_sigma: float,
@@ -1757,9 +2236,64 @@ def _panel_for(cand: EngineCandidate, peaks: PeakList, k_sigma: float,
         return fom_panel(q, peaks.q_esd(), peaks.intensity(), tt, tt_esd,
                          cand.cell, cand.system, cand.centring, peaks.wavelength,
                          k_sigma=k_sigma, n_unindexed=n_unindexed,
-                         q_match=q_match)
+                         q_match=q_match, fwhm_obs=_peak_fwhm(peaks))
     except (ValueError, RuntimeError):
         return []
+
+
+#: ``INDEX_SEARCH_INCOMPLETE``'s remedy for a unit its own ``budget_seconds``
+#: stopped; :func:`shared_unit_advice` replaces it where the unit ran on its
+#: share of a ceiling, which a larger ``budget_seconds`` does not raise.
+_PER_SYSTEM_ADVICE = ("Raise budget_seconds, or narrow the search with a "
+                      "smaller max_volume or a shorter d-axis range.")
+
+
+def unit_share_seconds(search_seconds: float | None,
+                       n_engines: int) -> float | None:
+    """The most one (engine × system) unit may spend under a ceiling (#1374).
+
+    ``search_seconds`` is the search's part of the declared
+    ``total_budget_seconds``: the whole ceiling, or the ceiling less
+    :data:`VALIDATION_RESERVE_FRACTION` when validation is going to run.  Each
+    unit runs for at most ``min(budget_seconds, search_seconds / n_engines)``,
+    so one unit that does not finish leaves the other engines their time on
+    the same system.  Before this, a caller who raised ``budget_seconds`` to
+    the ceiling let the first unfinished unit hold all of it: on #780's
+    monoclinic list dichotomy's unit held the ceiling and svd and trial_error
+    never started, and over all seven systems svd's orthorhombic unit held it
+    and the run returned no candidate.  On #1374's 15 synthetic rows (three
+    lists, one system or all seven, ceilings of 30, 60 and 120 s of CPU) the
+    share was never worse than a unit budget equal to the ceiling; it found the
+    cell in 3 of the 5 rows that returned nothing and added a finder in 9 of
+    the other 10.  Measured on synthetic lists only, untested beyond them.
+
+    ``None`` with no ceiling, where ``budget_seconds`` alone bounds a unit.
+    The default 30 s slice sits under the share of the ``quick`` ceiling
+    (120 s less the reserve, over three engines: 34 s), so a default run is
+    unchanged.  A caller who wants one engine's exhaustive answer inside one
+    ceiling names that engine, and its share is the whole search time.
+    Ruled by the maintainer on 2026-11-17 (#1373, #1374).
+    """
+    if search_seconds is None or n_engines < 1:
+        return None
+    return float(search_seconds) / n_engines
+
+
+def shared_unit_advice(diag: Diagnostic, share: float,
+                       n_engines: int) -> Diagnostic:
+    """``INDEX_SEARCH_INCOMPLETE`` for a unit that ran on its share of a
+    ceiling (:func:`unit_share_seconds`): the per-system remedy names the
+    ceiling and the engine count, since raising ``budget_seconds`` past the
+    share changes nothing.  Any other diagnostic comes back unchanged."""
+    if diag.code != "INDEX_SEARCH_INCOMPLETE" or not diag.suggestion \
+            or _PER_SYSTEM_ADVICE not in diag.suggestion:
+        return diag
+    advice = (f"Each unit's {share:.4g} s is the ceiling's search time shared "
+              f"over {n_engines} engines, so raise total_budget_seconds or name "
+              "fewer engines, or narrow the search with a smaller max_volume "
+              "or a shorter d-axis range.")
+    return diag.model_copy(update={
+        "suggestion": diag.suggestion.replace(_PER_SYSTEM_ADVICE, advice)})
 
 
 def incomplete_diagnostic(engine: str, systems: Sequence[str],
@@ -1797,25 +2331,21 @@ def incomplete_diagnostic(engine: str, systems: Sequence[str],
     dof = ", ".join(f"{s} {METRIC_DOF[s]}" for s in everything if s in METRIC_DOF)
     advice = []
     if systems:
-        advice.append("raise budget_seconds, or narrow the search — a smaller "
-                      "max_volume or a shorter d-axis range costs exponentially "
-                      "less than more time buys.")
+        advice.append(_PER_SYSTEM_ADVICE)
     if capped:
-        advice.append(f"On {', '.join(capped)}, narrow the search — a smaller "
+        advice.append(f"Narrow the search on {', '.join(capped)} with a smaller "
                       "max_volume, a shorter d-axis range or a peak list ending "
-                      "at a lower angle shrinks what the cap counts; more time "
-                      "changes nothing.")
+                      "at a lower angle, since more time changes nothing there.")
     if stopped:
-        advice.append(f"On {', '.join(stopped)}, raise total_budget_seconds or "
-                      "narrow the search; INDEX_BUDGET_EXHAUSTED names what the "
-                      "ceiling left.")
+        advice.append(f"Raise total_budget_seconds, or narrow the search on "
+                      f"{', '.join(stopped)}. INDEX_BUDGET_EXHAUSTED names what "
+                      "the ceiling left.")
     return Diagnostic(
         level="warning", code="INDEX_SEARCH_INCOMPLETE",
-        message=(f"the {engine} search {' and '.join(parts)}, so finding no "
-                 "cell there is not evidence that none exists"),
+        message=f"The {engine} search {' and '.join(parts)}.",
         where=everything,
-        suggestion=("  ".join(advice) + "  Cost grows with the metric degrees "
-                    f"of freedom ({dof})"))
+        suggestion=(" ".join(advice) + " Cost grows with the metric degrees "
+                    f"of freedom ({dof})."))
 
 
 def candidates_truncated_diagnostic(n_merged: int, n_reported: int,
@@ -1836,7 +2366,7 @@ def candidates_truncated_diagnostic(n_merged: int, n_reported: int,
     every system it searched, because attributing the cut to one of them would
     be a guess.
 
-    Info, not a warning.  A bounded reported list is the design (a Le Bail
+    Info, not a warning.  A bounded reported list is the design (a whole-pattern
     validation is priced per candidate), and this exists because a cap that
     says nothing reads as "everything was considered" — the no-silent-caps rule
     one rank up.  Since WP-1046 the layer that truncates is also the layer
@@ -1848,19 +2378,17 @@ def candidates_truncated_diagnostic(n_merged: int, n_reported: int,
     if n_merged > n_reported:
         parts.append(f"{n_merged} distinct lattices were merged and the "
                      f"reported list holds the top {n_reported}, so "
-                     f"{n_merged - n_reported} ranked below it")
+                     f"{n_merged - n_reported} ranked below it.")
     if pool_capped:
         parts.append(f"{', '.join(pool_capped)} returned a full pool of "
                      f"{pool}, so more may have been found there than were "
-                     "handed to the merge")
+                     "handed to the merge.")
     return Diagnostic(
         level="info", code="INDEX_CANDIDATES_TRUNCATED",
-        message="; ".join(parts) if parts else "nothing was truncated",
+        message=" ".join(parts) if parts else "Nothing was truncated.",
         where=list(pool_capped),
-        suggestion=("raise max_candidates to report more — it also raises the "
-                    "per-unit pool, and it is what prices validation "
-                    "(estimate_ceiling), so the cost is the Le Bail fits and "
-                    "not the search"))
+        suggestion=("Raise max_candidates to report more of the ranking. It "
+                    "also raises the per-unit pool."))
 
 
 def single_engine_diagnostic(name: str) -> Diagnostic:
@@ -1875,14 +2403,10 @@ def single_engine_diagnostic(name: str) -> Diagnostic:
     """
     return Diagnostic(
         level="info", code="INDEX_SINGLE_ENGINE",
-        message=(f"only the {name} engine ran, and agreement between "
-                 "independent searches is what confidence measures here — so "
-                 "every candidate grades low structurally (fewer than two "
-                 "finders), which means 'unconfirmed', not 'refuted'"),
+        message=(f"Only the {name} engine ran, so every candidate grades low "
+                 "(fewer than two finders)."),
         where=[f"engines: {name}"],
-        suggestion=("run the default engine set for a gradeable answer; a "
-                    "single-engine run is a probe, and its ranking is still "
-                    "the panel's"))
+        suggestion="Run the default engine set for a graded answer.")
 
 
 def budget_exhausted_diagnostic(total_seconds: float,
@@ -1890,7 +2414,8 @@ def budget_exhausted_diagnostic(total_seconds: float,
                                 systems_truncated: Sequence[str],
                                 systems_not_reached: Sequence[str],
                                 candidates_not_validated: int,
-                                ceiling_hit: bool = True) -> Diagnostic:
+                                unit_share: float | None = None,
+                                n_engines: int = 0) -> Diagnostic:
     """``INDEX_BUDGET_EXHAUSTED`` — the declared whole-run ceiling bound.
 
     Written only when the *clock* stopped the run
@@ -1899,13 +2424,15 @@ def budget_exhausted_diagnostic(total_seconds: float,
     ``systems_searched`` — a system searched to completion said something, a
     truncated one said less, and one never reached said nothing at all — plus
     the candidates whose validation never ran (they read ``not_validated``,
-    which is the honest cap, never ``validation_failed``).
+    which is the honest cap, never ``validation_failed``).  Until WP-2011 a
+    validation fit could also run out of its equal slice with the run's clock
+    unspent, and a second message said so; the fits now run on the run's
+    clock, so a cancelled fit means the ceiling bound.
 
-    ``ceiling_hit=False`` (WP-1042) is the slice-only case: the whole-run clock
-    never expired, but one or more validation fits exhausted the equal slice
-    of the remaining clock the ceiling's arithmetic gave them — the ceiling
-    still bound the answer, and saying "the run hit its ceiling" would be
-    false, so the message says which of the two happened.
+    ``unit_share`` is the share each (engine × system) unit ran on
+    (:func:`unit_share_seconds`), passed only where it was below the caller's
+    ``budget_seconds``; the suggestion then says so in one sentence, because
+    there a longer ``budget_seconds`` buys nothing and fewer engines do.
     """
     where = []
     if engines_not_run:
@@ -1916,21 +2443,20 @@ def budget_exhausted_diagnostic(total_seconds: float,
         where.append("not reached: " + ", ".join(systems_not_reached))
     if candidates_not_validated:
         where.append(f"{candidates_not_validated} candidate(s) not validated")
+    suggestion = ("Read systems_searched and search_complete before you "
+                  "treat an absence as evidence. Raise total_budget_seconds, "
+                  "or narrow systems= to where the answer can live.")
+    if unit_share is not None:
+        suggestion += (f" Each engine's unit on one crystal system ran at most "
+                       f"{unit_share:.4g} s, the search's part of the ceiling "
+                       f"shared over {n_engines} engines, so naming fewer "
+                       "engines gives each one more.")
     return Diagnostic(
         level="warning", code="INDEX_BUDGET_EXHAUSTED",
-        message=((f"the run hit its declared ceiling of {total_seconds:g} s, "
-                  "so the answer covers what was reached rather than the "
-                  "whole requested search") if ceiling_hit else
-                 (f"the declared ceiling of {total_seconds:g} s bound the "
-                  "shortlist's validation: one or more fits exhausted their "
-                  "slice of the remaining clock and their candidates read "
-                  "not_validated")),
+        message=(f"The run hit its declared ceiling of {total_seconds:g} s, "
+                 "so the answer covers what was reached."),
         where=where,
-        suggestion=("what was reached is still ranked and gated honestly — "
-                    "read systems_searched and search_complete before treating "
-                    "an absence as evidence.  Raise total_budget_seconds, or "
-                    "narrow systems= to where the answer can live, which costs "
-                    "exponentially less than more time buys"))
+        suggestion=suggestion)
 
 
 # ----------------------------------------------------------------------
@@ -1971,10 +2497,30 @@ DEFAULT_SEARCH_PRESET = "quick"
 #: is the one the gate already reads conservatively when unasked.  Scheduling
 #: within the ceiling, never a change to it: the run still ends at
 #: ``total_budget_seconds``, the search merely stops early enough that
-#: "validated by Le Bail" is part of the first click's answer rather than the
+#: "validated by a whole-pattern fit" is part of the first click's answer rather than the
 #: rerun's.  No reserve when nothing will validate (``validate=False`` or no
 #: pattern): the search keeps every second.
-VALIDATION_RESERVE_FRACTION = 0.08
+#:
+#: **15 % since WP-2011.**  8 % had stopped reaching validation: consensus came
+#: to score every merged candidate's figure-of-merit panel (WP-1046), and that
+#: scoring, with the same scoring in the last search unit after its clock fired,
+#: spent the whole 9.6 s on 11-BM NAC (4 s overrun, 6.5 s consensus), so under
+#: Pawley no fit started.  At 15 % (18 s) NAC's true cell validated on both
+#: specs measured, cheapest first; at 8, 15 and 20 % the lab patterns (zircon, FAP,
+#: corundum, LaB6) validated every checked cell either way, searching the same
+#: systems.  What 15 % cost: NAC's default spec no longer reached orthorhombic.
+#:
+#: **WP-2063 cut what spends it, and left the value.**  The panel scores the
+#: same answer 5.3× cheaper in consensus and 3.3-8.8× in a unit (thread CPU,
+#: NAC's captured calls replayed on both trees, digests equal), so on NAC's
+#: 80-panel merge about 1-2 s of the 18 s goes before the first fit, where
+#: 10.5 s did.  Swept at 8, 10 and 15 %, three interleaved ``quick`` runs
+#: each (2026-11-02, load 4-9 of 10 cores): NAC's true cell validated on every
+#: run at every value, and no value changed the systems searched, the
+#: candidates or their ranking on NAC or the four lab sets.  What 8 % lost is
+#: NAC's top-ranked candidate's fit, cancelled on every run, and the true
+#: cell's fit kept a 2 s margin.  So the value stays (``docs/wp/2063-*.md``).
+VALIDATION_RESERVE_FRACTION = 0.15
 
 #: name → the whole-run ceiling it fills in (``None`` = unbounded, today's
 #: pre-WP-1042 behaviour).  Held in bijection with :data:`SEARCH_PRESET_INFO`
@@ -2040,7 +2586,7 @@ SEARCH_PRESET_INFO: dict[str, SearchPresetInfo] = {
             "behaviour."),
         when_to_use=(
             "when a quick run reported truncated or not-reached systems (or "
-            "validation slices that ran dry) and the answer may live there — "
+            "candidates not validated) and the answer may live there — "
             "typically low-symmetry searches, which are irreducibly slow"),
         typical_seconds=(4.0, 440.0),
     ),
@@ -2070,6 +2616,13 @@ MODELLED_ENGINES: frozenset[str] = frozenset({"dichotomy", "svd", "trial_error"}
 #: carries it as an explicitly uncertain range instead of folding a guess into
 #: the worst case.  It is also why the term matters at all: on the FAP tutorial
 #: pattern validation was 74 s of an 84 s run — eight fits, none budgeted.
+#: **Measured for Le Bail, kept for Pawley** (WP-2011).  The Pawley fit costs
+#: about the same on the lab patterns and 3-5× more on 11-BM NAC: 5.4 s
+#: for its 837 reflections and 25 s for the 1668 of its primitive
+#: description, on a quiet machine.  Under another session's load that last
+#: fit took 33-107 s against Le Bail's 4-9 s, so on a shared machine the top
+#: of this range is not a bound.  The 44 s fit was cpd-1a's, and that
+#: pattern returns no candidate on the WP-2011 tree.
 MEASURED_VALIDATION_SECONDS: tuple[float, float] = (0.6, 44.0)
 
 #: Measured wall clock of a whole **unbounded** (``preset="full"``) run on the
@@ -2105,7 +2658,7 @@ class CeilingEstimate:
     enforce, so their sum is a bound that holds by construction, on any
     machine.  The validation term is the weak one and wears no arithmetic
     clothes: ``validation_seconds_each`` is a measured range
-    (:data:`MEASURED_VALIDATION_SECONDS`), because a Le Bail fit has no budget
+    (:data:`MEASURED_VALIDATION_SECONDS`), because a validation fit has no budget
     of its own and its cost is a property of the data.  ``typical_seconds``
     (:data:`MEASURED_TYPICAL_SECONDS`) is why the worst case should not be read
     as an ETA: searches finish their systems early far more often than not.
@@ -2144,7 +2697,7 @@ def estimate_ceiling(spec: SearchSpec | None = None, *,
     ceiling — the ``quick`` default's whole-run ceiling cuts across it), the
     dominant-zone probe adds up to ``len(ladder)`` rungs of
     ``min(budget_seconds, probe_seconds)`` for each low-DOF system, and
-    validation runs one Le Bail fit per checked candidate (worst case
+    validation runs one whole-pattern fit per checked candidate (worst case
     ``max_candidates`` — :func:`~rietx.indexing.consensus.checked_indices`
     is the top few plus every all-engine candidate, which the cap bounds).
     """
@@ -2182,6 +2735,8 @@ __all__ = ["CEILING_GRANULARITY_SECONDS", "CENTRINGS",
            "DEFAULT_BUDGET_SECONDS", "DEFAULT_MAX_CANDIDATES",
            "DEFAULT_MAX_D_AXIS", "DEFAULT_MIN_D_AXIS", "DEFAULT_MIN_VOLUME",
            "DEFAULT_N_UNINDEXED", "DEFAULT_SEARCH_LINES",
+           "ANCHOR_LINES", "DRIVEN_MIN_LINES", "INLIERS", "INLIER_DOF_MARGIN",
+           "INLIER_FRACTION",
            "SEARCH_POOL_MULTIPLE",
            "MAX_PREDICTED_REFLECTIONS", "MEASURED_TYPICAL_SECONDS",
            "MEASURED_VALIDATION_SECONDS", "MODELLED_ENGINES",
@@ -2190,14 +2745,17 @@ __all__ = ["CEILING_GRANULARITY_SECONDS", "CENTRINGS",
            "Budget", "CeilingEstimate", "Deadline", "EngineCandidate",
            "EngineResult", "Progress", "SearchSpec", "assign_lines",
            "DEFAULT_UNKNOWN_SHIFT_DEG", "DEFAULT_VOLUME_CEILING",
-           "budget_exhausted_diagnostic",
+           "budget_exhausted_diagnostic", "conventional_fit",
            "dedup_candidates", "dedup_groups",
+           "WIDTH_ALLOWANCE_FWHM", "WIDTH_ALLOWANCE_QUANTILE",
            "effective_shift_allowance", "engine_descriptions", "engine_names",
            "estimate_ceiling", "indexes_the_search_lines", "match_window",
            "merge_engine_units", "refine_with_shift",
-           "scored_positions", "search_line_order", "search_volume_ceiling",
+           "scored_positions", "search_acceptance", "search_anchors",
+           "search_line_order", "search_volume_ceiling",
            "shift_allowance_diagnostic",
-           "shift_from_pairs_diagnostic",
+           "shift_from_pairs_diagnostic", "inlier_retry_diagnostic",
+           "width_allowance", "absence_window",
            "get_engine", "incomplete_diagnostic", "predicted_reflection_count",
            "reflection_ceiling_ok", "register_engine", "solution_key",
            "to_cell_candidate", "trial_hkl"]

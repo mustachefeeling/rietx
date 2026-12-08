@@ -19,7 +19,7 @@ import numpy as np
 from pydantic import ValidationError as PydanticValidationError
 
 from ...schemas.common import Diagnostic
-from ...schemas.pattern import PatternData
+from ...schemas.pattern import POISSON_FLOOR_COUNTS, AxisKind, PatternData
 
 
 @dataclass(frozen=True)
@@ -140,11 +140,35 @@ class ReaderOption:
 #: A meta-test pins it equal to the union of every ``PatternFormat.options``, so
 #: neither half can grow an entry the other does not know about.
 READER_OPTIONS: dict[str, ReaderOption] = {
+    "axis": ReaderOption(
+        name="axis", kind="str",
+        help="what the x column is, declared by the caller: 'two_theta' (2θ "
+             "in degrees) or 'tof' (a flight time in µs), the spellings of "
+             "PatternData's own axis. For a file that states no unit, such as "
+             "a time-of-flight bank with no header, whose numbers cannot say what "
+             "they are. Recorded in the pattern's metadata as declared; a file "
+             "stating a unit that contradicts it is refused, quoting both"),
+    "bank": ReaderOption(
+        name="bank", kind="int",
+        help="which detector bank to read, by the number the file's own BANK "
+             "record declares — a GSAS file commonly holds several, and a "
+             "time-of-flight diffractometer *is* several (ISIS GEM writes "
+             "six). Not a scan: banks are different detectors, each with its "
+             "own scattering angle and calibration, so a file holding more "
+             "than one is refused until one is named"),
     "block": ReaderOption(
         name="block", kind="str",
         help="the data block to read, by substring match on its name — a pdCIF "
              "carrying both a _meas and a _calc block is a different pattern "
              "depending on it"),
+    "nonpositive_sigma": ReaderOption(
+        name="nonpositive_sigma", kind="str",
+        help="what a point whose esd is zero or negative becomes: 'exclude' "
+             "(the default) leaves it out of the fit, since such an esd "
+             "states no weight; 'poisson' weights it by σ = √max(y, 1), one "
+             "count at a zero count, for a file that wrote σ = √0 for a "
+             "channel that counted nothing. Taken by the formats whose σ is "
+             "the file's own column"),
     "scan": ReaderOption(
         name="scan", kind="int",
         help="which measurement to read, counting from 0, in a file that holds "
@@ -170,6 +194,10 @@ METADATA_KEYS: dict[str, str] = {
     "x_label": "the x-axis label a file states in prose, verbatim and "
                "un-normalised — the only record of what was actually written",
     "scan_axis": "the goniometer axis scanned, as the file names it",
+    "declared_axis": "the abscissa the caller declared with the `axis` reader "
+                     "option ('two_theta' or 'tof'), where one was. A "
+                     "declaration, not a finding: the file did not establish "
+                     "it, and absent means nothing was declared",
     "scan": "which scan was read, counting from 0",
     "scan_count": "how many scans the file holds. Carried from the single read "
                   "so a preview never parses a 60 MB file twice",
@@ -180,6 +208,11 @@ METADATA_KEYS: dict[str, str] = {
                          "**zero included**, because a file recording a zero is "
                          "saying the doublet was not used, and a format that "
                          "records nothing here is saying nothing",
+    "intensity_item": "the pdCIF intensity item read, where it is one whose "
+                      "definition says more than a count: "
+                      "`_pd_proc_intensity_net`, defined as background-"
+                      "subtracted. A label, not a measurement — the reader "
+                      "says when the numbers disagree with it",
     "intensity_unit": "the intensity unit the file *declares*. A claim, not a "
                       "measurement — see the σ note in the .ras reader",
     "count_time_s": "seconds per step, where the file gives enough to derive it",
@@ -251,13 +284,11 @@ def reader_options_for(fmt: PatternFormat, requested: dict[str, Any], *,
             if diagnostics is not None:
                 diagnostics.append(Diagnostic(
                     level="info", code="READER_OPTION_IGNORED",
-                    message=(f"{name}={value!r} was not applied: {fmt.title} takes "
-                             f"{list(fmt.options) or 'no reader options'}, so the "
-                             "file was read as if it had not been given"),
+                    message=(f"{name}={value!r} was not applied. {fmt.title} takes "
+                             f"{list(fmt.options) or 'no reader options'}."),
                     where=[name],
-                    suggestion=("drop the option, or check that the file is the "
-                                "format you meant to open — identify_format names "
-                                "the reader that claimed it")))
+                    suggestion=("Drop the option, or run identify_format to check "
+                                "which reader claimed the file.")))
             continue
         out[name] = option.coerce(value)
     return out
@@ -277,12 +308,11 @@ def multiscan_default(n_scans: int, requested: int | None, *, path: str | Path,
         return
     diagnostics.append(Diagnostic(
         level="warning", code="PATTERN_MULTISCAN_DEFAULTED",
-        message=(f"{Path(path).name} holds {n_scans} scans and none was named; "
-                 f"scan 0 of {n_scans} was read. The others are not in this "
-                 "pattern"),
+        message=(f"{Path(path).name} holds {n_scans} scans and none was named, "
+                 f"so scan 0 of {n_scans} was read."),
         where=["scan"],
-        suggestion=(f"pass scan=<0…{n_scans - 1}> to choose, or list_scans(path) "
-                    "to see what each one is")))
+        suggestion=(f"Pass scan=<0…{n_scans - 1}> to choose, or run "
+                    "list_scans(path) to see what each one is.")))
 
 
 #: How much of a file a *sniff* may look at.  Every text dispatch goes through
@@ -319,11 +349,113 @@ class Head:
     bom: bool
 
 
-def ascending(two_theta: Any, intensity: Any, sigma: Any = None, *,
+def finite_rows(x: np.ndarray, y: np.ndarray, sig: np.ndarray | None, *,
+                path: str | Path, axis: AxisKind = "two_theta",
+                keep_infinite_sigma: bool = False,
+                diagnostics: list[Diagnostic] | None = None,
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Drop every row whose abscissa, count or σ is NaN or ±inf, and say so.
+
+    A NaN states that the file has no value there.  It is what a reduction
+    writes where it divided by a zero monitor or efficiency, so a real file can
+    carry one: ILL D1B's ``XYDATA`` export is the case behind issue #1187.
+    Dropping the row invents nothing, which makes it a reader's repair under
+    the root CLAUDE.md rule, reported as ``PATTERN_ROWS_DROPPED``.  Passed
+    through, one NaN made every statistic of a fit NaN and left every
+    parameter where it started, with no exception and no warning (WP-2079).
+
+    The message names the dropped rows by their position on the axis, as
+    contiguous runs in file order.  A row whose abscissa is itself not finite
+    has no position, so it is counted apart.  A file with no finite row left
+    is refused, naming the file.
+
+    ``keep_infinite_sigma`` exempts σ = +∞ alone, for the pdCIF reader, which
+    writes it as the marker of a zero weight and turns it into an excluded
+    region after the columns are ordered.  Every other reader drops it.
+    """
+    bad_x = ~np.isfinite(x)
+    bad_y = ~np.isfinite(y)
+    bad_s = (np.zeros(x.size, dtype=bool) if sig is None else
+             ~np.isfinite(sig) & ~(keep_infinite_sigma & (sig == np.inf)))
+    bad = bad_x | bad_y | bad_s
+    if not bad.any():
+        return x, y, sig
+    name = Path(path).name
+    label = "2θ" if axis == "two_theta" else "flight time"
+    if bad.all():
+        raise ValueError(
+            f"{name}: every one of its {x.size} points has a NaN or infinite "
+            f"{label}, count or σ, so there is no pattern to read")
+    if diagnostics is not None:
+        diagnostics.append(_rows_dropped(name, x, y, sig, bad_x, bad_y, bad_s,
+                                         axis))
+    keep = ~bad
+    return x[keep], y[keep], None if sig is None else sig[keep]
+
+
+def _point_runs(x: np.ndarray, idx: np.ndarray,
+               unit: str) -> tuple[list[tuple[float, float]], str]:
+    """The runs of consecutive indices in ``idx`` as ``(lo, hi)`` spans of
+    ``x``, and the words naming the first three and counting the rest.
+
+    One builder for every reader report that says where its points sit
+    (``PATTERN_ROWS_DROPPED``, ``PATTERN_SIGMA_NONPOSITIVE``).  ``x`` may still
+    run backwards, so each span is ordered by value."""
+    runs = (np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
+            if idx.size else [])
+    spans = [(float(min(x[r[0]], x[r[-1]])), float(max(x[r[0]], x[r[-1]])))
+             for r in runs]
+    shown = ", ".join(f"{lo:g}-{hi:g}{unit}" if lo != hi else f"{lo:g}{unit}"
+                      for lo, hi in spans[:3])
+    more = f", and {len(spans) - 3} more range(s)" if len(spans) > 3 else ""
+    return spans, shown + more
+
+
+def _rows_dropped(name: str, x: np.ndarray, y: np.ndarray,
+                  sig: np.ndarray | None, bad_x: np.ndarray,
+                  bad_y: np.ndarray, bad_s: np.ndarray,
+                  axis: AxisKind) -> Diagnostic:
+    """The ``PATTERN_ROWS_DROPPED`` that :func:`finite_rows` reports."""
+    bad = bad_x | bad_y | bad_s
+    label = "2θ" if axis == "two_theta" else "flight time"
+    unit = "°" if axis == "two_theta" else " µs"
+    columns = [c for c, m in ((label, bad_x), ("count", bad_y), ("σ", bad_s))
+               if m.any()]
+    values = np.concatenate([x[bad_x], y[bad_y],
+                             np.empty(0) if sig is None else sig[bad_s]])
+    nan, inf = bool(np.isnan(values).any()), bool(np.isinf(values).any())
+    what = ("a NaN or infinite" if nan and inf else
+            ("a NaN" if nan else "an infinite"))
+    spans, shown = _point_runs(x, np.flatnonzero(bad & ~bad_x), unit)
+    # a row with no finite abscissa has no position, so it is only counted
+    unplaced = int(bad_x.sum())
+    where_text = (f", at {label} {shown}" if spans else "") + (
+        f", and {unplaced} with no finite {label}" if spans and unplaced else "")
+    n = int(bad.sum())
+    has, was = ("has", "was") if n == 1 else ("have", "were")
+    return Diagnostic(
+        level="warning", code="PATTERN_ROWS_DROPPED",
+        message=(f"{name}: {n} of {x.size} points {has} {what} "
+                 f"{' or '.join(columns)} and {was} not read as data"
+                 f"{where_text}."),
+        where=[f"{lo:.3f}-{hi:.3f}" for lo, hi in spans] or [axis],
+        suggestion=("If these points were measured, check the software that "
+                    "wrote the file. A reduction that divides by a zero monitor "
+                    "or detector efficiency writes NaN or infinity."),
+        value=float(n))
+
+
+def ascending(x: Any, intensity: Any, sigma: Any = None, *,
               path: str | Path, fmt: PatternFormat | None = None,
+              axis: AxisKind = "two_theta",
+              keep_infinite_sigma: bool = False,
               diagnostics: list[Diagnostic] | None = None,
               ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """``PatternData``'s strictly-increasing 2θ, or a refusal — never a guess.
+    """``PatternData``'s strictly-increasing abscissa, or a refusal — never a guess.
+
+    Every reader calls this, so it first drops the rows that hold no finite
+    value (:func:`finite_rows`, which ``keep_infinite_sigma`` is passed to).
+    The order rules below then see only numbers.
 
     Several formats store a scan measured high→low, and the root CLAUDE.md rule
     fixes what to do about it: a silent correction is a reader's to make, and
@@ -351,11 +483,25 @@ def ascending(two_theta: Any, intensity: Any, sigma: Any = None, *,
     The non-monotone refusal names the ``scan`` option **only for a format that
     has one**, which is why it takes ``fmt``: telling someone to select a scan
     in a file that cannot hold several is a wrong instruction, not a vague one.
+
+    ``axis`` is the quantity being ordered, and is only ever used to *name* it:
+    every rule above is about the order of a column and holds identically for a
+    flight time, but a refusal saying "2θ does not run in one direction" about a
+    time-of-flight bank would be a wrong statement in the one place a reader
+    gets to explain itself.  ``"two_theta"`` is the default, so every CW message
+    is the sentence it always was.
     """
-    tt = np.asarray(two_theta, dtype=np.float64)
+    tt = np.asarray(x, dtype=np.float64)
     y = np.asarray(intensity, dtype=np.float64)
     sig = None if sigma is None else np.asarray(sigma, dtype=np.float64)
+    tt, y, sig = finite_rows(tt, y, sig, path=path, axis=axis,
+                             keep_infinite_sigma=keep_infinite_sigma,
+                             diagnostics=diagnostics)
     name = Path(path).name
+    label = "2θ" if axis == "two_theta" else "the flight time"
+    unit = "°" if axis == "two_theta" else " µs"
+    # the descending-scan and repeated-value notes name the quantity as well
+    noun = "2θ" if axis == "two_theta" else "flight-time"
 
     step = np.diff(tt)
     # ``<= 0`` with at least one strict descent, so that a descending scan which
@@ -368,10 +514,9 @@ def ascending(two_theta: Any, intensity: Any, sigma: Any = None, *,
         if diagnostics is not None:
             diagnostics.append(Diagnostic(
                 level="info", code="PATTERN_SCAN_REVERSED",
-                message=(f"{name} stores its points from high 2θ to low; they "
-                         "were reversed. The same measurement, stored backwards "
-                         "— reversing loses nothing"),
-                where=["two_theta"]))
+                message=(f"{name} stores its points from high {noun} to low, "
+                         "and they were reversed."),
+                where=[axis]))
 
     if tt.size > 1 and not np.all(step > 0):
         repeat = np.flatnonzero(step == 0.0)
@@ -380,8 +525,8 @@ def ascending(two_theta: Any, intensity: Any, sigma: Any = None, *,
             if differing.size:
                 i = int(differing[0])
                 raise ValueError(
-                    f"{name}: 2θ = {tt[i]:.6g}° appears twice with different "
-                    f"intensities ({y[i]:.6g} and {y[i + 1]:.6g}), and "
+                    f"{name}: {label} = {tt[i]:.6g}{unit} appears twice with "
+                    f"different intensities ({y[i]:.6g} and {y[i + 1]:.6g}), and "
                     f"{differing.size} such point(s) in all. Averaging them "
                     "would invent a datum and dropping one would pick a "
                     "measurement arbitrarily, so neither is the reader's to do")
@@ -392,16 +537,16 @@ def ascending(two_theta: Any, intensity: Any, sigma: Any = None, *,
             if diagnostics is not None:
                 diagnostics.append(Diagnostic(
                     level="info", code="PATTERN_DUPLICATE_POINTS",
-                    message=(f"{name} repeats {int(repeat.size)} 2θ value(s) with "
-                             "the same intensity; the repeats were dropped"),
-                    where=["two_theta"]))
+                    message=(f"{name} repeats {int(repeat.size)} {noun} value(s) with "
+                             "the same intensity, and the repeats were dropped."),
+                    where=[axis]))
         else:
             i = int(np.flatnonzero(step <= 0)[0])
             extra = (" — if these are separate ranges, name one with scan="
                      if fmt is not None and "scan" in fmt.options else "")
             raise ValueError(
-                f"{name}: 2θ does not run in one direction — it goes "
-                f"{tt[i]:.6g}° → {tt[i + 1]:.6g}° at point {i}. Concatenating, "
+                f"{name}: {label} does not run in one direction — it goes "
+                f"{tt[i]:.6g}{unit} → {tt[i + 1]:.6g}{unit} at point {i}. Concatenating, "
                 "sorting or separating such ranges are three different "
                 f"measurements and choosing between them is yours{extra}")
 
@@ -447,18 +592,23 @@ def check_axis(stated: str, *, path: str | Path, field: str, two_theta: bool,
         says = f"gives {field} = {stated!r}" if stated else f"states no {field}"
         diagnostics.append(Diagnostic(
             level="warning", code="PATTERN_X_AXIS_ASSUMED",
-            message=(f"{name} {says}, which is not an axis this reader "
-                     f"recognises; the x column was read as 2θ in degrees.{note}"),
+            message=(f"{name} {says}, so the axis is not one this reader "
+                     f"recognises. The x column was read as 2θ in degrees.{note}"),
             where=["two_theta"],
-            suggestion=(f"check {field} in the file — an axis that is not 2θ, "
-                        "read as 2θ, gives a cell that is wrong by a geometry or "
-                        "a factor, not by a tolerance")))
+            suggestion=(f"Check {field} in the file.")))
     return stated or None
 
 
-def pattern_data(path: str | Path, two_theta: Any, intensity: Any,
-            sigma: Any = None, **meta: object) -> PatternData:
+def pattern_data(path: str | Path, x: Any, intensity: Any,
+            sigma: Any = None, *, axis: AxisKind = "two_theta",
+            **meta: object) -> PatternData:
     """The :class:`PatternData` a reader returns — schema refusals included.
+
+    ``axis`` says which abscissa ``x`` is, and is the *only* way a reader
+    declares one: the values themselves never decide, because an ascending
+    column of flight times is indistinguishable from an ascending column of
+    degrees (``io/CLAUDE.md`` § The axis is never trusted).  Defaults to
+    ``"two_theta"``, so every existing reader keeps the axis it always had.
 
     Constructing the model is a **parser boundary like any other**, and the last
     one every reader crosses.  ``PatternData``'s own validators are right to
@@ -472,13 +622,25 @@ def pattern_data(path: str | Path, two_theta: Any, intensity: Any,
     only because pydantic happened to *echo* the metadata dict — which contained
     the filename — in its report.  Adding one more metadata key pushed the name
     past the echo's truncation and the invariant failed, having never held.
+
+    No non-finite value passes, either.  :func:`ascending` drops such rows and
+    reports them, so one arriving here is a reader that skipped it, and it is
+    refused rather than handed to a fit whose every statistic it would make NaN.
     """
+    xs = np.asarray(x, dtype=np.float64)
+    ys = np.asarray(intensity, dtype=np.float64)
+    ss = None if sigma is None else np.asarray(sigma, dtype=np.float64)
+    if not all(np.isfinite(c).all() for c in (xs, ys, ss) if c is not None):
+        raise ValueError(
+            f"{Path(path).name}: a NaN or infinite value reached the pattern "
+            f"without passing the readers' finite-row check (base.ascending)")
+    values = xs.tolist()
     try:
         return PatternData(
-            two_theta=np.asarray(two_theta, dtype=np.float64).tolist(),
-            intensity=np.asarray(intensity, dtype=np.float64).tolist(),
-            sigma=None if sigma is None else np.asarray(sigma,
-                                                        dtype=np.float64).tolist(),
+            two_theta=values if axis == "two_theta" else None,
+            tof=values if axis == "tof" else None,
+            intensity=ys.tolist(),
+            sigma=None if ss is None else ss.tolist(),
             metadata=metadata(**meta))
     except PydanticValidationError as exc:
         why = "; ".join(str(e.get("msg", "")).removeprefix("Value error, ")
@@ -502,12 +664,17 @@ def sigma_from_scaled(intensity: Any, scale: Any) -> np.ndarray:
     the scan at 1.  Written through the counts rather than as √(y·s) so a channel
     that counted **zero** gets the same floor a counts channel gets instead of a
     zero σ and an infinite weight.
+
+    A NaN or infinite scale is not refused: its σ comes back NaN, and
+    :func:`ascending` drops that row and reports it (WP-2079).
     """
     y = np.asarray(intensity, dtype=np.float64)
     s = np.asarray(scale, dtype=np.float64)
-    if not np.all(s > 0):
+    if not np.all((s > 0) | ~np.isfinite(s)):
         raise ValueError(f"an intensity scale must be positive, got {scale!r}")
-    return np.sqrt(np.maximum(y / s, 1.0)) * s
+    with np.errstate(invalid="ignore"):
+        out = np.sqrt(np.maximum(y / s, POISSON_FLOOR_COUNTS)) * s
+    return np.where(np.isfinite(s), out, np.nan)
 
 
 def sigma_from_cps(intensity: Any, count_time_s: float) -> np.ndarray:
@@ -529,8 +696,12 @@ INTEGRAL_TOL = 1e-3
 
 
 def integral(values: Any) -> bool:
-    """Whether every value is a whole number — the counts test."""
+    """Whether every value is a whole number — the counts test.
+
+    A NaN or infinite value is left out of the test: it carries no evidence of
+    a unit, and :func:`ascending` drops its row (WP-2079)."""
     y = np.asarray(values, dtype=np.float64)
+    y = y[np.isfinite(y)]
     return bool(y.size) and bool(np.all(np.abs(y - np.round(y)) < INTEGRAL_TOL))
 
 
@@ -559,6 +730,10 @@ def sigma_by_arithmetic(intensity: Any, count_time_s: float | None,
     Contrast the ``.uxd`` and ``.xrdml`` side of this: those declare the unit
     *structurally* — in the token that opens the data block, in an attribute on
     the data element — where it cannot disagree with itself, and are trusted.
+
+    A NaN or infinite count is left out of the vote (:func:`integral`).  A
+    finite count on a row :func:`ascending` drops for its 2θ still votes: it is
+    evidence about its column's unit whatever its position (WP-2079).
     """
     y = np.asarray(intensity, dtype=np.float64)
     if integral(y):
@@ -566,23 +741,17 @@ def sigma_by_arithmetic(intensity: Any, count_time_s: float | None,
     if count_time_s is not None and count_time_s > 0 and integral(y * count_time_s):
         return sigma_from_cps(y, count_time_s)
     if diagnostics is not None:
-        derived = ("no counting time either: the header gives no scan speed with "
-                   "a unit" if count_time_s is None else
+        derived = ("the header gives no scan speed with a unit to derive a "
+                   "counting time from" if count_time_s is None else
                    f"a counting time of {count_time_s:.6g} s per step does not "
                    "make them whole numbers either")
         diagnostics.append(Diagnostic(
             level="warning", code="PATTERN_INTENSITY_SCALED",
             message=(f"{Path(path).name} declares its intensity unit as "
-                     f"{declared or 'nothing'} but the stored values are not "
-                     f"whole numbers, and {derived}. The scale could not be "
-                     "verified, so no σ was supplied and the Poisson fallback "
-                     "√max(y,1) will be applied to a quantity that may already "
-                     "be divided by a counting time — in which case the weights "
-                     "are wrong by √t"),
+                     f"{declared or 'nothing'}, but the stored values are not "
+                     f"whole numbers and {derived}. No σ was supplied."),
             where=["sigma"],
-            suggestion=("export the scan in counts, or supply the esds yourself; "
-                        "the fit will run either way but its esds and χ² are "
-                        "only as good as the weights")))
+            suggestion=("Export the scan in counts, or supply the esds.")))
     return None
 
 

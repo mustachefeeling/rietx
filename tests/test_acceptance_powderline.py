@@ -15,15 +15,15 @@ between each phase's ``Mustrain;mx`` and ``Mustrain;i``, then returns a
 **negative** crystallite size for the monoclinic phase, while TOPAS returns
 5×10⁸ µm — no size broadening at all.  ``tests/data/README.md`` § v1.3 has the
 full table.  What this suite measures is where this package lands in that
-argument, and the answer is close to TOPAS: **11-93 ppm on all five free cell
-parameters**, at Rwp 7.333 % against TOPAS's 7.326 %, while sitting the same
-1 004-2 575 ppm from GSAS-II that TOPAS does.
+argument, and the answer is close to TOPAS: **10-96 ppm on all five free cell
+parameters**, at Rwp 7.322 % against TOPAS's 7.326 %, while sitting the same
+365-2 570 ppm from GSAS-II that TOPAS does.
 
 LaB6 is the other kind of fixture — an instrument-profile calibration with the
 SRM cell **held**, so there is no cell to compare and the check is the profile
 itself: this fit's drawn peak widths against the widths GSAS-II's own
 ``y_calc`` shows, reflection by reflection.  Three model differences are stated
-rather than fitted around, and together they are why the Rwp is 8.86 % against
+rather than fitted around, and together they are why the Rwp is 8.80 % against
 GSAS-II's 6.53 % (and beside TOPAS's 8.52 %):
 
 1. GSAS-II's ``Z``, a constant Lorentzian term, has no counterpart here.
@@ -38,7 +38,7 @@ GSAS-II's 6.53 % (and beside TOPAS's 8.52 %):
    quarter of the peak width at the top of the range.  Another engine's project
    default is not adopted here; it is reported (``RECIPE_ENGINE_DEFAULT_DECLINED``).
 
-Given all three, the widths agreeing to a **median 1.2 %** is the result, and
+Given all three, the widths agreeing to a **median 0.5 %** (1.2 % on 1.9.0) is the result, and
 it is what this suite asserts.
 """
 
@@ -103,6 +103,9 @@ def _fit(name: str):
     # affect how the intermediate stages hand over, which is exactly the thing
     # a user would meet.
     assert recipe.plan.intermediate_ftol == INTERMEDIATE_FTOL
+    # and the shipped closing-stage setting, for the same reason: none since
+    # WP-2222 (WP-2002 shipped one at CLOSING_WINDOW_TOL)
+    assert recipe.plan.closing_window_tol is None
 
     ref = rx.Refinement(recipe.structure, recipe.instrument, history=False)
     result = ref.fit(recipe.pattern, plan=recipe.plan,
@@ -175,7 +178,7 @@ def test_drx_agrees_with_topas_far_more_closely_than_the_engines_agree(drx):
                                  abs(1e6 * (value - t[key]) / t[key]))
             worst_engine_gap = max(worst_engine_gap,
                                    abs(1e6 * (t[key] - g[key]) / g[key]))
-    assert worst_to_topas < 200.0        # measured 93 ppm
+    assert worst_to_topas < 200.0        # measured 96 ppm (98 on 1.9.0)
     assert worst_engine_gap > 1000.0     # measured 2 668 ppm
     assert worst_to_topas < worst_engine_gap / 10.0
 
@@ -234,7 +237,8 @@ def test_lab6_drawn_peak_widths_match_the_reference_profile(lab6):
     numbers and this one's are not commensurable, while the FWHM of a peak in
     the calculated pattern is.
 
-    Bar: 5 % on every reflection.  Measured median 1.2 %, worst 2.3 %, over the
+    Bar: 5 % on every reflection.  Measured median 0.5 %, worst 1.0 % (1.2 %
+    and 2.3 % on 1.9.0), over the
     first ten reflections — the range where both models are unambiguous, before
     GSAS-II's gamma reaches its floor.
     """
@@ -304,8 +308,14 @@ def test_lab6_hump_is_the_degenerate_direction_both_engines_found(
 
     GSAS-II's peak ran to 8.77e10 °2θ with esd 0 — off the pattern entirely —
     and TOPAS's sits at 1.63° with an esd 188× its own value.  Here it
-    correlates with the low-order background at |ρ| = 1 and the stage spends
-    its budget, which is the same statement in this package's vocabulary.
+    correlates with the low-order background at |ρ| = 1 and the last stage
+    freeing it never meets the solver's own convergence test, which is the same
+    statement in this package's vocabulary.  That is the closing stage since
+    WP-2002.  Since WP-1334 it crawls until the slow-descent rule stops it
+    (``termination`` ``slow_descent``, status ``converged`` by Yue's ruling of
+    2026-11-03), where before it spent its budget.  Since WP-2317 (R6) the
+    shift test can end that crawl first (``shift_over_esd``): each step along
+    the degenerate direction is then under a tenth of its esd.
     """
     _, _, result = lab6
     pairs = {frozenset(d.where) for d in result.diagnostics
@@ -313,8 +323,10 @@ def test_lab6_hump_is_the_degenerate_direction_both_engines_found(
     hump_pairs = [p for p in pairs
                              if any("extra_components" in w for w in p)]
     assert hump_pairs
-    assert any(s.status == "max_iter" and s.name == "extra_components"
-               for s in result.stages)
+    last = next(s for s in reversed(result.stages)
+                if any("extra_components" in p for p in s.freed))
+    assert last.termination in ("slow_descent", "max_nfev", "shift_over_esd"), (
+        last.name, last.termination)
 
     gsas = {r["descriptive_name"]: (float(r["value"]), float(r["esd"]))
             for r in csv.DictReader(

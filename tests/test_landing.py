@@ -19,9 +19,10 @@ as an artifact *fragment*, so without the document skeleton the site build
 rendered every `·` and `°C` as mojibake, and the payload fetch its own comments
 promised did not exist. Both are asserted on the assembled bytes.
 
-**A link that means the wrong page.** `/` is the landing page now and the manual
-is `/manual.html`, so a `https://rietx.org/` in the page that meant "the manual"
-silently points at the page itself.
+**A link that means the wrong page.** `/` is the landing page and the manual is
+`/docs/` (WP-1986), so a `https://rietx.org/` in the page that meant "the manual"
+silently points at the page itself, and a link into a chapter lands only if the
+page it names is built or stubbed.
 
 Everything here reads `docs/landing/build.py`'s own tables rather than restating
 them, so a new image or a new leak token is covered by adding it there.
@@ -29,6 +30,7 @@ them, so a new image or a new leak token is covered by adding it there.
 
 from __future__ import annotations
 
+import functools
 import html as _html
 import importlib.util
 import json
@@ -47,12 +49,13 @@ LANDING = REPO_ROOT / "docs" / "landing"
 # directory (tests/CLAUDE.md — a shared fixture stays on one worker, and this
 # shares a directory rather than a fixture).  The module costs about a second.
 #
-# And the group is the *manual build's*, not one of its own: `conf.py` puts
-# `docs/landing/site` on `html_extra_path`, so a sphinx build on another worker
-# copies the very directory this module is rmtree-ing — a `-W` build that fails
-# on a file that vanished under it.  Sharing the group keeps the two serialised
-# on one worker, which is the only thing `--dist loadgroup` guarantees.
-pytestmark = pytest.mark.xdist_group("manual-build")
+# The group is the module's own.  It was the manual build's while the old
+# tree's `conf.py` put `docs/landing/site` on `html_extra_path`, so a sphinx
+# build on another worker copied the very directory this module rmtree's.  No
+# build reads that directory since WP-1986 retired the old tree (pages.yml
+# copies it into the site itself), so sharing the group would only queue this
+# module behind the manual's build.
+pytestmark = pytest.mark.xdist_group("landing-site")
 
 
 def _build_module():
@@ -78,10 +81,16 @@ def build_demo():
     return module
 
 
+#: Where every build here reads the notebooks.  The page links the newest release tag,
+#: and CI's shallow checkouts carry no tags, so the suite builds at `HEAD` and the tag
+#: lookup is asserted on a repository of its own (WP-1917).
+REF = "HEAD"
+
+
 @pytest.fixture(scope="module")
 def site_html(build) -> str:
     """The landing page's site build, assembled without writing anything."""
-    return build.assemble(True)
+    return build.assemble(True, ref=REF)
 
 
 #: Every page `build.py` serves, read off its own table so a new page is covered by
@@ -92,7 +101,7 @@ PAGE_NAMES = list(_build_module().PAGES)
 @pytest.fixture(scope="module", params=PAGE_NAMES)
 def any_page(request, build) -> tuple[str, str]:
     """(name, site build) for each page in turn."""
-    return request.param, build.assemble(True, request.param)
+    return request.param, build.assemble(True, request.param, REF)
 
 
 # ----------------------------------------------------------------------
@@ -104,6 +113,8 @@ IGNORE_EXPECTED = {
     "docs/landing/src/shell.html": False,      # what every page shares
     "docs/landing/src/index.html": False,      # the landing page's own body
     "docs/landing/src/why.html": False,
+    "docs/landing/src/tokens.css": False,      # the site's colours, the manual's too
+    "docs/landing/src/favicon.svg": False,     # the site's one favicon
     "docs/landing/build.py": False,
     "docs/landing/README.md": False,
     "docs/landing/img/fap-light.png": False,   # committed figure, under a repo-wide *.png
@@ -292,7 +303,7 @@ def test_the_inline_build_stays_a_fragment(build):
     document inside a document."""
     assert build.DEMO.exists(), "the payload is committed; this should not be conditional"
     for name in build.PAGES:
-        assert not build.assemble(False, name).lstrip().lower().startswith("<!doctype"), name
+        assert not build.assemble(False, name, REF).lstrip().lower().startswith("<!doctype"), name
 
 
 def test_the_page_fetches_the_payload_it_does_not_inline(site_html):
@@ -313,25 +324,75 @@ def _links(page: str) -> list[str]:
     return re.findall(r'(?:href|src)="([^"]+)"', page)
 
 
+@functools.cache
+def _versions():
+    """`docs/docs_versions.py`, imported by path once a session: its `RETIRED`
+    table is where an old-tree address is sent."""
+    spec = importlib.util.spec_from_file_location(
+        "_docs_versions", REPO_ROOT / "docs" / "docs_versions.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_no_link_means_the_manual_and_lands_on_this_page(any_page):
-    """`/` is the landing page since WP-1331 and the manual is `/manual.html`.
-    Three links in the page meant "the manual" and pointed at the site root."""
+    """`/` is the landing page since WP-1331 and the manual is `/docs/` since
+    WP-1986.  Three links in the page meant "the manual" and pointed at the site root."""
     name, page = any_page
     roots = [a for a in _links(page) if a.rstrip("/") == "https://rietx.org"]
     assert len(roots) == 1, (
         f"{name}: {len(roots)} links point at the site root; exactly one may (the brand, "
-        f"which does mean 'home').  A link meaning the manual is "
-        f"https://rietx.org/manual.html."
+        f"which does mean 'home').  A link meaning the manual is https://rietx.org/docs/."
     )
 
 
-def test_the_manual_still_gives_up_index_html():
+def test_every_link_into_the_manual_lands_on_a_page(any_page):
+    """A chapter link is a page of the manual under `/docs/stable/`.  Until the
+    1.10 cut it could be an old-tree address `docs_versions.RETIRED` stubs, but a
+    stub lands on a chapter's successor, which for a feature whose section moved
+    is not the page holding it (WP-1986).  Whether an anchor is on its page is
+    `test_manual.py::test_every_link_from_outside_the_manual_is_on_its_page`,
+    which has the built manual."""
+    name, page = any_page
+    retired = _versions().RETIRED
+    tree = REPO_ROOT / "docs" / "docs"
+    for link in _links(page):
+        path = link.removeprefix("https://rietx.org/")
+        if path == link or not path.partition("#")[0].endswith(".html"):
+            continue
+        if path.startswith("lite/"):
+            continue
+        target = path.partition("#")[0].removesuffix(".html")
+        version = re.match(r"docs/stable/", target)
+        if version:
+            rel = target[version.end():]
+            source = tree / rel
+            # A notebook page is copied in at build from its committed .ipynb
+            # (`sphinx_shared.copy_tutorials`), and only into start/tutorials/.
+            notebook = (rel.rpartition("/")[0] == "start/tutorials" and (
+                REPO_ROOT / "examples" / "tutorials" / f"{source.name}.ipynb").is_file())
+            assert source.with_suffix(".md").is_file() or notebook, (
+                f"{name}: {link} names no page of docs/docs/")
+        else:
+            assert target not in retired, (
+                f"{name}: {link} is a retired address; name its page under /docs/stable/")
+            raise AssertionError(f"{name}: {link} names no page under /docs/stable/")
+
+
+def test_the_landing_page_alone_is_written_at_the_site_root():
     """The other half of that: sphinx writes its root document to index.html,
-    so the landing page only gets `/` while conf.py says otherwise."""
-    conf = (REPO_ROOT / "docs" / "manual" / "conf.py").read_text(encoding="utf-8")
-    assert 'root_doc = "manual"' in conf
-    assert (REPO_ROOT / "docs" / "manual" / "manual.md").is_file()
-    assert not (REPO_ROOT / "docs" / "manual" / "index.md").exists()
+    so the landing page keeps `/` only while no sphinx build writes into the
+    site's root.  Since WP-1986 the manual builds under `site/docs/`, and
+    pages.yml copies the landing page's own build into `site/`."""
+    workflow = (REPO_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    builds = re.findall(r"-m sphinx\b[^\n]*", workflow)
+    assert builds, "pages.yml builds no manual"
+    for build in builds:
+        assert build.split()[-1].startswith("site/docs/"), (
+            f"a sphinx build writes outside site/docs/, over the landing page: {build}")
+    assert "docs/landing/build.py --site" in workflow
+    assert "cp -R docs/landing/site/. site/" in workflow, (
+        "pages.yml no longer copies the landing page into the site root")
 
 
 def test_every_relative_link_resolves_to_something_the_build_writes(any_page, build):
@@ -343,6 +404,7 @@ def test_every_relative_link_resolves_to_something_the_build_writes(any_page, bu
     name, page = any_page
     written = {"favicon.svg", "data/demo.json", "data/transcript.json"}
     written |= set(build.IMAGES.values()) | set(build.PAGES)
+    written |= {f"notebooks/{nb.name}" for nb in build.notebooks(REF)}
     for link in _links(page):
         if link.startswith("#"):
             assert f'id="{link[1:]}"' in page, f"{name}: {link!r} names an id the page does not carry"
@@ -356,7 +418,7 @@ def test_every_relative_link_resolves_to_something_the_build_writes(any_page, bu
             f"{name}: {link!r} is not written by build.py --site (it writes {sorted(written)})"
         )
         if fragment:
-            assert f'id="{fragment}"' in build.assemble(True, path), (
+            assert f'id="{fragment}"' in build.assemble(True, path, REF), (
                 f"{name}: {link!r} names an id {path} does not carry")
 
 
@@ -383,9 +445,9 @@ def test_the_example_the_page_quotes_is_a_script_that_runs(site_html):
     """`examples/` is the one authority for a worked walkthrough (root
     CLAUDE.md).  The page presents its own syntax-highlighted copy, so this
     checks the script exists and is the one the suite runs; what it *prints* is
-    `tests/test_examples.py`'s question."""
-    assert (REPO_ROOT / "examples" / "fap_lab.py").is_file()
-    assert "fap_lab.py" in site_html
+    `tests/test_tutorials.py`'s question (WP-1545)."""
+    assert (REPO_ROOT / "examples" / "tutorials" / "02_simple_rietveld.py").is_file()
+    assert "02_simple_rietveld.py" in site_html
 
 
 def test_build_py_site_runs_and_writes_the_files_it_names(build):
@@ -393,7 +455,7 @@ def test_build_py_site_runs_and_writes_the_files_it_names(build):
     payload through.  It writes into `docs/landing/site`, which is gitignored,
     exactly as `tests/test_examples.py` accepts the scripts' PNGs."""
     result = subprocess.run(
-        [sys.executable, str(LANDING / "build.py"), "--site"],
+        [sys.executable, str(LANDING / "build.py"), "--site", "--ref", REF],
         capture_output=True, text=True, cwd=REPO_ROOT,
     )
     assert result.returncode == 0, f"build.py --site failed:\n{result.stdout}\n{result.stderr}"
@@ -403,6 +465,11 @@ def test_build_py_site_runs_and_writes_the_files_it_names(build):
     assert (site / "favicon.svg").is_file()
     for rel in build.IMAGES.values():
         assert (site / rel).is_file(), f"build.py --site wrote no {rel}"
+    # A download is the file the Colab link opens: the notebook at the ref, byte for byte.
+    for nb in build.notebooks(REF):
+        shown = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{REF}:{nb.path}"],
+                               capture_output=True, check=True).stdout
+        assert (site / "notebooks" / nb.name).read_bytes() == shown, nb.name
 
 
 # ----------------------------------------------------------------------
@@ -442,3 +509,196 @@ def test_the_quickstart_skill_command_writes_the_file_it_says_to_read(site_html,
     monkeypatch.chdir(tmp_path)
     assert cli.main(command.split()[1:]) == 0
     assert (tmp_path / path).is_file(), f"{command!r} wrote no {path}"
+
+
+# ----------------------------------------------------------------------
+# The Jupyter quickstart (WP-1917): one row a notebook, linked at the release
+# ----------------------------------------------------------------------
+
+def _rows(page: str) -> list[str]:
+    block = re.search(r'<ul class="nb-list">(.*?)</ul>', page, re.S)
+    assert block, "no Jupyter quickstart on the landing page"
+    return re.findall(r"<li>(.*?)</li>", block.group(1), re.S)
+
+
+def test_the_jupyter_quickstart_has_one_row_per_notebook(site_html):
+    """The rows follow the tutorials' own glob, so a sixth notebook gets a row with
+    no edit to the page, and each row's title is its notebook's heading."""
+    spec = importlib.util.spec_from_file_location(
+        "_landing_tutorials_test", REPO_ROOT / "examples" / "tutorials" / "build.py")
+    tutorials = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tutorials)
+    sources = tutorials.sources()
+    rows = _rows(site_html)
+    assert len(rows) == len(sources), f"{len(rows)} rows for {len(sources)} tutorials"
+    for row, source in zip(rows, sources):
+        heading = next(line for line in source.read_text(encoding="utf-8").splitlines()
+                       if line.startswith("# # "))
+        assert f'<span class="nb-title">{_html.escape(heading[4:].strip())}</span>' in row, source.name
+        assert row.count(f"{source.stem}.ipynb") == 3 and f"/{source.stem}.html" in row, source.name
+
+
+def test_every_colab_link_opens_the_notebook_at_the_ref(site_html, build):
+    """Colab opens the file at the ref the page was built at, which the Pages build
+    takes to be the newest release tag, so the notebook's `%pip install rietx`
+    installs the version it was built with."""
+    repo = build.ABOUT.REPO_URL.removeprefix("https://github.com/")
+    prefix = f"https://colab.research.google.com/github/{repo}/blob/{REF}/"
+    links = re.findall(r'href="(https://colab\.research\.google\.com/[^"]+)"', site_html)
+    assert len(links) == len(_rows(site_html))
+    for link in links:
+        assert link.startswith(prefix), link
+        found = subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-e", f"{REF}:{link[len(prefix):]}"])
+        assert found.returncode == 0, f"{link} names no file at {REF}"
+
+
+def test_every_jupyterlite_link_opens_a_notebook_the_lite_site_serves(site_html, build):
+    """A JupyterLite link opens the browser copy (WP-1966).  `pages.yml` builds that site
+    to /lite/, and `docs/lite/build.py` puts each notebook at its root under its file name.
+    That build reads the notebooks at `HEAD` while the rows read the tag, so this suite,
+    which builds both at `HEAD`, cannot see a tutorial renamed since the release.  The URL
+    form is the one `smoke.mjs` opens."""
+    links = re.findall(r'href="([^"]+)">JupyterLite</a>', site_html)
+    assert links == [build.LITE + nb.name for nb in build.notebooks(REF)]
+    form = "/notebooks/index.html?path="
+    assert build.LITE == f"{build.ABOUT.DOCS_URL}/lite{form}"
+    smoke = (REPO_ROOT / "docs" / "lite" / "smoke.mjs").read_text(encoding="utf-8")
+    assert f"${{base}}{form}" in smoke, "smoke.mjs opens the notebooks at another URL"
+    workflow = (REPO_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    assert "--out site/lite" in workflow, "pages.yml no longer builds the browser site at /lite/"
+
+
+def test_every_read_link_is_a_page_the_manual_builds(site_html):
+    """A Read link lands on the notebook's manual page, which exists while the
+    tutorials index lists it in its toctree (`start/tutorials.md`, WP-1916).
+
+    The link names the page under `/docs/stable/`, the release tree the
+    notebooks are built from, never the retired tree's stub (WP-1986)."""
+    index = (REPO_ROOT / "docs" / "docs" / "start" / "tutorials.md").read_text(encoding="utf-8")
+    toctree = re.search(r"```\{toctree\}(.*?)```", index, re.S).group(1).split()
+    reads = re.findall(r'href="https://rietx\.org/([^"]+)\.html">Read</a>', site_html)
+    assert len(reads) == len(_rows(site_html))
+    for path in reads:
+        assert path.startswith("docs/stable/start/tutorials/"), (
+            f"/{path}.html is not a tutorial page of the stable manual")
+        page = "tutorials/" + path.rsplit("/", 1)[-1]
+        assert path.endswith(f"start/{page}") and page in toctree, (
+            f"/{path}.html is not in the manual's tutorials toctree")
+
+
+def test_each_quickstart_toggle_controls_a_panel_that_starts_hidden(site_html):
+    """One disclosure button per panel, none pressed and every panel hidden at
+    load, so the page opens on the row of buttons.  That opening one closes the
+    other is the script's, and a browser check's to see."""
+    controls = re.findall(r'<button class="btn qs-toggle" type="button" aria-expanded="false" '
+                          r'aria-controls="([\w-]+)"', site_html)
+    panels = re.findall(r'<div class="qs-panel" id="([\w-]+)" hidden="until-found">', site_html)
+    assert sorted(controls) == sorted(panels) == ["notebooks", "quickstart"], (controls, panels)
+    assert not re.search(r'<button[^>]*aria-expanded="true"', site_html)
+
+
+def test_the_release_tag_is_the_newest_and_its_absence_refuses(build, tmp_path):
+    """By version order, not by name, and only `vX.Y.Z`: this repository also
+    carries tags like `guillemot-study`.  With none the build refuses, since a
+    fallback to `main` would link notebooks PyPI cannot run."""
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "commit.gpgsign=false",
+                        "-c", "tag.gpgSign=false", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        *args], check=True, capture_output=True)
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "start")
+    with pytest.raises(SystemExit, match="no vX.Y.Z tag"):
+        build.release_tag(tmp_path)
+    for tag in ("v1.9.0", "v1.10.0", "v1.11.0rc1", "guillemot-study", "v2"):
+        git("tag", tag)
+    assert build.release_tag(tmp_path) == "v1.10.0"
+
+
+# ----------------------------------------------------------------------
+# The site's colours (WP-2021): one file, every text colour legible on its ground
+# ----------------------------------------------------------------------
+
+TOKENS = LANDING / "src" / "tokens.css"
+_HEX_TOKEN = re.compile(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})\b")
+
+
+def site_tokens() -> dict[str, dict[str, str]]:
+    """`tokens.css`'s three blocks, each a name -> hex map of the colours it spells.
+
+    Keyed ``light``, ``dark (system)`` and ``dark (pinned)``, in file order:
+    `:root`, the `prefers-color-scheme` block and `:root[data-theme="dark"]`.
+    Only six-digit hexes are read; the shadows and the faces are not colours a
+    contrast is measured on.  `tests/test_manual.py` reads the accent here too."""
+    text = re.sub(r"/\*.*?\*/", "", TOKENS.read_text(encoding="utf-8"), flags=re.S)
+    light, rest = text.split("@media", 1)
+    system, pinned = rest.split(':root[data-theme="dark"]', 1)
+    return {name: dict(_HEX_TOKEN.findall(block)) for name, block in
+            (("light", light), ("dark (system)", system), ("dark (pinned)", pinned))}
+
+
+def _luminance(colour: str) -> float:
+    """Relative luminance, WCAG 2.2 § relative luminance."""
+    def linear(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (linear(int(colour[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: str, b: str) -> float:
+    """WCAG 2.2 contrast ratio, from 1 to 21."""
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+#: The grounds text is set on.  `--surface-3` is a hover ground only.
+GROUNDS = ("bg", "surface", "surface-2")
+#: (colour, the grounds it is drawn on, its bar), as `docs/landing/README.md`
+#: § House style assigns them.  Text takes AA's 4.5:1.  `--faint` is the one
+#: text colour kept off `--surface-2`, where a label takes `--muted` instead.
+#: `--accent` draws marks, bars and underlines, never words, so it takes a UI
+#: component's 3:1.  `--on-accent` is absent because no page sets words on the
+#: accent: pydata's one use, the search-match link in `#searchbox`, is a plain
+#: link in the manual's `custom.css`, since white on the light accent is 4.2:1.
+LEGIBLE = (
+    *((text, GROUNDS, 4.5) for text in
+      ("ink", "ink-2", "muted", "accent-ink", "ok", "warn", "info", "danger")),
+    ("faint", ("bg", "surface"), 4.5),
+    *((text, ("surface-3",), 4.5) for text in ("ink", "ink-2", "muted", "accent-ink")),
+    ("accent", GROUNDS, 3.0),
+)
+
+
+def test_the_two_dark_blocks_are_one_set_of_values():
+    """Dark is written twice, for the system's choice and for a pinned theme, and a
+    value changed in one block alone is a dark mode that depends on how you got there."""
+    tokens = site_tokens()
+    system, pinned = tokens["dark (system)"], tokens["dark (pinned)"]
+    assert system == pinned, {name: (system.get(name), pinned.get(name))
+                              for name in system.keys() | pinned.keys()
+                              if system.get(name) != pinned.get(name)}
+    assert tokens["light"].keys() == pinned.keys(), tokens["light"].keys() ^ pinned.keys()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark (pinned)"])
+def test_every_text_colour_is_legible_on_every_ground_it_is_set_on(theme):
+    """WCAG 2.2 AA, measured on the values rather than judged by eye: the old
+    `--faint` read as fine and measured 2.89:1 on the light page."""
+    tokens = site_tokens()[theme]
+    low = [f"--{text} on --{ground}: {contrast(tokens[text], tokens[ground]):.2f} < {bar}"
+           for text, grounds, bar in LEGIBLE for ground in grounds
+           if contrast(tokens[text], tokens[ground]) < bar]
+    assert not low, f"{theme}:\n" + "\n".join(low)
+
+
+def test_the_contrast_measure_is_the_standards():
+    """Black on white is 21:1, a colour on itself 1:1, and #767676 the lightest grey
+    that passes AA on white, so the measure cannot pass by being computed wrong."""
+    assert contrast("#000000", "#ffffff") == pytest.approx(21.0)
+    assert contrast("#777777", "#777777") == pytest.approx(1.0)
+    assert contrast("#767676", "#ffffff") == pytest.approx(4.54, abs=0.01)
+
+
+def test_every_page_wears_the_site_tokens(any_page):
+    """`build.py` inlines the token file at the top of each page's stylesheet."""
+    name, page = any_page
+    assert TOKENS.read_text(encoding="utf-8").strip() in page, name
