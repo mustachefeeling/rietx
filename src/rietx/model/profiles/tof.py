@@ -309,6 +309,8 @@ def scaled_exp1(z):
     z = xp.asarray(z, dtype=np.complex128)
     absz = xp.abs(z)
     use_series = (absz + xp.real(z) <= _SERIES_WEDGE) & (absz <= _SERIES_RADIUS)
+    if getattr(xp, "name", "numpy") == "numpy":
+        return _scaled_exp1_split(z, use_series)
 
     # --- series, on z inside its domain and a harmless 1 elsewhere
     zs = xp.where(use_series, z, 1.0 + 0.0j)
@@ -344,6 +346,52 @@ def scaled_exp1(z):
         if numpy_backend and bool(np.all(done)):
             break
     return xp.where(use_series, series, f)
+
+
+def _scaled_exp1_split(z, use_series):
+    """PROTOTYPE (proto/tof-analytic-20261209, R0): the numpy path of
+    :func:`scaled_exp1`, each branch evaluated only on its own elements.
+
+    The ``where`` form above runs the 130-term series on every element and the
+    Lentz loop until the slowest element converges, though only a few per cent
+    of a bank's elements lie in the series wedge.  Here the series runs on the
+    wedge elements alone and the fraction on the rest.  Every element sees the
+    same operations in the same order as in the ``where`` form (the series on
+    its own ``z``; the fraction frozen once its own ``|Δ − 1|`` is below the
+    tolerance), so the result is bit-identical to it; the traced backends keep
+    the ``where`` form, which their gradients need.
+    """
+    out = np.empty_like(z)
+    zs = z[use_series]
+    if zs.size:
+        term = zs
+        acc = zs
+        for n in range(2, _SERIES_TERMS + 1):
+            term = -term * zs / n
+            acc = acc + term / n
+        out[use_series] = np.exp(zs) * (-_EULER_GAMMA - np.log(zs) + acc)
+    rest = ~use_series
+    zc = z[rest]
+    if zc.size:
+        dd = 1.0 / (zc + 1.0)
+        f = dd
+        c = None
+        done = np.zeros(zc.shape, dtype=bool)
+        for n in range(2, _LENTZ_STEPS + 1):
+            a = -float((n - 1) * (n - 1))
+            b = zc + float(2 * n - 1)
+            dd = b + a * dd
+            dd = np.where(dd == 0.0, _LENTZ_TINY + 0.0j, dd)
+            c = b if c is None else b + a / c
+            c = np.where(c == 0.0, _LENTZ_TINY + 0.0j, c)
+            dd = 1.0 / dd
+            delta = c * dd
+            f = np.where(done, f, f * delta)
+            done = done | (np.abs(delta - 1.0) < _LENTZ_TOL)
+            if bool(np.all(done)):
+                break
+        out[rest] = f
+    return out
 
 
 # ---------------------------------------------------------------------------

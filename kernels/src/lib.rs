@@ -86,6 +86,10 @@ mod dichotomy;
 mod fcj;
 mod raster;
 mod solve;
+// PROTOTYPE (proto/tof-analytic-20261209): two independent transcriptions of the TOF back-to-back
+// profile and its partials, kept side by side for the discussion; a WP would keep one.
+mod tof;
+mod tof_pv;
 #[cfg(target_arch = "x86_64")]
 mod sleef;
 
@@ -609,5 +613,7 @@ fn rietx_kernels(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve::solve_orbit_sums, m)?)?;
     m.add_function(wrap_pyfunction!(solve::solve_orbit_sums_one, m)?)?;
     m.add_function(wrap_pyfunction!(solve::solve_clash, m)?)?;
+    m.add_function(wrap_pyfunction!(tof::tof_b2b, m)?)?;
+    m.add_function(wrap_pyfunction!(tof_pv::tof_b2b_pv, m)?)?;
     Ok(())
 }
