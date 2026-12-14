@@ -5574,6 +5574,21 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "scale, and applying it twice moves only the phase scale."
         ),
     ),
+    "TOF_INCIDENT_SPECTRUM_APPLIED": HelpEntry(
+        title="The incident spectrum was in the model",
+        description=(
+            "The bank declares an incident spectrum (a GSAS `ITYP` other than 0), so "
+            "the calculated Bragg sum was multiplied by the moderator's output channel "
+            "by channel. The message quotes its smallest and largest value over the "
+            "window. Where the `ITYP` record states the flight-time range the spectrum "
+            "was fitted over, it also says how far the window runs below and past that "
+            "range, in µs: there the spectrum is an extrapolation. A histogram its "
+            "reduction already divided by a vanadium measurement carries no spectrum. "
+            "Applied to such data the spectrum's slope in wavelength goes to the "
+            "displacement parameters, so set `IncidentSpectrum()` and refit. A window "
+            "where the spectrum is zero or negative is refused before the fit."
+        ),
+    ),
     "TOPAS_BLOCK_SKIPPED": HelpEntry(
         title="A TOPAS block is not a phase",
         description=(

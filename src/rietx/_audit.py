@@ -3265,6 +3265,23 @@ ROWS: tuple[Row, ...] = (
         response="info",
         responds=("nothing, where the bank's channels hold counts; if the export had already "
                   "divided by the bin width, declare intensity_basis='density' and refit")),
+    Row("TOF_INCIDENT_SPECTRUM_APPLIED", "code", tier=1, ambiguity=1,
+        evidence=("a record of a declared state and of the file's own window: fires exactly "
+                  "when the bank declares an incident spectrum (IncidentSpectrum.itype != 0, "
+                  "from the caller or an ITYP record), and quotes I_i's smallest and largest "
+                  "value over the fitted window and, where the record states one, how far in "
+                  "us the window runs below and past IncidentSpectrum.tof_min_us/tof_max_us "
+                  "(the ITYP record's TMIN/TMAX, GSAS manual p. 223); the factor is GSAS's "
+                  "I_o = I'_o/(W I_i) (LAUR 86-748, Technical Manual p. 127), applied per "
+                  "channel (report/tof.py _tof_incident_spectrum_diagnostics); the excursion "
+                  "is a number with no threshold, since on the LANSCE instrument file (Laurita et "
+                  "al. 2019, Phys. Rev. Mater. 3, 095003; the one facility held that "
+                  "declares a spectrum) every bank's written range starts 6 ms below the "
+                  "window while its calibration fits stay inside it; it gates nothing"),
+        response="info",
+        responds=("nothing, where the bank still carries the moderator's spectrum; if its "
+                  "reduction already divided by a vanadium run, set "
+                  "instrument.source.incident_spectrum = IncidentSpectrum() and refit")),
     Row("TOPAS_BLOCK_SKIPPED", "code", tier=1, ambiguity=1,
         evidence=('read the site at topas.py:3814 and :3262: a str block that states no '
                   'phase_name or no space_group is skipped as a phase, recorded on '
@@ -10237,6 +10254,12 @@ ROWS: tuple[Row, ...] = (
                   "the window, applied twice, is a slope a displacement parameter absorbs the "
                   "other way; W equal in every channel is a scale the phase scale absorbs); "
                   "moves nothing")),
+    Row("TOF_INCIDENT_SPECTRUM_APPLIED.suggestion", "suggestion", tier=1, ambiguity=1,
+        value=1,
+        evidence=("arithmetic: names the declaration that removes the factor "
+                  "(IncidentSpectrum(), ITYP 0) for a bank already divided by a vanadium run, "
+                  "and what a doubled one does (its slope in wavelength goes to the "
+                  "displacement parameters, IncidentSpectrum's docstring); moves nothing")),
     Row("TOPAS_BLOCK_SKIPPED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=('read topas.py:3814: names the missing keywords to add to the block '
                   '(_skipped_wants)')),
