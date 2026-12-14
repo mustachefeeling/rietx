@@ -260,6 +260,66 @@ def _require(cond: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def _nonpositive_runs(tof: np.ndarray, bad: np.ndarray) -> list[tuple[float, float]]:
+    """The ``(first, last)`` flight times, in µs, of each run of ``bad`` channels."""
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], bad.astype(np.int8), [0]))))
+    return [(float(tof[a]), float(tof[b - 1]))
+            for a, b in zip(edges[::2], edges[1::2])]
+
+
+def _require_positive_spectrum(spec, tof: np.ndarray,
+                               two_theta_bank_deg: float) -> None:
+    """Refuse a fit window whose channels see an incident intensity I_i ≤ 0.
+
+    I_i is the number of neutrons the moderator delivers at a flight time, so
+    it is positive wherever there is a beam, and a calculated Bragg sum
+    multiplied by a zero or a negative I_i is not a pattern any instrument
+    measures: the peaks vanish or turn over.  No competent refiner fits it
+    (Rule 1, the first kind).  It arises where GSAS's fitted function is
+    evaluated outside the window its ``ITYP`` record fitted it over: in the
+    LANSCE instrument file behind Laurita et al. (2019), *Phys. Rev.
+    Mater.* **3**, 095003, the type-1 function of bank 3, fitted over 8 to
+    45 ms, falls below zero from 2.0 to 3.1 ms of the bank's own data range.  So the refusal names the sub-ranges, the record's window, and the
+    two fixes: a fit window inside it, or no spectrum at all.
+
+    Evaluated on the **compiled** channels, after the fit window and the
+    excluded regions are cut, with the coefficients' values as the instrument
+    holds them at this compile, the same reading the profile checks below
+    make of ``ProfileTOF``.
+    """
+    i_t = np.atleast_1d(np.asarray(incident_spectrum(
+        spec.itype, [c.value for c in spec.coefficients], tof),
+        dtype=np.float64))
+    bad = ~(i_t > 0.0)
+    if not bad.any():
+        return
+    runs = _nonpositive_runs(tof, bad)
+    shown = ", ".join(f"{a:.0f}–{b:.0f} µs" for a, b in runs[:3])
+    if len(runs) > 3:
+        shown += f" and {len(runs) - 3} more"
+    k = int(np.argmin(i_t))
+    lo, hi = spec.tof_min_us, spec.tof_max_us
+    if lo is None and hi is None:
+        own = "its ITYP record states no window it was fitted over"
+        fix = "a fit window where it is positive"
+    else:
+        own = (f"its ITYP record fitted it over "
+               f"{'?' if lo is None else f'{lo:.0f}'}–"
+               f"{'?' if hi is None else f'{hi:.0f}'} µs")
+        fix = (f"a fit window inside that range, "
+               f"fit(two_theta_limits=({'lo' if lo is None else f'{lo:.0f}'}, "
+               f"{'hi' if hi is None else f'{hi:.0f}'})) in µs on a bank")
+    raise ValueError(
+        f"compile_tof_model(): the incident spectrum of the bank at "
+        f"2θ = {two_theta_bank_deg:g}° (GSAS ITYP {spec.itype}) is zero or "
+        f"negative over {shown} of this fit window, {tof[0]:.0f}–{tof[-1]:.0f} "
+        f"µs (lowest I_i = {i_t[k]:.4g} at {tof[k]:.0f} µs); {own}. I_i is "
+        f"the moderator's neutron flux, which is positive, and a Bragg sum "
+        f"multiplied by I_i ≤ 0 has its peaks removed or inverted. Use "
+        f"{fix}, or instrument.source.incident_spectrum = IncidentSpectrum() "
+        f"if this bank's reduction already divided by a vanadium run.")
+
+
 def sample_broadening_terms(ip: int, values: dict[str, float]) -> tuple:
     """``(size_L, strain_L, size_var, strain_var)`` for one phase, on a bank.
 
@@ -373,6 +433,13 @@ class CompiledTOFModel:
     #: ones, so such a bank is bit-identical to the build before T-3.
     spectrum_itype: int = 0
     spectrum_paths: tuple[str, ...] = ()
+    #: µs.  The flight-time window the declared spectrum was fitted over
+    #: (``IncidentSpectrum.tof_min_us``/``tof_max_us``, either end ``None``
+    #: where the record states none), or ``None`` with no spectrum.  Metadata
+    #: for the report, which states how far the fitted window runs past it
+    #: (``report.tof._tof_incident_spectrum_diagnostics``); nothing clips to
+    #: it.
+    spectrum_window: tuple[float | None, float | None] | None = None
 
     #: What one channel of ``y_obs`` **holds** — the pattern's own declaration,
     #: carried onto the compiled model so a consumer reading the model alone
@@ -1212,6 +1279,12 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
     channel holds counts or counts per µs decides whether W(T) multiplies the
     Bragg sum, and only the reduction knows it (ruled on #1548, 2026-11-24).
 
+    A declared incident spectrum that is zero or negative on any compiled
+    channel is refused, naming the sub-ranges in µs, the window its ``ITYP``
+    record was fitted over and the fix (:func:`_require_positive_spectrum`):
+    I_i is a neutron flux, and the function only leaves the positive where it
+    is extrapolated.
+
     """
     _require(pattern.axis == "tof",
              "compile_tof_model(): this pattern's abscissa is 2θ in degrees, "
@@ -1648,6 +1721,8 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
     spectrum_itype = int(spec.itype)
     spectrum_paths = tuple(f"instrument.source.incident_spectrum.p{i}"
                            for i in range(1, len(spec.coefficients) + 1))
+    if spectrum_itype != 0:
+        _require_positive_spectrum(spec, tof, float(src.two_theta_bank_deg))
 
     theta_bank = math.radians(0.5 * src.two_theta_bank_deg)
     # The two ends of the fitted window in µR, for the report.  d_lo/d_hi are
@@ -1672,6 +1747,8 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
         hump_width_given=hump_width_given,
         profile_kind=profile_kind,
         spectrum_itype=spectrum_itype, spectrum_paths=spectrum_paths,
+        spectrum_window=(None if spectrum_itype == 0
+                         else (spec.tof_min_us, spec.tof_max_us)),
         absorption_terms=absorption_terms, mu_r_range=mu_r_range,
         sigma_rule=sigma_rule,
         reader_notes=tuple(pattern.diagnostics),

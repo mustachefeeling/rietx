@@ -615,3 +615,138 @@ def test_predict_and_the_summary_probe_keep_a_counts_banks_channel_width(
     monkeypatch.setattr(rx.Refinement, "suggest", spy)
     ref.summary()
     assert seen == ["counts"]
+
+
+# ------------------------------------------- the other factor: I_i(T)
+#: I_i = P1 + P2·exp(−P3·T), T in ms: P1 = 1, P2 = 2, P3 = 0.05 falls by a
+#: factor of about 1.9 from 8 to 45 ms, a slope a displacement parameter could
+#: take up; P1 = −1, P2 = 4 crosses zero at T = ln 4/0.05 = 27.7 ms, the shape
+#: of a fitted function extrapolated past the window it was fitted over.
+POSITIVE = [1.0, 2.0, 0.05]
+CROSSING = [-1.0, 4.0, 0.05]
+CROSSING_ZERO_US = 1000.0 * np.log(4.0) / 0.05
+
+
+def _spectrum_bank(window=(None, None), itype=1, coefficients=POSITIVE):
+    from rietx.schemas.instrument import IncidentSpectrum
+
+    ins = bank()
+    spec = (IncidentSpectrum() if itype == 0 else IncidentSpectrum(
+        itype=1, coefficients=[P(value=v) for v in coefficients + [0.0] * 8],
+        tof_min_us=window[0], tof_max_us=window[1]))
+    return ins.model_copy(update={"source": ins.source.model_copy(
+        update={"incident_spectrum": spec})})
+
+
+def _with_spectrum(window=(None, None), itype=1, coefficients=POSITIVE,
+                   tof_limits=None):
+    """The log-binned bank with a GSAS type-1 spectrum whose record states
+    ``window`` (µs), or none at all with ``itype=0``; the compiled model and
+    its values."""
+    ins = _spectrum_bank(window, itype, coefficients)
+    model = compile_tof_model(silicon(), ins, blank("density"),
+                              tof_limits=tof_limits)
+    return model, values_of(silicon(), ins)
+
+
+def test_an_applied_incident_spectrum_says_so_and_none_says_nothing():
+    """#1548's hostile review, should-fix 5: the spectrum is a factor with a
+    shape in flight time, and nothing else in a result says it was applied;
+    the likeliest misuse is a spectrum applied to data a vanadium run already
+    divided, so the line quotes I_i's range over the window.  Its smallest and
+    largest values, never their ratio; and a window inside the spectrum's own
+    range is said to be 0 µs outside it on each side."""
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+
+    assert _tof_incident_spectrum_diagnostics(*_with_spectrum(itype=0)) == []
+    model, values = _with_spectrum((TOF_LO - 100.0, TOF_HI + 100.0))
+    [said] = _tof_incident_spectrum_diagnostics(model, values)
+    assert said.code == "TOF_INCIDENT_SPECTRUM_APPLIED" and said.level == "info"
+    i_t = np.asarray(model.incident_spectrum(values))
+    assert i_t.max() / i_t.min() > 1.5     # a slope, not a scale
+    assert f"I_i runs from {i_t.min():.4g} to {i_t.max():.4g}" in said.message
+    assert "0 µs below its start and 0 µs past its end" in said.message
+    assert "factor" not in said.message
+    assert "ITYP 1" in said.message and "vanadium" in said.suggestion
+    assert said.where == ["instrument.source.incident_spectrum"]
+
+
+@pytest.mark.parametrize("window, below, above", [
+    ((TOF_LO + 2000.0, TOF_HI + 100.0), True, False),
+    ((TOF_LO - 100.0, TOF_HI - 5000.0), False, True),
+    ((TOF_LO + 2000.0, TOF_HI - 5000.0), True, True),
+])
+def test_a_window_past_the_spectrums_own_range_is_stated_as_a_number(
+        window, below, above):
+    """The window the spectrum was fitted over is a fact of its ITYP record,
+    and how far a fit reaches past it is a number with its meaning, stated in
+    the info line, with no warning and no threshold: on the one facility we
+    hold that declares a spectrum, every bank's whole written range leaves the
+    window, so a warning would fire on every fit of a whole bank."""
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+
+    model, values = _with_spectrum(window)
+    [said] = _tof_incident_spectrum_diagnostics(model, values)
+    assert said.code == "TOF_INCIDENT_SPECTRUM_APPLIED" and said.level == "info"
+    gap_lo = window[0] - model.tof_min if below else 0.0
+    gap_hi = model.tof_max - window[1] if above else 0.0
+    assert (f"{gap_lo:.0f} µs below its start and {gap_hi:.0f} µs past its "
+            f"end") in said.message
+    assert f"fitted it over {window[0]:.0f}–{window[1]:.0f} µs" in said.message
+    assert "extrapolation" in said.message
+
+
+def test_a_record_with_no_window_says_so():
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+
+    [said] = _tof_incident_spectrum_diagnostics(*_with_spectrum((None, None)))
+    assert "states no window it was fitted over" in said.message
+    assert "µs below" not in said.message
+
+
+def test_a_fit_window_where_the_spectrum_is_not_positive_is_refused():
+    """I_i is a neutron flux, so a Bragg sum multiplied by I_i ≤ 0 has its
+    peaks removed or inverted, and no competent refiner fits it (Rule 1, the
+    first kind).  The held LANSCE instrument file's bank 3 is the case: its type-1
+    function, fitted over 8 to 45 ms, is negative from 2.0 to 3.1 ms of the
+    bank's own data range.  Here a function fitted over 8 to 25 ms crosses
+    zero at 27.7 ms, and the whole bank is the window: the refusal names the
+    sub-range, the record's window and both fixes, at compile and through the
+    likeliest call (Rule 4, *A new API*), a fit of the whole bank."""
+    window = (TOF_LO, 25000.0)
+    with pytest.raises(ValueError) as err:
+        _with_spectrum(window, coefficients=CROSSING)
+    msg = str(err.value)
+    x, _ = log_grid()
+    first = x[x > CROSSING_ZERO_US][0]
+    for needle in (f"over {first:.0f}–{x[-1]:.0f} µs of this fit window",
+                   "2θ = 90°", "GSAS ITYP 1",
+                   f"fitted it over {TOF_LO:.0f}–25000 µs",
+                   f"two_theta_limits=({TOF_LO:.0f}, 25000)",
+                   "IncidentSpectrum()", "vanadium"):
+        assert needle in msg, needle
+    ins = _spectrum_bank(window, coefficients=CROSSING)
+    with pytest.raises(ValueError, match="zero or negative over"):
+        rx.Refinement(silicon(), ins).fit(blank("density"))
+
+    # the positive arm: the same spectrum, fitted inside its own range,
+    # compiles, and the info line names the excursion as zero
+    from rietx.report.tof import _tof_incident_spectrum_diagnostics
+
+    model, values = _with_spectrum(window, coefficients=CROSSING,
+                                   tof_limits=window)
+    [said] = _tof_incident_spectrum_diagnostics(model, values)
+    assert np.asarray(model.incident_spectrum(values)).min() > 0.0
+    assert "0 µs below its start and 0 µs past its end" in said.message
+
+
+def test_a_spectrum_that_is_zero_everywhere_is_refused_without_a_window():
+    """The all-zero ``ICOFF`` block, a declared type with nothing in it, is a
+    pattern of zeros; with no window in the record there is no range to fit
+    inside, and the message says so."""
+    with pytest.raises(ValueError) as err:
+        _with_spectrum((None, None), coefficients=[0.0, 0.0, 0.0])
+    msg = str(err.value)
+    assert "states no window it was fitted over" in msg
+    assert "a fit window where it is positive" in msg
+    assert "lowest I_i = 0" in msg

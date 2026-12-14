@@ -11,7 +11,12 @@ absorption evaluated per reflection along the bank
 warning past the Rouse domain), and GSAS's channel width W(T), applied on a
 bank declared ``"counts"`` (``TOF_CHANNEL_WIDTH_APPLIED``); an undeclared
 basis never reaches here, being refused at the fit's door
-(:func:`~rietx.schemas.pattern.require_intensity_basis`).
+(:func:`~rietx.schemas.pattern.require_intensity_basis`).  And the declared
+incident spectrum, the other factor of the same relation
+(``TOF_INCIDENT_SPECTRUM_APPLIED``), with how far the fitted window runs past
+the range the spectrum was fitted over, as a number; a window where the
+spectrum is not positive never reaches here, being refused at compile
+(``model.forward_tof._require_positive_spectrum``).
 
 No "did not run here" line is left.  The hump-width guard's info line was
 retired when the guard came to run on a bank in µs
@@ -23,6 +28,8 @@ Called from ``refine._build_result``.
 """
 
 from __future__ import annotations
+
+import numpy as np
 
 from ..model.absorption import CYLINDER_MU_R_MAX
 from ..schemas.common import Diagnostic
@@ -134,3 +141,69 @@ def _tof_intensity_basis_diagnostics(model) -> list[Diagnostic]:
                     "by the bin width, say so with "
                     "intensity_basis='density' — applying W twice biases "
                     "Biso the other way by the same amount"))]
+
+
+def _tof_incident_spectrum_diagnostics(model, values) -> list[Diagnostic]:
+    """What the declared incident spectrum did, and how far it was extrapolated.
+
+    The other factor of GSAS's I_o = I'_o/(W·I_i), reported on the rule
+    :func:`_tof_intensity_basis_diagnostics` states for W: a factor with a
+    shape in flight time was in the model, and nothing else in the result
+    says so.  The likeliest misuse is a spectrum applied to a histogram its
+    reduction already divided by a vanadium measurement; a smooth envelope in
+    λ and an isotropic displacement parameter are nearly the same shape
+    (:class:`~rietx.schemas.instrument.IncidentSpectrum`), so a fit that
+    applies it twice gives the envelope to Biso.  The line quotes I_i's
+    smallest and largest value over the fitted window, never their ratio,
+    which has no meaning once a freed coefficient takes I_i through zero.
+
+    Where the record states the window the spectrum was fitted over
+    (``IncidentSpectrum.tof_min_us``/``tof_max_us``), the line states how far
+    the fitted window runs below and past it, in µs, zeros included: a number
+    with its meaning and no verdict.  In the LANSCE instrument file
+    behind Laurita et al. (2019), *Phys. Rev. Mater.* **3**, 095003, the
+    calibration fits stay inside the window while every bank's written data
+    range starts 6 ms below it, so a warning on any excursion would fire on
+    every fit of a whole bank and tell one fit from another on none
+    (``docs/milestones/generality.md`` § The rule, "Attention is a cost").
+    Where the function goes non-positive the fit never got here: the compile
+    refuses it.  Silent with no spectrum (``ITYP 0``).
+    """
+    from ..refine import _is_tof  # refine imports this module
+
+    if not _is_tof(model) or not getattr(model, "spectrum_itype", 0):
+        return []
+    spectrum = model.incident_spectrum(values)
+    if spectrum is None:
+        return []
+    i_t = np.asarray(spectrum, dtype=np.float64)
+    lo, hi = float(np.min(i_t)), float(np.max(i_t))
+    t0, t1 = float(model.tof_min), float(model.tof_max)
+    w_lo, w_hi = getattr(model, "spectrum_window", None) or (None, None)
+    if w_lo is None and w_hi is None:
+        reach = "; its ITYP record states no window it was fitted over"
+    else:
+        span = (f"{'?' if w_lo is None else f'{w_lo:.0f}'}–"
+                f"{'?' if w_hi is None else f'{w_hi:.0f}'} µs")
+        sides = []
+        if w_lo is not None:
+            sides.append(f"{max(0.0, w_lo - t0):.0f} µs below its start")
+        if w_hi is not None:
+            sides.append(f"{max(0.0, t1 - w_hi):.0f} µs past its end")
+        reach = (f". Its ITYP record fitted it over {span}, and this window "
+                 f"runs {' and '.join(sides)}; outside that range the "
+                 f"function is an extrapolation")
+    return [Diagnostic(
+        level="info", code="TOF_INCIDENT_SPECTRUM_APPLIED",
+        where=["instrument.source.incident_spectrum"],
+        message=(f"the incident spectrum this bank declares (GSAS ITYP "
+                 f"{model.spectrum_itype}) multiplied the calculated Bragg sum "
+                 f"channel by channel: I_i runs from {lo:.4g} to {hi:.4g} over "
+                 f"the fitted window, {t0:.0f}–{t1:.0f} µs{reach}. It is the "
+                 f"moderator's output, which a histogram divided by a "
+                 f"vanadium measurement no longer carries"),
+        suggestion=("if this bank's reduction already divided by a vanadium "
+                    "spectrum, set instrument.source.incident_spectrum = "
+                    "IncidentSpectrum() and refit: applied twice, the "
+                    "envelope's slope in wavelength is taken up by the "
+                    "displacement parameters"))]
