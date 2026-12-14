@@ -101,6 +101,16 @@ POWGEN and NOMAD use; a LANSCE-style file writes `ITYP 1` with a full `ICOFF`
 block, and its data still carries the envelope. `ITYP 0` is the default, and a
 bank that declares it multiplies by nothing at all.
 
+The function is fitted over a stated flight-time window (the record's TMIN and
+TMAX), and outside it equation {eq}`corr-ityp1` is an extrapolation that can
+leave the physical range: in the LANSCE instrument file behind
+{cite}`laurita2019`, bank 3's type-1 spectrum, fitted over 8 to 45 ms, is
+negative from 2.0 to 3.1 ms, inside the bank's own data. An incident
+intensity $I_i \le 0$ is not a flux any moderator delivers, so a fit window
+whose channels see one is refused, naming the sub-range. Elsewhere the fit
+reports $I_i$'s range over its window and how far the window runs past the
+fitted one ([`TOF_INCIDENT_SPECTRUM_APPLIED`](../reference/diagnostics-tof.md#tof_incident_spectrum_applied)).
+
 Where the factor goes differs from GSAS deliberately. GSAS divides the
 observed counts by $I_i$ and the channel width; `rietx` leaves the data as
 the file gave it and multiplies the calculated Bragg intensity instead, per

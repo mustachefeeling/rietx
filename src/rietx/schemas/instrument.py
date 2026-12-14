@@ -603,8 +603,9 @@ class IncidentSpectrum(_InheritsDeclaredDefaults):
     #: ``ITYP`` record's second and third fields — which are in **milli**
     #: seconds in the file (manual p. 223) and are converted on the way in.
     #: Metadata: nothing clips to it, because a fit window is the caller's
-    #: choice and a spectrum evaluated a little outside its fitted range is an
-    #: extrapolation the Rwp will report.  Carried so a caller can ask.
+    #: choice.  A fit's ``TOF_INCIDENT_SPECTRUM_APPLIED`` line states how far
+    #: in µs its window runs past it, where the function is an extrapolation;
+    #: a window where the function is zero or negative is refused at compile.
     tof_min_us: float | None = None
     tof_max_us: float | None = None
 
