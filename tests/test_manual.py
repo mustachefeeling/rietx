@@ -405,6 +405,9 @@ def test_every_known_anchor_of_a_retired_page_lands_on_a_page_holding_it(built_d
     known += [(page.removesuffix(".html"), anchor)
               for page, _, anchor in (link.partition("#") for link in
                                       RELEASED_HELP_ANCHORS + RELEASED_README_ANCHORS)]
+    # A row added for a section that moved, with no known link behind it (WP-2132).
+    known += [(old, anchor) for old, moved in versions.MOVED_ANCHORS.items()
+              for anchor in moved if (old, anchor) not in known]
     assert all(old in versions.RETIRED for old, _ in known), "an anchor of no retired page"
     texts = {}
     for old, anchor in known:
@@ -538,7 +541,9 @@ BIB_FIELD = re.compile(r"^\s*(\w+)\s*=\s*\{(.*?)\}\s*,?\s*$", re.MULTILINE | re.
 #: rather than a count, so adding an entry without one has to say which.
 NO_DOI = {"scherrer1918": "Göttinger Nachrichten 1918 predates the DOI register",
           "stark1995": "Computational Statistics 10 (1995) has no Crossref record "
-                       "(queried 2026-10-10)"}
+                       "(queried 2026-10-10)",
+          "shull1962": "J. Phys. Soc. Jpn. 17 Suppl. B-III (1962) has no Crossref record "
+                       "(queried 2026-11-23)"}
 
 
 def _bib_entries() -> list[tuple[str, str, dict[str, str]]]:
