@@ -243,12 +243,10 @@ Rwp and the residual differ, because anyone can recompute them from the arrays a
 | `ExchangeRow.r2` | the block projection R² of its column onto the span of the free ones, evaluated at the converged values with the candidate freed on a copy of the vary set and never refined |
 | `ExchangeRow.partners` | dot-path → signed loading of the reconstruction, kept above 0.05: which fitted values absorb the held parameter's signature |
 
-`CorrelationMatrix.matrix` unpacks the triangle into the P × P array (NaN for an undetermined pair), `CorrelationMatrix.rho` reads one pair by dot-path and `CorrelationMatrix.from_square` packs a square array.
-`top_correlations` is cut from it. It stays off history nodes: 45 150 numbers at 300 free parameters.
-`Refinement.write_correlation_table` writes it out.
-A joint fit carries the joint solve's matrix, which its `top_correlations` and `soft_modes` use; `exchangeability` is empty.
-`RefinementResult.for_pattern` gives each view the block over its own and the shared rows, spelled as its `parameters` are.
-A pair outside the view, or in a `where` keeping the `pattern.<h>.` spelling, is read from the joint matrix; `rho` raises `KeyError` for a path outside the view.
+`CorrelationMatrix.matrix` unpacks the triangle into the P × P array (NaN where undetermined), `CorrelationMatrix.rho` reads one pair and `CorrelationMatrix.from_square` packs a square array.
+`top_correlations` is cut from it and `Refinement.write_correlation_table` writes it out; it stays off history nodes (45 150 numbers at 300 free parameters).
+A joint fit carries the joint solve's matrix.
+`RefinementResult.for_pattern` gives each view the block over its own and the shared rows, spelled as its `parameters` are; a pair outside that block, or a `where` keeping `pattern.<h>.`, is read from the joint matrix.
 
 The two absorption tables partition the declared extra components by kind.
 A hump is in the background span and a declared sharp peak in its own.

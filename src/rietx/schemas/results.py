@@ -533,7 +533,8 @@ class ExchangeRow(Base):
 
 
 class Identifiability(Base):
-    """Degeneracy evidence measured on the **final Jacobian** (WP-1055/-1056).
+    """Degeneracy evidence.  It is measured on the **final Jacobian**
+    (WP-1055/-1056).
 
     This carrier exists because these statistics cannot be recovered from a
     stored result.  J is an N×P array that is never serialized (a history node
