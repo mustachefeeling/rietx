@@ -522,13 +522,15 @@ class when their shell intensities agree to a scale at every shell in range.
 The class is defined on the amplitude summed over sites, never on each site's
 own $\mathbf{S}\mathbf{S}^\dagger$: the phase between two orbits of one parent
 site enters only through the cross terms of the square. In Ce₂Pd₂Sn the phase
-$\delta(\tfrac12 - 2x)$ between the two Ce orbits is refined from a powder
-{cite}`rodriguezcarvajalbouree2012`, and it moves the shells by about 5 % of
-the largest; a per-site predicate gives it and zero the same numbers. For one
+between the two Ce orbits is refined from a powder, 0.015(6) against
+$\delta(\tfrac12 - 2x) = 0.0151$ expected {cite}`rodriguezcarvajalbouree2012`;
+it changes the shell intensities here, and a per-site predicate gives that
+phase and zero the same numbers. For one
 Bravais orbit, where $\mathbf{F}$'s direction does not depend on $\mathbf{H}$,
 the shells carry 1, 2, 3, 4 or 6 independent combinations of the site's
 $\operatorname{Re}\mathbf{S}\mathbf{S}^\dagger$ for a cubic, uniaxial,
-orthorhombic, monoclinic or triclinic line {cite}`shirane1959`, and the line's
+orthorhombic, monoclinic or triclinic line (the cubic and uniaxial cases of a
+collinear structure are {cite}`shirane1959`'s), and the line's
 group sets the count, not the parent's: a tetragonal parent at
 $\mathbf{q} = (\alpha, 0, 0)$ gives three. Two families of such models are
 compared by the certificates and draws of the criterion above, with these

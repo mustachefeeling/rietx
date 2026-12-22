@@ -5382,18 +5382,19 @@ def powder_visible(F, laue, kind: str, *, lattice, lambdas, d_min: float,
     **Why the amplitude summed over sites and never one site's S S†.**  The
     relative phase between two orbits of one parent site enters only through
     the cross terms of |Σ_j …|², so a predicate read off each site's own
-    Re(S S†) cannot see it.  In Ce₂Pd₂Sn the phase δ(½ − 2x) between the two
-    Ce orbits is refined from a powder, 0.015(6) (Rodríguez-Carvajal & Bourée
-    2012, § 11.1), and changes the shell intensities here; a per-site
-    predicate gives it and zero the same numbers.
+    Re(S S†) cannot see it.  In Ce₂Pd₂Sn the phase between the two
+    Ce orbits is refined from a powder, 0.015(6) against δ(½ − 2x) = 0.0151
+    expected (Rodríguez-Carvajal & Bourée 2012, § 11.1), and changes the
+    shell intensities here; a per-site predicate gives it and zero the same
+    numbers.
 
     **The count.**  For one Bravais orbit, F's direction does not depend on
     H, every shell intensity is linear in the site's Re(S S†), and the shells
     carry as many independent combinations of it as the symmetric tensors
     left invariant by the operations that keep the set of satellites: 1, 2,
     3, 4 or 6 for a cubic, uniaxial, orthorhombic, monoclinic or triclinic
-    line (Shirane (1959), *Acta Cryst.* **12**, 282, for the cubic and
-    uniaxial cases).  It is the line's group that counts, not the parent's:
+    line (Shirane (1959), *Acta Cryst.* **12**, 282, states the cubic and
+    uniaxial cases for a collinear structure).  It is the line's group that counts, not the parent's:
     a tetragonal parent at q = (α, 0, 0) gives three.  With more than one
     orbit F varies with H and the invariants are the rows' intensities
     themselves.

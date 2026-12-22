@@ -10,9 +10,9 @@ arms, each with what a failure would mean:
   line's group, not the parent's, sets it;
 * invariance: a parent operation's image (a domain on the line, or another
   arm of the star) and a global phase give the same powder;
-* the multi-orbit positive arm: Ce₂Pd₂Sn's inter-orbit phase δ(½ − 2x),
-  refined from a powder (Rodríguez-Carvajal & Bourée 2012, § 11.1), changes
-  the shells, while a per-site Re(S S†) predicate (A4's withdrawn wording,
+* the multi-orbit positive arm: the phase between Ce₂Pd₂Sn's two Ce orbits,
+  refined from a powder at 0.015(6) against δ(½ − 2x) = 0.0151 expected
+  (Rodríguez-Carvajal & Bourée 2012, § 11.1), changes the shells, while a per-site Re(S S†) predicate (A4's withdrawn wording,
   the negative arm) cannot see it;
 * chirality, the antisymmetric part, is never seen;
 * at 2k ∈ L* the special case is :func:`isotropy.powder_intensities` and
