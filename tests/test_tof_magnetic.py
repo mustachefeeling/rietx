@@ -238,6 +238,31 @@ def test_the_magnetic_only_rows_are_the_absences_the_group_lifts():
     assert cp.nuclear_mask[k001] == 0.0 and fm[k001] == 0.0
 
 
+def test_a_primitive_magnetic_lattice_in_a_centred_parent_puts_its_odd_rows_on_a_bank():
+    """The I lattice forbids h + k + l odd, so the nuclear list has no such row;
+    a magnetic lattice that anti-translates the centring scatters there and
+    nowhere else (#1868, the reflection list).  The bank lists those rows from
+    WP-1327's ``magnetic_reflections`` merged as ``compile_model`` merges them,
+    with |F_N|² exactly zero by the absence and |F_⊥|² carrying the signal."""
+    structure = rx.Structure(phases=[bct_anticentred()])
+    ins = bank()
+    m = compile_tof_model(structure, ins, tof_grid())
+    v = values(structure, ins)
+    cell = cell_of(v)
+    cp = m.phases[0]
+    hkl = np.asarray(cp.reflections.hkl)
+    odd = hkl.sum(axis=1) % 2 == 1
+    d = d_spacings(hkl, *cell)
+    fn, fm = m._nuclear_f2(0, d, v, cell), m._magnetic_f2(0, d, v, cell)
+    assert np.count_nonzero(odd) >= 5
+    assert np.all(cp.nuclear_mask[odd] == 0.0) and np.all(fn[odd] == 0.0)
+    assert np.count_nonzero(fm[odd] > 0.0) >= 4
+    # (0 0 l) with l odd is on the list though Q ∥ c ∥ m zeroes its |F_⊥|²
+    assert any(h == 0 and k == 0 for h, k, _ in hkl[odd].tolist())
+    assert np.max(fm[~odd]) <= 1e-12 * np.max(fm)
+    assert np.all(fn[~odd] > 0.0)
+
+
 def test_the_isolated_magnetic_peak_carries_its_intensity_onto_the_grid():
     """The unit-area profile holds the row: the (1 0 0) peak, isolated on a
     density bank, integrates over the grid to the intensity ``phase_peaks``

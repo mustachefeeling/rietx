@@ -101,6 +101,25 @@ def test_the_magnetic_lines_take_the_banks_own_size_and_strain_law(size, strain)
     np.testing.assert_array_equal(np.asarray(gn), np.asarray(g0))
 
 
+@pytest.mark.parametrize("size, strain", [(SIZE_TRUE, 0.0), (0.0, 0.05)],
+                         ids=["size", "strain"])
+def test_a_stored_width_held_on_a_bank_reaches_the_pattern(size, strain):
+    """A non-zero separate width stored on the phase and held (no stage frees
+    it) is read by the bank's draw, not left in the table read by nothing
+    (#1868, the magnetic widths): y_calc moves by a visible fraction of its
+    peak while the pattern's area stays where it was, since a Lorentzian
+    added to γ redistributes a line's area and creates none."""
+    ins, grid = bank(), tof_grid()
+    off = _with_width()
+    y0 = np.asarray(compile_tof_model(off, ins, grid).evaluate(values(off, ins)))
+    st = _with_width(size, strain)
+    assert not getattr(st.phases[0], SIZE.rsplit(".", 1)[1]).vary
+    assert not getattr(st.phases[0], STRAIN.rsplit(".", 1)[1]).vary
+    y = np.asarray(compile_tof_model(st, ins, grid).evaluate(values(st, ins)))
+    assert np.max(np.abs(y - y0)) > 0.02 * np.max(y0)
+    assert abs(np.sum(y) - np.sum(y0)) < 0.02 * np.sum(y0)
+
+
 def test_the_two_components_sum_to_the_one_family_draw_at_equal_widths():
     """A split forced at width zero (the path movable, the value 0) draws
     ⟨|F_N|²⟩ and p²⟨|F_⊥|²⟩ on two families at one γ: their sum is the
