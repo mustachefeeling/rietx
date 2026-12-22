@@ -618,3 +618,87 @@ A_\mathrm{det} \;=\; \min_{j}\; A_0
 
 The scaling holds to leading order only, so $A_0$ is an argument, as the bar
 is, and the figure is uncalibrated under model misfit.
+
+## The displacive candidates of a stated cell
+
+Every subgroup H of G that fits a stated cell is a subgroup of the finite group
+$G/L_0$, as {eq}`sub-l0` of the Subgroups page states. The displacement fields of the parent's atoms
+periodic on $L_0$ are a representation of $G/L_0$, and it splits into blocks
+$b$, one irrep of G each: one small irrep on one star, every site that carries it
+{cite}`perezmato2010`. Every operation of G keeps every block, so the fields H
+keeps split block by block, and the number of modes H keeps in $b$ is the
+multiplicity of the identity representation in the restriction of $b$ to H
+{cite}`serre1977` (§ 2.3):
+
+```{math}
+:label: cand-count
+
+n_b(H) \;=\; \frac{1}{\lvert H \rvert} \sum_{h \in H} \chi_b(h) ,
+\qquad
+\chi_b(h) \;=\; \operatorname{tr}\bigl(Q_b^{\top}\, \rho(h)\, Q_b\bigr) ,
+```
+
+{source}`rietx.crystallography.representation.cell_candidates.cell_candidates`
+
+with $Q_b$ an orthonormal basis of the block in the parent's metric and $\rho(h)$
+the action of h on a field. One basis of the cell's fields and one table of
+characters give the mode counts of every subgroup in the list.
+
+H is a candidate when it is an isotropy subgroup: the group of a generic field
+of the modes it keeps, $\mathrm{Fix}(H)$, is H itself {cite}`stokeshatch1988`.
+Two tests decide it, and both run on every class. The first computes the group
+of a generic field $v$ of $\mathrm{Fix}(H)$ and compares it with H element by
+element. The second reads it off the counts: $\mathrm{Fix}(K) \subseteq
+\mathrm{Fix}(H)$ for every $K \supseteq H$, so
+
+```{math}
+:label: cand-isotropy
+
+\{\, g \in G/L_0 : \rho(g)\, v = v \,\} \;=\; H
+\quad\Longleftrightarrow\quad
+n(K) \;<\; n(H) \ \text{ for every } K \supsetneq H ,
+```
+
+{source}`rietx.crystallography.representation.cell_candidates.cell_candidates`
+
+the equivalence holding because a real vector space is no finite union of
+proper subspaces. A disagreement between the two is a defect, never a tolerance.
+With `irreps=` the counts and the field are those of the named blocks alone, so
+the candidates are the isotropy subgroups of their sum; R4+ ⊕ M3+ of the
+perovskite gives the tilt systems of {cite}`howardstokes1998`.
+
+A block's own isotropy group $H_b$, the group of a generic field of H's modes in
+$b$, is the largest group above H that keeps as many modes there,
+
+```{math}
+:label: cand-block-group
+
+H_b \;=\; \max \{\, K \supseteq H : n_b(K) = n_b(H) \,\} ,
+```
+
+{source}`rietx.crystallography.representation.cell_candidates.cell_candidates`
+
+and the block is primary when $H_b = H$, in the symmetry sense of
+{cite}`perezmato2010` (§ 2). Where no block alone is primary, as for Pnma from
+Pm3̄m, the minimal sets of blocks whose groups meet in H say which combinations
+suffice. They are the minimal transversals of the sets $E_g = \{\, b : g \notin
+H_b \,\}$ over the elements $g \notin H$ {cite}`berge1989`.
+
+A field's part $u_b$ in a block divides over the arms of the block's star by the
+translations of the parent lattice alone. With the $n$ translations $t$ modulo
+$L_0$, and k and −k taken as one real arm,
+
+```{math}
+:label: cand-arm-share
+
+P_{\pm k}\, u \;=\; \frac{1}{n} \sum_{t} c_k(t)\, T_t\, u ,
+\qquad
+s_{b,\pm k} \;=\; \frac{\lVert P_{\pm k}\, u_b \rVert^{2}}{\lVert u_b \rVert^{2}} ,
+```
+
+{source}`rietx.crystallography.representation.cell_candidates.CellCandidates.arm_shares`
+
+where $c_k(t) = 2\cos 2\pi k \cdot t$, or $\cos 2\pi k \cdot t$ when 2k is a
+reciprocal lattice vector. The shares of a block sum to 1, do not depend on the
+basis inside the block, and a block whose group permutes three arms gives each
+a third: its per-arm amplitude is $A_\tau / \sqrt{3}$.
