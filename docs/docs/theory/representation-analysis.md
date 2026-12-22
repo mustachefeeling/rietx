@@ -490,6 +490,52 @@ family can never light: if the other family's intensity is zero there too
 the shell carries no information and is left out, and if it is not, the
 pair is distinguishable without a fit.
 
+## The powder class of a modulated model
+
+At an incommensurate $\mathbf{q}$ a model scatters at the satellites
+$\mathbf{Q} = \mathbf{H} + m\mathbf{q}$, and the amplitude of each is summed
+over the sites before it is squared:
+
+```{math}
+:label: rep-satellite-amplitude
+
+\mathbf{F}(\mathbf{H}, m) = \sum_j \mathbf{S}_{m,j}\,
+\exp\!\big(2\pi i\,(\mathbf{H} + m\mathbf{q})\cdot\mathbf{r}_j\big),
+\qquad
+I_s = \sum_{\mathbf{Q}\in s} \big|\mathbf{F}_\perp(\mathbf{Q})\big|^2 ,
+```
+
+{source}`rietx.crystallography.magnetic.isotropy.powder_visible`
+
+with $\mathbf{F}_\perp$ the part perpendicular to $\mathbf{Q}$ {cite}`halpern1939`
+for a moment, and $\mathbf{Q}\cdot\mathbf{F}$ for a displacement, which is the
+first-order satellite of a displacive wave at small amplitude only
+{cite}`petricekcoppens1988`. The first sum is the magnetic structure factor
+of {cite}`rodriguezcarvajalbouree2012` (their equation (43), at
+$\mathbf{h} = \mathbf{H} + \mathbf{k}$), and indices of two orders that land on
+one $\mathbf{Q}$ at an exact $\mathbf{q}$ add before the square. The shell $s$ is
+every satellite at one $d$, the line a powder measures. Only the real part of
+$\mathbf{F}\mathbf{F}^\dagger$ enters $I_s$; its imaginary part, which
+carries the chirality, is never seen without polarisation. Two models are in one powder
+class when their shell intensities agree to a scale at every shell in range.
+
+The class is defined on the amplitude summed over sites, never on each site's
+own $\mathbf{S}\mathbf{S}^\dagger$: the phase between two orbits of one parent
+site enters only through the cross terms of the square. In Ce₂Pd₂Sn the phase
+$\delta(\tfrac12 - 2x)$ between the two Ce orbits is refined from a powder
+{cite}`rodriguezcarvajalbouree2012`, and it moves the shells by about 5 % of
+the largest; a per-site predicate gives it and zero the same numbers. For one
+Bravais orbit, where $\mathbf{F}$'s direction does not depend on $\mathbf{H}$,
+the shells carry 1, 2, 3, 4 or 6 independent combinations of the site's
+$\operatorname{Re}\mathbf{S}\mathbf{S}^\dagger$ for a cubic, uniaxial,
+orthorhombic, monoclinic or triclinic line {cite}`shirane1959`, and the line's
+group sets the count, not the parent's: a tetragonal parent at
+$\mathbf{q} = (\alpha, 0, 0)$ gives three. Two families of such models are
+compared by the certificates and draws of the criterion above, with these
+shell intensities as the quadratic forms
+({source}`rietx.crystallography.magnetic.isotropy.powder_visible_relations`);
+at $2\mathbf{k}$ in the reciprocal lattice they reproduce its classes.
+
 ## The irrep blocks of a child on mode amplitudes
 
 A child stated on its parent's symmetry-adapted modes refines one absolute

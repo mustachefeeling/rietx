@@ -44,6 +44,13 @@ asserting it.
     equivalence_classes(candidates, ...)              -> tuple[tuple[int, ...], ...]
     powder_relations(candidates, ...)                 -> tuple[PairVerdict, ...]
 
+    powder_visible(F, laue, kind, ...)                -> PowderVisible
+    powder_visible_relations(a, b, laue, kind, ...)   -> (PairVerdict, PairVerdict)
+
+The last two take a *modulated* model at a real q (issue #678, A4): its
+satellites' vector amplitudes summed over sites, on a superspace group, and
+what a powder sees of them (:func:`powder_visible`'s docstring).
+
 Scope: **k = 0 and 2k a reciprocal lattice vector**
 --------------------------------------------------
 The stabiliser of an order-parameter direction is a subgroup of the *grey*
@@ -167,6 +174,7 @@ Aroyo, M. I. (2015). *Annu. Rev. Mater. Res.* **45**, 217.
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
@@ -2655,13 +2663,24 @@ def reflections(lattice, d_min: float) -> ReflectionSet:
     hkl = np.array(rows, dtype=np.int64).reshape(-1, 3)[order]
     q = np.array(qs, dtype=np.float64).reshape(-1, 3)[order]
     d = np.asarray(ds, dtype=np.float64).reshape(-1)[order]
+    return ReflectionSet(lattice=a, hkl=hkl, q=q, d=d, shells=_shell_runs(d))
+
+
+def _shell_runs(d: np.ndarray) -> tuple[tuple[int, ...], ...]:
+    """The runs of a descending ``d`` that share one spacing: the powder shells.
+
+    A run is closed when a spacing differs from the run's first by more than
+    1e-9 of it.  One rule for :func:`reflections` and the satellites of
+    :func:`powder_visible`, so the two group reflections into lines the same
+    way.
+    """
     shells: list[tuple[int, ...]] = []
     start = 0
     for i in range(1, len(d) + 1):
         if i == len(d) or abs(d[i] - d[start]) > 1e-9 * d[start]:
             shells.append(tuple(range(start, i)))
             start = i
-    return ReflectionSet(lattice=a, hkl=hkl, q=q, d=d, shells=tuple(shells))
+    return tuple(shells)
 
 
 def _domain_operations(candidate: MagneticCandidate,
@@ -2962,6 +2981,11 @@ def _normalised_draw(candidate: MagneticCandidate, lattice, rng) -> np.ndarray:
     scale factor is concerned.
     """
     a = rng.normal(size=candidate.free_amplitudes)
+    if isinstance(candidate, _FourierFamily):
+        # an orthonormal canonical basis of the family (powder_visible_relations):
+        # the amplitude norm is the total |F|² up to one fixed scale
+        total = float(np.linalg.norm(a))
+        return a if total <= 0.0 else a / total
     moments = moment_cartesian(candidate.moments(a), lattice)
     total = float(np.sqrt(np.sum(moments ** 2)))
     if total <= 0.0:  # pragma: no cover - a zero draw has measure zero
@@ -5034,3 +5058,447 @@ def analyse(candidate_set: CandidateSet, *, d_min: float = 1.5,
         candidates=candidate_set.candidates, classes=classes,
         determinable=tuple(determinable), absences=tuple(absences),
         relations=relations, merged_classes=merged)
+
+
+# --------------------------------------------------------------------------
+# the powder class of a modulated model (issue #678, A4)
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True, eq=False)
+class PowderVisible:
+    """What a powder pattern sees of one modulated model's satellites.
+
+    One **row** per orbit of satellite positions under the point operations
+    of the superspace group passed to :func:`powder_visible` (with Friedel's
+    Q → −Q).  A row's ``intensity`` is the sum over its distinct Q of
+    |F_⊥(Q)|² (``kind="magnetic"``) or |Q·F(Q)|² (``kind="displacive"``),
+    where F(Q) is the satellite's vector amplitude **summed over sites**.
+    That sum is the part of Re[F(Q)F(Q)†] every operation of the line's
+    Laue group leaves alone, the Laue invariant of the row; the
+    antisymmetric part, Im F × F̄ (the chirality), never enters it.
+    ``shells`` groups the rows at one d, the rows a powder line sums, and
+    :attr:`shell_intensity` is what a powder pattern carries of the model, up
+    to the form factor, the Lorentz factor and a scale, all of which are
+    the same for two models compared on one call's arguments.
+
+    ``hklm`` is each row's representative index (positive m first, then the
+    largest h, k, l), ``multiplicity`` the number of distinct Q in the row and
+    ``d`` its spacing in Å.  ``group`` is the label of the superspace group the
+    rows were formed under, ``lambdas`` and ``harmonics`` the declared q and
+    orders.  An empty set (``d_min`` past every satellite) is shaped
+    ``(0, 4)``.
+    """
+
+    group: str
+    kind: str
+    lambdas: tuple
+    harmonics: tuple[int, ...]
+    hklm: np.ndarray                 # (n_rows, 4) int
+    d: np.ndarray                    # (n_rows,) Å
+    multiplicity: np.ndarray         # (n_rows,) int
+    intensity: np.ndarray            # (n_rows,)
+    shells: tuple[tuple[int, ...], ...]
+
+    def __len__(self) -> int:
+        return int(self.hklm.shape[0])
+
+    @property
+    def shell_d(self) -> np.ndarray:
+        """The d of each shell, in the shells' own order (descending)."""
+        return np.array([float(self.d[members[0]]) for members in self.shells])
+
+    @property
+    def shell_intensity(self) -> np.ndarray:
+        """The sum of the rows' ``intensity`` over each shell: one number per powder line."""
+        return np.array([float(np.sum(self.intensity[list(members)]))
+                         for members in self.shells])
+
+    def scaled_residual(self, other: PowderVisible) -> float:
+        """How far apart two models' powder patterns are once a scale is free.
+
+        For each direction, the other model's shell intensities times the
+        least-squares scale c ≥ 0 are taken from this one's, and the largest
+        shell residual is divided by this one's largest shell intensity; the
+        larger of the two directions is returned.  0 means one pattern is a
+        scaled copy of the other at every shell, i.e. the two models are in
+        one powder class to this d limit; a model with no satellite intensity
+        at all is 0 from another such model and 1 from any other.  A number,
+        not a verdict: what counts as zero for a use is the caller's.
+
+        Both must come from :func:`powder_visible` with the same group, kind,
+        declared q, orders and satellite set, and anything else is refused by
+        name, since shell by shell they would not be the same lines.
+        """
+        if not isinstance(other, PowderVisible):
+            raise TypeError(f"scaled_residual compares two PowderVisible results, "
+                            f"got {type(other).__name__}")
+        for name in ("group", "kind", "lambdas", "harmonics"):
+            if getattr(self, name) != getattr(other, name):
+                raise ValueError(
+                    f"scaled_residual: the two results differ in {name} "
+                    f"({getattr(self, name)!r} against {getattr(other, name)!r}); "
+                    "compare models evaluated on one group, kind and q")
+        if self.hklm.shape != other.hklm.shape or not np.array_equal(self.hklm, other.hklm) \
+                or self.shells != other.shells:
+            raise ValueError(
+                "scaled_residual: the two results do not hold the same satellites "
+                f"({len(self)} rows against {len(other)}); evaluate both with one "
+                "lattice and d_min")
+        a, b = self.shell_intensity, other.shell_intensity
+        return max(_scaled_residual(a, b), _scaled_residual(b, a))
+
+
+def _scaled_residual(target: np.ndarray, source: np.ndarray) -> float:
+    """max |target − c·source| / max target, c ≥ 0 the least-squares scale; see :meth:`PowderVisible.scaled_residual`."""
+    top = float(np.max(target, initial=0.0))
+    if top <= 0.0:
+        return 0.0 if float(np.max(source, initial=0.0)) <= 0.0 else 1.0
+    norm = float(source @ source)
+    c = max(float(target @ source) / norm, 0.0) if norm > 0.0 else 0.0
+    return float(np.max(np.abs(target - c * source))) / top
+
+
+@dataclass(frozen=True)
+class _Sphere:
+    """Every satellite H + m·q of one superspace group inside a d limit, grouped for a powder.
+
+    ``index`` (n, 4) are the (h k l m) enumerated and ``point`` (n,) the
+    distinct Q each is (two indices are one Q only at an exact λ, where their
+    amplitudes add before squaring).  Per point: ``q_frac`` (reciprocal
+    components), ``q_cart`` (Å⁻¹, the lattice's frame) and ``d``, points in
+    descending d.  ``rows`` are the orbits of points, ``row_index`` their
+    representative indices, and ``shells`` the rows at one d.
+    """
+
+    group: str
+    lattice: np.ndarray
+    lambdas: tuple
+    harmonics: tuple[int, ...]
+    index: np.ndarray
+    point: np.ndarray
+    q_frac: np.ndarray
+    q_cart: np.ndarray
+    d: np.ndarray
+    rows: tuple[tuple[int, ...], ...]
+    row_index: np.ndarray
+    shells: tuple[tuple[int, ...], ...]
+
+    def point_shells(self) -> tuple[tuple[int, ...], ...]:
+        """The points of each shell, for :func:`gram`."""
+        return tuple(tuple(p for r in members for p in self.rows[r]) for members in self.shells)
+
+
+def _satellite_sphere(name: str, laue, kind: str, lattice, lambdas, d_min: float,
+                      harmonics) -> _Sphere:
+    """The satellites :func:`powder_visible` and :func:`powder_visible_relations` evaluate, with every refusal they share."""
+    from ..._nearmiss import check_choice
+    from .. import satellites as _sat
+    from ..superspace.operators import SuperspaceGroup
+
+    if not isinstance(laue, SuperspaceGroup):
+        raise ValueError(
+            f"{name}: laue={laue!r} is not a SuperspaceGroup.  A three-dimensional "
+            "group plus q is refused: its Laue group merges every arm of the star "
+            "into one line, and an intensity summed that way is too large by the "
+            "number of arms.  Pass the superspace group of the line, which carries "
+            "q itself, e.g. rietx.crystallography.superspace.generate(<the basic "
+            "group keeping ±q>, '(0,0,γ)')[0]")
+    check_choice("kind", kind, ORDER_PARAMETER_KINDS)
+    a = np.asarray(lattice, dtype=np.float64)
+    if a.shape != (3, 3) or not np.all(np.isfinite(a)) or abs(float(np.linalg.det(a))) <= 0.0:
+        raise ValueError(f"{name}: lattice must be a finite, non-singular (3, 3) row-vector "
+                         f"lattice in Å (rows a, b, c), got shape {a.shape}")
+    if not np.isfinite(d_min) or d_min <= 0:
+        raise ValueError(f"{name}: d_min must be a positive length in Å, got {d_min!r}")
+    line = laue.q
+    values = _sat._as_named(name, _sat._declared_values, line, lambdas)
+    orders = _sat._as_named(name, _sat._declared_orders, harmonics)
+    exact = line.value(*(Fraction(v) for v in values))
+    if all(Fraction(c).denominator == 1 for c in exact) and bool(
+            _sat._superspace_lattice_mask(laue, [[-int(c) for c in exact]], 1)[0]):
+        raise ValueError(
+            f"{name}: q = ({', '.join(str(c) for c in exact)}) is a vector of the "
+            f"reciprocal lattice of {laue.label()}, i.e. q = 0: every satellite "
+            "would sit on a main reflection")
+    # an exact λ folds into the rational part; a float one stays free (generic)
+    rational = [Fraction(c) for c in line.rational]
+    free, lams = [], []
+    for v, f in zip(values, line.free):
+        if isinstance(v, Fraction):
+            rational = [c + v * int(fc) for c, fc in zip(rational, f)]
+        else:
+            free.append(f)
+            lams.append(float(v))
+    q = np.array([float(c) for c in rational]) + (
+        np.asarray(lams, dtype=np.float64) @ np.asarray(free, dtype=np.float64).reshape(-1, 3))
+    inverse = np.linalg.inv(a)
+    reach = max(abs(o) for o in orders) * np.abs(q)
+    bounds = np.floor(np.linalg.norm(a, axis=1) / d_min + reach + 1e-9).astype(int) + 1
+    grid = np.stack(np.meshgrid(*[np.arange(-b, b + 1) for b in bounds], indexing="ij"),
+                    axis=-1).reshape(-1, 3).astype(np.int64)
+    index = np.concatenate([np.column_stack([grid, np.full(len(grid), o, dtype=np.int64)])
+                            for o in orders])
+    q_frac = index[:, :3] + index[:, 3:4] * q
+    q_cart = q_frac @ inverse.T
+    norm = np.linalg.norm(q_cart, axis=1)
+    keep = (norm > 0.0) & (1.0 / np.where(norm > 0.0, norm, 1.0) >= d_min - 1e-12)
+    index = index[keep]
+    index = index[_sat._superspace_lattice_mask(laue, index[:, :3], index[:, 3])]
+    den = math.lcm(*(c.denominator for c in rational))
+    r_int = np.array([int(c * den) for c in rational], dtype=np.int64)
+
+    def keys(rows: np.ndarray) -> np.ndarray:
+        code = den * rows[:, :3] + rows[:, 3:4] * r_int[None, :]
+        return np.column_stack([code, rows[:, 3]]) if free else code
+
+    if len(index) == 0:
+        empty = np.zeros((0, 3))
+        return _Sphere(laue.label(), a, tuple(values), tuple(sorted({abs(o) for o in orders})),
+                       np.zeros((0, 4), dtype=np.int64), np.zeros(0, dtype=np.int64), empty,
+                       empty.copy(), np.zeros(0), (), np.zeros((0, 4), dtype=np.int64), ())
+    unique, first, point = np.unique(keys(index), axis=0, return_index=True, return_inverse=True)
+    point = point.reshape(-1)
+    pq_frac = index[first, :3] + index[first, 3:4] * q
+    pq_cart = pq_frac @ inverse.T
+    pd = 1.0 / np.linalg.norm(pq_cart, axis=1)
+    order = np.argsort(-pd, kind="stable")
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    point, pq_frac, pq_cart, pd = rank[point], pq_frac[order], pq_cart[order], pd[order]
+    key_of = {tuple(k): int(rank[i]) for i, k in enumerate(unique.tolist())}
+    shell_of = np.empty(len(pd), dtype=np.int64)
+    for s, members in enumerate(_shell_runs(pd)):
+        shell_of[list(members)] = s
+    rep = np.empty((len(pd), 4), dtype=np.int64)
+    rep[point] = index
+    # the point operations, and Friedel's Q → −Q, acting on (h, m) as (hR + mM, εm)
+    images = []
+    for op in laue.operations:
+        rot = np.asarray(op.rotation, dtype=np.int64)
+        moved = np.column_stack([rep[:, :3] @ rot + rep[:, 3:4] * np.asarray(op.m, dtype=np.int64),
+                                 op.epsilon * rep[:, 3]])
+        for sign in (1, -1):
+            image = sign * moved
+            target = np.array([key_of.get(tuple(k), -1) for k in keys(image).tolist()])
+            bad = np.flatnonzero((target < 0) | (shell_of[np.maximum(target, 0)] != shell_of))
+            if bad.size:
+                p = int(bad[0])
+                there = (f"to ({' '.join(map(str, image[p]))}) at d = "
+                         f"{1.0 / np.linalg.norm((image[p, :3] + image[p, 3] * q) @ inverse.T):.6g} Å")
+                lengths = ", ".join(f"{v:.6g}" for v in np.linalg.norm(a, axis=1))
+                raise ValueError(
+                    f"{name}: the lattice (edges {lengths} Å) cannot carry the Laue class of "
+                    f"{laue.label()}: its operation {op.xyz()!r}{'' if sign == 1 else ' with −1'} "
+                    f"sends ({' '.join(map(str, rep[p]))}) at d = {pd[p]:.6g} Å {there}.  "
+                    "Pass the lattice of the cell the group's setting states")
+            images.append(target)
+    images = np.array(images)
+    owner = np.full(len(pd), -1, dtype=np.int64)
+    rows: list[tuple[int, ...]] = []
+    for p in range(len(pd)):
+        if owner[p] >= 0:
+            continue
+        orbit = tuple(sorted(set(images[:, p].tolist()) | {p}))
+        owner[list(orbit)] = len(rows)
+        rows.append(orbit)
+
+    def representative(orbit) -> np.ndarray:
+        members = index[np.isin(point, orbit)]
+        best = min(members.tolist(), key=lambda r: (abs(r[3]), -r[3], -r[0], -r[1], -r[2]))
+        return np.array(best, dtype=np.int64)
+
+    row_index = np.array([representative(o) for o in rows], dtype=np.int64).reshape(-1, 4)
+    shells: list[list[int]] = []
+    for r, orbit in enumerate(rows):
+        s = int(shell_of[orbit[0]])
+        if not shells or int(shell_of[rows[shells[-1][0]][0]]) != s:
+            shells.append([])
+        shells[-1].append(r)
+    return _Sphere(laue.label(), a, tuple(values), tuple(sorted({abs(o) for o in orders})),
+                   index, point, pq_frac, pq_cart, pd, tuple(rows), row_index,
+                   tuple(tuple(s) for s in shells))
+
+
+def _amplitudes(F, sphere: _Sphere, *, name: str, stacked: bool) -> np.ndarray:
+    """``F`` evaluated on every index and summed per distinct Q: (n_points, 3), or (n_free, n_points, 3) when ``stacked``."""
+    raw = np.asarray(F(sphere.index.copy()), dtype=np.complex128)
+    n = len(sphere.index)
+    want = "(n_free, n, 3)" if stacked else "(n, 3)"
+    if (stacked and (raw.ndim != 3 or raw.shape[1:] != (n, 3))) or \
+            (not stacked and raw.shape != (n, 3)):
+        raise ValueError(f"{name} must return {want} complex amplitudes for the {n} "
+                         f"(h k l m) it is given, one row per index; got shape {raw.shape}")
+    if not np.all(np.isfinite(raw)):
+        raise ValueError(f"{name} returned a non-finite amplitude")
+    stack = raw if stacked else raw[None]
+    out = np.zeros((stack.shape[0], len(sphere.d), 3), dtype=np.complex128)
+    np.add.at(out, (slice(None), sphere.point), stack)
+    return out if stacked else out[0]
+
+
+def _seen(amplitudes: np.ndarray, sphere: _Sphere, kind: str) -> np.ndarray:
+    """The part of each amplitude a powder intensity reads: F_⊥ (magnetic, Cartesian) or Q·F (displacive), last axis kept."""
+    if kind == "magnetic":
+        cartesian = amplitudes @ sphere.lattice
+        unit = sphere.q_cart / np.linalg.norm(sphere.q_cart, axis=1)[:, None]
+        along = np.sum(cartesian * unit, axis=-1)[..., None]
+        return cartesian - along * unit
+    return np.sum(amplitudes * sphere.q_frac, axis=-1)[..., None]
+
+
+def powder_visible(F, laue, kind: str, *, lattice, lambdas, d_min: float,
+                   harmonics=(1,)) -> PowderVisible:
+    """The Laue invariants of a modulated model's satellites: what a powder pattern sees of it.
+
+    ``F`` is the model: a callable that takes an ``(n, 4)`` int array of
+    (h k l m) and returns the ``(n, 3)`` complex vector amplitude of each, the
+    m-th harmonic's contribution at Q = H + m·q **summed over every site**,
+    F(H, m) = Σ_j S_{m,j}·exp(2πi (H + m·q)·r_j) (Rodríguez-Carvajal & Bourée
+    (2012), *EPJ Web Conf.* **22**, 00010, eq. (43), with h = H + k), with the
+    form factor left out as :func:`structure_factors` leaves it.  Its
+    components are **contravariant** on the cell vectors of ``lattice``
+    (F = F_a·a + F_b·b + F_c·c, this module's convention 3), never magCIF's
+    unit-axis components.  At an exact (``Fraction``) λ two indices can be
+    one Q, and their amplitudes are added before squaring.
+
+    ``laue`` is a :class:`~rietx.crystallography.superspace.SuperspaceGroup`,
+    the group of the line, which carries q (D186 (b): a three-dimensional
+    group plus q is refused).  Its point operations and Friedel's Q → −Q form
+    the rows; the shell intensities do not depend on it, because every
+    satellite inside ``d_min`` is enumerated.  ``lambdas`` and ``harmonics``
+    are :func:`~rietx.crystallography.satellites.satellite_positions`'s.
+    ``lattice`` is the (3, 3) row-vector lattice of the group's cell in Å; a
+    lattice an operation of the group does not preserve is refused, naming
+    the operation and the two spacings.
+
+    ``kind="magnetic"`` reads the perpendicular field F_⊥ = F − (F·Q̂)Q̂
+    (Halpern & Johnson 1939, as :func:`structure_factors`), never the moment
+    label (D186 (a)).  ``kind="displacive"`` reads Q·F for a displacive wave:
+    the first-order satellite amplitude of Petříček & Coppens (1988), *Acta
+    Cryst.* A**44**, 235, eq. (7), at **small amplitude only**, where
+    J₁(2πQ·U) is linear in Q·U; past it the higher Bessel terms enter and the
+    class it gives no longer holds.
+
+    **Why the amplitude summed over sites and never one site's S S†.**  The
+    relative phase between two orbits of one parent site enters only through
+    the cross terms of |Σ_j …|², so a predicate read off each site's own
+    Re(S S†) cannot see it.  In Ce₂Pd₂Sn the phase δ(½ − 2x) between the two
+    Ce orbits is refined from a powder, 0.015(6) (Rodríguez-Carvajal & Bourée
+    2012, § 11.1), and changes the shell intensities here; a per-site
+    predicate gives it and zero the same numbers.
+
+    **The count.**  For one Bravais orbit, F's direction does not depend on
+    H, every shell intensity is linear in the site's Re(S S†), and the shells
+    carry as many independent combinations of it as the symmetric tensors
+    left invariant by the operations that keep the set of satellites: 1, 2,
+    3, 4 or 6 for a cubic, uniaxial, orthorhombic, monoclinic or triclinic
+    line (Shirane (1959), *Acta Cryst.* **12**, 282, for the cubic and
+    uniaxial cases).  It is the line's group that counts, not the parent's:
+    a tetragonal parent at q = (α, 0, 0) gives three.  With more than one
+    orbit F varies with H and the invariants are the rows' intensities
+    themselves.
+
+    Returns a :class:`PowderVisible`; two models evaluated with the same
+    arguments are compared by :meth:`PowderVisible.scaled_residual`, and two
+    families of models by :func:`powder_visible_relations`.
+    """
+    sphere = _satellite_sphere("powder_visible", laue, kind, lattice, lambdas, d_min, harmonics)
+    if len(sphere.d):
+        seen = _seen(_amplitudes(F, sphere, name="F", stacked=False), sphere, kind)
+        per_point = np.sum(np.abs(seen) ** 2, axis=-1)
+    else:
+        per_point = np.zeros(0)
+    return PowderVisible(
+        group=sphere.group, kind=kind, lambdas=sphere.lambdas, harmonics=sphere.harmonics,
+        hklm=sphere.row_index,
+        d=np.array([float(sphere.d[r[0]]) for r in sphere.rows]),
+        multiplicity=np.array([len(r) for r in sphere.rows], dtype=np.int64),
+        intensity=np.array([float(np.sum(per_point[list(r)])) for r in sphere.rows]),
+        shells=sphere.shells)
+
+
+@dataclass(frozen=True)
+class _FourierFamily:
+    """A family of Fourier models as the draws see it: an orthonormal canonical amplitude basis."""
+
+    free_amplitudes: int
+    label: str
+
+
+class _DrawFrame(tuple):
+    """What :func:`_draw_direction` reads of a reflection set (its ``lattice``), for a Fourier family."""
+
+    @property
+    def lattice(self):
+        return self[0]
+
+
+def _canonical_fourier_basis(raw: np.ndarray) -> np.ndarray:
+    """A family's amplitude basis fixed by its span alone, as :func:`_canonical_basis` fixes a candidate's.
+
+    The real span of the complex amplitudes over every satellite, reduced to
+    row echelon form with unit pivots, Gram-Schmidt orthonormalised in that
+    order and scaled so each member's mean |F|² per satellite is 1.
+    """
+    n = raw.shape[0]
+    if n == 0:
+        return raw
+    flat = np.concatenate([raw.real.reshape(n, -1), raw.imag.reshape(n, -1)], axis=1)
+    _, s, vt = np.linalg.svd(flat, full_matrices=False)
+    rank = int(np.sum(s > ISOTROPY_ATOL * max(float(s.max()), 1e-300)))
+    rows = _rref(vt[:rank])
+    q, r = np.linalg.qr(rows.T)
+    q = (q * np.where(np.diag(r) < 0.0, -1.0, 1.0)).T * np.sqrt(raw.shape[1])
+    half = q.shape[1] // 2
+    return (q[:, :half] + 1j * q[:, half:]).reshape((rank,) + raw.shape[1:])
+
+
+def powder_visible_relations(a, b, laue, kind: str, *, lattice, lambdas, d_min: float,
+                             harmonics=(1,), draws: int | None = None, seed: int = 20260906,
+                             rtol: float = 1e-4, restarts: int = 32
+                             ) -> tuple[PairVerdict, PairVerdict]:
+    """Whether a powder can tell two **families** of modulated models apart: :func:`powder_equivalent` on Fourier models.
+
+    ``a`` and ``b`` are families: callables that take the ``(n, 4)`` (h k l m)
+    and return ``(n_free, n, 3)``, the amplitude of each free real amplitude
+    of the family alone (the model is linear in them, F = Σ_p b_p F_p), on
+    :func:`powder_visible`'s conventions.  The intensity of each shell is then
+    a quadratic form in b, one matrix per shell built from the invariants of
+    :func:`powder_visible` (:func:`gram`), and the verdicts are
+    :func:`powder_equivalent`'s, on those matrices: the absence, subspace and
+    isometry certificates first, then ``draws`` normalised draws of one family
+    fitted by the other at ``rtol``, each failed fit offered to the Farkas
+    certificate.  The span-containment certificate is not tried (it reads a
+    candidate's domain patterns), so a pair it would settle is drawn.
+    ``draws=None`` takes :data:`CROSS_IRREP_DRAWS`, since a family here
+    carries no irrep label.  ``seed``, ``rtol`` and ``restarts`` are
+    :func:`powder_equivalent`'s.
+
+    Returns the two directed :class:`PairVerdict` (a → b, b → a, with
+    ``a``/``b`` = 0/1); the families are powder-equivalent to ``d_min`` when
+    both are ``contained``, and each says whether that is proved or sampled.
+    At 2k ∈ L* the families of :func:`candidates` give
+    :func:`powder_equivalent`'s classes, the domain sum there being a
+    constant factor per candidate (module docstring).
+    """
+    name = "powder_visible_relations"
+    sphere = _satellite_sphere(name, laue, kind, lattice, lambdas, d_min, harmonics)
+    if len(sphere.d) == 0:
+        edges = ", ".join(f"{v:.4g}" for v in np.linalg.norm(sphere.lattice, axis=1))
+        raise ValueError(f"{name}: no satellite has d >= {d_min} Å, so there is nothing to "
+                         f"compare: the cell edges are {edges} Å")
+    shells = sphere.point_shells()
+    grams, silent = [], []
+    for label, family in (("a", a), ("b", b)):
+        basis = _canonical_fourier_basis(_amplitudes(family, sphere, name=label, stacked=True))
+        factors = _seen(basis, sphere, kind)[None]
+        silent.append(basis.shape[0] == 0 or _silent(factors))
+        grams.append(gram(factors, shells))
+    families = tuple(_FourierFamily(g.shape[1], label) for g, label in zip(grams, "ab"))
+    dark = [_certificate_dark(g, s) for g, s in zip(grams, silent)]
+    spans = [_intensity_span(g) for g in grams]
+    decided = _isometry_verdicts(0, 1, grams[0], grams[1], dark, spans, silent)
+    return _pair_verdicts(0, 1, families, tuple(grams), silent, dark, spans,
+                          _DrawFrame((sphere.lattice,)),
+                          draws=CROSS_IRREP_DRAWS if draws is None else draws, seed=seed,
+                          rtol=rtol, restarts=restarts, decided=decided)
