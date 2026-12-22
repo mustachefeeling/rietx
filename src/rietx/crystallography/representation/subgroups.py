@@ -1424,7 +1424,12 @@ class CellSubgroups:
     ``supercell`` is the cell P_c as given (columns in G's fractions);
     ``k_content`` is the cell's k content: every k of G that is a reciprocal
     vector of L_c, one per vector of L_c*/L*, grouped by star
-    (:func:`k_content`); ``sublattice`` is L₀, the largest sublattice of the cell's lattice L_c
+    (:func:`k_content`); ``resolved_group`` is the group object G was read
+    from (what :func:`~rietx.crystallography.symmetry.as_group` makes of the
+    ``group`` argument: a ``gemmi.SpaceGroup`` for a symbol, the
+    ``OperatorGroup`` itself for an operator list), so a caller passes the very
+    group the list was built from, not a reparse of ``group``'s symbol, which an
+    operator list does not have; ``sublattice`` is L₀, the largest sublattice of the cell's lattice L_c
     that G's point group maps onto itself (columns in G's fractions), and
     ``quotient_order`` is |G/L₀|: every subgroup H with T(H) ⊇ L_c contains
     L₀, so it is one subgroup of the finite group G/L₀.  ``subgroup_count``
@@ -1441,6 +1446,7 @@ class CellSubgroups:
     subgroup_count: int
     classes: tuple[CellSubgroup, ...]
     k_content: tuple[tuple[tuple[Fraction, Fraction, Fraction], ...], ...]
+    resolved_group: object = field(repr=False, compare=False)
 
     def __str__(self) -> str:
         head = (f"{self.group} in {_text(self.supercell)}: L0 = {_text(self.sublattice)}, "
@@ -1690,7 +1696,13 @@ def in_cell(group, supercell) -> CellSubgroups:
                     in enumerate(rows))
     return CellSubgroups(group=name, supercell=Pc, sublattice=sublattice, quotient_order=Q.n,
                          subgroup_count=len(found), classes=classes,
-                         k_content=_k_content(G, _mm(G.Linv, Pc), group))
+                         k_content=_k_content(G, _mm(G.Linv, Pc), group),
+                         resolved_group=_resolved(group))
+
+
+def _resolved(spec):
+    """The group object ``spec`` names (in_cell's own ``as_group`` reads a mask)."""
+    return as_group(spec)
 
 
 def _symbol_of(spec) -> str:

@@ -585,6 +585,22 @@ def test_the_k_content_refuses_what_in_cell_refuses():
         S.k_content("P m -3 m", cols((1, 0, 0), (1, 0, 0), (0, 0, 1)))
 
 
+# ---------------------------------------------------------------------- the resolved group
+
+def test_the_result_carries_the_group_it_was_built_from():
+    """A symbol resolves to gemmi's group; an operator list comes back as itself."""
+    from rietx.crystallography.symmetry import resolve_group
+
+    r = in_cell("P n m a", cols((2, 0, 0), (0, 1, 0), (0, 0, 1)))
+    assert r.resolved_group.xhm() == "P n m a" and r.resolved_group.number == 62
+    ops = OperatorGroup(label="[Pnma as a list]", xyz=tuple(
+        op.triplet() for op in gemmi.find_spacegroup_by_name("P n m a").operations()))
+    r2 = in_cell(ops, cols((2, 0, 0), (0, 1, 0), (0, 0, 1)))
+    assert r2.resolved_group is ops
+    assert signature(r2) == signature(r)
+    assert resolve_group("P n m a", None).xhm() == r.resolved_group.xhm()
+
+
 # ---------------------------------------------------------------------- slow: the 2x2x2 cell
 
 @pytest.fixture(scope="module")
