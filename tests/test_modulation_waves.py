@@ -191,3 +191,52 @@ def test_without_the_grey_operation_an_even_moment_wave_is_accepted():
     check_wave_parity(plain, [_wave(kind="magnetic", m=2)])
     shifted = SuperspaceGroup.from_operations("(0,0,γ)", [Op.from_xyz("x1,x2,x3,x4+1/2")])
     assert time_reversal_half_shift(shifted) is None      # θ = +1: not time reversal
+
+
+# ------------------------------------------- wired to N-W2b's bases (WP-2381)
+
+def _colin():
+    from tests.test_superspace_constraints import COLIN, COLIN_HO, group
+
+    return group("(0,β,0)", COLIN), COLIN_HO
+
+
+def test_the_wave_kinds_are_the_constraint_builders():
+    from rietx.crystallography.superspace.constraints import WAVE_KINDS as BUILDER
+    from rietx.schemas.modulation import WAVE_KINDS
+
+    assert WAVE_KINDS == tuple(BUILDER)
+
+
+def test_a_wave_from_the_allowed_basis_stores_the_builders_t_coefficients():
+    """Colin et al. 2025 Table 1, Ho 8f in Cmcm.1′(0,β,0)s0ss: the first harmonic
+    allows My and Mz, cos and sin; the stored wave carries exactly the
+    builder's coefficients for the chosen member, Mx zero."""
+    from rietx.crystallography.superspace.constraints import allowed_waves
+    from rietx.schemas.modulation import wave_from_allowed
+
+    g, ho = _colin()
+    w = allowed_waves(g, ho, space_group="C m c m", harmonic=1, kind="magnetic")
+    params = np.arange(1.0, w.n_free + 1.0)
+    for member in range(len(w.orbit)):
+        wave = wave_from_allowed(w, params, member=member)
+        want = w.coefficients(params)[member]
+        assert wave.kind == "magnetic" and wave.coeff == (1,)
+        assert np.array_equal(np.array(wave.coefficients()), want)
+        assert wave.coefficients()[0][0] == 0.0 and wave.coefficients()[1][0] == 0.0
+
+
+def test_the_builders_empty_even_basis_and_the_parity_refusal_agree():
+    """Two independent statements of one rule: N-W2b's projector finds no
+    second-harmonic moment on Ho 8f, and N-W4b refuses one by name."""
+    from rietx.crystallography.superspace.constraints import allowed_waves
+    from rietx.schemas.modulation import wave_from_allowed
+
+    g, ho = _colin()
+    even = allowed_waves(g, ho, space_group="C m c m", harmonic=2, kind="magnetic")
+    assert even.n_free == 0
+    with pytest.raises(ValueError, match="MODULATION_EVEN_MOMENT_HARMONIC"):
+        wave_from_allowed(even, [])
+    odd = allowed_waves(g, ho, space_group="C m c m", harmonic=3, kind="magnetic")
+    assert odd.n_free > 0
+    wave_from_allowed(odd, np.ones(odd.n_free))

@@ -1186,3 +1186,14 @@ per point (paths ``instrument.background.h0``, ``h1``, …) and
 consumer that switched exhaustively on the background's ``kind`` now has a
 case it has never seen. Nothing existing changes meaning, and an older build
 refuses a document carrying the new kind.
+
+Also in 0.64 (N-W4, built ahead of the maintainer's ruling on its stored form,
+yue-here/rietx#678 ask 3): ``Phase.modulation``, a ``Modulation`` holding one
+``ModulationVector`` (``line``, the declared line in the conventional
+reciprocal basis, and ``lambdas``, one ``Parameter`` or exact fraction string
+per free direction), ``harmonics`` (the declared |m|, no default) and ``t0``
+(an exact fraction, required exactly when every λ is exact); and
+``Atom.waves``, a tuple of ``Wave`` (``kind``, ``function``, ``coeff``,
+``cos``, ``sin``) in T form. Additive and defaulted to ``None`` and ``()``;
+an older build refuses a document carrying either key. The type is
+provisional by declaration and may change shape when the ruling is given.
