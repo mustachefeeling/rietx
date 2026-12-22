@@ -503,6 +503,88 @@ def test_a_column_outside_the_lattice_is_refused_naming_both_sides():
         in_cell("I m -3 m", cols((h, 0, 0), (0, 1, 0), (0, 0, 1)))
 
 
+# ---------------------------------------------------------------------- the cell's k content
+
+def _fr(*xs):
+    return tuple(Fraction(x) for x in xs)
+
+
+def _brute_k(group, cell, transpose=False):
+    """Every k on a fine grid whose phase is 1 on each axis of the cell, canonicalised.
+
+    Independent of k_content's route (no lattice inverse, no closure): a grid of
+    step 1/N over [0, 2)³ in conventional reciprocal coordinates, which holds a
+    representative of every k a cell of index N can carry.
+    """
+    from rietx.crystallography.representation.irreps import canonical_kvector
+
+    m = np.array(cell, dtype=object)
+    if transpose:
+        m = m.T
+    n = int(round(abs(np.linalg.det(np.array(cell, dtype=float))))) * 2
+    out = set()
+    for a, b, c in product(range(2 * n), repeat=3):
+        k = (Fraction(a, n), Fraction(b, n), Fraction(c, n))
+        if all(sum(k[i] * m[i][j] for i in range(3)).denominator == 1 for j in range(3)):
+            out.add(canonical_kvector(group, k))
+    return out
+
+
+def test_the_k_content_of_the_cubic_cells_names_each_star():
+    """Γ, X, M and R of the doubled cube, by star; the X cell holds one arm of X only."""
+    z = Fraction(0)
+    assert S.k_content("P m -3 m", CUBE2) == (
+        (_fr(0, 0, 0),),
+        (_fr(0, 0, h), _fr(0, h, 0), _fr(h, 0, 0)),
+        (_fr(0, h, h), _fr(h, 0, h), _fr(h, h, 0)),
+        (_fr(h, h, h),))
+    assert S.k_content("P m -3 m", X_CELL) == ((_fr(0, 0, 0),), (_fr(0, 0, h),))
+    # the LaMnO3 cell: one arm each of X and M, and R
+    assert S.k_content("P m -3 m", LAMNO3_P) == (
+        (_fr(0, 0, 0),), (_fr(0, h, 0),), (_fr(h, 0, h),), (_fr(h, h, h),))
+    # F: the cubic cell holds Gamma and X, X written (0, 0, 1) in conventional coordinates
+    assert S.k_content("F d -3 m:2", I3) == ((_fr(0, 0, 0),), (_fr(0, 0, 1), _fr(0, 1, 0), _fr(1, 0, 0)))
+    # hexagonal sqrt3 cell: K and K' = -K are one star of P6_3/mmc (it has inversion)
+    third = Fraction(1, 3)
+    assert S.k_content("P 63/m m c", cols((2, 1, 0), (-1, 1, 0), (0, 0, 1))) == (
+        (_fr(0, 0, 0),), ((third, third, z), (2 * third, 2 * third, z)))
+
+
+@pytest.mark.parametrize("group, cell", [
+    ("P m -3 m", CUBE2), ("P m -3 m", LAMNO3_P), ("P m -3 m", HS_CELL),
+    ("P m -3 m", cols((1, 1, 0), (0, 1, 0), (0, 0, 2))), ("F d -3 m:2", I3),
+    ("I m -3 m", cols((2, 0, 0), (0, 1, 0), (0, 0, 1))), ("P n m a", cols((2, 0, 0), (0, 1, 0), (0, 0, 3))),
+    ("P 63/m m c", cols((2, 1, 0), (-1, 1, 0), (0, 0, 2))),
+])
+def test_the_k_content_is_every_k_the_cell_carries_and_counts_its_index(group, cell):
+    """Against a grid search; [L : L_c] members; the field on in_cell's result is the same."""
+    kc = S.k_content(group, cell)
+    flat = [k for st in kc for k in st]
+    assert len(flat) == len(set(flat))
+    assert set(flat) == _brute_k(group, cell)
+    G = S._group_of(group)
+    rel = S._mm(G.Linv, S._mat(cell))
+    assert len(flat) == abs(S._rational_determinant(rel))
+    assert in_cell(group, cell).k_content == kc
+
+
+def test_a_transposed_cell_carries_other_k():
+    """The positive arm of the grid check: a rule reading the cell's rows finds other k.
+
+    2a+b, b, c spans 2a, b, c; its rows span 2a, a+b, c, another lattice.
+    """
+    cell = cols((2, 1, 0), (0, 1, 0), (0, 0, 1))
+    flat = {k for st in S.k_content("P m -3 m", cell) for k in st}
+    assert _brute_k("P m -3 m", cell, transpose=True) != flat
+
+
+def test_the_k_content_refuses_what_in_cell_refuses():
+    with pytest.raises(ValueError, match="not a lattice vector of"):
+        S.k_content("P m -3 m", cols((h, 0, 0), (0, 1, 0), (0, 0, 1)))
+    with pytest.raises(ValueError, match="singular"):
+        S.k_content("P m -3 m", cols((1, 0, 0), (1, 0, 0), (0, 0, 1)))
+
+
 # ---------------------------------------------------------------------- slow: the 2x2x2 cell
 
 @pytest.fixture(scope="module")
