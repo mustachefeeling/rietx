@@ -250,6 +250,7 @@ def test_the_tilt_filter_lists_each_fitting_howard_stokes_system(r4_m3):
     # the hold: Pnma's group allows X5+, R5+ and M2+ too, held at zero by the statement
     assert pnma.n_modes == 2 and pnma.n_held == 5
     assert sorted(b.held for b in pnma.blocks) == [False, False, True, True, True]
+    assert all(len(b.arms) == 1 for b in pnma.blocks)  # held blocks report their arms too
 
 
 @pytest.mark.slow

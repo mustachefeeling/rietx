@@ -675,6 +675,9 @@ def cell_candidates(parent, supercell, *, irreps=None) -> CellCandidates:
     rng = np.random.default_rng(2069)  # a fixed seed: the same draws on every call
     q_free = np.hstack([q_blocks[i] for i in free]) if free else np.zeros((3 * len(positions), 0))
     draws = [action.images(q_free @ rng.standard_normal(q_free.shape[1])) for _ in range(2)]
+    # the arms a block's modes reach are read on a generic field of every block (held ones too)
+    q_all = np.hstack(q_blocks)
+    every = draws[0] if named is None else action.images(q_all @ rng.standard_normal(q_all.shape[1]))
     arm_table = _arm_projectors(action, q_blocks, [b.arms for b in blocks], group)
 
     candidates, not_isotropy = [], []
@@ -701,6 +704,7 @@ def cell_candidates(parent, supercell, *, irreps=None) -> CellCandidates:
             not_isotropy.append(c)
             continue
         cand_blocks, free_masks = [], []
+        generic = fields[0] if named is None else every[h].mean(axis=0)
         held_total = 0
         all_supers = np.concatenate([[r], supers])
         for i in range(len(blocks)):
@@ -710,8 +714,11 @@ def cell_candidates(parent, supercell, *, irreps=None) -> CellCandidates:
             top = _largest_with(n_b, counts[:, i], all_supers, order, packed)
             mask = np.unpackbits(packed[top], count=Q.n).astype(bool)
             held = i not in free
-            cb = q_blocks[i].T @ fields[0]
+            cb = q_blocks[i].T @ generic
             nb = float(cb @ cb)
+            if nb <= 1e-20:  # pragma: no cover - a block with modes has a generic field in it
+                raise RuntimeError("a generic field has no part in a block its group allows; "
+                                   "this is a bug")
             arms = tuple(a for a, pi in arm_table[i][1] if float(cb @ pi @ cb) > 1e-9 * nb)
             cand_blocks.append(CandidateBlock(
                 block=i, k=blocks[i].k, irrep=blocks[i].irrep, n_modes=n_b, held=held,
