@@ -601,6 +601,35 @@ def test_the_result_carries_the_group_it_was_built_from():
     assert resolve_group("P n m a", None).xhm() == r.resolved_group.xhm()
 
 
+# ---------------------------------------------------------------------- containment between domains
+
+@pytest.mark.parametrize("group, cell", [("P n m a", cols((2, 0, 0), (0, 1, 0), (0, 0, 1))),
+                                         ("P m -3 m", X_CELL)])
+def test_containment_between_domains_is_the_exact_subgroup_relation(group, cell):
+    """Every pair against the operation sets rebuilt from each domain's symbol and (P, p)."""
+    r = in_cell(group, cell)
+    pairs = [(c, d) for c, cls in enumerate(r.classes) for d in range(len(cls.domains))]
+    groups = {(c, d): S._rebuild(r.classes[c].domains[d].symbol, r.classes[c].domains[d].transform)
+              for c, d in pairs}
+    seen = Counter()
+    for a in pairs:
+        for b in pairs:
+            exact = groups[b].is_subgroup_of(groups[a])
+            assert r.contains(a, b) == exact, (a, b)
+            seen[exact] += 1
+    assert seen[True] > len(pairs) and seen[False] > 0  # both answers are exercised
+    last = (len(r.classes) - 1, 0)
+    assert r.classes[-1].symbol == "P 1"
+    assert all(r.contains((0, 0), x) and r.contains(x, last) for x in pairs)
+
+
+def test_containment_refuses_a_class_index_alone(lamno3_cell):
+    with pytest.raises(ValueError, match="names no one subgroup"):
+        lamno3_cell.contains(0, (1, 0))
+    with pytest.raises(ValueError, match="names no domain"):
+        lamno3_cell.contains((0, 0), (len(lamno3_cell.classes), 0))
+
+
 # ---------------------------------------------------------------------- slow: the 2x2x2 cell
 
 @pytest.fixture(scope="module")

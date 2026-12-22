@@ -1447,6 +1447,35 @@ class CellSubgroups:
     classes: tuple[CellSubgroup, ...]
     k_content: tuple[tuple[tuple[Fraction, Fraction, Fraction], ...], ...]
     resolved_group: object = field(repr=False, compare=False)
+    _quotient: object = field(default=None, repr=False, compare=False)
+    _masks: tuple = field(default=(), repr=False, compare=False)
+
+    def contains(self, outer, inner) -> bool:
+        """Whether the domain ``inner`` is a subgroup of the domain ``outer``.
+
+        Each is a pair (class, domain) of indices: ``classes[class].domains[domain]``.
+        Read off the members of G/L₀ each domain holds, so it is exact; a
+        domain contains itself, G's domain contains every domain and every
+        domain contains L_c's P1.  Raises ``ValueError`` for anything but two
+        such pairs (a class index alone names no one subgroup when the class
+        has several domains in the cell).
+        """
+        a, b = (self._domain_mask(x, name) for x, name in ((outer, "outer"), (inner, "inner")))
+        return bool(np.all((b & ~a) == 0))
+
+    def _domain_mask(self, pair, name: str) -> np.ndarray:
+        try:
+            c, d = (int(x) for x in pair)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be a (class, domain) pair of indices into classes and "
+                             f"their domains, not {pair!r}: a class with several domains in the "
+                             "cell names no one subgroup") from None
+        if not (0 <= c < len(self.classes) and 0 <= d < len(self.classes[c].domains)):
+            raise ValueError(f"{name} = ({c}, {d}) names no domain: there are "
+                             f"{len(self.classes)} classes, and class {c} has "
+                             + (f"{len(self.classes[c].domains)} domains"
+                                if 0 <= c < len(self.classes) else "no entry"))
+        return np.frombuffer(self._masks[c][d], dtype=np.uint8)
 
     def __str__(self) -> str:
         head = (f"{self.group} in {_text(self.supercell)}: L0 = {_text(self.sublattice)}, "
@@ -1687,17 +1716,18 @@ def in_cell(group, supercell) -> CellSubgroups:
                 domains.append(CellDomain(*_standardise(Kg, metric, index)))
             domain_keys.add(Kg.key())
         rows.append((index, number, symbol, (P, p), len(orbit), tuple(domains),
-                     frozenset(domain_keys), rep_key))
+                     frozenset(domain_keys), rep_key, tuple(members)))
     rows.sort(key=lambda r: (r[0], -r[1], r[7]))
     classes = tuple(CellSubgroup(number=number, symbol=symbol, transform=transform, index=index,
                                  conjugacy_class=c, class_size=size, domains=domains,
                                  _keys=dkeys)
-                    for c, (index, number, symbol, transform, size, domains, dkeys, _)
+                    for c, (index, number, symbol, transform, size, domains, dkeys, _, _)
                     in enumerate(rows))
     return CellSubgroups(group=name, supercell=Pc, sublattice=sublattice, quotient_order=Q.n,
                          subgroup_count=len(found), classes=classes,
                          k_content=_k_content(G, _mm(G.Linv, Pc), group),
-                         resolved_group=_resolved(group))
+                         resolved_group=_resolved(group),
+                         _quotient=Q, _masks=tuple(r[8] for r in rows))
 
 
 def _resolved(spec):
