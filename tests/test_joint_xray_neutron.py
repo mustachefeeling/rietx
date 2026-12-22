@@ -60,7 +60,7 @@ import pytest
 import rietx as rx
 from rietx.crystallography.magnetic.scattering import MAGNETIC_SOURCE_KINDS
 from rietx.model.forward import PHASE_SUPPORT_SIGMA
-from rietx.schemas.instrument import Dispersion
+from rietx.schemas.instrument import Dispersion, ProfileTOF
 from rietx.schemas.structure import Moment
 
 OUT = Path(__file__).parent / "output"
@@ -358,13 +358,11 @@ def test_each_histogram_scatters_off_its_own_amplitude():
 
 # ------------------------------------------------------- the audit table ---
 #: Source kinds an ``Instrument`` can carry that this table's joint fit cannot
-#: take.  A time-of-flight bank joins a joint fit since T-5, but this table's
-#: fixture shares a magnetic phase (MnF₂, the magnetic row), and a moment on a
-#: bank is refused until T-6 builds the flight-time magnetic term.  Held to that
-#: by :func:`test_a_kind_left_out_of_the_table_is_one_no_fit_takes`, which
-#: fails the day the fixture's fit accepts a bank, and the kind then needs its
-#: line below.
-NOT_REFINED_KINDS = {"neutron_tof"}
+#: take.  None since #1868: a time-of-flight bank joins a joint fit (T-5) and
+#: draws the shared magnetic phase's term (MnF₂, the magnetic row), so it has
+#: its column below.  A new kind that a joint fit refuses goes here, held to it
+#: by :func:`test_a_kind_left_out_of_the_table_is_one_no_fit_takes`.
+NOT_REFINED_KINDS: set[str] = set()
 
 
 def _source_kinds() -> set[str]:
@@ -383,7 +381,20 @@ INSTRUMENT_FOR_KIND: dict[str, Callable[[], rx.Instrument]] = {
         LAM_X, capillary_radius_mm=0.15),
     "neutron_cw": lambda: rx.Instrument.constant_wavelength_neutron(
         LAM_N, fwhm_deg=0.3, capillary_radius_mm=3.0),
+    "neutron_tof": lambda: rx.Instrument.tof_neutron_bank(
+        5000.0, two_theta_bank_deg=90.0,
+        profile=ProfileTOF(alpha1=0.4, beta0=0.05, sig1=100.0),
+        capillary_radius_mm=3.0),
 }
+
+
+def _flat_for(kind: str) -> rx.PatternData:
+    """Flat data on the kind's own axis: 2θ for a scan, µs for a bank."""
+    if kind == "neutron_tof":
+        tof = np.linspace(4000.0, 20000.0, 400)
+        return rx.PatternData(tof=tof.tolist(), intensity=[10.0] * 400,
+                              sigma=[3.0] * 400, intensity_basis="counts")
+    return _flat(20.0, 80.0)
 
 
 @dataclass(frozen=True)
@@ -410,37 +421,41 @@ RADIATION_KEYED = [
     Keyed("scattering amplitude is b, not f0(s)",
           lambda j, h: all(cp.sites.b_coh is not None
                            for cp in j._models[h].phases),
-          {"xray_cw": False, "neutron_cw": True}),
+          {"xray_cw": False, "neutron_cw": True, "neutron_tof": True}),
     # f′ + i·f″ is an X-ray core-level effect, on by default since v1.0
     Keyed("anomalous dispersion f' + i f''",
           lambda j, h: any(cp.sites.f_anom is not None
                            for cp in j._models[h].phases),
-          {"xray_cw": True, "neutron_cw": False}),
+          {"xray_cw": True, "neutron_cw": False, "neutron_tof": False}),
     # K is the Thomson cross-section's; a neutron's is pinned at 1 and locked
     Keyed("polarisation K refinable",
           lambda j, h: not _entry(j, h, "instrument.polarization").locked,
-          {"xray_cw": True, "neutron_cw": False}),
-    # WP-1327: the moment couples to a neutron's own moment and nothing else's
+          {"xray_cw": True, "neutron_cw": False, "neutron_tof": False}),
+    # WP-1327: the moment couples to a neutron's own moment and nothing else's;
+    # a bank draws it too since #1868
     Keyed("magnetic structure factor built",
           lambda j, h: j._models[h].phases[1].magnetic is not None,
-          {"xray_cw": False, "neutron_cw": True}),
+          {"xray_cw": False, "neutron_cw": True, "neutron_tof": True}),
     # Both kinds estimate a µR from composition since WP-1132, each off its
     # own table (McMaster photoabsorption, Sears cross-sections), so the rows
-    # key on which table was read rather than on whether a µR exists
+    # key on which table was read rather than on whether a µR exists.  A bank
+    # holds no scalar µR (a stored one is refused there): its absorption is
+    # per reflection at λ_hkl, so neither row is in force on it
     Keyed("capillary muR read off the McMaster (X-ray) table",
           lambda j, h: _mu_r_is_from_table(j, h, "xray_cw"),
-          {"xray_cw": True, "neutron_cw": False}),
+          {"xray_cw": True, "neutron_cw": False, "neutron_tof": False}),
     Keyed("capillary muR read off the Sears (neutron) table",
           lambda j, h: _mu_r_is_from_table(j, h, "neutron_cw"),
-          {"xray_cw": False, "neutron_cw": True}),
+          {"xray_cw": False, "neutron_cw": True, "neutron_tof": False}),
     # #543: Brindley's µ read the X-ray table on every pattern, so on the
-    # neutron one a sub-percent correction moved the fractions by the X-ray µ
+    # neutron one a sub-percent correction moved the fractions by the X-ray µ.
+    # A bank has no one wavelength to read µ at, so its QPA runs no Brindley
     Keyed("Brindley mu read off the McMaster (X-ray) table",
           lambda j, h: _brindley_mu_is_from_table(j, h, "xray_cw"),
-          {"xray_cw": True, "neutron_cw": False}),
+          {"xray_cw": True, "neutron_cw": False, "neutron_tof": False}),
     Keyed("Brindley mu read off the Sears (neutron) table",
           lambda j, h: _brindley_mu_is_from_table(j, h, "neutron_cw"),
-          {"xray_cw": False, "neutron_cw": True}),
+          {"xray_cw": False, "neutron_cw": True, "neutron_tof": False}),
 ]
 
 #: Every phase of the joint fixture carries a radius, so each pattern's QPA
@@ -519,7 +534,7 @@ def every_kind_jointly():
     joint = rx.JointRefinement(
         rx.Structure(phases=phases),
         [INSTRUMENT_FOR_KIND[k]() for k in kinds])
-    joint.fit([_flat(20.0, 80.0) for _ in kinds], plan=_short_plan())
+    joint.fit([_flat_for(k) for k in kinds], plan=_short_plan())
     return joint, kinds
 
 
@@ -537,30 +552,23 @@ def test_every_row_answers_for_every_source_kind():
 
 
 def test_a_kind_left_out_of_the_table_is_one_no_fit_takes():
-    """``NOT_REFINED_KINDS`` is an exemption only while it is true: the
-    fixture's joint fit refuses a bank by name (the shared moment, T-6), so
-    the table has nothing to ask it yet."""
-    from rietx.schemas.instrument import ProfileTOF
-
-    assert NOT_REFINED_KINDS == {"neutron_tof"}
-    bank = rx.Instrument.tof_neutron_bank(
-        5000.0, two_theta_bank_deg=90.0,
-        profile=ProfileTOF(alpha1=0.4, beta0=0.05, sig1=100.0))
+    """``NOT_REFINED_KINDS`` is an exemption only while it is true, and since
+    #1868 it is empty: the fixture's joint fit, which shares a magnetic phase,
+    takes a bank beside an X-ray scan and draws the moment there alone."""
+    assert NOT_REFINED_KINDS == set()
     joint = rx.JointRefinement(rx.Structure(phases=[corundum(), mnf2()]),
-                                        [INSTRUMENT_FOR_KIND["xray_cw"](), bank])
-    tof = np.linspace(4000.0, 20000.0, 400)
-    with pytest.raises(ValueError, match=r"pattern 1 of 2: .*magnetic moment"
-                                         r".*'neutron_tof'"):
-        joint.fit([_flat(20.0, 80.0),
-                   rx.PatternData(tof=tof.tolist(), intensity=[10.0] * 400,
-                                  sigma=[3.0] * 400, intensity_basis="counts")],
-                  plan=_short_plan(), telemetry=False)
+                               [INSTRUMENT_FOR_KIND["xray_cw"](),
+                                INSTRUMENT_FOR_KIND["neutron_tof"]()])
+    result = joint.fit([_flat_for("xray_cw"), _flat_for("neutron_tof")],
+                       plan=_short_plan(), telemetry=False)
+    assert result.status == "converged"
+    assert [m.phases[1].magnetic is not None for m in joint._models] == [
+        False, True]
 
 
 def test_the_magnetic_row_is_the_forward_models_own_dispatch():
     """The row's column is ``MAGNETIC_SOURCE_KINDS``, not a second copy of it,
-    over the kinds the table probes: a bank draws the term (#1868) but has no
-    column here while a joint fit refuses it (``NOT_REFINED_KINDS``)."""
+    over the kinds the table probes, a bank among them since #1868."""
     row = next(r for r in RADIATION_KEYED if r.name.startswith("magnetic"))
     assert ({k for k, on in row.expect.items() if on}
             == MAGNETIC_SOURCE_KINDS - NOT_REFINED_KINDS)
