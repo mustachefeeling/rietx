@@ -4231,6 +4231,20 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "if the cell is in doubt."
         ),
     ),
+    "MODULATION_EVEN_MOMENT_HARMONIC": HelpEntry(
+        title="Even harmonic on a moment wave the group forbids",
+        description=(
+            "A magnetic wave of even order m was built under a superspace group "
+            "holding the operation {1′|0,0,0,½}: time reversal combined with half a "
+            "period of the internal coordinate. That operation sends a moment wave of "
+            "order m to (−1)^(m+1) times itself, so every even order vanishes "
+            "identically (Petříček, Fuksa & Dušek 2010, Acta Cryst. A66, 649, § 4.2). "
+            "The message names the operation. A moment with a uniform or 2q part "
+            "(a cone, DyMn6Ge6 or Ho3Co) is a second component declared beside the "
+            "wave, which the magnetic Fourier structure factor will read; it is not an "
+            "even harmonic of the first."
+        ),
+    ),
     "MODULATION_MORE_THAN_ONE_VECTOR": HelpEntry(
         title="More than one modulation vector",
         description=(

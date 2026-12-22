@@ -100,6 +100,7 @@ MODULATION_CODES: tuple[str, ...] = (
     "MODULATION_T0_MISSING",
     "MODULATION_T0_FORBIDDEN",
     "MODULATION_WITH_PROPAGATION_VECTOR",
+    "MODULATION_EVEN_MOMENT_HARMONIC",
 )
 
 
@@ -551,3 +552,85 @@ def minus_q(wave: Wave) -> Wave:
     """
     return wave.model_copy(update={"sin": tuple(
         p.model_copy(update={"value": -p.value}) for p in wave.sin)})
+
+
+# ----------------------------------------------------------------------
+# a group meets the waves: the parity the operations impose
+# ----------------------------------------------------------------------
+
+def time_reversal_half_shift(group):
+    """The operation {1′|0,0,0,½} of a (magnetic) superspace group, or ``None``.
+
+    Time reversal combined with half a period of the internal coordinate:
+    identity rotation, ε = +1, no basic translation, δ = ½, θ = −1 (Petříček,
+    Fuksa & Dušek 2010, *Acta Cryst.* A**66**, 649, eq. (20): the grey
+    superspace group of an incommensurate magnetic structure holds it).
+    """
+    half = Fraction(1, 2)
+    for op in group.all_operations():
+        if (op.theta == -1 and op.epsilon == 1
+                and all(tuple(r) == e for r, e in zip(
+                    op.rotation, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), strict=True))
+                and all(Fraction(t) % 1 == 0 for t in op.translation)
+                and all(int(x) == 0 for x in op.m)
+                and Fraction(op.delta) % 1 == half):
+            return op
+    return None
+
+
+def check_wave_parity(group, waves, *, where: str = "") -> None:
+    """Refuse a magnetic wave of even order under {1′|0,0,0,½}.
+
+    That operation sends a moment wave of order m to θ·e^{iπm} = (−1)^(m+1)
+    times itself, so every even order vanishes identically: a stated one is
+    a term the group kills (Petříček, Fuksa & Dušek 2010, § 4.2; F6 Q1-23 and
+    Q4-46).  A uniform or 2q moment is a second component declared beside
+    the wave, never an even harmonic of the first.  Silent under a group
+    without the operation (Ho₃Co's k = 0 component with 1′ removed).
+
+    ``group`` is a :class:`~rietx.crystallography.superspace.SuperspaceGroup`;
+    ``waves`` any iterable of :class:`Wave`; ``where`` names the atom in the
+    message.
+    """
+    op = time_reversal_half_shift(group)
+    if op is None:
+        return
+    for w in waves:
+        if w.kind == "magnetic" and w.harmonic % 2 == 0:
+            raise _refused(
+                code="MODULATION_EVEN_MOMENT_HARMONIC", level="error", message=(
+                    f"{where + ': ' if where else ''}a magnetic wave of order "
+                    f"{w.harmonic} under {group.label()}, whose operation "
+                    f"{op.xyz(magnetic=True)} (time reversal with half a period of "
+                    "the internal coordinate) sends a moment wave of order m to "
+                    "(-1)^(m+1) times itself: every even order vanishes. Drop the "
+                    "wave; a uniform or 2q moment is a second component declared "
+                    "beside the wave, which the magnetic Fourier structure factor "
+                    "(N-W5) will read"))
+
+
+def wave_from_allowed(allowed, params, *, member: int = 0, vary: bool = False) -> Wave:
+    """The stored :class:`Wave` of one orbit member from the superspace
+    constraint builder's allowed basis (WP-2381, N-W2b).
+
+    ``allowed`` is an :class:`~rietx.crystallography.superspace.constraints.
+    AllowedWaves` (the n-th harmonic a group allows on a site), ``params`` its
+    free parameters, ``member`` the orbit member whose coefficients are
+    stored.  The builder's coefficients are already T form (its argument is
+    x₄ = q·(L + r_μ), the full basic position), so none is converted here.
+    A magnetic wave of even order under {1′|0,0,0,½} is refused by name
+    (:func:`check_wave_parity`) rather than stored as the zero wave the
+    builder's empty basis would give.  ``vary`` frees every stored
+    coefficient.
+    """
+    n = int(allowed.harmonic)
+    kind = allowed.kind
+    probe = Wave(kind=kind, coeff=(n,),
+                 cos=tuple(Parameter(value=0.0) for _ in range(1 if kind == "occupational" else 3)),
+                 sin=tuple(Parameter(value=0.0) for _ in range(1 if kind == "occupational" else 3)))
+    check_wave_parity(allowed.group, [probe])
+    coeff = np.asarray(allowed.coefficients(params), dtype=np.float64)[member]
+    return Wave(kind=kind, coeff=(n,),
+                cos=tuple(Parameter(value=float(x), vary=vary) for x in coeff[0]),
+                sin=tuple(Parameter(value=float(x), vary=vary) for x in coeff[1]))
+

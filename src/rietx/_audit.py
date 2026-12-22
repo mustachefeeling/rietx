@@ -2140,6 +2140,18 @@ ROWS: tuple[Row, ...] = (
                   "phase without a radius, or no attenuation entry at this wavelength); the "
                   "fractions are then the uncorrected ones; gates nothing")),
     Row("MODEL_FAR_FROM_DATA", "code"),
+    Row("MODULATION_EVEN_MOMENT_HARMONIC", "code", tier=1, ambiguity=1,
+        evidence=("physics: {1′|0,0,0,½} sends a moment wave of order m to "
+                  "(−1)^(m+1) times itself, so an even order vanishes identically "
+                  "(Petříček, Fuksa & Dušek 2010, Acta Cryst. A66, 649, § 4.2; F6 "
+                  "Q4-46). Fires only when the group passed holds that operation and "
+                  "the wave is magnetic and of even order (schemas/modulation.py "
+                  "check_wave_parity; tests/test_modulation_waves.py)"),
+        response="error",
+        responds=("drop the even moment wave, or state the uniform or 2q moment as a "
+                  "declared second component once the magnetic Fourier structure "
+                  "factor reads one"),
+        scope=("all",)),
     Row("MODULATION_MORE_THAN_ONE_VECTOR", "code", tier=1, ambiguity=1,
         evidence=("arithmetic: no code computes the mixed satellites q1 ± q2 of a "
                   "second vector, so a (3+2)D phase would be drawn without them; fires "
