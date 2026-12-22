@@ -9,9 +9,7 @@ proposal, so a change to the answer is an edit here and nowhere else.
 The stored form
 ---------------
 * :class:`Modulation` holds a **tuple** of :class:`ModulationVector`\\ s, as
-  the msCIF ``_cell_wave_vector`` loop does (Petříček, V., Dušek, M. &
-  Palatinus, L. (2014). *Z. Kristallogr.* **229**, 345, § 3; the IUCr msCIF
-  dictionary).  **More than one is refused by name**
+  the IUCr msCIF dictionary's ``_cell_wave_vector`` loop does.  **More than one is refused by name**
   (``MODULATION_MORE_THAN_ONE_VECTOR``): nothing in rietx yet computes the
   mixed satellites q¹ ± q², and two vectors a parent operation relates are
   one vector whose star the reflection list generates.
@@ -26,12 +24,13 @@ The stored form
   of those orders are reflection rows, and no other order is.  It has **no
   default**: the order cap m_max = max(harmonics) is the caller's (Dušek, M.,
   Petříček, V., Wunschel, M., Dinnebier, R. E. & van Smaalen, S. (2001).
-  *J. Appl. Cryst.* **34**, 398, p. 399: the cut in |m| is what makes a
-  powder indexing unique, and it is chosen per pattern).
+  *J. Appl. Cryst.* **34**, 398, p. 399: the cut in |m| is what makes each
+  satellite's (hklm) label unique, and the user states the maximum |m|).
 * ``t0`` is the section's global phase, an exact rational.  It is **required
   when every λ is exact and refused otherwise**: at a rational q different
   sections are different structures (van Smaalen, S. (1987). *Acta Cryst.*
-  A**43**, 202, § 3; Orlov, I. *et al.*), while at an irrational q the global
+  A**43**, 202, § 3; Orlov, I., Palatinus, L. & Chapuis, G. (2008).
+  *J. Appl. Cryst.* **41**, 1182), while at an irrational q the global
   phase is a gauge, fixed like an origin and never refined
   (``MODULATION_T0_MISSING``, ``MODULATION_T0_FORBIDDEN``).
 * A :class:`Wave` sits on an :class:`~rietx.schemas.structure.Atom` and is
@@ -54,7 +53,7 @@ of
 
 so the complex amplitude at +mq, the coefficient of e^{−2πi m x̄₄}, is
 (A_c + iA_s)/2 and T^[−m] = T^[m]* (Petříček, V., Fuksa, J. & Dušek, M.
-(2010). *Acta Cryst.* A**66**, 649, eqs (11)-(13); Perez-Mato, J. M.,
+(2010). *Acta Cryst.* A**66**, 649, eqs (10), (11), (13); Perez-Mato, J. M.,
 Ribeiro, J. L., Petříček, V. & Aroyo, M. I. (2012). *J. Phys.: Condens.
 Matter* **24**, 163201, eqs (1)-(2)).  Only m > 0 is stored: the −m term is
 the conjugate.  The **S form** measures the argument from the cell origin,
@@ -385,8 +384,8 @@ class Modulation(Base):
             raise ValueError(
                 f"Modulation: harmonics={value!r} must be a non-empty set of "
                 "positive integers |m|, such as (1,) or (1, 2); both signs of each "
-                "are taken. There is no default: the order cap m_max is chosen per "
-                "pattern (Dušek et al. 2001, J. Appl. Cryst. 34, 398)")
+                "are taken. There is no default: state the largest |m| the pattern "
+                "shows, as Jana2000 asks (Dušek et al. 2001, J. Appl. Cryst. 34, 398)")
         return tuple(sorted({int(h) for h in hs}))
 
     @field_validator("t0", mode="before")
@@ -533,8 +532,8 @@ def cell_origin_coefficients(wave: Wave, *, modulation: Modulation,
     origin: x₄ = q·L + t.
 
     S = T·e^{−2πi m q·r} on the complex amplitude at +mq (F6 Table 1, the
-    convention-converter row; Gallego, S. V. *et al.* (2016). *J. Appl. Cryst.*
-    **49**, 1750, App. A).  ``position`` is the atom's fractional basic
+    convention-converter row; Gallego, S. V., Perez-Mato, J. M., Elcoro, L.,
+    Tasci, E. S. *et al.* (2016). *J. Appl. Cryst.* **49**, 1941, App. A).  ``position`` is the atom's fractional basic
     position r, ``modulation`` supplies q at its stored values.  For writing
     a file whose convention is S; nothing in rietx reads S.
     """
@@ -580,9 +579,10 @@ def time_reversal_half_shift(group):
     """The operation {1′|0,0,0,½} of a (magnetic) superspace group, or ``None``.
 
     Time reversal combined with half a period of the internal coordinate:
-    identity rotation, ε = +1, no basic translation, δ = ½, θ = −1 (Petříček,
-    Fuksa & Dušek 2010, *Acta Cryst.* A**66**, 649, eq. (20): the grey
-    superspace group of an incommensurate magnetic structure holds it).
+    identity rotation, ε = +1, no basic translation, δ = ½, θ = −1 (Perez-Mato,
+    J. M., Ribeiro, J. L., Petříček, V. & Aroyo, M. I. (2012). *J. Phys.:
+    Condens. Matter* **24**, 163201, § 3.4, eq. (20): the grey superspace group
+    of an incommensurate magnetic structure holds it).
     """
     half = Fraction(1, 2)
     for op in group.all_operations():

@@ -28,4 +28,4 @@ No structure factor reads a wave yet, so a Rietveld stage on a phase with waves 
 
 A wave given in the S form, its argument measured from the cell origin as FullProf's Fourier description does, is stored through `rietx.schemas.modulation.wave_from_cell_origin`, and `rietx.schemas.modulation.cell_origin_coefficients` writes a stored wave back in that form; they are the only two places a phase factor e^{∓2πi m q·r} is applied.
 Restating a structure against −q conjugates every wave, `rietx.schemas.modulation.minus_q`.
-Under a group holding {1′|0,0,0,½}, time reversal with half a period of the internal coordinate, a magnetic wave of even order is refused by name (`MODULATION_EVEN_MOMENT_HARMONIC`): the operation sends it to minus itself.
+Under a group holding {1′|0,0,0,½}, time reversal with half a period of the internal coordinate, a magnetic wave of even order is refused by name (`MODULATION_EVEN_MOMENT_HARMONIC`): the operation sends it to minus itself, so every even order vanishes (Petříček, Fuksa & Dušek 2010, *Acta Cryst.* A66, 649, § 4.2).
