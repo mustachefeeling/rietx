@@ -2063,6 +2063,64 @@ def _turn_onto_meridians(model: CompiledModel, table: ParameterTable,
     return turned
 
 
+def _moments_put_back(table: ParameterTable, collapsed_phase: Iterable[str],
+                      collapsed: Iterable[str]) -> dict[str, list[str]]:
+    """``{site: entries}``: the moment directions a collapse puts back at the
+    stage's start, each with the entries that set its angles.
+
+    A restore writes the columns the stage *refined*, and an azimuth held since
+    the stage start is not one of them.  It can have moved all the same: the
+    answer's turn rewrites it (:func:`_turn_onto_meridians`), and a commit moves
+    it by π with a polar angle that crossed zero
+    (:meth:`ParameterTable._canonicalise_moment_dofs`).  Each is the same moment
+    as before it, but the start's polar angle beside the moved azimuth is
+    another one: on a blank pattern NiO's R-3m:R child started at 32.5° to [111]
+    and came back at 6.5°, an angle the pattern does see.
+
+    So a direction goes back whole, where the collapse takes the site's phase
+    (every phase a column of ``collapsed_phase`` reaches) or a column that moves
+    its moment, and every entry it needs moves only what goes back too
+    (WP-1342's rule, "all, never any").  An entry a caller's tie shares with a
+    phase the data sees, or one the solve refined and the collapse left free,
+    holds a measurement: its site is then not listed, and the restore puts back
+    the site's collapsed columns alone.  The entries are the angle and what its
+    tie reads, since writing a tied angle alone is undone by its tie.  Both
+    runners read this one function.
+    """
+    reach = table.entry_reach()
+    phases = _phases_reached(list(collapsed_phase), reach)
+    collapsed = set(collapsed)
+    moved = {p for c in collapsed for p in (c, *reach.get(c, ()))}
+    kept = set(table.free_paths) - collapsed
+    ties = {e.path: e.tie for e in table.entries}
+
+    def sources(angle: str) -> list[str]:
+        if ties[angle] is None:
+            return [angle]
+        return [table.entries[j].path
+                for j, _ in table._flatten(ties[angle], (angle,))[0]]
+
+    angles = {site: [f"{site}.moment.dof{k}" for k in range(1, len(frame))]
+              for site, frame in table.moment_frames().items()
+              if len(frame) > 1 and (
+                  int(site.split(".")[1]) in phases
+                  or any(p.startswith(f"{site}.moment.dof") for p in moved))}
+    while True:
+        # a site that cannot go back whole can keep another from it, through a
+        # tie between the two, so this is asked until nothing changes
+        going = {a for own in angles.values() for a in own}
+        shared = [site for site, own in angles.items()
+                  if any(q in kept or not going.issuperset(
+                      p for p in reach[q] if not is_variable_path(p))
+                      for a in own for q in sources(a))]
+        if not shared:
+            break
+        for site in shared:
+            del angles[site]
+    return {site: list(dict.fromkeys(q for a in own for q in (a, *sources(a))))
+            for site, own in angles.items()}
+
+
 def _asks_moment_angle(free_paths: Iterable[str],
                        moment_held: Iterable[str],
                        reach: dict[str, list[str]] | None = None) -> bool:
@@ -7112,6 +7170,7 @@ class Refinement:
         # rank probe still finds the axis, the turn is declined, and the
         # answer sat at ψ = 27.84° against 10.20° with nothing re-solved).
         # A turn here is a reason to solve again, as a release is.
+        turned_at_start = dict(moment_turned)
         late_turned = _turn_onto_meridians(
             model, table, {b: a for b, a in late_axes.items()
                            if _azimuth_column(table, b) in still_flat})
@@ -7125,7 +7184,15 @@ class Refinement:
                            else _unsupported_phase_paths(
                                model, table, support,
                                sigma=phase_support_sigma, at_answer=True))
-        collapsed = collapsed_phase + flat_now
+        # nor does a phase that collapsed let go of a held moment direction: it
+        # goes back to its start, where the hold was decided, and a direction
+        # that read as seen at the answer was read on the values given up.
+        # A column that also moves a phase still there is that phase's too
+        gone = _phases_reached(collapsed_phase, table.entry_reach())
+        released = [p for p in released if p not in moment_set
+                    or not _phases_reached([p], held_reach) <= gone]
+        # one column can be both, a flat angle of a phase that collapsed
+        collapsed = list(dict.fromkeys(collapsed_phase + flat_now))
         # the support hold's columns once the release and the collapse have
         # acted: taken now, because a late scale-B hold below re-holds some of
         # the released columns for a different reason
@@ -7166,9 +7233,21 @@ class Refinement:
                 # DOF goes back in the frame its start value was taken in,
                 # and a frame rebuilt at the answer is rebuilt again at the
                 # values restored (review of #1908, item 1).
+                # A moment's direction goes back whole, a held azimuth with
+                # the angles that refined (``_moments_put_back``), before any
+                # new turn.  A turn made at the answer then no longer stands,
+                # so it leaves the record.
+                directions = _moments_put_back(table, collapsed_phase, collapsed)
+                for site in directions.keys() & late_turned.keys():
+                    del moment_turned[site]
+                    if site in turned_at_start:
+                        moment_turned[site] = turned_at_start[site]
                 answer_values = table.decode(table.x0())
-                if table.restore_stage_start(start_values, collapsed,
-                                             start_frames):
+                if table.restore_stage_start(
+                        start_values,
+                        dict.fromkeys([*collapsed, *(p for entries in directions.values()
+                                                     for p in entries)]),
+                        start_frames):
                     table.push_moment_frames(model)
                 # a collapsed combination is turned at the restored values,
                 # then held — the stage-start order.  Its axis was found in
@@ -7279,6 +7358,8 @@ class Refinement:
                 if table.restore_stage_start(start_values, list(start_values),
                                              start_frames):
                     table.push_moment_frames(model)
+                # no turn made since the start stands
+                moment_turned = turned_at_start
                 if pawley_start is not None:
                     model.set_pawley_intensities(pawley_start)
                 # the background esd was taken where the values no longer are

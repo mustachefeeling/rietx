@@ -524,7 +524,7 @@ def test_a_collapse_that_puts_the_cell_back_turns_about_the_axis_it_found(data, 
 
     def hold(model, table):
         if ALPHA in table.free_paths:
-            return [], {}, {}
+            return [], {}, {}, {}
         return real_hold(model, table)
 
     def unsupported(model, table, *args, **kwargs):
@@ -557,3 +557,322 @@ def test_a_collapse_that_puts_the_cell_back_turns_about_the_axis_it_found(data, 
     pole /= np.linalg.norm(pole)
     off_plane = abs(float(np.linalg.det(np.column_stack([m / np.linalg.norm(m), u, pole]))))
     assert off_plane < 1e-6, off_plane
+
+
+# ---------------------------------------------------------------------------
+# a collapse puts the whole moment direction back
+# ---------------------------------------------------------------------------
+def _blank(seed, n=1):
+    """``n`` patterns with no phase in them: Poisson counts of mean 20."""
+    rng = np.random.default_rng(seed)
+    return [rx.PatternData(two_theta=TT.tolist(), intensity=rng.poisson(
+        np.full(len(TT), 20.0)).astype(float).tolist()) for _ in range(n)]
+
+
+def _collapse(monkeypatch, seed, alpha0, *, joint=False, scale=1.0, variables=(),
+              turn_off=(), patterns=None, second=None):
+    """One stage freeing scale, moment and α.  Returns the stage's result and
+    each solve's start as ``(moment components, frames, free paths)``, then the
+    refinement.  ``second(outcome, table)`` replaces the second solve's outcome.
+    ``variables`` names the angles a caller's ``vars.X`` drives."""
+    module = importlib.import_module("rietx.joint" if joint else "rietx.refine")
+    solver = "run_multi_least_squares" if joint else "run_least_squares"
+    real = getattr(module, solver)
+    starts = []
+
+    def solve(model, table, **kwargs):
+        own = table.tables[0] if joint else table
+        values, frames = own.decode(own.x0()), own.moment_frames()
+        starts.append((moment_from_dofs(
+            frames[SITE], [values[f"{MOMENT}.dof{k}"] for k in range(3)]),
+            _cell_of(values), list(table.free_paths)))
+        outcome = real(model, table, **kwargs)
+        return second(outcome, table) if second and len(starts) == 2 else outcome
+
+    monkeypatch.setattr(module, solver, solve)
+    structure = rx.Structure(phases=[_with_moment(
+        _child(alpha0), scale * np.array([3.0, 0.2, 0.2]))])
+    instruments = [rx.Instrument.constant_wavelength_neutron(lam) for lam in (LAM, 2.45)]
+    if joint:
+        ref = rx.JointRefinement(structure, instruments)
+        data = patterns or _blank(seed, 2)
+    else:
+        ref = rx.Refinement(structure, instruments[0], history=False)
+        ref._auto_intervals = False
+        data = (patterns or _blank(seed))[0]
+    free = BASE + [f"{MOMENT}.dof{k}" for k in range(3) if k not in variables]
+    for k in variables:
+        stated = {p.path: p.value for p in ref.parameters()}[f"{MOMENT}.dof{k}"]
+        ref.add_variable(f"angle{k}", stated, vary=True)
+        ref.tie(f"{MOMENT}.dof{k}", f"vars.angle{k}")
+        free.append(f"vars.angle{k}")
+    result = ref.fit(data, plan=rx.RefinementPlan(
+        stages=[rx.Stage("all", free + [ALPHA], turn_off=list(turn_off))]))
+    return result.stages[-1], starts, ref
+
+
+def _assert_restarts_at_the_start(stage, starts):
+    assert f"{MOMENT}.dof0" in stage.collapsed, stage.collapsed
+    assert len(starts) == 2
+    (start, cell, _), (again, cell2, free) = starts
+    assert _psi(again, cell2) == pytest.approx(_psi(start, cell), abs=1e-6)
+    np.testing.assert_allclose(again, start, rtol=1e-9, atol=1e-12 * np.linalg.norm(start))
+    # and the second solve moves nothing of the phase the data cannot see
+    assert not [p for p in free if ".moment." in p or p.startswith("vars.")], free
+
+
+@pytest.mark.parametrize("alpha0", [60.0, 60.7])
+def test_a_phase_that_collapses_gets_its_whole_moment_back(monkeypatch, alpha0):
+    """Six blank patterns: the phase looks visible at its seed and collapses at
+    the answer, which puts it back where the stage found it.  The azimuth is held
+    from the stage start and is not one of the columns that refined, so the
+    restore left it where the answer had it: with seeds 2 and 5 from 60.0° and
+    seed 2 from 60.7° that is π away, and the moment came back at 6.5° to [111]
+    instead of 32.5°, an angle the pattern does see."""
+    for seed in range(6):
+        with monkeypatch.context() as patch:
+            stage, starts, ref = _collapse(patch, seed, alpha0)
+        _assert_restarts_at_the_start(stage, starts)
+        fitted = ref.fitted_structure.phases[0]
+        assert _psi(fitted.atoms[0].moment.values(), _cell6(fitted)) == pytest.approx(
+            {60.0: 32.47, 60.7: 32.87}[alpha0], abs=0.01), seed
+        # the start's turn stands, and no path is on a record twice
+        assert stage.moment_turned == [SITE]
+        assert len(set(stage.held)) == len(stage.held), stage.held
+        assert len(set(stage.collapsed)) == len(stage.collapsed), stage.collapsed
+
+
+@pytest.mark.parametrize("variables", [(2,), (1, 2)])
+def test_the_direction_goes_back_through_the_variable_that_drives_it(monkeypatch, variables):
+    """The turn writes a caller's ``vars.X`` where one drives an angle, so the
+    restore writes it too: the tied angle alone would follow its tie back."""
+    stage, starts, ref = _collapse(monkeypatch, 2, 60.0, variables=variables)
+    _assert_restarts_at_the_start(stage, starts)
+    assert "vars.angle2" in stage.held
+
+
+def test_an_azimuth_the_plan_turned_off_goes_back_too(monkeypatch):
+    """No turn runs here: the polar angle crosses zero and the commit restates
+    the moment with the azimuth π further on.  The polar angle alone put back
+    left a moment the stage never started from."""
+    stage, starts, _ = _collapse(monkeypatch, 2, 60.7, turn_off=[f"{MOMENT}.dof2"])
+    _assert_restarts_at_the_start(stage, starts)
+    assert stage.moment_turned == []
+
+
+def _refuse_the_start_turn(monkeypatch, joint=False):
+    """The stage start's turn refused, as it is where a small moment reads
+    roundoff on both sides of the floor.  Returns the sites each later turn
+    took."""
+    module = importlib.import_module("rietx.joint" if joint else "rietx.refine")
+    name = "_turn_flat_axes_multi" if joint else "_turn_onto_meridians"
+    real, asked, turned = getattr(module, name), [], []
+
+    def turn(models, table, axes):
+        if axes:
+            asked.append(axes)
+            if len(asked) == 1:
+                return [] if joint else {}
+        found = real(models, table, axes)
+        turned.extend(found)
+        return found
+
+    monkeypatch.setattr(module, name, turn)
+    return turned
+
+
+def test_a_turn_the_collapse_undoes_is_not_recorded(monkeypatch):
+    """Refused at the stage start, the turn is made at the answer.  The collapse
+    puts the direction back, so no turn stands."""
+    turned = _refuse_the_start_turn(monkeypatch)
+    stage, starts, _ = _collapse(monkeypatch, 0, 60.0)
+    assert turned == [SITE]
+    _assert_restarts_at_the_start(stage, starts)
+    assert stage.moment_turned == []
+
+
+def test_a_collapsed_phase_keeps_the_direction_it_held(monkeypatch):
+    """Both angles held at the stage start, as a modulus under the floor leaves
+    them.  At the answer the polar angle reads as seen and was released, in a
+    phase the same answer found collapsed: the second solve refined it.  The
+    hold is made here, since a modulus that small sits on roundoff."""
+    refine = importlib.import_module("rietx.refine")
+    angles = [f"{MOMENT}.dof1", f"{MOMENT}.dof2"]
+
+    def hold(model, table):
+        table.set_vary(angles, False)
+        return list(angles), {}, {}, {}
+
+    monkeypatch.setattr(refine, "_hold_flat_moments", hold)
+    stage, starts, _ = _collapse(monkeypatch, 0, 60.0)
+    _assert_restarts_at_the_start(stage, starts)
+    assert not stage.released and set(angles) <= set(stage.held)
+
+
+def _stopped(outcome, table):
+    return dataclasses.replace(outcome, non_finite=NonFiniteStop(
+        "jacobian", (), tuple(table.free_paths)))
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_a_turn_undone_by_a_stopped_solve_is_not_recorded(monkeypatch, joint):
+    """The phase is there, and its moment is first turned at the answer.  The
+    second solve then stops on a non-finite model, so every value goes back to
+    the stage start, the turn with them, and the record names no turn."""
+    instruments = [rx.Instrument.constant_wavelength_neutron(lam) for lam in (LAM, 2.45)]
+    patterns = [_pattern(ins, seed) for ins, seed in zip(instruments, (3, 4), strict=True)]
+    turned = _refuse_the_start_turn(monkeypatch, joint)
+    stage, starts, _ = _collapse(monkeypatch, None, 60.0, joint=joint,
+                                 patterns=patterns, second=_stopped)
+    assert len(starts) == 2 and turned == [SITE], turned
+    assert stage.moment_turned == []
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-8])
+def test_the_joint_runner_puts_the_whole_direction_back(monkeypatch, scale):
+    """Two blank patterns.  The joint runner restored the polar angle beside an
+    azimuth the commit had moved by π, and then released that azimuth: with its
+    polar column gone it read as seen, and the second solve refined it alone in
+    a phase no pattern shows."""
+    for seed in range(3):
+        with monkeypatch.context() as patch:
+            stage, starts, _ = _collapse(patch, seed, 60.0, joint=True, scale=scale)
+        _assert_restarts_at_the_start(stage, starts)
+        assert f"{MOMENT}.dof2" in stage.held and not stage.released
+
+
+#: a seed direction off the flat meridian (μB), from ``default_rng(0)``: at the
+#: scales below its phase collapses in one place and is plain in another
+OFF_MERIDIAN = np.array([0.2514604, -0.2642097, 1.2808453])
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-12])
+def test_a_variable_over_the_blank_patterns_leaves_the_moment_alone(scale):
+    """Three patterns, the phase in the first, and one Biso equation over the
+    other two.  Its coefficient is a shared column by name and moves only the
+    blank patterns' rows, so its collapse is no news of the phase.  Read by name
+    it kept the visible phase on a tiny seed's direction."""
+    from rietx.schemas.parametric import ParametricEquation
+
+    instruments = [rx.Instrument.constant_wavelength_neutron(lam)
+                   for lam in (LAM, 2.45, 2.0)]
+    biso = "phases.0.atoms.0.biso"
+    ref = rx.JointRefinement(
+        rx.Structure(phases=[_with_moment(_child(60.0), scale * OFF_MERIDIAN)]),
+        instruments, declare=rx.Declaration(parametric=[ParametricEquation(
+            name="b", target=biso, basis="constant", patterns=[1, 2])]))
+    result = ref.fit([_pattern(instruments[0], 3), *_blank(11, 2)],
+                     plan=rx.RefinementPlan(stages=[rx.Stage("all", MOM + [biso])]))
+    collapsed = result.stages[-1].collapsed
+    assert collapsed and all(p.startswith("vars.b") for p in collapsed), collapsed
+    phase = ref.fitted_structures[0].phases[0]
+    assert _psi(phase.atoms[0].moment.values(), _cell6(phase)) == pytest.approx(70.5, abs=0.3)
+
+
+def test_a_joint_azimuth_a_visible_phase_follows_is_asked_again():
+    """Phase 0 is absent and phase 1, in both patterns, takes its azimuth from
+    it.  The hold's column moves both, so phase 0's collapse alone does not keep
+    it: it is asked again at the answer, and released for the phase that is
+    there."""
+    ghost = _child(60.0)
+    ghost.name = "ghost"
+    for cell in (ghost.cell, ghost.parent_cell.cell):
+        for k in "abc":
+            getattr(cell, k).value *= 1.05
+    instruments = [rx.Instrument.constant_wavelength_neutron(lam) for lam in (LAM, 2.45)]
+    ref = rx.JointRefinement(rx.Structure(phases=[
+        _with_moment(ghost, OFF_MERIDIAN), _with_moment(_child(60.0), OFF_MERIDIAN)]),
+        instruments)
+    absent, there = (f"phases.{i}.atoms.0.moment.dof2" for i in (0, 1))
+    ref.tie(there, absent)
+    result = ref.fit([_pattern(ins, seed) for ins, seed in zip(instruments, (3, 4), strict=True)],
+                     plan=rx.RefinementPlan(stages=[rx.Stage(
+                         "all", MOM + ["phases.*.parent_cell.cell.alpha"])]))
+    stage = result.stages[-1]
+    assert "phases.0.atoms.0.moment.dof0" in stage.collapsed
+    assert absent in stage.released and absent not in stage.held
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-10])
+def test_a_phase_one_pattern_shows_keeps_its_moment(monkeypatch, scale):
+    """A joint fit with Biso per pattern, the phase in the first pattern only.
+    The second pattern's own Biso collapses, and the shared moment must not go
+    back with it: put back in the blank pattern's table alone it was two
+    moments (scale 1), and not asked again at the answer it stayed on a tiny
+    seed's direction, 25° from [111] against the truth's 71° (scale 1e-10)."""
+    module = importlib.import_module("rietx.joint")
+    real, starts = module.run_multi_least_squares, []
+
+    def solve(models, mtable, **kwargs):
+        starts.append([[t.decode(t.x0())[f"{MOMENT}.dof{k}"] for k in range(3)]
+                       for t in mtable.tables])
+        return real(models, mtable, **kwargs)
+
+    monkeypatch.setattr(module, "run_multi_least_squares", solve)
+    instruments = [rx.Instrument.constant_wavelength_neutron(lam) for lam in (LAM, 2.45)]
+    biso = "phases.0.atoms.*.biso"
+    ref = rx.JointRefinement(
+        rx.Structure(phases=[_with_moment(_child(60.0), scale * OFF_MERIDIAN)]),
+        instruments, declare=rx.Declaration(per_pattern=[biso]))
+    result = ref.fit([_pattern(instruments[0], 3), _blank(11)[0]], plan=rx.RefinementPlan(
+        stages=[rx.Stage("all", MOM + [biso])]))
+    collapsed = result.stages[-1].collapsed
+    assert collapsed and all(p.startswith("pattern.1.") for p in collapsed), collapsed
+    for first, second in starts:
+        assert first == second
+    for structure in ref.fitted_structures:
+        phase = structure.phases[0]
+        assert _psi(phase.atoms[0].moment.values(), _cell6(phase)) == pytest.approx(
+            70.5, abs=0.2)
+
+
+@pytest.mark.parametrize("tied", ["both", "azimuth"])
+def test_a_tie_to_a_visible_phase_keeps_its_direction_from_going_back(monkeypatch, tied):
+    """Phase 0 is absent and phase 1 is there, their angles tied.  An entry goes
+    back, and a hold is kept, only when everything it moves collapsed.  With both
+    angles on one pair of variables the hold was kept for the absent phase and
+    the visible one stayed at its seed's 25°; with the azimuth tied the visible
+    phase's turn was undone beneath its turned polar angle."""
+    refine = importlib.import_module("rietx.refine")
+    real, starts = refine.run_least_squares, []
+
+    def solve(model, table, **kwargs):
+        starts.append(table.decode(table.x0()))
+        return real(model, table, **kwargs)
+
+    monkeypatch.setattr(refine, "run_least_squares", solve)
+    ghost = _child(60.0)
+    ghost.name = "ghost"
+    for cell in (ghost.cell, ghost.parent_cell.cell):
+        for k in "abc":
+            getattr(cell, k).value *= 1.05
+    instrument = rx.Instrument.constant_wavelength_neutron(LAM)
+    seed = 1e-10 * OFF_MERIDIAN
+    ref = rx.Refinement(rx.Structure(phases=[
+        _with_moment(ghost, seed), _with_moment(_child(60.0), seed)]), instrument,
+        history=False)
+    ref._auto_intervals = False
+    absent, there = (f"phases.{i}.atoms.0.moment" for i in (0, 1))
+    free = BASE + [f"{absent}.dof0", f"{there}.dof0"]
+    if tied == "both":
+        stated = {p.path: p.value for p in ref.parameters()}
+        for k in (1, 2):
+            ref.add_variable(f"angle{k}", stated[f"{there}.dof{k}"], vary=True)
+            for base in (absent, there):
+                ref.tie(f"{base}.dof{k}", f"vars.angle{k}")
+            free.append(f"vars.angle{k}")
+    else:
+        ref.tie(f"{absent}.dof2", f"{there}.dof2")
+        free += [f"{there}.dof1", f"{there}.dof2", f"{absent}.dof1"]
+    result = ref.fit(_pattern(instrument, 3), plan=rx.RefinementPlan(
+        stages=[rx.Stage("all", free)]))
+    stage = result.stages[-1]
+    assert f"{absent}.dof0" in stage.collapsed and f"{there}.dof0" not in stage.collapsed
+    if tied == "azimuth":
+        # turned at the answer, and that turn stands: on the flat meridian
+        assert stage.moment_turned == ["phases.1.atoms.0"]
+        azimuth = starts[1][f"{there}.dof2"]
+        assert abs(math.remainder(azimuth - math.pi / 6, math.pi)) < 1e-3, azimuth
+    fitted = ref.fitted_structure.phases[1]
+    assert _psi(fitted.atoms[0].moment.values(), _cell6(fitted)) == pytest.approx(
+        70.6, abs=0.2)

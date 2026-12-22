@@ -144,6 +144,7 @@ from .refine import (
     _low_angle_diagnostics,
     _max_iter_diagnostics,
     _merge_unresolved,
+    _moments_put_back,
     _multiplicity_kept_diagnostics,
     _non_finite_diagnostic,
     _occupancy_flag_diagnostics,
@@ -1293,6 +1294,17 @@ def _hold_scale_b_ridges_multi(models, mtable, phases: set[int] | None = None,
     return held, ridged
 
 
+def _collapsed_rows(columns: Iterable[str], reach: dict[str, list[str]]) -> list[str]:
+    """The phase rows ``columns`` move, as the joint fit spells them.
+
+    Whether a phase is gone is read off these and never off a column's name: a
+    coefficient that drives only some patterns' rows has a shared name, and its
+    collapse says nothing of the phase in the others (WP-1342).
+    """
+    return [q for c in columns for q in (c, *reach.get(c, ()))
+            if _PHASE_PREFIX.match(_unscoped(q))]
+
+
 def _rehold_multi(models, mtable, held: list[str],
                   start_values: list[dict[str, float]],
                   held_reach: dict[str, list[str]] | None = None,
@@ -1344,11 +1356,22 @@ def _rehold_multi(models, mtable, held: list[str],
                                                      instrument_absent)
                  if p not in held_set]
     if collapsed:
+        # a shared row collapses only where no pattern sees its phase, so that
+        # phase is gone from the fit; a pattern's own row says it of its pattern
+        # alone, and a shared moment is then still seen
+        reach = _joint_column_reach(mtable) if reach is None else reach
+        shared = [q for q in _collapsed_rows(collapsed, reach)
+                  if mtable._owner(q) is None]
         for h, table in enumerate(mtable.tables):
             by_path = {e.path: e for e in table.entries}
             bare_paths = [b for scoped in collapsed
                           if (b := mtable._unscope(h, scoped)) is not None
                           and b in by_path]
+            # a moment's direction whole, its held azimuth with the angles
+            # that refined (``refine._moments_put_back``)
+            bare_paths = list(dict.fromkeys(
+                [*bare_paths, *(p for entries in _moments_put_back(
+                    table, shared, bare_paths).values() for p in entries)]))
             for bare in bare_paths:
                 by_path[bare].value = start_values[h][bare]
             # the single runner's rule: a composed body turn lives in its
@@ -1504,6 +1527,20 @@ def _hold_flat_moments_multi(models, mtable
     return held, found, turned
 
 
+def _only_moves_collapsed(mtable, column: str, collapsed: list[str],
+                          reach: dict[str, list[str]]) -> bool:
+    """Whether every phase a held ``column`` moves has just collapsed where the
+    column moves it: its shared rows from the whole fit, a pattern's own row
+    from that pattern or the whole fit (:func:`_collapsed_rows`)."""
+    gone = {(mtable._owner(q), int(_PHASE_PREFIX.match(_unscoped(q)).group(1)))
+            for q in _collapsed_rows(collapsed, reach)}
+    rows = _collapsed_rows([column], reach)
+    return bool(rows) and all(
+        not gone.isdisjoint({(None, ip), (mtable._owner(q), ip)})
+        for q in rows
+        for ip in [int(_PHASE_PREFIX.match(_unscoped(q)).group(1))])
+
+
 def _rehold_flat_moments_multi(models, mtable, moment_held: list[str],
                                start_values: list[dict[str, float]],
                                turned: list[str], reframed: list[str] | tuple[str, ...] = (),
@@ -1547,9 +1584,13 @@ def _rehold_flat_moments_multi(models, mtable, moment_held: list[str],
         moved = False
         for h, table in enumerate(mtable.tables):
             own = {e.path for e in table.entries}
+            paths = [p for p in collapsed if p in own]
+            # each direction whole, as the single runner's restore
+            # (``refine._moments_put_back``)
+            paths += [p for entries in _moments_put_back(table, (), paths).values()
+                      for p in entries]
             moved = bool(table.restore_stage_start(
-                start_values[h], [p for p in collapsed if p in own],
-                frames[h])) or moved
+                start_values[h], dict.fromkeys(paths), frames[h])) or moved
         if moved:
             mtable._rebuild_columns()
             mtable.push_moment_frames(models)
@@ -2960,6 +3001,7 @@ class JointRefinement:
                 # same reason — each is asked again of the answer by its own test
                 moment_hold, flat_axes, moment_turned = _hold_flat_moments_multi(
                     models, self.mtable)
+                moment_reach = _joint_reach_beyond_self(moment_hold, reach)
                 # and an instrument width whose specimen twin is free in every
                 # pattern's sums (WP-2002), never asked again
                 twin_hold, width_twins_held = _hold_width_twins_multi(
@@ -2982,6 +3024,7 @@ class JointRefinement:
                 # built here, where the holds above have decided the free set,
                 # as the single runner builds them (``_run_stage``)
                 stage_origins = [self._attach_joint_origin(models, weights)]
+                turned_at_start = list(moment_turned)
                 outcome = run_multi_least_squares(models, self.mtable, weights=weights,
                                                   max_iter=stage.max_iter,
                                                   backend=self._backend,
@@ -3063,7 +3106,12 @@ class JointRefinement:
                             scale_b_held.update(late_sep)
                     # the moment questions in the answer's frame, the single
                     # runner's rule (``refine._reframe_at_answer``)
-                    m_held = [p for p in held if p in moment_set]
+                    # never of a column all of whose phases have just collapsed:
+                    # they are back at their start, and with its polar column
+                    # gone an azimuth alone would read as seen and be released
+                    m_held = [p for p in held if p in moment_set
+                              and not _only_moves_collapsed(
+                                  self.mtable, p, restored, held_reach | moment_reach)]
                     reframed = _reframe_at_answer_multi(models, self.mtable, m_held)
                     m_released, m_collapsed, m_axes, m_turned = _rehold_flat_moments_multi(
                         models, self.mtable, m_held, start_values, moment_turned,
@@ -3112,6 +3160,8 @@ class JointRefinement:
                         # a Pawley block's intensities with them
                         _restore_stage_start(models, self.mtable, start_values,
                                              start_frames)
+                        # no turn made since the start stands
+                        moment_turned = turned_at_start
                         if pawley_start is not None:
                             for m, x in zip(models, pawley_start, strict=True):
                                 if x is not None:
