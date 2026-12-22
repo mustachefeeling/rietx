@@ -416,6 +416,7 @@ FEATURES: dict[str, Feature] = {
             "representation-analysis § The lattice return-vector phase",
             "representation-analysis § Isotropy subgroups and the candidate models",
             "representation-analysis § The powder-equivalence criterion",
+            "representation-analysis § The powder class of a modulated model",
         ),
     ),
     "satellites": Feature(
