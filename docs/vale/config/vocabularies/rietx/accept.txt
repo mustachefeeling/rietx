@@ -91,6 +91,7 @@ Conograph
 [cC]ovalency
 [cC]ovariances
 Cracknell
+[cC]renel
 [cC]ryostat
 [cC]rystallite
 [cC]rystallites
@@ -335,6 +336,7 @@ Rp
 [rR]utile
 Rwp
 SARAh
+[sS]awtooth
 [sS]calings
 Scarlett
 [sS]catterer
@@ -373,6 +375,7 @@ SVD
 [sS]ymmetrised
 [sS]ynchrotron
 [sS]ystematics
+[tT]0
 [tT]ensored
 [tT]etragonal
 [tT]etrahedra
