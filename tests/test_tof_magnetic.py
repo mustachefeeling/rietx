@@ -436,12 +436,14 @@ def test_the_bank_row_is_the_cw_magnetic_term_times_the_bank_chain():
     absorption = np.asarray(model.absorption(d))
     vol = cell_volume(*cell)
     ext = v["phases.0.extinction"]
-    e_total = np.asarray(sabine_extinction(total, lam, vol, TWO_THETA, ext))
+    e_total = np.asarray(sabine_extinction(total, lam, vol, TWO_THETA, ext,
+                                           neutron=True))
     assert absorption.min() < 0.99 and e_total.min() < 0.99
     pre = v["phases.0.scale"] * np.asarray(cp.reflections.multiplicity)
     np.testing.assert_allclose(row, pre * total * lorentz * absorption * e_total,
                                rtol=1e-13, atol=0.0)
-    e_nuc = np.asarray(sabine_extinction(fn, lam, vol, TWO_THETA, ext))
+    e_nuc = np.asarray(sabine_extinction(fn, lam, vol, TWO_THETA, ext,
+                                         neutron=True))
     nuclear_only_chain = pre * (fn * absorption * e_nuc + fm) * lorentz
     assert np.max(np.abs(row - nuclear_only_chain) / row.max()) > 1e-3
 

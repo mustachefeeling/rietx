@@ -10,10 +10,9 @@ RB1510360), whose (½ ½ ½) line is about twice as broad in Δd/d as its nuclea
 neighbours.
 
 **Every fixture is synthetic and written here**, on the round-number bank of
-``test_tof_magnetic``: MnF₂ (Erickson 1953) for the law and its reach, and
-NiO's k = (½ ½ ½) child (BNS 2.7 on R-3m:R) for the moment direction, which
-MnF₂'s symmetry fixes.  A width shared between a scan and a bank in one
-joint fit is not tested here: a joint fit refuses a bank on this tree.
+``test_tof_magnetic``: MnF₂ (Erickson 1953) for the law, its reach and the
+joint unit map, and NiO's k = (½ ½ ½) child (BNS 2.7 on R-3m:R) for the moment
+direction, which MnF₂'s symmetry fixes.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ import numpy as np
 import pytest
 
 import rietx as rx
+from rietx.model.forward import compile_model
 from rietx.model.forward_tof import (
     compile_tof_model,
     magnetic_broadening_terms,
@@ -35,7 +35,9 @@ from rietx.params.vector import ParameterTable
 from .test_joint_xray_neutron import mnf2
 from .test_tof_magnetic import (
     DIFC,
+    LAMBDA_CW,
     bank,
+    cw_twin,
     tof_grid,
     values,
 )
@@ -287,6 +289,49 @@ def test_an_unmeasured_bank_width_is_named_in_the_banks_unit(mnf2_arms):
     broad = mnf2_arms[("broad", True)]
     assert not [d for d in broad.diagnostics
                 if d.code == "MAGNETIC_WIDTH_UNMEASURED" and SIZE in d.where]
+
+
+# ----------------------------------------------------------------------
+# one width across a scan and a bank: the unit map
+# ----------------------------------------------------------------------
+def test_the_magnetic_size_column_converts_between_a_bank_and_a_scan():
+    """The joint map carries the magnetic size term as it carries ``lor_size``:
+    the shared column is the bank's K/L in Å⁻¹ whichever pattern comes first,
+    and the scan's copy is (180/π)·λ times it; the λ-free strain is shared as
+    is (``params.multi.size_value_scales``)."""
+    joint = rx.JointRefinement(_with_width(), [bank(), cw_twin()[0]])
+    scale = joint.mtable.value_scales
+    assert scale[1][SIZE] == pytest.approx(math.degrees(LAMBDA_CW))
+    assert SIZE not in scale[0] and STRAIN not in scale[1]
+    back = rx.JointRefinement(_with_width(), [cw_twin()[0], bank()])
+    scale = back.mtable.value_scales
+    assert scale[0][SIZE] == pytest.approx(math.degrees(LAMBDA_CW))
+    assert SIZE not in scale[1] and STRAIN not in scale[0]
+
+
+def test_one_magnetic_coherence_length_across_a_scan_and_a_bank():
+    """A scan and a bank of one specimen whose magnetic coherence length is
+    1250 Å, each generated in its own unit, refit with one shared width: the
+    column comes back at K/L within its esd's reach."""
+    tof_data, s_t = _synthetic(_with_width(SIZE_TRUE), seed=7)
+    gen = _with_width(math.degrees(LAMBDA_CW) * SIZE_TRUE)
+    ins_c, blank = cw_twin()
+    y0 = np.asarray(compile_model(gen, ins_c, blank).evaluate(values(gen, ins_c)))
+    gen.phases[0].scale.value = 2e4 / float(np.max(y0))
+    y = np.asarray(compile_model(gen, ins_c, blank).evaluate(values(gen, ins_c))) + 50.0
+    c = np.random.default_rng(8).poisson(y).astype(float)
+    cw = rx.PatternData(two_theta=blank.two_theta, intensity=c.tolist(),
+                        sigma=np.sqrt(np.maximum(c, 1.0)).tolist())
+    start = _with_width()
+    start.phases[0].scale.value = s_t
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("width", ["phases.*.scale", "instrument.background.c*", SIZE])])
+    result = rx.JointRefinement(start, [bank(), cw_twin()[0]]).fit(
+        [tof_data, cw], plan=plan, telemetry=False)
+    row = result.parameter(SIZE)
+    assert row.stderr is not None and row.stderr > 0.0
+    assert abs(row.value - SIZE_TRUE) < 3.0 * row.stderr, (row.value, row.stderr)
 
 
 # ----------------------------------------------------------------------
