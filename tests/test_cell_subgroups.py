@@ -630,6 +630,27 @@ def test_containment_refuses_a_class_index_alone(lamno3_cell):
         lamno3_cell.contains((0, 0), (len(lamno3_cell.classes), 0))
 
 
+# ---------------------------------------------------------------------- a stable class identity
+
+def test_each_class_has_one_identity_whatever_order_the_subgroups_were_found_in(monkeypatch):
+    """Unique within the list; the same when cyclic extension runs in reverse order."""
+    first = in_cell("P m -3 m", LAMNO3_P)
+    ids = [c.identity for c in first.classes]
+    assert len(set(ids)) == len(ids) == 694
+    assert ids[0] == (0, first.classes[0].transform) and first.classes[0].number == 221
+    real = S._cyclic_extension
+
+    def backwards(Q, start, order=None):
+        return list(reversed(real(Q, start, order=np.arange(Q.n)[::-1])))
+
+    _, _, _, Q, start = S._quotient_of("P m -3 m", LAMNO3_P)
+    # the positive arm: the two runs really do find the subgroups in another order
+    assert [S._key(m) for m in real(Q, start)] != [S._key(m) for m in backwards(Q, start)]
+    monkeypatch.setattr(S, "_cyclic_extension", backwards)
+    again = in_cell("P m -3 m", LAMNO3_P)
+    assert [c.identity for c in again.classes] == ids
+
+
 # ---------------------------------------------------------------------- slow: the 2x2x2 cell
 
 @pytest.fixture(scope="module")

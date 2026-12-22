@@ -1399,6 +1399,19 @@ class CellSubgroup:
         """The representative's origin in G's fractions."""
         return self.domains[0].origin
 
+    @property
+    def identity(self) -> tuple:
+        """The class's identity: (``conjugacy_class``, the representative's exact (P, p)).
+
+        Stable: the classes are ordered by index, then by decreasing number, then
+        by the representative's members of G/L₀, and the representative is the
+        class's first domain by the same members, so neither depends on the order
+        the subgroups were found in; the same group and cell give the same
+        identities on every call.  Unique within one result.  It identifies a
+        class of this list, not a group across two parents or two cells.
+        """
+        return (self.conjugacy_class, self.transform)
+
     def describes(self, symbol: str, transform) -> bool:
         """Whether ``symbol`` under (P, p) = ``transform`` is one of this class's domains.
 
