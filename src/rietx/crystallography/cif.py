@@ -1012,25 +1012,37 @@ def _named_settings(symbol: str) -> frozenset[str] | None:
     ``P 21/n 21/m 21/a``).
     """
     try:
+        sg = get_spacegroup(symbol)
         taken, others = setting_alternatives(symbol)
-        return frozenset(get_spacegroup(s).hall for s in (taken, *others)) \
-            if others else frozenset({get_spacegroup(symbol).hall})
     except ValueError:
         return None
+    # a symbol that is more than the group's bare H-M text (``R -3 m H``, a
+    # ``:`` suffix) states its setting, which setting_alternatives does not see
+    if others and "".join(symbol.lower().split()) == "".join(sg.hm.lower().split()):
+        return frozenset(get_spacegroup(s).hall for s in (taken, *others))
+    return frozenset({sg.hall})
 
 
 def _stated_symbols(block) -> list[tuple[str, str]]:
-    """``(tag, value)`` for each of the two H-M tags the block fills in.
+    """``(tag, value)`` for each of the two H-M symbols the block fills in.
+
+    The first is ``_space_group_name_H-M_alt`` or its DDLm spelling, the second
+    the legacy tag.
 
     The tag is spelled as the file spells it.  A placeholder (``?``, ``.``)
     states nothing.
     """
     found = []
-    for tag in ("_space_group_name_H-M_alt", _LEGACY_HM_TAG):
-        pair = block.find_pair(tag)
-        value = pair[1].strip().strip("'\"").strip() if pair is not None else ""
-        if value not in ("", "?", "."):
-            found.append((pair[0], value))
+    for tags in (("_space_group_name_H-M_alt", "_space_group.name_H-M_alt"),
+                 (_LEGACY_HM_TAG,)):
+        for tag in tags:
+            pair = block.find_pair(tag)
+            if pair is None:
+                continue
+            value = gemmi.cif.as_string(pair[1]).strip()
+            if value not in ("", "?", "."):
+                found.append((pair[0], value))
+                break
     return found
 
 
@@ -1061,7 +1073,7 @@ def _check_two_symbols(path: str, block,
     if first is not None and second is not None:
         if first & second:
             return
-        number = [gemmi.find_spacegroup_by_name(s).number for s in (one, two)]
+        number = [get_spacegroup(s).number for s in (one, two)]
         if number[0] == number[1]:
             what = f"two settings of space group No. {number[0]}"
         else:
@@ -1070,8 +1082,8 @@ def _check_two_symbols(path: str, block,
             f"{path} states two space-group symbols that name {what}: {tag_a} "
             f"{one!r} and {tag_b} {two!r}. The file contradicts itself and the "
             f"reader cannot tell which tag is wrong. Write the same symbol "
-            f"(with its origin, if the group has two) under both tags, or "
-            f"remove the one that does not describe the structure.")
+            f"(with its setting, where the group has several) under both tags, "
+            f"or remove the one that does not describe the structure.")
     unread = [f"{tag} {value!r}" for tag, value, names in
               ((tag_a, one, first), (tag_b, two, second)) if names is None]
     if len(unread) == 2 or diagnostics is None:

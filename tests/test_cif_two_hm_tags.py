@@ -133,3 +133,35 @@ def test_the_refusal_holds_whatever_an_operator_loop_says(tmp_path):
 @pytest.mark.parametrize("alt, legacy", [("R -3 m", "R -3 m:H"), ("R -3 m:R", "R -3 m")])
 def test_a_bare_rhombohedral_symbol_agrees_with_either_axes(tmp_path, alt, legacy):
     _read(tmp_path, _cif((ALT, alt), (LEG, legacy)))      # no refusal
+
+
+@pytest.mark.parametrize("alt, legacy", [
+    ("R -3 m H", "R -3 m:R"), ("R -3 m R", "R -3 m:H"), ("R -3 m:H", "R -3 m R"),
+])
+def test_a_suffix_states_the_axes_as_a_colon_does(tmp_path, alt, legacy):
+    with pytest.raises(ValueError, match="two settings of space group No. 166"):
+        _read(tmp_path, _cif((ALT, alt), (LEG, legacy)))
+
+
+def test_a_suffix_agrees_with_the_same_axes_stated_with_a_colon(tmp_path):
+    _read(tmp_path, _cif((ALT, "R -3 m H"), (LEG, "R -3 m:H")))
+
+
+def test_a_number_given_as_text_is_a_difference_not_a_crash(tmp_path):
+    # get_spacegroup accepts an IT number as text (+2 reads as 2); gemmi's name
+    # lookup does not, so the group numbers come from the one that read it
+    with pytest.raises(ValueError, match="name space groups No. 1 and No. 2"):
+        _read(tmp_path, _cif((ALT, "P 1"), (LEG, "+2")))
+
+
+def test_a_text_field_symbol_is_read_like_a_quoted_one(tmp_path):
+    text = _cif((ALT, "F d -3 m:1")).replace(
+        "data_toy\n", f"data_toy\n{LEG}\n;\nF d -3 m:2\n;\n")
+    with pytest.raises(ValueError, match="two settings of space group No. 227"):
+        _read(tmp_path, text)
+
+
+def test_the_ddlm_spelling_of_the_alt_tag_is_compared_too(tmp_path):
+    with pytest.raises(ValueError, match="_space_group.name_H-M_alt 'F d -3 m:1'"):
+        _read(tmp_path, _cif(("_space_group.name_H-M_alt", "F d -3 m:1"),
+                             (LEG, "F d -3 m:2")))
