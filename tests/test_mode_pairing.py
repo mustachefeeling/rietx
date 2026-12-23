@@ -172,8 +172,9 @@ def _skewed(columns, offset=0.3):
 @pytest.mark.parametrize("columns", [
     [[2, 0, 0], [0, 1, 0], [0, 0, 1]],
     [[2, 3, 0], [0, 1, 0], [0, 0, 1]],
-    [[2, 7, 0], [0, 1, 0], [0, 0, 1]]],
-    ids=["reduced", "b+3a", "b+7a"])
+    [[2, 7, 0], [0, 1, 0], [0, 0, 1]],
+    [[2, 12, 0], [0, 1, 0], [0, 0, 1]]],
+    ids=["reduced", "b+3a", "b+7a", "b+12a"])
 def test_the_margin_is_the_geometrys_on_a_child_cell_far_from_reduced(columns):
     """Fe2 is 0.3 Å from its image and the nearest other one is 3.7 Å from it, whatever the child
     cell: the margin is 3.4 Å.  A window of 27 cells round the minimal image misses the other image
@@ -181,6 +182,23 @@ def test_the_margin_is_the_geometrys_on_a_child_cell_far_from_reduced(columns):
     dec = D.mode_amplitudes(*_skewed(columns), tolerance=3.0)
     assert dec.residual < 1e-10
     assert dec.pairing_margin == pytest.approx(3.4, abs=1e-9)
+
+
+def test_the_margin_finds_an_image_at_the_edge_of_the_search():
+    """One atom on the child axes (1, 1, 0), (0, -1, 1), (0, 0, -1), 0.1 A off its site along -x:
+    its next image is one 4 A edge away along x, 3.9 A from it, so the margin is 3.8 A.  A search
+    one cell short on the positive side reads 3.901 A (WP-2374)."""
+    p = np.array([[1, 0, 0], [1, -1, 0], [0, 1, -1]], dtype=float)
+    parent = rx.Phase(name="sc", space_group="P m -3 m", cell=rx.Cell.cubic(A),
+                      atoms=[_atom("Fe", "Fe", 0, 0, 0)])
+    edge = A * np.sqrt(2.0)
+    # a.b = -16, a.c = 0, b.c = -16 A^2 between edges of 4 sqrt2, 4 sqrt2 and 4 A
+    cell = rx.Cell(a=P_(value=edge), b=P_(value=edge), c=P_(value=A), alpha=P_(value=135.0),
+                   beta=P_(value=90.0), gamma=P_(value=120.0))
+    child = rx.Phase(name="one", space_group="P 1", cell=cell,
+                     atoms=[_atom("Fe1", "Fe", *(np.linalg.inv(p) @ [-0.1 / A, 0.0, 0.0]))])
+    dec = D.mode_amplitudes(parent, child, (p, np.zeros(3)))
+    assert dec.pairing_margin == pytest.approx(3.8, abs=1e-9)
 
 
 @pytest.mark.parametrize(("columns", "offset"), [
@@ -404,9 +422,11 @@ def test_a_shifted_reading_of_a_p3m1_child_is_the_same_crystal(e, settled):
             np.testing.assert_array_equal(reading.amplitudes, a)
             assert not reading.unsettled.rebuilds and reading.unsettled.amplitudes is None
     assert shifted == settled and undecided > 0
-    _, warning, _ = _diagnostics(phase, last)
+    _, warning, paths = _diagnostics(phase, last)
     assert "do not rebuild the crystal" in warning.message
-    assert "set_values" not in warning.suggestion
+    assert "do not quote them as the size of the distortion" in warning.message
+    assert "None is offered" in warning.suggestion
+    assert f"ref.set_values({{'{paths[0]}': A, ...}})" in warning.suggestion
 
 
 def test_no_offer_does_not_claim_that_no_shorter_vector_exists():
@@ -491,6 +511,128 @@ def _p1_hexagonal_at(x):
     return _stated(parent, child, (np.diag([1.0, 1.0, 2.0]), (0, 0, 0)), tolerance=4.0)[1]
 
 
+def _tied_child(a, y=-0.35):
+    """Fe2 at (0.35, y, 1/2) of a hexagonal P 1 child doubled along c, and its parent."""
+    parent = rx.Phase(name="h", space_group="P 6/m m m", cell=_hexagonal(a, 4.0),
+                      atoms=[_atom("Fe", "Fe", 0, 0, 0)])
+    child = rx.Phase(name="c", space_group="P 1", cell=_hexagonal(a, 8.0),
+                     atoms=[_atom("Fe1", "Fe", 0, 0, 0), _atom("Fe2", "Fe", 0.35, y, 0.5)])
+    return parent, child, (np.diag([1.0, 1.0, 2.0]), (0, 0, 0))
+
+
+def test_a_statement_carries_the_margin_of_its_pairing():
+    """``displacive_statement`` reports what ``mode_amplitudes`` reports: at a tie the stated move
+    is kept, 2.425 A where the two images sit at 2.254 A, so the margin is negative; off it, the
+    distance to the next image less the distance to the partner."""
+    tied = _tied_child(4.0)
+    statement = D.displacive_statement(*tied, tolerance=4.0)
+    x = np.array([0.35, -0.35]) - [1.0, 0.0]
+    nearest = 4.0 * np.sqrt(x[0] ** 2 + x[1] ** 2 - x[0] * x[1])
+    assert statement.pairing_margin == pytest.approx(nearest - 0.35 * 4.0 * np.sqrt(3.0), abs=1e-9)
+    assert statement.pairing_margin < 0.0
+    for case in (tied, _chain(0.25 - 0.1 / (2 * A)), _skewed([[2, 7, 0], [0, 1, 0], [0, 0, 1]])):
+        assert D.displacive_statement(*case, tolerance=4.0).pairing_margin == (
+            D.mode_amplitudes(*case, tolerance=4.0).pairing_margin)
+
+
+@pytest.mark.parametrize("call", [D.mode_amplitudes, D.displacive_statement])
+def test_a_pairing_refused_at_a_tie_gives_both_distances(call):
+    """a = 2.5 A: the coordinates state a 1.516 A move and two images of the site are nearer, at
+    1.409 A, inside the tolerance.  The refusal called 1.516 A the nearest image's distance."""
+    with pytest.raises(ValueError, match="CHILD_ATOMS_UNPAIRED") as refused:
+        call(*_tied_child(2.5))
+    text = str(refused.value)
+    assert "1.516 A" in text and "2 images" in text and "1.409 A" in text
+    assert "nearest free parent image" not in text
+    call(*_tied_child(2.5), tolerance=1.52)      # what the text offers: the stated move is taken
+    call(*_tied_child(2.5, y=-0.3501))           # or the atom is moved off the tie
+
+
+def _wurtzite_like(group, shift):
+    """A Zn/O child on its P 6_3/m m c parent, listed in ``group`` with every atom moved ``shift``."""
+    parent = rx.Phase(name="p", space_group="P 63/m m c", cell=_hexagonal(3.25, 5.2), atoms=[
+        _atom("Zn", "Zn", 1 / 3, 2 / 3, 0.25), _atom("O", "O", 1 / 3, 2 / 3, 0.75)])
+    child = rx.Phase(name="c", space_group=group, cell=_hexagonal(3.25, 5.2), atoms=[
+        _atom("Zn", "Zn", 1 / 3, 2 / 3, 0.25 + shift), _atom("O", "O", 1 / 3, 2 / 3, 0.75 + shift)])
+    return parent, child, (np.eye(3), (0, 0, 0))
+
+
+@pytest.mark.parametrize("call", [D.mode_amplitudes, D.displacive_statement])
+def test_the_refusal_of_a_polar_child_names_the_free_axis(call):
+    """The same crystal, listed 0.3 c higher along the axis its group leaves free: refused, since
+    no shift is searched for, and the text says that the origin along c is arbitrary."""
+    call(*_wurtzite_like("P 63 m c", 0.0))
+    with pytest.raises(ValueError, match="CHILD_ATOMS_UNPAIRED") as refused:
+        call(*_wurtzite_like("P 63 m c", 0.3))
+    assert "origin along c is arbitrary" in str(refused.value)
+
+
+@pytest.mark.parametrize(("group", "axes"), [
+    ("P 63 c m", "c"), ("P 1 21 1", "b"), ("C 1 c 1", "a and c"), ("P 1", "a, b and c"),
+    ("R 3 m:R", "[1 1 1]"), ("P 1 21/c 1", None), ("P 21 21 21", None)])
+def test_the_free_axes_are_named_in_the_childs_axes(group, axes):
+    note = D._free_origin_note(D.resolve_group(group, None))
+    assert note == "" if axes is None else f"origin along {axes} is arbitrary" in note
+
+
+@pytest.mark.parametrize("call", [D.mode_amplitudes, D.displacive_statement])
+def test_the_refusal_of_a_child_with_no_free_axis_names_none(call, wo3):
+    parent, child, P = wo3
+    with pytest.raises(ValueError, match="CHILD_ATOMS_UNPAIRED") as refused:
+        call(parent, child, (P, np.zeros(3)))
+    assert "arbitrary" not in str(refused.value)
+
+
+@pytest.mark.parametrize("call", [D.mode_amplitudes, D.displacive_statement])
+def test_a_lattice_rotation_the_parent_lacks_passes_the_default_tolerance(call):
+    """The cap is not a check on the setting: undistorted pyrite (Pa-3, a = 5.4281 A, S at 0.385;
+    Finklea, Cathey & Amma 1976, *Acta Cryst.* A32, 529) listed in P -1 is accepted on axes turned
+    by a rotation of the cubic lattice that Pa-3 lacks.  Each S is then 2 (1/2 - u) a = 1.248 A
+    from its image."""
+    u, a = 0.385, 5.4281
+    s = np.array([[u, u, u], [0.5 - u, -u, 0.5 + u], [-u, 0.5 + u, 0.5 - u], [0.5 + u, 0.5 - u, -u]])
+    fe = np.array([[0, 0, 0], [0.5, 0, 0.5], [0, 0.5, 0.5], [0.5, 0.5, 0]])
+    cell = rx.Cell.cubic(a)
+    parent = rx.Phase(name="p", space_group="P a -3", cell=cell, atoms=[
+        _atom("Fe", "Fe", 0, 0, 0), _atom("S", "S", u, u, u)])
+    child = rx.Phase(name="c", space_group="P -1", cell=cell, atoms=[
+        *(_atom(f"Fe{i}", "Fe", *x) for i, x in enumerate(fe)),
+        *(_atom(f"S{i}", "S", *x) for i, x in enumerate(s))])
+    turned = np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]])
+    call(parent, child, (np.eye(3), np.zeros(3)), tolerance=0.001)     # the setting it was listed in
+    call(parent, child, (turned, np.zeros(3)))                         # accepted at 1.5 A
+    wrong = 2.0 * (0.5 - u) * a                                        # 1.248 A
+    with pytest.raises(ValueError, match="CHILD_ATOMS_UNPAIRED"):
+        call(parent, child, (turned, np.zeros(3)), tolerance=wrong - 1e-3)
+    call(parent, child, (turned, np.zeros(3)), tolerance=wrong + 1e-3)
+
+
+def test_a_reading_past_a_quarter_of_an_edge_with_no_translation_is_not_shifted():
+    """One element, one atom 0.3 of the child's b edge off its site and still nearest to it: the
+    parameters are the reading, at zero amplitude too (WP-2374, two inputs)."""
+    phase, amps, _ = _stated(*_skewed([[2, 0, 0], [0, 1, 0], [0, 0, 1]], 1.2), tolerance=3.0)
+    vectors = np.array([m.vectors for m in phase.distortion_modes.modes])
+    wide = _moves(vectors, phase, [[0.0, -0.3, 0.0], [0.0, 0.3, 0.0]])
+    for a in (amps, 0.0 * amps, wide):
+        reading = D.fitted_reading(phase, a)
+        np.testing.assert_array_equal(reading.amplitudes, a)
+        assert reading.shifted == {} and reading.repaired == () and reading.unsettled is None
+
+
+@pytest.mark.parametrize("scale", [0.0, 1.0, 3.0])
+def test_a_reading_of_an_r_centred_child_is_not_shifted(scale):
+    """An R 3 m child: its images carry thirds of a translation, where t and -t differ, so an
+    image placed at one and read at the other pairs with another image (WP-2374)."""
+    parent = rx.Phase(name="p", space_group="R -3 m:H", cell=_hexagonal(4.0, 10.0), atoms=[
+        _atom("Ge", "Ge", 0, 0, 0), _atom("Te", "Te", 0, 0, 0.5)])
+    child = rx.Phase(name="c", space_group="R 3 m:H", cell=_hexagonal(4.0, 10.0), atoms=[
+        _atom("Ge", "Ge", 0, 0, 0.01), _atom("Te", "Te", 0, 0, 0.48)])
+    phase, amps, _ = _stated(parent, child, (np.eye(3), (0, 0, 0)))
+    reading = D.fitted_reading(phase, scale * amps)
+    np.testing.assert_array_equal(reading.amplitudes, scale * amps)
+    assert reading.shifted == {} and reading.repaired == () and reading.unsettled is None
+
+
 @pytest.mark.parametrize("call", [D.mode_amplitudes, D.displacive_statement])
 def test_a_refusal_at_a_tie_names_the_tie(call):
     """O on the mirror site (x, -x, z) of a P 3 m 1 child, x = 0.7: the atoms do have their
@@ -543,6 +685,7 @@ def test_the_totals_carry_the_warning_and_the_suggestions_vector_settles_it():
     reading, warning, paths = _diagnostics(phase, 20.0 * amps)
     seat = {p: round(v, 12) + 0.0 for p, v in zip(paths, reading.unsettled.amplitudes.tolist())}
     assert "one of several" in warning.suggestion
+    assert "do not quote them as the size of the distortion" in warning.message
     assert repr(seat) in warning.suggestion and "e-32" not in warning.suggestion
     for values, codes in ((dict(zip(paths, (20.0 * amps).tolist())),
                            ["DISTORTION_READING_UNDECIDED"]), (seat, [])):

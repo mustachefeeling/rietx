@@ -344,7 +344,9 @@ def _reading_undecided(ip, phase, values, paths, reading) -> Diagnostic:
     own = float(np.linalg.norm([values[p] for p in paths]))
     if opened.amplitudes is None:
         suggestion = (f"The caller decides. Keep these amplitudes (|A| {own:.4f} A), or set a "
-                      "vector of your own and rerun. None is offered: only each atom's nearest "
+                      "vector of your own and rerun, for example the amplitudes this fit started "
+                      f"from: ref.set_values({{'{paths[0]}': A, ...}}), one value A for each path "
+                      "in this diagnostic's `where`. None is offered: only each atom's nearest "
                       "image was tried, and a shorter vector of this crystal may exist.")
     else:
         # to 1e-12 A, so a zero prints as one
@@ -362,7 +364,8 @@ def _reading_undecided(ip, phase, values, paths, reading) -> Diagnostic:
                  f"and which smaller vector describes the structure is not settled "
                  f"({', and '.join(why)}). The structure and the pattern are the fit's in either "
                  "case. The distortion totals are the refined parameters' own, "
-                 f"A_tau {blocks} A."),
+                 f"A_tau {blocks} A; do not quote them as the size of the distortion before "
+                 "deciding."),
         where=list(paths), value=float(len(atoms)), suggestion=suggestion)
 
 

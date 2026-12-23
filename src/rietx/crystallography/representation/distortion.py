@@ -158,7 +158,7 @@ import numpy as np
 
 from ..species import element_symbol
 from ..symmetry import _group_arrays, group_key, resolve_group, site_orbit
-from ..wyckoff import SPGLIB_REFUSALS
+from ..wyckoff import SPGLIB_REFUSALS, floating_origin_basis
 from .irreps import canonical_kvector, equivalent_kvectors, small_irreps
 from .modes import basis_vectors, magnetic_representation
 
@@ -955,7 +955,7 @@ def mode_amplitudes(parent, child, transform, *, reference: str = "parent",
     """
     basis = distortion_basis(parent, child, transform, reference=reference)
     positions, species, *_ = _child_images(child)
-    disp, _, margin = _pair(positions, species, basis, tolerance)
+    disp, _, margin = _pair(positions, species, basis, tolerance, _group(child))
 
     shift = disp.mean(axis=0)
     disp = disp - shift[None, :]
@@ -1088,7 +1088,12 @@ class DisplaciveStatement:
     constant)`` for ``Refinement.tie``.  ``seed`` maps each amplitude path to
     the value the statement seeded it with, and is empty when the child was
     already distorted (it starts at its own decomposition and is never
-    re-seeded).  ``held`` lists every row the caller stated free that the
+    re-seeded).  ``pairing_margin`` (Å) is how near the pairing of the child's
+    atoms came to another choice, as :attr:`ModeDecomposition.pairing_margin`
+    has it.  At or below 0 the coordinates do not say on their own which image
+    of its site an atom moved from; the statement then keeps the move they
+    state, and other starting amplitudes describe the same crystal.
+    ``held`` lists every row the caller stated free that the
     statement returns held, each with the paths that now carry it
     (:class:`HeldVary`), and ``diagnostics`` holds one ``CHILD_VARY_RESET``
     info row naming them when ``held`` is not empty (Michael's ruling of
@@ -1101,6 +1106,7 @@ class DisplaciveStatement:
     site_map: tuple[int, ...]
     biso_ties: tuple[tuple[str, str, float, float], ...]
     seed: dict[str, float]
+    pairing_margin: float
     held: tuple[HeldVary, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
 
@@ -1188,7 +1194,29 @@ def _child_images(child):
     return np.array(pos), tuple(species), np.array(owner), rep
 
 
-def _pair(positions, species, basis: ModeBasis, tolerance: float
+def _free_origin_note(group) -> str:
+    """What a refused pairing says of a child whose group leaves its origin free, else ``""``.
+
+    The free directions are :func:`~rietx.crystallography.wyckoff.floating_origin_basis`'s, in
+    the child's axes.  The distance is read before the mean displacement is removed, so it holds
+    whatever origin the child was listed on.  No shift is searched for: one can also bring a
+    wrong transform inside the tolerance (CaWO₄ listed in P 1, from 2.62 to 1.40 Å), and the
+    text says so.
+    """
+    free = floating_origin_basis(group)
+    if not len(free):
+        return ""
+    unit = {(1, 0, 0): "a", (0, 1, 0): "b", (0, 0, 1): "c"}
+    names = [unit.get(tuple(int(v) for v in row), "[" + " ".join(str(int(v)) for v in row) + "]")
+             for row in free]
+    axes = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return (f". The child's group is polar: its origin along {axes} is arbitrary, and this "
+            "distance changes with it. Moving every atom of the child by the same step along "
+            f"{axes} states the same crystal; no such move was tried. One that brings the distance "
+            "inside the tolerance does not show that the transform is right")
+
+
+def _pair(positions, species, basis: ModeBasis, tolerance: float, group
           ) -> tuple[np.ndarray, np.ndarray, float]:
     """Pair the child's atoms with the parent's images: (raw field, partner, margin).
 
@@ -1202,7 +1230,8 @@ def _pair(positions, species, basis: ModeBasis, tolerance: float
     displacement as the coordinates state it is kept, less its nearest integers.
     That can be longer than the tied images, and ``margin`` is then negative.
     ``margin``
-    is :attr:`ModeDecomposition.pairing_margin`:
+    is :attr:`ModeDecomposition.pairing_margin`.  ``group`` is the child's, and is read only
+    for what a refusal says of a free origin (:func:`_free_origin_note`):
     the nearest other image is searched over every child cell that can hold one
     within the 27-cell window's own nearest distance R (``_nearest_other``), so
     a skewed child cell gives the geometry's margin.
@@ -1226,17 +1255,29 @@ def _pair(positions, species, basis: ModeBasis, tolerance: float
                                      chol)
         r_idx, c_idx = linear_sum_assignment(cost)
         field, length = delta[r_idx, c_idx], cost[r_idx, c_idx]
-        for i, others in enumerate(_images_as_near(field, length, chol)):
+        shortest, near = length.copy(), _images_as_near(field, length, chol)
+        for i, others in enumerate(near):
             if others:
                 stated = positions[cols[c_idx[i]]] - ref_pos[rows[r_idx[i]]]
                 field[i] = stated - np.rint(stated)
                 length[i] = float(np.linalg.norm(field[i] @ chol))
-        worst = float(length.max())
+        at = int(np.argmax(length))
+        worst = float(length[at])
         if worst > tolerance:
-            raise ValueError(
-                f"CHILD_ATOMS_UNPAIRED: a {element} atom of the child sits {worst:.3f} A from "
-                f"the nearest free parent image, beyond tolerance={tolerance} A; check the "
-                "transform and the origin shift")
+            if worst > shortest[at] + _RESIDUAL_TOL:  # a tie: the stated move is not the shortest
+                said = (f"coordinates put it {worst:.3f} A from its parent site, beyond "
+                        f"tolerance={tolerance} A. It is equally near {len(near[at]) + 1} images of "
+                        f"that site, at {shortest[at]:.3f} A, and nothing in the geometry chooses "
+                        "between them, so the move the coordinates state is the one compared. If "
+                        f"that move is meant, pass a tolerance above {worst:.3f}; if one of the "
+                        "images is, move the atom off the tie towards it. Otherwise check the "
+                        "transform and the origin shift")
+                said = f"a {element} atom of the child is tied: its {said}"
+            else:
+                said = (f"a {element} atom of the child sits {worst:.3f} A from the nearest free "
+                        f"parent image, beyond tolerance={tolerance} A; check the transform and "
+                        "the origin shift")
+            raise ValueError(f"CHILD_ATOMS_UNPAIRED: {said}{_free_origin_note(group)}")
         for i, (r, c) in enumerate(zip(r_idx, c_idx)):
             disp[rows[r]] = field[i]
             partner[cols[c]] = rows[r]
@@ -1897,6 +1938,11 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
     between the two off the returned phase, and a fit reports it beside each
     A_τ (``DistortionTotal.reference_strain``).
 
+    **A tie in the pairing.**  Where a child atom is equally near two images of
+    its site, the move the coordinates state is kept, and ``pairing_margin`` on
+    the returned statement is 0 or negative, as :func:`mode_amplitudes` reports
+    it.
+
     A mixed-occupancy parent site is refused (two parent atoms on one site,
     ``_reference``), as are atoms that do not pair one to one
     (``CHILD_ATOMS_UNPAIRED``) and a paired field the child's own modes do not
@@ -1934,7 +1980,7 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
 
     # the child's own field, paired with the reference
     positions, species, owner, reps = _child_images(child)
-    raw, partner, margin = _pair(positions, species, basis, tolerance)
+    raw, partner, margin = _pair(positions, species, basis, tolerance, _group(child))
     shift = raw.mean(axis=0)
     disp = raw - shift[None, :]
 
@@ -2050,7 +2096,7 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
     phase = child.model_copy(update=update)
     return DisplaciveStatement(
         phase=phase, basis=basis, transform=(big, small), site_map=site_map,
-        biso_ties=parent_site_ties(site_map), seed=seeded, held=tuple(held),
+        biso_ties=parent_site_ties(site_map), seed=seeded, pairing_margin=margin, held=tuple(held),
         diagnostics=_vary_reset_diagnostics(held))
 
 

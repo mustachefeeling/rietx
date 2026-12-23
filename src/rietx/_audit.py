@@ -258,6 +258,7 @@ DEFAULT_SEATS: dict[str, int] = {
     "rietx.crystallography.representation.distortion.distortion_basis": 2006,
     "rietx.crystallography.representation.distortion.mode_amplitudes": 2006,
     "rietx.crystallography.representation.distortion.displacive_statement": 2006,
+    "rietx.crystallography.representation.distortion.reference_metric": 2006,
     "rietx.crystallography.setting.standard_setting": 2006,
 }
 
@@ -1277,17 +1278,22 @@ ROWS: tuple[Row, ...] = (
         evidence=("fires when the parameters are not themselves a shortest reading of the fitted "
                   "structure and the shorter one is open: a paired atom has a second image equally "
                   "near, a second pairing is as short, or the decomposed amplitudes do not rebuild "
-                  "the paired field up to one uniform translation; each is an equality of lengths "
-                  "to _RESIDUAL_TOL, a round-off bound. The totals stay the parameters' own, which "
+                  "the paired field up to one uniform translation. The first two are equalities of "
+                  "lengths and the third bounds a residual, each to _RESIDUAL_TOL, a round-off "
+                  "bound. The totals stay the parameters' own, which "
                   "can be far above the shortest vector of the crystal: on the P 3 m 1 child 36 of "
                   "70 undecided readings have one that moving whole atoms by symmetric lattice "
-                  "steps finds and nearest images do not, up to 6.9 times shorter "
+                  "steps finds and nearest images do not, up to 6.9 times shorter, a count made "
+                  "once and pinned by no test "
                   "(distortion.py fitted_reading; report/distortion.py _reading_undecided). "
                   "Verified on synthetic children only (hexagonal P 1 and P 3 m 1, cubic P 1, "
                   "tests/test_mode_pairing.py); no real fit has reached it"),
-        grounds=("the pattern cannot tell: the vectors left open describe one crystal, so they "
-                 "give the same pattern and chi2, and which one to quote is a convention of the "
-                 "caller's. It reports and stops. The firing tests are arithmetic, and "
+        grounds=("two causes, one answer. At a tie the pattern cannot tell: the vectors left open "
+                 "describe one crystal, so they give the same pattern and chi2, and which one to "
+                 "quote is a convention of the caller's. Where the nearest images do not rebuild "
+                 "the crystal the cause is the search, which takes images atom by atom and may "
+                 "have missed a shorter vector; the data are not in question. Either way it "
+                 "reports and stops. The firing tests are arithmetic, and "
                  "amplitudes that do not rebuild the atoms describe another crystal, so those "
                  "are never offered")),
     Row("DISTORTION_LATTICE_SHIFTED", "code", tier=1, ambiguity=1,
@@ -5853,7 +5859,8 @@ ROWS: tuple[Row, ...] = (
                   "refuse with CHILD_FIELD_UNREACHED (tests/test_mode_pairing.py). fitted_reading "
                   "takes two lengths this close as equal when it looks for tied images and "
                   "pairings (a pairing's total to this much an atom), and checks its rebuilt field "
-                  "to it. Over eight synthetic children on 118 multiples of their amplitudes each, "
+                  "to it. Measured once, pinned by no test: over eight synthetic children on 118 "
+                  "multiples of their amplitudes each, "
                   "the two nearest images of an atom differ by at most 9e-15 A or by at least "
                   "0.014 A, and a rebuilt field misses by at most 6.3e-15 A or by at least 0.027 A. "
                   "It is a round-off bound and not an esd: images 1e-5 A apart are ranked, however "
@@ -12123,6 +12130,12 @@ ROWS: tuple[Row, ...] = (
         evidence=("passed to distortion_basis; as rietx.crystallography.representation.distortion.distortion_basis:reference"),
         grounds=("As distortion_basis:reference, which it passes through.  Ruled by Mike on PR #2010."),
         approved="2026-12-15"),
+    Row("rietx.crystallography.representation.distortion.reference_metric:reference", "default", tier=3, ambiguity=3, value="parent",
+        evidence=("the metric distortion_basis builds the modes in, returned on its own, so the "
+                  "same default; as rietx.crystallography.representation.distortion.distortion_basis:reference"),
+        grounds=("As distortion_basis:reference: another default here would hand a caller a metric "
+                 "the modes are not orthonormal in.  Ruled by Mike (2026-12-23)."),
+        approved="2026-12-23"),
     Row("rietx.crystallography.representation.distortion.mode_amplitudes:tolerance", "default", tier=3, ambiguity=1, value=1.5,
         evidence=("the largest displacement (A) a child atom is paired across.  Ground: "
                   "Orobengoa et al. 2009, J. Appl. Cryst. 42, 820, pp. 826-827: the tolerance "
@@ -12133,8 +12146,8 @@ ROWS: tuple[Row, ...] = (
                   "parent of the child's volume; "
                   "PbVO3 P4mm (Belik et al. 2005, Chem. Mater. 17, 269) reads 0.86 A the same way.  Two "
                   "more structure types: alpha-cristobalite from Fd-3m 0.64 A (Lee & Xu 2019, Acta "
-                  "Cryst. B75, 160), VO2 P2_1/c from rutile 0.22 A (Rogers 1993, Powder Diffr. 8, 240), "
-                  "whose nearest wrong setting pairs at 1.57 A and is refused.  Refusing a pairing "
+                  "Cryst. B75, 160), VO2 P2_1/c from rutile 0.22 A (Rogers 1993, Powder Diffr. 8, 240).  "
+                  "Refusing a pairing "
                   "across several A is unanimous; the value is not.  A user at the cited 1 A would check "
                   "a pairing between 1 and 1.5 A, which passes here, and one whose correct polar child "
                   "is stated at another origin along its free axis would want a higher cap, since the "
@@ -12150,9 +12163,17 @@ ROWS: tuple[Row, ...] = (
                  "0.80 A (0.52 A after the mean shift, since a polar group's free origin adds to the "
                  "figure); alpha-quartz P3_221, 0.40 A, a child built from a published structure in the "
                  "tests' parent and not shipped.  1.5 A clears each by a factor of 1.87 or more.  Failing "
-                 "side: wrong quartz settings pair at 1.59 A or more and are refused, the nearest 1.06 times "
-                 "the cap; a pairing between 1 and 1.5 A passes silently.  Untested beyond these three "
-                 "types and those the evidence names.  Ruled by Mike on PR #2010."),
+                 "side: the cap does not refuse every wrong setting, for a polar child or any other, so "
+                 "a pairing that passes does not show that the transform is right.  Wrong settings "
+                 "that both callers accept, by the same figure: a rotation of the parent's lattice "
+                 "that the parent's own group lacks, 0.87 A for AlPO4 (P3_121, Onac & Effenberger 2007, "
+                 "Am. Mineral. 92, 1998) listed in P3_1, 1.18 A for MgSiO3 (R-3, Yamanaka et al. 2005, "
+                 "Am. Mineral. 90, 1301) listed in R3, 1.25 A for pyrite (Pa-3, Finklea, Cathey & Amma "
+                 "1976, Acta Cryst. A32, 529) listed in P-1, P2_1/c, Pbca, P2_12_12_1 or P1 (its P-1 case "
+                 "is in tests/test_mode_pairing.py), 1.26 A for the P1 pyrite of Bayliss 1977, Am. "
+                 "Mineral. 62, 1168; and axes of other lengths, 1.15 A for the VO2 child the evidence "
+                 "names.  Wrong alpha-quartz settings pair at 2.59 A or more and are refused.  Untested "
+                 "beyond the structures named here and in the evidence.  Ruled by Mike on PR #2010."),
         approved="2026-12-15"),
     Row("rietx.crystallography.representation.distortion.displacive_statement:child", "default", tier="caller", ambiguity=1, value=None,
         evidence=("not given: the call names child and transform, or candidate=, and is refused "
@@ -12338,9 +12359,11 @@ ROWS: tuple[Row, ...] = (
                   "one call that writes a shorter vector, each with its length. The vector is given "
                   "only where it was checked to rebuild the crystal to _RESIDUAL_TOL and is read as "
                   "it stands once set (distortion.py _standing_offer); it is never run. Of tied "
-                  "images it takes the lexicographically first, an order with no physical meaning, "
+                  "images or pairings it takes the lexicographically first, an order with no "
+                  "physical meaning, "
                   "and the text says so. With none to give it says that only nearest images were "
-                  "tried and that a shorter vector may exist (report/distortion.py "
+                  "tried and that a shorter vector may exist, and shows the call that sets one of "
+                  "the caller's own, with no number in it (report/distortion.py "
                   "_reading_undecided; tests/test_mode_pairing.py)")),
     Row("DISTORTION_LATTICE_SHIFTED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=("arithmetic: gives the one call that writes the decomposed amplitudes "

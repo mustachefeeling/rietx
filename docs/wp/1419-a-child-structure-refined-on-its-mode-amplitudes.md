@@ -239,6 +239,7 @@ the transposed rotation set is a group too and passes any dimension count.
     no lattice translation (a spurious `DISTORTION_LATTICE_SHIFTED`), and a child group with
     ⅓, ¼ or ⅙ translations, such as an R-centred one (the same spurious code on every fit).
     Missing: `fitted_reading` on each, asserting `shifted == {}`.
+    *Both bullets' five inputs are tests since the follow-ups to PR #2275 (`tests/test_mode_pairing.py`).*
   - `distortion_totals` (`report/distortion.py`, 2058-01). `DistortionTotal.primary` can be
     inverted, because the tests check only that it is a bool. Missing: each
     `DistortionTotal.primary` equals `IrrepModes.primary` of the same irrep, on the K3 case.
@@ -864,6 +865,28 @@ every shipped fixture are bit-identical.
   `operator-list-basis`, as a reference implementation only.
 
 ## Handover log
+
+### 2026-12-23 — the follow-ups to PR #2275: ties and polar children say what they are (PR #NNNN)
+
+A child atom can be equally near two copies of its parent site. `displacive_statement` then keeps the
+move the coordinates state, and it now returns the pairing's margin, so the tie can be seen. When a
+pairing is refused, the message gives the distance of the tied images too. For a child in a polar group
+it names the axis along which the origin is arbitrary. A user whose good structure was refused because
+of where its origin sits can now see why.
+
+- *Done.* `DisplaciveStatement.pairing_margin`. Both texts of `CHILD_ATOMS_UNPAIRED`.
+  `DISTORTION_READING_UNDECIDED` says not to quote the block totals before deciding, and shows the call
+  for a vector of the caller's own where none is offered. The five inputs WP-2374 found no test for.
+  `reference_metric`'s default has its audit row. The audit row of `mode_amplitudes`' tolerance said that
+  the nearest wrong settings are refused, which was false, and is corrected; the value stays 1.5 Å.
+- *Measured.* Wrong settings that `mode_amplitudes` and `displacive_statement` accept at 1.5 Å: 0.87 Å
+  (AlPO₄ listed in P3₁), 1.15 Å (VO₂ P2₁/c on rutile), 1.18 Å (MgSiO₃ listed in R3), 1.25 Å (pyrite
+  listed in P1, P-1, P2₁/c, Pbca or P2₁2₁2₁), 1.26 Å (the P1 pyrite of Bayliss 1977). The pyrite P-1
+  case is a test.
+- *Decided.* Mike ruled that a tie keeps the stated move and is reported, and that a polar child stays
+  refused with the free axis named. No shift is searched for: on CaWO₄ listed in P1 one brings a wrong
+  setting from 2.62 to 1.40 Å, inside the tolerance.
+- *Next.* Task 2 is unchanged. C4b, the verdict, remains.
 
 ### 2026-12-23 — a parent whose atoms carry an irrep only as a translation is answered (#2509)
 
