@@ -417,7 +417,7 @@ def _bravais(lattice):
 
 
 def test_a_three_dimensional_group_plus_q_is_refused():
-    """D186 (b): a 3D group's Laue group merges the arms, so only a superspace group is taken."""
+    """A 3D group's Laue group merges the arms, so only a superspace group is taken."""
     lattice = _lattice((4.0, 4.0, 5.0, 90, 90, 90))
     with pytest.raises(ValueError, match="is not a SuperspaceGroup.*too large by the number of arms"):
         isotropy.powder_visible(_bravais(lattice), "P 4/m m m", "magnetic", lattice=lattice,
@@ -447,6 +447,21 @@ def test_a_wrongly_shaped_amplitude_is_refused_by_name():
     with pytest.raises(ValueError, match=r"F must return \(n, 3\) complex amplitudes"):
         isotropy.powder_visible(lambda h: np.zeros((len(h), 2)), group, "magnetic",
                                 lattice=lattice, lambdas=(0.3,), d_min=1.0)
+
+
+@pytest.mark.parametrize("bad, message", [
+    ({"lambdas": None}, "powder_visible: q=.* lambdas=None"),
+    ({"lambdas": (0.3, 0.2)}, "powder_visible: "),
+    ({"lambdas": (float("nan"),)}, "powder_visible: "),
+    ({"harmonics": (0,)}, "powder_visible: harmonics="),
+])
+def test_a_refused_lambda_or_order_names_this_call(bad, message):
+    """The satellite readers are shared, so their refusals must not name another function."""
+    group = generate("P 4/m m m", "(0,0,γ)")[0]
+    lattice = _lattice((4.0, 4.0, 5.0, 90, 90, 90))
+    with pytest.raises(ValueError, match=message):
+        isotropy.powder_visible(_bravais(lattice), group, "magnetic", lattice=lattice,
+                                **({"lambdas": (0.3,), "d_min": 1.0} | bad))
 
 
 def test_results_from_different_satellite_sets_are_not_compared():

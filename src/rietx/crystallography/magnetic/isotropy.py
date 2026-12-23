@@ -5308,8 +5308,8 @@ def _satellite_sphere(name: str, laue, kind: str, lattice, lambdas, d_min: float
     if not np.isfinite(d_min) or d_min <= 0:
         raise ValueError(f"{name}: d_min must be a positive length in Å, got {d_min!r}")
     line = laue.q
-    values = _sat._as_named(name, _sat._declared_values, line, lambdas)
-    orders = _sat._as_named(name, _sat._declared_orders, harmonics)
+    values = _sat._declared_values(line, lambdas, name)
+    orders = _sat._declared_orders(harmonics, name)
     exact = line.value(*(Fraction(v) for v in values))
     if all(Fraction(c).denominator == 1 for c in exact) and bool(
             _sat._superspace_lattice_mask(laue, [[-int(c) for c in exact]], 1)[0]):
@@ -5459,10 +5459,10 @@ def powder_visible(F, laue, kind: str, *, lattice, lambdas, d_min: float,
     one Q, and their amplitudes are added before squaring.
 
     ``laue`` is a :class:`~rietx.crystallography.superspace.SuperspaceGroup`,
-    the group of the line, which carries q (D186 (b): a three-dimensional
-    group plus q is refused).  Its point operations and Friedel's Q → −Q form
-    the rows; the shell intensities do not depend on it, because every
-    satellite inside ``d_min`` is enumerated.  ``lambdas`` and ``harmonics``
+    the group of the line, which carries q (a three-dimensional group plus q
+    is refused: its Laue group merges the arms of the star).  Its point
+    operations and Friedel's Q → −Q form the rows; the shell intensities do
+    not depend on it, because every satellite inside ``d_min`` is enumerated.  ``lambdas`` and ``harmonics``
     are :func:`~rietx.crystallography.satellites.satellite_positions`'s.
     ``lattice`` is the (3, 3) row-vector lattice of the group's cell in Å; a
     lattice an operation of the group does not preserve is refused, naming
@@ -5470,7 +5470,7 @@ def powder_visible(F, laue, kind: str, *, lattice, lambdas, d_min: float,
 
     ``kind="magnetic"`` reads the perpendicular field F_⊥ = F − (F·Q̂)Q̂
     (Halpern & Johnson 1939, as :func:`structure_factors`), never the moment
-    label (D186 (a)).  ``kind="displacive"`` reads Q·F for a displacive wave:
+    label.  ``kind="displacive"`` reads Q·F for a displacive wave:
     the first-order satellite amplitude of Petříček & Coppens (1988), *Acta
     Cryst.* A**44**, 235, eq. (7), at **small amplitude only**, where
     J₁(2πQ·U) is linear in Q·U; past it the higher Bessel terms enter and the
