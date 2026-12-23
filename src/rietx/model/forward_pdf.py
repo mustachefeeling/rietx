@@ -516,11 +516,17 @@ class CompiledPDFModel:
         return out
 
     def too_narrow(self, values: dict, labels: list[str],
-                   least: float = NARROWEST) -> tuple[int, int, str] | None:
+                   least: float = NARROWEST, than: dict | None = None
+                   ) -> tuple[int, int, str] | None:
         """The two atoms of the listed pair whose σ is ``least`` (Å) or less, too
-        little to draw a peak with, and what to say of it, or ``None``."""
+        little to draw a peak with, and what to say of it, or ``None``.
+
+        With ``than``, only a pair that is narrower at ``values`` than there."""
         d, spread = self.distances_and_spreads(values)
         variance = np.where(self._areas(values) != 0, self.variances(values, d, spread), np.inf)
+        if than is not None:
+            was = self.variances(than, *self.distances_and_spreads(than))
+            variance[variance >= was] = np.inf
         if (variance > least**2).all():
             return None
         k = int(np.argmin(variance))

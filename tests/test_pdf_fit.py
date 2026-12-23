@@ -664,3 +664,33 @@ def test_data_coarser_than_the_s_of_q_allows_are_judged_on_their_own_points():
     data = transform_sq(sq, qmax=28.0, r=np.arange(1.5, 12, .2))
     result = rx.refine_pdf(*_start(phase), data, sq=sq, extension=20.0)
     assert result.statistics.n_covariance_points == len(data.r)
+
+
+def test_a_trial_at_angles_that_make_no_cell_is_a_step_not_taken():
+    phase, data = _true("triclinic")
+    owner = rx.PDFRefinement(*_start(phase, flagged=False), extension=20.0)
+    table = pdf_fit.PDFParameterTable(owner.structure, owner.instrument)
+    table.set_vary(["phases.0.cell.alpha", "phases.0.cell.beta", "phases.0.cell.gamma"], True)
+    fit = pdf_fit._Fit(owner, owner.structure, owner.instrument, data, None, table, 400, 10)
+    curve = fit.residual(np.array([60.0, 60.0, 130.0]))
+    assert len(curve) == len(fit.residual(table.x0())) and np.isnan(curve).all()
+
+
+def test_a_limit_of_the_caller_s_own_is_not_called_the_model_s():
+    phase, data = _true()
+    start = _start(phase, atoms__1__biso=1.0)
+    start[0].phases[0].atoms[1].biso.min = .9
+    result = rx.refine_pdf(*start, data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.atoms.1.biso"]])
+    said, = (d for d in result.diagnostics if d.code == "BOUND_HIT")
+    assert said.suggestion and "extension" not in said.message
+
+
+def test_a_narrow_pair_that_is_held_is_no_edge():
+    """σ = 0.012 Å, which the model draws, and nothing free that would change it."""
+    phase = _isotropic(8 * np.pi**2 * .012**2 / 2)
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.cell.a"]])
+    assert result.statistics.rw < 1e-6 and result.diagnostics == []

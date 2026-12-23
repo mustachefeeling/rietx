@@ -335,8 +335,12 @@ class _Fit:
         """The weighted misfit of every point, then of every restraint."""
         model = self.model if model is None else model
         weight = self.weight * math.sqrt(self.share) if weight is None else weight
-        out = rows.assemble(model, rows.ResidualInputs(
-            self.table.decode(theta), None, None, weight, model.y_obs, np))
+        try:
+            out = rows.assemble(model, rows.ResidualInputs(
+                self.table.decode(theta), None, None, weight, model.y_obs, np))
+        except np.linalg.LinAlgError:       # a trial at angles that make no cell
+            held = model.restraints
+            out = np.full(model.n_points + (0 if held is None else held.n_rows), np.nan)
         self.no_curve += not np.isfinite(out).all()
         return out
 
@@ -455,7 +459,8 @@ class _Fit:
         step[[_WIDTH.search(path) is None for path in self.table.free_paths]] = 0.0
         found = self.model.too_narrow(self.table.decode(np.clip(theta + step, lo, hi)),
                                       [a.label for a in self.structure.phases[0].atoms],
-                                      math.sqrt(2) * NARROWEST * (1 - 1e-6))
+                                      math.sqrt(2) * NARROWEST * (1 - 1e-6),
+                                      self.table.decode(theta))
         if found is None:
             return None
         *pair, said = found
@@ -656,8 +661,8 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     # both word what the table and the guards already hold
     from .refine import _apply_esds, _guard_diagnostics, _origin_diagnostics
     found = fit.asked + fit.found + _origin_diagnostics(table)
-    own = {p for p, mine, given in zip(free, fit.box[1], table.bounds()[1], strict=True)
-           if mine < given}
+    own = {p for p, value, mine, given in zip(
+        free, theta, fit.box[1], table.bounds()[1], strict=True) if value >= mine < given}
     for d in _guard_diagnostics(guards):
         if d.code == "BISO_UNUSUALLY_LARGE":
             d = d.model_copy(update={"suggestion": None})
