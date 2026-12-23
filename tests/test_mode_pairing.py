@@ -425,8 +425,8 @@ def test_a_shifted_reading_of_a_p3m1_child_is_the_same_crystal(e, settled):
     _, warning, paths = _diagnostics(phase, last)
     assert "do not rebuild the crystal" in warning.message
     assert "do not quote them as the size of the distortion" in warning.message
-    assert "None is offered" in warning.suggestion
-    assert f"ref.set_values({{'{paths[0]}': A, ...}})" in warning.suggestion
+    assert "No shorter vector is offered" in warning.suggestion
+    assert f"ref.set_values({{'{paths[0]}': <value>, ...}})" in warning.suggestion
 
 
 def test_no_offer_does_not_claim_that_no_shorter_vector_exists():
@@ -545,7 +545,18 @@ def test_a_pairing_refused_at_a_tie_gives_both_distances(call):
     assert "1.516 A" in text and "2 images" in text and "1.409 A" in text
     assert "nearest free parent image" not in text
     call(*_tied_child(2.5), tolerance=1.52)      # what the text offers: the stated move is taken
-    call(*_tied_child(2.5, y=-0.3501))           # or the atom is moved off the tie
+    call(*_tied_child(2.5, y=-0.3501))           # or the atom is stated nearer one image
+
+
+@pytest.mark.parametrize("call", [D.mode_amplitudes, D.displacive_statement])
+def test_a_tie_beyond_the_tolerance_is_not_offered_its_images(call):
+    """a = 4 A: the tied images are 2.254 A away, beyond 1.5 A too, so stating the atom nearer to
+    one of them is refused as well and the text does not suggest it."""
+    with pytest.raises(ValueError, match="CHILD_ATOMS_UNPAIRED") as refused:
+        call(*_tied_child(4.0))
+    assert "2.254 A" in str(refused.value) and "state the atom nearer" not in str(refused.value)
+    with pytest.raises(ValueError, match="CHILD_ATOMS_UNPAIRED"):
+        call(*_tied_child(4.0, y=-0.3501))
 
 
 def _wurtzite_like(group, shift):

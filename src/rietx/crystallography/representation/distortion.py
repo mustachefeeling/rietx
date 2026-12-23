@@ -945,7 +945,8 @@ def mode_amplitudes(parent, child, transform, *, reference: str = "parent",
     field the child's own modes do not reach is refused
     (``CHILD_FIELD_UNREACHED``), as :func:`displacive_statement` refuses it:
     the pairing broke the child's stated group.  How near the pairing came to another choice is
-    :attr:`ModeDecomposition.pairing_margin`.
+    :attr:`ModeDecomposition.pairing_margin`.  A pairing inside ``tolerance`` does
+    not show that ``transform`` is right: some wrong settings pair closer than that.
 
     The reference is the parent's stated cell by default, AMPLIMODES's
     (convention 2).  Its likeliest misuse is a parent typed at a round edge:
@@ -1090,9 +1091,10 @@ class DisplaciveStatement:
     already distorted (it starts at its own decomposition and is never
     re-seeded).  ``pairing_margin`` (Å) is how near the pairing of the child's
     atoms came to another choice, as :attr:`ModeDecomposition.pairing_margin`
-    has it.  At or below 0 the coordinates do not say on their own which image
-    of its site an atom moved from; the statement then keeps the move they
-    state, and other starting amplitudes describe the same crystal.
+    has it.  At about 0 (a tie holds to 1e-6 Å) or below, the coordinates do
+    not say on their own which image of its site an atom moved from; the
+    statement then keeps the move they state, and other starting amplitudes
+    describe the same crystal.
     ``held`` lists every row the caller stated free that the
     statement returns held, each with the paths that now carry it
     (:class:`HeldVary`), and ``diagnostics`` holds one ``CHILD_VARY_RESET``
@@ -1210,10 +1212,10 @@ def _free_origin_note(group) -> str:
     names = [unit.get(tuple(int(v) for v in row), "[" + " ".join(str(int(v)) for v in row) + "]")
              for row in free]
     axes = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-    return (f". The child's group is polar: its origin along {axes} is arbitrary, and this "
-            "distance changes with it. Moving every atom of the child by the same step along "
-            f"{axes} states the same crystal; no such move was tried. One that brings the distance "
-            "inside the tolerance does not show that the transform is right")
+    return (f". The child's group is polar, so its origin along {axes} is arbitrary and this "
+            f"distance changes with it: one step along {axes}, added to every atom of the child, "
+            "states the same crystal. None was tried, and a pairing that passes after one does "
+            "not show that the transform is right")
 
 
 def _pair(positions, species, basis: ModeBasis, tolerance: float, group
@@ -1265,14 +1267,16 @@ def _pair(positions, species, basis: ModeBasis, tolerance: float, group
         worst = float(length[at])
         if worst > tolerance:
             if worst > shortest[at] + _RESIDUAL_TOL:  # a tie: the stated move is not the shortest
-                said = (f"coordinates put it {worst:.3f} A from its parent site, beyond "
-                        f"tolerance={tolerance} A. It is equally near {len(near[at]) + 1} images of "
-                        f"that site, at {shortest[at]:.3f} A, and nothing in the geometry chooses "
-                        "between them, so the move the coordinates state is the one compared. If "
-                        f"that move is meant, pass a tolerance above {worst:.3f}; if one of the "
-                        "images is, move the atom off the tie towards it. Otherwise check the "
-                        "transform and the origin shift")
-                said = f"a {element} atom of the child is tied: its {said}"
+                said = (f"a {element} atom of the child sits {worst:.3f} A from its parent site as "
+                        f"its coordinates state it, beyond tolerance={tolerance} A, and equally "
+                        f"near {len(near[at]) + 1} images of that site, at {shortest[at]:.3f} A. "
+                        "Nothing in the geometry chooses between the images, so the stated move is "
+                        "the one compared. If it is the move meant, a tolerance above "
+                        f"{worst:.3f} admits this atom")
+                if shortest[at] <= tolerance:
+                    said += ("; if one of the images is meant, state the atom nearer to it, where "
+                             "its site symmetry allows that")
+                said += ". Otherwise check the transform and the origin shift"
             else:
                 said = (f"a {element} atom of the child sits {worst:.3f} A from the nearest free "
                         f"parent image, beyond tolerance={tolerance} A; check the transform and "
@@ -1940,8 +1944,8 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
 
     **A tie in the pairing.**  Where a child atom is equally near two images of
     its site, the move the coordinates state is kept, and ``pairing_margin`` on
-    the returned statement is 0 or negative, as :func:`mode_amplitudes` reports
-    it.
+    the returned statement is about 0 (to 1e-6 Å) or negative, as
+    :func:`mode_amplitudes` reports it.
 
     A mixed-occupancy parent site is refused (two parent atoms on one site,
     ``_reference``), as are atoms that do not pair one to one
@@ -2667,8 +2671,9 @@ def fitted_reading(phase, amplitudes) -> FittedReading:
     line two are equally near by symmetry, round-off picks one, and the pick
     can break the child's own symmetry, which its modes cannot follow.  Where
     any of the three fails the parameters are returned unchanged and
-    ``unsettled`` says what was open; choosing is the caller's.  The three are
-    equalities of lengths to round-off, ``_RESIDUAL_TOL``.
+    ``unsettled`` says what was open; choosing is the caller's.  The first
+    two are equalities of lengths and the third bounds a residual, each to
+    round-off, ``_RESIDUAL_TOL``.
 
     Parameters that are themselves a shortest reading (every atom paired with
     its own reference, no image or pairing shorter) are returned unchanged

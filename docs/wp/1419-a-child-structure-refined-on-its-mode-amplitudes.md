@@ -239,7 +239,8 @@ the transposed rotation set is a group too and passes any dimension count.
     no lattice translation (a spurious `DISTORTION_LATTICE_SHIFTED`), and a child group with
     ⅓, ¼ or ⅙ translations, such as an R-centred one (the same spurious code on every fit).
     Missing: `fitted_reading` on each, asserting `shifted == {}`.
-    *Both bullets' five inputs are tests since the follow-ups to PR #2275 (`tests/test_mode_pairing.py`).*
+    *The inputs of both bullets are tests since the follow-ups to PR #2275 (`tests/test_mode_pairing.py`). Fault 1998-02
+    still passes them all: the search now runs on a reduced basis, where that fault changes nothing.*
   - `distortion_totals` (`report/distortion.py`, 2058-01). `DistortionTotal.primary` can be
     inverted, because the tests check only that it is a bool. Missing: each
     `DistortionTotal.primary` equals `IrrepModes.primary` of the same irrep, on the K3 case.
@@ -879,10 +880,11 @@ of where its origin sits can now see why.
   for a vector of the caller's own where none is offered. The five inputs WP-2374 found no test for.
   `reference_metric`'s default has its audit row. The audit row of `mode_amplitudes`' tolerance said that
   the nearest wrong settings are refused, which was false, and is corrected; the value stays 1.5 Å.
-- *Measured.* Wrong settings that `mode_amplitudes` and `displacive_statement` accept at 1.5 Å: 0.87 Å
-  (AlPO₄ listed in P3₁), 1.15 Å (VO₂ P2₁/c on rutile), 1.18 Å (MgSiO₃ listed in R3), 1.25 Å (pyrite
-  listed in P1, P-1, P2₁/c, Pbca or P2₁2₁2₁), 1.26 Å (the P1 pyrite of Bayliss 1977). The pyrite P-1
-  case is a test.
+- *Measured.* Wrong settings that `mode_amplitudes` and `displacive_statement` accept at 1.5 Å: 0.84 Å
+  (α-quartz listed in P3₂), 0.87 Å (AlPO₄ listed in P3₁), 1.15 Å (VO₂ P2₁/c on rutile), 1.18 Å
+  (MgSiO₃ listed in R3), 1.25 Å (pyrite listed in P1, P-1, P2₁/c, Pbca or P2₁2₁2₁), 1.26 Å (the P1
+  pyrite of Bayliss 1977). The pyrite P-1 case is a test. A right setting reaches 0.96 Å (KIO₃ P1 on
+  the best origin its free axes allow), so no cap separates the two.
 - *Decided.* Mike ruled that a tie keeps the stated move and is reported, and that a polar child stays
   refused with the free axis named. No shift is searched for: on CaWO₄ listed in P1 one brings a wrong
   setting from 2.62 to 1.40 Å, inside the tolerance.

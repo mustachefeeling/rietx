@@ -344,10 +344,11 @@ def _reading_undecided(ip, phase, values, paths, reading) -> Diagnostic:
     own = float(np.linalg.norm([values[p] for p in paths]))
     if opened.amplitudes is None:
         suggestion = (f"The caller decides. Keep these amplitudes (|A| {own:.4f} A), or set a "
-                      "vector of your own and rerun, for example the amplitudes this fit started "
-                      f"from: ref.set_values({{'{paths[0]}': A, ...}}), one value A for each path "
-                      "in this diagnostic's `where`. None is offered: only each atom's nearest "
-                      "image was tried, and a shorter vector of this crystal may exist.")
+                      f"vector of your own, ref.set_values({{'{paths[0]}': <value>, ...}}) with one "
+                      "value for each path in this diagnostic's `where`, and rerun. The amplitudes "
+                      "this fit started from are one choice; the rerun may end here again. No "
+                      "shorter vector is offered: only each atom's nearest image was tried, and "
+                      "one may exist.")
     else:
         # to 1e-12 A, so a zero prints as one
         seat = {p: round(float(v), 12) + 0.0 for p, v in zip(paths, opened.amplitudes, strict=True)}
