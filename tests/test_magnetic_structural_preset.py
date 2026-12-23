@@ -35,9 +35,10 @@ series                 ``refine_sequential`` under         a pattern stops namin
 
 **Tolerance: 2 esd**, as ``test_magnetic_width_k_half``: on one noise draw a
 1 esd bar fails about a third of the time for no reason but the seed.
-Measured on this seed (macOS arm64, ``[dev]``): moment 2.9971 ± 0.0045 μ_B
-(0.63 esd), Biso 0.466 ± 0.112, 0.331 ± 0.108, 0.617 ± 0.057 and
-0.586 ± 0.056 Å² against 0.4, 0.4, 0.6 and 0.6 (at most 0.64 esd).  A
+Measured on this seed (macOS arm64, ``[dev]``): moment 2.9988 ± 0.0036 μ_B
+(0.33 esd), Biso 0.3957 ± 0.0064 and 0.5993 ± 0.0043 Å² against 0.4 and 0.6
+(at most 0.67 esd).  With the copies' Biso free one by one the four esds were
+0.056 to 0.112 Å².  A
 copy's Biso follows its site's (WP-2056), so the pairs are equal and all four
 are asserted.
 """
@@ -203,14 +204,16 @@ def test_the_preset_recovers_the_moment_and_every_biso(arms):
 
 def test_the_held_moment_is_the_one_mccusker_structural_spends_biso_on(arms):
     """Why the moment comes before the coordinates: held 20 % high, the O
-    Biso has no support left (a flat direction: its esd is ~10^4 times the
-    freed fit's, 772 against 0.057 Å² on macOS arm64) and its value is only
-    where the solver stopped, so the claim is the esd, not the value."""
+    Biso takes up the intensity the moment misplaces and converges on a wrong
+    value, 0.329 ± 0.051 Å² for a planted 0.6 (macOS arm64), against
+    0.599 ± 0.004 with the moment freed.  With the copies' Biso free one by
+    one it was a flat direction instead (esd 772)."""
     held = {p.path: p for p in arms["mccusker_structural"][1].parameters}
     freed = {p.path: p for p in arms["magnetic_structural"][1].parameters}
     o = "phases.0.atoms.2.biso"
     assert freed[o].stderr is not None and held[o].stderr is not None
-    assert held[o].stderr > 100 * freed[o].stderr
+    assert TRUE_BISO["O"] - held[o].value > 3 * held[o].stderr
+    assert held[o].stderr > 3 * freed[o].stderr
     assert abs(freed[o].value - TRUE_BISO["O"]) < 0.1
 
 

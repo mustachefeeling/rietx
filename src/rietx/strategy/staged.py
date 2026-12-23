@@ -832,7 +832,8 @@ class RefinementPlan:
           synthetic k = (0, 0, ½) child, moment started 20 % high and every
           Biso 0.3 Å² high: under :meth:`mccusker_structural` the moment
           stays at 3.6 μ_B and the O Biso falls to 0.33 Å² (planted 0.6, esd
-          770); under this plan the moment returns 2.997 ± 0.005 μ_B
+          0.05, every copy tied); under this plan the moment returns
+          2.999 ± 0.004 μ_B
           (planted 3.0) and each Biso is within 1.0 esd of its planted
           value.
 
