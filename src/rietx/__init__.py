@@ -63,6 +63,7 @@ from .joint import JointRefinement, refine_joint
 from .model.geometry import geometry_table
 from .model.pdf_transform import compare_transform, transform_sq
 from .optimize.cancel import CancelToken, RefinementCancelled
+from .pdf_fit import PDFRefinement, refine_pdf
 from .project import Project, ProjectInUseError
 
 # ``__version__`` is the universal python spelling of "what am I running", and
@@ -245,6 +246,8 @@ __all__ = [
     "read_pdf",
     "transform_sq",
     "compare_transform",
+    "refine_pdf",
+    "PDFRefinement",
     "read_pdcif",
     "read_fullprof_pcr",
     "read_gsas_exp",

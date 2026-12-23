@@ -4823,6 +4823,15 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "names a round number past the data; take `qmax` from the S(Q) itself."
         ),
     ),
+    "PDF_PAIRS_UNSETTLED": HelpEntry(
+        title="The list of atom pairs did not settle",
+        description=(
+            "A G(r) is summed over a list of atom pairs, made at the starting values and again at "
+            "the refined ones until that no longer changes the fit. Here it still did at the last "
+            "try, or the refined values allow no list, as when two atoms have moved onto each "
+            "other. The values are the best of a model that is not quite their own."
+        ),
+    ),
     "PDF_SIGMA_ABSENT": HelpEntry(
         title="The total-scattering file carries no esds",
         description=(
@@ -4844,6 +4853,23 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "G(r) has one. `transform_sq` carries esds to G(r) only where every point "
             "it uses above Q = 0 has one. A G(r) grid that starts at r = 0 has a gap "
             "there, since G(0) is 0 whatever S(Q) is; leave that point out."
+        ),
+    ),
+    "PDF_UNDERSAMPLED": HelpEntry(
+        title="The steps in r are too wide for the cutoff in Q",
+        description=(
+            "A G(r) whose S(Q) ends at a cutoff in Q holds detail down to π over that cutoff, and "
+            "this one has wider steps. Part of what was measured is folded onto the rest. "
+            "`transform_sq` uses steps of 0.01 Å unless told otherwise."
+        ),
+    ),
+    "PDF_WIDTH_NONPOSITIVE": HelpEntry(
+        title="A pair of atoms has no width left",
+        description=(
+            "The width of a pair's peak in G(r) comes from the displacements of both atoms, less "
+            "what they move together. The fit drove one pair's width to nothing and stopped there, "
+            "at an edge and not a minimum, so no value or esd means what it usually does. A light "
+            "atom the data hardly see does this, and so does a δ too large for the shortest bond."
         ),
     ),
     "PATTERN_UNDERSAMPLED": HelpEntry(

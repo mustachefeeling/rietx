@@ -1,6 +1,6 @@
 # Total scattering
 
-This page gives `read_pdf`, which reads a reduced total-scattering file, `transform_sq`, which makes a G(r) from an S(Q), and the types they return and a structure needs.
+This page gives `read_pdf`, which reads a reduced total-scattering file, `transform_sq`, which makes a G(r) from an S(Q), `refine_pdf`, which refines a structure against a G(r), and the types they take and return.
 A total-scattering measurement is reduced to a structure function on a Q axis and transformed into the pair distribution function (PDF), G(r), on a distance axis.
 Neither is a powder pattern, so `read_pattern` refuses these files ([Pattern files](pattern-files.md)).
 
@@ -84,7 +84,7 @@ A difference has several possible causes, which these numbers do not tell apart:
 
 rietx computes the G(r) of a crystal from its pairs of atoms, with the equations on [the theory page](../theory/pair-distribution.md).
 The cell, coordinates, occupancies and displacements are the `Phase`'s own.
-This part computes one phase, and no fit uses it yet.
+It computes one phase.
 
 The model ends in Q where the data do, so it takes `ReductionRecord.qmin`, `ReductionRecord.qmax`, `ReductionRecord.rule` and `ReductionRecord.window` from the G(r)'s record.
 `transform_sq` fills those in, with the number of points and whether their steps were even.
@@ -123,6 +123,80 @@ Only `"multiplicative"` is computed so far.
 
 A pair whose σ² is zero or below, or whose σ is under 0.01 Å, has no peak to draw, and the model refuses it with `PDF_WIDTH_NONPOSITIVE` and the pair's name.
 Zero displacements do that, and so does a δ too large for the shortest bond.
+
+## Refine a structure
+
+`rx.refine_pdf` refines a structure and a `PDFInstrument` together and returns a `PDFResult`.
+The models you pass are left as they were.
+
+<!-- api-doc: no-exec — it needs a reduced file on disk -->
+```python
+sq = rx.read_pdf("sample.sq")
+gr = rx.transform_sq(sq, qmax=25.0)
+structure = rx.Structure.from_cif("sample.cif")
+instrument = rx.PDFInstrument(kind="pdf_xray")
+fit = rx.refine_pdf(
+    structure, instrument, gr, sq=sq, rmin=1.5, rmax=20.0, extension=20.0,
+    stages=[["instrument.scale", "instrument.envelope.qdamp"],
+            ["phases.0.cell.*"],
+            ["phases.0.atoms.*.dof.*", "phases.0.atoms.*.biso"]])
+print(fit.statistics.rw, fit.statistics.esd_basis)
+```
+
+| Argument | Is |
+|---|---|
+| `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused |
+| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Without it, the rows flagged `vary=True` refine in one |
+| `rmin`, `rmax` | the distances to fit, in Å |
+| `extension` | how far past `rmax` the crystal is carried before the cut in Q, in Å. It has no default, and is needed where the data state a cutoff: [the table](../theory/pair-distribution.md#the-cutoff-and-the-form-factors) shows what each value leaves out, and 20 left 0.0012 of the curve or less at a `qdamp` of 0.05 Å⁻¹ |
+| `weighting` | `"exact"`, X-ray form factors at every Q, or `"f0"`, their value at Q = 0 |
+| `peak_shape` | `"debye"` or `"pdffit"`, or `None` for the one that belongs with the weighting |
+
+A `PDFRefinement` does the same in two steps, `rx.PDFRefinement(structure, instrument, extension=20.0).fit(gr)`, and keeps the refined models as `PDFRefinement.structure` and `PDFRefinement.instrument`, for a next fit.
+What it was built with is on `PDFRefinement.weighting`, `PDFRefinement.peak_shape` and `PDFRefinement.extension`.
+`PDFRefinement.fit` also takes `max_nfev`, the evaluations one solve may make, and `max_compiles`, the times the pairs may be listed.
+
+The atom pairs are listed at the starting values and listed again at the refined ones, until that no longer changes the fit.
+`PDF_PAIRS_UNSETTLED` says when it still did.
+Ties, special positions and anisotropic displacements work as they do for a powder pattern.
+A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NONPOSITIVE` says when the fit wanted to go further.
+A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
+`floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
+A factor on all the occupancies is a factor on the scale, so those do not refine together.
+
+### The esds
+
+G(r) is a sine transform of an S(Q) that ends at $Q_\mathrm{max}$, so its points are not independent, and a range of $r$ holds at most $(r_\mathrm{max} - r_\mathrm{min})\,Q_\mathrm{max}/\pi$ of them {cite}`farrow2011`.
+The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow for that:
+
+| `esd_basis` | When | How |
+|---|---|---|
+| `"covariance"` | `sq` is given and every point of it has an esd | the esds of S(Q) are carried through the transform and the fit into the parameters, with all their correlations |
+| `"nyquist"` | the data state a `qmax` | points a little under π/`qmax` apart are counted, and nothing is interpolated |
+| `None` | the data state no `qmax` | there are no esds |
+
+[The theory page](../theory/pair-distribution.md#esds-of-a-fit) has the equations and how well each was found to hold.
+
+| Field | Is |
+|---|---|
+| `PDFResult.status` | `"converged"`, or `"max_iter"` where a solve ran out of evaluations |
+| `PDFResult.parameters`, `PDFResult.free_paths`, `PDFResult.correlation` | the rows the fit could move with their esds, the free ones, and the correlations between those |
+| `PDFResult.structure`, `PDFResult.instrument` | the refined models |
+| `PDFResult.r`, `PDFResult.g_obs`, `PDFResult.g_calc`, `PDFResult.sigma` | the points fitted |
+| `PDFResult.weighting`, `PDFResult.peak_shape`, `PDFResult.extension`, `PDFResult.record` | what the model was, and what the data were |
+| `PDFResult.n_iterations`, `PDFResult.n_compiles` | the evaluations made, and the times the pairs were listed |
+| `PDFResult.diagnostics`, `PDFResult.provenance` | what the fit found, and the version that ran it |
+| `PDFResult.statistics`, `PDFResult.support` | the `PDFStatistics` and `PDFSupport` below |
+| `PDFStatistics.rw` | √(Σw(G_obs − G_calc)²/Σw G_obs²) over every point fitted |
+| `PDFStatistics.n_points`, `PDFStatistics.n_independent`, `PDFStatistics.oversampling` | the points fitted, the independent ones they hold at most, and the first over the second |
+| `PDFStatistics.n_covariance_points`, `PDFStatistics.covariance_step`, `PDFStatistics.covariance_step_over_nyquist` | the points the esds were computed on, their widest step in Å, and that over π/`qmax` |
+| `PDFStatistics.rw_nyquist` | `rw` over those points, for `"nyquist"` |
+| `PDFStatistics.chi2_red` | χ² over its expected value, or `None` for a G(r) without esds |
+| `PDFStatistics.esd_calibration` | what the esds have been tested on |
+| `PDFStatistics.folded` | what the damping leaves of the nearest pairs that the steps of S(Q) fold into the range and the model does not reach. A larger `extension` brings them in |
+| `PDFSupport.n_independent`, `PDFSupport.n_structural_parameters`, `PDFSupport.independent_per_parameter` | the independent points, the structural parameters freed, and the first over the second |
+
+`rw` values of two G(r) compare only where the range, the cutoff and the weights are the same.
 
 ## The data
 

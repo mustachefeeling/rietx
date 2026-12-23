@@ -30,7 +30,7 @@ this; everything in `rx.` is `import rietx as rx`.*
 
 ## What a structure needs for G(r)
 
-`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an `rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since published values come in two. No fit reads them yet.
+`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an `rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since published values come in two.
 
 - `rx.PDFTerms` — What a phase needs for G(r) beyond its cell and atoms.
   Fields: `delta1: Parameter = Parameter(0.0, min=0.0)`, `delta2: Parameter = Parameter(0.0, min=0.0)`, `sratio: Parameter = Parameter(1.0, min=0.0)`, `rcut: float | None = None`, `spdiameter: Parameter | None = None`
@@ -38,3 +38,16 @@ this; everything in `rx.` is `import rietx as rx`.*
   Fields: `kind: Literal['pdf_xray', 'pdf_neutron']`, `scale: Parameter = Parameter(1.0, min=0.0)`, `envelope: GaussianEnvelope = GaussianEnvelope(…)`, `qbroad: Parameter = Parameter(0.0, min=0.0)`, `qbroad_form: Literal['multiplicative', 'additive'] | None = None`
 - `rx.GaussianEnvelope` — G(r) damped by exp(−(r·Q_damp)²/2): a Q resolution that is a Gaussian of constant width (Toby & Egami, Acta Cryst.
   Fields: `kind: Literal['gaussian'] = 'gaussian'`, `qdamp: Parameter = Parameter(0.0, min=0.0)`
+
+## Refining against G(r)
+
+`rx.refine_pdf` refines one phase and one instrument in one call, and `rx.PDFRefinement(...).fit` is the same with the refined models kept on it. Free rows with `vary=True`, or a group at a time with `stages=[["instrument.*"], ["phases.0.cell.*"], ...]`. `extension=` is needed where the data state a cutoff; 20 is the manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` made the G(r) from it: its esds then reach the parameters.
+
+- `rx.refine_pdf(structure: Structure, instrument: PDFInstrument, data: PDFData, *, sq: SQData | None = None, stages: Sequence[Sequence[str]] | None = None, rmin: float | None = None, rmax: float | None = None, extension: float | None = None, weighting: PDFWeighting = 'exact', peak_shape: PDFPeakShape | None = None) -> PDFResult` — Refine `structure` and `instrument` against a G(r), in one call.
+- `rx.PDFRefinement(structure: Structure, instrument: PDFInstrument, *, weighting: PDFWeighting = 'exact', peak_shape: PDFPeakShape | None = None, extension: float | None = None)` — One structure and one G(r) instrument, refined together.
+- `rx.PDFResult` — The outcome of a `rietx.PDFRefinement` fit.
+  Fields: `status: Literal['converged', 'max_iter']`, `parameters: list[RefinedParameter]`, `statistics: PDFStatistics`, `support: PDFSupport`, `structure: Structure`, `instrument: PDFInstrument`, `free_paths: list[str]`, `correlation: list[list[float]] | None = None`, `weighting: Literal['exact', 'f0']`, `peak_shape: Literal['debye', 'pdffit']`, `extension: float | None = None`, `record: ReductionRecord`, `r: list[float]`, `g_obs: list[float]`, `g_calc: list[float]`, `sigma: list[float] | None = None`, `n_iterations: int`, `n_compiles: int`, `diagnostics: list[Diagnostic] = []`, `provenance: Provenance`
+- `rx.PDFStatistics` — How good the fit is, and how much the data can say.
+  Fields: `n_points: int`, `rw: float`, `n_independent: float | None = None`, `oversampling: float | None = None`, `rw_nyquist: float | None = None`, `chi2_red: float | None = None`, `esd_basis: Literal['covariance', 'nyquist'] | None = None`, `esd_calibration: str | None = None`, `n_covariance_points: int | None = None`, `covariance_step: float | None = None`, `covariance_step_over_nyquist: float | None = None`, `folded: float | None = None`
+- `rx.PDFSupport` — Independent observations against the structural parameters freed.
+  Fields: `n_independent: float | None = None`, `n_structural_parameters: int`, `independent_per_parameter: float | None = None`

@@ -157,6 +157,7 @@ WALKED: dict[str, int] = {
     "schemas": 2002,
     "sequential.py": 2003,
     "joint.py": 2003,
+    "pdf_fit.py": 2002,
     "report": 2004,
     "purposes.py": 2004,
     "io/readers.py": 2006,
@@ -2784,6 +2785,17 @@ ROWS: tuple[Row, ...] = (
                   "shows"),
         response="info",
         responds="quote value, the last point, as the Q_max of this G(r)"),
+    Row("PDF_PAIRS_UNSETTLED", "code", tier=1, ambiguity=1,
+        evidence=("the list of atom pairs is rebuilt at the refined values and the cost changes "
+                  "past the solver's own FTOL (or eps of the data's, for a curve with no noise), "
+                  "or the rebuild is refused: the reported fit is then the minimum of another "
+                  "model than its own. A test of settling at the solve's tolerance, no threshold "
+                  "of its own. tests/test_pdf_fit.py::"
+                  "test_pairs_the_start_did_not_list_are_brought_in has both sides"),
+        response="warning",
+        scope=("all",),
+        responds=("hold back every number of this fit, the cell and coordinates included, and "
+                  "refit from the refined values or with fewer parameters free")),
     Row("PDF_SIGMA_ABSENT", "code", tier=1, ambiguity=1,
         evidence=("info; the file has no column labelled as an esd, or that column holds no "
                   "positive number. A count of the file's own values, no threshold. G(r) is signed "
@@ -2803,6 +2815,27 @@ ROWS: tuple[Row, ...] = (
         response="info",
         responds=("use the esds only outside the listed ranges: SQData.sig_f() gives them with "
                   "the gaps as NaN, sigma_gaps() lists the gaps")),
+    Row("PDF_UNDERSAMPLED", "code", tier=1, ambiguity=1,
+        evidence=("the widest step of the G(r) is pi/Q_max or more, with the data's own Q_max: "
+                  "the sampling theorem for a curve cut there (Farrow et al. 2011, Phys. Rev. B "
+                  "84, 134105, eq. 5). No number of ours enters. tests/test_pdf_fit.py::"
+                  "test_a_step_past_the_nyquist_one_is_said fires it at 0.15 A and not at 0.10 A "
+                  "for a Q_max of 28 1/A"),
+        response="warning",
+        scope=("all",),
+        responds=("hold back the esds of the cell and coordinates, and transform the S(Q) again "
+                  "on a grid finer than pi/Q_max")),
+    Row("PDF_WIDTH_NONPOSITIVE", "code", tier=1, ambiguity=1,
+        evidence=("the least-squares step from the values the solver ended at leads to a pair "
+                  "with no width, where the model has no curve: the solver stopped because it "
+                  "could go no further, not because the residual is stationary. At a minimum "
+                  "that step is nothing. No threshold beyond the model's own smallest width "
+                  "(NARROWEST). tests/test_pdf_fit.py::"
+                  "test_a_fit_that_ends_against_the_edge_says_so has both sides"),
+        response="warning",
+        scope=("all",),
+        responds=("hold back the adps and the coordinates: this is no minimum. Hold the "
+                  "displacement or the delta of the pair it names, and refit")),
     Row("PATTERN_UNDERSAMPLED", "code", response="warning",
         responds=("read an intensity- or width-derived number (a fraction, an ADP, a size, "
                   "a strain, an instrument width) as less certain than its esd, and "
@@ -12131,6 +12164,14 @@ ROWS: tuple[Row, ...] = (
     Row("PAWLEY_OFF_DATA_RIDGED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence="arithmetic: the one input that measures them, a wider fitted range"),
     Row("PAWLEY_OVERLAP_UNRESOLVED.suggestion", "suggestion", value=1),
+    Row("PDF_PAIRS_UNSETTLED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
+        evidence=("arithmetic: either way back changes the values the pairs are listed at; "
+                  "picks none")),
+    Row("PDF_WIDTH_NONPOSITIVE.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
+        evidence=("arithmetic: a pair's width is its displacements times its delta term, so one "
+                  "of the two has gone too far; names both and picks none")),
+    Row("PDF_UNDERSAMPLED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+        evidence="arithmetic: names the one call that makes a G(r) on another grid"),
     Row("PEAK_ASYMMETRY_UNMODELLED.suggestion", "suggestion", value=1),
     Row("PEAK_AXIAL_TAIL.suggestion", "suggestion", value=1),
     Row("PEAK_CONTAMINATION_LINE.suggestion", "suggestion", tier=3, value=1,

@@ -165,6 +165,14 @@ def _sq():
     return rx.schemas.pdf.SQData(q=q, values=[1.0 + x for x in q], convention="S_fz")
 
 
+def _refine_pdf(**kw):
+    """A fit to a G(r) that says nothing of its cutoff, for its choices."""
+    from tests.test_pdf_fit import _start, _true
+
+    phase, data = _true(kind="neutron", record={"qmin": None})
+    return rx.refine_pdf(*_start(phase, "neutron"), data, **kw)
+
+
 def _fresh():
     return rx.Refinement(*perturbed_models())
 
@@ -217,6 +225,8 @@ CASES: dict[tuple[str, str], tuple] = {
                                ("rectangle", "trapezoid")),
     ("transform_sq", "window"): (lambda c, v: rx.transform_sq(_sq(), qmax=2.0, window=v),
                                  ("none", "lorch")),
+    ("refine_pdf", "weighting"): (lambda c, v: _refine_pdf(weighting=v), ("exact", "f0")),
+    ("refine_pdf", "peak_shape"): (lambda c, v: _refine_pdf(peak_shape=v), ("debye", "pdffit")),
     ("compare_transform", "rule"): (
         lambda c, v: rx.compare_transform(_sq(), rx.transform_sq(_sq(), qmax=2.0), rule=v),
         ("rectangle", "trapezoid")),

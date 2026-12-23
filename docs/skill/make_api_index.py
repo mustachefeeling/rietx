@@ -302,8 +302,20 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "What a structure needs for G(r)",
                 "`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an "
                 "`rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since "
-                "published values come in two. No fit reads them yet.",
+                "published values come in two.",
                 ("rx.PDFTerms", "rx.PDFInstrument", "rx.GaussianEnvelope"),
+            ),
+            (
+                "Refining against G(r)",
+                "`rx.refine_pdf` refines one phase and one instrument in one call, "
+                "and `rx.PDFRefinement(...).fit` is the same with the refined models "
+                "kept on it. Free rows with `vary=True`, or a group at a time with "
+                "`stages=[[\"instrument.*\"], [\"phases.0.cell.*\"], ...]`. "
+                "`extension=` is needed where the data state a cutoff; 20 is the "
+                "manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` "
+                "made the G(r) from it: its esds then reach the parameters.",
+                ("rx.refine_pdf", "rx.PDFRefinement", "rx.PDFResult", "rx.PDFStatistics",
+                 "rx.PDFSupport"),
             ),
         ),
     ),

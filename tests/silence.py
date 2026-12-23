@@ -2033,6 +2033,28 @@ def _reading_undecided_silent() -> list:
         lambda phase, amps: fitted_reading(phase, 20.0 * amps).unsettled.amplitudes)
 
 
+def _pdf_sharp(biso: float) -> list:
+    """What a fit says that holds one atom's B at ``biso``, where the data have 0.3."""
+    from tests.test_pdf_fit import _sharp
+
+    return _sharp(biso).diagnostics
+
+
+def _pdf_fit(*, step: float = 0.1, longer: float = 0.0, max_compiles: int = 10) -> list:
+    """What a fit to a made G(r) says: on a grid of ``step`` Å, from a cell
+    ``longer`` Å too long, with the pairs listed ``max_compiles`` times."""
+    import numpy as np
+
+    import rietx as rx
+    from tests.test_pdf_fit import _start, _true
+
+    phase, data = _true(r=np.arange(1.5, 12, step), record={"qmin": 0.0, "qmax": 28.0})
+    start = _start(phase, cell__a=longer, cell__c=longer)
+    return rx.PDFRefinement(*start, extension=20.0).fit(
+        data, stages=[["instrument.*", "phases.0.cell.*"]],
+        max_compiles=max_compiles).diagnostics
+
+
 SILENCE: dict[str, Pair] = {
     "BACKGROUND_POINT_ABOVE_DATA": Pair(
         _point_above_fires, _point_above_silent, "tests/test_background_manual.py"),
@@ -2129,6 +2151,16 @@ SILENCE: dict[str, Pair] = {
         _total_scattering_fires, _total_scattering_silent, "tests/test_readers.py"),
     "PATTERN_UNDERSAMPLED": Pair(
         _undersampled_fires, _undersampled_silent, "tests/test_data_support.py"),
+    "PDF_PAIRS_UNSETTLED": Pair(
+        functools.partial(_pdf_fit, longer=0.12, max_compiles=1),
+        functools.partial(_pdf_fit, longer=0.12),
+        "tests/test_pdf_fit.py::test_pairs_the_start_did_not_list_are_brought_in"),
+    "PDF_UNDERSAMPLED": Pair(
+        functools.partial(_pdf_fit, step=0.15), functools.partial(_pdf_fit, step=0.10),
+        "tests/test_pdf_fit.py::test_a_step_past_the_nyquist_one_is_said"),
+    "PDF_WIDTH_NONPOSITIVE": Pair(
+        functools.partial(_pdf_sharp, 1.5), functools.partial(_pdf_sharp, 0.4),
+        "tests/test_pdf_fit.py::test_a_fit_that_ends_against_the_edge_says_so"),
     "PEAK_EQUATION_SHARED_ACROSS_WAVELENGTHS": Pair(
         _peak_eq_shared_fires, _peak_eq_shared_silent, "tests/test_peak_equations.py"),
     "PEAK_WIDTH_NOT_POSITIVE": Pair(

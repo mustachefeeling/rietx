@@ -3603,6 +3603,8 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_pdf_model.py::test_g_is_the_sum_over_every_pair",
         "test_pdf_model.py::test_the_first_peak_holds_the_coordination_number",
         "test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff",
+        "test_pdf_fit.py::test_a_structure_comes_back",
+        "test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers",
     ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",

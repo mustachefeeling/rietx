@@ -141,3 +141,38 @@ B(r) = e^{-r^2 Q_{\mathrm{damp}}^2/2} , \qquad
 {source}`rietx.model.forward_pdf.CompiledPDFModel.envelope`
 
 $B$ comes from a $Q$ resolution of constant width (equation 22 of doi:10.1107/S0108767391011327), and $\gamma_0$ from a spherical particle of diameter $D$ (doi:10.1107/S0108767309009714, § 4.2).
+
+## Esds of a fit
+
+The fit minimises $\sum_i w_i [G_\mathrm{obs}(r_i) - G_\mathrm{calc}(r_i)]^2$ over every point.
+Its points are correlated, and the inverse of the normal matrix is then not the covariance of the answer.
+With $\mathbf{J}$ the derivatives, $\mathbf{W}$ the weights, $\mathbf{A} = \mathbf{J}^{\mathsf{T}}\mathbf{W}\mathbf{J}$ and $\boldsymbol{\Sigma}$ the covariance matrix of $G$, it is
+
+```{math}
+:label: pdf-sandwich
+
+\operatorname{Cov} = \hat{s}^2\, \mathbf{A}^{-1} \mathbf{J}^{\mathsf{T}} \mathbf{W} \boldsymbol{\Sigma} \mathbf{W} \mathbf{J}\, \mathbf{A}^{-1} ,
+\qquad
+\Sigma_{ij} = \sum_k T_{ik} T_{jk}\, \sigma^2(F_k) .
+```
+
+{source}`rietx.pdf_fit.PDFRefinement`
+
+$\mathbf{T}$ is the sum of [the first section](#the-function-and-its-transform) and $\sigma(F_k)$ the esds of the $S(Q)$.
+$\hat{s}^2$ is the weighted sum of squares over the value it would have if the noise were the esds alone, the role $\chi^2_\mathrm{red}$ has in a powder fit.
+Where a point of the $S(Q)$ has no esd, or the $S(Q)$ is not given, $\mathbf{A}^{-1}\chi^2_\mathrm{red}$ is taken over points a little under $\pi/Q_\mathrm{max}$ apart (doi:10.1103/PhysRevB.84.134105).
+That is right for noise that is even in $F(Q)$ and leaves some correlation out for any other.
+
+Neither is the inverse matrix over every point, which is too small by about the square root of how many times over the curve is sampled.
+In 400 noisy copies of an $S(Q)$ to 28 Å⁻¹, transformed to steps of 0.01 Å and refined with 7 parameters, this is how often an answer fell within one esd of the truth, where 0.68 is right:
+
+| Esds from | Noise even in $F(Q)$ | Noise growing as $Q$ |
+|---|---|---|
+| the same model fitted to $S(Q)$ | 0.69 | 0.68 |
+| `"covariance"` | 0.68 | 0.69 |
+| `"nyquist"` | 0.66 | 0.84 |
+| every point, as if independent | 0.21 | 0.33 |
+
+So `"nyquist"` esds are too large, by up to a factor of 2, where the noise grows with $Q$, as it does for an $S(Q)$ with even esds.
+With `window="lorch"` they are too small by up to a quarter where the noise is even.
+Both were tested on made noise only, and neither covers what a wrong model or a wrong reduction adds.
