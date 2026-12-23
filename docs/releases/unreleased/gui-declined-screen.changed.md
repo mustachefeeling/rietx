@@ -1,0 +1,1 @@
+- The GUI's Judge step shows the Pawley check's Rwp when the line screen declined (a peak list with no usable line) and says the absences were not screened, instead of saying the fit failed.

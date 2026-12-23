@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..schemas.indexing import _MODE_NAMES
+from ..schemas.indexing import _MODE_NAMES, _screen_declined
 from ..schemas.results import require_two_theta_grid
 from ._page import DPI, FONT_SIZE, WIDTH, check_annotate
 from .plots import (
@@ -667,13 +667,6 @@ def _compose_indexing(result, peaks, *, data, instrument, candidate, n,
             # from an oversized one, and they need no refit
             figures["validation"] = plot_validation(chosen.pawley, **look)
     return figures
-
-
-def _screen_declined(validation) -> bool:
-    """The line screen was asked and measured nothing (a peak list with no
-    usable line, #1612): the fit ran, and its absence count is ``None``."""
-    return (validation.absent_source == "line_screen"
-            and validation.n_lines_screened is None)
 
 
 def _check_ran(validation) -> bool:

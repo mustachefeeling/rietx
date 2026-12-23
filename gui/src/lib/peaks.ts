@@ -377,6 +377,14 @@ export function caveatTone(caveat: string, refuting: readonly string[]): Tone {
   return refuting.includes(caveat) ? "bad" : "warn";
 }
 
+/** The line screen was asked and measured nothing: a peak list with no usable
+ *  line (`schemas/indexing.py`'s `_screen_declined`).  The fit ran, so its Rwp
+ *  is a measurement and its absences are not; a failed check is not this. */
+export function screenDeclined(check: NonNullable<Candidate["pawley"]>): boolean {
+  return check.status !== "failed" && check.absent_source === "line_screen"
+    && check.n_lines_screened == null;
+}
+
 /**
  * The absent column: a share of the lines the count was taken over.  Since
  * indexing thresholds 1.12 the count is the line screen's, over merged lines
@@ -385,6 +393,7 @@ export function caveatTone(caveat: string, refuting: readonly string[]): Tone {
  * validation without a peak list keeps the fitted background's share.
  */
 export function absentText(check: NonNullable<Candidate["pawley"]>): string {
+  if (screenDeclined(check)) return "not screened";
   // a failed fit counted nothing, so the cell says what happened, not "0/0"
   if (check.predicted_but_absent == null) return check.status;
   if (check.absent_source === "line_screen" && check.n_lines_screened != null) {
@@ -617,10 +626,10 @@ export function unindexedOf(c: Candidate): number {
   return Math.max(0, c.n_lines - c.n_indexed);
 }
 
-/** The absent column's count and what it is a share of, or null unchecked:
- *  no check, or one whose fit failed and so counted nothing (WP-2329). */
+/** The absent column's count and what it is a share of, or null uncounted:
+ *  no check, one whose fit failed (WP-2329), or a screen that declined. */
 export function absentOf(c: Candidate): { absent: number; of: number } | null {
-  if (!c.pawley || c.pawley.predicted_but_absent == null) return null;
+  if (!c.pawley || c.pawley.predicted_but_absent == null || screenDeclined(c.pawley)) return null;
   const of = c.pawley.absent_source === "line_screen" && c.pawley.n_lines_screened != null
     ? c.pawley.n_lines_screened : c.pawley.n_reflections;
   return { absent: c.pawley.predicted_but_absent, of };

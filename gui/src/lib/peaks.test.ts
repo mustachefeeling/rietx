@@ -246,6 +246,12 @@ describe("the candidate table's shape", () => {
     // a failed check counted nothing, so the cell names the failure (WP-2329)
     expect(absentText({ ...fitted, predicted_but_absent: null, n_reflections: 0,
       status: "failed" })).toBe("failed");
+    // a declined screen ran its fit and counted no absences: not the status,
+    // and not a 0 from a record that wrote one
+    const declined = { ...fitted, absent_source: "line_screen" as const,
+      n_lines_screened: null };
+    expect(absentText({ ...declined, predicted_but_absent: null })).toBe("not screened");
+    expect(absentText(declined)).toBe("not screened");
   });
 
   it("summarises a cell as lengths and angles", () => {
