@@ -59,6 +59,16 @@ def _weights(q: np.ndarray, rule: str, window: str) -> np.ndarray:
     return w
 
 
+def _even(q: np.ndarray) -> bool:
+    """Whether the points are in even steps, as printed numbers can be.
+
+    A point off by a hundredth of a step ΔQ turns sin(Qr) by ΔQ·r/100, which
+    is under 0.032 at any r a transform may run to (π/ΔQ).
+    """
+    even = np.linspace(q[0], q[-1], len(q))
+    return bool(np.abs(q - even).max() <= 0.01 * (q[-1] - q[0]) / (len(q) - 1))
+
+
 def _sines(r: np.ndarray, q: np.ndarray) -> np.ndarray:
     return (2 / np.pi) * np.sin(np.outer(r, q))
 
@@ -153,7 +163,7 @@ def transform_sq(sq: SQData, *, qmax: float, qmin: float | None = None, r=None,
     record = sq.record.model_copy(update=dict(
         labels=None, sigma_source=None if sigma is None else "propagated",
         qmin=float(q[0]), qmax=float(q[-1]), rule=rule, window=window, n_q=len(q),
-        dq=float((q[-1] - q[0]) / (len(q) - 1)),
+        dq=float((q[-1] - q[0]) / (len(q) - 1)), q_even=_even(q),
         quadrature_endpoint_rms=float(np.sqrt(np.mean(term**2)) / size) if size else None))
     if diagnostics is not None:
         diagnostics.extend(found)

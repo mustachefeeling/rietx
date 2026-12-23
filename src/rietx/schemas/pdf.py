@@ -94,6 +94,8 @@ class ReductionRecord(Base):
     #: points of S(Q) used, and their mean spacing in Å⁻¹.
     n_q: int | None = None
     dq: float | None = None
+    #: whether those points are in even steps, each within a hundredth of one.
+    q_even: bool | None = None
     #: rms over r of what the two rules differ by, relative to rms G.
     quadrature_endpoint_rms: float | None = None
 
@@ -259,6 +261,8 @@ class TransformComparison(Base):
 QBroadForm = Literal["multiplicative", "additive"]
 #: The shape a pair's peak takes (:func:`rietx.model.forward_pdf.compile_pdf_model`).
 PDFPeakShape = Literal["debye", "pdffit"]
+#: How an atom's X-ray scattering enters G(r) (same function).
+PDFWeighting = Literal["exact", "f0"]
 
 
 class PDFTerms(_InheritsDeclaredDefaults):

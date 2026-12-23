@@ -532,6 +532,7 @@ FEATURES: dict[str, Feature] = {
         theory=(
             "pair-distribution § The function and its transform",
             "pair-distribution § The sum over pairs",
+            "pair-distribution § The cutoff and the form factors",
             "pair-distribution § Peak widths",
             "pair-distribution § Damping",
         ),

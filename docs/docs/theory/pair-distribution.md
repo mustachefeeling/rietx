@@ -33,7 +33,7 @@ The cutoff leaves ripples of period $2\pi/Q_{\max}$, and points closer than $\pi
 
 ## The sum over pairs
 
-The model sums over the atoms $i$ of one cell and every atom $j$ of the crystal that is there at the same time as $i$:
+With no cutoff in $Q$, the model is a sum over the atoms $i$ of one cell and every atom $j$ of the crystal that is there at the same time as $i$:
 
 ```{math}
 :label: pdf-pairs
@@ -44,7 +44,7 @@ G(r) = s\,B(r)\,\gamma_0(r) \left[ \frac{1}{N} \sum_i \sum_{j}
 
 {source}`rietx.model.forward_pdf.CompiledPDFModel.evaluate`
 
-with $N$ the atoms in the cell, $\rho_0 = N/V$, $b$ a scattering length, and $s$ the scale (equation 2 of doi:10.1107/S0021889899003532).
+with $N$ the atoms in the cell, $\rho_0 = N/V$, $b$ a neutron scattering length, and $s$ the scale (equation 2 of doi:10.1107/S0021889899003532).
 A partly occupied site counts by its occupancy, in the pairs, in $N$ and in $\langle b \rangle$.
 
 $P$ is the peak of one pair, with two forms.
@@ -67,6 +67,48 @@ Pairs are listed once per stage, one row for each orbit of neighbours under the 
 Such pairs keep one length whatever the refined parameters do.
 Two orbits that happen to be equally long at the start stay two rows, because an atom that moves can part them.
 
+## The cutoff and the form factors
+
+An X-ray $G(r)$ is made from intensities divided by $\langle f(Q) \rangle^2$, and the form factors of two elements fall off at different rates.
+What a pair of species adds is therefore weighted at each $Q$:
+
+```{math}
+:label: pdf-weights
+
+Q\,[S(Q) - 1] = \sum_{a \le b} \frac{f_a(Q)\, f_b(Q)}{\langle f(Q) \rangle^2}
+                \int_0^{R} G_{ab}(r) \sin(Qr)\,dr
+              - \int_0^{R} 4\pi r \rho_0\, B(r)\,\gamma_0(r) \sin(Qr)\,dr ,
+```
+
+{source}`rietx.model.forward_pdf.CompiledPDFModel.evaluate`
+
+{cite}`keen2001` (equations 55 to 57), with $G_{ab}$ the damped peaks of the pairs of species $a$ and $b$.
+For neutrons $f$ is $b$ and the weight is a constant.
+The sum {eq}`pdf-transform` then brings it back to $r$ over the points, rule and window the data were made with, and the model has the ripples the data have.
+Where a file gives its cutoffs and not its points, the integral between them takes the place of the sum.
+
+The damping comes before the cutoff, as it does in the measurement, where the resolution blurs $S(Q)$ and the cutoff then ends it.
+The crystal is carried to $R$, past the last point, since a peak beyond the range sends its ripples into it.
+How far is `extension`, and this is the error it leaves, as the root mean square over that of $G(r)$:
+
+| `extension` (Å) | $Q_{\max}$ = 15 Å⁻¹ | $Q_{\max}$ = 25 Å⁻¹ |
+|---|---|---|
+| 0 | 0.059 | 0.040 |
+| 10 | 0.011 | 0.0010 |
+| 20 | 0.0012 | 0.0004 |
+| 30 | 0.0004 | 0.0001 |
+
+These are the worst of eight synthetic crystals with X-ray weights, from 1.5 to 20 Å, with a `qdamp` of 0.05 Å⁻¹.
+A weaker damping needs more: the row for 20 Å becomes 0.0045 and 0.0018 at 0.03 Å⁻¹, and about 0.03 and 0.008 with none.
+Under `window="lorch"` 20 Å leaves 0.00005 or less in every case.
+
+An $S(Q)$ in steps $\Delta Q$ repeats itself in $r$, so a pair at $2\pi/\Delta Q - r$ shows at $r$ in the data.
+For data that end at 20 Å, steps of 0.02 Å⁻¹ fold in pairs 294 Å long and longer, which a `qdamp` of 0.05 Å⁻¹ has damped to nothing.
+Steps of 0.1 Å⁻¹ fold in pairs from 43 Å, which that damping leaves a tenth of, and a crystal carried to 40 Å does not have them.
+
+Form factors taken at $Q = 0$ make every weight a constant, which is the approximation of `weighting="f0"`.
+The dispersion terms $f'$ and $f''$ are left out of the weights.
+
 ## Peak widths
 
 ```{math}
@@ -85,6 +127,7 @@ $Q_{\mathrm{broad}}$ is the instrument's.
 Some published values are defined by $\sigma^2 + Q_{\mathrm{broad}}^2 d^2$ (equation 1 of doi:10.1107/S0021889803026670), which is another width for the same number.
 
 A $\sigma^2$ of zero or below draws no peak, and is refused rather than raised to a floor.
+So is a $\sigma$ under 0.01 Å, since zero-point motion alone gives every pair more.
 
 ## Damping
 

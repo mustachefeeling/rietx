@@ -7082,6 +7082,15 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.model.extinction._XPOL", "constant", tier=1, value=0.079411,
         evidence=("physics: (r_e x 1e4 A/um)^2 with r_e = 2.818 fm is 0.079411; GSAS-II 5.8.4 "
                   "GSASIIstrMath.GetPwdrExt uses the same value (checked)")),
+    Row("rietx.model.forward_pdf.NARROWEST", "constant", tier=1, value=0.01,
+        evidence=("Angstrom; a pair whose sigma is under it is refused, as one at or below zero is, "
+                  "and gives no curve at a trial step. Zero-point motion alone is more: "
+                  "sigma^2 = hbar/(2 sqrt(k m)) for a bond of force constant k and reduced mass m "
+                  "is 2.4e-4 A^2, a sigma of 0.016 A, for two atoms of 244 u on N2's 2295 N/m, "
+                  "from its omega_e of 2358.6 1/cm (Huber & Herzberg 1979). The bond would have "
+                  "to be six times stiffer to reach 0.01 A. Without it a displacement "
+                  "refining towards zero asks for a grid of 1e5 points. "
+                  "tests/test_pdf_qspace.py::test_a_peak_too_narrow_to_exist_gives_no_curve")),
     Row("rietx.model.forward_pdf.SAME_SITE", "constant", tier=1, value=0.7,
         evidence=("Angstrom; two atoms listed closer than this are alternatives on one site and "
                   "make no pair, and two whose occupancies sum above 1 are refused by name. The shortest bond there is, H-H in H2, is 0.74144 A (Huber & "

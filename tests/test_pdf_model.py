@@ -550,7 +550,7 @@ def test_what_the_model_cannot_compute_is_refused_by_name():
     go()
     with pytest.raises(ValueError, match="header says xray"):
         go(data=_data(r, radiation="xray"))
-    with pytest.raises(ValueError, match="'pdf_xray' is not computed yet"):
+    with pytest.raises(ValueError, match="record.qmax is None"):
         go(instrument=PDFInstrument(kind="pdf_xray"))
     with pytest.raises(ValueError, match="takes one phase, and the structure has 2"):
         go(Structure(phases=[phase, phase]))

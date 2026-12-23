@@ -16,6 +16,15 @@ one length and one width whatever the free parameters do.  The list of rows is
 fixed when the model is compiled, as a reflection list is; the distances and
 the widths are computed from the parameters at every evaluation.
 
+**The model ends where the data do, in Q.**  Data stop at a cutoff Q_max, which
+leaves ripples in G(r), and an X-ray form factor changes with Q, which gives
+each pair of species a peak shape of its own.  Both are multiplications in Q.
+So the pairs of each two species are summed on a grid of r, taken to Q, weighted
+by f_a f_b/⟨f⟩² there (Keen, J. Appl. Cryst. 34, 172-177, 2001, eqs 55 to 61),
+and brought back by the sum :func:`~rietx.model.pdf_transform.transform_sq`
+makes, with the data's own cutoffs, rule and window.  Both steps are plain sums
+over sines at the points wanted, so there is no Fourier grid to pad.
+
 This is a second compiled class beside :class:`~rietx.model.forward.CompiledModel`
 and :class:`~rietx.model.forward_tof.CompiledTOFModel`.  It answers what
 :mod:`rietx.model.rows` asks, and has no angle, wavelength or reflection.
@@ -36,6 +45,7 @@ from ..crystallography.adp import (
     ustar_from_ucif,
 )
 from ..crystallography.cif import OCCUPANCY_TOLERANCE
+from ..crystallography.scattering import f0
 from ..crystallography.structure_factor import compile_phase_sites
 from ..crystallography.symmetry import (
     DUPLICATE_COORD_TOL,
@@ -46,7 +56,8 @@ from ..crystallography.symmetry import (
 )
 from ..optimize.lapack import eigvalsh
 from ..schemas.common import check_choice
-from ..schemas.pdf import PDFData, PDFInstrument, PDFPeakShape
+from ..schemas.pdf import PDFData, PDFInstrument, PDFPeakShape, PDFWeighting
+from .pdf_transform import _even, _sines, _weights
 from .restraints import (
     CompiledRestraints,
     _item_paths,
@@ -61,6 +72,10 @@ TAIL = math.sqrt(-2.0 * math.log(np.finfo(np.float64).eps))
 #: shortest bond there is, H-H in H2, is 0.741 Å (Huber & Herzberg 1979,
 #: *Constants of Diatomic Molecules*).
 SAME_SITE = 0.7
+#: The narrowest peak there is (Å).  A pair of atoms cannot be stiller than its
+#: zero-point motion, whose σ is 0.016 Å for the two heaviest atoms there are on
+#: one of the stiffest bonds there is.
+NARROWEST = 0.01
 _CELL = ("a", "b", "c", "alpha", "beta", "gamma")
 
 
@@ -249,6 +264,130 @@ def _add_peaks(out: np.ndarray, r: np.ndarray, row: np.ndarray, area: np.ndarray
 
 
 @dataclass
+class _QStep:
+    """The passage from r to Q and back, frozen for a stage.
+
+    ``r`` is the inner grid, fine enough for a peak of σ = ``finest`` (Å).
+    ``into`` holds sin(Qr) times the weights of the sum over it, one column per
+    Q; ``back`` is (2/π)·ΔQ·M·sin(Qr), one row per Q and one column per point of
+    the data; ``f`` is each species' scattering at each Q, in the order of the
+    model's species.
+    """
+
+    q: np.ndarray
+    f: np.ndarray
+    back: np.ndarray
+    finest: float
+    r: np.ndarray
+    into: np.ndarray
+
+
+def _inner_grid(sigma: float, end: float, qmax: float) -> tuple[float, np.ndarray]:
+    """``(finest, r)``: midpoints out to ``end`` for peaks down to half of ``sigma``.
+
+    A Gaussian of width σ has nothing past Q = TAIL/σ, so midpoints in steps of
+    2π/(Q_max + TAIL/σ) sum it exactly.  Only the end of the crystal, which is
+    wherever the caller put it, is blurred by a step.  Half of ``sigma`` is
+    rounded down to a power of two, so that a compile at nearby values lays the
+    same grid.
+    """
+    finest = max(NARROWEST, 2.0 ** math.floor(math.log2(sigma / 2)))
+    n = math.ceil(end * (qmax + TAIL / finest) / (2 * math.pi))
+    return finest, (np.arange(n) + 0.5) * (end / n)
+
+
+def _q_points(record, reach: float, q: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """The Q of the data's transform and the weight of each, window included.
+
+    A G(r) that :func:`~rietx.model.pdf_transform.transform_sq` made is a sum
+    over points of an S(Q), and the model sums over the same: ``q`` where the
+    caller has them, and ``record.n_q`` even steps where they were even.  Any
+    other G(r) says its cutoffs alone, and the model takes the integral between
+    them, by Gauss-Legendre panels fine enough for sin(Qr) up to ``reach``.
+    """
+    low, high = record.qmin, record.qmax
+    window = record.window or "none"
+    if record.rule is not None:
+        if q is None:
+            q = np.linspace(low, high, record.n_q)
+        return q, _weights(q, record.rule, window)
+    x, w = np.polynomial.legendre.leggauss(32)
+    ends = np.linspace(low, high, math.ceil((high - low) * reach / 32) + 1)
+    half = (ends[1:, None] - ends[:-1, None]) / 2
+    q = (ends[:-1, None] + half * (1 + x)).ravel()
+    w = (half * w).ravel()
+    return q, w * np.sinc(q / high) if window == "lorch" else w
+
+
+def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
+                    narrowest: float) -> _QStep:
+    """The passage to Q for peaks whose narrowest σ is ``narrowest`` at the compile."""
+    q, w = _q_points(record, model.end + model.r[-1], q)
+    if model.b_coh is not None:
+        b = dict(zip(model.species, model.b_coh, strict=True))
+        f = np.array([np.full(len(q), b[s]) for s in model.names])
+    else:
+        at = np.zeros(len(q)) if weighting == "f0" else q / (4 * math.pi)
+        f = np.array([f0(s, at) for s in model.names])
+    finest, r = _inner_grid(narrowest, model.end, q[-1])
+    return _QStep(q, f, (_sines(model.r, q) * w).T, finest, r,
+                  np.sin(np.outer(r, q)) * (2 * r[0]))
+
+
+def _checked_points(record, q) -> np.ndarray:
+    """``q`` as the points a G(r) was summed over, which its record has to bear out."""
+    q = np.asarray(q, dtype=np.float64)
+    if record.rule is None:
+        raise ValueError("q= is the points of the S(Q) that transform_sq summed, and this G(r)'s "
+                         "record.rule is None: it does not say it is such a sum")
+    if not (q.ndim == 1 and len(q) > 2 and np.isfinite(q).all() and (np.diff(q) > 0).all()
+            and record.n_q in (None, len(q)) and record.q_even in (None, _even(q))
+            and np.allclose(q[[0, -1]], [record.qmin, record.qmax], rtol=1e-6, atol=0)):
+        steps = {None: "", True: " in even steps", False: " in uneven steps"}[record.q_even]
+        ran = f", from {q.flat[0]:g} to {q.flat[-1]:g} Å⁻¹" if q.size else ""
+        raise ValueError(f"q= holds {q.size} points{ran}, and this G(r) was summed over "
+                         f"{record.n_q or 'some'} rising ones from {record.qmin:g} to "
+                         f"{record.qmax:g} Å⁻¹{steps}. Give the points the transform used and no others")
+    return q
+
+
+def _refuse_cutoffs(record, q: np.ndarray | None, extension: float | None) -> None:
+    """Refuse a cutoff in Q that is only half stated, or that cannot be."""
+    if record.qmin is None or record.qmax is None:
+        heads = [f"{name} = {value:g}" for name, value in (
+            ("qmin", record.header_qmin), ("qmax", record.header_qmax)) if value is not None]
+        said = f" (the header says {' and '.join(heads)})" if heads else ""
+        raise ValueError(f"record.qmin = {record.qmin} and record.qmax = {record.qmax}{said}: "
+                         "state where the transform began and ended with "
+                         "read_pdf(path, qmin=..., qmax=...), qmin=0 if it had no lower limit")
+    if record.window is None and (record.corrections or {}).get("dampfq_isa"):
+        raise ValueError("the header says F(Q) was damped before the transform, and not by "
+                         "which function, so the model cannot do the same; make the G(r) from "
+                         "its S(Q) with transform_sq")
+    if not 0 <= record.qmin < record.qmax < math.inf:
+        raise ValueError(f"record.qmin = {record.qmin:g} and record.qmax = {record.qmax:g}: need "
+                         "0 ≤ qmin < qmax in Å⁻¹")
+    if record.rule is not None and q is None:
+        if record.n_q is None or record.n_q < 3:
+            raise ValueError(f"record.rule = {record.rule!r} is a sum over the points of an "
+                             f"S(Q), and record.n_q = {record.n_q} does not say how many; "
+                             "transform_sq fills in both")
+        if record.q_even is None:
+            raise ValueError("record.q_even is None, so this G(r) does not say whether the S(Q) "
+                             "it was summed over had even steps; transform_sq fills it in, or "
+                             "give the S(Q) as well")
+        if not record.q_even:
+            raise ValueError("this G(r) was summed over an S(Q) in uneven steps, and its record "
+                             "holds how many there were and not where; give the S(Q) as well")
+    if q is not None:
+        _checked_points(record, q)
+    if extension is None:
+        raise ValueError("this G(r) has a cutoff in Q, so peaks past its last point send ripples "
+                         "into it; state how far past it the crystal is carried, "
+                         "extension=20.0 for 20 Å")
+
+
+@dataclass
 class CompiledPDFModel:
     """One phase against one G(r), frozen for a stage.
 
@@ -261,17 +400,27 @@ class CompiledPDFModel:
     sigma: np.ndarray | None
     sites: _Sites
     pairs: PairTable
-    b_coh: np.ndarray
+    #: neutron scattering lengths (fm), one per site; ``None`` for X-rays
+    b_coh: np.ndarray | None
     #: the sites' species, and the species pair of every row of ``pairs``
     species: list[str]
+    #: each species once, sorted; ``species_pairs`` counts in it
+    names: list[str]
     species_pairs: list[tuple[int, int]]
     aniso: list[bool]
     peak_shape: str
+    weighting: str
     rcut: float | None
     #: rows whose pair is inside ``rcut``, decided at the starting distances
     inside: np.ndarray
     has_terms: bool
     has_diameter: bool
+    #: the last r the pairs are summed at (Å)
+    end: float
+    #: whether the data are a sum over known points of an S(Q)
+    summed: bool = False
+    #: ``None`` where the data state no cutoff: G(r) is then the bare sum
+    q_step: _QStep | None = None
     restraints: CompiledRestraints | None = None
     bkg_penalty: None = None
     pawley: None = None
@@ -369,23 +518,26 @@ class CompiledPDFModel:
         n, _ = self._concentrations(values)
         return p.count * occ[p.i] * occ[self.sites.of[p.image]] / n
 
-    def partials(self, values: dict, r: np.ndarray) -> np.ndarray | None:
-        """(1/N) Σ P on ``r``, one row per pair of species and no scattering in
-        it, or ``None`` when some width is zero or below.
+    def peaks(self, values: dict) -> tuple[np.ndarray, ...] | None:
+        """``(pair of species, area, d, σ)`` of every peak there is to draw, or
+        ``None`` when some pair has no width (:data:`NARROWEST`)."""
+        d, spread = self.distances_and_spreads(values)
+        variance = self.variances(values, d, spread)
+        area = self._areas(values)
+        there = area != 0      # an empty site has no pairs to draw
+        if not (variance[there] > NARROWEST**2).all():
+            return None
+        return self._pair_of_row[there], area[there], d[there], np.sqrt(variance[there])
+
+    def partials(self, peaks: tuple[np.ndarray, ...], r: np.ndarray) -> np.ndarray:
+        """(1/N) Σ P on ``r``, one row per pair of species and no scattering in it.
 
         Eq. 2 of Proffen & Billinge (1999, J. Appl. Cryst. 32, 572-575) before
         its scattering factors.  ``"debye"`` is the sine transform of the
         Debye equation's sin(Qd)/d (Farrow & Billinge, 2009, Acta Cryst. A65,
         232-239, § 2), which is odd in r and so has a second peak at −d.
         """
-        d, spread = self.distances_and_spreads(values)
-        variance = self.variances(values, d, spread)
-        area = self._areas(values)
-        there = area != 0      # an empty site has no pairs to draw
-        d, variance, area, row = (v[there] for v in (d, variance, area, self._pair_of_row))
-        if not (variance > 0).all():
-            return None
-        sigma = np.sqrt(variance)
+        row, area, d, sigma = peaks
         out = np.zeros((len(self.species_pairs), len(r)))
         if self.peak_shape == "debye":
             _add_peaks(out, r, row, area / d, d, sigma)
@@ -395,15 +547,27 @@ class CompiledPDFModel:
         return np.divide(out, r, out=np.zeros_like(out), where=r > 0)
 
     def __post_init__(self) -> None:
-        names = sorted(set(self.species))
-        index = np.array([names.index(s) for s in self.species])
+        index = np.array([self.names.index(s) for s in self.species])
         a, b = index[self.pairs.i], index[self.sites.of[self.pairs.image]]
         lookup = {pair: k for k, pair in enumerate(self.species_pairs)}
         self._pair_of_row = np.array([lookup[min(p, q), max(p, q)]
                                       for p, q in zip(a.tolist(), b.tolist(), strict=True)],
                                      dtype=np.int64)
         self._species_of_site = index
-        self._names = names
+
+    def folded(self, values: dict) -> float | None:
+        """What the damping leaves of the nearest pairs the data hold and this model does not.
+
+        A sum over an S(Q) in steps ΔQ repeats: a pair at 2π/ΔQ − r shows at r.
+        The model's sum repeats as well, and has only the pairs it was given,
+        so where the first such pair lies past the end of the crystal the
+        damping there says how much is missing.  ``None`` for a G(r) that says
+        no steps.
+        """
+        if self.q_step is None or not self.summed:
+            return None
+        nearest = 2 * math.pi / np.diff(self.q_step.q).max() - self.r[-1]
+        return float(self.envelope(values, np.array([max(nearest, self.end)]))[0])
 
     def envelope(self, values: dict, r: np.ndarray) -> np.ndarray:
         """The instrument's damping times the particle's shape, on ``r``.
@@ -421,20 +585,37 @@ class CompiledPDFModel:
     def evaluate(self, values: dict, intens=None) -> np.ndarray:
         """G(r) on the data's grid; NaN throughout where a peak has no width.
 
+        NaN too where one is far narrower than at the compile, under
+        ``q_step.finest``: the inner grid would miss it, and laying another in
+        mid-stage would make the curve depend on what was asked before.
+        Compile again there.
+
+        The envelope acts before the cutoff, as in the measurement: the
+        detector blurs S(Q), and the data are then cut.
+
         ``intens`` is the argument :mod:`rietx.model.rows` passes for extracted
         intensities, which this model has none of.
         """
-        partials = self.partials(values, self.r)
-        if partials is None:
+        step, peaks = self.q_step, self.peaks(values)
+        if peaks is None or (step is not None and peaks[-1].min(initial=1.0) < step.finest):
             return np.full(len(self.r), np.nan)
+        r = self.r if step is None else step.r
+        partials = self.partials(peaks, r)
         n, share = self._concentrations(values)
-        b = np.zeros(len(self._names))
-        b[self._species_of_site] = self.b_coh
-        mean = float(share @ self.b_coh)
-        weight = np.array([b[p] * b[q] for p, q in self.species_pairs]) / mean**2
         volume = abs(np.linalg.det(cartesian_basis(*self._cell(values))))
-        g = weight @ partials - 4 * np.pi * self.r * n / volume
-        return values["instrument.scale"] * self.envelope(values, self.r) * g
+        damped = self.envelope(values, r)
+        partials *= damped
+        mean_density = -4 * np.pi * r * n / volume * damped
+        if step is None:
+            f = np.zeros((len(self.names), 1))
+            f[self._species_of_site, 0] = self.b_coh
+        else:
+            partials, mean_density, f = partials @ step.into, mean_density @ step.into, step.f
+        mean = np.bincount(self._species_of_site, share, len(self.names)) @ f
+        for (a, b), part in zip(self.species_pairs, partials, strict=True):
+            mean_density += f[a] * f[b] / mean**2 * part
+        out = mean_density if step is None else mean_density @ step.back
+        return values["instrument.scale"] * out
 
     # -- is the frozen list still the right one? -----------------------
     def radius(self, values: dict) -> float:
@@ -450,7 +631,7 @@ class CompiledPDFModel:
         reach = TAIL**2 * 2 * max(float(largest), 0.0)
         if self.rcut is not None:
             reach *= max(1.0, values["phases.0.pdf.sratio"]) ** 2
-        last, broad = float(self.r[-1]), reach * values["instrument.qbroad"] ** 2
+        last, broad = self.end, reach * values["instrument.qbroad"] ** 2
         if broad >= 1:
             raise ValueError(
                 f"instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ with displacements "
@@ -491,9 +672,10 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
     if data.record.radiation not in (None, kind):
         raise ValueError(f"the data's header says {data.record.radiation} and the instrument "
                          f"is {instrument.kind!r}; give the instrument the data's radiation")
-    if kind == "xray":
-        raise ValueError("instrument.kind='pdf_xray' is not computed yet, because an atom's "
-                         "X-ray scattering changes with Q; 'pdf_neutron' is")
+    if kind == "xray" and data.record.qmax is None:
+        raise ValueError("an X-ray G(r) depends on the cutoff in Q its data were transformed "
+                         "to, and record.qmax is None; state it with "
+                         "read_pdf(path, qmin=..., qmax=...), qmin=0 if it had no lower limit")
     if instrument.qbroad_form is None and instrument.qbroad.value != 0:
         raise ValueError(f"instrument.qbroad = {instrument.qbroad.value:g} with qbroad_form=None: "
                          f"the number has two published meanings; state qbroad_form")
@@ -522,16 +704,32 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
 
 
 def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
-                      values: dict, peak_shape: PDFPeakShape = "debye") -> CompiledPDFModel:
+                      values: dict, weighting: PDFWeighting = "exact",
+                      peak_shape: PDFPeakShape | None = None,
+                      extension: float | None = None,
+                      q: np.ndarray | None = None) -> CompiledPDFModel:
     """Freeze the pairs of ``structure`` that reach ``data``'s grid.
 
     ``values`` is what a :class:`~rietx.params.pdf.PDFParameterTable` decodes
     at the start of the stage, and the model is compiled there.
 
+    ``weighting`` is how an atom's X-ray scattering enters.  ``"exact"``
+    weights each pair of species by f_a(Q)f_b(Q)/⟨f(Q)⟩², which is what the
+    data were divided by.  ``"f0"`` takes every f at Q = 0, as PDFgui does.  It
+    changes nothing for neutrons, whose b has no Q in it.
+
     ``peak_shape`` is the peak of one pair.  ``"debye"`` is
     [N(r − d) − N(r + d)]/d, the transform of Debye's sin(Qd)/Qd with a
     Debye-Waller factor.  ``"pdffit"`` is N(r − d)/r, which PDFgui draws.
     They differ by up to 0.6 σ/d of a peak's height, where σ is the peak's width.
+    ``None`` is ``"debye"``, and ``"pdffit"`` for X-rays under ``"f0"``, so the
+    two match PDFgui together.
+
+    ``extension`` is how many Å past the data the crystal is carried before the
+    cutoff in Q, because the ripples of a peak out there reach back.  A G(r)
+    with a cutoff needs it stated; the manual has a table of what it is worth.
+    ``q`` is the points of the S(Q) a G(r) was summed over, which one made from
+    uneven steps needs.
 
     ``rcut`` divides the pairs by their distance at ``values``, and a pair
     keeps its side until the next compile.
@@ -539,22 +737,37 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     Raises ``ValueError`` prefixed ``PDF_WIDTH_NONPOSITIVE`` when some pair has
     σ² ≤ 0 at ``values``.
     """
-    check_choice("peak_shape", peak_shape, get_args(PDFPeakShape))
+    check_choice("weighting", weighting, get_args(PDFWeighting))
+    if peak_shape is not None:
+        check_choice("peak_shape", peak_shape, get_args(PDFPeakShape))
     _refuse(structure, instrument, data)
+    record = data.record
+    # any one of these says the data were cut, so then all of it has to be there
+    cut = any(x is not None for x in (record.qmin, record.qmax, record.rule, record.window,
+                                      record.header_qmin, record.header_qmax, q))
+    if extension is not None and not 0 <= extension < math.inf:
+        raise ValueError(f"extension={extension}: need a distance of 0 Å or more")
+    if cut:
+        _refuse_cutoffs(record, q, extension)
+        q = None if q is None else np.asarray(q, dtype=np.float64)
+    neutron = instrument.kind == "pdf_neutron"
+    if peak_shape is None:
+        peak_shape = "debye" if neutron or weighting == "exact" else "pdffit"
     phase = structure.phases[0]
     symmetry = _compile_symmetry(phase)
-    compiled = compile_phase_sites(phase, neutron=True)
+    compiled = compile_phase_sites(phase, neutron=neutron)
     names = sorted(set(compiled.species))
     empty = np.zeros(0, dtype=np.int64)
     rcut = None if phase.pdf is None else phase.pdf.rcut
     model = CompiledPDFModel(
         r=data.r_values(), y_obs=data.g_values(), sigma=data.sig(), sites=symmetry,
         pairs=PairTable(empty, empty, empty.reshape(0, 3), empty, []),
-        b_coh=compiled.b_coh, species=compiled.species,
+        b_coh=compiled.b_coh, species=compiled.species, names=names,
         species_pairs=[(a, b) for a in range(len(names)) for b in range(a, len(names))],
-        aniso=compiled.aniso, peak_shape=peak_shape, rcut=rcut,
+        aniso=compiled.aniso, peak_shape=peak_shape, weighting=weighting, rcut=rcut,
         inside=np.zeros(0, dtype=bool), has_terms=phase.pdf is not None,
-        has_diameter=phase.pdf is not None and phase.pdf.spdiameter is not None)
+        has_diameter=phase.pdf is not None and phase.pdf.spdiameter is not None,
+        end=float(data.r_values()[-1]) + (extension if cut else 0.0))
     cell = model._cell(values)
     _refuse_overlaps(phase, symmetry, model.positions(values), cartesian_basis(*cell),
                      model._of_atoms(values, "occ"))
@@ -575,20 +788,26 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     if not content > 0:
         raise ValueError("every atom of phases.0 has an occupancy of 0, so the cell is empty "
                          "and has no G(r)")
-    mean = share @ model.b_coh
-    if abs(mean) < 1e-6 * np.abs(model.b_coh).max():
+    if neutron and abs(share @ model.b_coh) < 1e-6 * np.abs(model.b_coh).max():
         raise ValueError("the scattering lengths of phases.0 average to zero at these "
                          "occupancies, and G(r) is divided by that average squared; a "
                          "null-scattering composition has no G(r) in this normalisation")
     variance = np.where(model._areas(values) != 0, model.variances(values, d, spread), np.inf)
-    if len(d) and not (variance > 0).all():
+    if len(d) and not (variance > NARROWEST**2).all():
         k = int(np.argmin(variance))
         a, b = (phase.atoms[j].label for j in (model.pairs.i[k],
                                                symmetry.of[model.pairs.image[k]]))
         raise ValueError(
             f"PDF_WIDTH_NONPOSITIVE: the pair {a}-{b} at {d[k]:.4g} Å has a mean-square width "
-            f"of {variance[k]:.3g} Å², and {int((variance <= 0).sum())} of {len(d)} rows of "
-            f"pairs are at or below zero, so there is no peak to draw. The atoms' "
+            f"of {variance[k]:.3g} Å², and {int((variance <= NARROWEST**2).sum())} of {len(d)} "
+            f"rows of pairs have none to speak of (σ under {NARROWEST:g} Å), so there is no peak "
+            f"to draw. The atoms' "
             f"displacements along the pair give {spread[k]:.3g} Å²; delta1, delta2 and sratio "
             f"scale that. Raise the displacements above zero, or lower delta1 or delta2")
+    if cut:
+        # an atom at an occupancy of 0 may be refined away from it, pairs and all
+        every = model.variances(values, d, spread)
+        narrowest = math.sqrt(every[every > NARROWEST**2].min(initial=1.0))
+        model.q_step = _compile_q_step(model, record, weighting, q, narrowest)
+        model.summed = record.rule is not None
     return model

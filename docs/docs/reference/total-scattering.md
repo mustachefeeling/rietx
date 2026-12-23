@@ -12,7 +12,7 @@ Neither is a powder pattern, so `read_pattern` refuses these files ([Pattern fil
 ```python
 import rietx as rx
 
-gr = rx.read_pdf("sample.gr", qmax=25.0)
+gr = rx.read_pdf("sample.gr", qmin=0.5, qmax=25.0)
 sq = rx.read_pdf("sample.sq")
 print(gr.record.header_qmax, [d.code for d in sq.diagnostics])
 ```
@@ -84,7 +84,14 @@ A difference has several possible causes, which these numbers do not tell apart:
 
 rietx computes the G(r) of a crystal from its pairs of atoms, with the equations on [the theory page](../theory/pair-distribution.md).
 The cell, coordinates, occupancies and displacements are the `Phase`'s own.
-This part computes neutron data and one phase, with no cutoff in Q, and no fit uses it yet.
+This part computes one phase, and no fit uses it yet.
+
+The model ends in Q where the data do, so it takes `ReductionRecord.qmin`, `ReductionRecord.qmax`, `ReductionRecord.rule` and `ReductionRecord.window` from the G(r)'s record.
+`transform_sq` fills those in, with the number of points and whether their steps were even.
+For a G(r) from a file, state `qmin` and `qmax` to `read_pdf`, and the model takes the integral between them.
+A G(r) summed over uneven steps needs its S(Q) as well.
+Where the header says F(Q) was damped before the transform, the file is refused, and `transform_sq` makes the G(r) from its S(Q).
+A neutron G(r) whose record and header state no cutoff is compared with the sum over pairs alone, and an X-ray one is refused, because its peak shapes depend on the cutoff.
 
 A partly occupied site counts by its occupancy.
 Two atoms listed closer than 0.7 Å are alternatives on one site, since no bond is that short, and make no pair with each other.
@@ -114,7 +121,7 @@ Published values of `qbroad` come in two forms, and one number means different w
 `PDFInstrument.qbroad_form` therefore has no default, and a non-zero or varying `qbroad` without it is refused.
 Only `"multiplicative"` is computed so far.
 
-A pair whose σ² is zero or below has no peak to draw, and the model refuses it with `PDF_WIDTH_NONPOSITIVE` and the pair's name.
+A pair whose σ² is zero or below, or whose σ is under 0.01 Å, has no peak to draw, and the model refuses it with `PDF_WIDTH_NONPOSITIVE` and the pair's name.
 Zero displacements do that, and so does a δ too large for the shortest bond.
 
 ## The data
@@ -153,6 +160,6 @@ No Poisson value stands in for a missing esd, because G(r) is signed and is not 
 | `ReductionRecord.corrections` | PDFgetX2's correction switches |
 | `ReductionRecord.sigma_source` | where the esds came from: `"file"`, `"propagated"` through the transform, or `None` |
 | `ReductionRecord.qmin`, `ReductionRecord.qmax` | the limits G(r) was transformed between |
-| `ReductionRecord.rule`, `ReductionRecord.window`, `ReductionRecord.n_q`, `ReductionRecord.dq` | the rest of a transform rietx made: the rule, the window (`"none"` where none was applied), and the number and mean spacing of the points |
+| `ReductionRecord.rule`, `ReductionRecord.window`, `ReductionRecord.n_q`, `ReductionRecord.dq`, `ReductionRecord.q_even` | the rest of a transform rietx made: the rule, the window (`"none"` where none was applied), the number and mean spacing of the points, and whether their steps were even |
 | `ReductionRecord.quadrature_endpoint_rms` | what the choice of rule is worth, over the root mean square of G(r) |
 | `ReductionRecord.dr_nyquist` | π divided by `ReductionRecord.qmax`, the r step a G(r) has to stay under to keep all it holds |

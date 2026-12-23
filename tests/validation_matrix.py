@@ -3602,6 +3602,7 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form",
         "test_pdf_model.py::test_g_is_the_sum_over_every_pair",
         "test_pdf_model.py::test_the_first_peak_holds_the_coordination_number",
+        "test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff",
     ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",

@@ -172,9 +172,12 @@ def _record(p: Path, text: str, writer: str | None) -> dict:
     if writer == "PDFgetN":
         damp = re.search(r"^## Damp(.*)$", text, re.M)
         cut = damp.group(1) if damp else ""
+        start, end = _value(cut, "startDampQ"), _value(cut, "Qmax")
         return dict(
             radiation="neutron", composition=_table(text, "Element relAtomNum", 1),
-            header_qmin=_value(cut, "Qmin"), header_qmax=_value(cut, "Qmax"))
+            header_qmin=_value(cut, "Qmin"), header_qmax=end,
+            # what PDFgetX2's header calls the same thing
+            corrections=({"dampfq_isa": start < end} if None not in (start, end) else None))
     return {}
 
 
