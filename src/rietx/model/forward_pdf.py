@@ -506,18 +506,19 @@ class CompiledPDFModel:
             out = np.where(self.inside, out * values["phases.0.pdf.sratio"] ** 2, out)
         return out
 
-    def too_narrow(self, values: dict, labels: list[str]) -> tuple[int, int, str] | None:
-        """The two atoms of the listed pair with no width to draw a peak with, and
-        what to say of it, or ``None``."""
+    def too_narrow(self, values: dict, labels: list[str],
+                   least: float = NARROWEST) -> tuple[int, int, str] | None:
+        """The two atoms of the listed pair whose σ is ``least`` (Å) or less, too
+        little to draw a peak with, and what to say of it, or ``None``."""
         d, spread = self.distances_and_spreads(values)
         variance = np.where(self._areas(values) != 0, self.variances(values, d, spread), np.inf)
-        if (variance > NARROWEST**2).all():
+        if (variance > least**2).all():
             return None
         k = int(np.argmin(variance))
         i, j = int(self.pairs.i[k]), int(self.sites.of[self.pairs.image[k]])
         return (i, j, f"the pair {labels[i]}-{labels[j]} at {d[k]:.4g} Å has a mean-square width "
-                f"of {variance[k]:.3g} Å², and {int((variance <= NARROWEST**2).sum())} of {len(d)} "
-                f"rows of pairs have none to speak of (σ under {NARROWEST:g} Å), so there is no "
+                f"of {variance[k]:.3g} Å², and {int((variance <= least**2).sum())} of {len(d)} "
+                f"rows of pairs have none to speak of (σ under {least:.2g} Å), so there is no "
                 f"peak to draw. The atoms' displacements along the pair give {spread[k]:.3g} Å²; "
                 f"delta1, delta2 and sratio scale that. Raise the displacements above zero, or "
                 f"lower delta1 or delta2")

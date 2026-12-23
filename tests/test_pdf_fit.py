@@ -579,3 +579,21 @@ def test_a_right_angle_no_symmetry_fixes_has_no_esd_of_the_step_s_making():
                            stages=[["instrument.*", "phases.0.cell.a", "phases.0.cell.beta"]])
     esd = {p.path: p.stderr for p in result.parameters}
     assert esd["phases.0.cell.beta"] is None and esd["phases.0.cell.a"] > 0
+
+
+def test_a_fit_goes_on_along_the_edge_it_met():
+    """One B is driven to nothing first, and δ₂, which narrows the same pairs, is freed then."""
+    phase = _phase(*CRYSTALS["wurtzite"], pdf=PDFTerms(delta2=P(value=2.5)))
+    phase.atoms[0].aniso = None
+    phase.atoms[0].biso.value = phase.atoms[1].biso.value = .3
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    phase.atoms[0].biso.value = 1.5
+    rw = []
+    for delta2, stages in ((.5, [["instrument.*", "phases.0.atoms.1.biso"], ["phases.0.pdf.delta2"]]),
+                           (2.5, [["instrument.*", "phases.0.atoms.1.biso", "phases.0.pdf.delta2"]])):
+        phase.pdf.delta2.value = delta2
+        result = rx.refine_pdf(*_start(phase), data, extension=20.0, stages=stages)
+        assert _values(result)["phases.0.atoms.1.biso"] < .02
+        rw.append(result.statistics.rw)
+    assert rw[0] == pytest.approx(rw[1], rel=1e-3)

@@ -19,6 +19,6 @@ The calls are in `api-pdf.md`.
 | `PDF_SIGMA_ABSENT` | (info — from `rx.read_pdf`, `rx.transform_sq`) Quote χ² or an esd from this file's own weights. It carries none, and none is invented. A fit to it weighs every point alike and reports `rw` and no χ². |
 | `PDF_NO_ESDS` | (warning — from `rx.refine_pdf`) Quote an esd, or a difference between two values as significant. The message names what the data lack. |
 | `PDF_PAIRS_UNSETTLED` | (warning — from `rx.refine_pdf`) Quote the refined values. The pairs of atoms they rest on are not the ones they imply; refit from them. |
-| `PDF_UNDERSAMPLED` | (warning — from `rx.refine_pdf`) Quote the esds. The step in r is π/Q_max or more, so the curve holds less than was measured. |
+| `PDF_UNDERSAMPLED` | (warning — from `rx.refine_pdf`) Quote the refined values or their esds. The step in r is π/Q_max or more, so the curve holds less than was measured. |
 | `PDF_SIGMA_BANDED` | (info — from `rx.read_pdf`, `rx.transform_sq`) Fill the gap, or weight by the raw `sigma` column. `SQData.sig_f()` gives the esds with the gaps as NaN. Some of the esds are NaN, zero or negative, or a G(r) grid starts at r = 0; `sigma_gaps()` lists the ranges and `value` is the share of points. |
 | `PDF_WIDTH_NONPOSITIVE` | (warning — from `rx.refine_pdf`) Quote the displacements or any esd. The fit stopped against a peak of no width, not at a minimum. Hold that pair's displacement or δ and refit. |

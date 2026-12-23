@@ -2800,8 +2800,7 @@ ROWS: tuple[Row, ...] = (
         evidence=("the list of atom pairs was rebuilt at the refined values max_compiles times, "
                   "the caller's number, and the fit still moved at the last, or the rebuild was "
                   "refused. Moved is the solver's own word for it: a cost that changes past the "
-                  "FTOL it stops at (row rietx.optimize.lm.FTOL, tier 3), a finer grid, or a "
-                  "floor under a B that gives way. The reported fit is then the minimum of "
+                  "FTOL it stops at (row rietx.optimize.lm.FTOL, tier 3), or a finer grid. The reported fit is then the minimum of "
                   "another list than its own. tests/test_pdf_fit.py::"
                   "test_pairs_the_start_did_not_list_are_brought_in has both sides"),
         response="warning",
@@ -2830,12 +2829,14 @@ ROWS: tuple[Row, ...] = (
     Row("PDF_UNDERSAMPLED", "code", tier=1, ambiguity=1,
         evidence=("the widest step of the G(r) is pi/Q_max or more, with the data's own Q_max: "
                   "the sampling theorem for a curve cut there (Farrow et al. 2011, Phys. Rev. B "
-                  "84, 134105, eq. 5). No number of ours enters. tests/test_pdf_fit.py::"
+                  "84, 134105, eq. 3, whose refinements at wider steps gave unreliable values, "
+                  "section V). No number of ours enters. tests/test_pdf_fit.py::"
                   "test_a_step_past_the_nyquist_one_is_said fires it at 0.15 A and not at 0.10 A "
                   "for a Q_max of 28 1/A"),
         response="warning",
         scope=("all",),
-        responds=("hold back the esds of the cell and coordinates, and transform the S(Q) again "
+        responds=("hold back the cell and the coordinates with their esds, and transform the S(Q) "
+                  "again "
                   "on a grid finer than pi/Q_max")),
     Row("PDF_WIDTH_NONPOSITIVE", "code", tier=1, ambiguity=1,
         evidence=("the least-squares step from the values the solver ended at leads to a pair "

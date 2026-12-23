@@ -43,7 +43,7 @@ from .model.forward_pdf import NARROWEST, CompiledPDFModel, compile_pdf_model
 from .model.pdf_transform import _even, _sines, _used, _weights, transform_sq
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
-from .optimize.lm import FTOL
+from .optimize.lm import FTOL, LinearInequality
 from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
 from .params.pdf import PDFParameterTable
 from .schemas.common import Diagnostic, Provenance
@@ -67,6 +67,9 @@ from .strategy.staged import (
     check_biso_negative,
     check_biso_plausible,
 )
+
+#: the rows a pair's width depends on
+_WIDTH = re.compile(r"\.(biso|adp\.\w+|pdf\.\w+|qbroad)$")
 
 ESD_CALIBRATION = ("tested on synthetic white and Q-weighted noise only; "
                    "untested on measured replicates")
@@ -296,6 +299,8 @@ class _Fit:
         self.max_nfev, self.max_compiles = max_nfev, max_compiles
         #: rows a stage asked for that their own ``vary=False`` holds
         self.kept: list[str] = []
+        #: how often the residual was asked for where there is no curve
+        self.no_curve = 0
         #: the patterns that freed nothing, of any stage
         self.asked: list[Diagnostic] = []
         #: what the last solve found: an earlier stage's is cured or repeated by it
@@ -329,8 +334,10 @@ class _Fit:
         """The weighted misfit of every point, then of every restraint."""
         model = self.model if model is None else model
         weight = self.weight * math.sqrt(self.share) if weight is None else weight
-        return rows.assemble(model, rows.ResidualInputs(
+        out = rows.assemble(model, rows.ResidualInputs(
             self.table.decode(theta), None, None, weight, model.y_obs, np))
+        self.no_curve += not np.isfinite(out).all()
+        return out
 
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
         """∂residual/∂θ by forward differences, backward where a step gives no curve."""
@@ -368,41 +375,46 @@ class _Fit:
                 out[:, c] = slope if np.linalg.norm(slope) > np.linalg.norm(bend) else 0.0
         return out
 
-    def limits(self, theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """The table's bounds, with each free B kept where every pair has a peak.
-
-        A pair's σ² is (U_i + U_j) times what the δ take off it, and the model
-        draws none under the narrowest its grid was made for.  So a pair needs
-        a U_i + U_j of some size.  Where only one of the two is free, it gives
-        what the other does not; where both are, each may shrink in the same
-        proportion.  The solver then goes along that edge, where a step into no
-        curve at all would stop it dead.  Above, a B ends where its peak is as
-        wide as the data are long.
-        """
+    def limits(self) -> tuple[np.ndarray, np.ndarray]:
+        """The table's bounds, with each free B ending where its peak is as
+        wide as the data are long."""
         lo, hi = (np.array(b, dtype=np.float64) for b in self.table.bounds())
-        model, values = self.model, self.table.decode(theta)
-        d, spread = model.distances_and_spreads(values)
-        variance = model.variances(values, d, spread)
-        # an atom at rest with no occupancy has a spread of 0 and no say
-        some = (spread > 0) & (variance > 0)
-        ends = np.array([model.pairs.i, model.sites.of[model.pairs.image]])[:, some]
-        spread, variance = spread[some], variance[some]
-        least = NARROWEST if model.q_step is None else model.q_step.finest
-        need = least**2 * spread / variance * (1 + 1e-9)
-        free = {int(p.split(".")[3]): c for c, p in enumerate(self.table.free_paths)
-                if p.endswith(".biso")}
-        moves = np.isin(np.arange(len(model.sites.multiplicity)), list(free)) | model.aniso
-        for j, c in free.items():
-            u = theta[c] / (8 * math.pi**2)
-            hi[c] = min(hi[c], max(8 * math.pi**2 * model.largest_u * (1 - 1e-9), theta[c]))
-            floor = [0.0]
-            for mine, other in (ends, ends[::-1]):
-                at = mine == j
-                shared = moves[other[at]]
-                floor.append(np.where(shared, u * need[at] / spread[at],
-                                      need[at] - (spread[at] - u)).max(initial=0.0))
-            lo[c] = max(lo[c], min(8 * math.pi**2 * max(floor), theta[c]))
+        largest = 8 * math.pi**2 * self.model.largest_u * (1 - 1e-9)
+        for c, path in enumerate(self.table.free_paths):
+            if path.endswith(".biso"):
+                hi[c] = min(hi[c], max(largest, self.table.x0()[c]))
         return lo, hi
+
+    def widths(self, theta: np.ndarray) -> LinearInequality | None:
+        """Rows that keep every pair wide enough for the model to draw.
+
+        A pair's σ² is (U_i + U_j) times what the δ take off it.  It is linear
+        in each of them alone, so these are its tangents at ``theta``, laid
+        again whenever the pairs are.  The solver then goes along the edge,
+        where a step into no curve at all would stop it dead.  Along a tangent
+        σ² falls short by the product of the two changes, so the rows stand at
+        twice the smallest σ² there is a curve for.
+        """
+        model, moves = self.model, [bool(_WIDTH.search(p)) for p in self.table.free_paths]
+
+        def variances(at):
+            values = self.table.decode(at)
+            return model.variances(values, *model.distances_and_spreads(values))
+        least = 2 * (NARROWEST if model.q_step is None else model.q_step.finest) ** 2
+        here = variances(theta) / least
+        slope = np.zeros((len(here), len(theta)))
+        for c, typical in enumerate(_fd_typicals(self.table)):
+            if moves[c]:
+                h, up, down = fd_step(theta[c], typical), theta.copy(), theta.copy()
+                up[c] += h
+                down[c] -= h
+                slope[:, c] = (variances(up) - variances(down)) / (2 * h) / least
+        # an atom that is at rest and not there has no say
+        some = (here > 0) & slope.any(axis=1)
+        if not some.any():
+            return None
+        laid = np.unique(np.column_stack([slope, here - 1 - slope @ theta])[some].round(12), axis=0)
+        return LinearInequality(T=laid[:, :-1], c=laid[:, -1], label="pair widths")
 
     def stopped_by(self, held: np.ndarray) -> tuple[list[str], str] | None:
         """The rows of a pair the least-squares step from here leaves no width, and
@@ -422,10 +434,10 @@ class _Fit:
         step[~held] = lstsq(jac / size, -self.residual(theta),
                              rcond=math.sqrt(PINV_RCOND))[0] / size
         lo, hi = self.table.bounds()
-        step[[re.search(r"\.(biso|adp\.\w+|pdf\.\w+|qbroad)$", path) is None
-              for path in self.table.free_paths]] = 0.0
+        step[[_WIDTH.search(path) is None for path in self.table.free_paths]] = 0.0
         found = self.model.too_narrow(self.table.decode(np.clip(theta + step, lo, hi)),
-                                      [a.label for a in self.structure.phases[0].atoms])
+                                      [a.label for a in self.structure.phases[0].atoms],
+                                      math.sqrt(2) * NARROWEST * (1 - 1e-6))
         if found is None:
             return None
         *pair, said = found
@@ -440,11 +452,14 @@ class _Fit:
         self.found = []
         for tried in range(1, self.max_compiles + 1):
             theta = self.table.x0()
-            lo, hi = self.limits(theta)
-            self.outcome = _lm_outcome(self.residual, self.jacobian, theta, lo, hi,
-                                       max_nfev=self.max_nfev, ftol=FTOL, inequalities=None,
+            started, self.no_curve = _cost(self.residual(theta)), 0
+            edge = self.widths(theta)
+            self.outcome = _lm_outcome(self.residual, self.jacobian, theta, *self.limits(),
+                                       max_nfev=self.max_nfev, ftol=FTOL,
+                                       inequalities=None if edge is None else [edge],
                                        events=None, stage="pdf")
             self.nfev += self.outcome.nfev
+            pressed = self.outcome.n_truncated + self.no_curve > 0
             self.table.commit(self.outcome.x)
             before = _cost(self.residual(self.table.x0()))
             grid = self.model.q_step
@@ -458,11 +473,10 @@ class _Fit:
             floor = np.finfo(float).eps * _cost(self.weight * self.model.y_obs)
             # a solve that met the edge of its grid of r stopped there, minimum or not
             finer = grid is not None and self.model.q_step.finest < grid.finest
-            # and one that met a floor under a B stopped there, if the floor now gives way
-            now = self.table.x0()
-            on_floor = (now <= lo) & (lo > self.table.bounds()[0])
-            gives = (self.limits(now)[0] < now * (1 - 1e-6))[on_floor].any()
-            settled = not finer and not gives and abs(after - before) <= FTOL * before + floor
+            # and one that met the edge of what has a width went along its tangent
+            further = pressed and started - before > FTOL * started + floor
+            settled = (not finer and not further
+                       and abs(after - before) <= FTOL * before + floor)
             if settled:
                 return
         why = (f"listing the pairs at the refined values was refused: {refused}" if refused else
