@@ -231,7 +231,8 @@ def reduce_cell(cell: tuple[float, ...], centring: str = "P", *,
     the image (1.1e-7 of max|G|).  The image can sit up to about 2 ε from
     gemmi's vector: 1.65 ε on P and 1.99 ε on I near a right angle (issue
     #1252).  The reduction promises the Niggli conditions at ε, and the
-    image meets them (:func:`_niggli_violation`).
+    image meets them (:func:`_niggli_violation`), except on the few lattices
+    that have no basis meeting them all at ε, which that function names.
 
     **So the image is checked against those conditions, and reduced again
     from where it stands when it breaks one** (:func:`_complete_niggli`).
@@ -287,6 +288,8 @@ def _complete_niggli(cell: tuple[float, ...], op, eps: float):
     volume of NaN, so a NaN ε fails every comparison and no pass runs) it
     returns the best image found.  Where the first image meets the
     conditions nothing more runs, and the answer is the one before.
+    A lattice with no basis that meets them all at ε
+    (:func:`_niggli_violation`) also ends on its best image.
     """
     import gemmi
 
@@ -321,13 +324,19 @@ def _niggli_violation(g: np.ndarray, eps: float) -> float:
     its own recorded basis by up to 1.65 ε (P) and 1.99 ε (I) on cells one
     angle within 1e-5° of 90°.  These conditions ask what the reference was
     meant to ask, whether the cell is reduced, without that drift.
+
+    At ε a few lattices have no basis that meets every condition.  With
+    ζ = A, η = 2ξ and ξ ≤ ε < η the signs are neither all above ε nor all at
+    most ε, and flipping two of them breaks ζ = −A's condition on η.  The
+    C cell (4, 11, 30 Å, 90, 90.00003, 90) is one: 0.28 ε is left.
     """
     A, B, C = g[0, 0], g[1, 1], g[2, 2]
     xi, eta, zeta = 2 * g[1, 2], 2 * g[0, 2], 2 * g[0, 1]
     s = A + B + xi + eta + zeta
     v = [A - B - eps, B - C - eps,
-         # every sign alike within ε: all ≥ −ε (type I) or all ≤ ε (type II)
-         min(max(-xi, -eta, -zeta), max(xi, eta, zeta)) - eps,
+         # each sign on its own, step A3 of the 2004 paper: all > ε (type I) or
+         # all ≤ ε (type II); one within ε of zero counts as zero, so type II
+         min(eps - min(xi, eta, zeta), max(xi, eta, zeta) - eps),
          abs(xi) - B - eps, abs(eta) - A - eps, abs(zeta) - A - eps, -s - eps,
          # a special condition breaks when both of its halves hold
          min(xi - B + eps, zeta - 2 * eta - eps), min(-xi - B + eps, -zeta - eps),

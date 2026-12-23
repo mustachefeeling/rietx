@@ -483,6 +483,41 @@ def _near_tie_monoclinic_best_a():
     return _cell_from_metric(np.array([[49.0, 0.0, ac], [0.0, 36.0, 0.0], [ac, 0.0, 25.0]]))
 
 
+def test_a_parameter_within_epsilon_of_zero_is_not_positive():
+    """The sign condition tests each parameter on its own (Grosse-Kunstleve,
+    Sauter & Adams 2004, § 3 on step A3): all of ξ, η, ζ above ε, or none.  A
+    reduced cell with ξ = ζ = 0 therefore has β obtuse.
+
+    A P2/m cell 1e-6·V^(1/3) off the tie |a·c| = a²/2, re-set by an integer
+    basis with elements up to 13: gemmi's running vector drifts to ξ and ζ of
+    5.7 and 11 ε, so its first pass answers the all-positive form, and the
+    image has ξ = ζ = 0 with η > 0.  Read as "all ≥ −ε", the condition passed
+    that image and β came back 69.08° for 110.92°.  The positive arm checks
+    gemmi's first pass still does so; if a release stops, pick a new fixture."""
+    import gemmi
+
+    from rietx.crystallography.lattice import direct_metric_tensor
+    from rietx.indexing.reduce import NIGGLI_EPS_RELATIVE, _cell_from_metric, _metric_image
+
+    q = 1e-6 * (25.0 * 36.0 * 49.0) ** (1 / 6)
+    want = reduce_cell(_g6_cell(25.0, 36.0, 49.0, 0.0, -(25.0 - q), 0.0)).cell
+    assert want[4] > 90.0
+    t = np.array([[4, 2, 7], [6, -3, 13], [3, 2, 5]], dtype=np.float64)
+    other = _cell_from_metric(t @ np.asarray(direct_metric_tensor(*want)) @ t.T)
+    eps = NIGGLI_EPS_RELATIVE * gemmi.UnitCell(*other).volume ** (1.0 / 3.0)
+
+    gv = gemmi.GruberVector(gemmi.UnitCell(*other), "P", track_change_of_basis=True)
+    gv.niggli_reduce(epsilon=eps)
+    gv.normalize(epsilon=eps)
+    image = _metric_image(other, gv.change_of_basis.triplet())
+    assert abs(2 * image[1, 2]) < eps and abs(2 * image[0, 1]) < eps < 2 * image[0, 2], (
+        f"the fixture no longer exercises the sign condition: {image}")
+
+    assert _niggli_violation(image, eps) > 0.0
+    got = reduce_cell(other).cell
+    assert np.allclose(got, want, atol=1e-4), f"{got} != {want}"
+
+
 @pytest.mark.parametrize("cell, centring, rows, gemmi_fails", [
     # gemmi's running G6 vector drifts 285 ε from the image: B = C, β and γ swapped
     (_near_tie_b_equals_c(), "P", [[-32, 5, 8], [12, -2, -3], [-15, 6, 4]], "drift"),
