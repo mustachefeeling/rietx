@@ -368,6 +368,23 @@ describe("the Judge step", () => {
     expect(adopted).toEqual([1]);
   });
 
+  it("shows a declined screen's Rwp and calls its absences not screened", async () => {
+    // #1612: the fit ran; only the line screen measured nothing
+    doc = { indexing: indexing() };
+    const declined = { rwp: 0.183, predicted_but_absent: null, unmatched_observed: null,
+      n_reflections: 200, status: "converged", mode: "pawley" as const,
+      absent_source: "line_screen" as const, n_lines_screened: null };
+    answer = { ...answered, result: { ...answered.result, candidates: [
+      cand(9.375, 6.89, { pawley: declined }), cand(9.375, 6.89)] } };
+    await boot({ step: 3 });
+    app.judge(0);
+    await settle();
+    const pane = document.querySelector(".steppane:not(.gone)")!;
+    expect(text(pane)).toContain("18.3 %");
+    expect(text(pane)).toContain("not screened (no usable line)");
+    expect(text(pane)).not.toContain("failed");
+  });
+
   it("says a failed check counted nothing, in its panel and its table row", async () => {
     // WP-2329: a check whose fit raised carries null counts and an infinite
     // Rwp, which the page used to show as "Infinity %" and "0 of 0"

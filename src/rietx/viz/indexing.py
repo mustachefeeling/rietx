@@ -32,7 +32,7 @@ from contextvars import ContextVar
 
 import numpy as np
 
-from ..schemas.indexing import _MODE_NAMES
+from ..schemas.indexing import _MODE_NAMES, _screen_declined
 from ..schemas.results import require_two_theta_grid
 from .plots import PALETTES, _palette
 
@@ -520,13 +520,6 @@ def _compose_indexing(result, peaks, *, data, instrument, candidate, n,
             # from an oversized one, and they need no refit
             figures["validation"] = plot_validation(chosen.pawley, dpi=dpi, style=style)
     return figures
-
-
-def _screen_declined(validation) -> bool:
-    """The line screen was asked and measured nothing (a peak list with no
-    usable line, #1612): the fit ran, and its absence count is ``None``."""
-    return (validation.absent_source == "line_screen"
-            and validation.n_lines_screened is None)
 
 
 def _check_ran(validation) -> bool:

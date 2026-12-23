@@ -46,7 +46,7 @@
   import { labelFor, type HelpCorpus } from "../lib/help";
   import { clone } from "../lib/model";
   import {
-    absentOf, candidateRelation, cellColumns, cellLine, cellText, clock, collectTo, coverageLine,
+    absentOf, candidateRelation, cellColumns, cellLine, cellText, clock, collectTo, coverageLine, screenDeclined,
     fomOf,
     formatHkl, limitWord,
     unindexedOf, type AdoptVerdict, type Candidate,
@@ -497,8 +497,10 @@
       m20: m20 === null ? "–" : m20.toFixed(1),
       un: String(unindexedOf(c)),
       abs: ab ? String(ab.absent) : null, of: ab ? `of ${ab.of}` : null,
-      // a failed check counted nothing and its Rwp is infinite (WP-2329)
-      rwp: ab && c.pawley ? (c.pawley.rwp * 100).toFixed(1) : "–",
+      // a failed check counted nothing and its Rwp is infinite (WP-2329); a
+      // declined screen counted nothing too, but its fit ran
+      rwp: c.pawley && (ab || screenDeclined(c.pawley))
+        ? (c.pawley.rwp * 100).toFixed(1) : "–",
     };
   }));
   const ch = $derived.by(() => {
@@ -814,6 +816,11 @@
           <dt>Predicted lines with no peak</dt>
           <dd><span class="num">{ab.absent}</span> of <span class="num">{ab.of}</span></dd>
           <dt>Peaks no line explains</dt><dd class="num">{c.pawley.unmatched_observed ?? "–"}</dd>
+        </dl>
+      {:else if c.pawley && screenDeclined(c.pawley)}
+        <dl class="kv">
+          <dt>Rwp</dt><dd class="num">{(c.pawley.rwp * 100).toFixed(1)} %</dd>
+          <dt>Predicted lines with no peak</dt><dd>not screened (no usable line)</dd>
         </dl>
       {:else if c.pawley}
         <!-- the fit raised, so the check counted nothing (WP-2329); why is the
