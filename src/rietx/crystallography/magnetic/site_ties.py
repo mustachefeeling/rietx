@@ -187,7 +187,8 @@ def magnetic_site_ties(phase) -> MagneticSiteTies | None:
     amplitudes are.
 
     A copy is matched on position and **species**: two species sharing a site
-    have both their copies at one position.  A phase with moments has been
+    have both their copies at one position.  Two rows of one species sharing a
+    site are told apart by occupancy and Biso.  A phase with moments has been
     through ``check_group_is_structure_symmetry``, so its group is a symmetry
     of it.  One without is not checked there, nothing in the forward model
     reads its group, and a group that is no symmetry of it gives ``None`` here.
@@ -209,6 +210,10 @@ def magnetic_site_ties(phase) -> MagneticSiteTies | None:
         for j in range(len(at)):
             if any(any(v != 0.0 for v in mode.vectors[j]) for mode in modes.modes):
                 at[j] = modes.base[j]
+    # which rows could be each other's copy: one species, and not one position
+    species = np.array([a.species for a in phase.atoms])
+    apart = np.array([_wrapped(at - x).max(axis=1) > SITE_TOL for x in at])
+    alike = species[:, None] == species[None, :]
     magnetic_ops = None
     copies: dict[int, SiteCopy] = {}
     stabilizers: dict[int, list[np.ndarray]] = {}
@@ -217,13 +222,21 @@ def magnetic_site_ties(phase) -> MagneticSiteTies | None:
         stabilizers[j] = [np.rint(rot[i]).astype(np.int64) for i in fixed]
         if j in copies:
             continue
-        images = rot @ at[j] + tran
-        for n in range(j + 1, len(phase.atoms)):
-            other = phase.atoms[n]
-            if n in copies or other.species != atom.species:
+        later = [int(n) for n in np.flatnonzero(alike[j] & apart[j])
+                 if n > j and n not in copies]
+        if not later:
+            continue
+        # (operation, candidate): how far each image of j is from each of them
+        offsets = _wrapped((rot @ at[j] + tran)[:, None] - at[later]).max(axis=2)
+        for n, off in zip(later, offsets.T, strict=True):
+            if off.min() > INVARIANCE_POS_TOL:
                 continue
-            off = _wrapped(images - at[n]).max(axis=1)
-            if off.min() > INVARIANCE_POS_TOL or _wrapped(at[n] - at[j]).max() <= SITE_TOL:
+            other = phase.atoms[n]
+            # rows of one species sharing the copy's site: the occupancy and
+            # Biso say which is this atom's, and one row a site is all it has
+            sharing = [int(m) for m in np.flatnonzero(alike[n] & ~apart[n]) if m != n]
+            if sharing and (not _same_scalars(atom, other)
+                            or any(copies[m].source == j for m in sharing if m in copies)):
                 continue
             # several operations reach a special position, and they agree on
             # every displacement the site allows: a plain translation where
@@ -245,6 +258,13 @@ def magnetic_site_ties(phase) -> MagneticSiteTies | None:
                             rotations=rot, translations=tran)
 
 
+def _same_scalars(a, b) -> bool:
+    """Equal occupancy and Biso, to the tolerance the group check asks them of
+    a phase with moments (``scattering.group_symmetry_violations``)."""
+    return (abs(a.occ.value - b.occ.value) <= 1e-4
+            and abs(a.biso.value - b.biso.value) <= 1e-4)
+
+
 def _axial_between(operations, source, target) -> np.ndarray | None:
     """ε·det(R)·R of a magnetic operation carrying ``source`` to ``target``.
 
@@ -264,8 +284,7 @@ def _holds_on(phase, at, rot, stabilizers, copies) -> bool:
     Orbit counting: the images of a source under the combined group number
     |G|/|G_x|, and they are atoms of the phase exactly when the nuclear orbits
     of the source and its copies add up to that.  Equal occupancy and Biso are
-    asked too, to the tolerance the group check asks them of a phase with
-    moments.
+    asked too.
     """
     from ..symmetry import site_orbit
 
@@ -279,8 +298,7 @@ def _holds_on(phase, at, rot, stabilizers, copies) -> bool:
             return False
         for n in mine:
             other = phase.atoms[n]
-            if (abs(other.occ.value - atom.occ.value) > 1e-4
-                    or abs(other.biso.value - atom.biso.value) > 1e-4
+            if (not _same_scalars(atom, other)
                     or (other.aniso is None) != (atom.aniso is None)):
                 return False
     return True

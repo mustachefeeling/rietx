@@ -17340,6 +17340,15 @@ def _replay_parts(tree: RefinementTree, node_id: str, data: PatternData,
             continue  # a formula has no terms; declared after the rebase, below
         tie = AffineTie(terms=tuple((p, float(c)) for p, c in spec.terms),
                         const=float(spec.const))
+        # symmetry outranks a user tie here as in ``_apply_ties``: a node
+        # recorded before the table derived a magnetic group's ties (#1081)
+        # holds them as the caller's, the moment's in the copy's own frame
+        entry = table.entries[table._paths[path]] if path in table._paths else None
+        if entry is not None and entry.tie is not None:
+            if not _symmetry_states(entry, spec):
+                dropped.append(f"{path} (now tied by symmetry to "
+                               f"{', '.join(p for p, _ in entry.tie.terms)})")
+            continue
         # A node recorded before WP-1804 can hold a tie whose source a later
         # model edit locked.  ``_apply_ties`` drops it (and ``checkout`` with
         # it); ``set_tie`` would raise, so replay and checkout would disagree

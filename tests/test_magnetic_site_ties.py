@@ -390,6 +390,28 @@ def test_a_shared_site_pairs_each_species_with_itself():
     assert [a.occ.value for a in ref.structure.phases[0].atoms[:4]] == [0.6, 0.3, 0.3, 0.6]
 
 
+@pytest.mark.parametrize("crossed", [False, True])
+def test_two_atoms_of_one_species_on_one_site_keep_their_own_copies(crossed):
+    """A site split between two rows of one species: neither position nor
+    species says which copy is whose, and the occupancies and Biso do."""
+    phase = _two_fold()
+    o = [Atom(label=f"O{i}{side}", species="O", x=P(s * 0.31), y=P(0.62), z=P(s * 0.17),
+              occ=P(occ), biso=P(b))
+         for side, s in (("a", 1.0), ("b", -1.0))
+         for i, occ, b in ((1, 0.7, 0.5), (2, 0.3, 0.9))]
+    if crossed:
+        o[2], o[3] = o[3], o[2]
+    phase = phase.model_copy(update={"atoms": [*phase.atoms, *o]})
+    label = [a.label for a in phase.atoms]
+    copies = magnetic_site_ties(phase).copies
+    assert {label[n]: label[c.source] for n, c in copies.items()} == {
+        "Mn2": "Mn1", "O1b": "O1a", "O2b": "O2a"}
+    ref = _refinement(phase)
+    ref.set_values({"phases.0.atoms.3.occ": 0.2})
+    assert {a.label: a.occ.value for a in ref.structure.phases[0].atoms[2:]} == {
+        "O1a": 0.7, "O2a": 0.2, "O1b": 0.7, "O2b": 0.2}
+
+
 def test_a_group_the_atoms_do_not_have_ties_nothing_where_nothing_reads_it():
     """Without a moment the forward model reads no magnetic group and nothing
     checks it, so a list it is no symmetry of builds the table it always did."""
@@ -512,6 +534,27 @@ def test_a_saved_tie_that_says_the_same_goes_quietly_and_another_is_named():
         terms=[("phases.0.atoms.2.biso", 0.5)])}
     with pytest.warns(UserWarning, match=r"atoms\.3\.biso \(now tied by symmetry"):
         ref.parameters()
+
+
+def test_replaying_a_node_saved_with_the_callers_own_ties_keeps_the_group():
+    """A node recorded before the table derived these ties holds the moment's
+    as −1 times its source, in the copy's own frame.  Applied over the group's
+    it would turn the copy's moment into the forbidden, ferromagnetic one."""
+    from rietx.refine import replay
+    from rietx.schemas.history import TieSpec
+
+    data = _simulate(SEED)
+    ref = rx.Refinement(Structure(phases=[_start()]), _instrument())
+    ref.fit(data, plan="magnetic_structural", telemetry=False)
+    tree, head = ref.history, ref.history.order[-1]
+    plain = replay(tree, head, data)
+    tree.nodes[head].state.ties["phases.0.atoms.1.moment.dof0"] = TieSpec(
+        terms=[("phases.0.atoms.0.moment.dof0", -1.0)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        again = replay(tree, head, data)
+    assert again.statistics.rwp == plain.statistics.rwp
+    np.testing.assert_array_equal(again.y_calc, plain.y_calc)
 
 
 def test_a_copy_is_refused_a_second_source():

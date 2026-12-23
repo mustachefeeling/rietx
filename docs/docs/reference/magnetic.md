@@ -154,9 +154,10 @@ Every fit holds what the group requires, with nothing to declare:
 A copy's rows are listed by `Refinement.parameters()`, tied to the atom it copies, and `Refinement.tie` refuses a second source for them.
 Where the nuclear group already has every operation of the magnetic group with its time reversal dropped, nothing is added.
 
-Three things are not derived.
+Four things are not derived.
 The coordinates of an atom a rigid body places are the body's.
 A Stephens strain block and a texture follow the nuclear group.
+So does a cell stated through `Phase.parent_cell`, or one whose combined symmetry no tabulated setting describes on these axes.
 A phase that declares a magnetic group and no moment is tied only where its atoms have the group's symmetry.
 
 ### Moment components
