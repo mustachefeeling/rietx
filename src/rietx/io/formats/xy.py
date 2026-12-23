@@ -100,8 +100,10 @@ from .base import (
     basis_from_unit,
     check_axis,
     head,
+    is_count_per_us,
     looks_binary,
     pattern_data,
+    sigma_from_density,
     stated_temperature,
 )
 
@@ -620,6 +622,16 @@ def read_xy(path: str | Path, *, axis: str | None = None,
     try:
         x, y, sig = ascending(arr[:, 0], arr[:, 1], sigma, path=p, fmt=XY,
                               axis=axis, diagnostics=diagnostics)
+        # a stated count per µs with no usable esd column: y·W is the count,
+        # as in the hdf5 reader.  Not after an INTER multiplier, which leaves
+        # y·W no count.
+        unit = _stated_y_unit(comments)
+        if (axis == "tof" and unit is not None and is_count_per_us(unit)
+                and fac_y == 1.0 and (sig is None or not np.any(sig > 0))
+                and not np.any(y < 0)):
+            sig = sigma_from_density(
+                x, y, unit, path=p, diagnostics=diagnostics, every=arr[:, 0],
+                errors=sig, column="esd column", home="a third column")
         data = pattern_data(p, x, y, sig, axis=axis, source_file=p.name,
                             format="xy",
                             intensity_basis=_stated_basis(comments),
@@ -708,7 +720,8 @@ XY = PatternFormat(
           "is 2θ in degrees unless a comment states the x-axis unit: a flight "
           "time (Mantid's 'The X-axis unit is: Time-of-flight') reads it in "
           "microseconds, and any other stated unit is named and refused",
-    sigma="the third column when present, else the Poisson "
+    sigma="the third column when present; on a flight time stated as a count "
+          "per µs without one, the Poisson σ of y·W; else the Poisson "
           "fallback; a FullProf XYDATA heading's INTER fac_y multiplies y and "
           "σ alike",
     options=("axis", "nonpositive_sigma"),

@@ -980,6 +980,8 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
                        path: str | Path,
                        diagnostics: list[Diagnostic] | None = None,
                        every: Any = None, errors: Any = None,
+                       column: str = "errors dataset",
+                       home: str = "the NXdata group's errors dataset",
                        ) -> np.ndarray | None:
     """σ for a flight-time pattern whose **stated** unit is a count per µs.
 
@@ -1001,6 +1003,8 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
     file spaced them.  The file states no width, so the reader says what it
     derived (``PATTERN_SIGMA_FROM_DENSITY``), and whether the file had no
     errors dataset or one with no positive entry (``errors``, as read).
+    ``column`` and ``home`` are the format's words for where its esds are and
+    where a caller would write them.
     ``None`` for fewer than two points, which :func:`pattern_data` refuses.
     """
     t = np.asarray(tof, dtype=np.float64)
@@ -1017,13 +1021,13 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
                    " On a varying step W is a centred estimate, one-sided at "
                    "the two end channels.")
         if errors is None:
-            had = "has no errors dataset"
+            had = f"has no {column}"
         else:
             e = np.asarray(errors, dtype=np.float64)
             n_zero, n_neg = int((e == 0).sum()), int((e < 0).sum())
             what = " and ".join(([f"{n_zero} zero"] if n_zero else [])
                                 + ([f"{n_neg} negative"] if n_neg else []))
-            had = (f"its errors dataset has no positive entry ({what}), which "
+            had = (f"its {column} has no positive entry ({what}), which "
                    "states no weight, so it was not read")
         diagnostics.append(Diagnostic(
             level="info", code="PATTERN_SIGMA_FROM_DENSITY",
@@ -1038,7 +1042,7 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
             suggestion=("If the channels hold counts and only the unit says per "
                         "µs, set pattern.intensity_basis to 'counts' and "
                         "pattern.sigma to None. If the reduction computed esds, "
-                        "write them to the NXdata group's errors dataset, which "
+                        f"write them to {home}, which "
                         "the reader takes as σ. If the signal was also divided "
                         "by something its unit does not name, or had a "
                         "background subtracted, set pattern.sigma from the raw "

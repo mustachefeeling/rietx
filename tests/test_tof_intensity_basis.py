@@ -335,6 +335,49 @@ def test_an_xye_y_unit_is_read_by_the_shared_unit_reading(unit, basis,
     assert pat.axis == "tof" and pat.intensity_basis == basis
 
 
+@pytest.mark.parametrize("third", [None, 0.0], ids=["two columns", "zero esds"])
+def test_an_xy_density_with_no_esd_column_takes_the_derived_sigma(third,
+                                                                  tmp_path):
+    """A y unit of a count per µs says each channel holds N/W, so with no esd
+    column, or one with no positive entry, σ is √max(y·W, 1)/W, as the NeXus
+    reader derives it, and the reader says so.  The Poisson fallback √y it
+    replaces is √W too large."""
+    rows = [(7000.0 + 4.0 * i, 0.1 + i) for i in range(40)]
+    p = tmp_path / "d.xy"
+    p.write_text("".join(f"{c}\n" for c in HEAD + (
+        "' The Y-axis unit is: counts/us",))
+        + "".join(f"{t} {y}" + ("" if third is None else f" {third}") + "\n"
+                  for t, y in rows), encoding="utf-8")
+    found: list = []
+    pat = rx.read_pattern(str(p), diagnostics=found)
+    y = np.array([r[1] for r in rows])
+    np.testing.assert_allclose(pat.sigma, np.sqrt(np.maximum(y * 4.0, 1.0)) / 4.0,
+                               rtol=1e-12)
+    note, = [d for d in found if d.code == "PATTERN_SIGMA_FROM_DENSITY"]
+    assert "4 µs in every channel" in note.message
+    said = "has no esd column" if third is None else "esd column has no positive entry"
+    assert said in note.message and "NXdata" not in note.suggestion
+
+
+@pytest.mark.parametrize("unit, third, values", [
+    ("counts/us", 0.5, 1.0),             # the file's own esds are σ
+    ("counts/us/uAh", None, 1.0),        # divided by a charge too: no count
+    ("Counts", None, 1.0),               # a count per channel
+    ("counts/us", None, -1.0),           # a negative value is no count
+], ids=["esds", "per charge", "counts", "negative"])
+def test_an_xy_file_with_esds_or_no_count_takes_no_derived_sigma(
+        unit, third, values, tmp_path):
+    p = tmp_path / "n.xy"
+    p.write_text("".join(f"{c}\n" for c in HEAD + (f"' The Y-axis unit is: {unit}",))
+                 + "".join(f"{7000.0 + 4.0 * i} {values * (i + 1)}"
+                           + ("" if third is None else f" {third}") + "\n"
+                           for i in range(40)), encoding="utf-8")
+    found: list = []
+    pat = rx.read_pattern(str(p), diagnostics=found)
+    assert "PATTERN_SIGMA_FROM_DENSITY" not in [d.code for d in found]
+    assert pat.sigma == (None if third is None else [third] * 40)
+
+
 # ------------------------------------------------------- the width itself
 def test_the_channel_width_is_measured_from_the_patterns_own_abscissa():
     """Edges at the midpoints of the neighbours, which is the convention that

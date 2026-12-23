@@ -1,0 +1,1 @@
+- A flight-time `.xy` file whose y unit states a count per µs and which has no usable esd column now takes σ = √max(y·W, 1)/W, the Poisson σ of the count y·W, with `PATTERN_SIGMA_FROM_DENSITY`, where it took √y.

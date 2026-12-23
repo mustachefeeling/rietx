@@ -4671,9 +4671,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "PATTERN_SIGMA_FROM_DENSITY": HelpEntry(
         title="σ derived for a flight-time signal stated per µs",
         description=(
-            "The NeXus/HDF5 signal states its unit as a count over µs and nothing else, "
-            "holds no negative value, and the file gives no esds: no errors dataset, or "
-            "one with no positive entry, as the message says. Such a channel holds the "
+            "The NeXus/HDF5 signal or the .xy y unit states a count over µs and nothing "
+            "else, the values hold no negative one, and the file gives no esds: no errors "
+            "dataset or esd column, or one with no positive entry, as the message says. Such a channel holds the "
             "count N it recorded divided by its own width W, so the counted quantity is "
             "y·W and the reader set σ = √max(y·W, 1)/W, the Poisson σ of that count, "
             "floored at one count as every Poisson σ is. The file states no width, so W "

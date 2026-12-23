@@ -2661,7 +2661,10 @@ ROWS: tuple[Row, ...] = (
                   "read the file with nonpositive_sigma='poisson'; RefinementResult.sigma_rule "
                   "counts what the fit weighted by which rule")),
     Row("PATTERN_SIGMA_FROM_DENSITY", "code", tier=1, ambiguity=1,
-        evidence=("info; the NeXus/HDF5 reader raises it on a flight-time scan whose "
+        evidence=("info; the .xy reader raises it on a flight-time file whose y unit states "
+                  "a count over µs and nothing else, with no positive esd column, no negative "
+                  "value and no INTER multiplier (xy.py read_xy), and the NeXus/HDF5 reader "
+                  "raises it on a flight-time scan whose "
                   "signal states a count over µs and nothing else (intensity_basis "
                   "'density', base.is_count_per_us), holds no negative value, and whose "
                   "NXdata group has no errors dataset, or one with no positive entry, which "
@@ -2680,10 +2683,12 @@ ROWS: tuple[Row, ...] = (
                   "at the two end channels, so sigma by (rho-1)^2/(8 rho) and about "
                   "(rho-1)/4, rho = 1 + dt/t, both pinned in closed form; where the step "
                   "changes inside a bank W is the mean of the two centre spacings beside "
-                  "the channel (5 and 7 us for 4 and 8; no test pins this, and the error "
-                  "grows with the step ratio), which puts sigma "
+                  "the channel (5 and 7 us for 4 and 8; the error grows with the step "
+                  "ratio), which puts sigma "
                   "about 11 % low and 7 % high at the pair of channels where 4 us meets "
-                  "8 us. No threshold. Checked on synthetic files only: no file held "
+                  "8 us (tests/test_reader_hdf5.py::"
+                  "test_a_stated_density_where_the_channel_width_steps_is_off_as_predicted). "
+                  "No threshold. Checked on synthetic files only: no file held "
                   "states a count per us in NXdata. This "
                   "reader refused every flight-time axis before #2328, so no earlier sigma "
                   "is replaced; the Poisson fallback sqrt(y) would be sqrt(W) too large (2.0 "
@@ -2692,7 +2697,9 @@ ROWS: tuple[Row, ...] = (
                   "::test_a_stated_density_on_a_log_binned_bank_is_within_the_gradients_error, "
                   "::test_a_density_with_errors_or_a_stated_count_takes_no_derived_sigma, "
                   "::test_a_density_whose_errors_dataset_has_no_positive_entry_takes_the_derived_sigma, "
-                  "::test_a_row_with_no_intensity_leaves_its_neighbours_widths"),
+                  "::test_a_row_with_no_intensity_leaves_its_neighbours_widths; the .xy "
+                  "route in tests/test_tof_intensity_basis.py::"
+                  "test_an_xy_density_with_no_esd_column_takes_the_derived_sigma"),
         grounds=("Arithmetic on a declared unit: a count per µs times the channel's width "
                  "is the count, and a count's sigma is Poisson (Larson & Von Dreele 2004, "
                  "GSAS manual LAUR 86-748, p. 127, for the normalisation). No refiner "
