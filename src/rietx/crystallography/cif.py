@@ -1001,6 +1001,28 @@ def _legacy_origin(block, settings: tuple[str, ...]) -> str | None:
     return sg.xhm() if sg is not None and sg.xhm() in settings else None
 
 
+#: ICSD's origin letters, written after the symbol (``F d -3 m S``, ``F d -3 m
+#: Z``): S is origin choice 1, Z the origin at -1, choice 2.
+_ICSD_ORIGIN_LETTERS = {"S": "1", "Z": "2"}
+
+
+def _icsd_origin(symbol: str):
+    """The setting an ICSD symbol with an origin letter names, or ``None``.
+
+    ``None`` unless the symbol ends in a separate ``S`` or ``Z`` and what comes
+    before it is a bare symbol the tables hold in two origin choices.
+    """
+    stem, _, letter = symbol.rpartition(" ")
+    choice = _ICSD_ORIGIN_LETTERS.get(letter)
+    if choice is None or ":" in stem:
+        return None
+    sg = gemmi.find_spacegroup_by_name(stem)
+    if sg is None:
+        return None
+    named = gemmi.find_spacegroup_by_name(f"{sg.hm}:{choice}")
+    return named if named is not None and named.xhm() == f"{sg.hm}:{choice}" else None
+
+
 def _unusable_statements(block) -> list[str]:
     """The operator and Hall entries of a block whose setting they do not fix.
 
@@ -1339,7 +1361,8 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
             if isinstance(sg, OperatorGroup):
                 listed = list(sg.xyz)
         else:
-            sg = gemmi.find_spacegroup_by_name(hm.strip("'\""))
+            named = hm.strip("'\"").strip()
+            sg = gemmi.find_spacegroup_by_name(named) or _icsd_origin(named)
             if sg is None:
                 raise ValueError(f"unrecognised space group {hm!r} in {path}")
 

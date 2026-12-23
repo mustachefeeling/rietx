@@ -128,6 +128,30 @@ def test_a_symbol_that_names_its_origin_does_not_warn(tmp_path, origin):
     assert structure.phases[0].space_group == f"F d -3 m:{origin}"
 
 
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("letter, origin", [("S", "1"), ("Z", "2")])
+def test_icsds_origin_letter_is_read_as_the_origin_it_names(
+        tmp_path, family, letter, origin):
+    """ICSD writes the origin after the symbol, S for choice 1 and Z for the
+    origin at -1.  A file carrying only that reads as the same file written
+    with ``:1`` or ``:2``, and assumes nothing."""
+    symbol, _, cell, site = FAMILIES[family]
+    structure, found = _read(tmp_path, _cif(
+        f"_space_group_name_H-M_alt '{symbol} {letter}'\n", cell, site))
+    explicit, _ = _read(tmp_path, _cif(
+        f"_space_group_name_H-M_alt '{symbol}:{origin}'\n", cell, site))
+    assert found == []
+    assert structure.phases[0].space_group == f"{symbol}:{origin}"
+    assert structure == explicit
+
+
+def test_an_origin_letter_on_a_group_with_one_origin_is_still_refused(tmp_path):
+    _, _, cell, site = FAMILIES["diamond, F d -3 m"]
+    with pytest.raises(ValueError, match="unrecognised space group"):
+        _read(tmp_path, _cif("_space_group_name_H-M_alt 'F m -3 m Z'\n",
+                             cell, site))
+
+
 @pytest.mark.parametrize("symbol, cell", [
     # one setting only
     ("F m -3 m", (4.05, 4.05, 4.05, 90, 90, 90)),

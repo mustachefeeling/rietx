@@ -1,0 +1,1 @@
+- A CIF with no operators that names its origin with ICSD's letter (`F d -3 m S`, `F d -3 m Z`) is read in origin choice 1 or 2 instead of being refused as an unrecognised space group.
