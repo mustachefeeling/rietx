@@ -5114,7 +5114,7 @@ def test_the_arm_pair_results_flow_through_the_powder_analysis():
     """
     found = isotropy.candidates("P 6/m m m", (0, 0, 0), THIRD_K)
     counts = found.domain_counts()
-    grey = isotropy._extended_grey_group(found.space_group, found.cell).order
+    grey = len(isotropy._extended_grey_operations(found.space_group, found.cell))
     assert all(within * c.group.order == grey for (within, _), c in zip(counts, found))
     assert all(total == within for within, total in counts)  # the star is the one pair
     result = isotropy.analyse(found, d_min=2.5)
@@ -5148,6 +5148,42 @@ def test_the_domains_at_an_arm_pair_are_counted_over_the_pairs(group, site, k, a
     assert f"one pair (k, -k) of {pairs}; the star of k has {arms} arm(s)" in text
     assert "several arms at once (multi-k) are not enumerated" in text
     assert f"within the arm pair (k, -k); domains: over all {pairs} pair(s)" in text
+
+
+def test_the_grey_arm_pair_group_is_not_capped_by_the_closure_guard():
+    """2m|G_(+-k)| elements, past ``_CLOSURE_LIMIT`` at a long period, and still a group.
+
+    That guard's bound (768 elements) counts a group modulo its own cell, which
+    this list, taken modulo a lattice of index m, is not.
+    """
+    cell = isotropy.magnetic_cell("P 6/m m m", (0, 0, Fraction(1, 100)))
+    grey = isotropy._extended_grey_operations(
+        isotropy._irreps._resolve("P 6/m m m"), cell)
+    assert len(set(grey)) == len(grey) == 2 * 100 * 24 > isotropy._CLOSURE_LIMIT
+    # closed: the product of any two is in the list (a fixed sample of pairs)
+    have = set(grey)
+    rng = np.random.default_rng(2026)
+    for a, b in rng.integers(len(grey), size=(2000, 2)):
+        assert grey[a] * grey[b] in have
+
+
+def test_the_arm_pair_cuts_sit_in_a_gap(monkeypatch):
+    """The rank, eigenvalue and intertwiner cuts decide nothing between 1e-12 and 1e-6.
+
+    Measured over the cases of this section, both kinds, at seed 1419: every
+    value is under 2e-14 or over 0.02.
+    """
+    def listed(case):
+        cs = isotropy.candidates(*case, verify=False)
+        return [(c.irrep_label, c.bns_number, sorted(op.xyz() for op in c.group.all_operations()))
+                for c in cs]
+
+    cases = [("P 6/m", (0.1234, 0.3812, 0.5), THIRD_K), ("P 6/m m m", (0, 0, 0), THIRD_K),
+             ("P 4/m m m", (0.003, 0.01, 0.31), (0, 0, Fraction(1, 3)))]
+    shipped = [listed(case) for case in cases]
+    for cut in (1e-12, 1e-6):
+        monkeypatch.setattr(isotropy, "ISOTROPY_ATOL", cut)
+        assert [listed(case) for case in cases] == shipped
 
 
 def test_a_stated_cell_is_read_as_the_groups_at_an_arm_pair():

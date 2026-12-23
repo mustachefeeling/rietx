@@ -2045,7 +2045,7 @@ class CandidateSet:
         if self.cell.complex_phases:
             # at 2k ∉ L* the arm pair (k, −k) is one unit: its group is the grey
             # extended little group G_{±k}1′, and there are [G : G_{±k}] pairs
-            grey = _extended_grey_group(self.space_group, self.cell).order
+            grey = len(_extended_grey_operations(self.space_group, self.cell))
             arms = _arm_pair_count(self.space_group, self.k)
         else:
             little = self.candidates[0].permutation.little
@@ -2339,6 +2339,11 @@ def candidates(space_group, site_xyz, k, *, kind: str = "magnetic", cell=None,
     order parameter can couple two small irreps (labelled ``S2+S4``), and every
     printed table carries a ``note`` line saying each is the structure at this
     rational k only.  Such a k is refused by name when given as floats.
+    The cost grows with the index m of the child lattice (on P 6/m m m at
+    (0, 0, 1/m): 4 s at m = 10, 64 s at 40), and a long period with a
+    many-fold axis meets
+    :func:`~rietx.crystallography.representation.order_parameter.isotropy_directions`'
+    guard on the number of fixed subspaces (that case at m = 60).
     """
     if kind not in ORDER_PARAMETER_KINDS:
         raise ValueError(f"kind must be one of {ORDER_PARAMETER_KINDS}, got {kind!r}")
@@ -2578,15 +2583,28 @@ def _arm_elements(sg, cell: MagneticCell) -> tuple[list, list[tuple[ArmElement, 
     return operations, out
 
 
-def _extended_grey_group(sg, cell: MagneticCell) -> MagneticGroup:
-    """G_{±k}1′ with every parent translation, as an operator list in the child cell.
+def _extended_grey_operations(sg, cell: MagneticCell) -> tuple[MagneticOperator, ...]:
+    """G_{±k}1′ with every parent translation, as operations in the child cell.
 
     At 2k ∉ L* this, not the grey little group G_k1′, is the group every
     candidate is a subgroup of: it adds the k-reversing operations.  Its cosets
     are the domains within the arm pair (:func:`_domain_operations`).
+
+    The list is the whole group as it is built, one element per coset
+    representative of G_{±k}, coset of L/L_k and time reversal, so it needs no
+    closure: 2·m·|G_{±k}| elements, distinct modulo the child lattice (checked).
+    That number grows with the index m, past what
+    :data:`_CLOSURE_LIMIT` allows a group at 2k ∈ L* (P 6/m m m at
+    (0, 0, 1/100) has 4800), which is why no closure is run over it.
     """
     _, elements = _arm_elements(sg, cell)
-    return MagneticGroup.from_operations(_close_operations([op for _, op in elements]))
+    operations = tuple(dict.fromkeys(op for _, op in elements))
+    if len(operations) != len(elements):
+        raise RuntimeError(
+            f"{len(elements)} elements of the grey arm-pair group at k = "
+            f"{tuple(str(c) for c in cell.k)} give {len(operations)} distinct operations "
+            f"modulo the child lattice; this is a bug, not a tolerance")
+    return operations
 
 
 def _orthonormal_columns(columns: np.ndarray) -> np.ndarray:
@@ -2723,6 +2741,7 @@ def _candidates_at_an_arm_pair(sg, site_xyz, mcell: MagneticCell, kind: str, cel
 
     operations, elements = _arm_elements(sg, mcell)
     keys = tuple(element for element, _ in elements)
+    operator_of = dict(elements)
     one = next(i for i, (_, phase) in enumerate(zip(mcell.translations, mcell.phases))
                if phase == Fraction(1, len(mcell.phases)))
     identity = next(i for i, (rotation, translation) in enumerate(operations)
@@ -2785,8 +2804,10 @@ def _candidates_at_an_arm_pair(sg, site_xyz, mcell: MagneticCell, kind: str, cel
         if dim != r * space.copies:  # pragma: no cover - _split_into_copies asserts it
             raise RuntimeError("the copies do not tile the arm-pair order parameter")
         for direction in isotropy_directions(space):
-            group = MagneticGroup.from_operations(_close_operations(
-                [_arm_operator(element, operations, mcell) for element in direction.stabilizer]))
+            # a stabiliser of the whole grey group is a group already;
+            # from_operations refuses the list if a product is missing
+            group = MagneticGroup.from_operations(
+                [operator_of[element] for element in direction.stabilizer])
             family = np.array([np.tensordot(row, configurations[c], axes=(0, 0))
                                for c in range(space.copies) for row in direction.subspace])
             found = None
@@ -3452,23 +3473,23 @@ def _domain_operations(candidate: MagneticCandidate,
     if candidate.cell.complex_phases:
         # at 2k ∉ L* the candidate sits in G_{±k}1′, not in G_k1′: the domains
         # within the arm pair include the images under the k-reversing operations
-        grey = _extended_grey_group(candidate.space_group, candidate.cell)
+        grey = _extended_grey_operations(candidate.space_group, candidate.cell)
     else:
         grey = _candidate_group(little, candidate.cell,
                                 tuple((i, eps) for i in range(little.order)
-                                      for eps in (1, -1)))
+                                      for eps in (1, -1))).all_operations()
     inside = set(candidate.group.all_operations())
     reps: list[MagneticOperator] = []
     covered: set[MagneticOperator] = set()
-    for op in grey.all_operations():
+    for op in grey:
         if op in covered:
             continue
         reps.append(op)
         covered.update(op * s for s in inside)
-    if len(reps) * len(inside) != grey.order:
+    if len(reps) * len(inside) != len(grey):
         raise RuntimeError(
             f"{candidate.label} has order {len(inside)} inside a grey little group of "
-            f"order {grey.order}, and the cosets do not tile it ({len(reps)} found); "
+            f"order {len(grey)}, and the cosets do not tile it ({len(reps)} found); "
             f"the candidate is not a subgroup of the grey little group")
     return tuple(reps)
 
