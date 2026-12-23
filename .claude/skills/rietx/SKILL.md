@@ -28,16 +28,17 @@ How to drive `rietx` on real data: the order of work, and the checks before you 
 | When | Load |
 |---|---|
 | before any call; § Out CIF and tables | [api](references/api.md) |
-| another program's file (`.EXP`, `.prm`, `.gpx`, `.pcr`, `.inp`) to read | [api-io](references/api-io.md) |
-| a structure figure or a pattern plot | [api-figure](references/api-figure.md) |
-| §5 quoting or comparing a number; Layer 0/1/2 | [numbers](references/numbers.md) |
+| another program's file (`.EXP`, `.prm`, `.gpx`, `.pcr`, `.inp`) | [api-io](references/api-io.md) |
+| a structure or pattern figure | [api-figure](references/api-figure.md) |
+| §7m a `.gr`, `.sq` or `.fq` | [pdf](references/pdf.md), [api](references/api-pdf.md) |
+| §5 quoting a number; Layer 0/1/2 | [numbers](references/numbers.md) |
 | §7b-7f unknown phase: peaks, indexing, extinction | [indexing](references/diagnostics-indexing.md) |
 | §7j a magnetic code, a satellite, a moment | [magnetic](references/magnetic.md), [api-magnetic](references/api-magnetic.md) |
 | §7l neutron data | [neutron](references/neutron.md); TOF: [tof](references/tof.md), [api](references/api-tof.md) |
-| §4/4b how to read the fields a judging rule names | [judging](references/judging.md) |
-| §6 something declined to answer | [abstention](references/abstention.md) |
-| §8 a result that makes no sense | [surprises](references/surprises.md) |
-| §9 a converged fit whose report suggests nothing, or several branches to choose between | [history](references/history.md) |
+| §4/4b the fields a judging rule names | [judging](references/judging.md) |
+| §6 something declined | [abstention](references/abstention.md) |
+| §8 a senseless result | [surprises](references/surprises.md) |
+| §9 a converged fit with no suggestion, or branches | [history](references/history.md) |
 | §9b a ramp or a sweep, or several patterns in one joint fit | [series](references/series.md), [api-series](references/api-series.md) |
 | §9c a screen, a tray of specimens or a pool of fits, before launch | [batch](references/batch.md), [operating](references/batch-operating.md), [api-batch](references/api-batch.md) |
 | §9d a human watching, or with the project open in `rietx gui`, or a finished run on disk | [watching](references/watching.md) |

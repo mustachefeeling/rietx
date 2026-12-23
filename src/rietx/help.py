@@ -4728,15 +4728,37 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "The file holds a reduced total-scattering function: G(r), the pair "
             "distribution function on a real-space axis r in Å, or S(Q) or F(Q) on "
-            "a scattering-vector axis Q in Å⁻¹. Neither axis is 2θ. rietx does not "
-            "read total-scattering data yet (issue #192), so the file is refused "
-            "rather than read as a powder pattern, which would fit a Bragg model to "
+            "a scattering-vector axis Q in Å⁻¹. Neither axis is 2θ. "
+            "`rietx.read_pdf` reads a G(r), an S(Q) or an F(Q) (issue #192), and refuses "
+            "g(r) and I(Q). As a powder pattern each "
+            "is refused, since that would fit a Bragg model to "
             "it and report a plausible Rwp. The file is recognised by its own "
             "column labels (an #L line naming r and G, or Q and S or F), by a "
             "PDFgetX2 or PDFgetX3 header, or, with neither, by a .gr, .sq or .fq "
-            "suffix alone; the message says which. Refine the diffraction pattern "
-            "the reduction started from instead. A 2θ scan that only carries one of "
+            "suffix alone; the message says which. For a Bragg refinement, use the "
+            "diffraction pattern the reduction started from. A 2θ scan that only carries one of "
             "those suffixes opens under any other name."
+        ),
+    ),
+    "PDF_SIGMA_ABSENT": HelpEntry(
+        title="The total-scattering file carries no esds",
+        description=(
+            "The G(r), S(Q) or F(Q) file has no column of esds, or has one that holds "
+            "no positive number. Most reduction programs write none. No esd is "
+            "invented: G(r) is signed and is not a count, so there is no Poisson "
+            "value to fall back on. A fit to such a G(r) weights every point alike, "
+            "and its χ² has no scale, so read R_w and the difference curve instead."
+        ),
+    ),
+    "PDF_SIGMA_BANDED": HelpEntry(
+        title="Part of the total-scattering file has no esds",
+        description=(
+            "The file's esd column is missing, zero or negative over some ranges of "
+            "Q or r, which the message lists. PDFgetX2 and PDFgetN both write S(Q) files like this. "
+            "The column is kept as written and nothing is filled in, so "
+            "use the esds only outside the listed ranges. `SQData.sig_f()` gives "
+            "them with the gaps as NaN, `sigma_gaps()` lists the gaps, and "
+            "`PDFData.sig()` answers `None` while a G(r) has one."
         ),
     ),
     "PATTERN_UNDERSAMPLED": HelpEntry(

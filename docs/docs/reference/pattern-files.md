@@ -71,7 +71,7 @@ The two peak-list refusals and the total-scattering refusal come next, then the 
 |---|---|---|---|
 | Peak list from DIFFRAC-AT or RRUFF | `dif_peaklist` | `.dif` | a table of reflections, recognised by its hkl columns |
 | Peak list from Stoe or PANalytical | `peak_list` | `.pks`, `.udi` | a table of reflections, recognised by the suffix alone because no sample file was available |
-| Total-scattering function, G(r), S(Q) or F(Q), from PDFgetX2, PDFgetX3 or a bare export | `total_scattering` | `.gr`, `.sq`, `.fq` | not a powder pattern: an r or Q axis, recognised by an `#L` line labelling r and G or Q and S/F, or a PDFgetX2 or PDFgetX3 header, whatever the suffix; with neither, by the suffix alone. Refused with [`PATTERN_TOTAL_SCATTERING`](diagnostics-files.md#pattern_total_scattering) until rietx reads total scattering (#192) |
+| Total-scattering function, G(r), S(Q) or F(Q), from PDFgetX2, PDFgetX3 or a bare export | `total_scattering` | `.gr`, `.sq`, `.fq` | not a powder pattern: an r or Q axis, recognised by an `#L` line labelling r and G or Q and S/F, or a PDFgetX2 or PDFgetX3 header, whatever the suffix; with neither, by the suffix alone. Refused with [`PATTERN_TOTAL_SCATTERING`](diagnostics-files.md#pattern_total_scattering); [`read_pdf`](total-scattering.md) reads it |
 | Unrecognised binary `.raw` | `raw_unclaimed` | `.raw` | six vendors write `.raw`, and this file matched none of the readers |
 
 A file misnamed `.dif`, `.pks` or `.udi` that reads as a plain profile still reaches the ASCII reader.

@@ -1340,3 +1340,6 @@ defaulted to ``None``: ``StrainAnalysis.instrument_y_included``, whether the
 widths read include the instrument's Y, and
 ``StrainAnalysis.instrument_y_refined``, whether that Y was refined on this
 pattern.
+
+Also in 0.64 (#192): ``PDFData``, ``SQData`` and ``ReductionRecord``, the types
+``read_pdf`` returns.  New classes only: no existing document gains a key.

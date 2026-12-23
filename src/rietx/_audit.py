@@ -2759,8 +2759,7 @@ ROWS: tuple[Row, ...] = (
                   "PDFgetX3's ([DEFAULT], bare or behind #, with qmaxinst or a PDFgetX3 version); or, with "
                   "neither, on a .gr/.sq/.fq suffix, which the message says matched the name "
                   "only. An abscissa labelled r or Q is not 2θ by definition, so reading it as "
-                  "2θ is wrong arithmetic, and no reader in the build reads G(r), S(Q) or F(Q) "
-                  "(#192 is fenced). An ordinary 2θ .xy, one whose comment mentions G(r), and a "
+                  "2θ is wrong arithmetic; rietx.read_pdf reads the G(r), S(Q) and F(Q) ones (#192). An ordinary 2θ .xy, one whose comment mentions G(r), and a "
                   "Q-axis .chi are not claimed (tests/test_readers.py). The label and header "
                   "halves stand on what the file says; the suffix-only half is a judgement "
                   "about naming habits. Negative control over 27 524 local text-suffixed "
@@ -2774,9 +2773,28 @@ ROWS: tuple[Row, ...] = (
                  "by Yue, 2026-10-31 (PR #1241)."),
         approved="2026-10-31",
         response="error",
-        responds=("nothing to fit: open the diffraction pattern the reduction started from, or "
-                  "rename a 2θ scan that only carries a .gr, .sq or .fq suffix"),
+        responds=("read a G(r), S(Q) or F(Q) with rietx.read_pdf, open the diffraction pattern the reduction "
+                  "started from, or rename a 2θ scan that only carries a .gr, .sq or .fq suffix"),
         scope=("all",)),
+    Row("PDF_SIGMA_ABSENT", "code", tier=1, ambiguity=1,
+        evidence=("info; the file has no column labelled as an esd, or that column holds no "
+                  "positive number. A count of the file's own values, no threshold. G(r) is signed "
+                  "and correlated point to point, so no counting law gives a fallback (Toby & Egami "
+                  "1992 eq 26 propagates from S(Q), which the file does not carry); every refiner "
+                  "shown a file with no esds has none to use. Fires on the G(r) of two "
+                  "X-ray reduction programs and the S(Q) of one, silent where a file has esds"),
+        response="info",
+        responds="read R_w and the difference curve, not χ², on a fit to this file"),
+    Row("PDF_SIGMA_BANDED", "code", tier=1, ambiguity=1,
+        evidence=("info; some of the file's esds are NaN, zero or negative. No threshold: an esd "
+                  "that is not positive is not a weight (CLAUDE.md § Invariants, Weights). The "
+                  "ranges are listed and value is the share of points; nothing is filled in, "
+                  "because the gap is an unmeasured value and not a small one. Info and not "
+                  "PATTERN_SIGMA_NONPOSITIVE's warning because no fit takes these esds yet; the "
+                  "level is open again when one does"),
+        response="info",
+        responds=("use the esds only outside the listed ranges: SQData.sig_f() gives them with "
+                  "the gaps as NaN, sigma_gaps() lists the gaps")),
     Row("PATTERN_UNDERSAMPLED", "code", response="warning",
         responds=("read an intensity- or width-derived number (a fraction, an ADP, a size, "
                   "a strain, an instrument width) as less certain than its esd, and "

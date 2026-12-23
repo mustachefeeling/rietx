@@ -203,6 +203,11 @@ CASES: dict[tuple[str, str], tuple] = {
     ("PlanSpec.preset_name", "mode"): (
         lambda c, v: PlanSpec.from_plan(PLAN_PRESETS["mccusker_default"]()).preset_name(v),
         MODES),
+    # checked before the file is opened, so the path need not exist
+    ("read_pdf", "function"): (lambda c, v: rx.read_pdf("no-such.gr", function=v),
+                               ("G_pdf", "S_fz", "F_reduced")),
+    ("read_pdf", "radiation"): (lambda c, v: rx.read_pdf("no-such.gr", radiation=v),
+                                ("xray", "neutron")),
     ("Refinement.fit", "plan"): (lambda c, v: _fresh().fit(c.data, plan=v), None),
     ("Refinement.use_preset", "preset"): (lambda c, v: _fresh().use_preset(v), None),
     ("Refinement.run_stage", "mode"): (

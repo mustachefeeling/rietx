@@ -277,6 +277,22 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
             ),
         ),
     ),
+    "pdf": (
+        "The total-scattering index",
+        "Load it when the file is a reduced total-scattering function: a "
+        "`.gr`, `.sq` or `.fq`, on an axis of r or Q.",
+        (
+            (
+                "The data",
+                "`rx.read_pdf` reads a G(r) as `rx.PDFData` and an S(Q) or F(Q) "
+                "as `rx.SQData`; `rx.read_pattern` refuses both. A bare "
+                "two-column file needs `function=`, since \"G(r)\" names more "
+                "than one convention. Declare a G(r)'s `qmax=` yourself: the "
+                "header's is kept on `record.header_qmax` and never used.",
+                ("rx.read_pdf", "rx.PDFData", "rx.SQData", "rx.ReductionRecord"),
+            ),
+        ),
+    ),
     "figure": (
         "The figure index",
         "Load it when you want a picture of a structure: a refined model to "

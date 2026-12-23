@@ -13,8 +13,8 @@ files fell to the ASCII catch-all, which read the r or Q column as 2θ in degree
 and raised nothing a reader would act on: a ``.gr`` running 0.01–20 Å came back
 as a scan from 0.01° to 20°, and a ``.sq``'s constant ``d_Q`` column became σ.
 The maintainer reproduced it on issue #192 with a small file carrying a
-``#L r(A) G(r)`` line.  Total scattering is fenced (``ROADMAP`` § v2+, #192), so
-this module reads nothing; it only stops a silent misread.
+``#L r(A) G(r)`` line.  :func:`rietx.read_pdf` (``io/total_scattering.py``) is
+the reader of these files; this entry only stops ``read_pattern`` misreading one.
 
 **The evidence is tiered, as ``peaklist.py`` tiers it** (WP-1407): a refusal
 claims only what its evidence allows, and the message says which tier matched.
@@ -102,10 +102,10 @@ _PDFGETX3_KEY = re.compile(
 
 #: What a caller can do, the same in every message.
 _REMEDY = (
-    "rietx does not read total-scattering data yet (issue #192 tracks it), "
-    "and refining this file as a pattern would fit a Bragg model to a function "
-    "of r or Q while reporting a plausible Rwp. Refine the diffraction pattern "
-    "the reduction started from instead")
+    "Refining this file as a pattern would fit a Bragg model to a function "
+    "of r or Q while reporting a plausible Rwp. rietx.read_pdf reads a G(r), "
+    "an S(Q) or an F(Q) (issue #192); for a Bragg refinement, use the "
+    "diffraction pattern the reduction started from")
 
 
 class TotalScatteringRefused(ValueError):
@@ -206,8 +206,8 @@ TOTAL_SCATTERING = PatternFormat(
            "— the message says which matched"),
     sigma="none — the file is refused before any σ question arises",
     refuses=("a reduced total-scattering function, G(r) on an r axis or S(Q) or "
-             "F(Q) on a Q axis, not a powder pattern; rietx does not read one "
-             "yet (#192)"),
+             "F(Q) on a Q axis, not a powder pattern; rietx.read_pdf reads one "
+             "(#192)"),
     matches=looks_total_scattering,
     read=read_total_scattering,
 )
