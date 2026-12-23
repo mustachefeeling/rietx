@@ -65,7 +65,7 @@ The two peak-list refusals and the total-scattering refusal come next, then the 
 | FIT2D or pyFAI integrated pattern | `chi` | `.chi` | `nonpositive_sigma` | the third column where written, else Poisson |
 | PSI HRPT or DMC counts and σ, FullProf `Ins = 8` | `fullprof_ins8` | `.dat` | `nonpositive_sigma` | the file's σ block |
 | FullProf `Ins = 0` counts, as WinPLOTR's INSTRM_0 | `fullprof_ins0` | `.dat` | none | Poisson, as FullProf weights it; a count of zero or below has no weight and becomes an excluded region |
-| Two- or three-column ASCII | `xy` | `.xy`, `.xye`, `.dat`, `.prn`, `.txt` | `axis`, `nonpositive_sigma` | the third column where present, else Poisson |
+| Two- or three-column ASCII | `xy` | `.xy`, `.xye`, `.dat`, `.prn`, `.txt` | `axis`, `nonpositive_sigma` | the third column where present; on a flight time whose y unit states a count over µs alone, without one, √max(y·W, 1)/W ([`PATTERN_SIGMA_FROM_DENSITY`](diagnostics-files.md#pattern_sigma_from_density)); else Poisson |
 
 | Refused format | `name` | Suffix | Why |
 |---|---|---|---|
