@@ -16044,18 +16044,19 @@ def _strain_flag_diagnostics(model: CompiledModel, values: dict[str, float],
 #: sentence that repeated it, 2026-11-17).  ``None``, a case the records do not
 #: settle (a tied path, or no stage record), keeps the text naming all three.
 _HELD_FLAG_SUGGESTIONS: dict[str | None, str] = {
-    "stage": ("The answer stage held the path (StageResult.held names it), and "
+    "stage": ("The last stage held the path (StageResult.held names it), and "
               "PHASE_UNCONSTRAINED says why. This flag changes nothing in the fit."),
-    "caller": ("Your hold kept the path (Refinement.hold), so the value is yours. "
-               "This flag changes nothing in the fit."),
+    "caller": ("Your hold kept the path (Refinement.hold), so this fit did not set the "
+               "value, which may come from an earlier fit. This flag changes nothing "
+               "in the fit."),
     "plan": ("No stage of the plan left the path free, so the value is the one "
              "handed in. This flag changes nothing in the fit."),
     "earlier": ("An earlier stage refined the path and the plan then fixed it "
                 "(StageResult.freed and StageResult.fixed), so the value is that "
                 "stage's. This flag changes nothing in the fit."),
     None: ("If StageResult.held names the path, PHASE_UNCONSTRAINED says why the "
-           "stage held it; otherwise your hold or the plan kept it, and the value "
-           "is yours. This flag changes nothing in the fit."),
+           "stage held it; otherwise your hold or the plan kept it, and this fit "
+           "did not set the value. This flag changes nothing in the fit."),
 }
 
 

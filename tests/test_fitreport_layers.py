@@ -636,7 +636,7 @@ def test_veto_helper_is_pure_annotation():
 def test_a_zero_suggestion_is_vetoed_beside_a_freed_displacement():
     """#1405's review: a constant position trend maps to the zero, and on a
     Bragg-Brentano fit that frees the displacement, taking it would free the
-    zero beside it, the near-degenerate pair every such plan holds apart."""
+    zero beside it, and the two are near-degenerate."""
     from rietx.strategy.staged import resolve_plan
 
     displacement = "instrument.geometry.sample_displacement"

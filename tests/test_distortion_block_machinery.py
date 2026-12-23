@@ -737,8 +737,8 @@ def test_the_row_reads_the_fits_own_covariance_in_either_unit(gamma_null):
 #: ((0.99813, 0.86841), (0.99112, 0.97867), (0.99660, 0.97284)), no longer restart
 #: or read these numbers: every statement now carries a ``parent_cell``, so the
 #: cell strain joins the fit and the canonical R² moves towards 1.  Of seeds 0-39
-#: the ones that restart are 3, 11, 16, 17, 18, 23, 25, 28 and 39; 16, 17, 18
-#: and 39 are kept.
+#: the ones that restart are 3, 11, 14, 16, 17, 18, 23, 25, 28 and 39 (and 7 in
+#: 4 of 17 Linux runs); 16, 17, 18 and 39 are kept.
 #: seed 16's S7 is not recorded: it reads 0.9835 on macOS arm64, 0.9852 on Linux
 #: x86-64 and 0.9907 on Windows, and moving a start value by 1e-14 moves it
 #: between 0.982 and 0.991 on one machine (an ill-conditioned inverse; #1075).

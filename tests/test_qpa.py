@@ -1203,7 +1203,7 @@ def test_a_strain_the_answer_held_is_reported_held_at_not_refined_to():
     assert "BOUND_HIT" not in flag.suggestion
     assert "StageResult.held" in flag.suggestion
     # the stage hold is named alone (the maintainer's follow-up on #1477)
-    assert flag.suggestion.startswith("The answer stage held the path")
+    assert flag.suggestion.startswith("The last stage held the path")
     assert "your hold" not in flag.suggestion.lower()
     assert flag.value == 10.0
 
