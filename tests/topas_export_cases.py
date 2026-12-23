@@ -152,14 +152,18 @@ def case_child_magnetic():
             coefficients=[P(value=200.0 + 30.0 * np.cos(k / 3.0)) for k in range(14)],
             lambda_smooth=1.0)})
     ref = rx.Refinement(rx.Structure(phases=[child]), inst, history=False)
-    for t, so, sc, off in anti_translation_ties(child):
+    ties = anti_translation_ties(child)
+    for t, so, sc, off in ties:
         ref.tie(t, so, scale=sc, offset=off)
+    followers = {t for t, *_ in ties}
     groups: dict[str, list[int]] = {}
     for j, a in enumerate(child.atoms):
         groups.setdefault(a.label.rsplit("_", 1)[0], []).append(j)
     for js in groups.values():
-        if len(js) > 1:
-            ref.tie_equal([f"phases.0.atoms.{j}.biso" for j in js])
+        # a copy's B already follows its site's
+        own = [p for j in js if (p := f"phases.0.atoms.{j}.biso") not in followers]
+        if len(own) > 1:
+            ref.tie_equal(own)
     rows = {r.path: r for r in ref.parameters()}
     free = ["phases.0.scale", "phases.0.magnetic_lor_strain"] + [
         p for p, r in rows.items()

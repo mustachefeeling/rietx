@@ -1750,8 +1750,10 @@ def _ba2fesbse5_ramp_fits():
         # one Biso per parent site: every child of a parent atom follows the
         # first (``site_map``), as tie_to_parent does; freed one by one, the 28
         # child Biso ran to -8..+24 A^2 on the Fe children alone
+        # A copy already follows its site by the statement's own tie.
         for target, source in biso_ties:
-            r.tie(target, source, scale=1.0)
+            if target not in followers:
+                r.tie(target, source, scale=1.0)
 
     plan = rx.RefinementPlan(stages=[
         rx.Stage(n, list(p)) for n, p in zip(SOLVE_STAGE_NAMES,

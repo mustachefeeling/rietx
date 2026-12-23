@@ -249,15 +249,20 @@ Also refused: moments with no magnetic operator loop, a moment row whose label i
 
 ### A supercell phase refined directly
 
-A phase from `magnetic_supercell` refined directly in one `Refinement` has two free columns for each anti-centring pair.
-Only `solve_magnetic` ties them, so the pair gets no esd and `FLAT_DIRECTION`.
-Tie it first with `rietx.crystallography.magnetic.supercell.anti_translation_ties`:
+A phase from `magnetic_supercell` lists an atom once per copy, and the magnetic group makes the copies one atom.
+Only `solve_magnetic` ties them.
+Refined directly in one `Refinement`, a pair's two moments get no esd and `FLAT_DIRECTION`, and a plan that frees the structure pulls the two atoms apart.
+Tie them first with `rietx.crystallography.magnetic.supercell.anti_translation_ties`:
 
 <!-- api-doc: no-exec — it needs a refinement of the child -->
 ```python
 for target, source, scale, offset in anti_translation_ties(ref.structure.phases[0]):
     ref.tie(target, source, scale=scale, offset=offset)
 ```
+
+Each copy then follows its atom's moment, coordinates, occupancy and displacement parameters.
+Make these ties before any of your own, and leave a copy out of those: a parameter follows one source, and `tie` refuses a second.
+Only copies related by a pure translation of the magnetic group are tied.
 
 ### Magnetic symmetry
 

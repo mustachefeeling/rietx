@@ -37,9 +37,9 @@ series                 ``refine_sequential`` under         a pattern stops namin
 1 esd bar fails about a third of the time for no reason but the seed.
 Measured on this seed (macOS arm64, ``[dev]``): moment 2.9971 ± 0.0045 μ_B
 (0.63 esd), Biso 0.466 ± 0.112, 0.331 ± 0.108, 0.617 ± 0.057 and
-0.586 ± 0.056 Å² against 0.4, 0.4, 0.6 and 0.6 (at most 0.64 esd).  Each
-child copy's Biso refines on its own (issue #1081), so the four are asserted
-one by one.
+0.586 ± 0.056 Å² against 0.4, 0.4, 0.6 and 0.6 (at most 0.64 esd).  A
+copy's Biso follows its site's (WP-2056), so the pairs are equal and all four
+are asserted.
 """
 
 from __future__ import annotations

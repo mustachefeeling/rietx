@@ -730,7 +730,7 @@ def test_the_anti_translation_ties_remove_the_ferromagnetic_mode():
     statement, _cand = _statement(pbcm_parent(), (0.25, 0.125, 0.25), HALF_A,
                                   species="Fe", ion="Fe3+")
     child = statement.phase
-    ties = anti_translation_ties(child)
+    ties = [t for t in anti_translation_ties(child) if ".moment." in t[0]]
     assert len(ties) == 1                        # one Fe orbit, one anti-centring
     (target, source, scale, offset), = ties
     assert target.endswith(".moment.dof0") and source.endswith(".moment.dof0")
@@ -773,7 +773,7 @@ def test_a_higher_dimensional_subspace_ties_through_the_angles_too():
             break
     else:                                        # pragma: no cover - fixture
         pytest.fail("no two-dimensional moment subspace in this candidate set")
-    ties = anti_translation_ties(statement.phase)
+    ties = [t for t in anti_translation_ties(statement.phase) if ".moment." in t[0]]
     assert len(ties) == 2
     scales = {t.rsplit(".", 1)[1]: (s, o) for t, _src, s, o in ties}
     assert scales["dof0"] == (1.0, 0.0)                     # |m| is unchanged

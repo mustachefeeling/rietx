@@ -1568,17 +1568,39 @@ def _trial_refinement(structure, instrument, ties=None, hold=()):
     if hold:
         ref._pin([e.path for e in ref._working_table().entries
                   if any(fnmatch.fnmatchcase(e.path, g) for g in hold)])
-    for target, source, scale, offset in (ties or ()):
-        ref.tie(target, source, scale=scale, offset=offset)
+    if ties:
+        # one move, as ``tie_equal`` makes: ``tie`` rebuilds the table on every
+        # call, 5.0 s against 0.05 s for the 148 ties of a 58-atom child
+        # (WP-2056, macOS arm64), and a solve builds this per class and start
+        ref._declare_ties({target: ([(source, scale)], offset)
+                           for target, source, scale, offset in ties})
     return ref
 
 
 def _class_ties(structure, zero: bool, extra_ties=()):
-    """The ties one class's trial carries: anti-centring at k ≠ 0, then the caller's."""
+    """The ties one class's trial carries: anti-centring at k ≠ 0, then the caller's.
+
+    A row the caller's ties already hold is left to them: ``tie_to_parent``
+    ties a parent atom's child Biso to one another across every coset, which
+    is the anti-centring's Biso tie and more.
+    """
     ties = None if zero else anti_translation_ties(structure.phases[0], 0)
     if extra_ties:
-        ties = list(ties or ()) + list(extra_ties)
+        held = {target for target, *_ in extra_ties}
+        ties = [t for t in ties or () if t[0] not in held] + list(extra_ties)
     return ties
+
+
+def _reference_ties(structure, zero: bool, extra_ties=()) -> tuple:
+    """The ties of one class's nuclear reference: its trial's, less the moments'.
+
+    ΔBIC charges a trial for its moments alone, so the two models must have
+    the same structural columns.  The reference states no magnetic group, but
+    the translation that relates its copies is a symmetry of its structure
+    whether or not a moment is there.
+    """
+    return tuple(t for t in _class_ties(structure, zero, extra_ties) or ()
+                 if ".moment." not in t[0])
 
 
 def _plan_fits_a_moment(structure, instrument, plan, zero: bool,
@@ -2810,11 +2832,12 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     #: child cell happened to be built first
     reference_of: dict[tuple, tuple] = {}
 
-    def reference_for(child_structure, extra_ties=()) -> tuple:
+    def reference_for(child_structure, zero: bool, extra_ties=()) -> tuple:
         child = child_structure.phases[0]
+        ties = _reference_ties(child_structure, zero, extra_ties)
         key = (child.space_group, tuple(round(v, 9)
                                         for v in child.cell.lengths_angles()),
-               len(child.atoms), tuple(extra_ties))
+               len(child.atoms), ties)
         if key not in references:
             bare = Structure(phases=[child.model_copy(update={
                 "atoms": [a.model_copy(update={"moment": None})
@@ -2825,7 +2848,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
             _r, res = _fit(bare, instrument, data,
                            _without_cell(ref_plan) if extra_ties
                            else ref_plan,
-                           list(extra_ties) or None, limits=limits,
+                           list(ties) or None, limits=limits,
                            hold=_CELL_HOLD if extra_ties else ())
             if res.status != "converged":
                 caveats.append(
@@ -2941,7 +2964,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
             try:
                 child_structure, extra = stated(kk, index, candidate)
                 trial_plan = _without_cell(plan) if extra else plan
-                reference_of[(kk, index)] = reference_for(child_structure, extra)
+                reference_of[(kk, index)] = reference_for(child_structure, zero, extra)
                 chi2_ref, p_ref = reference_of[(kk, index)][:2]
                 owners = [label for _j, label, _i in magnetic
                           if any(a.moment is not None
