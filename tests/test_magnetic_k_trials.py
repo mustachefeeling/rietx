@@ -186,6 +186,25 @@ def test_k_trials_1_keeps_the_single_k_behaviour(true_k_and_data, monkeypatch):
 
 # ================================================== the ranking helpers, direct
 
+@pytest.mark.slow
+@pytest.mark.xdist_group("magnetic-k-trials-true-k")
+def test_a_k_with_2k_outside_the_lattice_is_skipped_with_a_sentence(true_k_and_data):
+    """``candidates`` states such a k; ``solve_magnetic`` does not try it, and says so.
+
+    The solve's trial, ranking and child statement were measured only at 2k in
+    the reciprocal lattice.  The candidates exist (the first assertion), so an
+    enumeration that slipped through would give trials here.
+    """
+    third = (0, 0, "1/3")
+    assert len(candidates("P 4/m m m", (0.0, 0.0, 0.0), third)) > 0
+    ref, data, _ = true_k_and_data
+    solution = rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+", k=third)
+    assert solution.verdict == "abstained" and solution.k is None
+    assert not solution.trials
+    assert "k = (0, 0, 1/3): 2k is outside the reciprocal lattice" in solution.reason
+    assert "solve_magnetic does not yet try them" in solution.reason
+
+
 def _trial(index, *, delta_bic, r_mag=0.11, free=1, bns="1.1", supported=True):
     return MagneticTrial(
         class_index=index, representative=f"S{index}(a)",
