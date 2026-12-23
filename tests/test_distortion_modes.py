@@ -708,6 +708,50 @@ def test_an_operation_list_parent_at_an_odd_origin_keeps_its_group_names():
     assert D._group_name(moved.key(), moved.key()) == "R32 (155)"
 
 
+@pytest.mark.parametrize("digits", [8, 7])
+def test_an_origin_typed_in_decimals_reads_as_the_fraction(digits):
+    """(1/3, 2/3, 0) typed as decimals gives the exact origin's groups and ``primary`` flags.
+
+    4H-SiC in a 3×3×1 P 1 cell: at 8 digits the S3 component at (1/3, 1/3, 0), 32
+    modes on 72 atoms, must not lose the operations that make it secondary, and
+    at 7 the irrep subspaces must still count to the fields they span.
+    """
+    parent = rx.Phase(
+        name="4H-SiC", space_group="P 63 m c",
+        cell=rx.Cell(a=P_(value=3.08), b=P_(value=3.08), c=P_(value=10.08),
+                     alpha=P_(value=90.0), beta=P_(value=90.0), gamma=P_(value=120.0)),
+        atoms=[_atom("Si1", "Si", 0, 0, 0), _atom("Si2", "Si", 1 / 3, 2 / 3, 0.25),
+               _atom("C1", "C", 0, 0, 0.1875), _atom("C2", "C", 1 / 3, 2 / 3, 0.4375)])
+    cell = parent.cell.model_copy(update={"a": P_(value=9.24), "b": P_(value=9.24)})
+    child = parent.model_copy(update={"space_group": "P 1", "cell": cell})
+    origin = np.array([1 / 3, 2 / 3, 0.0])
+
+    def answer(p):
+        basis = D.distortion_basis(parent, child, (np.diag([3.0, 3.0, 1.0]), p))
+        return [(c.k, c.irrep, c.n_modes, c.isotropy_group, c.primary) for c in basis.components]
+
+    exact = answer(origin)
+    assert (("1/3", "1/3", "0"), "S3", 32, "P1 (1)", False) in exact
+    assert answer(np.round(origin, digits)) == exact
+
+
+def test_a_left_handed_transform_names_the_parents_own_enantiomorph():
+    """P 62 2 2 seen through P = -1: its subgroups are P 62 and itself, never P 64.
+
+    The child is stated as P 64 in its left-handed axes.  The mirrored copy of
+    the atoms was named P6_4 and P6_422, and neither is a subgroup of P 62 2 2.
+    """
+    parent = rx.Phase(
+        name="quartz", space_group="P 62 2 2",
+        cell=rx.Cell(a=P_(value=5.0), b=P_(value=5.0), c=P_(value=5.46),
+                     alpha=P_(value=90.0), beta=P_(value=90.0), gamma=P_(value=120.0)),
+        atoms=[_atom("Si", "Si", 0.5, 0, 0), _atom("O", "O", 0.208, 0.416, 1 / 6)])
+    child = parent.model_copy(update={"space_group": "P 64"})
+    basis = D.distortion_basis(parent, child, (-np.eye(3), np.zeros(3)))
+    assert [(c.isotropy_group, c.primary) for c in basis.components] == [
+        ("P6_2 (171)", True), ("P6_222 (180)", False)]
+
+
 def test_what_decides_an_isotropy_group_does_not_depend_on_the_site(monkeypatch):
     """‖g·Q − Q‖ is round-off or a number the groups fix, at any distance from a special position.
 

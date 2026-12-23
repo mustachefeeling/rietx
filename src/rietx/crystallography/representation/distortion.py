@@ -199,9 +199,10 @@ class IrrepModes:
     a generic displacement inside this irrep's modes (Table 13's subgroup
     column): the operations of the parent group that leave every one of them
     unchanged, checked one by one, so it is always a subgroup of the *stated*
-    parent group.  Where the parent's atoms have a higher symmetry than that
-    group, the displaced atoms can too.  ``primary`` says whether it is the
-    child's own group, the one all the child's modes leave together.
+    parent group.  A symmetry the parent's atoms have beyond that group is not
+    counted, here or in ``primary``: state the higher group to see it.
+    ``primary`` says whether it is the child's own group, the parent operations
+    that leave all the child's modes unchanged.
     It is primary from the symmetry viewpoint (Perez-Mato, Orobengoa & Aroyo
     2010, *Acta Cryst.* A**66**, 558, § 2), not § 4's energetic sense, which
     this flag cannot decide.  All ``False`` on Pnma means the primaries are
@@ -330,6 +331,19 @@ def _wrap(x: np.ndarray) -> np.ndarray:
 def _is_lattice(delta: np.ndarray, centrings: np.ndarray) -> bool:
     shifted = delta[None, :] - centrings
     return bool(np.any(np.all(np.abs(shifted - np.rint(shifted)) < _POSITION_TOL, axis=1)))
+
+
+def _lattice_vector(delta: np.ndarray, centrings: np.ndarray) -> np.ndarray | None:
+    """The lattice vector ``delta`` stands for within ``_POSITION_TOL``, or ``None``.
+
+    An origin typed as 0.33333333 leaves ``delta`` off its lattice vector by
+    the digits dropped, and a phase 2π·k·delta off by as much: enough, over a
+    hundred atoms, to pass :data:`_RANK_TOL`.  The vector itself has no digits.
+    """
+    whole = np.rint(delta[None, :] - centrings)
+    off = np.abs(delta[None, :] - centrings - whole).max(axis=1)
+    i = int(np.argmin(off))
+    return whole[i] + centrings[i] if off[i] < _POSITION_TOL else None
 
 
 def _centrings(rot: np.ndarray, tran: np.ndarray) -> np.ndarray:
@@ -719,6 +733,9 @@ def _change(moved, modes) -> float:
 def _isotropy_group(modes, operations, translations, child_lattice) -> _subgroups._Group:
     """The parent operations that leave every field of ``modes`` unchanged, as an exact group.
 
+    The isotropy subgroup beside each irrep in Perez-Mato, Orobengoa & Aroyo
+    (2010), *Acta Cryst.* A**66**, 558, Table 13.
+
     ``modes`` holds orthonormal fields as columns, ``(N, 3, m)`` in whitened
     coordinates; ``operations`` one ``(W, w, W whitened, permutation)`` per
     rotation of the parent group G; ``translations`` one ``(t, permutation)``
@@ -902,8 +919,9 @@ def _distortion_basis(parent, child, transform, reference: str, *, metric=None
             where = []
             for n in members:
                 for j, q in enumerate(orbit):
-                    if _is_lattice(ref.parent_frac[n] - q, cen_g):
-                        where.append((n, j, ref.parent_frac[n] - q))
+                    t = _lattice_vector(ref.parent_frac[n] - q, cen_g)
+                    if t is not None:
+                        where.append((n, j, t))
                         break
                 else:
                     raise RuntimeError("a reference atom is not an image of its own orbit")
