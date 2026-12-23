@@ -841,18 +841,13 @@ def _per_site_sum(sets, candidate) -> int:
 
 def _child(parent, candidate, labels, ions):
     """The trial's statement and Refinement as ``solve_magnetic`` states them
-    (``_supercell``, then ``anti_translation_ties`` in the tie register)."""
-    from rietx.crystallography.magnetic.supercell import anti_translation_ties
-
+    (``_supercell``; the table ties the anti-translated copies itself)."""
     statement, _route = _magnetic_module._supercell(
         parent, candidate, species=list(labels), ions=ions, magnitude=2.0,
         nuclear_group="parent")
     structure = rx.Structure(phases=[statement.phase])
     ref = rx.Refinement(structure, neutron())
-    ties = anti_translation_ties(structure.phases[0], 0)
-    for target, source, scale, offset in ties:
-        ref.tie(target, source, scale=scale, offset=offset)
-    return structure, ref, ties
+    return structure, ref
 
 
 @pytest.mark.parametrize("parent, site, k, bns, ion, k_charged", [
@@ -861,8 +856,8 @@ def _child(parent, candidate, labels, ions):
 ], ids=["P4/mmm-124.360", "P4_2/mnm-2.7"])
 def test_a_tied_moment_whose_source_a_stage_frees_is_not_caller_fixed(
         parent, site, k, bns, ion, k_charged):
-    """At k ≠ 0 a trial ties each anti-translated moment to its source
-    (``anti_translation_ties``) in the Refinement's own tie register.  A plan
+    """At k ≠ 0 the parameter table ties each anti-translated moment to its
+    source.  A plan
     that frees exactly the model's free moment rows, the sources, states the
     model the package plan states, so it is charged the same and lists no row
     as caller-fixed.  The never-freed rows were read off a fresh
@@ -879,8 +874,7 @@ def test_a_tied_moment_whose_source_a_stage_frees_is_not_caller_fixed(
     sets = [(label, analyse(candidates(parent().space_group, site, k).verified_only(),
                             d_min=_magnetic_module.SOLVE_D_MIN))]
     candidate = next(c for c in sets[0][1].candidates if c.bns_number == bns)
-    structure, ref, ties = _child(parent(), candidate, [label], {label: ion})
-    assert ties, "no anti-translation tie: the case no longer reaches the register"
+    structure, ref = _child(parent(), candidate, [label], {label: ion})
     rows = [e for e in ref.parameters()
             if ".moment.dof" in e.path and not e.locked]
     sources = sorted(e.path for e in rows if e.tie is None)
@@ -930,7 +924,7 @@ def test_the_dbic_charges_the_joint_rank_where_the_sites_overlap():
     for _members, rep, _site in _magnetic_module._merge_classes(sets):
         if rep.bns_number != "12.64":
             continue
-        structure, ref, _ties = _child(_pbam(), rep, ions, ions)
+        structure, ref = _child(_pbam(), rep, ions, ions)
         count = _magnetic_module._free_row_rank(
             structure, neutron(), FLAT, ref, _plan(PACKAGE_MOMENTS))
         found[rep.irrep_label] = (count.k, _per_site_sum(sets, rep))

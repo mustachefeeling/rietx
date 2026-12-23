@@ -713,29 +713,36 @@ def test_the_statement_compiles_on_a_neutron_scan_and_the_superlattice_is_all_ma
 
 
 # ================================= the anti-centring as a constraint
-def test_the_anti_translation_ties_remove_the_ferromagnetic_mode():
-    """A tie per anti-centring pair, and the fit stays inside its own group.
+def _moment_ties(phase) -> dict[str, tuple]:
+    """Every moment DOF the parameter table takes from another atom's."""
+    import rietx as rx
+    from rietx.schemas.structure import Structure
 
-    Without them the statement carries two independent moment columns per
-    parent site, one combination of which is the ferromagnetic mode the
-    declared group forbids, and nothing else in a fit holds it at zero.  With
-    them the pair is one column and
+    instrument = rx.Instrument.constant_wavelength_neutron(2.0, fwhm_deg=0.3)
+    ref = rx.Refinement(Structure(phases=[phase]), instrument, history=False)
+    return {r.path: r.tie.terms for r in ref.parameters()
+            if ".moment.dof" in r.path and r.tie is not None}
+
+
+def test_the_table_removes_the_ferromagnetic_mode():
+    """One moment column per anti-centring pair, and the fit stays in its group.
+
+    Two independent columns per parent site would carry the ferromagnetic mode
+    the declared group forbids, and nothing else in a fit holds it at zero.
+    The table ties the pair with nothing declared, and
     ``anti_translation_residual`` stays at zero through a refinement.
     """
     import rietx as rx
-    from rietx.crystallography.magnetic.supercell import anti_translation_ties
     from rietx.schemas.instrument import BackgroundChebyshev
     from rietx.schemas.structure import Structure
 
     statement, _cand = _statement(pbcm_parent(), (0.25, 0.125, 0.25), HALF_A,
                                   species="Fe", ion="Fe3+")
     child = statement.phase
-    ties = [t for t in anti_translation_ties(child) if ".moment." in t[0]]
-    assert len(ties) == 1                        # one Fe orbit, one anti-centring
-    (target, source, scale, offset), = ties
+    (target, terms), = _moment_ties(child).items()  # one Fe orbit, one anti-centring
+    (source, scale), = terms
     assert target.endswith(".moment.dof0") and source.endswith(".moment.dof0")
-    assert target != source
-    assert (scale, offset) == (-1.0, 0.0)        # a line: μ is signed
+    assert target != source and scale == 1.0         # the frame carries the sign
 
     instrument = rx.Instrument.constant_wavelength_neutron(2.0, fwhm_deg=0.3)
     instrument.background = BackgroundChebyshev(
@@ -744,7 +751,6 @@ def test_the_anti_translation_ties_remove_the_ferromagnetic_mode():
     y = np.ones_like(x)
     pattern = rx.PatternData(two_theta=x.tolist(), intensity=y.tolist())
     ref = rx.Refinement(Structure(phases=[child]), instrument)
-    ref.tie(target, source, scale=scale, offset=offset)
     ref.fit(pattern, plan=rx.RefinementPlan(stages=[
         rx.Stage("moment", ["phases.*.atoms.*.moment.dof*",
                             "instrument.background.c*"])]))
@@ -753,15 +759,13 @@ def test_the_anti_translation_ties_remove_the_ferromagnetic_mode():
 
 
 def test_a_higher_dimensional_subspace_ties_through_the_angles_too():
-    """m′ = −m is affine in (μ, φ) because an anti-centring acts as −I.
+    """m′ = −m on a two-dimensional subspace, modulus and angle both tied.
 
-    Not a rotation: {1 | t, −1} carries ε·det(I)·I = −**I**, and the antipode
-    of a direction inside a plane is φ + π — an affine map of the DOFs, and the
-    only reason the constraint can be spelled as ties at all.  A
-    rotation-related pair is deliberately *not* emitted: those atoms are one
-    nuclear orbit and WP-1327's ``mom_mat`` already carries them exactly.
+    The copy's frame is its source's times ε·det(I)·I = −**I**, so equal DOFs
+    state the antipode, and no offset of π on the angle is needed to say it.
     """
-    from rietx.crystallography.magnetic.supercell import anti_translation_ties
+    from rietx.crystallography.magnetic.moments import moment_from_dofs
+    from rietx.crystallography.magnetic.site_ties import moment_frames
 
     for index in range(8):
         statement, _cand = _statement(p4mmm_parent(), (0.0, 0.0, 0.0), HALF_C,
@@ -773,23 +777,23 @@ def test_a_higher_dimensional_subspace_ties_through_the_angles_too():
             break
     else:                                        # pragma: no cover - fixture
         pytest.fail("no two-dimensional moment subspace in this candidate set")
-    ties = [t for t in anti_translation_ties(statement.phase) if ".moment." in t[0]]
-    assert len(ties) == 2
-    scales = {t.rsplit(".", 1)[1]: (s, o) for t, _src, s, o in ties}
-    assert scales["dof0"] == (1.0, 0.0)                     # |m| is unchanged
-    assert scales["dof1"] == (1.0, pytest.approx(np.pi))    # φ → φ + π
-    # and applying them really does state the antipode
-    from rietx.crystallography.magnetic.moments import moment_frame, moment_from_dofs
+    ties = _moment_ties(statement.phase)
+    assert {t.rsplit(".", 1)[1] for t in ties} == {"dof0", "dof1"}
+    assert all(scale == 1.0 for ((_source, scale),) in ties.values())
+    # and equal DOFs really do state the antipode
+    source, copy = moment_frames(statement.phase).values()
+    dofs = np.array([1.7, 0.4])
+    assert np.allclose(moment_from_dofs(copy, dofs), -moment_from_dofs(source, dofs),
+                       atol=1e-12)
 
-    cell = statement.phase.cell.lengths_angles()
-    magnetic = [a for a in statement.phase.atoms if a.moment is not None]
-    frames = [moment_frame(statement.group.allowed_moment_basis(
-        (a.x.value, a.y.value, a.z.value)), cell) for a in magnetic]
-    source_dofs = np.array([1.7, 0.4])
-    target_dofs = np.array([1.7 * scales["dof0"][0] + scales["dof0"][1],
-                            0.4 * scales["dof1"][0] + scales["dof1"][1]])
-    assert np.allclose(moment_from_dofs(frames[1], target_dofs),
-                       -moment_from_dofs(frames[0], source_dofs), atol=1e-12)
+
+def test_the_retired_tie_function_leaves_a_script_running():
+    """A script written when these ties were the caller's loops over nothing."""
+    from rietx.crystallography.magnetic.supercell import anti_translation_ties
+
+    statement, _cand = _statement(pbcm_parent(), (0.25, 0.125, 0.25), HALF_A,
+                                  species="Fe", ion="Fe3+")
+    assert anti_translation_ties(statement.phase) == []
 
 
 # ================= the explicit route, for a k ``candidates`` will not take
@@ -1846,8 +1850,8 @@ def test_the_seed_tilt_is_an_angle_in_the_child_metric():
 def test_same_site_wraps_both_arguments():
     """#620 item 3: a stated x = -0.1 is the site at 0.9, not a match for 0.95.
 
-    ``anti_translation_ties`` hands ``_same_site`` a raw coordinate beside an
-    image ``act_on_site`` has wrapped into [0, 1); the difference 1.05 made
+    ``_same_site`` can be handed a raw coordinate beside an image
+    ``act_on_site`` has wrapped into [0, 1); the difference 1.05 made
     ``1 - d`` negative, which passes ``<= tol`` for every pair.
     """
     from rietx.crystallography.magnetic.supercell import _same_site

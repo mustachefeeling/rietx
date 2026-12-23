@@ -111,18 +111,13 @@ def _moment_component_items(phase, ip, ia, atom, refined: RefinedSet,
     A component the site's symmetry forbids has no term and is written held,
     which is what TOPAS needs ("cannot be refined as it has no derivative").
     """
-    from ...crystallography.magnetic.moments import (
-        dofs_from_moment,
-        moment_frame,
-        moment_from_dofs,
-    )
+    from ...crystallography.magnetic.moments import dofs_from_moment, moment_from_dofs
+    from ...crystallography.magnetic.site_ties import moment_frames
 
     cell = phase.cell
     edges = (cell.a.value, cell.b.value, cell.c.value)
-    group = phase.magnetic_symmetry.group()
-    xyz = (atom.x.value, atom.y.value, atom.z.value)
     cell6 = cell.lengths_angles()
-    frame = moment_frame(group.allowed_moment_basis(xyz), cell6)
+    frame = moment_frames(phase, cell=cell6)[ia]
     rot = np.eye(3) if rotation is None else np.asarray(rotation, dtype=float)
     n = len(frame)
     m_now = rot @ np.asarray(atom.moment.values(), dtype=float)

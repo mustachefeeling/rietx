@@ -110,7 +110,6 @@ UNMODELLED = "MAGNETIC_WIDTH_UNMODELLED"
 def _fit(data, plan, count_factor=1.0):
     ref = rx.Refinement(G.start_structure(count_factor=count_factor),
                         G.instrument())
-    G.apply_ties(ref)
     res = ref.fit(data, plan=plan)
     assert anti_translation_residual(ref.structure.phases[0]) == pytest.approx(
         0.0, abs=1e-9)

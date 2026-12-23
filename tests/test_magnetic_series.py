@@ -1587,7 +1587,7 @@ def test_solve_magnetic_on_the_first_pattern_gives_the_model_the_series_refines(
 # model is the one ``solve_magnetic`` selects on the 1.5 K pattern from the
 # nuclear fit alone (class 11.55 S2(a,b); run 2026-10-20, recorded in the PR),
 # built here directly so the test does not repeat that ten-minute search.  The
-# ties are the statement's own (``anti_translation_ties``), the paper's
+# ties are the declared group's own (the parameter table's), the paper's
 # equal-moment tie, and one Biso per parent site.  The starting nuclear model is
 # the published 293 K single-crystal Pnma structure of Wang, Greenfield and
 # Kovnir, J. Solid State Chem. 242, 22 (2016), refined here against the 1.5 K
@@ -1672,10 +1672,7 @@ def ba2fesbse5_ramp():
 
 def _ba2fesbse5_ramp_fits():
     from rietx.crystallography.magnetic.isotropy import candidates
-    from rietx.crystallography.magnetic.supercell import (
-        anti_translation_ties,
-        magnetic_supercell,
-    )
+    from rietx.crystallography.magnetic.supercell import magnetic_supercell
     from rietx.strategy.magnetic import (
         SOLVE_SEED_MU_B,
         SOLVE_STAGE_NAMES,
@@ -1737,11 +1734,8 @@ def _ba2fesbse5_ramp_fits():
             first_child[parent_atom] = j
 
     def constrain(_i, r):
-        # the statement's own ties, then the paper's equal-moment tie
-        ties = anti_translation_ties(r.structure.phases[0], 0)
-        for target, source, scale, offset in ties:
-            r.tie(target, source, scale=scale, offset=offset)
-        followers = {t for t, *_ in ties}
+        # the paper's equal-moment tie, beside the ones the group requires
+        followers = {row.path for row in r.parameters() if row.tie is not None}
         free = [j for j in moment_atoms
                 if f"phases.0.atoms.{j}.moment.dof0" not in followers]
         for j in free[1:]:
@@ -1750,7 +1744,7 @@ def _ba2fesbse5_ramp_fits():
         # one Biso per parent site: every child of a parent atom follows the
         # first (``site_map``), as tie_to_parent does; freed one by one, the 28
         # child Biso ran to -8..+24 A^2 on the Fe children alone
-        # A copy already follows its site by the statement's own tie.
+        # (a copy already follows its atom)
         for target, source in biso_ties:
             if target not in followers:
                 r.tie(target, source, scale=1.0)

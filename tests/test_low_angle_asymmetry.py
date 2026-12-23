@@ -69,7 +69,6 @@ def _fit(data, limits=None, aperture=0.0, free_apertures=None):
     ins = G.instrument()
     ins.geometry.axial_sl.value = ins.geometry.axial_hl.value = aperture
     ref = rx.Refinement(G.start_structure(), ins)
-    G.apply_ties(ref)
     first = PLAN_PRESETS["magnetic_width"]().stages[0]
     stages = [first]
     if free_apertures is not None:
@@ -92,7 +91,6 @@ def _fit_zero_moments(data, mode):
             for ax in ("crystalaxis_x", "crystalaxis_y", "crystalaxis_z"):
                 getattr(atom.moment, ax).value = 0.0
     ref = rx.Refinement(st, G.instrument())
-    G.apply_ties(ref)
     res = ref.fit(data, mode=mode, plan=rx.RefinementPlan(stages=[rx.Stage(
         mode, ["instrument.background.c*", "instrument.profile.u",
                "instrument.profile.w"])]))

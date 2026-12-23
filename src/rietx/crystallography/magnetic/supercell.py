@@ -56,45 +56,19 @@ child lattice has index 2 and one anti-translation.  A k of higher denominator
 needs a larger child cell and is not handled here; an incommensurate k has no
 child cell at all.
 
-**The anti-centring has to be tied, not only seeded.**  The two cosets of one
-parent site are independent *sites* of the child, so their moment DOFs are
-independent columns of the fit — and one combination of those columns is the
+**The anti-centring is a constraint, not only a seed.**  The two cosets of one
+parent site are listed as independent *sites* of the child, so nothing in the
+list says they are one atom, and one combination of their moments is the
 **ferromagnetic** mode the declared group forbids.  Seeding the pair
 antiparallel (which :func:`magnetic_supercell` does, by propagating one seed
-over the group's own orbit) states the candidate correctly but does not keep a
-refinement inside it: nothing in the fit stops the pair drifting off
-antiparallel.  :func:`anti_translation_ties` is therefore part of the statement,
-not an option: it returns the affine ties for
-:meth:`rietx.Refinement.tie` that spend that freedom the way the symmetry
-already spends it.  They *are* affine, and the reason is structural — an
-(anti)centring's axial action is ±**I** rather than a rotation, which is
-exactly the case modulus-and-angles carries linearly.
-:func:`anti_translation_residual` is the check that they were applied, and the
-number to quote beside any moment refined from a supercell statement.
-
-**The structure is tied with it.**  Time reversal acts on no position, so the
-nuclear structure has the bare translation {1 | t} whatever ε is, and the
-copies' coordinates, occupancies and displacement parameters are one atom's.
-Freed one by one they part: with the moments alone tied, the
-``magnetic_structural`` preset on a synthetic k = (0, 0, ½) child left an O
-pair up to 0.005 Å from the translation and an Mn pair 0.29 Å² apart in Biso,
-over four noise draws (WP-2056, macOS arm64).
-
-This is **not** a change to moment cardinality: it does not let one nuclear
-orbit carry two independent moments, it makes two nuclear orbits carry one.
-That is enough for a commensurate k with 2k ∈ L*, where the child's magnetic
-asymmetric unit is the parent's; a larger child cell would need the field.
-
-References
-----------
-* Perez-Mato, J. M., Gallego, S. V., Tasci, E. S., Elcoro, L., de la Flor, G. &
-  Aroyo, M. I. (2015). *Annu. Rev. Mater. Res.* **45**, 217 — magnetic
-  symmetry, the magnetic supercell and MAGNDATA's stored form.
-* Campbell, B. J., Stokes, H. T., Tanner, D. E. & Hatch, D. M. (2006).
-  *J. Appl. Cryst.* **39**, 607 — parent + irrep + direction → structure, the
-  workflow :func:`~.isotropy.candidates` comes from.
-* Hahn, T., ed. (2005). *International Tables for Crystallography, Vol. A* —
-  sect. 5.1 for the (P, p) convention this module's transforms are written in.
+over the group's own orbit) states the candidate; what keeps a refinement
+inside it is the parameter table, which derives from the declared group every
+tie it requires (:mod:`.site_ties`): the moments', and the coordinates',
+occupancies' and displacement parameters', since time reversal acts on none of
+those and the nuclear structure has the bare translation {1 | t}.  A copy freed
+on its own puts nuclear intensity on reflections only a moment can light.
+:func:`anti_translation_residual` measures how far a structure is from the
+group it declares.
 """
 
 from __future__ import annotations
@@ -1163,160 +1137,18 @@ def anti_translation_residual(phase) -> float:
     return worst
 
 
-def _translation_copies(phase, group) -> list[tuple[int, int, object]]:
-    """``(copy, source, op)`` per atom an (anti)centring makes another atom's image.
+def anti_translation_ties(phase, ip: int = 0) -> list[tuple[str, str, float, float]]:
+    """The ties a supercell statement has to be given by hand: none, so ``[]``.
 
-    A copy sits on the image and is of the same **species**: two species
-    sharing one site have both their copies at one position, which position
-    alone would pair either way.  The centerings are a group, so every copy of
-    the first atom of a coset is found from that atom, and a tie per row is one
-    step deep.
-
-    A copy listed at another member of the image's orbit is **not** found: its
-    rows follow the source through that member's rotation, which moment angles
-    do not carry affinely.  :func:`magnetic_supercell` lists some that way
-    (C m c m and C 2/m at k = (½, ½, ½), ``nuclear_group="magnetic"``), and
-    #1081's derivation from the whole group is what reaches them.
+    The parameter table derives what the declared magnetic group requires of
+    the listed atoms at every build (:mod:`.site_ties`, #1081): moments,
+    coordinates, occupancies and displacement parameters, for every operation
+    of the group and not for its translations alone.  This function returned
+    the moments' share as arguments for :meth:`rietx.Refinement.tie` before the
+    table held it, and it stays so that a script looping over the answer runs
+    unchanged.
     """
-    positions = [np.array([a.x.value, a.y.value, a.z.value], dtype=np.float64)
-                 for a in phase.atoms]
-    out: list[tuple[int, int, object]] = []
-    copies: set[int] = set()
-    for j, atom in enumerate(phase.atoms):
-        if j in copies:
-            continue
-        for op in group.centerings:
-            if not op.is_translation:                  # pragma: no cover - schema
-                continue
-            image = op.act_on_site(positions[j])
-            if _same_site(image, positions[j]):
-                continue
-            n = next((n for n, other in enumerate(phase.atoms)
-                      if n != j and n not in copies
-                      and other.species == atom.species
-                      and _same_site(positions[n], image)), None)
-            if n is not None:
-                out.append((n, j, op))
-                copies.add(n)
-    return out
-
-
-def _structure_ties(phase, ip: int) -> list[tuple[str, str, float, float]]:
-    """The structural half of :func:`anti_translation_ties`: every row but the
-    moments'.
-
-    An (anti)centring {1 | t, ε} moves an atom by t whatever ε is, since time
-    reversal acts on no position, occupancy or displacement.  So a copy has
-    its source's occupancy and displacement parameters, and its displacement
-    from where the fit began is its source's too.  The coordinates refine as
-    those displacements (``…dof.k``), so their ties are the identity and t
-    itself never appears.
-
-    An atom a rigid body or a distortion mode places has no ``…dof.k`` of its
-    own, so its coordinates are left to what places it.  A pair with an
-    anisotropic tensor on one atom and none on the other raises
-    ``ValueError``.
-    """
-    from ...params.vector import _mode_moved_atoms
-    from ..symmetry import resolve_group
-    from ..wyckoff import adp_basis, coordinate_basis, stabilizer_rotations
-
-    sg = resolve_group(phase.space_group, phase.symmetry_operations)
-    placed = _mode_moved_atoms(phase) | {
-        j for j, atom in enumerate(phase.atoms)
-        if any(atom.label in body.atoms for body in phase.rigid_bodies)}
-    out: list[tuple[str, str, float, float]] = []
-    for n, j, _op in _translation_copies(phase, phase.magnetic_symmetry.group()):
-        copy, source = phase.atoms[n], phase.atoms[j]
-        if (copy.aniso is None) != (source.aniso is None):
-            raise ValueError(
-                f"atoms {source.label!r} and {copy.label!r} of phase "
-                f"{phase.name!r} are one atom under a translation of the "
-                f"magnetic group, and only "
-                f"{(source if copy.aniso is None else copy).label!r} has an "
-                f"anisotropic displacement tensor. State both with biso or "
-                f"both with aniso")
-        # a translation leaves every rotation of the stabilizer alone, so the
-        # two sites have the same rows and one basis serves both
-        rotations = stabilizer_rotations(
-            sg, np.array([source.x.value, source.y.value, source.z.value]))
-        rows = ["occ"]
-        if not {n, j} & placed:
-            rows += [f"dof.{k}" for k in range(len(coordinate_basis(rotations)))]
-        rows += (["biso"] if source.aniso is None else
-                 [f"adp.{k}" for k in range(len(adp_basis(rotations)))])
-        out.extend((f"phases.{ip}.atoms.{n}.{row}", f"phases.{ip}.atoms.{j}.{row}",
-                    1.0, 0.0) for row in rows)
-    return out
-
-
-def anti_translation_ties(phase, ip: int = 0):
-    """The affine ties that make the anti-centring a *constraint*, not a seed.
-
-    Returns ``[(target_path, source_path, scale, offset)]`` for
-    :meth:`rietx.Refinement.tie` (WP-1070): the moments' ties, then the
-    structure's (:func:`_structure_ties`).  Applying them removes
-    exactly the freedom the magnetic space group already spends.  Without the
-    first a supercell statement carries two independent moment columns per
-    parent site, one of which is a **ferromagnetic** mode the declared group
-    forbids, and the fit will happily spend it.  Without the second a fit that
-    frees coordinates, occupancies or Biso pulls the copies of one atom apart,
-    which puts nuclear intensity on reflections only a moment can light, and
-    :func:`~.scattering.anti_centring_absences` calls those purely magnetic.
-
-    Apply them before any tie of your own: ``Refinement.tie`` refuses a source
-    that already follows something.
-
-    The relation is affine in the DOFs, and it is affine because the operation
-    is a pure translation.  An (anti)centring is {1 | t, ε}, so its axial action
-    is ε·det(I)·I = ±**I** — not a rotation — by the axial-vector law
-    M(R·r + t) = ε·det(R)·R·M(r) of Gallego, Tasci, de la Flor, Perez-Mato &
-    Aroyo (2012), *J. Appl. Cryst.* **45**, 1236 (MAGNEXT), eq. (3), p. 1239;
-    and ±I is exactly the case the modulus-and-angles parameterisation carries
-    linearly:
-
-    ==== ================================================================
-    dim  m′ = −m in DOFs
-    ==== ================================================================
-    1    μ′ = −μ                       (μ is signed for a line)
-    2    μ′ = μ, φ′ = φ + π
-    3    μ′ = μ, θ′ = π − θ, φ′ = φ + π
-    ==== ================================================================
-
-    and ε = +1 gives the identity in every dimension.  A pair related by a
-    *rotational* operation is **not** emitted: those atoms are in one nuclear
-    orbit already and WP-1327 propagates them through ``mom_mat``, so a tie
-    there would be a second, weaker copy of a constraint the forward model
-    already applies exactly.
-
-    Ties are chained no deeper than one step — each image follows the first
-    atom of its (anti)centring coset — because ``Refinement.tie`` refuses a
-    tied source by name, and rightly.
-    """
-    group = phase.magnetic_symmetry.group()
-    out: list[tuple[str, str, float, float]] = []
-    for target, j, op in _translation_copies(phase, group):
-        atom = phase.atoms[j]
-        if atom.moment is None or phase.atoms[target].moment is None:
-            continue
-        n_dof = len(group.allowed_moment_basis(
-            np.array([atom.x.value, atom.y.value, atom.z.value])))
-        base = f"phases.{ip}.atoms.{target}.moment.dof"
-        src = f"phases.{ip}.atoms.{j}.moment.dof"
-        sign = float(op.time_reversal)
-        if n_dof == 1:
-            out.append((f"{base}0", f"{src}0", sign, 0.0))
-        elif sign > 0:
-            out.extend((f"{base}{k}", f"{src}{k}", 1.0, 0.0)
-                       for k in range(n_dof))
-        elif n_dof == 2:
-            out.append((f"{base}0", f"{src}0", 1.0, 0.0))
-            out.append((f"{base}1", f"{src}1", 1.0, float(np.pi)))
-        else:
-            out.append((f"{base}0", f"{src}0", 1.0, 0.0))
-            out.append((f"{base}1", f"{src}1", -1.0, float(np.pi)))
-            out.append((f"{base}2", f"{src}2", 1.0, float(np.pi)))
-    return out + _structure_ties(phase, ip)
+    return []
 
 
 def _refuse_a_contradicting_bns_number(group: MagneticGroup,

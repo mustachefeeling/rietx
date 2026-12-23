@@ -220,7 +220,6 @@ def arms():
 
     def k_half(kind):
         ref = rx.Refinement(G.start_structure(), G.instrument())
-        G.apply_ties(ref)
         return ref.fit(G.pattern(kind), plan=plan)
 
     def k_zero(data, p):

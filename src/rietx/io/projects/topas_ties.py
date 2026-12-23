@@ -405,7 +405,8 @@ def derive_ties(model, phases_in, structure) -> TopasConstraints:
 
 def _moment_ties(structure, moments, symbols, out: TopasConstraints) -> None:
     """Moments stated as one name times a vector: ties on the moment DOFs."""
-    from ...crystallography.magnetic.moments import dofs_from_moment, moment_frame
+    from ...crystallography.magnetic.moments import dofs_from_moment
+    from ...crystallography.magnetic.site_ties import moment_frames
 
     groups: dict[str, list] = {}
     for apath, (base, comps) in moments.items():
@@ -427,12 +428,11 @@ def _moment_ties(structure, moments, symbols, out: TopasConstraints) -> None:
         ip = int(first.split(".")[1])
         phase = structure.phases[ip]
         cell = phase.cell.lengths_angles()
-        group = phase.magnetic_symmetry.group()
+        frames = moment_frames(phase, cell=cell)
 
         def frame_of(apath):
-            atom = phase.atoms[int(apath.split(".")[3])]
-            return atom, moment_frame(group.allowed_moment_basis(
-                (atom.x.value, atom.y.value, atom.z.value)), cell)
+            j = int(apath.split(".")[3])
+            return phase.atoms[j], frames[j]
 
         atom0, f0 = frame_of(first)
         m0 = np.asarray(atom0.moment.values())

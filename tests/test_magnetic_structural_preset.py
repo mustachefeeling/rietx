@@ -50,7 +50,7 @@ import pytest
 
 import rietx as rx
 from rietx.crystallography.magnetic.isotropy import candidates
-from rietx.crystallography.magnetic.supercell import anti_translation_ties, magnetic_supercell
+from rietx.crystallography.magnetic.supercell import magnetic_supercell
 from rietx.schemas.plan import CLOSING_WINDOW_TOL
 from rietx.schemas.structure import Atom, Cell, Parameter, Phase
 from rietx.strategy.staged import PLAN_INFO, PLAN_PRESETS, RefinementPlan
@@ -101,17 +101,9 @@ def _start() -> Phase:
     return phase
 
 
-def _tie(ref: rx.Refinement) -> None:
-    for target, source, scale, offset in anti_translation_ties(
-            ref.structure.phases[0]):
-        ref.tie(target, source, scale=scale, offset=offset)
-
-
 def _fit(data, plan, *, phase=None, hold=()):
     phase = phase or _start()
     ref = rx.Refinement(rx.Structure(phases=[phase]), _instrument())
-    if phase.atoms[0].moment is not None:
-        _tie(ref)
     if hold:
         ref.hold(list(hold))
     return ref, ref.fit(data, plan=plan, telemetry=False)
@@ -252,12 +244,9 @@ def test_a_series_whose_plan_frees_no_moment_names_the_plan_and_writes_no_hold()
     verdict is no evidence of a held moment."""
     patterns = [_simulate(seed) for seed in (1, 2, 3)]
 
-    def tie(_index, ref):
-        _tie(ref)
-
     series = rx.refine_sequential(
         patterns, rx.Structure(phases=[_start()]), _instrument(),
-        plan="mccusker_default", constrain=tie, x=[1.0, 2.0, 3.0])
+        plan="mccusker_default", x=[1.0, 2.0, 3.0])
     assert all(_codes(e) for e in series.entries)
     for site in MODULI:
         assert series.magnetic_trajectory(site).measured == [False] * 3

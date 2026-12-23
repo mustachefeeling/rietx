@@ -85,7 +85,7 @@ from .form_factor import (
     past_table_end,
     resolve_g,
 )
-from .moments import moment_frame, moment_from_dofs
+from .moments import moment_from_dofs
 from .operators import magnetically_allowed
 
 #: p = γ·r₀/2, the magnetic scattering length of one Bohr magneton, in **fm**
@@ -234,6 +234,10 @@ def compile_magnetic_sites(phase, ops) -> MagneticSites | None:
         return None
     group = phase.magnetic_symmetry.group()
     cell = phase.cell.lengths_angles()
+    # imported here: ``site_ties`` reads this module's position tolerance
+    from .site_ties import moment_frames
+
+    site_frames = moment_frames(phase, cell=cell)
     mom_mat: list[np.ndarray | None] = []
     frames: list[np.ndarray | None] = []
     ions: list[str | None] = []
@@ -251,7 +255,7 @@ def compile_magnetic_sites(phase, ops) -> MagneticSites | None:
         rot, tran = ops[j]
         mom_mat.append(_axial_matrices(group, xyz, rot, tran,
                                        phase.name, atom.label))
-        frames.append(moment_frame(group.allowed_moment_basis(xyz), cell))
+        frames.append(site_frames[j])
         ions.append(atom.moment.ion)
         gs.append(resolve_g(atom.moment.ion, atom.moment.g))
         names.append(approximation_name(atom.moment.ion, atom.moment.g))

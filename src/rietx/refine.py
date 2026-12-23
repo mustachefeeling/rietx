@@ -5222,6 +5222,8 @@ class Refinement:
             elif entry.locked:
                 dropped.append(f"{path} (now structurally fixed)")
             elif entry.tie is not None:
+                if _symmetry_states(entry, spec):
+                    continue    # a project saved before the table derived it
                 dropped.append(f"{path} (now tied by symmetry to "
                                f"{', '.join(p for p, _ in entry.tie.terms)})")
             elif missing:
@@ -17237,6 +17239,29 @@ def _pawley_label(pb, model: CompiledModel, structure: Structure, col: int) -> s
     refl = model.phases[ip].reflections
     hkl = "+".join(reflection_label(refl.hklm[k]) for _ip, k in members)
     return f"{structure.phases[ip].name} {hkl}"
+
+
+def _symmetry_states(entry, spec: TieSpec) -> bool:
+    """Whether a user tie says what the declared magnetic group's own tie says.
+
+    The ties of a magnetic supercell's copies were the caller's to declare
+    before the table derived them (#1081), so a saved tree carries them, and
+    one source with the identity is the same statement.  Only a tie of one
+    atom to another is asked: any other row symmetry ties was free when the
+    caller tied it, and that edit is reported.  A moment DOF was written in the
+    copy's own frame, which the table now carries from the source, so there a
+    sign and a half turn are the same statement too.
+    """
+    atom = entry.path.split(".")[:4]
+    terms = entry.tie.terms
+    if ([p for p, _ in spec.terms] != [p for p, _ in terms] or len(terms) != 1
+            or ".atoms." not in entry.path or terms[0][0].split(".")[:4] == atom):
+        return False
+    scale, const = float(spec.terms[0][1]), float(spec.const)
+    if _MOMENT_DOF.match(entry.path):
+        turns = const / math.pi
+        return abs(scale) == 1.0 and abs(turns - round(turns)) < 1e-9
+    return scale == 1.0 and const == 0.0
 
 
 def _tie_refusal_text(path: str, refused: tuple[str, str]) -> str:

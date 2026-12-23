@@ -140,7 +140,6 @@ from ..crystallography.magnetic.moments import tilted_seed, warm_seed
 from ..crystallography.magnetic.supercell import (
     SUPERCELL_NUCLEAR_GROUPS,
     anti_translation_residual,
-    anti_translation_ties,
     magnetic_supercell,
 )
 from ..crystallography.symmetry import resolve_group
@@ -1419,7 +1418,7 @@ def _descend(parent, winner_trial: "MagneticTrial",
                 continue
             child_structure = Structure(phases=[child])
             (_start, ref, result), _n_starts, _minima = _best_start(
-                _starts(child_structure, instrument, data, plan, True,
+                _starts(child_structure, instrument, data, plan,
                        owners, limits))
         except Exception as exc:      # noqa: BLE001 - reported, never swallowed
             audits.append(SubgroupAudit(
@@ -1569,42 +1568,37 @@ def _trial_refinement(structure, instrument, ties=None, hold=()):
         ref._pin([e.path for e in ref._working_table().entries
                   if any(fnmatch.fnmatchcase(e.path, g) for g in hold)])
     if ties:
+        # a row the declared group already ties is left to it: a parent atom's
+        # child atoms are tied to the first of them, which is the source the
+        # group's own tie leads to
+        own = {e.path for e in ref._working_table().entries if e.tie is not None}
         # one move, as ``tie_equal`` makes: ``tie`` rebuilds the table on every
-        # call, 5.0 s against 0.05 s for the 148 ties of a 58-atom child
-        # (WP-2056, macOS arm64), and a solve builds this per class and start
-        ref._declare_ties({target: ([(source, scale)], offset)
-                           for target, source, scale, offset in ties})
+        # call, and a solve builds this per class and start
+        spec = {target: ([(source, scale)], offset)
+                for target, source, scale, offset in ties if target not in own}
+        if spec:
+            ref._declare_ties(spec)
     return ref
 
 
-def _class_ties(structure, zero: bool, extra_ties=()):
-    """The ties one class's trial carries: anti-centring at k ≠ 0, then the caller's.
+def _structure_ties_key(phase) -> tuple:
+    """What the declared group requires of ``phase``'s structure, as a key.
 
-    A row the caller's ties already hold is left to them: ``tie_to_parent``
-    ties a parent atom's child Biso to one another across every coset, which
-    is the anti-centring's Biso tie and more.
+    Empty where it requires nothing the nuclear group does not.  Two classes
+    with one key have the same structural columns, so they share a reference.
     """
-    ties = None if zero else anti_translation_ties(structure.phases[0], 0)
-    if extra_ties:
-        held = {target for target, *_ in extra_ties}
-        ties = [t for t in ties or () if t[0] not in held] + list(extra_ties)
-    return ties
+    from ..crystallography.magnetic.site_ties import magnetic_site_ties
+
+    ties = magnetic_site_ties(phase)
+    if ties is None:
+        return ()
+    return (tuple((n, c.source, tuple(c.rotation.ravel().tolist()))
+                  for n, c in sorted(ties.copies.items())),
+            tuple(tuple(sorted(tuple(r.ravel().tolist()) for r in rotations))
+                  for _j, rotations in sorted(ties.stabilizers.items())))
 
 
-def _reference_ties(structure, zero: bool, extra_ties=()) -> tuple:
-    """The ties of one class's nuclear reference: its trial's, less the moments'.
-
-    ΔBIC charges a trial for its moments alone, so the two models must have
-    the same structural columns.  The reference states no magnetic group, but
-    the translation that relates its copies is a symmetry of its structure
-    whether or not a moment is there.
-    """
-    return tuple(t for t in _class_ties(structure, zero, extra_ties) or ()
-                 if ".moment." not in t[0])
-
-
-def _plan_fits_a_moment(structure, instrument, plan, zero: bool,
-                        extra_ties=()) -> bool:
+def _plan_fits_a_moment(structure, instrument, plan, extra_ties=()) -> bool:
     """Whether ``plan`` leaves any moment row of one class free at its end.
 
     Asked of the parameter table the trial would run on, ties and holds
@@ -1613,7 +1607,7 @@ def _plan_fits_a_moment(structure, instrument, plan, zero: bool,
     moment stage, a moment tied to a row the plan frees.
     """
     ref = _trial_refinement(structure, instrument,
-                            _class_ties(structure, zero, extra_ties),
+                            extra_ties,
                             _CELL_HOLD if extra_ties else ())
     table = ref._table_for(structure)
     table.set_vary(["*"], False)
@@ -1850,7 +1844,7 @@ def _without_cell(plan: RefinementPlan) -> RefinementPlan:
 _CELL_HOLD = ("phases.*.cell.*",)
 
 
-def _starts(child_structure, instrument, data, plan, zero: bool,
+def _starts(child_structure, instrument, data, plan,
             owners: Sequence[str], limits=None, extra_ties=()):
     """Every start for one candidate, converged; the flat one plus one per site.
 
@@ -1872,7 +1866,7 @@ def _starts(child_structure, instrument, data, plan, zero: bool,
 
     A single-site class has one start, because there is nothing to hold out.
     """
-    ties = _class_ties(child_structure, zero, extra_ties)
+    ties = extra_ties
     hold = _CELL_HOLD if extra_ties else ()
     out = [("flat", *_fit(child_structure, instrument, data, plan, ties,
                           limits, hold))]
@@ -1880,8 +1874,7 @@ def _starts(child_structure, instrument, data, plan, zero: bool,
         return out
     for keep in owners:
         reduced = _keep_only(child_structure, owners, keep)
-        cut_ties = _class_ties(reduced, zero, extra_ties)
-        leg, _first = _fit(reduced, instrument, data, plan, cut_ties, limits, hold)
+        leg, _first = _fit(reduced, instrument, data, plan, ties, limits, hold)
         released = _release(leg.fitted_structure, child_structure)
         out.append((f"{keep} only, then released",
                     *_fit(released, instrument, data, plan, ties, limits, hold)))
@@ -2832,23 +2825,26 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     #: child cell happened to be built first
     reference_of: dict[tuple, tuple] = {}
 
-    def reference_for(child_structure, zero: bool, extra_ties=()) -> tuple:
+    def reference_for(child_structure, extra_ties=()) -> tuple:
         child = child_structure.phases[0]
-        ties = _reference_ties(child_structure, zero, extra_ties)
+        # ΔBIC charges a trial for its moments alone, so the reference needs
+        # the trial's structural columns: it keeps the declared group wherever
+        # that group ties or restricts an atom, with no moment on any site
+        required = _structure_ties_key(child)
         key = (child.space_group, tuple(round(v, 9)
                                         for v in child.cell.lengths_angles()),
-               len(child.atoms), ties)
+               len(child.atoms), required, tuple(extra_ties))
         if key not in references:
             bare = Structure(phases=[child.model_copy(update={
                 "atoms": [a.model_copy(update={"moment": None})
                           for a in child.atoms],
-                "magnetic_symmetry": None})])
+                "magnetic_symmetry": child.magnetic_symmetry if required else None})])
             ref_plan = _reference_closing(nuclear_plan, plan, child_structure,
                                           instrument)
             _r, res = _fit(bare, instrument, data,
                            _without_cell(ref_plan) if extra_ties
                            else ref_plan,
-                           list(ties) or None, limits=limits,
+                           list(extra_ties) or None, limits=limits,
                            hold=_CELL_HOLD if extra_ties else ())
             if res.status != "converged":
                 caveats.append(
@@ -2946,7 +2942,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
             try:
                 fits = _plan_fits_a_moment(
                     child_structure, instrument,
-                    _without_cell(plan) if extra else plan, zero, extra)
+                    _without_cell(plan) if extra else plan, extra)
             except Exception:     # noqa: BLE001 - its trial meets it again
                 continue
             fits_moment[(kk, index)] = fits
@@ -2964,14 +2960,14 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
             try:
                 child_structure, extra = stated(kk, index, candidate)
                 trial_plan = _without_cell(plan) if extra else plan
-                reference_of[(kk, index)] = reference_for(child_structure, zero, extra)
+                reference_of[(kk, index)] = reference_for(child_structure, extra)
                 chi2_ref, p_ref = reference_of[(kk, index)][:2]
                 owners = [label for _j, label, _i in magnetic
                           if any(a.moment is not None
                                  and _moment_owner(a.label, [label]) == label
                                  for a in child_structure.phases[0].atoms)]
                 (start, ref, result), n_starts, minima = _best_start(
-                    _starts(child_structure, instrument, data, trial_plan, zero,
+                    _starts(child_structure, instrument, data, trial_plan,
                             owners, limits, extra))
                 moments, n_moment_free, pair_diag = _moment_rows(
                     ref, result, ref.fitted_structure)

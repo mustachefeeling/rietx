@@ -132,8 +132,6 @@ def case_child_magnetic():
     background and FCJ axial divergence, refined as a plan would leave it: the
     moment, the scale, the B and the magnetic width free, the anti-translation
     partners tied and one B per parent site."""
-    from rietx.crystallography.magnetic.supercell import anti_translation_ties
-
     child = pbcm_child()
     child = child.model_copy(update={
         "scale": P(value=5.0e-3, min=0.0, transform="softplus"),
@@ -152,10 +150,7 @@ def case_child_magnetic():
             coefficients=[P(value=200.0 + 30.0 * np.cos(k / 3.0)) for k in range(14)],
             lambda_smooth=1.0)})
     ref = rx.Refinement(rx.Structure(phases=[child]), inst, history=False)
-    ties = anti_translation_ties(child)
-    for t, so, sc, off in ties:
-        ref.tie(t, so, scale=sc, offset=off)
-    followers = {t for t, *_ in ties}
+    followers = {r.path for r in ref.parameters() if r.tie is not None}
     groups: dict[str, list[int]] = {}
     for j, a in enumerate(child.atoms):
         groups.setdefault(a.label.rsplit("_", 1)[0], []).append(j)

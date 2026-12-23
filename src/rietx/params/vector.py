@@ -49,6 +49,12 @@ from ..crystallography.magnetic.moments import (
     moment_from_dofs,
     wrap_angle,
 )
+from ..crystallography.magnetic.site_ties import (
+    amplitude_relations,
+    carried_tensor,
+    magnetic_site_ties,
+    moment_frames,
+)
 from ..crystallography.spherical_harmonics import lowest_order as lowest_texture_order
 from ..crystallography.spherical_harmonics import texture_names
 from ..crystallography.stephens import S_NAMES, isotropic_coefficients, strain_basis
@@ -108,6 +114,12 @@ _SIGMA_MAX = float(np.sqrt(np.finfo(np.float64).max))
 #: Above roundoff and far below anything a fit could see: a frame moved by
 #: 1e-12 moves the moment by 1e-12 of its modulus.
 _MOMENT_REFRAME_TOL = 1e-12
+
+#: How far, in Å², a stored U^ij may sit from the one the declared magnetic
+#: group gives it before the table refuses it: one unit in the fourth decimal,
+#: the last place a tensor is usually printed to, and the size of the group
+#: check's own tolerance on Biso (``scattering.group_symmetry_violations``).
+COPY_U_TOL = 1e-4
 
 #: The exact invariance test of :meth:`ParameterTable._refuse_body_off_its_sites`,
 #: in units of ``symmetry.SITE_TOL``.  For an operation fixing both a body atom
@@ -1580,6 +1592,12 @@ class ParameterTable:
         #: compile build its own, so there is exactly one frame per site per
         #: stage and the table is its authority (issue #598).
         self._moment_frames: dict[str, np.ndarray] = {}
+        #: atom base path → (its source's base path, ε·det(R)·R), for every
+        #: moment the declared magnetic group makes another's image
+        #: (``crystallography.magnetic.site_ties``).  Its frame is the source's
+        #: carried by that matrix, so its DOFs are tied to the source's by the
+        #: identity whatever the operation is.
+        self._moment_copies: dict[str, tuple[str, np.ndarray]] = {}
         #: the nonlinear maps applied after the affine block, in order
         #: (WP-1804, ``params.derived``).  Empty for every table that declares
         #: no rigid body, and every reader below takes the affine path
@@ -1928,6 +1946,9 @@ class ParameterTable:
             reason = _parent_records_disagree(phase.distortion_modes, phase.parent_cell)
             if reason is not None:
                 raise ValueError(f"{base}: {reason}")
+            # what the declared magnetic group requires of the listed atoms
+            # beyond the nuclear one (#1081); ``None`` for every other phase
+            ties = magnetic_site_ties(phase)
             if phase.parent_cell is not None:
                 self._collect_parent_cell(base, sg, phase)
             else:
@@ -1935,7 +1956,8 @@ class ParameterTable:
                 # system alone: a c-unique monoclinic symbol fixes β, not γ,
                 # and an R group on rhombohedral axes ties c←a and α=β=γ rather
                 # than leaving c free (WP-1036, symmetry.CellConstraints).
-                self._collect_cell(f"{base}.cell", sg, phase.cell)
+                self._collect_cell(f"{base}.cell", self._cell_group(sg, ties),
+                                   phase.cell)
             self._add(f"{base}.scale", phase.scale)
             # **A declared extinction is refinable on both arms.**  It was
             # force-fixed on the time-of-flight arm until T-3, because
@@ -2023,7 +2045,9 @@ class ParameterTable:
                              f", {base}.rigid_bodies.{b}.zmatrix.*" if body.zmatrix else "")
                      for b, body in enumerate(phase.rigid_bodies)
                      for label in body.atoms}
-            moved = self._collect_distortion_modes(base, phase)
+            moved = self._collect_distortion_modes(base, phase, ties)
+            placed = {j for j, a in enumerate(phase.atoms) if a.label in owner} | moved
+            frames = moment_frames(phase, ties)
             for j, atom in enumerate(phase.atoms):
                 if atom.label in owner:
                     self._collect_body_atom_coords(f"{base}.atoms.{j}", atom,
@@ -2031,10 +2055,15 @@ class ParameterTable:
                 elif j in moved:
                     self._collect_mode_atom_coords(f"{base}.atoms.{j}", sg, phase, j)
                 else:
-                    self._collect_atom_coords(f"{base}.atoms.{j}", sg, atom)
-                self._add(f"{base}.atoms.{j}.occ", atom.occ)
-                self._collect_atom_adps(f"{base}.atoms.{j}", sg, atom)
-                self._collect_atom_moment(f"{base}.atoms.{j}", phase, atom)
+                    self._collect_atom_coords(f"{base}.atoms.{j}", sg, atom, base, j,
+                                              ties, placed)
+                copy = None if ties is None else ties.copies.get(j)
+                self._add(f"{base}.atoms.{j}.occ", atom.occ, tie=(
+                    None if copy is None else
+                    AffineTie.identity(f"{base}.atoms.{copy.source}.occ")))
+                self._collect_atom_adps(f"{base}.atoms.{j}", sg, atom, phase, j, ties)
+                self._collect_atom_moment(f"{base}.atoms.{j}", phase, atom, j, ties,
+                                          frames.get(j))
             for b, body in enumerate(phase.rigid_bodies):
                 self._collect_body(base, sg, phase, b, body)
             if phase.floating_origin is not None:
@@ -2043,6 +2072,24 @@ class ParameterTable:
         self._add_instrument_row(instrument, "instrument.zero_shift",
                                  instrument.zero_shift)
         self._collect_instrument(instrument)
+
+    @staticmethod
+    def _cell_group(sg, ties):
+        """The group whose setting ties and fixes a phase's cell.
+
+        The nuclear group, unless the declared magnetic group has rotations it
+        has not: the metric has to be invariant under those too, or the next
+        ``Refinement`` refuses the fitted cell.  Where no tabulated setting has
+        the combined point group on these axes the nuclear group's constraints
+        stand, since the table states a cell constraint by setting only.
+        """
+        if ties is None or not ties.lowers_cell:
+            return sg
+        try:
+            cell_constraints(ties.point_group)
+        except ValueError:
+            return sg
+        return ties.point_group
 
     def _collect_cell(self, prefix: str, sg, cell) -> None:
         """Six cell entries under ``prefix``, tied and fixed as ``sg`` says."""
@@ -2270,7 +2317,9 @@ class ParameterTable:
             isotropic_coefficients(phase.cell.lengths_angles(), 1.0), rcond=None)
         self._strain_unit[base] = unit
 
-    def _collect_atom_coords(self, base: str, sg, atom) -> None:
+    def _collect_atom_coords(self, base: str, sg, atom, phase_base: str = "",
+                             j: int = -1, ties=None,
+                             placed: frozenset[int] | set[int] = frozenset()) -> None:
         """Coordinates enter θ through site-symmetry displacement DOFs.
 
         Each site contributes ``…dof.k`` parameters — one per site-symmetry-
@@ -2284,11 +2333,27 @@ class ParameterTable:
         site's DOFs — per-axis intent does not map onto rows such as [1,1,0].
         DOFs are unbounded displacements; bounds declared on x/y/z do not
         constrain them.
+
+        Under a declared magnetic group with more to say than the nuclear one
+        (``ties``, ``crystallography.magnetic.site_ties``) the stabiliser is
+        the combined group's, and an atom that is another's image takes that
+        atom's directions carried by the operation, each DOF tied to its
+        source's.  A site only the magnetic group fixes keeps a ``vary=True``
+        without effect, as a tied row does: the nuclear group alone would have
+        let it move, so the request is no contradiction in the model.
         """
-        xyz = np.array([atom.x.value, atom.y.value, atom.z.value])
-        basis = coordinate_basis(stabilizer_rotations(sg, xyz))
+        copy = None if ties is None else ties.copies.get(j)
+        if copy is not None and placed & {j, copy.source}:
+            copy = None             # its coordinates are the placing body's or mode's
+        if ties is None:
+            xyz = np.array([atom.x.value, atom.y.value, atom.z.value])
+            basis = coordinate_basis(stabilizer_rotations(sg, xyz))
+        elif copy is None:
+            basis = coordinate_basis(ties.stabilizers[j])
+        else:
+            basis = coordinate_basis(ties.stabilizers[copy.source]) @ copy.rotation.T
         want_vary = any(getattr(atom, c).vary is True for c in ("x", "y", "z"))
-        if len(basis) == 0 and want_vary:
+        if len(basis) == 0 and want_vary and ties is None:
             _refuse_fixed_but_free([base])
         dof_paths = [f"{base}.dof.{k}" for k in range(len(basis))]
         for c_idx, c in enumerate(("x", "y", "z")):
@@ -2304,8 +2369,11 @@ class ParameterTable:
             setting = combined_setting(getattr(atom, c).vary
                                        for c_idx, c in enumerate(("x", "y", "z"))
                                        if basis[k][c_idx] != 0)
-            self.entries.append(Entry(path=path, value=0.0, vary=setting is True,
-                                      lo=-np.inf, hi=np.inf))
+            tie = (None if copy is None else
+                   AffineTie.identity(f"{phase_base}.atoms.{copy.source}.dof.{k}"))
+            self.entries.append(Entry(path=path, value=0.0,
+                                      vary=setting is True and tie is None,
+                                      lo=-np.inf, hi=np.inf, tie=tie))
             self._settings[path] = setting
             self._setting_sources[path] = tuple(
                 f"{base}.{c}" for c_idx, c in enumerate(("x", "y", "z"))
@@ -2314,7 +2382,7 @@ class ParameterTable:
                 (f"{base}.{c}", float(basis[k][c_idx]))
                 for c_idx, c in enumerate(("x", "y", "z")) if basis[k][c_idx] != 0)
 
-    def _collect_distortion_modes(self, base: str, phase) -> set[int]:
+    def _collect_distortion_modes(self, base: str, phase, ties=None) -> set[int]:
         """One absolute amplitude per mode of ``Phase.distortion_modes`` (WP-1419).
 
         Each mode contributes ``phases.i.distortion_modes.modes.m.amplitude``
@@ -2324,15 +2392,30 @@ class ParameterTable:
         coordinates :meth:`_collect_mode_atom_coords` then derives from these
         entries.  The amplitudes are unbounded, like the ADP and Stephens DOFs:
         a sign is a domain label, so no box is physical.
+
+        A declared magnetic group can allow fewer modes than the child's
+        nuclear group: an amplitude it forbids is fixed at zero, and one it
+        relates to others follows them
+        (:func:`~rietx.crystallography.magnetic.site_ties.amplitude_relations`).
         """
         modes = phase.distortion_modes
         if modes is None:
             return set()
-        paths = []
-        for m, mode in enumerate(modes.modes):
-            path = f"{base}.distortion_modes.modes.{m}.amplitude"
-            self._add(path, mode.amplitude)
-            paths.append(path)
+        paths = [f"{base}.distortion_modes.modes.{m}.amplitude"
+                 for m in range(len(modes.modes))]
+        followers, forbidden = (({}, frozenset()) if ties is None
+                                else amplitude_relations(phase, ties))
+        for m, (path, mode) in enumerate(zip(paths, modes.modes, strict=True)):
+            if m in forbidden and mode.amplitude.value != 0.0:
+                raise ValueError(
+                    f"{path} = {mode.amplitude.value:g} Å, and the declared "
+                    f"magnetic group forbids that mode ({mode.irrep} "
+                    f"#{mode.index}, {mode.site}): it has to be zero for the "
+                    f"group to be a symmetry of the structure.  Set it to 0, "
+                    f"or state the magnetic group of the distorted structure")
+            self._add(path, mode.amplitude, force_fixed=m in forbidden,
+                      tie=None if m not in followers else AffineTie(terms=tuple(
+                          (paths[i], c) for i, c in sorted(followers[m].items()))))
         strains = () if phase.parent_cell is None else tuple(
             f"{base}.parent_cell.strain.{j}" for j in range(len(phase.parent_cell.strain)))
         self._distortion[base] = (
@@ -3025,7 +3108,8 @@ class ParameterTable:
             out[name] = float(np.abs(d - d0).max())
         return out
 
-    def _collect_atom_adps(self, base: str, sg, atom) -> None:
+    def _collect_atom_adps(self, base: str, sg, atom, phase=None, j: int = -1,
+                           ties=None) -> None:
         """Displacement parameters: ``biso``, or aniso U^ij through DOFs.
 
         An anisotropic site contributes ``…adp.k`` parameters — one per
@@ -3044,9 +3128,25 @@ class ParameterTable:
         constrain them — positive-definiteness is a guard, not a box.
         ``biso`` is still collected (locked when aniso is present) so its
         path exists for globs and write-back either way.
+
+        Under a declared magnetic group with more to say than the nuclear one
+        (``ties``) the patterns are the combined group's, and an image of
+        another atom takes that atom's patterns carried by the operation.
         """
+        copy = None if ties is None else ties.copies.get(j)
+        source = None if copy is None else phase.atoms[copy.source]
+        own = base.rsplit(".", 1)[0]
+        if source is not None and (atom.aniso is None) != (source.aniso is None):
+            raise ValueError(
+                f"atoms {source.label!r} and {atom.label!r} of phase {phase.name!r} "
+                f"are one atom under the declared magnetic group, and only "
+                f"{(source if atom.aniso is None else atom).label!r} has an "
+                f"anisotropic displacement tensor. State both with biso or both "
+                f"with aniso")
         if atom.aniso is None:
-            self._add(f"{base}.biso", atom.biso)
+            self._add(f"{base}.biso", atom.biso, tie=(
+                None if copy is None else
+                AffineTie.identity(f"{own}.{copy.source}.biso")))
             return
         xyz = np.array([atom.x.value, atom.y.value, atom.z.value])
         basis = adp_basis(stabilizer_rotations(sg, xyz))  # (n_free, 6)
@@ -3061,6 +3161,8 @@ class ParameterTable:
                 f"nearest allowed tensor is {nearest.tolist()}, "
                 f"{U_NAMES[worst]} furthest from it by "
                 f"{abs(float(nearest[worst] - u0[worst])):.3g} A^2")
+        if ties is not None:
+            basis, coef = self._magnetic_adps(base, atom, source, copy, j, ties, u0)
         dof_paths = [f"{base}.adp.{k}" for k in range(len(basis))]
         for v, name in enumerate(U_NAMES):
             p: Parameter = getattr(atom.aniso, name)
@@ -3075,16 +3177,50 @@ class ParameterTable:
             setting = combined_setting(getattr(atom.aniso, U_NAMES[v]).vary
                                        for v in range(len(U_NAMES))
                                        if basis[k][v] != 0)
+            tie = (None if copy is None else
+                   AffineTie.identity(f"{own}.{copy.source}.adp.{k}"))
             self.entries.append(Entry(path=path, value=float(coef[k]),
-                                      vary=setting is True,
-                                      lo=-np.inf, hi=np.inf))
+                                      vary=setting is True and tie is None,
+                                      lo=-np.inf, hi=np.inf, tie=tie))
             self._settings[path] = setting
             self._setting_sources[path] = tuple(
                 f"{base}.{U_NAMES[v]}" for v in range(len(U_NAMES))
                 if basis[k][v] != 0)
         self._add(f"{base}.biso", atom.biso, force_fixed=True)
 
-    def _collect_atom_moment(self, base: str, phase, atom) -> None:
+    @staticmethod
+    def _magnetic_adps(base: str, atom, source, copy, j: int, ties,
+                       u0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The U^ij patterns the combined group allows a site, and θ₀ on them.
+
+        Refuses a stored tensor further than :data:`COPY_U_TOL` from the one
+        the declared magnetic group gives it, naming the atom it follows.
+        """
+        lead = j if copy is None else copy.source
+        basis = adp_basis(ties.stabilizers[lead])
+        u = u0 if source is None else np.array(source.aniso.values(), dtype=np.float64)
+        coef, nearest, _ = adp_projection(basis, u)
+        if copy is not None:
+            basis = np.array([carried_tensor(copy.rotation, b) for b in basis]
+                             ).reshape(-1, len(U_NAMES))
+            nearest = carried_tensor(copy.rotation, nearest)
+        off = np.abs(nearest - u0)
+        if float(off.max()) > COPY_U_TOL:
+            worst = int(np.argmax(off))
+            whose = ("the site symmetry of the declared magnetic group"
+                     if source is None else
+                     f"atom {source.label!r}, whose image it is under the declared "
+                     f"magnetic group")
+            raise ValueError(
+                f"{base}: the anisotropic tensor of {atom.label!r}, {u0.tolist()}, "
+                f"does not follow {whose}. That gives "
+                f"{np.round(nearest, 6).tolist()} in (U11, U22, U33, U12, U13, U23), "
+                f"{U_NAMES[worst]} off by {float(off[worst]):.3g} A^2. Correct the "
+                f"tensor, or state the magnetic group the structure has")
+        return basis, coef
+
+    def _collect_atom_moment(self, base: str, phase, atom, j: int, ties,
+                             frame: np.ndarray | None) -> None:
         """A moment enters θ as a modulus and the angles the site leaves free.
 
         The **one** parameterisation in the package that is not affine, and the
@@ -3107,16 +3243,25 @@ class ParameterTable:
         A site whose symmetry allows no moment contributes no DOFs, so a
         ``vary`` request on it is impossible rather than silently dead — the
         schema has already refused the declaration itself.
+
+        A moment the declared group makes another atom's image has that atom's
+        DOFs, each tied by the identity, in that atom's frame carried by the
+        operation (:attr:`_moment_copies`).
         """
         moment = getattr(atom, "moment", None)
         if moment is None:
             return
-        group = phase.magnetic_symmetry.group()
         cell = phase.cell.lengths_angles()
-        xyz = (atom.x.value, atom.y.value, atom.z.value)
-        frame = moment_frame(group.allowed_moment_basis(xyz), cell)
         self._moment_frames[base] = frame
-        seed = dofs_from_moment(frame, cell, moment.values())
+        copy = None if ties is None else ties.copies.get(j)
+        if copy is not None and copy.axial is not None:
+            source = f"{base.rsplit('.', 1)[0]}.{copy.source}"
+            self._moment_copies[base] = (source, np.asarray(copy.axial, dtype=np.float64))
+            of = phase.atoms[copy.source].moment
+            seed = dofs_from_moment(self._moment_frames[source], cell, of.values())
+        else:
+            source = None
+            seed = dofs_from_moment(frame, cell, moment.values())
         # every DOF moves every component (the map is not affine), so each
         # takes the block's combined setting (WP-2341)
         setting = moment.vary
@@ -3129,9 +3274,12 @@ class ParameterTable:
         # a larger one the antipode is an angle away.  |μ| is the magnitude,
         # and the floor that decides support is on |μ|, not a bound.
         for k, value in enumerate(seed):
+            tie = (None if source is None else
+                   AffineTie.identity(f"{source}.moment.dof{k}"))
             self.entries.append(Entry(
                 path=f"{base}.moment.dof{k}", value=float(value),
-                vary=setting is True, lo=-np.inf, hi=np.inf))
+                vary=setting is True and tie is None, lo=-np.inf, hi=np.inf,
+                tie=tie))
             self._settings[f"{base}.moment.dof{k}"] = setting
             self._setting_sources[f"{base}.moment.dof{k}"] = tuple(
                 f"{base}.moment.{name}" for name in MOMENT_COMPONENTS)
@@ -3185,7 +3333,13 @@ class ParameterTable:
         """
         if not self._moment_frames:
             return None
-        sources = {path for e in self.entries if e.tie is not None
+        # a copy under the declared magnetic group has its source's own numbers
+        # in a frame carried with it, so it follows any chart its source moves
+        # to: it neither pins its source nor moves on its own
+        copies = {f"{base}.moment.dof{k}" for base in self._moment_copies
+                  for k in range(len(self._moment_frames[base]))}
+        sources = {path for e in self.entries
+                   if e.tie is not None and e.path not in copies
                    for path, _ in e.tie.terms}
         column = {self.entries[i].path: k for k, i in enumerate(self._free_idx)}
         by_path = {e.path: e for e in self.entries}
@@ -3211,6 +3365,9 @@ class ParameterTable:
                     if e.path in column:
                         signs[column[e.path]] = sign
                     moved = True
+        if moved:
+            for path in copies:
+                by_path[path].value = by_path[by_path[path].tie.terms[0][0]].value
         return signs if moved else None
 
     def _canonicalise_box_sign(self) -> np.ndarray | None:
@@ -3290,16 +3447,11 @@ class ParameterTable:
 
         Returns the atom base paths whose frame was rebuilt.
         """
-        frames: dict[str, np.ndarray] = {}
-        for base in self._moment_frames:
-            _, ip, _, j = base.split(".")
-            phase = structure.phases[int(ip)]
-            atom = phase.atoms[int(j)]
-            xyz = (atom.x.value, atom.y.value, atom.z.value)
-            frames[base] = moment_frame(
-                phase.magnetic_symmetry.group().allowed_moment_basis(xyz),
-                phase.cell.lengths_angles())
-        return self._reseed_moments(frames)
+        phases = {int(base.split(".")[1]) for base in self._moment_frames}
+        frames = {f"phases.{ip}.atoms.{j}": frame for ip in sorted(phases)
+                  for j, frame in moment_frames(structure.phases[ip]).items()}
+        return self._reseed_moments(
+            {base: frames[base] for base in self._moment_frames})
 
     def reframe_moments_at_values(self) -> list[str]:
         """:meth:`reframe_moments` at the cell this table's own values hold.
@@ -3326,6 +3478,11 @@ class ParameterTable:
         values = self.decode(self.x0())
         frames: dict[str, np.ndarray] = {}
         for base, held in self._moment_frames.items():
+            if base in self._moment_copies:
+                source, axial = self._moment_copies[base]
+                if source in frames:        # built first: a source comes first
+                    frames[base] = frames[source] @ axial.T
+                continue
             phase = base.split(".")[1]
             keys = [f"phases.{phase}.cell.{k}"
                     for k in ("a", "b", "c", "alpha", "beta", "gamma")]

@@ -51,10 +51,7 @@ import numpy as np
 
 import rietx as rx
 from rietx.crystallography.magnetic.isotropy import candidates
-from rietx.crystallography.magnetic.supercell import (
-    anti_translation_ties,
-    magnetic_supercell,
-)
+from rietx.crystallography.magnetic.supercell import magnetic_supercell
 from rietx.schemas.common import Parameter
 from rietx.schemas.structure import Atom, Cell, Phase
 
@@ -222,10 +219,3 @@ def start_structure(moment: float = 2.0, *,
                     count_factor: float = 1.0) -> rx.Structure:
     """The fit start: moment seeded off the truth, both widths at their off state."""
     return rx.Structure(phases=[child_phase(moment, scale=SCALE * count_factor)])
-
-
-def apply_ties(ref: rx.Refinement) -> None:
-    """The anti-centring as a constraint, on every Refinement."""
-    for target, source, scale, offset in anti_translation_ties(
-            ref.structure.phases[0]):
-        ref.tie(target, source, scale=scale, offset=offset)
