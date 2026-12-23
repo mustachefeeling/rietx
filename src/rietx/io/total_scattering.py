@@ -356,7 +356,8 @@ def read_pdf(path: str | Path, *, function: CorrelationFunction | None = None,
     the G(r) was transformed between.  They are the caller's to state: the
     header's own are kept as ``record.header_qmin`` and ``header_qmax`` and are
     never used, because a header can name a Q_max past the last point measured.
-    On an S(Q) or F(Q) they are refused, since no transform has been made.
+    On an S(Q) or F(Q) they are refused: :func:`rietx.transform_sq` makes the
+    G(r) from one, and takes them there.
 
     ``PDF_SIGMA_ABSENT`` or ``PDF_SIGMA_BANDED`` is on the result's
     ``diagnostics``, and appended to the ``diagnostics`` list where one is given.
@@ -380,7 +381,7 @@ def read_pdf(path: str | Path, *, function: CorrelationFunction | None = None,
     held = _function(p, labels, writer, function)
     if held != "G_pdf" and (qmin is not None or qmax is not None):
         raise ValueError(f"qmin and qmax belong to a G(r) already made; {p.name} "
-                         f"holds {held!r}")
+                         f"holds {held!r}. rietx.transform_sq makes one from it, between the same two limits")
     if not 0 <= (qmin or 0.0) < (1e308 if qmax is None else qmax) < np.inf:
         raise ValueError(f"qmin={qmin}, qmax={qmax}: need 0 <= qmin < qmax, in Å⁻¹")
     facts = _record(p, text, writer)

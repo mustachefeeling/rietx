@@ -2776,11 +2776,19 @@ ROWS: tuple[Row, ...] = (
         responds=("read a G(r), S(Q) or F(Q) with rietx.read_pdf, open the diffraction pattern the reduction "
                   "started from, or rename a 2θ scan that only carries a .gr, .sq or .fq suffix"),
         scope=("all",)),
+    Row("PDF_QMAX_CLIPPED", "code", tier=1, ambiguity=1,
+        evidence=("info; the Q_max asked for lies more than one step past the last point of the "
+                  "S(Q). A statement about the caller's number and the data, no threshold beyond "
+                  "the grid's own step. The one refiner who would differ wants a slip such as "
+                  "250 for 25 refused; the point used is in value and on the record, so the slip "
+                  "shows"),
+        response="info",
+        responds="quote value, the last point, as the Q_max of this G(r)"),
     Row("PDF_SIGMA_ABSENT", "code", tier=1, ambiguity=1,
         evidence=("info; the file has no column labelled as an esd, or that column holds no "
                   "positive number. A count of the file's own values, no threshold. G(r) is signed "
                   "and correlated point to point, so no counting law gives a fallback (Toby & Egami "
-                  "1992 eq 26 propagates from S(Q), which the file does not carry); every refiner "
+                  "1992 eq 26 propagates from S(Q), and transform_sq does so where S(Q) has them); every refiner "
                   "shown a file with no esds has none to use. Fires on the G(r) of two "
                   "X-ray reduction programs and the S(Q) of one, silent where a file has esds"),
         response="info",
@@ -7074,6 +7082,11 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.model.extinction._XPOL", "constant", tier=1, value=0.079411,
         evidence=("physics: (r_e x 1e4 A/um)^2 with r_e = 2.818 fm is 0.079411; GSAS-II 5.8.4 "
                   "GSASIIstrMath.GetPwdrExt uses the same value (checked)")),
+    Row("rietx.model.pdf_transform.DEFAULT_DR", "constant", tier=2, value=0.01,
+        evidence=("the step a G(r) gets when the caller gives no grid, Angstrom; decides how the "
+                  "curve is sampled and no value at a point. Under pi/Q_max, the Nyquist step "
+                  "(Farrow et al. 2011 Phys. Rev. B 84 134105 eq 3), for every Q_max below 314 per "
+                  "Angstrom; the step PDFgetX2, PDFgetX3 and PDFgetN outputs in hand all use")),
     Row("rietx.model.forward.AXIAL_SIZING_FLOOR", "constant", tier=3, value=0.02,
         evidence=("window and node sizing floor for S/L, H/L freed from zero; fails: sized at 0.02, "
                   "a stage reaching 0.05/0.05 leaves 0.27 of the peak maximum (15 nodes; bar 7.2e-4) "

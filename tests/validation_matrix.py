@@ -3900,6 +3900,11 @@ GAPS: tuple[tuple[str, str], ...] = (
      "declares a Kb line.  What would close it: an unfiltered Cu pattern of a "
      "weighed mixture holding Ni, Co or Fe, whose fractions the composition "
      "checks."),
+    ("Total scattering is not yet validated.",
+     "The S(Q) to G(r) transform (#192) is verified against closed forms, its "
+     "own inverse and the scatter of noisy copies (tests/test_pdf_transform.py), "
+     "all synthetic.  What would close it: an S(Q) and G(r) pair from a "
+     "reduction program, under a licence that lets tests/data hold it."),
     ("The manual background is not yet validated.",
      "Its real-data rows compare it with the measured-blank arm on SRM 640c "
      "(WP-2382), and that arm's level is fitted: the blank's scale (0.84) "

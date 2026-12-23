@@ -39,6 +39,12 @@ CORRELATION_UNITS: dict[str, str] = {
 PDFRadiation = Literal["xray", "neutron"]
 
 
+#: How the sum over S(Q) weights its first and last points, and what multiplies
+#: F(Q) in it (:mod:`rietx.model.pdf_transform`).
+QuadratureRule = Literal["rectangle", "trapezoid"]
+TransformWindow = Literal["none", "lorch"]
+
+
 class ReductionRecord(Base):
     """How a total-scattering function was made, as far as the file says.
 
@@ -47,8 +53,9 @@ class ReductionRecord(Base):
     words: they are recorded and never applied, since a header can disagree
     with the columns under it (a stated Q_max past the last measured point is
     the common case).  ``qmin`` and ``qmax`` are the limits *this* G(r) was
-    transformed between, and the caller declares them.  ``None`` is always "not
-    stated".
+    transformed between: the caller's where :func:`rietx.read_pdf` read it, and
+    the first and last points used where :func:`rietx.transform_sq` made it.
+    ``None`` is always "not stated".
     """
 
     #: the program whose header the file carries.
@@ -75,10 +82,20 @@ class ReductionRecord(Base):
     #: PDFgetX2's correction switches, verbatim name to on or off.
     corrections: dict[str, bool] | None = None
 
-    #: where the esds came from: the file's own column.  ``None`` with none.
-    sigma_source: Literal["file"] | None = None
+    #: where the esds came from: the file's own column, or the S(Q)'s esds
+    #: through the transform.  ``None`` with none.
+    sigma_source: Literal["file", "propagated"] | None = None
     qmin: float | None = None
     qmax: float | None = None
+    #: the rest of a transform rietx made; ``None`` on a file that was read,
+    #: and ``window="none"`` where none was applied.
+    rule: QuadratureRule | None = None
+    window: TransformWindow | None = None
+    #: points of S(Q) used, and their mean spacing in Å⁻¹.
+    n_q: int | None = None
+    dq: float | None = None
+    #: rms over r of what the two rules differ by, relative to rms G.
+    quadrature_endpoint_rms: float | None = None
 
     @property
     def dr_nyquist(self) -> float | None:
@@ -212,3 +229,27 @@ class SQData(Base):
         """The Q ranges with no usable esd; empty when every point has one."""
         s = None if self.sigma is None else np.asarray(self.sigma, dtype=np.float64)
         return _sigma_gaps(self.q_values(), s)
+
+
+class TransformComparison(Base):
+    """A file's G(r) against the transform of the S(Q) it is said to come from.
+
+    ``relative_rms`` is rms(ΔG)/rms(G) at the stated ``qmax`` with no scale, and
+    ``max_deviation`` is max|ΔG|/rms(G).  The ``best_*`` fields are the scale
+    and the Q_max, of every point of the S(Q), that bring the two closest.  No
+    threshold is applied.
+    """
+
+    qmin: float
+    qmax: float
+    header_qmax: float | None = None
+    rule: QuadratureRule
+    window: TransformWindow
+    rmin: float
+    rmax: float
+    relative_rms: float
+    max_deviation: float
+    best_relative_rms: float
+    best_scale: float
+    best_qmax: float
+    diagnostics: list[Diagnostic] = Field(default_factory=list)

@@ -160,6 +160,11 @@ def no_compile(monkeypatch):
             monkeypatch.setattr(module, "compile_model", refuse)
 
 
+def _sq():
+    q = [0.02 * i for i in range(1, 151)]
+    return rx.schemas.pdf.SQData(q=q, values=[1.0 + x for x in q], convention="S_fz")
+
+
 def _fresh():
     return rx.Refinement(*perturbed_models())
 
@@ -208,6 +213,16 @@ CASES: dict[tuple[str, str], tuple] = {
                                ("G_pdf", "S_fz", "F_reduced")),
     ("read_pdf", "radiation"): (lambda c, v: rx.read_pdf("no-such.gr", radiation=v),
                                 ("xray", "neutron")),
+    ("transform_sq", "rule"): (lambda c, v: rx.transform_sq(_sq(), qmax=2.0, rule=v),
+                               ("rectangle", "trapezoid")),
+    ("transform_sq", "window"): (lambda c, v: rx.transform_sq(_sq(), qmax=2.0, window=v),
+                                 ("none", "lorch")),
+    ("compare_transform", "rule"): (
+        lambda c, v: rx.compare_transform(_sq(), rx.transform_sq(_sq(), qmax=2.0), rule=v),
+        ("rectangle", "trapezoid")),
+    ("compare_transform", "window"): (
+        lambda c, v: rx.compare_transform(_sq(), rx.transform_sq(_sq(), qmax=2.0), window=v),
+        ("none", "lorch")),
     ("Refinement.fit", "plan"): (lambda c, v: _fresh().fit(c.data, plan=v), None),
     ("Refinement.use_preset", "preset"): (lambda c, v: _fresh().use_preset(v), None),
     ("Refinement.run_stage", "mode"): (

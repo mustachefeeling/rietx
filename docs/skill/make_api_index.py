@@ -291,6 +291,13 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "header's is kept on `record.header_qmax` and never used.",
                 ("rx.read_pdf", "rx.PDFData", "rx.SQData", "rx.ReductionRecord"),
             ),
+            (
+                "G(r) from S(Q)",
+                "`rx.transform_sq` sums over the S(Q)'s own points up to the "
+                "`qmax=` you choose; `rx.compare_transform` measures how far a "
+                "file's own G(r) is from that sum.",
+                ("rx.transform_sq", "rx.compare_transform", "rx.TransformComparison"),
+            ),
         ),
     ),
     "figure": (

@@ -61,6 +61,7 @@ from .io.recipe import Recipe, RecipeError, read_recipe, write_recipe_tables
 from .io.total_scattering import read_pdf
 from .joint import JointRefinement, refine_joint
 from .model.geometry import geometry_table
+from .model.pdf_transform import compare_transform, transform_sq
 from .optimize.cancel import CancelToken, RefinementCancelled
 from .project import Project, ProjectInUseError
 
@@ -242,6 +243,8 @@ __all__ = [
     "read_gsas_tof_iparm",
     "read_pattern",
     "read_pdf",
+    "transform_sq",
+    "compare_transform",
     "read_pdcif",
     "read_fullprof_pcr",
     "read_gsas_exp",

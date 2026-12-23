@@ -1342,4 +1342,5 @@ widths read include the instrument's Y, and
 pattern.
 
 Also in 0.64 (#192): ``PDFData``, ``SQData`` and ``ReductionRecord``, the types
-``read_pdf`` returns.  New classes only: no existing document gains a key.
+``read_pdf`` and ``transform_sq`` return, and ``TransformComparison``.  New
+classes only: no existing document gains a key.

@@ -4740,6 +4740,15 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "those suffixes opens under any other name."
         ),
     ),
+    "PDF_QMAX_CLIPPED": HelpEntry(
+        title="The Q_max asked for is past the data",
+        description=(
+            "`transform_sq` was asked for a Q_max beyond the last point of the S(Q). The "
+            "transform stops at the last point and nothing is extrapolated, so that "
+            "point is the Q_max to quote and is on `record.qmax`. A header often "
+            "names a round number past the data; take Q_max from the S(Q) itself."
+        ),
+    ),
     "PDF_SIGMA_ABSENT": HelpEntry(
         title="The total-scattering file carries no esds",
         description=(
@@ -4751,14 +4760,16 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         ),
     ),
     "PDF_SIGMA_BANDED": HelpEntry(
-        title="Part of the total-scattering file has no esds",
+        title="Some of the total-scattering data has no esds",
         description=(
-            "The file's esd column is missing, zero or negative over some ranges of "
-            "Q or r, which the message lists. PDFgetX2 and PDFgetN both write S(Q) files like this. "
-            "The column is kept as written and nothing is filled in, so "
-            "use the esds only outside the listed ranges. `SQData.sig_f()` gives "
-            "them with the gaps as NaN, `sigma_gaps()` lists the gaps, and "
-            "`PDFData.sig()` answers `None` while a G(r) has one."
+            "A file's esd column is missing, zero or negative over some ranges of Q or "
+            "r, as in the S(Q) files of PDFgetX2 and PDFgetN, or a transform met such a "
+            "point. The column is kept as written and nothing is filled in, so use the "
+            "esds only outside those ranges. `sigma_gaps()` lists them, `SQData.sig_f()` "
+            "gives the esds with the gaps as NaN, and `PDFData.sig()` answers `None` while a "
+            "G(r) has one. `transform_sq` carries esds to G(r) only where every point "
+            "it uses above Q = 0 has one. A G(r) grid that starts at r = 0 has a gap "
+            "there, since G(0) is 0 whatever S(Q) is; leave that point out."
         ),
     ),
     "PATTERN_UNDERSAMPLED": HelpEntry(
