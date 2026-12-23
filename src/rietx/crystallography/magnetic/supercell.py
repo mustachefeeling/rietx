@@ -1171,6 +1171,12 @@ def _translation_copies(phase, group) -> list[tuple[int, int, object]]:
     alone would pair either way.  The centerings are a group, so every copy of
     the first atom of a coset is found from that atom, and a tie per row is one
     step deep.
+
+    A copy listed at another member of the image's orbit is **not** found: its
+    rows follow the source through that member's rotation, which moment angles
+    do not carry affinely.  :func:`magnetic_supercell` lists some that way
+    (C m c m and C 2/m at k = (½, ½, ½), ``nuclear_group="magnetic"``), and
+    #1081's derivation from the whole group is what reaches them.
     """
     positions = [np.array([a.x.value, a.y.value, a.z.value], dtype=np.float64)
                  for a in phase.atoms]

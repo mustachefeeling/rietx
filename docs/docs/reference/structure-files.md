@@ -262,7 +262,8 @@ for target, source, scale, offset in anti_translation_ties(ref.structure.phases[
 
 Each copy then follows its atom's moment, coordinates, occupancy and displacement parameters.
 Make these ties before any of your own, and leave a copy out of those: a parameter follows one source, and `tie` refuses a second.
-Only copies related by a pure translation of the magnetic group are tied.
+Only copies a pure translation of the magnetic group relates are tied, and only where the list has the copy at the translated position.
+A copy listed at a symmetry-equivalent position instead gets no tie, moment included; a C-centred parent at k = (½, ½, ½) under `nuclear_group="magnetic"` can be built that way.
 
 ### Magnetic symmetry
 
