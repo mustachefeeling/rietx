@@ -1091,10 +1091,11 @@ class DisplaciveStatement:
     already distorted (it starts at its own decomposition and is never
     re-seeded).  ``pairing_margin`` (Å) is how near the pairing of the child's
     atoms came to another choice, as :attr:`ModeDecomposition.pairing_margin`
-    has it.  At about 0 (a tie holds to 1e-6 Å) or below, the coordinates do
-    not say on their own which image of its site an atom moved from; the
-    statement then keeps the move they state, and other starting amplitudes
-    describe the same crystal.
+    has it: at about 0 (a tie holds to 1e-6 Å) an atom is equally near another
+    image of its element, on its own site or another, and below 0 it was paired
+    past a nearer one.  Between tied images of its own site the statement keeps
+    the move the coordinates state, and other starting amplitudes describe the
+    same crystal.
     ``held`` lists every row the caller stated free that the
     statement returns held, each with the paths that now carry it
     (:class:`HeldVary`), and ``diagnostics`` holds one ``CHILD_VARY_RESET``
@@ -1945,7 +1946,9 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
     **A tie in the pairing.**  Where a child atom is equally near two images of
     its site, the move the coordinates state is kept, and ``pairing_margin`` on
     the returned statement is about 0 (to 1e-6 Å) or negative, as
-    :func:`mode_amplitudes` reports it.
+    :func:`mode_amplitudes` reports it.  A margin there does not say which case
+    it is: a tie with another site of the element, or an atom paired past a
+    nearer one that is taken, reads the same.
 
     A mixed-occupancy parent site is refused (two parent atoms on one site,
     ``_reference``), as are atoms that do not pair one to one
