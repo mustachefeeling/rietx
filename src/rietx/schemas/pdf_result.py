@@ -32,8 +32,9 @@ class PDFStatistics(Base):
 
     ``chi2_red`` is ``None`` where the G(r) has no esds, since a χ² without
     them has no scale.  ``esd_basis`` says which of the two ways the parameter
-    esds were computed (:mod:`rietx.pdf_fit`), ``None`` where the data state no
-    cutoff and there are none.  ``n_covariance_points`` and ``covariance_step``
+    esds were computed (:mod:`rietx.pdf_fit`), ``None`` where there are none: the
+    data state no cutoff, or hold no more independent points than there are free
+    parameters.  ``n_covariance_points`` and ``covariance_step``
     (Å) are the points it used and their widest step, and
     ``covariance_step_over_nyquist`` that step over π/Q_max.
 
@@ -78,7 +79,7 @@ class PDFResult(Base):
     ``RefinementResult.parameters`` does, and ``structure`` and ``instrument``
     the refined models.  ``correlation`` is over ``free_paths``, in that order.
     ``weighting``, ``peak_shape`` and ``extension`` are the model's, and
-    ``record`` says what the data were.
+    ``record`` says what the data were.  ``status`` is the last solve's.
     """
 
     status: Literal["converged", "max_iter"]

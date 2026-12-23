@@ -146,7 +146,7 @@ print(fit.statistics.rw, fit.statistics.esd_basis)
 | Argument | Is |
 |---|---|
 | `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused |
-| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Without it, the rows flagged `vary=True` refine in one |
+| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and so is a glob with a name that no parameter has |
 | `rmin`, `rmax` | the distances to fit, in Å |
 | `extension` | how far past `rmax` the crystal is carried before the cut in Q, in Å. It has no default, and is needed where the data state a cutoff: [the table](../theory/pair-distribution.md#the-cutoff-and-the-form-factors) shows what each value leaves out, and 20 left 0.0012 of the curve or less at a `qdamp` of 0.05 Å⁻¹ |
 | `weighting` | `"exact"`, X-ray form factors at every Q, or `"f0"`, their value at Q = 0 |
@@ -154,11 +154,13 @@ print(fit.statistics.rw, fit.statistics.esd_basis)
 
 A `PDFRefinement` does the same in two steps, `rx.PDFRefinement(structure, instrument, extension=20.0).fit(gr)`, and keeps the refined models as `PDFRefinement.structure` and `PDFRefinement.instrument`, for a next fit.
 What it was built with is on `PDFRefinement.weighting`, `PDFRefinement.peak_shape` and `PDFRefinement.extension`.
-`PDFRefinement.fit` also takes `max_nfev`, the evaluations one solve may make, and `max_compiles`, the times the pairs may be listed.
+`PDFRefinement.fit` also takes `max_nfev`, the evaluations one solve may make, and `max_compiles`, the times the pairs may be listed again in one stage.
 
 The atom pairs are listed at the starting values and listed again at the refined ones, until that no longer changes the fit.
 `PDF_PAIRS_UNSETTLED` says when it still did.
-Ties, special positions and anisotropic displacements work as they do for a powder pattern.
+Special positions, the ties that symmetry makes and anisotropic displacements work as they do for a powder pattern.
+There is no way to tie two parameters yourself yet.
+A parameter on its bound keeps an esd, which is the one it would have without the bound.
 A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NONPOSITIVE` says when the fit wanted to go further.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
@@ -173,13 +175,13 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 |---|---|---|
 | `"covariance"` | `sq` is given and every point of it has an esd | the esds of S(Q) are carried through the transform and the fit into the parameters, with all their correlations |
 | `"nyquist"` | the data state a `qmax` | points a little under π/`qmax` apart are counted, and nothing is interpolated |
-| `None` | the data state no `qmax` | there are no esds |
+| `None` | the data state no `qmax`, or hold no more independent points than there are free parameters | there are no esds, and `DATA_SUPPORT_LOW` says which in the second case |
 
 [The theory page](../theory/pair-distribution.md#esds-of-a-fit) has the equations and how well each was found to hold.
 
 | Field | Is |
 |---|---|
-| `PDFResult.status` | `"converged"`, or `"max_iter"` where a solve ran out of evaluations |
+| `PDFResult.status` | `"converged"`, or `"max_iter"` where the last solve ran out of evaluations |
 | `PDFResult.parameters`, `PDFResult.free_paths`, `PDFResult.correlation` | the rows the fit could move with their esds, the free ones, and the correlations between those |
 | `PDFResult.structure`, `PDFResult.instrument` | the refined models |
 | `PDFResult.r`, `PDFResult.g_obs`, `PDFResult.g_calc`, `PDFResult.sigma` | the points fitted |

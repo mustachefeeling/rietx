@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 import rietx as rx
+from rietx import pdf_fit
 from rietx.model.pdf_transform import transform_sq
 from rietx.pdf_fit import _nyquist_points
 from rietx.schemas.common import Parameter
@@ -207,7 +210,7 @@ def test_a_flat_direction_a_bound_and_a_bad_b_are_said():
                            stages=[["phases.0.atoms.*.dof.*"]])
     flat = next(d for d in slides.diagnostics if d.code == "FLAT_DIRECTION")
     assert flat.where == ["phases.0.atoms.0.dof.0", "phases.0.atoms.1.dof.0"]
-    loose = rx.refine_pdf(*_start(phase), data, extension=20.0, stages=[["phases.0.atoms.*.occ"]])
+    loose = rx.refine_pdf(*_start(phase), data, extension=20.0, stages=[["instrument.scale", "phases.0.atoms.*.occ"]])
     lost = next(d for d in loose.diagnostics if d.code == "COVARIANCE_DIRECTION_DISCARDED")
     assert lost.where == ["phases.0.atoms.0.occ", "phases.0.atoms.1.occ", "instrument.scale"]
     assert all(p.stderr is None for p in loose.parameters if p.path in lost.where)
@@ -216,7 +219,8 @@ def test_a_flat_direction_a_bound_and_a_bad_b_are_said():
     start[0].phases[0].atoms[1].biso.min = .7
     stopped = rx.refine_pdf(*start, data, extension=20.0, stages=[["phases.0.atoms.1.biso"]])
     row = next(p for p in stopped.parameters if p.path == "phases.0.atoms.1.biso")
-    assert (row.value, row.at_bound, row.stderr) == (.7, True, None)
+    # its esd is what freeing the bound would give, and so are its neighbours'
+    assert (row.value, row.at_bound) == (.7, True) and row.stderr > 0
     assert "BOUND_HIT" in {d.code for d in stopped.diagnostics}
 
     start = _start(phase, atoms__1__biso=40.0)
@@ -235,7 +239,7 @@ def _sharp(biso):
     model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
     data.g = model.evaluate(values).tolist()
     return rx.refine_pdf(*_start(phase, atoms__0__biso=biso - .3), data, extension=20.0,
-                         stages=[["phases.0.atoms.1.biso"]])
+                         stages=[["instrument.*", "phases.0.atoms.1.biso"]])
 
 
 def test_a_fit_that_ends_against_the_edge_says_so():
@@ -247,7 +251,7 @@ def test_a_fit_that_ends_against_the_edge_says_so():
     assert "not at a minimum: the pair" in edge.message
     assert edge.where == ["phases.0.atoms.1.biso"]
     row = next(p for p in stopped.parameters if p.path in edge.where)
-    assert 0 < row.value < .01 and row.stderr is None
+    assert 0 < row.value < .01
     assert free.diagnostics == []
 
 
@@ -272,3 +276,198 @@ def test_a_peak_can_narrow_past_the_grid_it_started_on():
     assert not any(d.code.startswith("PDF_") for d in result.diagnostics)
     for j in range(3):
         assert _values(result)[f"phases.0.atoms.{j}.biso"] == pytest.approx(.1, abs=1e-4)
+
+
+def test_the_refined_models_hold_this_fit_s_esds_and_no_older_ones():
+    phase, data = _true(sigma=.02)
+    data.g = (np.array(data.g) + np.random.default_rng(1).normal(size=len(R)) * .02).tolist()
+    start = _start(phase)
+    start[0].phases[0].cell.a.stderr = start[0].phases[0].cell.c.stderr = .5
+    result = rx.refine_pdf(*start, data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.cell.a"]])
+    esd = {p.path: p.stderr for p in result.parameters}
+    cell = result.structure.phases[0].cell
+    assert 0 < cell.a.stderr < .01 and cell.a.stderr == esd["phases.0.cell.a"]
+    assert cell.c.stderr is None
+    assert result.instrument.scale.stderr == esd["instrument.scale"]
+
+
+def test_only_what_the_stages_name_is_free_and_a_slip_is_refused():
+    phase, data = _true()
+    start = _start(phase)
+    start[0].phases[0].atoms[1].biso.vary = True
+    fit = rx.PDFRefinement(*start, extension=20.0).fit
+    assert fit(data, stages=[["instrument.scale"], ["phases.0.cell.a"]]).free_paths == [
+        "phases.0.cell.a", "instrument.scale"]
+    for stages, words in (
+            ([["phases.0.cel.*"]], "none with 'cel' in its path; did you mean 'cell'"),
+            ([["phases.4.cell.*"]], "none with '4' in its path"),
+            (["instrument.*"], "give a list of lists of paths"),
+            ("instrument.*", "give a list of lists of paths"),
+            ([], "has no stage to run")):
+        with pytest.raises(ValueError, match=words):
+            fit(data, stages=stages)
+    with pytest.raises(TypeError, match="takes a Structure as structure, not PDFInstrument"):
+        rx.PDFRefinement(*start[::-1])
+    with pytest.raises(TypeError, match="sq= takes the SQData"):
+        fit(data, sq=data)
+
+
+def test_only_the_last_stage_says_the_pairs_did_not_settle():
+    phase, data = _true()
+    start = _start(phase, cell__a=.10, cell__c=.16)
+    result = rx.PDFRefinement(*start, extension=20.0).fit(
+        data, stages=[["instrument.*", "phases.0.cell.*"]] + [["instrument.*"]] * 4,
+        max_compiles=1)
+    assert result.statistics.rw < 1e-6 and result.diagnostics == []
+
+
+def _merging(gap, sigma=None):
+    """Two half-occupied O that the data have 0.45 Å apart and the start ``gap``."""
+    def phase(gap, occ):
+        return _phase("P 1", (4.1, 5.3, 6.2, 90, 90, 90), [
+            ("Ti", (0, 0, 0), 1, .5, None), ("O", (.4, .5, .5), occ, .8, None),
+            ("O", (.4 + gap / 4.1, .5, .5), occ, .8, None)])
+    model, values = _model(phase(.45, .5), "xray", r=R, qdamp=.05, record=dict(RECORD))
+    step = model.q_step
+    model.q_step = dataclasses.replace(step, back=np.eye(len(Q)))
+    sq = SQData(q=Q.tolist(), values=model.evaluate(values).tolist(), convention="F_reduced")
+    return _start(phase(gap, .6)), sq
+
+
+def test_a_list_that_is_refused_at_the_answer_is_said_and_breaks_nothing():
+    """Two atoms, over-full together, that refine to nearer than two atoms can be."""
+    start, sq = _merging(.9)
+    data = transform_sq(sq, qmax=28.0, r=R)
+    for given in (None, sq):
+        result = rx.refine_pdf(*start, data, sq=given, extension=20.0,
+                               stages=[["phases.0.atoms.2.dof.0"]])
+        found = [d for d in result.diagnostics if d.code.startswith("PDF_")]
+        assert [d.code for d in found] == ["PDF_PAIRS_UNSETTLED"]
+        assert "was refused" in found[0].message
+        assert result.statistics.esd_basis == "nyquist"
+
+
+def test_a_flat_direction_is_no_edge():
+    """Every occupancy and the scale: the step along it leads to an empty cell."""
+    phase, data = _true("triclinic", sigma=.02)
+    data.g = (np.array(data.g) + np.random.default_rng(1).normal(size=len(R)) * .02).tolist()
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.atoms.*.occ"]])
+    codes = {d.code for d in result.diagnostics}
+    assert "PDF_WIDTH_NONPOSITIVE" not in codes
+    assert "COVARIANCE_DIRECTION_DISCARDED" in codes
+
+
+def test_more_parameters_than_points_get_no_esds():
+    phase, data = _true(sigma=.02)
+    result = rx.refine_pdf(*_start(phase), data, rmin=1.8, rmax=2.0, extension=20.0)
+    assert result.statistics.n_independent < 2 and result.statistics.esd_basis is None
+    assert [d.code for d in result.diagnostics if d.code != "HIGH_CORRELATION"] == [
+        "DATA_SUPPORT_LOW"]
+    assert all(p.stderr is None for p in result.parameters)
+
+
+def test_the_counts_the_cut_and_the_status_are_what_they_say(monkeypatch):
+    phase, data = _true()
+    data.sigma = np.linspace(.01, .1, len(R)).tolist()
+    # what the esds call worthless changes nothing
+    g = np.array(data.g)
+    g[600:] += 5.0
+    sigma = np.array(data.sigma)
+    sigma[600:] = 1e9
+    spoiled = data.model_copy(update={"g": g.tolist(), "sigma": sigma.tolist()})
+    start = _start(phase, cell__a=.012, cell__c=-.02)
+    stages = [["instrument.*"], ["phases.0.cell.*"]]
+    assert _values(rx.refine_pdf(*start, spoiled, extension=20.0, stages=stages))[
+        "phases.0.cell.a"] == pytest.approx(3.25, abs=1e-6)
+    made, solve = [], pdf_fit._lm_outcome
+
+    def counted(*a, **kw):
+        made.append(solve(*a, **kw))
+        return made[-1]
+    monkeypatch.setattr(pdf_fit, "_lm_outcome", counted)
+    result = rx.refine_pdf(*start, data, extension=20.0, stages=stages, rmin=4.0)
+    np.testing.assert_allclose(result.sigma, data.sigma[250:])
+    assert result.n_iterations == sum(o.nfev for o in made) and len(made) > 1
+    assert result.support.independent_per_parameter == pytest.approx(
+        result.statistics.n_independent / 2)
+    short = rx.PDFRefinement(*start, extension=20.0).fit(data, stages=stages, max_nfev=2)
+    assert short.status == "max_iter"
+
+
+def test_a_start_on_its_upper_bound_can_leave_it():
+    phase, data = _true()
+    start = _start(phase, atoms__1__biso=.4)
+    start[0].phases[0].atoms[1].biso.max = start[0].phases[0].atoms[1].biso.value
+    result = rx.refine_pdf(*start, data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.atoms.1.biso"]])
+    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(.5, abs=1e-5)
+
+
+def _isotropic(b):
+    return _phase("P 1", (4, 4.4, 5.1, 90, 90, 90), [
+        ("Zn", (0, 0, 0), 1, b, None), ("O", (.5, .5, .4), 1, b, None)])
+
+
+def _solved_from(monkeypatch, b, **setting):
+    """A noiseless crystal with B = 0.1, refined in its B from ``b``."""
+    model, values = _model(_isotropic(.1), "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    for name, value in setting.items():
+        monkeypatch.setattr(pdf_fit, name, value)
+    return rx.refine_pdf(*_start(_isotropic(b)), data, extension=20.0,
+                         stages=[["instrument.*", "phases.0.atoms.*.biso"]])
+
+
+def test_a_solve_that_met_the_edge_of_its_grid_is_not_the_last(monkeypatch):
+    """Whatever the cost says: with one that never changes, only the grid is left to ask."""
+    result = _solved_from(monkeypatch, 1.5, _cost=lambda resid: 1.0)
+    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(.1, abs=1e-3)
+
+
+def test_a_noiseless_curve_settles_at_rounding(monkeypatch):
+    result = _solved_from(monkeypatch, .2, FTOL=0.0)
+    assert "PDF_PAIRS_UNSETTLED" not in {d.code for d in result.diagnostics}
+
+
+def test_two_b_that_the_data_cannot_tell_apart_are_no_edge(monkeypatch):
+    """Half a zinc and half a zinc on one site: what one B takes the other gives.
+
+    A step along that may be a B of thousands, and listing the pairs of so
+    broad a peak took gigabytes, so the question is asked of the pairs there are.
+    """
+    asked, compiled = pdf_fit._Fit.stopped_by, pdf_fit._Fit.compile
+
+    def refused(*a, **kw):
+        raise AssertionError("the edge check listed the pairs again")
+
+    def watched(self, held):
+        monkeypatch.setattr(pdf_fit._Fit, "compile", refused)
+        try:
+            return asked(self, held)
+        finally:
+            monkeypatch.setattr(pdf_fit._Fit, "compile", compiled)
+    monkeypatch.setattr(pdf_fit._Fit, "stopped_by", watched)
+    atoms = [("Zn", (0, 0, 0), .5, .4, None), ("Zn", (0, 0, 0), .5, .4, None),
+             ("O", (.5, .5, .4), 1, .5, None)]
+    phase = _phase("P 1", (4, 4.4, 5.1, 90, 90, 90), atoms)
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    noise = np.random.default_rng(4).normal(size=len(R)) * .05
+    data = PDFData(r=R.tolist(), g=(model.evaluate(values) + noise).tolist(),
+                   record=dict(RECORD))
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.atoms.*.biso"]])
+    assert "PDF_WIDTH_NONPOSITIVE" not in {d.code for d in result.diagnostics}
+
+
+def test_a_step_that_gives_no_curve_is_taken_the_other_way():
+    phase, data = _true()
+    owner = rx.PDFRefinement(*_start(phase), extension=20.0)
+    table = pdf_fit.PDFParameterTable(owner.structure, owner.instrument)
+    fit = pdf_fit._Fit(owner, owner.structure, owner.instrument, data, None, table, 400, 10)
+    theta, real = table.x0(), fit.residual
+    want = fit.jacobian(theta)
+    fit.residual = lambda at, *a: real(at, *a) * (np.nan if (at > theta).any() else 1.0)
+    np.testing.assert_allclose(fit.jacobian(theta), want, rtol=1e-3,
+                               atol=1e-4 * np.abs(want).max())

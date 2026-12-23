@@ -28,20 +28,22 @@ correlated.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import numpy as np
 
+from ._nearmiss import did_you_mean
 from .model import rows
 from .model.forward_pdf import NARROWEST, CompiledPDFModel, compile_pdf_model
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL
-from .optimize.statistics import discarded_directions, normal_factors
-from .params.pdf import PDFParameterTable
+from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
+from .params.pdf import _TERMS, PDFParameterTable
 from .schemas.common import Diagnostic, Provenance
 from .schemas.pdf import (
     PDFData,
@@ -80,12 +82,19 @@ class PDFRefinement:
     :func:`~rietx.model.forward_pdf.compile_pdf_model`'s: how an atom's X-ray
     scattering enters, the peak of one pair, and how many Å past the data the
     crystal is carried, which a G(r) with a cutoff in Q needs stated.
+
+    A fit that raises leaves both models as they were.
     """
 
     def __init__(self, structure: Structure, instrument: PDFInstrument, *,
                  weighting: PDFWeighting = "exact",
                  peak_shape: PDFPeakShape | None = None,
                  extension: float | None = None):
+        for name, given, kind in (("structure", structure, Structure),
+                                  ("instrument", instrument, PDFInstrument)):
+            if not isinstance(given, kind):
+                raise TypeError(f"PDFRefinement takes a {kind.__name__} as {name}, not "
+                                f"{type(given).__name__}")
         self.structure = structure.model_copy(deep=True)
         self.instrument = instrument.model_copy(deep=True)
         self.weighting = weighting
@@ -101,39 +110,76 @@ class PDFRefinement:
         ``sq`` is the S(Q) that ``data`` was made from by
         :func:`~rietx.transform_sq`, and brings its esds.  ``stages`` frees
         rows a group at a time: each entry is a list of paths or globs, kept free
-        after its stage.  Without it, the rows flagged ``vary=True`` refine in
-        one.  A path that frees nothing is refused, and a glob that does is
-        skipped; ``PDFResult.free_paths`` is what was freed.
+        after its stage, and nothing else is free.  Without it, the rows
+        flagged ``vary=True`` refine in one.  A path that frees nothing is
+        refused, and so is a glob with a name no crystal has; any other glob
+        may free nothing.  ``PDFResult.free_paths`` is what was freed.
         ``max_nfev`` caps the evaluations of one solve.
 
         Pairs are listed at the starting values.  After a solve they are
         listed again at the refined ones, and the solve repeats until the new
-        list no longer changes the fit, ``max_compiles`` times at most.
+        list no longer changes the fit, ``max_compiles`` times a stage at most.
         """
         if not isinstance(data, PDFData):
             raise TypeError(f"PDFRefinement.fit takes a PDFData, not {type(data).__name__}; "
                             "read_pdf reads one, and transform_sq makes one from an S(Q)")
+        if sq is not None and not isinstance(sq, SQData):
+            raise TypeError(f"sq= takes the SQData that the G(r) was made from, not "
+                            f"{type(sq).__name__}")
         if max_compiles < 1:
             raise ValueError(f"max_compiles={max_compiles}: need 1 or more")
         data = _between(data, rmin, rmax)
         transform = None if sq is None else _transform_of(sq, data)
-        table = PDFParameterTable(self.structure, self.instrument)
+        structure = self.structure.model_copy(deep=True)
+        instrument = self.instrument.model_copy(deep=True)
+        table = PDFParameterTable(structure, instrument)
         if any(rec.mode == "centroid" for rec in table.origin_phases.values()):
             raise ValueError("floating_origin='centroid' is a restraint a G(r) fit does not "
                              "build. Use floating_origin='hold'")
-        found: list[Diagnostic] = []
-        work = _Fit(self, data, transform, table, max_nfev, max_compiles, found)
+        _refuse_stages(stages, table)
+        work = _Fit(self, structure, instrument, data, transform, table, max_nfev, max_compiles)
+        if stages is not None:
+            table.set_vary(["*"], False)
         for stage in [()] if stages is None else stages:
             for glob in stage:
-                # a glob may find nothing: an atom on a fixed position has no dof row
-                if not table.set_vary([glob], True) and not any(c in glob for c in "*?["):
+                if not table.set_vary([glob], True) and not _is_glob(glob):
                     raise ValueError(f"stages: {glob!r} frees no parameter of this fit")
             if not table.free_paths:
                 raise ValueError("nothing is free: set vary=True on what should refine, or name "
                                  "it in stages=[[...]]")
             work.solve()
-        table.apply_to_models(self.structure, self.instrument)
-        return _result(self, work)
+        result = _result(self, work)
+        self.structure, self.instrument = structure, instrument
+        return result
+
+
+def _is_glob(path: str) -> bool:
+    return any(c in path for c in "*?[")
+
+
+def _refuse_stages(stages, table: PDFParameterTable) -> None:
+    """Refuse stages of the wrong shape, and a glob no row could ever match.
+
+    A glob may find nothing on this crystal, as ``phases.0.atoms.*.dof.*`` does
+    where every atom sits on a fixed position.  One that spells a part of a path
+    no crystal has is a slip.
+    """
+    if stages is None:
+        return
+    if isinstance(stages, str) or any(isinstance(stage, str) for stage in stages):
+        raise ValueError(f"stages={stages!r}: give a list of lists of paths, one list a stage, "
+                         "as in [['instrument.*'], ['phases.0.cell.*']]")
+    if not len(stages):
+        raise ValueError("stages=[] has no stage to run; leave it out to refine what is flagged "
+                         "vary=True")
+    parts = {part for e in table.entries for part in e.path.split(".")}
+    parts |= {"dof", "adp", "pdf", *_TERMS}
+    for glob in (g for stage in stages for g in stage):
+        for part in glob.split("."):
+            if not _is_glob(part) and part not in parts:
+                hint = did_you_mean(part, parts, n=1)
+                raise ValueError(f"stages: {glob!r} frees no parameter of this fit, which has "
+                                 f"none with {part!r} in its path" + (f"; {hint}" if hint else ""))
 
 
 def refine_pdf(structure: Structure, instrument: PDFInstrument, data: PDFData, *,
@@ -226,20 +272,23 @@ def _cost(residual: np.ndarray) -> float:
 class _Fit:
     """The solves of one fit: the model of the moment, and where it stands."""
 
-    def __init__(self, owner: PDFRefinement, data: PDFData, transform: _Transform | None,
-                 table: PDFParameterTable, max_nfev: int, max_compiles: int,
-                 found: list[Diagnostic]):
+    def __init__(self, owner: PDFRefinement, structure: Structure, instrument: PDFInstrument,
+                 data: PDFData, transform: _Transform | None, table: PDFParameterTable,
+                 max_nfev: int, max_compiles: int):
         self.owner, self.data, self.transform, self.table = owner, data, transform, table
-        self.max_nfev, self.max_compiles, self.found = max_nfev, max_compiles, found
+        self.structure, self.instrument = structure, instrument
+        self.max_nfev, self.max_compiles = max_nfev, max_compiles
+        #: what the last solve found: an earlier stage's is cured or repeated by it
+        self.found: list[Diagnostic] = []
         self.n_compiles = 0
         self.nfev = 0
         self.outcome = None
         r, spacing = data.r_values(), _spacing(data.record)
         sigma = data.sig()
-        if sigma is None and any(phase.restraints for phase in owner.structure.phases):
+        if sigma is None and any(phase.restraints for phase in structure.phases):
             raise ValueError("a restraint is weighed against the esds of the data, and this G(r) "
-                             "has none at some point. Hold the parameter, tie it, or fit data "
-                             "with esds")
+                             "has none at some point. Hold the parameter, or fit data with "
+                             "esds")
         #: the share of an independent point one point of the data is, so a
         #: restraint meets as many observations as were made
         self.share = 1.0 if spacing is None else min(1.0, float(np.diff(r).mean()) / spacing)
@@ -250,7 +299,7 @@ class _Fit:
     def compile(self, values: dict, data: PDFData | None = None) -> CompiledPDFModel:
         if data is None:
             self.n_compiles += 1
-        return compile_pdf_model(self.owner.structure, self.owner.instrument, data or self.data,
+        return compile_pdf_model(self.structure, self.instrument, data or self.data,
                                  values=values, weighting=self.owner.weighting,
                                  peak_shape=self.owner.peak_shape,
                                  extension=self.owner.extension,
@@ -290,7 +339,9 @@ class _Fit:
         lo = np.array(lo, dtype=np.float64)
         values = self.table.decode(theta)
         d, spread = self.model.distances_and_spreads(values)
-        left = self.model.variances(values, d, spread) / spread
+        # an atom at rest with no occupancy has a spread of 0 and no say
+        some = spread > 0
+        left = self.model.variances(values, d, spread)[some] / spread[some]
         least = NARROWEST if self.model.q_step is None else self.model.q_step.finest
         edge = 8 * math.pi**2 * least**2 / (2 * left.min(initial=1.0)) * (1 + 1e-9)
         for c, path in enumerate(self.table.free_paths):
@@ -299,29 +350,32 @@ class _Fit:
         return lo, hi
 
     def stopped_by(self, held: np.ndarray) -> str | None:
-        """Why the least-squares step from here has no curve, or ``None``.
+        """Which pair the least-squares step from here leaves no width, or ``None``.
 
         At a minimum that step is nothing.  A fit that ends against the edge
-        of what the model can draw, a peak with no width left, still wants to
-        go past it.
+        of what the model can draw still wants to go past it.  A direction the
+        data do not determine, by the cut the esds are made with, is no wish.
+        Only the rows that make a width move here: a step is as long as the
+        data are weak, and may end where there is no crystal.
         """
         theta = self.table.x0()
         jac = self.jacobian(theta)[:, ~held]
         size = np.linalg.norm(jac, axis=0)
         size[size == 0] = 1.0
         step = np.zeros(len(theta))
-        step[~held] = lstsq(jac / size, -self.residual(theta))[0] / size
+        step[~held] = lstsq(jac / size, -self.residual(theta),
+                             rcond=math.sqrt(PINV_RCOND))[0] / size
         lo, hi = self.table.bounds()
-        try:
-            self.compile(self.table.decode(np.clip(theta + step, lo, hi)), self.data)
-        except ValueError as exc:
-            return str(exc)
-        return None
+        step[[re.search(r"\.(biso|adp\.\w+|pdf\.\w+|qbroad)$", path) is None
+              for path in self.table.free_paths]] = 0.0
+        return self.model.too_narrow(self.table.decode(np.clip(theta + step, lo, hi)),
+                                     [a.label for a in self.structure.phases[0].atoms])
 
     def solve(self) -> None:
         """Refine what is free, listing the pairs again until that changes nothing."""
         settled = refused = None
-        for _ in range(self.max_compiles):
+        self.found = []
+        for tried in range(1, self.max_compiles + 1):
             theta = self.table.x0()
             lo, hi = self.limits(theta)
             self.outcome = _lm_outcome(self.residual, self.jacobian, theta, lo, hi,
@@ -345,9 +399,10 @@ class _Fit:
             if settled:
                 return
         why = (f"listing the pairs at the refined values was refused: {refused}" if refused else
-               f"the fit still changed after the pairs were listed {self.n_compiles} times")
+               f"the fit still changed when they were listed again, {tried} "
+               f"time{'s' * (tried > 1)}")
         self.found.append(Diagnostic(
-            level="warning", code="PDF_PAIRS_UNSETTLED", where=[], value=float(self.n_compiles),
+            level="warning", code="PDF_PAIRS_UNSETTLED", where=[], value=float(tried),
             message=f"The pairs of atoms this fit is made of did not settle: {why}.",
             suggestion="Start from the refined values, or free fewer parameters first."))
 
@@ -374,40 +429,31 @@ class _Esds:
     touched: tuple[int, ...] = ()
     n_flat: int = 0
 
-    def __init__(self, fit: _Fit, held: np.ndarray):
+    def __init__(self, fit: _Fit):
         transform = fit.transform
         spacing = _spacing(fit.data.record)
-        theta = fit.table.x0()
-        n = len(theta)
-        free = ~held
-        if transform is not None and transform.esd is not None:
-            cov = self._sandwich(fit, transform, theta, free)
-        elif spacing is not None:
-            cov = self._nyquist(fit, transform, theta, free, spacing)
-        else:
-            cov = None
-        if cov is None:
+        r, theta = fit.data.r_values(), fit.table.x0()
+        if spacing is None or (r[-1] - r[0]) / spacing <= len(theta):
             return
-        k, inv_d, (self.n_flat, touched) = cov
-        self.internal = np.full(n, np.inf)
-        self.correlation = np.eye(n)
+        if transform is not None and transform.esd is not None:
+            k, inv_d, (self.n_flat, touched) = self._sandwich(fit, transform, theta)
+        else:
+            k, inv_d, (self.n_flat, touched) = self._nyquist(fit, transform, theta, spacing)
+        # a row on its bound stays in, so its esd and its neighbours' are marginal
+        self.touched = tuple(int(c) for c in touched)
         scale = np.sqrt(np.clip(np.diag(k), 0.0, None))
-        esd = np.where(inv_d > 0, inv_d * scale, np.inf)
-        esd[list(touched)] = np.inf
-        where = np.flatnonzero(free)
-        self.touched = tuple(int(c) for c in where[list(touched)])
-        self.internal[where] = esd
+        self.internal = np.where(inv_d > 0, inv_d * scale, np.inf)
+        self.internal[list(self.touched)] = np.inf
         safe = np.where(scale > 0, scale, 1.0)
-        rho = np.clip(k / np.outer(safe, safe), -1.0, 1.0)
-        np.fill_diagonal(rho, 1.0)
-        self.correlation[np.ix_(where, where)] = rho
+        self.correlation = np.clip(k / np.outer(safe, safe), -1.0, 1.0)
+        np.fill_diagonal(self.correlation, 1.0)
 
-    def _sandwich(self, fit, transform, theta, free):
+    def _sandwich(self, fit, transform, theta):
         self.basis = "covariance"
         r = fit.data.r_values()
         self.n_points = len(r)
         self.step = float(np.diff(r).max())
-        jac = fit.jacobian(theta)[:, free]
+        jac = fit.jacobian(theta)
         resid = fit.residual(theta)
         # a residual whose χ²_red is 1 leaves the inverse as it is
         unit = np.zeros(len(resid))
@@ -423,32 +469,27 @@ class _Esds:
         middle = self.chi2_red * inner @ inner.T + scaled[n:].T @ scaled[n:]
         return k @ middle @ k, inv_d, discarded_directions(jac)
 
-    def _nyquist(self, fit, transform, theta, free, spacing):
-        r = fit.data.r_values()
-        if transform is None:
-            at = _nyquist_points(r, spacing)
-            model, weight, grid = None, None, r[at]
-        else:
+    def _nyquist(self, fit, transform, theta, spacing):
+        self.basis = "nyquist"
+        r, model, weight = fit.data.r_values(), fit.model, fit.weight
+        at = _nyquist_points(r, spacing)
+        if transform is not None:
             # one interval more than fits, so that the step stays under π/Q_max
             grid = np.linspace(r[0], r[-1], int((r[-1] - r[0]) / spacing) + 2)
             made = transform_sq(transform.sq, r=grid, **transform.how)
-            model = fit.compile(fit.table.decode(theta), made)
-            weight, at = np.ones(len(grid)), np.arange(len(grid))
-        n_free = int(free.sum())
-        self.n_points = len(grid)
-        self.step = float(np.diff(grid).max()) if len(grid) > 1 else None
-        if len(grid) <= n_free:
-            return None
-        self.basis = "nyquist"
-        if weight is None:
-            weight = fit.weight
-        n = model.n_points if model is not None else len(r)
+            try:
+                model = fit.compile(fit.table.decode(theta), made)
+            except ValueError:
+                pass        # said by PDF_PAIRS_UNSETTLED; every k-th point of the data then
+            else:
+                r, weight, at = grid, np.ones(len(grid)), np.arange(len(grid))
+        self.n_points = len(at)
+        self.step = float(np.diff(r[at]).max())
         resid = fit.residual(theta, model, weight)
-        jac = fit.jacobian(theta, model, weight)[:, free]
-        take = np.concatenate([at, np.arange(n, len(resid))])
-        observed = (model or fit.model).y_obs[at] * weight[at]
-        self.rw = float(np.linalg.norm(resid[at]) / np.linalg.norm(observed))
-        k, inv_d, self.chi2_red = normal_factors(jac[take], resid[take], n_free)
+        jac = fit.jacobian(theta, model, weight)
+        take = np.concatenate([at, np.arange(len(r), len(resid))])
+        self.rw = float(np.linalg.norm(resid[at]) / np.linalg.norm(model.y_obs[at] * weight[at]))
+        k, inv_d, self.chi2_red = normal_factors(jac[take], resid[take], len(theta))
         return k, inv_d, discarded_directions(jac[take])
 
 
@@ -480,7 +521,7 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     table, data, model = fit.table, fit.data, fit.model
     theta = table.x0()
     held = np.asarray(fit.outcome.active_mask)[:len(theta)] != 0
-    esds = _Esds(fit, held)
+    esds = _Esds(fit)
     values = table.decode(theta)
     calc = model.evaluate(values)
     r, g = data.r_values(), data.g_values()
@@ -493,8 +534,16 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     independent = None if spacing is None else float((r[-1] - r[0]) / spacing)
     structural = sum(p.startswith("phases.") for p in free)
     # both word what the table and the guards already hold
-    from .refine import _guard_diagnostics, _origin_diagnostics
-    found = fit.found + _origin_diagnostics(table) + _guard_diagnostics(guards)
+    from .refine import _apply_esds, _guard_diagnostics, _origin_diagnostics
+    found = fit.found + _origin_diagnostics(table) + [
+        d.model_copy(update={"suggestion": "Check the composition, the range in r and the δ."})
+        if d.code == "BISO_UNUSUALLY_LARGE" else d for d in _guard_diagnostics(guards)]
+    if independent is not None and independent <= len(free):
+        found.append(Diagnostic(
+            level="warning", code="DATA_SUPPORT_LOW", where=[], value=independent / len(free),
+            message=(f"This range holds at most {independent:.3g} independent points, and "
+                     f"{len(free)} parameters are free, so there are no esds."),
+            suggestion="Fit a longer range, or free fewer parameters."))
     lo, hi = table.bounds()
     at_limit = held & ((theta <= lo) | (theta >= hi))
     edge = fit.stopped_by(at_limit)
@@ -503,7 +552,7 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
             level="warning", code="PDF_WIDTH_NONPOSITIVE",
             where=[p for p, h in zip(free, held & ~at_limit, strict=True) if h],
             message=("The fit stopped at the edge of what a G(r) can be drawn for, and not at a "
-                     f"minimum: {edge.removeprefix('PDF_WIDTH_NONPOSITIVE: ')}"),
+                     f"minimum: {edge}"),
             suggestion="Hold the displacements or the δ of that pair at a known value."))
     step = float(np.diff(r).max())
     if spacing is not None and step >= spacing:
@@ -525,20 +574,22 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         esd_basis=esds.basis,
         esd_calibration=None if esds.basis is None else ESD_CALIBRATION,
         folded=model.folded(values))
+    parameters = [RefinedParameter(
+        path=e.path, value=e.value, vary=e.vary, stderr=esd.get(e.path),
+        stderr_uncorrected=esd.get(e.path),
+        at_bound=e.path in on_bound if e.path in free else None, equations=[])
+        for e in table.entries if e.path in moving]
+    _apply_esds(table, parameters, fit.structure, fit.instrument)
     return PDFResult(
         status="converged" if fit.outcome.status > 0 else "max_iter",
-        parameters=[RefinedParameter(
-            path=e.path, value=e.value, vary=e.vary, stderr=esd.get(e.path),
-            stderr_uncorrected=esd.get(e.path),
-            at_bound=e.path in on_bound if e.path in free else None, equations=[])
-            for e in table.entries if e.path in moving],
+        parameters=parameters,
         statistics=statistics,
         support=PDFSupport(
             n_independent=independent, n_structural_parameters=structural,
             independent_per_parameter=(None if independent is None or not structural
                                        else independent / structural)),
-        structure=owner.structure.model_copy(deep=True),
-        instrument=owner.instrument.model_copy(deep=True),
+        structure=fit.structure.model_copy(deep=True),
+        instrument=fit.instrument.model_copy(deep=True),
         free_paths=list(free),
         correlation=None if esds.correlation is None else esds.correlation.tolist(),
         weighting=owner.weighting, peak_shape=model.peak_shape,

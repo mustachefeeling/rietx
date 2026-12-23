@@ -2821,8 +2821,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "DATA_SUPPORT_LOW": HelpEntry(
         title="Too few observations for the parameters",
         description=(
-            "The number of independent reflections is low compared with the number of "
-            "structural parameters refined. A refinement with too many parameters does "
+            "The number of independent reflections, or of independent points of a G(r), is "
+            "low compared with the number of parameters refined. A refinement with too many parameters does "
             "not fail. It reports large esds, while the count of profile points hides "
             "the shortage. Hold the least determined parameters, add restraints, or "
             "extend the 2θ range to add reflections. More points across the same peaks "

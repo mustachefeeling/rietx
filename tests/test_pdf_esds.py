@@ -24,7 +24,7 @@ from rietx.params.pdf import PDFParameterTable
 from rietx.pdf_fit import PDFRefinement, _Esds, _Fit, _transform_of
 from rietx.schemas.common import Parameter
 from rietx.schemas.pdf import GaussianEnvelope, PDFInstrument, SQData
-from rietx.schemas.structure import Structure
+from rietx.schemas.structure import BondRestraint, Structure
 from tests.test_pdf_model import CRYSTALS, _phase
 
 P = Parameter
@@ -47,14 +47,17 @@ def _sq(f, esd):
     return SQData(q=Q.tolist(), values=f.tolist(), sigma=esd.tolist(), convention="F_reduced")
 
 
-def _fit(f, esd, window="none"):
+def _fit(f, esd, window="none", r=R, restraints=(), **cut):
     """A fit of the true model to the G(r) of ``f``, not yet solved."""
     sq = _sq(f, esd)
-    data = transform_sq(sq, qmax=28.0, r=R, window=window)
-    owner = PDFRefinement(*_models(), extension=20.0)
+    data = transform_sq(sq, qmax=28.0, r=r, window=window, **cut)
+    structure, instrument = _models()
+    structure.phases[0].restraints = list(restraints)
+    owner = PDFRefinement(structure, instrument, extension=20.0)
     table = PDFParameterTable(owner.structure, owner.instrument)
     table.set_vary(FREE, True)
-    return _Fit(owner, data, _transform_of(sq, data), table, 400, 10, [])
+    return _Fit(owner, owner.structure, owner.instrument, data, _transform_of(sq, data), table,
+                400, 10)
 
 
 def _in_q(fit, f, esd):
@@ -75,10 +78,9 @@ def _noise(power, level=0.05):
 def _esds(fit):
     """The esds on each basis, and those of a powder fit, at where ``fit`` stands."""
     theta = fit.table.x0()
-    held = np.zeros(len(theta), dtype=bool)
-    out = [_Esds(fit, held).internal]
+    out = [_Esds(fit).internal]
     transform, fit.transform = fit.transform, None
-    out.append(_Esds(fit, held).internal)
+    out.append(_Esds(fit).internal)
     fit.transform = transform
     dense = normal_covariance(fit.jacobian(theta), fit.residual(theta), len(theta))[0]
     return [*out, np.sqrt(np.diag(dense))]
@@ -140,9 +142,76 @@ def test_the_esds_are_the_scatter_of_the_linear_answer(power, window):
     scatter = np.linalg.lstsq(jac, noise, rcond=None)[0].std(axis=1)
     covariance, nyquist, dense = (e / scatter for e in _esds(fit))
     # ŝ is one draw's own, and the scatter is of the esds as given
-    held = np.zeros(len(theta), dtype=bool)
-    np.testing.assert_allclose(covariance / np.sqrt(_Esds(fit, held).chi2_red), 1, atol=0.06)
+    np.testing.assert_allclose(covariance / np.sqrt(_Esds(fit).chi2_red), 1, atol=0.06)
     # a Lorch window correlates points further apart than π/Q_max
     assert (nyquist > (0.8 if window == "none" else 0.7)).all()
     if window == "none":
         assert (dense < 0.6).all()
+
+
+@pytest.mark.parametrize("basis", ["covariance", "nyquist"])
+def test_the_esds_are_the_textbook_formula_written_out(basis):
+    """With a restraint, uneven weights, a short range and a cutoff at each end."""
+    truth, esd = _noise(1)
+    noisy = truth + np.random.default_rng(3).normal(size=len(Q)) * esd
+    bond = BondRestraint(atom_i=0, atom_j=1, target=1.98, sigma=.004)
+    fit = _fit(noisy, esd, r=np.arange(150, 451) * .01, restraints=[bond], qmin=2.0)
+    fit.solve()
+    ours, theta = _Esds(fit) if basis == "covariance" else _without_sq(fit), fit.table.x0()
+    n = len(fit.data.r)
+    rows = np.arange(n) if basis == "covariance" else np.arange(0, n, 11)
+    share = .01 * 28 / np.pi if basis == "covariance" else 1.0
+    weight = np.sqrt(share) / fit.data.sig()
+    jac, resid = fit.jacobian(theta, None, weight), fit.residual(theta, None, weight)
+    take = np.append(rows, n)
+    assert len(resid) == n + 1
+    a = jac[take].T @ jac[take]
+    inverse = np.linalg.inv(a)
+    if basis == "nyquist":
+        s2 = resid[take] @ resid[take] / (len(take) - len(theta))
+        cov = s2 * inverse
+    else:
+        q = Q[(Q >= 2.0) & (Q <= 28.0)]
+        l_ = weight[:, None] * (2 / np.pi) * np.sin(np.outer(fit.data.r, q)) * .025
+        sigma = (l_ * esd[(Q >= 2.0) & (Q <= 28.0)]**2) @ l_.T
+        keeps = np.eye(n) - jac[:n] @ inverse @ jac[:n].T
+        s2 = resid[:n] @ resid[:n] / np.trace(keeps @ sigma @ keeps)
+        cov = inverse @ (s2 * jac[:n].T @ sigma @ jac[:n]
+                         + np.outer(jac[n], jac[n])) @ inverse
+    np.testing.assert_allclose(ours.chi2_red, s2, rtol=1e-5)
+    np.testing.assert_allclose(ours.internal, np.sqrt(np.diag(cov)), rtol=1e-4)
+    root = np.sqrt(np.diag(cov))
+    np.testing.assert_allclose(ours.correlation, cov / np.outer(root, root), atol=1e-4)
+    if basis == "nyquist":
+        observed = np.array(fit.data.g)[rows] * weight[rows]
+        assert ours.rw == pytest.approx(np.linalg.norm(resid[rows]) / np.linalg.norm(observed))
+
+
+def _without_sq(fit):
+    fit.transform = None
+    return _Esds(fit)
+
+
+def test_a_restraint_pulls_as_hard_whatever_the_grid():
+    """It meets as many observations as were made, not as many as were drawn."""
+    truth, esd = _noise(0)
+    bond = BondRestraint(atom_i=0, atom_j=1, target=1.90, sigma=.001)
+    z = []
+    for step in (.01, .04):
+        fit = _fit(truth, esd, r=np.arange(1.5, 10, step), restraints=[bond])
+        fit.solve()
+        z.append(fit.table.decode(fit.table.x0())["phases.0.atoms.1.z"])
+    assert abs(z[0] - .382) > .002
+    assert z[1] == pytest.approx(z[0], abs=2e-4)
+
+
+def test_what_the_data_do_not_determine_has_no_esd_on_either_basis():
+    """Every occupancy and the scale, which one factor moves together."""
+    truth, esd = _noise(0)
+    fit = _fit(truth + np.random.default_rng(2).normal(size=len(Q)) * esd, esd)
+    fit.table.set_vary(["*"], False)
+    fit.table.set_vary(["phases.0.atoms.*.occ", "instrument.*", "phases.0.cell.*"], True)
+    lost = [p.endswith((".occ", ".scale")) for p in fit.table.free_paths]
+    for esds in (_Esds(fit), _without_sq(fit)):
+        np.testing.assert_array_equal(np.isinf(esds.internal), lost)
+        assert esds.n_flat == 1

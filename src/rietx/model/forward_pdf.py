@@ -506,6 +506,21 @@ class CompiledPDFModel:
             out = np.where(self.inside, out * values["phases.0.pdf.sratio"] ** 2, out)
         return out
 
+    def too_narrow(self, values: dict, labels: list[str]) -> str | None:
+        """Which listed pair has no width to draw a peak with, or ``None``."""
+        d, spread = self.distances_and_spreads(values)
+        variance = np.where(self._areas(values) != 0, self.variances(values, d, spread), np.inf)
+        if (variance > NARROWEST**2).all():
+            return None
+        k = int(np.argmin(variance))
+        a, b = (labels[j] for j in (self.pairs.i[k], self.sites.of[self.pairs.image[k]]))
+        return (f"the pair {a}-{b} at {d[k]:.4g} Å has a mean-square width "
+                f"of {variance[k]:.3g} Å², and {int((variance <= NARROWEST**2).sum())} of {len(d)} "
+                f"rows of pairs have none to speak of (σ under {NARROWEST:g} Å), so there is no "
+                f"peak to draw. The atoms' displacements along the pair give {spread[k]:.3g} Å²; "
+                f"delta1, delta2 and sratio scale that. Raise the displacements above zero, or "
+                f"lower delta1 or delta2")
+
     def _concentrations(self, values: dict) -> tuple[float, np.ndarray]:
         """Atoms per cell, and each site's share of them."""
         content = self._of_atoms(values, "occ") * self.sites.multiplicity
@@ -792,18 +807,8 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
         raise ValueError("the scattering lengths of phases.0 average to zero at these "
                          "occupancies, and G(r) is divided by that average squared; a "
                          "null-scattering composition has no G(r) in this normalisation")
-    variance = np.where(model._areas(values) != 0, model.variances(values, d, spread), np.inf)
-    if len(d) and not (variance > NARROWEST**2).all():
-        k = int(np.argmin(variance))
-        a, b = (phase.atoms[j].label for j in (model.pairs.i[k],
-                                               symmetry.of[model.pairs.image[k]]))
-        raise ValueError(
-            f"PDF_WIDTH_NONPOSITIVE: the pair {a}-{b} at {d[k]:.4g} Å has a mean-square width "
-            f"of {variance[k]:.3g} Å², and {int((variance <= NARROWEST**2).sum())} of {len(d)} "
-            f"rows of pairs have none to speak of (σ under {NARROWEST:g} Å), so there is no peak "
-            f"to draw. The atoms' "
-            f"displacements along the pair give {spread[k]:.3g} Å²; delta1, delta2 and sratio "
-            f"scale that. Raise the displacements above zero, or lower delta1 or delta2")
+    if (narrow := model.too_narrow(values, [a.label for a in phase.atoms])) is not None:
+        raise ValueError(f"PDF_WIDTH_NONPOSITIVE: {narrow}")
     if cut:
         # an atom at an occupancy of 0 may be refined away from it, pairs and all
         every = model.variances(values, d, spread)
