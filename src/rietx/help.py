@@ -4741,12 +4741,12 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         ),
     ),
     "PDF_QMAX_CLIPPED": HelpEntry(
-        title="The Q_max asked for is past the data",
+        title="The upper cutoff asked for is past the data",
         description=(
-            "`transform_sq` was asked for a Q_max beyond the last point of the S(Q). The "
+            "`transform_sq` was asked for a `qmax` beyond the last point of the S(Q). The "
             "transform stops at the last point and nothing is extrapolated, so that "
-            "point is the Q_max to quote and is on `record.qmax`. A header often "
-            "names a round number past the data; take Q_max from the S(Q) itself."
+            "point is the cutoff to quote and is on `record.qmax`. A header often "
+            "names a round number past the data; take `qmax` from the S(Q) itself."
         ),
     ),
     "PDF_SIGMA_ABSENT": HelpEntry(
@@ -4756,7 +4756,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "no positive number. Most reduction programs write none. No esd is "
             "invented: G(r) is signed and is not a count, so there is no Poisson "
             "value to fall back on. A fit to such a G(r) weights every point alike, "
-            "and its χ² has no scale, so read R_w and the difference curve instead."
+            "and its χ² has no scale, so read the weighted profile residual and the difference curve instead."
         ),
     ),
     "PDF_SIGMA_BANDED": HelpEntry(
