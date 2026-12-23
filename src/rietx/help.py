@@ -2605,7 +2605,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "The file states its H-M symbol under both _space_group_name_H-M_alt and "
             "the legacy _symmetry_space_group_name_H-M, and one of them names no space "
-            "group this reader knows (for example a TOPAS-style trailing Z or S). Two "
+            "group this reader knows (a trailing Z or S, which it does not translate). Two "
             "symbols differ only if both can be read, so the two are not taken to "
             "differ and the other symbol is the one used. Two readable symbols that "
             "name no setting in common are refused, naming both tags. Nothing is to be "

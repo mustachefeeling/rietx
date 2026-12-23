@@ -49,7 +49,7 @@ def test_two_origins_are_refused_naming_both_tags(tmp_path, alt, legacy):
     assert ALT in message and LEG in message
     assert repr(alt) in message and repr(legacy) in message
     assert "two settings of space group No." in message
-    assert "Write the same symbol" in message
+    assert "write the same symbol" in message
 
 
 @pytest.mark.parametrize("alt, legacy, numbers", [
@@ -107,7 +107,7 @@ def test_an_unread_symbol_is_said_and_no_difference(tmp_path, alt, legacy, unrea
     assert structure.phases[0].space_group == "F d -3 m:1"
     said = [d for d in diagnostics if d.code == "CIF_SPACE_GROUP_TAG_UNREAD"]
     assert len(said) == 1 and said[0].level == "info"
-    assert f"Not read: {unread} {legacy!r}" in said[0].message
+    assert f"does not recognise {unread} {legacy!r}" in said[0].message
     assert said[0].where == ["phases.0.space_group"]
 
 
@@ -116,7 +116,7 @@ def test_an_unread_alt_leaves_the_legacy_symbol_in_use(tmp_path):
                                                   (LEG, "F d -3 m:2")))
     assert structure.phases[0].space_group == "F d -3 m:2"
     said = [d for d in diagnostics if d.code == "CIF_SPACE_GROUP_TAG_UNREAD"]
-    assert len(said) == 1 and f"Not read: {ALT} 'F d -3 m Z'" in said[0].message
+    assert len(said) == 1 and f"does not recognise {ALT} 'F d -3 m Z'" in said[0].message
 
 
 def test_two_unread_symbols_are_left_to_the_missing_group_refusal(tmp_path):

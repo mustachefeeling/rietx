@@ -1080,10 +1080,11 @@ def _check_two_symbols(path: str, block,
             what = f"space groups No. {number[0]} and No. {number[1]}"
         raise ValueError(
             f"{path} states two space-group symbols that name {what}: {tag_a} "
-            f"{one!r} and {tag_b} {two!r}. The file contradicts itself and the "
-            f"reader cannot tell which tag is wrong. Write the same symbol "
-            f"(with its setting, where the group has several) under both tags, "
-            f"or remove the one that does not describe the structure.")
+            f"{one!r} and {tag_b} {two!r}. The file contradicts itself and this "
+            f"package cannot tell which tag is wrong, so it stops rather than "
+            f"guess. Check which symbol matches the atom coordinates or "
+            f"operators, then write the same symbol (with its setting, where the "
+            f"group has several) under both tags, or remove the other.")
     unread = [f"{tag} {value!r}" for tag, value, names in
               ((tag_a, one, first), (tag_b, two, second)) if names is None]
     if len(unread) == 2 or diagnostics is None:
@@ -1091,10 +1092,12 @@ def _check_two_symbols(path: str, block,
     diagnostics.append(Diagnostic(
         level="info", code="CIF_SPACE_GROUP_TAG_UNREAD",
         where=["phases.0.space_group"],
-        message=(f"{path} states its space group twice, {tag_a} {one!r} and "
-                 f"{tag_b} {two!r}. Not read: {unread[0]}, which names no "
-                 f"space group this reader knows. The two are not taken to "
-                 f"differ, and the other symbol is the one used.")))
+        message=(f"{path} states its space group under two tags, {tag_a} "
+                 f"{one!r} and {tag_b} {two!r}. This package does not recognise "
+                 f"{unread[0]}, so it could not check the two against each "
+                 f"other, and the other symbol is the one used. If the unread "
+                 f"symbol was meant as another setting, the file may contradict "
+                 f"itself: correct or remove it.")))
 
 
 def _unusable_statements(block) -> list[str]:
