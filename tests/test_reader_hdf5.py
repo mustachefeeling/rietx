@@ -721,6 +721,27 @@ def test_a_stated_density_on_a_log_binned_bank_is_within_the_gradients_error(
     assert "On a varying step W is a centred estimate" in found[0].message
 
 
+def test_a_stated_density_where_the_channel_width_steps_is_off_as_predicted(
+        tmp_path):
+    """Where 4 µs channels meet 8 µs ones the centres' spacing is 5 µs on the
+    last narrow channel and 7 µs on the first wide one, so σ, which goes as
+    √(y/W), is √(4/5) of the truth (11 % low) and √(8/7) of it (7 % high);
+    every other channel is exact."""
+    edges = np.concatenate([np.arange(6000.0, 10000.0, 4.0),
+                            np.arange(10000.0, 14000.0 + 8.0, 8.0)])
+    c, w, _, y = _density_bank(edges)
+    pat, _ = _read(write_nexus(tmp_path / "s.nxs", c, y, axis_name="tof",
+                               axis_units="us", signal_units="counts/us"))
+    q = np.asarray(pat.sigma) / (np.sqrt(np.maximum(y * w, 1.0)) / w)
+    last = int(np.flatnonzero(w == 4.0)[-1])
+    assert np.all(y[[last, last + 1]] * w[[last, last + 1]] >= 1.0)
+    expected = np.ones_like(q)
+    expected[last] = np.sqrt(4.0 / 5.0)
+    expected[last + 1] = np.sqrt(8.0 / 7.0)
+    floor = y * w < 1.0
+    np.testing.assert_allclose(q[~floor], expected[~floor], rtol=1e-12)
+
+
 def test_a_density_with_errors_or_a_stated_count_takes_no_derived_sigma(tmp_path):
     """Negative arms.  An errors dataset is σ under any unit; a stated count
     keeps the counts tier, and its whole numbers its Poisson fallback; neither
