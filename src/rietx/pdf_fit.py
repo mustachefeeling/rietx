@@ -17,8 +17,8 @@ many times over the curve is sampled.  Two ways to do it right are here, and
 ``"nyquist"``
     Otherwise.  JᵀJ is summed over points a little under π/Q_max apart, scaled by
     χ²_red over the same points.  Nothing is interpolated: the points are
-    every k-th of the data, or, with the S(Q) in hand, a grid of their own that
-    it is transformed to.
+    some of the data's, or, with the S(Q) in hand and no esds in the G(r), a
+    grid of their own that it is transformed to.
 
 The Bérar-Lelann factor of a powder fit is not used.  It is made for a
 residual whose points have independent noise, and here the noise itself is
@@ -27,6 +27,7 @@ correlated.
 
 from __future__ import annotations
 
+import fnmatch
 import math
 import re
 from collections.abc import Sequence
@@ -43,7 +44,7 @@ from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL
 from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
-from .params.pdf import _TERMS, PDFParameterTable
+from .params.pdf import PDFParameterTable
 from .schemas.common import Diagnostic, Provenance
 from .schemas.pdf import (
     PDFData,
@@ -112,8 +113,7 @@ class PDFRefinement:
         rows a group at a time: each entry is a list of paths or globs, kept free
         after its stage, and nothing else is free.  Without it, the rows
         flagged ``vary=True`` refine in one.  A path that frees nothing is
-        refused, and so is a glob with a name no crystal has; any other glob
-        may free nothing.  ``PDFResult.free_paths`` is what was freed.
+        refused, and a pattern that frees nothing is a ``STAGE_PATH_NOT_FREE``.
         ``max_nfev`` caps the evaluations of one solve.
 
         Pairs are listed at the starting values.  After a solve they are
@@ -136,14 +136,17 @@ class PDFRefinement:
         if any(rec.mode == "centroid" for rec in table.origin_phases.values()):
             raise ValueError("floating_origin='centroid' is a restraint a G(r) fit does not "
                              "build. Use floating_origin='hold'")
-        _refuse_stages(stages, table)
+        _refuse_stages(stages)
         work = _Fit(self, structure, instrument, data, transform, table, max_nfev, max_compiles)
         if stages is not None:
             table.set_vary(["*"], False)
-        for stage in [()] if stages is None else stages:
+        for n, stage in enumerate([()] if stages is None else stages, 1):
             for glob in stage:
-                if not table.set_vary([glob], True) and not _is_glob(glob):
+                if table.set_vary([glob], True):
+                    continue
+                if not any(c in glob for c in "*?["):
                     raise ValueError(f"stages: {glob!r} frees no parameter of this fit")
+                work.asked.append(_freed_nothing(glob, n, table))
             if not table.free_paths:
                 raise ValueError("nothing is free: set vary=True on what should refine, or name "
                                  "it in stages=[[...]]")
@@ -153,17 +156,8 @@ class PDFRefinement:
         return result
 
 
-def _is_glob(path: str) -> bool:
-    return any(c in path for c in "*?[")
-
-
-def _refuse_stages(stages, table: PDFParameterTable) -> None:
-    """Refuse stages of the wrong shape, and a glob no row could ever match.
-
-    A glob may find nothing on this crystal, as ``phases.0.atoms.*.dof.*`` does
-    where every atom sits on a fixed position.  One that spells a part of a path
-    no crystal has is a slip.
-    """
+def _refuse_stages(stages) -> None:
+    """Refuse stages of the wrong shape."""
     if stages is None:
         return
     if isinstance(stages, str) or any(isinstance(stage, str) for stage in stages):
@@ -172,14 +166,20 @@ def _refuse_stages(stages, table: PDFParameterTable) -> None:
     if not len(stages):
         raise ValueError("stages=[] has no stage to run; leave it out to refine what is flagged "
                          "vary=True")
-    parts = {part for e in table.entries for part in e.path.split(".")}
-    parts |= {"dof", "adp", "pdf", *_TERMS}
-    for glob in (g for stage in stages for g in stage):
-        for part in glob.split("."):
-            if not _is_glob(part) and part not in parts:
-                hint = did_you_mean(part, parts, n=1)
-                raise ValueError(f"stages: {glob!r} frees no parameter of this fit, which has "
-                                 f"none with {part!r} in its path" + (f"; {hint}" if hint else ""))
+
+
+def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
+    """What to say of a pattern that matched no row, or only rows no fit moves."""
+    paths = [e.path for e in table.entries]
+    held = [path for path in paths if fnmatch.fnmatchcase(path, glob)]
+    hint = "" if held else did_you_mean(glob, paths, n=1)
+    what = (f"matches only rows that are fixed or tied ({', '.join(held[:3])}"
+            f"{', …' * (len(held) > 3)})" if held else "matches no parameter")
+    return Diagnostic(
+        level="warning", code="STAGE_PATH_NOT_FREE", where=[glob],
+        message=f"Stage {n} asked for {glob}, which {what}, so nothing was freed for it.",
+        suggestion=(f"{hint[:1].upper()}{hint[1:]}" if hint else
+                    "PDFResult.free_paths lists what was refined."))
 
 
 def refine_pdf(structure: Structure, instrument: PDFInstrument, data: PDFData, *,
@@ -278,6 +278,8 @@ class _Fit:
         self.owner, self.data, self.transform, self.table = owner, data, transform, table
         self.structure, self.instrument = structure, instrument
         self.max_nfev, self.max_compiles = max_nfev, max_compiles
+        #: the patterns that freed nothing, of any stage
+        self.asked: list[Diagnostic] = []
         #: what the last solve found: an earlier stage's is cured or repeated by it
         self.found: list[Diagnostic] = []
         self.n_compiles = 0
@@ -327,6 +329,17 @@ class _Fit:
                     break
         return out
 
+    def slopes(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
+        """:meth:`jacobian` with 0 where G(r) is even in a row that stands at 0.
+
+        The solver needs the difference, to leave a start at 0.  An esd made of
+        it would be a statement about the step.
+        """
+        out = self.jacobian(theta, model, weight)
+        out[:, [value == 0 and path.endswith(("qdamp", "qbroad"))
+                for path, value in zip(self.table.free_paths, theta, strict=True)]] = 0.0
+        return out
+
     def limits(self, theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The table's bounds, with each free B kept where every pair has a peak.
 
@@ -359,7 +372,7 @@ class _Fit:
         data are weak, and may end where there is no crystal.
         """
         theta = self.table.x0()
-        jac = self.jacobian(theta)[:, ~held]
+        jac = self.slopes(theta)[:, ~held]
         size = np.linalg.norm(jac, axis=0)
         size[size == 0] = 1.0
         step = np.zeros(len(theta))
@@ -408,11 +421,20 @@ class _Fit:
 
 
 def _nyquist_points(r: np.ndarray, spacing: float) -> np.ndarray:
-    """Every k-th point, k the largest whose steps all stay under ``spacing``."""
-    k = 1
-    while k + 1 < len(r) and (r[k + 1:] - r[:-(k + 1)]).max() < spacing * (1 - 1e-12):
-        k += 1
-    return np.arange(0, len(r), k)
+    """From the first point on, each time the furthest one under ``spacing`` away."""
+    at, reach = [0], spacing * (1 - 1e-12)
+    while (last := at[-1]) < len(r) - 1:
+        after = max(int(np.searchsorted(r, r[last] + reach)) - 1, last + 1)
+        if after == len(r) - 1 and at[1:] and (r[after] - r[last]
+                                               < (r[last] - r[at[-2]]) * (1 - 1e-9)):
+            break       # a last step shorter than the one before holds no point of its own
+        at.append(after)
+    return np.array(at)
+
+
+def _independent(r: np.ndarray, spacing: float) -> float:
+    """At most this many of the points are independent: Q_max·range/π, or all there are."""
+    return min(float((r[-1] - r[0]) / spacing), float(len(r)))
 
 
 class _Esds:
@@ -433,7 +455,7 @@ class _Esds:
         transform = fit.transform
         spacing = _spacing(fit.data.record)
         r, theta = fit.data.r_values(), fit.table.x0()
-        if spacing is None or (r[-1] - r[0]) / spacing <= len(theta):
+        if spacing is None or _independent(r, spacing) <= len(theta):
             return
         if transform is not None and transform.esd is not None:
             k, inv_d, (self.n_flat, touched) = self._sandwich(fit, transform, theta)
@@ -453,7 +475,7 @@ class _Esds:
         r = fit.data.r_values()
         self.n_points = len(r)
         self.step = float(np.diff(r).max())
-        jac = fit.jacobian(theta)
+        jac = fit.slopes(theta)
         resid = fit.residual(theta)
         # a residual whose χ²_red is 1 leaves the inverse as it is
         unit = np.zeros(len(resid))
@@ -473,20 +495,21 @@ class _Esds:
         self.basis = "nyquist"
         r, model, weight = fit.data.r_values(), fit.model, fit.weight
         at = _nyquist_points(r, spacing)
-        if transform is not None:
+        # esds of the data's own have no place on another grid
+        if transform is not None and fit.sigma is None:
             # one interval more than fits, so that the step stays under π/Q_max
             grid = np.linspace(r[0], r[-1], int((r[-1] - r[0]) / spacing) + 2)
             made = transform_sq(transform.sq, r=grid, **transform.how)
             try:
                 model = fit.compile(fit.table.decode(theta), made)
             except ValueError:
-                pass        # said by PDF_PAIRS_UNSETTLED; every k-th point of the data then
+                pass        # said by PDF_PAIRS_UNSETTLED; points of the data then
             else:
                 r, weight, at = grid, np.ones(len(grid)), np.arange(len(grid))
         self.n_points = len(at)
         self.step = float(np.diff(r[at]).max())
         resid = fit.residual(theta, model, weight)
-        jac = fit.jacobian(theta, model, weight)
+        jac = fit.slopes(theta, model, weight)
         take = np.concatenate([at, np.arange(len(r), len(resid))])
         self.rw = float(np.linalg.norm(resid[at]) / np.linalg.norm(model.y_obs[at] * weight[at]))
         k, inv_d, self.chi2_red = normal_factors(jac[take], resid[take], len(theta))
@@ -531,11 +554,11 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     guards = _guards(fit, esds)
     on_bound = {f.paths[0] for f in guards.at_bounds}
     spacing = _spacing(data.record)
-    independent = None if spacing is None else float((r[-1] - r[0]) / spacing)
+    independent = None if spacing is None else _independent(r, spacing)
     structural = sum(p.startswith("phases.") for p in free)
     # both word what the table and the guards already hold
     from .refine import _apply_esds, _guard_diagnostics, _origin_diagnostics
-    found = fit.found + _origin_diagnostics(table) + [
+    found = fit.asked + fit.found + _origin_diagnostics(table) + [
         d.model_copy(update={"suggestion": "Check the composition, the range in r and the δ."})
         if d.code == "BISO_UNUSUALLY_LARGE" else d for d in _guard_diagnostics(guards)]
     if independent is not None and independent <= len(free):
@@ -546,7 +569,8 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
             suggestion="Fit a longer range, or free fewer parameters."))
     lo, hi = table.bounds()
     at_limit = held & ((theta <= lo) | (theta >= hi))
-    edge = fit.stopped_by(at_limit)
+    # a solve that ran out is on its way, and its next step may be any length
+    edge = fit.stopped_by(at_limit) if fit.outcome.status > 0 else None
     if edge is not None:
         found.append(Diagnostic(
             level="warning", code="PDF_WIDTH_NONPOSITIVE",

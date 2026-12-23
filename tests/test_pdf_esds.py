@@ -215,3 +215,25 @@ def test_what_the_data_do_not_determine_has_no_esd_on_either_basis():
     for esds in (_Esds(fit), _without_sq(fit)):
         np.testing.assert_array_equal(np.isinf(esds.internal), lost)
         assert esds.n_flat == 1
+
+
+def test_esds_the_data_came_with_are_the_ones_the_answer_is_judged_by():
+    """An S(Q) without esds, and a G(r) the caller gave some."""
+    truth, esd = _noise(0)
+    fit = _fit(truth + np.random.default_rng(2).normal(size=len(Q)) * esd, esd)
+    fit.transform.esd = None
+    ours, alone = _Esds(fit), _without_sq(fit)
+    assert ours.basis == "nyquist" and ours.chi2_red == alone.chi2_red
+    np.testing.assert_array_equal(ours.internal, alone.internal)
+
+
+def test_an_envelope_at_0_has_no_esd_of_the_step_s_making():
+    """G(r) is even in qdamp: its slope there is 0, whatever a difference says."""
+    truth, esd = _noise(0)
+    fit = _fit(truth, esd)
+    at = fit.table.free_paths.index("instrument.envelope.qdamp")
+    next(e for e in fit.table.entries if e.path.endswith("qdamp")).value = 0.0
+    theta = fit.table.x0()
+    assert theta[at] == 0 and fit.jacobian(theta)[:, at].any()
+    for esds in (_Esds(fit), _without_sq(fit)):
+        assert np.isinf(esds.internal[at]) and np.isfinite(np.delete(esds.internal, at)).all()

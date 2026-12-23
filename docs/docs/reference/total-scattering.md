@@ -146,7 +146,7 @@ print(fit.statistics.rw, fit.statistics.esd_basis)
 | Argument | Is |
 |---|---|
 | `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused |
-| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and so is a glob with a name that no parameter has |
+| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and a pattern that frees nothing is a `STAGE_PATH_NOT_FREE` |
 | `rmin`, `rmax` | the distances to fit, in Å |
 | `extension` | how far past `rmax` the crystal is carried before the cut in Q, in Å. It has no default, and is needed where the data state a cutoff: [the table](../theory/pair-distribution.md#the-cutoff-and-the-form-factors) shows what each value leaves out, and 20 left 0.0012 of the curve or less at a `qdamp` of 0.05 Å⁻¹ |
 | `weighting` | `"exact"`, X-ray form factors at every Q, or `"f0"`, their value at Q = 0 |
@@ -161,6 +161,7 @@ The atom pairs are listed at the starting values and listed again at the refined
 Special positions, the ties that symmetry makes and anisotropic displacements work as they do for a powder pattern.
 There is no way to tie two parameters yourself yet.
 A parameter on its bound keeps an esd, which is the one it would have without the bound.
+`qdamp` and `qbroad` have none at 0, where a small change of either changes nothing in G(r).
 A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NONPOSITIVE` says when the fit wanted to go further.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
@@ -190,7 +191,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 | `PDFResult.diagnostics`, `PDFResult.provenance` | what the fit found, and the version that ran it |
 | `PDFResult.statistics`, `PDFResult.support` | the `PDFStatistics` and `PDFSupport` below |
 | `PDFStatistics.rw` | √(Σw(G_obs − G_calc)²/Σw G_obs²) over every point fitted |
-| `PDFStatistics.n_points`, `PDFStatistics.n_independent`, `PDFStatistics.oversampling` | the points fitted, the independent ones they hold at most, and the first over the second |
+| `PDFStatistics.n_points`, `PDFStatistics.n_independent`, `PDFStatistics.oversampling` | the points fitted, the independent ones among them at most, and the first over the second |
 | `PDFStatistics.n_covariance_points`, `PDFStatistics.covariance_step`, `PDFStatistics.covariance_step_over_nyquist` | the points the esds were computed on, their widest step in Å, and that over π/`qmax` |
 | `PDFStatistics.rw_nyquist` | `rw` over those points, for `"nyquist"` |
 | `PDFStatistics.chi2_red` | χ² over its expected value, or `None` for a G(r) without esds |

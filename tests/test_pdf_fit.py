@@ -300,8 +300,7 @@ def test_only_what_the_stages_name_is_free_and_a_slip_is_refused():
     assert fit(data, stages=[["instrument.scale"], ["phases.0.cell.a"]]).free_paths == [
         "phases.0.cell.a", "instrument.scale"]
     for stages, words in (
-            ([["phases.0.cel.*"]], "none with 'cel' in its path; did you mean 'cell'"),
-            ([["phases.4.cell.*"]], "none with '4' in its path"),
+            ([["phases.4.cell.a"]], "'phases.4.cell.a' frees no parameter"),
             (["instrument.*"], "give a list of lists of paths"),
             ("instrument.*", "give a list of lists of paths"),
             ([], "has no stage to run")):
@@ -471,3 +470,51 @@ def test_a_step_that_gives_no_curve_is_taken_the_other_way():
     fit.residual = lambda at, *a: real(at, *a) * (np.nan if (at > theta).any() else 1.0)
     np.testing.assert_allclose(fit.jacobian(theta), want, rtol=1e-3,
                                atol=1e-4 * np.abs(want).max())
+
+
+def test_a_pattern_that_frees_nothing_is_said():
+    """The others still refine: a fixed position has no row for ``*.dof.*`` to find."""
+    phase, data = _true()
+    result = rx.PDFRefinement(*_start(phase), extension=20.0).fit(data, stages=[
+        ["instrument.*"], ["phases.1.cell.*", "phases.0.cel.a*", "phases.0.cell.al*"]])
+    said = [d for d in result.diagnostics if d.code == "STAGE_PATH_NOT_FREE"]
+    assert [d.where for d in said] == [
+        ["phases.1.cell.*"], ["phases.0.cel.a*"], ["phases.0.cell.al*"]]
+    assert "Stage 2 asked for phases.1.cell.*, which matches no parameter" in said[0].message
+    assert "phases.0.cell.a" in said[1].suggestion
+    assert "fixed or tied (phases.0.cell.alpha)" in said[2].message
+    assert result.free_paths == ["instrument.scale", "instrument.envelope.qdamp"]
+
+
+def test_points_too_far_apart_are_not_counted_for_more_than_they_are():
+    phase, data = _true(sigma=.02)
+    few = np.arange(0, 350, 50)
+    data = PDFData(r=R[few].tolist(), g=np.array(data.g)[few].tolist(), sigma=[.02] * 7,
+                   record=dict(RECORD))
+    result = rx.PDFRefinement(*_start(phase), extension=20.0).fit(data, stages=[
+        ["instrument.*", "phases.0.cell.*", "phases.0.atoms.1.biso", "phases.0.pdf.delta2",
+         "phases.0.atoms.1.dof.0"]])
+    assert len(result.free_paths) == 7 == result.statistics.n_independent
+    assert result.statistics.esd_basis is None
+    assert {"DATA_SUPPORT_LOW", "PDF_UNDERSAMPLED"} <= {d.code for d in result.diagnostics}
+
+
+def test_a_fit_that_ran_out_is_not_said_to_have_met_the_edge():
+    phase, data = _true(sigma=.02)
+    start = _start(phase, atoms__1__biso=2.5)
+    for n, status in ((1, "max_iter"), (400, "converged")):
+        result = rx.PDFRefinement(*start, extension=20.0).fit(
+            data, stages=[["phases.0.atoms.*.biso"]], max_nfev=n)
+        assert result.status == status
+        assert "PDF_WIDTH_NONPOSITIVE" not in {d.code for d in result.diagnostics}
+
+
+def test_points_are_thinned_where_they_are_dense():
+    """Steps of 0.01 Å and then of 0.1 Å, against one of 0.112 Å."""
+    r = np.concatenate([np.arange(150, 1000) * .01, np.arange(100, 201) * .1])
+    kept = r[pdf_fit._nyquist_points(r, np.pi / 28)]
+    steps = np.sort(np.diff(kept))      # one short one, where the two grids meet
+    assert steps[-1] < np.pi / 28 and steps[1] > .09
+    np.testing.assert_array_equal(pdf_fit._nyquist_points(np.arange(23) * .01, .112), [0, 11, 22])
+    np.testing.assert_array_equal(pdf_fit._nyquist_points(np.arange(30) * .01, .112), [0, 11, 22])
+    np.testing.assert_array_equal(pdf_fit._nyquist_points(np.arange(4) * .5, .112), range(4))

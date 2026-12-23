@@ -24,7 +24,8 @@ class PDFStatistics(Base):
     """How good the fit is, and how much the data can say.
 
     ``rw`` is √(Σw(G_obs − G_calc)²/Σw G_obs²) over every point fitted.  The
-    points are not independent: ``n_independent`` is (r_max − r_min)·Q_max/π
+    points are not independent: ``n_independent`` is (r_max − r_min)·Q_max/π or
+    ``n_points``, the smaller,
     (Farrow et al., Phys. Rev. B 84, 134105, 2011, eq. 5), the most a G(r) cut
     at Q_max can hold, and ``oversampling`` is the points per one of them.
     ``rw_nyquist`` is ``rw`` over the points the esds were computed on, where
