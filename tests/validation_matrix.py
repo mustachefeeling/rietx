@@ -3598,6 +3598,11 @@ START_DEPENDENCE_RULE = 3
 #: The TOF pair read a file and are never evaluated; the fit's refusal of a
 #: flight-time pattern is their fence and is named with them.
 FEATURE_TESTS: dict[str, tuple[str, ...]] = {
+    "pair_distribution": (
+        "test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form",
+        "test_pdf_model.py::test_g_is_the_sum_over_every_pair",
+        "test_pdf_model.py::test_the_first_peak_holds_the_coordination_number",
+    ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",
         "test_background_manual.py::test_a_hundred_percent_step_reproduces_each_height_column",
@@ -3903,6 +3908,8 @@ GAPS: tuple[tuple[str, str], ...] = (
     ("Total scattering is not yet validated.",
      "The S(Q) to G(r) transform (#192) is verified against closed forms, its "
      "own inverse and the scatter of noisy copies (tests/test_pdf_transform.py), "
+     "and the G(r) of a structure against a sum over every pair of a crystal "
+     "built atom by atom (tests/test_pdf_model.py), "
      "all synthetic.  What would close it: an S(Q) and G(r) pair from a "
      "reduction program, under a licence that lets tests/data hold it."),
     ("The manual background is not yet validated.",

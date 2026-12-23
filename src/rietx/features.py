@@ -518,6 +518,24 @@ FEATURES: dict[str, Feature] = {
         "pick_peaks, fit_peaks and their flags",
         no_theory="a search over the observed pattern, whose fitted peak is the profile of profiles § Thompson-Cox-Hastings pseudo-Voigt; no model of its own",
     ),
+    "pair_distribution": Feature(
+        "The pair distribution function G(r)",
+        parameters=(
+            "instrument.scale",
+            "instrument.envelope.qdamp",
+            "instrument.qbroad",
+            "phases.*.pdf.delta1",
+            "phases.*.pdf.delta2",
+            "phases.*.pdf.sratio",
+            "phases.*.pdf.spdiameter",
+        ),
+        theory=(
+            "pair-distribution § The function and its transform",
+            "pair-distribution § The sum over pairs",
+            "pair-distribution § Peak widths",
+            "pair-distribution § Damping",
+        ),
+    ),
     "extinction_symbols": Feature(
         "Extinction symbols (determine_extinction_symbol)",
         no_theory="a ranking of International Tables' reflection conditions against the observed absences; the conditions are the tables', so rietx has no equation of its own to state",

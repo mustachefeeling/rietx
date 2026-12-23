@@ -1,6 +1,6 @@
 # Total scattering
 
-This page gives `read_pdf`, which reads a reduced total-scattering file, `transform_sq`, which makes a G(r) from an S(Q), and the types they return.
+This page gives `read_pdf`, which reads a reduced total-scattering file, `transform_sq`, which makes a G(r) from an S(Q), and the types they return and a structure needs.
 A total-scattering measurement is reduced to a structure function on a Q axis and transformed into the pair distribution function (PDF), G(r), on a distance axis.
 Neither is a powder pattern, so `read_pattern` refuses these files ([Pattern files](pattern-files.md)).
 
@@ -79,6 +79,43 @@ A difference has several possible causes, which these numbers do not tell apart:
 | `TransformComparison.rule`, `TransformComparison.window` | the rule and the window used |
 | `TransformComparison.rmin`, `TransformComparison.rmax` | the distances compared |
 | `TransformComparison.diagnostics` | `PDF_QMAX_CLIPPED`, where the data end more than a step before the cutoff asked for |
+
+## What a structure needs for G(r)
+
+rietx computes the G(r) of a crystal from its pairs of atoms, with the equations on [the theory page](../theory/pair-distribution.md).
+The cell, coordinates, occupancies and displacements are the `Phase`'s own.
+This part computes neutron data and one phase, with no cutoff in Q, and no fit uses it yet.
+
+A partly occupied site counts by its occupancy.
+Two atoms listed closer than 0.7 Å are alternatives on one site, since no bond is that short, and make no pair with each other.
+Two that close whose occupancies sum to more than 1 are refused.
+The halves of a site split wider than that are counted as a pair, whatever `disorder_group` says, and give a false peak at the distance between them.
+Start the range you compare above it.
+
+`Phase.pdf` holds the phase's other terms as a `PDFTerms`, and a powder pattern does not read them:
+
+| Field | Is |
+|---|---|
+| `PDFTerms.delta1`, `PDFTerms.delta2` | δ₁ in Å and δ₂ in Å²: near atoms move together, so their peaks are sharper (doi:10.1103/PhysRevB.67.104301) |
+| `PDFTerms.sratio`, `PDFTerms.rcut` | the older way to sharpen them: σ is multiplied by `sratio` for pairs closer than `rcut` Å. With `rcut` set the deltas are held, and without it `sratio` is |
+| `PDFTerms.spdiameter` | the diameter of a spherical particle in Å, which fades G(r) to zero there (doi:10.1107/S0108767309009714), or `None` for a large crystal |
+
+A `PDFInstrument` holds what the measurement adds:
+
+| Field | Is |
+|---|---|
+| `PDFInstrument.kind` | `"pdf_neutron"` or `"pdf_xray"`, which has to be the data's radiation |
+| `PDFInstrument.scale` | the factor on the whole of G(r) |
+| `PDFInstrument.envelope` | a `GaussianEnvelope`: `GaussianEnvelope.qdamp`, in Å⁻¹, damps G(r) by $\exp(-r^2 q^2/2)$ with $q$ its value. `GaussianEnvelope.kind` is `"gaussian"` |
+| `PDFInstrument.qbroad`, `PDFInstrument.qbroad_form` | the broadening that grows with distance, in Å⁻¹, and the form of it |
+
+Published values of `qbroad` come in two forms, and one number means different widths under each.
+`"multiplicative"` multiplies the pair's own variance by 1 + `qbroad`²r², and `"additive"` is $\sigma^2 + Q_\mathrm{broad}^2 r^2$ (doi:10.1107/S0021889803026670).
+`PDFInstrument.qbroad_form` therefore has no default, and a non-zero or varying `qbroad` without it is refused.
+Only `"multiplicative"` is computed so far.
+
+A pair whose σ² is zero or below has no peak to draw, and the model refuses it with `PDF_WIDTH_NONPOSITIVE` and the pair's name.
+Zero displacements do that, and so does a δ too large for the shortest bond.
 
 ## The data
 

@@ -21,12 +21,12 @@ code here writes them, and a name nothing writes would be a claim.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 from pydantic import Field, model_validator
 
-from .common import Base, Diagnostic
+from .common import Base, Diagnostic, Parameter, _InheritsDeclaredDefaults
 
 #: The total-scattering functions rietx reads (module docstring).
 CorrelationFunction = Literal["G_pdf", "S_fz", "F_reduced"]
@@ -253,3 +253,108 @@ class TransformComparison(Base):
     best_scale: float
     best_qmax: float
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+
+
+#: How two atoms' distance spread grows with their distance (:class:`PDFInstrument`).
+QBroadForm = Literal["multiplicative", "additive"]
+#: The shape a pair's peak takes (:func:`rietx.model.forward_pdf.compile_pdf_model`).
+PDFPeakShape = Literal["debye", "pdffit"]
+
+
+class PDFTerms(_InheritsDeclaredDefaults):
+    """What a phase needs for G(r) beyond its cell and atoms.
+
+    The spread of a pair at distance r is
+    σ² = σ′²·(1 − δ₁/r − δ₂/r² + Q_broad²·r²), with σ′² the two atoms'
+    displacements along the line between them (Proffen & Billinge, J. Appl.
+    Cryst. 32, 572-575, 1999, eq. 3, for δ₂; Jeong et al., Phys. Rev. B 67,
+    104301, 2003, for δ₁).  ``delta1`` (Å) and ``delta2`` (Å²) sharpen the
+    near peaks, whose atoms move together.  ``sratio`` is the older way to say
+    it: it multiplies σ for pairs closer than ``rcut`` (Å).  One effect, so a
+    varying δ beside an ``sratio`` that is not 1 is refused.
+
+    ``rcut`` says which of the two a phase uses: with it, the deltas are held.
+
+    ``spdiameter`` (Å) is the diameter of a spherical particle: the whole of
+    G(r) is multiplied by γ₀(r) = 1 − 3r/2D + r³/2D³ (Farrow & Billinge, Acta
+    Cryst. A65, 232-239, 2009, § 4.2).  ``None`` is a crystal large against
+    the fitted range.
+    """
+
+    # G is divided by nothing at a diameter of an atom or more, and no particle
+    # is smaller than one
+    _declared_optional: ClassVar[dict] = {
+        "spdiameter": lambda: Parameter(value=50.0, min=1.0, unit="A")}
+
+    delta1: Parameter = Field(
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A"))
+    delta2: Parameter = Field(
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A^2"))
+    sratio: Parameter = Field(
+        default_factory=lambda: Parameter(value=1.0, min=0.0))
+    rcut: float | None = Field(default=None, gt=0.0)
+    spdiameter: Parameter | None = None
+
+    @model_validator(mode="after")
+    def _one_sharpening(self) -> "PDFTerms":
+        ratio = self.sratio.value != 1.0 or self.sratio.vary is True
+        if ratio and self.rcut is None:
+            raise ValueError(
+                "sratio multiplies the peak widths of pairs closer than rcut, and "
+                "rcut is not set; give rcut in Å, or leave sratio at 1")
+        if self.rcut is not None and (self.delta1.vary or self.delta2.vary):
+            raise ValueError(
+                "sratio and a varying delta1 or delta2 both sharpen the near peaks, "
+                "so the fit could not tell them apart; hold both deltas, or leave "
+                "rcut unset and sratio at 1")
+        d = self.spdiameter
+        if d is not None and (d.value <= 0 or d.min <= 0):
+            raise ValueError(
+                f"spdiameter={d.value:g} with a lower bound of {d.min:g}: a particle has a "
+                f"diameter above 0 Å. Leave spdiameter None for a large crystal")
+        return self
+
+
+class GaussianEnvelope(_InheritsDeclaredDefaults):
+    """G(r) damped by exp(−(r·Q_damp)²/2): a Q resolution that is a Gaussian
+    of constant width (Toby & Egami, Acta Cryst. A48, 336-346, 1992, eq. 22)."""
+
+    kind: Literal["gaussian"] = "gaussian"
+    qdamp: Parameter = Field(
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A^-1"))
+
+
+class PDFInstrument(_InheritsDeclaredDefaults):
+    """What the measurement does to G(r): a scale, an envelope, a broadening.
+
+    ``kind`` is the radiation, which must be the data's.  ``scale`` multiplies
+    the whole model.  ``envelope`` damps it with r.  ``qbroad`` (Å⁻¹) widens
+    the peaks with r, and ``qbroad_form`` says how, because published values
+    come in two forms: ``"multiplicative"`` is σ′²(1 + … + Q_broad²·r²), the
+    PDFgui manual's, and ``"additive"`` is σ² + Q_broad²·r² (Qiu et al.,
+    J. Appl. Cryst. 37, 110-116, 2004, eq. 1).  A value fitted under one form
+    means something else under the other, so the form has no default: it is
+    required once ``qbroad`` is non-zero or varies.
+
+    Cutoffs, the grid and the transform's rule are facts of the data, and live
+    on :class:`PDFData`'s ``record``.
+    """
+
+    kind: Literal["pdf_xray", "pdf_neutron"]
+    scale: Parameter = Field(
+        default_factory=lambda: Parameter(value=1.0, min=0.0))
+    envelope: GaussianEnvelope = Field(default_factory=GaussianEnvelope)
+    qbroad: Parameter = Field(
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A^-1"))
+    qbroad_form: QBroadForm | None = None
+
+    @model_validator(mode="after")
+    def _broadening_has_a_form(self) -> "PDFInstrument":
+        if self.qbroad_form is None and (self.qbroad.value != 0.0
+                                         or self.qbroad.vary is True):
+            raise ValueError(
+                "qbroad needs qbroad_form: 'multiplicative' for "
+                "sigma^2*(1 + qbroad^2*r^2), as the PDFgui manual defines it, or "
+                "'additive' for sigma^2 + qbroad^2*r^2, as Qiu et al. (2004) do. "
+                "One number means different widths under the two")
+        return self

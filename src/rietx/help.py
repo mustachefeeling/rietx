@@ -550,6 +550,35 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
         typical="0-0.05 on a laboratory diffractometer",
         anchor="theory/profiles.html#thompson-cox-hastings-pseudo-voigt",
     ),
+    "instrument.scale": HelpEntry(
+        title="Scale of a G(r)",
+        description=(
+            "The factor on the whole calculated G(r). It is 1 for data on an absolute "
+            "scale. A value far from 1 says the data's normalisation or composition is off."
+        ),
+        unit=None, default="1.0", typical="near 1",
+        anchor="theory/pair-distribution.html#the-sum-over-pairs",
+    ),
+    "instrument.envelope.qdamp": HelpEntry(
+        title="Damping from the Q resolution",
+        description=(
+            "Damps a G(r) by exp(−r²q²/2), q being this value: a finite Q resolution loses "
+            "the long distances. It belongs to the instrument, so refine it on a "
+            "well-crystallised standard and hold it on the sample."
+        ),
+        unit="Å⁻¹", default="0.0", typical="0.05 halves G(r) at 24 Å",
+        anchor="theory/pair-distribution.html#damping",
+    ),
+    "instrument.qbroad": HelpEntry(
+        title="Broadening that grows with distance",
+        description=(
+            "Widens the peaks of a G(r) with distance, from a Q resolution that grows with Q. "
+            "Refined only when `qbroad_form` says which of two published forms the number is "
+            "in. Refine it on a standard and hold it on the sample."
+        ),
+        unit="Å⁻¹", default="0.0", typical="0.02 widens a peak at 20 Å by 8 %",
+        anchor="theory/pair-distribution.html#peak-widths",
+    ),
     "instrument.profile.box_a": HelpEntry(
         title="Monochromator box: constant term",
         description=(
@@ -1052,6 +1081,51 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
         typical="0 for a ground powder; 0.1 to 100 (blocks of 0.3 to 10 µm) "
                 "where a strong reflection loses a visible share",
         anchor="theory/corrections.html#primary-extinction",
+    ),
+    "phases.*.pdf.delta1": HelpEntry(
+        title="Correlated motion, 1/r",
+        description=(
+            "Sharpens the near peaks of a G(r): a pair's variance is multiplied by "
+            "1 − δ₁/r − δ₂/r² + …, because atoms close together move together. This is the "
+            "form for motion well above the Debye temperature. Refine this or `delta2`, "
+            "whichever fits better: over one short range they do the same thing. A phase with "
+            "`rcut` refines `sratio` and holds both. A value too "
+            "large for the shortest bond leaves it no width, and is refused."
+        ),
+        unit="Å", default="0.0", typical="below the shortest bond length",
+        anchor="theory/pair-distribution.html#peak-widths",
+    ),
+    "phases.*.pdf.delta2": HelpEntry(
+        title="Correlated motion, 1/r²",
+        description=(
+            "Sharpens the near peaks of a G(r): a pair's variance is multiplied by "
+            "1 − δ₁/r − δ₂/r² + …, because atoms close together move together. This is the "
+            "low-temperature form. Refine this or `delta1`, whichever fits better. A phase with "
+            "`rcut` refines `sratio` and holds both. A value too "
+            "large for the shortest bond leaves it no width, and is refused."
+        ),
+        unit="Å²", default="0.0", typical="below the square of the shortest bond",
+        anchor="theory/pair-distribution.html#peak-widths",
+    ),
+    "phases.*.pdf.sratio": HelpEntry(
+        title="Width ratio of the near peaks",
+        description=(
+            "Multiplies the width of every peak of a G(r) closer than `rcut`: a bonded "
+            "group moves as one, so its own distances are sharper. It does the job of "
+            "`delta1` and `delta2`, and is refined only when `rcut` is set."
+        ),
+        unit=None, default="1.0", typical="0 to 1",
+        anchor="theory/pair-distribution.html#peak-widths",
+    ),
+    "phases.*.pdf.spdiameter": HelpEntry(
+        title="Particle diameter",
+        description=(
+            "The diameter of a spherical particle, which fades a G(r) to zero at that "
+            "distance. The instrument's `qdamp` fades it too, so hold `qdamp` at the value a "
+            "well-crystallised standard gives before refining this."
+        ),
+        unit="Å", default="None", typical="where the last peaks fade",
+        anchor="theory/pair-distribution.html#damping",
     ),
     "phases.*.lor_size": HelpEntry(
         title="Lorentzian size broadening",

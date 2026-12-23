@@ -26,6 +26,7 @@ import pytest
 from rietx.crystallography.magnetic.isotropy import candidates
 from rietx.crystallography.magnetic.supercell import magnetic_supercell
 from rietx.schemas.common import Parameter as P
+from rietx.schemas.pdf import PDFTerms
 from rietx.schemas.structure import (
     Atom,
     BondRestraint,
@@ -316,6 +317,9 @@ PATTERN_NEUTRAL = {
     "particle_radius_um": {"particle_radius_um": 3.0},
     # QPA's declared Z: the child cell holds |det P| = 2 parent cells
     "formula_units": {"formula_units": 4},
+    # read by a pair distribution function alone
+    "pdf": {"pdf": PDFTerms(delta2=P(value=1.2, min=0.0, max=4.0, unit="A^2"),
+                            spdiameter=P(value=40.0, min=1.0, unit="A"))},
 }
 
 

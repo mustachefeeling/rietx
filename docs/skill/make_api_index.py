@@ -298,6 +298,13 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "file's own G(r) is from that sum.",
                 ("rx.transform_sq", "rx.compare_transform", "rx.TransformComparison"),
             ),
+            (
+                "What a structure needs for G(r)",
+                "`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an "
+                "`rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since "
+                "published values come in two. No fit reads them yet.",
+                ("rx.PDFTerms", "rx.PDFInstrument", "rx.GaussianEnvelope"),
+            ),
         ),
     ),
     "figure": (

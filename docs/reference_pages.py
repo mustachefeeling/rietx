@@ -103,6 +103,13 @@ PARAMETER_GROUPS = (
      ((None, None,
        ("phases.*.lor_size", "phases.*.lor_strain", "phases.*.gauss_size",
         "phases.*.gauss_strain", "phases.*.magnetic_lor_*", "phases.*.microstrain.*")),)),
+    ("Pair distribution function",
+     "These belong to a fit of G(r), and a powder pattern has none of them. "
+     "Refine the damping and the broadening on a well-crystallised standard, "
+     "then hold them for a sample.",
+     ((None, None,
+       ("instrument.scale", "instrument.envelope.*", "instrument.qbroad",
+        "phases.*.pdf.*")),)),
     ("Instrument",
      "These describe the diffractometer and where the specimen sits in it. "
      "Calibrate them on a standard with a certified cell, then hold them for a sample.",
@@ -153,7 +160,8 @@ PARAMETER_GROUPS = (
 PARAMETER_PAGES = {
     "parameters.md": ("Cell and structure", "Phase amount and intensity corrections",
                       "Microstructure", "Peak equations", "Named variables"),
-    "parameters-instrument.md": ("Instrument", "Time of flight", "Background"),
+    "parameters-instrument.md": ("Instrument", "Time of flight", "Background",
+                                 "Pair distribution function"),
 }
 
 

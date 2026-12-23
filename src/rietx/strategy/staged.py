@@ -1594,6 +1594,10 @@ PARAMETER_FAMILY_ORDER: tuple[ParameterFamily, ...] = (
                      "phases.*.rigid_bodies.*.zmatrix.*.angle",
                      "phases.*.rigid_bodies.*.zmatrix.*.dihedral"),
                     None, _UNPLACED, joins=8),
+    ParameterFamily("pair distribution function",
+                    ("instrument.scale", "instrument.envelope.qdamp", "instrument.qbroad",
+                     "phases.*.pdf.delta1", "phases.*.pdf.delta2", "phases.*.pdf.sratio",
+                     "phases.*.pdf.spdiameter"), None, _UNPLACED),
     ParameterFamily("named variables", ("vars.*",), None, _UNPLACED),
 )
 

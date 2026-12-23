@@ -7082,6 +7082,20 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.model.extinction._XPOL", "constant", tier=1, value=0.079411,
         evidence=("physics: (r_e x 1e4 A/um)^2 with r_e = 2.818 fm is 0.079411; GSAS-II 5.8.4 "
                   "GSASIIstrMath.GetPwdrExt uses the same value (checked)")),
+    Row("rietx.model.forward_pdf.SAME_SITE", "constant", tier=1, value=0.7,
+        evidence=("Angstrom; two atoms listed closer than this are alternatives on one site and "
+                  "make no pair, and two whose occupancies sum above 1 are refused by name. The shortest bond there is, H-H in H2, is 0.74144 A (Huber & "
+                  "Herzberg 1979, Constants of Diatomic Molecules, as the NIST WebBook gives it), "
+                  "so no two atoms that are both there lie nearer. The halves of a site split "
+                  "wider than this are still counted as a pair, and the manual says so. "
+                  "tests/test_pdf_model.py, the split and shared sites of CRYSTALS")),
+    Row("rietx.model.forward_pdf.TAIL", "constant", tier=1, value=8.490424416849509,
+        evidence=("numerical floor: the half-width in sigma over which a pair's Gaussian is drawn, "
+                  "and so how far past the last point pairs are listed. sqrt(-2 ln eps), with eps "
+                  "the double-precision spacing: what is left out is under one part in 2^52 of a "
+                  "peak's height. tests/test_pdf_model.py::test_the_radius_reaches_the_last_tail "
+                  "holds the radius to it, and ::test_g_is_the_sum_over_every_pair holds G(r) to "
+                  "1e-10 relative rms of a sum with no cut on nine crystals")),
     Row("rietx.model.pdf_transform.DEFAULT_DR", "constant", tier=2, value=0.01,
         evidence=("the step a G(r) gets when the caller gives no grid, Angstrom; decides how the "
                   "curve is sampled and no value at a point. Under pi/Q_max, the Nyquist step "

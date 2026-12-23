@@ -38,6 +38,7 @@ from .common import (
     stamp_model,
     validating_edit_candidate,
 )
+from .pdf import PDFTerms
 from .peak_equation import PeakEquation, Table1D, check_level, check_tables
 
 
@@ -2085,6 +2086,10 @@ class Phase(_InheritsDeclaredDefaults):
     # (WP-2155), as in ``G(two_theta)``; fixed data, never a parameter.
     # Empty is exactly off.
     tables: dict[str, Table1D] = Field(default_factory=dict)
+    # What this phase needs for a pair distribution function beyond its cell
+    # and atoms (#192).  Read by ``model.forward_pdf`` alone: a powder-pattern
+    # fit registers none of it, so ``None`` and a block give the same pattern.
+    pdf: PDFTerms | None = None
 
     @model_validator(mode="after")
     def _peak_equations_fit_the_phase(self) -> "Phase":

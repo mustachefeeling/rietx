@@ -554,6 +554,14 @@ pick_peaks, fit_peaks and their flags.
 
 **State:** not yet validated.
 
+### `pair_distribution`
+
+The pair distribution function G(r).
+
+**Verified by:** unit tests `tests/test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form`, `tests/test_pdf_model.py::test_g_is_the_sum_over_every_pair`, `tests/test_pdf_model.py::test_the_first_peak_holds_the_coordination_number`
+
+**State:** not yet validated.
+
 ### `extinction_symbols`
 
 Extinction symbols (determine_extinction_symbol).
@@ -2556,6 +2564,6 @@ should know about before trusting a number, each with what would close it.
 
 - **An emission line's own |F|^2 is not yet validated.** A line whose f' or f'' differs from line 0's by more than 0.5 % of Z gets a structure factor of its own (WP-2416).  It is verified against the one-line path, central differences and simulated patterns (tests/test_line_dispersion.py), and no measured pattern in tests/data declares a Kb line.  What would close it: an unfiltered Cu pattern of a weighed mixture holding Ni, Co or Fe, whose fractions the composition checks.
 
-- **Total scattering is not yet validated.** The S(Q) to G(r) transform (#192) is verified against closed forms, its own inverse and the scatter of noisy copies (tests/test_pdf_transform.py), all synthetic.  What would close it: an S(Q) and G(r) pair from a reduction program, under a licence that lets tests/data hold it.
+- **Total scattering is not yet validated.** The S(Q) to G(r) transform (#192) is verified against closed forms, its own inverse and the scatter of noisy copies (tests/test_pdf_transform.py), and the G(r) of a structure against a sum over every pair of a crystal built atom by atom (tests/test_pdf_model.py), all synthetic.  What would close it: an S(Q) and G(r) pair from a reduction program, under a licence that lets tests/data hold it.
 
 - **The manual background is not yet validated.** Its real-data rows compare it with the measured-blank arm on SRM 640c (WP-2382), and that arm's level is fitted: the blank's scale (0.84) and three Chebyshev terms.  So they verify the curve against another of this package's backgrounds.  What would close it: a background known without a refinement, such as an empty-container scan at the specimen scan's own monitor count with the specimen's transmission measured, so that its scale is computed rather than fitted.

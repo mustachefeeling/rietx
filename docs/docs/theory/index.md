@@ -9,6 +9,7 @@ Every displayed equation carries a source line naming that symbol, and the build
 - [Peak profiles](profiles.md) gives the shape and width of one peak.
 - [One-sided tail](tail.md) convolves each line with a truncated exponential whose length is an instrument equation.
 - [Intensities](intensities.md) gives the area under each peak.
+- [The pair distribution function](pair-distribution.md) gives G(r) from S(Q), and from a structure's pairs of atoms.
 - [Intensity corrections](corrections.md) gives each factor that multiplies a reflection's intensity.
 - [Microstructure](microstructure.md) reads the width coefficients as a size and a strain.
 - [Background](background.md) gives the background models and the bias a flexible one causes.
@@ -96,6 +97,7 @@ peak-positions
 profiles
 tail
 intensities
+pair-distribution
 corrections
 microstructure
 background

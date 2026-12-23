@@ -27,3 +27,14 @@ this; everything in `rx.` is `import rietx as rx`.*
 - `rx.compare_transform(sq: SQData, gr: PDFData, *, qmax: float | None = None, qmin: float | None = None, rule: QuadratureRule | None = None, window: TransformWindow | None = None, rmin: float = 0.0, rmax: float | None = None) -> TransformComparison` — How far a G(r) is from the transform of an S(Q).
 - `rx.TransformComparison` — A file's G(r) against the transform of the S(Q) it is said to come from.
   Fields: `qmin: float`, `qmax: float`, `header_qmax: float | None = None`, `rule: Literal['rectangle', 'trapezoid']`, `window: Literal['none', 'lorch']`, `rmin: float`, `rmax: float`, `relative_rms: float`, `max_deviation: float`, `best_relative_rms: float`, `best_scale: float`, `best_qmax: float`, `diagnostics: list[Diagnostic] = []`
+
+## What a structure needs for G(r)
+
+`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an `rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since published values come in two. No fit reads them yet.
+
+- `rx.PDFTerms` — What a phase needs for G(r) beyond its cell and atoms.
+  Fields: `delta1: Parameter = Parameter(0.0, min=0.0)`, `delta2: Parameter = Parameter(0.0, min=0.0)`, `sratio: Parameter = Parameter(1.0, min=0.0)`, `rcut: float | None = None`, `spdiameter: Parameter | None = None`
+- `rx.PDFInstrument` — What the measurement does to G(r): a scale, an envelope, a broadening.
+  Fields: `kind: Literal['pdf_xray', 'pdf_neutron']`, `scale: Parameter = Parameter(1.0, min=0.0)`, `envelope: GaussianEnvelope = GaussianEnvelope(…)`, `qbroad: Parameter = Parameter(0.0, min=0.0)`, `qbroad_form: Literal['multiplicative', 'additive'] | None = None`
+- `rx.GaussianEnvelope` — G(r) damped by exp(−(r·Q_damp)²/2): a Q resolution that is a Gaussian of constant width (Toby & Egami, Acta Cryst.
+  Fields: `kind: Literal['gaussian'] = 'gaussian'`, `qdamp: Parameter = Parameter(0.0, min=0.0)`

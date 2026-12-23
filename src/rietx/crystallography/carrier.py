@@ -34,6 +34,7 @@ from fractions import Fraction
 from math import gcd, isfinite, lcm
 
 from ..schemas.common import Parameter
+from ..schemas.pdf import PDFTerms
 from ..schemas.structure import Phase, PreferredOrientation, StephensStrain
 from .stephens import S_EXPONENTS, S_NAMES
 
@@ -59,6 +60,8 @@ CARRIED: dict[str, str] = {
                              "splits into",
     "microstrain": "σ²(M) is a quartic form in h, restated by substituting "
                    "h = h′·P⁻¹ (exact rational coefficients)",
+    "pdf": "terms of a pair's distance and of the particle, which no choice "
+           "of cell changes",
     "formula_units": "a cell count: the child cell holds |det P| parent cells, "
                      "so its Z is the parent's times |det P|",
     "propagation_vector": "a parent k whose child indices k·P are "
@@ -366,6 +369,10 @@ def carry_blocks(parent: Phase, basis, *, verb: str,
                            f"Z·|det P| = {parent.formula_units}·{n} = {z} is not a "
                            f"whole number of formula units")
         phase["formula_units"] = int(z)
+    if parent.pdf is not None:
+        terms = {name: _restated(p) for name in ("delta1", "delta2", "sratio", "spdiameter")
+                 if (p := getattr(parent.pdf, name)) is not None}
+        phase["pdf"] = PDFTerms(rcut=parent.pdf.rcut, **terms)
     if parent.preferred_orientation is not None:
         po = parent.preferred_orientation
         phase["preferred_orientation"] = PreferredOrientation(
