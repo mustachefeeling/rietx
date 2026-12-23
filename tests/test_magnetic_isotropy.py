@@ -5120,9 +5120,48 @@ def test_the_arm_pair_results_flow_through_the_powder_analysis():
     result = isotropy.analyse(found, d_min=2.5)
     assert len(result.classes) >= 2
     text = str(result)
-    assert "the pair (k, -k) of a star of 2" in text
+    assert "one pair (k, -k) of 1; the star of k has 2 arm(s)" in text
     with pytest.raises(ValueError, match="extended"):
         isotropy.grey_little_group("P 6/m m m", THIRD_K)
+
+
+@pytest.mark.parametrize(("group", "site", "k", "arms", "pairs"), [
+    ("P 3", (0.2, 0.3, 0.1), (Fraction(1, 3), Fraction(1, 3), 0), 1, 1),       # -k is not in the star
+    ("F -4 3 m", (0, 0, 0), (Fraction(1, 3),) * 3, 4, 4),               # -k is not in the star
+    ("P 6/m", (0.39, 0.11, 0), (Fraction(1, 3), Fraction(1, 3), 0), 2, 1),
+    ("P m -3 m", (0, 0, 0), (Fraction(1, 3), 0, 0), 6, 3),
+])
+def test_the_domains_at_an_arm_pair_are_counted_over_the_pairs(group, site, k, arms, pairs):
+    """[G1' : H] over the whole parent, whether or not -k is in the star of k.
+
+    The count over the parent is checked as an order ratio that uses no star:
+    |G1'| / |H|, both modulo the child lattice L_k.
+    """
+    cs = isotropy.candidates(group, site, k)
+    m = len(cs.cell.phases)
+    sg = isotropy._irreps._resolve(group)
+    grey_parent = 2 * m * len(sg.operations().sym_ops)
+    for candidate, (within, total) in zip(cs, cs.domain_counts()):
+        assert total == within * pairs
+        assert total * candidate.group.order == grey_parent
+    text = str(cs)
+    assert f"one pair (k, -k) of {pairs}; the star of k has {arms} arm(s)" in text
+    assert "several arms at once (multi-k) are not enumerated" in text
+    assert f"within the arm pair (k, -k); domains: over all {pairs} pair(s)" in text
+
+
+def test_a_stated_cell_is_read_as_the_groups_at_an_arm_pair():
+    """``cell=`` has one reading at every k: imposed inside the table's band, refused past it."""
+    k = (Fraction(1, 3), Fraction(1, 3), 0)
+    typed = isotropy.compatible_cell(isotropy._irreps._resolve("P 6/m"))
+    typed[0] = typed[0] * (1 + 3e-6)
+    cs = isotropy.candidates("P 6/m", (0.39, 0.11, 0), k, cell=typed)
+    assert cs.cell_reading is not None and cs.cell_reading.moved
+    assert "cell=:" in str(cs)
+    # the metric used is the group's, so structure_factors accepts its lattice
+    assert isotropy.analyse(cs, d_min=3.0).cell_reading is cs.cell_reading
+    with pytest.raises(ValueError, match="cell="):
+        isotropy.candidates("P 6/m", (0.39, 0.11, 0), k, cell=np.diag([5.0, 6.0, 7.0]))
 
 
 def test_the_printed_table_names_the_approximant_misuse():

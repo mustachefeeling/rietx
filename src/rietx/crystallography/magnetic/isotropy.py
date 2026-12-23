@@ -92,8 +92,9 @@ relations — takes such a candidate unchanged, with the domains inside the arm
 pair taken over G_{±k}1′.  :func:`grey_little_group` and
 :func:`distortion_candidates` refuse such a k by name, and a k given as a
 float there is refused too (the denominator is the answer).  Each candidate
-covers one arm pair (the printed table says which, beside the star's size); the **full star**
-(several arms at once, multi-k) is a later rung, and an **incommensurate** k
+covers one arm pair (the printed table gives the number of pairs and of arms
+in the star, and says that several arms at once are not enumerated); the
+**full star** (multi-k) is a later rung, and an **incommensurate** k
 is the superspace track's
 (:mod:`~rietx.crystallography.representation.incommensurate`).  A candidate
 at a rational k is the structure *at that k*: the table's ``note`` line says
@@ -754,6 +755,17 @@ def _arm_operations(sg, arms) -> list[tuple[np.ndarray, KVector]]:
         if keeps:
             out.append((r, _irreps._op_translation(op)))
     return out
+
+
+def _arm_pair_count(sg, k: KVector) -> int:
+    """How many pairs {k′, −k′} the parent carries {k, −k} onto: [G : G_{±k}].
+
+    Half the star when −k is in it, and the whole star when it is not (P 3 at
+    (⅓, ⅓, 0) has one arm and one pair, F -4 3 m at (⅓, ⅓, ⅓) four of each), so
+    it is counted from the group orders and not by halving the star.
+    """
+    operations = sg.operations().sym_ops
+    return len(operations) // len(_arm_operations(sg, (k, tuple(-c for c in k))))
 
 
 def _size_reduce(rows, lattice) -> list[tuple[Fraction, ...]]:
@@ -2019,7 +2031,9 @@ class CandidateSet:
         there are [G1′ : H] = [G1′ : G_k1′]·[G_k1′ : H], the first factor being
         the number of arms (Izyumov, Naish & Ozerov, 1991).  Both are exact
         integers.  Neither enters an intensity: a powder averages over the
-        domains already.
+        domains already.  At 2k outside the reciprocal lattice the unit is the
+        arm pair (k, −k) instead of the arm: [G_{±k}1′ : H] within it, times the
+        [G : G_{±k}] pairs (:func:`_arm_pair_count`).
 
         This is not :attr:`OrderParameterDirection.conjugates`, which counts
         conjugate *directions* and leaves out the 180° (time-reversed) domain
@@ -2030,9 +2044,9 @@ class CandidateSet:
             return ()
         if self.cell.complex_phases:
             # at 2k ∉ L* the arm pair (k, −k) is one unit: its group is the grey
-            # extended little group G_{±k}1′, and the star has len(star)/2 pairs
+            # extended little group G_{±k}1′, and there are [G : G_{±k}] pairs
             grey = _extended_grey_group(self.space_group, self.cell).order
-            arms = len(_irreps.star(self.space_group, self.k)) // 2
+            arms = _arm_pair_count(self.space_group, self.k)
         else:
             little = self.candidates[0].permutation.little
             grey = _candidate_group(little, self.cell,
@@ -2119,8 +2133,10 @@ class CandidateSet:
             lines.insert(2, f"cell=: {self.cell_reading}")
         if self.cell.complex_phases:
             arms = len(_irreps.star(self.space_group, self.k))
-            lines[-1:-1] = [f"arms: the pair (k, -k) of a star of {arms}; the full star "
-                            f"(multi-k) is not covered",
+            pairs = _arm_pair_count(self.space_group, self.k)
+            lines[-1:-1] = [f"arms: one pair (k, -k) of {pairs}; the star of k has {arms} "
+                            f"arm(s), and structures with several arms at once (multi-k) "
+                            f"are not enumerated",
                             f"note: {_arm_pair_note(self.k)}"]
         cols = ("irrep", "direction", "BNS", "type", "domains/arm", "domains",
                 "free", "determinable", "absences", "class")
@@ -2143,9 +2159,14 @@ class CandidateSet:
                    "-" if not self.absences else str(self.absences[i]),
                    "-" if klass is None else f"{klass}{mark}")
             lines.append("  ".join(str(v).ljust(w) for v, w in zip(row, widths)))
-        arms = len(_irreps.star(self.space_group, self.k))
-        lines.append(f"domains/arm: [G_k1' : H], the domains within one arm of the star "
-                     f"of k; domains: over all {arms} arm(s)")
+        if self.cell.complex_phases:
+            pairs = _arm_pair_count(self.space_group, self.k)
+            lines.append(f"domains/arm: [G_(+-k)1' : H], the domains within the arm pair "
+                         f"(k, -k); domains: over all {pairs} pair(s)")
+        else:
+            arms = len(_irreps.star(self.space_group, self.k))
+            lines.append(f"domains/arm: [G_k1' : H], the domains within one arm of the star "
+                         f"of k; domains: over all {arms} arm(s)")
         if self.relations:
             lines.extend(self._relation_lines())
         return "\n".join(lines)

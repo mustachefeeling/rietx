@@ -2759,7 +2759,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         sets = []
         if not _isotropy._two_k_in_lattice(parent_group, _isotropy.as_kvector(k_try)):
             # candidates() states one arm pair at 2k outside the reciprocal
-            # lattice (M7c); the solve's trial, ranking and child statement were
+            # lattice; the solve's trial, ranking and child statement were
             # measured only at 2k in it, so the solve keeps its old reach here
             return None, ("2k is outside the reciprocal lattice; "
                           "isotropy.candidates states this k's candidates (one arm "
