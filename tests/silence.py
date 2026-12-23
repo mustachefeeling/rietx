@@ -2055,6 +2055,15 @@ def _pdf_fit(*, step: float = 0.1, longer: float = 0.0, max_compiles: int = 10) 
         max_compiles=max_compiles).diagnostics
 
 
+def _pdf_cutoff(stated: bool) -> list:
+    """What a fit to a made neutron G(r) says that states its cutoffs in Q, or none."""
+    import rietx as rx
+    from tests.test_pdf_fit import RECORD, _start, _true
+
+    phase, data = _true(kind="neutron", record=RECORD if stated else {"qmin": None})
+    return rx.PDFRefinement(*_start(phase, "neutron"), extension=20.0).fit(data).diagnostics
+
+
 SILENCE: dict[str, Pair] = {
     "BACKGROUND_POINT_ABOVE_DATA": Pair(
         _point_above_fires, _point_above_silent, "tests/test_background_manual.py"),
@@ -2151,6 +2160,9 @@ SILENCE: dict[str, Pair] = {
         _total_scattering_fires, _total_scattering_silent, "tests/test_readers.py"),
     "PATTERN_UNDERSAMPLED": Pair(
         _undersampled_fires, _undersampled_silent, "tests/test_data_support.py"),
+    "PDF_NO_ESDS": Pair(
+        functools.partial(_pdf_cutoff, False), functools.partial(_pdf_cutoff, True),
+        "tests/test_pdf_fit.py::test_a_g_with_no_cutoff_gets_no_esds"),
     "PDF_PAIRS_UNSETTLED": Pair(
         functools.partial(_pdf_fit, longer=0.12, max_compiles=1),
         functools.partial(_pdf_fit, longer=0.12),

@@ -2821,8 +2821,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "DATA_SUPPORT_LOW": HelpEntry(
         title="Too few observations for the parameters",
         description=(
-            "The number of independent reflections, or of independent points of a G(r), is "
-            "low compared with the number of parameters refined. A refinement with too many parameters does "
+            "The number of independent reflections is low compared with the number of "
+            "structural parameters refined. A refinement with too many parameters does "
             "not fail. It reports large esds, while the count of profile points hides "
             "the shortage. Hold the least determined parameters, add restraints, or "
             "extend the 2θ range to add reflections. More points across the same peaks "
@@ -4821,6 +4821,15 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "transform stops at the last point and nothing is extrapolated, so that "
             "point is the cutoff to quote and is on `record.qmax`. A header often "
             "names a round number past the data; take `qmax` from the S(Q) itself."
+        ),
+    ),
+    "PDF_NO_ESDS": HelpEntry(
+        title="A fit to a G(r) that has no esds",
+        description=(
+            "The points of a G(r) are not independent, so its esds need the cutoff in Q, more "
+            "independent points than parameters, and even steps in r. The message says which "
+            "is missing. With `sq=` and an esd at every point of the S(Q), uneven steps are "
+            "no hindrance. The refined values stand."
         ),
     ),
     "PDF_PAIRS_UNSETTLED": HelpEntry(

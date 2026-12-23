@@ -90,6 +90,8 @@ class PDFResult(Base):
     structure: Structure
     instrument: PDFInstrument
     free_paths: list[str]
+    #: rows a stage asked for that stayed fixed, their own ``vary`` being False.
+    kept_by_setting: list[str] = Field(default_factory=list)
     correlation: list[list[float]] | None = None
     weighting: PDFWeighting
     peak_shape: PDFPeakShape

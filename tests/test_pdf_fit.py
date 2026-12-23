@@ -33,7 +33,7 @@ def _true(name="wurtzite", kind="xray", r=R, pdf=None, record=RECORD, sigma=None
     return phase, data
 
 
-def _start(phase, kind="xray", **moved):
+def _start(phase, kind="xray", flagged=True, **moved):
     """The crystal with some values moved, and an instrument to refine with it."""
     phase = phase.model_copy(deep=True)
     for path, by in moved.items():
@@ -43,8 +43,8 @@ def _start(phase, kind="xray", **moved):
         row.value += by
     if phase.cell.gamma.value == 120:
         phase.cell.b.value = phase.cell.a.value
-    ins = PDFInstrument(kind=f"pdf_{kind}", scale=P(value=.9, vary=True),
-                        envelope=GaussianEnvelope(qdamp=P(value=.04, vary=True)))
+    ins = PDFInstrument(kind=f"pdf_{kind}", scale=P(value=.9, vary=flagged or None),
+                        envelope=GaussianEnvelope(qdamp=P(value=.04, vary=flagged or None)))
     return Structure(phases=[phase]), ins
 
 
@@ -127,6 +127,8 @@ def test_a_g_with_no_cutoff_gets_no_esds():
     phase, data = _true(kind="neutron", record={"qmin": None})
     result = rx.refine_pdf(*_start(phase, "neutron"), data)
     assert result.statistics.esd_basis is None and result.correlation is None
+    assert [d.message for d in result.diagnostics] == [
+        "The parameters have no esds: the data state no Q_max."]
     assert all(p.stderr is None for p in result.parameters)
     assert result.status == "converged"
 
@@ -189,7 +191,7 @@ def test_what_a_fit_cannot_start_from_is_refused():
     start = _start(phase)
     fit = rx.PDFRefinement(*start, extension=20.0).fit
     with pytest.raises(ValueError, match="'phases.0.nothing' frees no parameter"):
-        fit(data, stages=[["phases.0.nothing"]])
+        fit(data, stages=[["instrument.*", "phases.0.nothing"]])
     with pytest.raises(TypeError, match="takes a PDFData, not SQData"):
         fit(_sq())
     with pytest.raises(ValueError, match="leave 0 points"):
@@ -206,16 +208,17 @@ def test_what_a_fit_cannot_start_from_is_refused():
 def test_a_flat_direction_a_bound_and_a_bad_b_are_said():
     """What a powder fit says of its parameters, a G(r) fit says too."""
     phase, data = _true()
-    slides = rx.refine_pdf(*_start(phase), data, extension=20.0,
+    slides = rx.refine_pdf(*_start(phase, flagged=False), data, extension=20.0,
                            stages=[["phases.0.atoms.*.dof.*"]])
     flat = next(d for d in slides.diagnostics if d.code == "FLAT_DIRECTION")
     assert flat.where == ["phases.0.atoms.0.dof.0", "phases.0.atoms.1.dof.0"]
-    loose = rx.refine_pdf(*_start(phase), data, extension=20.0, stages=[["instrument.scale", "phases.0.atoms.*.occ"]])
+    loose = rx.refine_pdf(*_start(phase, flagged=False), data, extension=20.0,
+                          stages=[["instrument.scale", "phases.0.atoms.*.occ"]])
     lost = next(d for d in loose.diagnostics if d.code == "COVARIANCE_DIRECTION_DISCARDED")
     assert lost.where == ["phases.0.atoms.0.occ", "phases.0.atoms.1.occ", "instrument.scale"]
     assert all(p.stderr is None for p in loose.parameters if p.path in lost.where)
 
-    start = _start(phase, atoms__1__biso=.4)
+    start = _start(phase, flagged=False, atoms__1__biso=.4)
     start[0].phases[0].atoms[1].biso.min = .7
     stopped = rx.refine_pdf(*start, data, extension=20.0, stages=[["phases.0.atoms.1.biso"]])
     row = next(p for p in stopped.parameters if p.path == "phases.0.atoms.1.biso")
@@ -294,11 +297,18 @@ def test_the_refined_models_hold_this_fit_s_esds_and_no_older_ones():
 
 def test_only_what_the_stages_name_is_free_and_a_slip_is_refused():
     phase, data = _true()
-    start = _start(phase)
+    start = _start(phase, flagged=False)
+    start[0].phases[0].cell.c.vary = False
+    result = rx.refine_pdf(*start, data, extension=20.0,
+                           stages=[["instrument.scale"], ["phases.0.cell.*"]])
+    assert result.free_paths == ["phases.0.cell.a", "instrument.scale"]
+    assert result.kept_by_setting == ["phases.0.cell.c"]
     start[0].phases[0].atoms[1].biso.vary = True
     fit = rx.PDFRefinement(*start, extension=20.0).fit
-    assert fit(data, stages=[["instrument.scale"], ["phases.0.cell.a"]]).free_paths == [
-        "phases.0.cell.a", "instrument.scale"]
+    with pytest.raises(ValueError, match=r"atoms.1.biso: flagged vary=True, and no stage frees"):
+        fit(data, stages=[["instrument.scale"], ["phases.0.cell.a"]])
+    start[0].phases[0].atoms[1].biso.vary = None
+    fit = rx.PDFRefinement(*start, extension=20.0).fit
     for stages, words in (
             ([["phases.4.cell.a"]], "'phases.4.cell.a' frees no parameter"),
             (["instrument.*"], "give a list of lists of paths"),
@@ -306,6 +316,8 @@ def test_only_what_the_stages_name_is_free_and_a_slip_is_refused():
             ([], "has no stage to run")):
         with pytest.raises(ValueError, match=words):
             fit(data, stages=stages)
+    with pytest.raises(ValueError, match="unknown weighting 'exakt'"):
+        rx.PDFRefinement(*start, weighting="exakt")
     with pytest.raises(TypeError, match="takes a Structure as structure, not PDFInstrument"):
         rx.PDFRefinement(*start[::-1])
     with pytest.raises(TypeError, match="sq= takes the SQData"):
@@ -321,7 +333,7 @@ def test_only_the_last_stage_says_the_pairs_did_not_settle():
     assert result.statistics.rw < 1e-6 and result.diagnostics == []
 
 
-def _merging(gap, sigma=None):
+def _merging(gap):
     """Two half-occupied O that the data have 0.45 Å apart and the start ``gap``."""
     def phase(gap, occ):
         return _phase("P 1", (4.1, 5.3, 6.2, 90, 90, 90), [
@@ -331,7 +343,7 @@ def _merging(gap, sigma=None):
     step = model.q_step
     model.q_step = dataclasses.replace(step, back=np.eye(len(Q)))
     sq = SQData(q=Q.tolist(), values=model.evaluate(values).tolist(), convention="F_reduced")
-    return _start(phase(gap, .6)), sq
+    return _start(phase(gap, .6), flagged=False), sq
 
 
 def test_a_list_that_is_refused_at_the_answer_is_said_and_breaks_nothing():
@@ -363,7 +375,7 @@ def test_more_parameters_than_points_get_no_esds():
     result = rx.refine_pdf(*_start(phase), data, rmin=1.8, rmax=2.0, extension=20.0)
     assert result.statistics.n_independent < 2 and result.statistics.esd_basis is None
     assert [d.code for d in result.diagnostics if d.code != "HIGH_CORRELATION"] == [
-        "DATA_SUPPORT_LOW"]
+        "PDF_NO_ESDS"]
     assert all(p.stderr is None for p in result.parameters)
 
 
@@ -492,16 +504,15 @@ def test_points_too_far_apart_are_not_counted_for_more_than_they_are():
     data = PDFData(r=R[few].tolist(), g=np.array(data.g)[few].tolist(), sigma=[.02] * 7,
                    record=dict(RECORD))
     result = rx.PDFRefinement(*_start(phase), extension=20.0).fit(data, stages=[
-        ["instrument.*", "phases.0.cell.*", "phases.0.atoms.1.biso", "phases.0.pdf.delta2",
-         "phases.0.atoms.1.dof.0"]])
-    assert len(result.free_paths) == 7 == result.statistics.n_independent
+        ["instrument.*", "phases.0.cell.*", "phases.0.atoms.1.biso", "phases.0.pdf.delta2"]])
+    assert len(result.free_paths) == 6 == round(result.statistics.n_independent)
     assert result.statistics.esd_basis is None
-    assert {"DATA_SUPPORT_LOW", "PDF_UNDERSAMPLED"} <= {d.code for d in result.diagnostics}
+    assert {"PDF_NO_ESDS", "PDF_UNDERSAMPLED"} <= {d.code for d in result.diagnostics}
 
 
 def test_a_fit_that_ran_out_is_not_said_to_have_met_the_edge():
     phase, data = _true(sigma=.02)
-    start = _start(phase, atoms__1__biso=2.5)
+    start = _start(phase, flagged=False, atoms__1__biso=2.5)
     for n, status in ((1, "max_iter"), (400, "converged")):
         result = rx.PDFRefinement(*start, extension=20.0).fit(
             data, stages=[["phases.0.atoms.*.biso"]], max_nfev=n)
@@ -509,12 +520,62 @@ def test_a_fit_that_ran_out_is_not_said_to_have_met_the_edge():
         assert "PDF_WIDTH_NONPOSITIVE" not in {d.code for d in result.diagnostics}
 
 
-def test_points_are_thinned_where_they_are_dense():
-    """Steps of 0.01 Å and then of 0.1 Å, against one of 0.112 Å."""
-    r = np.concatenate([np.arange(150, 1000) * .01, np.arange(100, 201) * .1])
-    kept = r[pdf_fit._nyquist_points(r, np.pi / 28)]
-    steps = np.sort(np.diff(kept))      # one short one, where the two grids meet
-    assert steps[-1] < np.pi / 28 and steps[1] > .09
-    np.testing.assert_array_equal(pdf_fit._nyquist_points(np.arange(23) * .01, .112), [0, 11, 22])
-    np.testing.assert_array_equal(pdf_fit._nyquist_points(np.arange(30) * .01, .112), [0, 11, 22])
-    np.testing.assert_array_equal(pdf_fit._nyquist_points(np.arange(4) * .5, .112), range(4))
+def test_uneven_steps_have_no_esds_without_those_of_the_s_of_q():
+    """A dense stretch pulls on the fit by its points, and says no more for them."""
+    phase, data = _true(sigma=.02)
+    keep = np.r_[0:500, 500:len(R):8]
+    data = PDFData(r=R[keep].tolist(), g=np.array(data.g)[keep].tolist(),
+                   sigma=[.02] * len(keep), record=dict(RECORD))
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0)
+    assert result.statistics.esd_basis is None
+    said, = (d.message for d in result.diagnostics if d.code == "PDF_NO_ESDS")
+    assert "the steps in r are uneven" in said
+
+
+def test_a_floor_under_one_b_is_not_set_by_another_atom_s_pair():
+    """The Zn-O pairs are sharpened fivefold and O spreads twentyfold: Zn has room."""
+    phase = _phase(*CRYSTALS["wurtzite"], pdf=PDFTerms(rcut=2.5, sratio=P(value=.45)))
+    phase.atoms[0].aniso = None
+    phase.atoms[0].biso.value, phase.atoms[1].biso.value = .1, 2.0
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    for start in (.3, 1.5):
+        result = rx.refine_pdf(*_start(phase, atoms__0__biso=start - .1), data, extension=20.0,
+                               stages=[["instrument.*", "phases.0.atoms.*.biso"]])
+        assert _values(result)["phases.0.atoms.0.biso"] == pytest.approx(.1, abs=1e-4)
+        assert result.diagnostics == []
+
+
+def test_an_atom_the_data_do_not_show_costs_no_more_than_the_range():
+    """Its B grows until a peak is as wide as the data are long, and stops there.
+
+    The pairs that reach the data go up as the cube of the distance, so without
+    an end they filled the memory."""
+    phase = _isotropic(.5)
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    noise = np.random.default_rng(1).normal(size=len(R)) * .02
+    data = PDFData(r=R.tolist(), g=(model.evaluate(values) + noise).tolist(),
+                   record=dict(RECORD))
+    phase.atoms[1].z.value = .05
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.atoms.*.biso"]])
+    largest = 8 * np.pi**2 * model.largest_u
+    row = next(p for p in result.parameters if p.path == "phases.0.atoms.1.biso")
+    assert row.value == pytest.approx(largest, rel=1e-6)
+    said, = (d.message for d in result.diagnostics if d.code == "BISO_UNUSUALLY_LARGE")
+    assert "these data show no peak of this atom" in said
+    phase.atoms[1].biso.value = 1.01 * largest
+    with pytest.raises(ValueError, match="a background and not a peak"):
+        rx.refine_pdf(*_start(phase), data, extension=20.0)
+
+
+def test_a_right_angle_no_symmetry_fixes_has_no_esd_of_the_step_s_making():
+    """G(r) is even in β about 90° in this cell, so its slope there is 0."""
+    phase = _phase("P 1", (4, 4.4, 5.1, 90, 90, 90), [
+        ("Zn", (0, 0, 0), 1, .5, None), ("O", (.5, .5, .5), 1, .5, None)])
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.cell.a", "phases.0.cell.beta"]])
+    esd = {p.path: p.stderr for p in result.parameters}
+    assert esd["phases.0.cell.beta"] is None and esd["phases.0.cell.a"] > 0

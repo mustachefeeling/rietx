@@ -506,15 +506,16 @@ class CompiledPDFModel:
             out = np.where(self.inside, out * values["phases.0.pdf.sratio"] ** 2, out)
         return out
 
-    def too_narrow(self, values: dict, labels: list[str]) -> str | None:
-        """Which listed pair has no width to draw a peak with, or ``None``."""
+    def too_narrow(self, values: dict, labels: list[str]) -> tuple[int, int, str] | None:
+        """The two atoms of the listed pair with no width to draw a peak with, and
+        what to say of it, or ``None``."""
         d, spread = self.distances_and_spreads(values)
         variance = np.where(self._areas(values) != 0, self.variances(values, d, spread), np.inf)
         if (variance > NARROWEST**2).all():
             return None
         k = int(np.argmin(variance))
-        a, b = (labels[j] for j in (self.pairs.i[k], self.sites.of[self.pairs.image[k]]))
-        return (f"the pair {a}-{b} at {d[k]:.4g} Å has a mean-square width "
+        i, j = int(self.pairs.i[k]), int(self.sites.of[self.pairs.image[k]])
+        return (i, j, f"the pair {labels[i]}-{labels[j]} at {d[k]:.4g} Å has a mean-square width "
                 f"of {variance[k]:.3g} Å², and {int((variance <= NARROWEST**2).sum())} of {len(d)} "
                 f"rows of pairs have none to speak of (σ under {NARROWEST:g} Å), so there is no "
                 f"peak to draw. The atoms' displacements along the pair give {spread[k]:.3g} Å²; "
@@ -640,6 +641,10 @@ class CompiledPDFModel:
         is at most √(2U(1 + Q_broad²R²)) at a distance R, times ``sratio``
         where that widens, and R is where that peak's tail ends on the last
         point.
+
+        A tail as long as the whole range has no edge in the data: it is a
+        background and not a peak.  Every pair of the crystal would come to
+        reach the data that way, so it is refused.
         """
         m = cartesian_basis(*self._cell(values))
         largest = eigvalsh(m @ self._displacements(values, m) @ m.T).max()
@@ -652,7 +657,19 @@ class CompiledPDFModel:
                 f"instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ with displacements "
                 f"up to U = {largest:.3g} Å² widens a peak faster than its distance grows, so "
                 f"every pair of the crystal reaches the fitted range. Give a smaller qbroad")
-        return (last + math.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
+        out = (last + math.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
+        if out - last > self.r[-1]:
+            raise ValueError(
+                f"displacements up to U = {largest:.3g} Å² (a B of {8 * math.pi**2 * largest:.4g}) "
+                f"with instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ spread the peak of a "
+                f"pair {out - last:.3g} Å past the data, which end at {self.r[-1]:g} Å. That is a "
+                f"background and not a peak. Give smaller ones")
+        return out
+
+    @property
+    def largest_u(self) -> float:
+        """The U (Å²) at which a peak's tail is as long as the data's whole range."""
+        return (float(self.r[-1]) / TAIL) ** 2 / 2
 
     def missing_pairs(self, values: dict) -> int:
         """Orbits of pairs that reach the grid at ``values`` and have no row.
@@ -808,7 +825,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
                          "occupancies, and G(r) is divided by that average squared; a "
                          "null-scattering composition has no G(r) in this normalisation")
     if (narrow := model.too_narrow(values, [a.label for a in phase.atoms])) is not None:
-        raise ValueError(f"PDF_WIDTH_NONPOSITIVE: {narrow}")
+        raise ValueError(f"PDF_WIDTH_NONPOSITIVE: {narrow[2]}")
     if cut:
         # an atom at an occupancy of 0 may be refined away from it, pairs and all
         every = model.variances(values, d, spread)

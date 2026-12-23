@@ -146,7 +146,7 @@ print(fit.statistics.rw, fit.statistics.esd_basis)
 | Argument | Is |
 |---|---|
 | `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused |
-| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and a pattern that frees nothing is a `STAGE_PATH_NOT_FREE` |
+| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free, and a row flagged `vary=True` that no stage names is refused. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and a pattern that frees nothing is a `STAGE_PATH_NOT_FREE` |
 | `rmin`, `rmax` | the distances to fit, in Å |
 | `extension` | how far past `rmax` the crystal is carried before the cut in Q, in Å. It has no default, and is needed where the data state a cutoff: [the table](../theory/pair-distribution.md#the-cutoff-and-the-form-factors) shows what each value leaves out, and 20 left 0.0012 of the curve or less at a `qdamp` of 0.05 Å⁻¹ |
 | `weighting` | `"exact"`, X-ray form factors at every Q, or `"f0"`, their value at Q = 0 |
@@ -161,8 +161,9 @@ The atom pairs are listed at the starting values and listed again at the refined
 Special positions, the ties that symmetry makes and anisotropic displacements work as they do for a powder pattern.
 There is no way to tie two parameters yourself yet.
 A parameter on its bound keeps an esd, which is the one it would have without the bound.
-`qdamp` and `qbroad` have none at 0, where a small change of either changes nothing in G(r).
+A value that G(r) is even about has none, as `qdamp` at 0 or a right angle that symmetry does not fix.
 A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NONPOSITIVE` says when the fit wanted to go further.
+It also stops where a peak would be as wide as the data are long, which is a background and not a peak.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
 A factor on all the occupancies is a factor on the scale, so those do not refine together.
@@ -176,7 +177,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 |---|---|---|
 | `"covariance"` | `sq` is given and every point of it has an esd | the esds of S(Q) are carried through the transform and the fit into the parameters, with all their correlations |
 | `"nyquist"` | the data state a `qmax` | points a little under π/`qmax` apart are counted, and nothing is interpolated |
-| `None` | the data state no `qmax`, or hold no more independent points than there are free parameters | there are no esds, and `DATA_SUPPORT_LOW` says which in the second case |
+| `None` | the data state no `qmax`, hold no more independent points than there are free parameters, or have uneven steps and no esds from the S(Q) | there are no esds, and `PDF_NO_ESDS` says why |
 
 [The theory page](../theory/pair-distribution.md#esds-of-a-fit) has the equations and how well each was found to hold.
 
@@ -184,6 +185,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 |---|---|
 | `PDFResult.status` | `"converged"`, or `"max_iter"` where the last solve ran out of evaluations |
 | `PDFResult.parameters`, `PDFResult.free_paths`, `PDFResult.correlation` | the rows the fit could move with their esds, the free ones, and the correlations between those |
+| `PDFResult.kept_by_setting` | the rows a stage asked for that stayed fixed because their own `vary` is `False` |
 | `PDFResult.structure`, `PDFResult.instrument` | the refined models |
 | `PDFResult.r`, `PDFResult.g_obs`, `PDFResult.g_calc`, `PDFResult.sigma` | the points fitted |
 | `PDFResult.weighting`, `PDFResult.peak_shape`, `PDFResult.extension`, `PDFResult.record` | what the model was, and what the data were |

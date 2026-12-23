@@ -2785,17 +2785,29 @@ ROWS: tuple[Row, ...] = (
                   "shows"),
         response="info",
         responds="quote value, the last point, as the Q_max of this G(r)"),
+    Row("PDF_NO_ESDS", "code", tier=1, ambiguity=1,
+        evidence=("arithmetic: fires exactly when the result carries no esd, and says which of "
+                  "three things is missing: the Q_max that says how far apart two points are "
+                  "independent, more such points than free parameters (Farrow et al. 2011, Phys. "
+                  "Rev. B 84, 134105, eq. 5, counts them), or even steps, without which a fit "
+                  "weighs a dense stretch by its points. tests/test_pdf_fit.py::"
+                  "test_more_parameters_than_points_get_no_esds"),
+        response="warning",
+        scope=("all",),
+        responds=("quote the cell and the coordinates of this fit without esds, or refit with fewer parameters "
+                  "free or with the esds of the S(Q)")),
     Row("PDF_PAIRS_UNSETTLED", "code", tier=1, ambiguity=1,
-        evidence=("the list of atom pairs is rebuilt at the refined values and the cost changes "
-                  "past the solver's own FTOL (or eps of the data's, for a curve with no noise), "
-                  "or the rebuild is refused: the reported fit is then the minimum of another "
-                  "model than its own. A test of settling at the solve's tolerance, no threshold "
-                  "of its own. tests/test_pdf_fit.py::"
+        evidence=("the list of atom pairs was rebuilt at the refined values max_compiles times, "
+                  "the caller's number, and the fit still moved at the last, or the rebuild was "
+                  "refused. Moved is the solver's own word for it: a cost that changes past the "
+                  "FTOL it stops at (row rietx.optimize.lm.FTOL, tier 3), a finer grid, or a "
+                  "floor under a B that gives way. The reported fit is then the minimum of "
+                  "another list than its own. tests/test_pdf_fit.py::"
                   "test_pairs_the_start_did_not_list_are_brought_in has both sides"),
         response="warning",
         scope=("all",),
-        responds=("hold back every number of this fit, the cell and coordinates included, and "
-                  "refit from the refined values or with fewer parameters free")),
+        responds=("refit from the refined values, or with fewer parameters free, before quoting "
+                  "any number of this fit, the cell and coordinates included")),
     Row("PDF_SIGMA_ABSENT", "code", tier=1, ambiguity=1,
         evidence=("info; the file has no column labelled as an esd, or that column holds no "
                   "positive number. A count of the file's own values, no threshold. G(r) is signed "
@@ -2829,13 +2841,14 @@ ROWS: tuple[Row, ...] = (
         evidence=("the least-squares step from the values the solver ended at leads to a pair "
                   "with no width, where the model has no curve: the solver stopped because it "
                   "could go no further, not because the residual is stationary. At a minimum "
-                  "that step is nothing. No threshold beyond the model's own smallest width "
-                  "(NARROWEST). tests/test_pdf_fit.py::"
+                  "that step is nothing. Decided by the model's own smallest width "
+                  "(NARROWEST) and, for the directions the data do not determine, by the cut the "
+                  "esds are made with (row rietx.optimize.statistics.PINV_RCOND). tests/test_pdf_fit.py::"
                   "test_a_fit_that_ends_against_the_edge_says_so has both sides"),
         response="warning",
         scope=("all",),
-        responds=("hold back the adps and the coordinates: this is no minimum. Hold the "
-                  "displacement or the delta of the pair it names, and refit")),
+        responds=("hold back the cell, the coordinates and the adps: this is no minimum. Check the "
+                  "displacements that are held, or hold the one or the delta of the pair it names, and refit")),
     Row("PATTERN_UNDERSAMPLED", "code", response="warning",
         responds=("read an intensity- or width-derived number (a fraction, an ADP, a size, "
                   "a strain, an instrument width) as less certain than its esd, and "
@@ -3680,7 +3693,8 @@ ROWS: tuple[Row, ...] = (
                   "io/recipe's flagged coordinates); a user tie, a hold, an adp.* "
                   "glob answered by the same request's biso, and a cell glob "
                   "answered by the same request's freed parent_cell.cell rows are "
-                  "excluded")),
+                  "excluded. A fit to a G(r) (pdf_fit._freed_nothing) fires it for any "
+                  "pattern that freed no row, and refuses a literal path that did")),
     Row("STAGE_PATH_UNKNOWN", "code", tier=1, ambiguity=1,
         evidence=("arithmetic: a stage named a path the model's ParameterTable does not "
                   "hold, so the stage did not refine it; fires exactly then, at three sites "
@@ -12164,14 +12178,18 @@ ROWS: tuple[Row, ...] = (
     Row("PAWLEY_OFF_DATA_RIDGED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence="arithmetic: the one input that measures them, a wider fitted range"),
     Row("PAWLEY_OVERLAP_UNRESOLVED.suggestion", "suggestion", value=1),
+    Row("PDF_NO_ESDS.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
+        evidence="arithmetic: one way out for each of the three things that can be missing"),
     Row("PDF_PAIRS_UNSETTLED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
-        evidence=("arithmetic: either way back changes the values the pairs are listed at; "
-                  "picks none")),
+        evidence=("arithmetic: where the rebuild was refused, going on from the refined values "
+                  "meets the same refusal, so it is the parameter that led there; otherwise "
+                  "either way back changes the values the pairs are listed at")),
     Row("PDF_WIDTH_NONPOSITIVE.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
-        evidence=("arithmetic: a pair's width is its displacements times its delta term, so one "
-                  "of the two has gone too far; names both and picks none")),
+        evidence=("arithmetic: a pair's width is the sum of two displacements, so one held too "
+                  "high drives the other down; names the held ones first and picks none")),
     Row("PDF_UNDERSAMPLED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
-        evidence="arithmetic: names the one call that makes a G(r) on another grid"),
+        evidence=("arithmetic: names the one call that makes a G(r) on another grid, which "
+                  "needs the S(Q)")),
     Row("PEAK_ASYMMETRY_UNMODELLED.suggestion", "suggestion", value=1),
     Row("PEAK_AXIAL_TAIL.suggestion", "suggestion", value=1),
     Row("PEAK_CONTAMINATION_LINE.suggestion", "suggestion", tier=3, value=1,
@@ -12380,7 +12398,7 @@ ROWS: tuple[Row, ...] = (
                   "driver's Gaussian and Lorentzian width floors "
                   "(gaussian_width_inequalities, lorentzian_width_inequalities) that TRF "
                   "has no vocabulary for")),
-    Row("STAGE_PATH_NOT_FREE.suggestion", "suggestion", value=3),
+    Row("STAGE_PATH_NOT_FREE.suggestion", "suggestion", value=4),
     Row("STAGE_PATH_UNKNOWN.suggestion", "suggestion", tier=1, ambiguity=1, value=3,
         evidence=("arithmetic: names the current spelling, the declaration, or the table "
                   "that lists every path")),
