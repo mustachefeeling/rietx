@@ -118,6 +118,7 @@ from ..crystallography.structure_factor import (
     structure_factors_squared,
 )
 from ..crystallography.symmetry import generate_reflections
+from ..io.formats.base import derived_sigma_replaced
 from ..schemas.instrument import HUMP_FIELDS, Instrument, TOFSource
 from ..schemas.pattern import (
     IntensityBasis,
@@ -1684,7 +1685,7 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
         spectrum_itype=spectrum_itype, spectrum_paths=spectrum_paths,
         absorption_terms=absorption_terms, mu_r_range=mu_r_range,
         sigma_rule=sigma_rule,
-        reader_notes=tuple(pattern.diagnostics),
+        reader_notes=_reader_notes(pattern),
         sigma_measured=pattern.sigma is not None,
         sigma_uniform=sigma_uniform,
         d_range=(d_lo, d_hi), difc_stage=float(src.difc.value),
@@ -1693,6 +1694,19 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
                             else TOF_WINDOW_AREA_TOL if lorentz_tol is None
                             else lorentz_tol),
     )
+
+
+def _reader_notes(pattern: PatternData) -> tuple:
+    """The reader's notes a result may repeat.  The one that says σ was derived
+    from a stated count per µs is dropped once the caller's σ has replaced that
+    one: this is the last place both the σ and every channel are at hand (the
+    model's σ is masked, and a measured background widens it)."""
+    replaced = (pattern.sigma is not None and len(pattern.intensity) > 1
+                and derived_sigma_replaced(pattern.x(), pattern.y(),
+                                           pattern.sigma))
+    return tuple(note for note in pattern.diagnostics
+                 if not (replaced
+                         and note.code == "PATTERN_SIGMA_FROM_DENSITY"))
 
 
 def window_fwhm_mult_split(eta, tol_gauss: float, tol_lorentz: float) -> np.ndarray:

@@ -1,0 +1,1 @@
+- A fit no longer repeats `PATTERN_SIGMA_FROM_DENSITY` once the pattern's σ has been replaced by one of the caller's own.

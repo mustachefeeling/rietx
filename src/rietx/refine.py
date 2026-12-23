@@ -14524,7 +14524,8 @@ def _reader_note_settled(note: Diagnostic, model: AnyCompiledModel) -> bool:
       caller assigned a σ.  One whose ``where`` names ``intensity`` also
       doubts the intensity scale, which no σ settles, so it stays.
     - ``PATTERN_SIGMA_FROM_DENSITY``: the derived σ was set to ``None``, its
-      remedy for channels that hold counts.
+      remedy for channels that hold counts.  A σ of the caller's own that
+      replaced it drops the note earlier, at ``compile_tof_model``.
     - ``PATTERN_INTENSITY_BASIS_UNKNOWN``: the bank's model carries a declared
       ``intensity_basis``.  The refusal's remedy, ``model_copy``, keeps the
       reader's note on the pattern, and every bank that compiles has passed

@@ -1038,6 +1038,19 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
     return sigma
 
 
+def derived_sigma_replaced(tof: Any, intensity: Any, sigma: Any) -> bool:
+    """Whether ``sigma`` is no longer the one :func:`sigma_from_density` set:
+    no channel holds that value, recomputed from the pattern's own columns.
+
+    Exact, with no tolerance, since the same arithmetic made it.  Asking for
+    every channel would be wrong: a crop, or a row the reader dropped, leaves
+    the recomputed width of a neighbouring channel unlike the one the reader
+    used, while the channels away from it still agree."""
+    y = np.asarray(intensity, dtype=np.float64)
+    derived = sigma_from_scaled(y, 1.0 / channel_widths(tof))
+    return not np.any(derived == np.asarray(sigma, dtype=np.float64))
+
+
 #: How close to an integer a value must be to count as one.  Counts are written
 #: as ``13.0000``, so the test is exact up to the decimal text; the tolerance is
 #: for the ``y·t`` product, where the file's stored decimals are multiplied.

@@ -669,6 +669,40 @@ def tof_fit():
     return ref, result
 
 
+@pytest.mark.parametrize("sigma", ["derived", "one channel changed",
+                                   "replaced"])
+def test_the_derived_sigma_note_leaves_with_the_sigma_it_describes(sigma):
+    """``PATTERN_SIGMA_FROM_DENSITY`` says what σ was set to.  A caller who
+    puts a σ of their own on the pattern has made that untrue, so the fit does
+    not repeat it; on the σ as derived, or with most of it still in place, it
+    does."""
+    from rietx.io.formats.base import sigma_from_density
+    from rietx.schemas.common import Diagnostic
+
+    data = _synthetic_pattern()
+    values = sigma_from_density(data.x(), data.y(), "counts/us", path="t.nxs")
+    if sigma == "one channel changed":
+        values = values.copy()
+        values[10] *= 2.0
+    elif sigma == "replaced":
+        values = np.sqrt(np.maximum(data.y(), 1.0))
+    note = Diagnostic(level="info", code="PATTERN_SIGMA_FROM_DENSITY",
+                      message="σ was set to √max(y·W, 1)/W (test note)",
+                      where=["sigma"])
+    data = data.model_copy(update={"sigma": [float(v) for v in values],
+                                   "diagnostics": [note]})
+    structure = silicon()
+    structure.phases[0].scale.value = 12.0
+    instrument = bank()
+    instrument.background.coefficients[0].value = 40.0
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.c*"])])
+    result = rx.Refinement(structure, instrument, history=False).fit(
+        data, plan=plan)
+    codes = [d.code for d in result.diagnostics]
+    assert codes.count("PATTERN_SIGMA_FROM_DENSITY") == (sigma != "replaced")
+
+
 def test_a_banks_reader_notes_reach_its_fit():
     """WP-2304 on a bank: what the reader noticed in the file reaches
     ``result.diagnostics``, and a note whose advice the pattern already took
