@@ -198,7 +198,8 @@ def test_the_scatter_declines_an_arity_it_was_not_written_for():
 
 
 # -- the profile kernels ------------------------------------------------------
-def _model(*, axial: bool, hl: float = 0.030, box: tuple | None = None):
+def _model(*, axial: bool, hl: float = 0.030, box: tuple | None = None,
+           tail: tuple | None = None):
     phases = [
         Phase(name="a", space_group="P21/c",
               cell=Cell(a=Parameter(value=5.2), b=Parameter(value=6.4),
@@ -222,6 +223,11 @@ def _model(*, axial: bool, hl: float = 0.030, box: tuple | None = None):
     if box is not None:
         ins.profile.box_a = Parameter(value=box[0])
         ins.profile.box_b = Parameter(value=box[1])
+    if tail is not None:
+        ins.peak_equations = [rx.PeakEquation(
+            target="tail_extent", expression="m0 + m1*two_theta",
+            coefficients={"m0": Parameter(value=tail[0]),
+                          "m1": Parameter(value=tail[1])})]
     structure = Structure(phases=phases)
     grid = np.arange(10.0, 90.0, 0.02)
     pattern = PatternData(two_theta=grid.tolist(),
@@ -1110,14 +1116,20 @@ def test_the_box_bound_sees_a_dropped_branch(monkeypatch):
 #: A box law with its focusing zero at 2θ ≈ 53°, inside ``_model``'s grid, so
 #: rows on both sides of the small-box switch reach the kernels.
 BOX_LAW = (0.05, -0.1)
+#: A tail law m0 + m1·2θ through zero at 2θ = 50°, −0.8° to 0.8° over the
+#: grid, so both signs and both of ``tail.py``'s branches reach the kernels.
+TAIL_LAW = (-1.0, 0.02)
 
 
-def _bound_recorder(monkeypatch, bound: dict, called: set):
-    """Wrap the four box kernels so each call also writes its planes' bounds
-    (:func:`_box_oracle` on the call's own rows) into ``bound``, keyed by the
+def _bound_recorder(monkeypatch, term: str, bound: dict, called: set):
+    """Wrap ``term``'s four kernels (box or tail) so each call also writes its planes' bounds
+    (``term``'s oracle on the call's own rows) into ``bound``, keyed by the
     output plane's ``id``.  One call a bucket, so nothing is written from two
     threads."""
     wheel = compiled._kernels()
+    kernels, base, col, oracle = {
+        "box": (BOX_KERNELS, BOX_PLANES, "bw", _box_oracle),
+        "tail": (TAIL_KERNELS, TAIL_PLANES, "tm", _tail_oracle)}[term]
     monkeypatch.setattr(compiled, "_THREAD_MIN_NS", float("inf"))
 
     def wrap(name):
@@ -1130,26 +1142,26 @@ def _bound_recorder(monkeypatch, bound: dict, called: set):
             n_out = (7 if fcj else 5) if bases else 1
             outs, rest = args[:n_out], args[n_out:]
             if fcj:
-                x, rows, w1, w2, width, bw, phi, om = rest[:8]
+                x, rows, w1, w2, width, c, phi, om = rest[:8]
                 names = ("dphi", "dom", "dphi_sl", "dom_sl", "dphi_hl", "dom_hl")
                 # the forward has no node derivatives: zeros, whose planes go unread
                 extra = dict(zip(names, rest[8:14] if bases else [np.zeros(0)] * 6,
                                  strict=True))
                 pos = np.zeros(len(w1))
             else:
-                x, rows, pos, w1, w2, width, bw = rest[:7]
+                x, rows, pos, w1, w2, width, c = rest[:7]
                 phi = om = None
                 extra = {}
             lo, hi = args[-2], args[-1]
             rs = rows[lo:hi]
             a = dict(x=x[rs], rows=np.arange(len(rs)), pos=pos[rs], w1=w1[rs], w2=w2[rs],
-                     width=width[rs], bw=bw[rs])
+                     width=width[rs], **{col: c[rs]})
             if fcj:
                 a.update(phi=phi[lo:hi], om=om[lo:hi],
                          **{k: (v[lo:hi] if v.size else np.zeros_like(phi[lo:hi]))
                             for k, v in extra.items()})
-            planes = (BOX_PLANES + (("d_sl", "d_hl") if fcj else ())) if bases else ("omega",)
-            _, b = _box_oracle(a, fcj)
+            planes = (base + (("d_sl", "d_hl") if fcj else ())) if bases else ("omega",)
+            _, b = oracle(a, fcj)
             for out, name_ in zip(outs, planes, strict=True):
                 if not out.size:
                     continue
@@ -1160,53 +1172,94 @@ def _bound_recorder(monkeypatch, bound: dict, called: set):
         return kernel
 
     monkeypatch.setattr(compiled, "_KERNELS",
-                        {**wheel, **{n: wrap(n) for n in BOX_KERNELS}})
+                        {**wheel, **{n: wrap(n) for n in kernels}})
 
 
 @pytest.mark.parametrize("axial", [False, True])
-def test_a_live_box_runs_on_the_kernels_within_the_bound(monkeypatch, axial):
+@pytest.mark.parametrize("term", ["box", "tail"])
+def test_a_live_box_or_tail_runs_on_the_kernels_within_the_bound(monkeypatch, term, axial):
     """The forward gates (``_omega_batch``, ``derivative_bases``) send a live
-    box to its kernels instead of declining the tier, and every plane the
-    model builds, ∂Ω/∂b and the axial pair included, lands within the bound of
-    the numpy builder's.  The box law crosses its focusing zero inside the
-    grid, so rows under the small-box switch take the kernels too.  The
-    forward's Ω and the bases' are one spelling, compiled or not."""
-    model, values = _model(axial=axial, box=BOX_LAW)
-    assert model.box
+    box, and a live tail, to its kernels instead of declining the tier, and
+    every plane the model builds, ∂Ω/∂b or ∂Ω/∂m and the axial pair included,
+    lands within the bound of the numpy builder's.  Each law crosses zero
+    inside the grid, so rows on both sides of the term's switch take the
+    kernels, and the tail's of both signs.  The forward's Ω and the bases' are
+    one spelling, compiled or not."""
+    law, kernels, planes = {"box": (BOX_LAW, BOX_KERNELS, BOX_PLANES),
+                            "tail": (TAIL_LAW, TAIL_KERNELS, TAIL_PLANES)}[term]
+    model, values = _model(axial=axial, **{term: law})
     assert any(np.any(cp.batch.fcj > 0) for cp in model.phases) == axial
     peaks = model.phase_peaks(0, values)
-    b = np.concatenate(model.box_widths(values, peaks))
     g = np.concatenate([p[1] for p in peaks])
-    from rietx.model.profiles.box import BOX_SERIES_RATIO
+    if term == "box":
+        from rietx.model.profiles.box import BOX_SERIES_RATIO as ratio
 
-    small = b < BOX_SERIES_RATIO * g
+        c = np.concatenate(model.box_widths(values, peaks))
+    else:
+        from rietx.model.profiles.tail import TAIL_SERIES_RATIO as ratio
+
+        c = np.concatenate(model.tail_extents(values, peaks))
+        assert c.min() < 0.0 < c.max(), "the tail does not change sign here"
+    small = np.abs(c) < ratio * g
     assert small.any() and not small.all(), "the switch is not crossed here"
     compiled.set_enabled(False)
     want = model.derivative_bases(values)
     want_fwd = [model._phase_component_batched(ip, values) for ip in range(len(model.phases))]
     compiled.set_enabled(True)
     bound, called = {}, set()
-    _bound_recorder(monkeypatch, bound, called)
+    _bound_recorder(monkeypatch, term, bound, called)
     got = model.derivative_bases(values)
     got_fwd = [model._phase_component_batched(ip, values) for ip in range(len(model.phases))]
-    assert {"bases_fcj_box" if axial else "bases_sym_box",
-            "omega_fcj_box" if axial else "omega_sym_box"} <= called
+    assert {k for k in kernels if ("fcj" if axial else "sym") in k} <= called
     shares = {}
     for gp, wp in zip(got.planes, want.planes, strict=True):
         inwin = gp.layout.mask > 0
-        for name in (*BOX_PLANES, "d_sl", "d_hl"):
+        for name in (*planes, "d_sl", "d_hl"):
             a, w = getattr(gp, name), getattr(wp, name)
             assert (a is None) == (w is None), f"{name} present on one path only"
             if a is None:
                 continue
             shares[name] = _worst_share(a[inwin], w[inwin], bound[id(a)][inwin])
-    assert "d_box" in shares
+    assert f"d_{term}" in shares
     assert max(shares.values()) <= 1.0, shares
     omega_only = model.derivative_bases(values, profile_derivs=False)
     for gp, op in zip(got.planes, omega_only.planes, strict=True):
-        assert _bits_equal(gp.omega, op.omega), "the box's one spelling split"
+        assert _bits_equal(gp.omega, op.omega), f"the {term}'s one spelling split"
     for g_, w_ in zip(got_fwd, want_fwd, strict=True):
-        assert _rel(g_, w_) < 1e-13
+        assert _rel(g_, w_) < 1e-12
+
+
+def test_the_kernels_take_the_tails_constants_at_every_call(monkeypatch):
+    """The tail's twin of the next test: ``tail.py``, ``tof.py`` and
+    ``faddeeva.py`` are read at every call, so a patched switch or series
+    budget reaches the kernels as it reaches the numpy path."""
+    from rietx.model.profiles import tail, tof
+
+    first = compiled._tail_consts()
+    for got, want in zip(first, _tail_consts(), strict=True):
+        assert np.array_equal(got, want) if isinstance(got, np.ndarray) else str(got) == str(want)
+    monkeypatch.setattr(tail, "TAIL_SERIES_RATIO", 0.2)
+    monkeypatch.setattr(tof, "_SERIES_TERMS", 90)
+    now = compiled._tail_consts()
+    assert now[0] == 0.2
+    assert now[-1][3] == 90
+
+
+def test_a_box_and_a_tail_together_decline():
+    """No kernel draws both, and ``compile_model`` refuses the pair; a caller
+    that passed both would otherwise lose one of them without a word.  A term
+    without its derivative plane declines too."""
+    one, x = np.ones(1), np.zeros((1, 3))
+    rows, width = np.zeros(1, dtype=np.int64), np.full(1, 3, dtype=np.int64)
+    out = [np.zeros((1, 3)) for _ in range(6)]
+    if not compiled.available():
+        pytest.skip("no wheel")
+    assert not compiled.omega_symmetric(out[0], x, rows, one, one, one, width, 0,
+                                        box=one, tail=one)
+    head = (*out[:4], x, rows, one, one, one, width)
+    assert not compiled.bases_symmetric(*head, box=one, d_box=out[4], tail=one, d_tail=out[5])
+    assert not compiled.bases_symmetric(*head, tail=one)
+    assert compiled.bases_symmetric(*head, tail=one, d_tail=out[5])
 
 
 def test_the_box_kernels_take_box_pys_constants_at_every_call(monkeypatch):

@@ -132,6 +132,7 @@ measurement of an instrument's true line shape is held.
   Pawley fit with a tail took about 25 s. `model/profiles/tail.py` holds the closed form and
   its small-extent series. Both kernels would ship in one `rietx-kernels` minor release, so
   build them together, or say here why not.
+  *(Done 2026-12-23: both ship in 1.6.0; the handover entry of that date.)*
 
 - **2026-12-15, from WP-2351 (branch `claude/vigilant-rubin-djxgua`).** Two box gaps found
   while threading the exponential tail through the same seams. (1) Fixed there, not here:
@@ -237,6 +238,22 @@ the fast suite's counts move by exactly the tests added; every existing golden u
 - Thompson, P., Cox, D. E. & Hastings, J. B. (1987). *J. Appl. Cryst.* 20, 79-83.
 
 ## Handover log
+
+### 2026-12-23 — the tail kernels join 1.6.0, and one caller serves both terms
+
+- *Done.* The crate PR (#2332) carries the one-sided tail's four kernels beside the box's
+  (`kernels/src/tailk.rs`, its special functions in `special.rs`). This branch calls all eight:
+  `compiled._convolved` names the live term's kernels, column and constants, and the two gates
+  in `forward.py` no longer ask for either term.
+- *Measured* on darwin/arm64, one lab LaB6 pattern (TCHZ, FCJ, Kα doublet; the `_tailed` state
+  of `tests/test_exponential_tail.py`), numpy against the kernels: a residual at m = −0.3° 199
+  against 12 ms, a Jacobian 207 against 14 ms; at m = −0.02° 74 against 6 ms and 85 against
+  8 ms. The residuals agree to 1.1e-13 on values up to 116, the Jacobians to 1.6e-13 relative.
+- *Bar.* The tail's closed form holds an E₁ series that cancels by up to e⁸, so its planes are
+  held to 3·ε·e⁸ of the terms they add, the bar #2140 set for the time-of-flight profile. The
+  Gauss rule's rows are the builder's bits on darwin/arm64.
+- *Not done.* No whole fit was timed. The full fast suite has not run on this branch: `ci.yml`
+  cannot install the floor until 1.6.0 is on PyPI.
 
 - **2026-12-15** — a correction to the 2026-12-13 entry, in a bookkeeping PR (#2255) written by
   a ghostshift runner; it changes no code. That entry said the four calls proposed on
