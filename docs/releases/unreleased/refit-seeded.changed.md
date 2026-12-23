@@ -1,0 +1,1 @@
+- `StageResult.seeded` of a stage solved twice (a regrouped Pawley stage, fresh windows) now holds what the second solve wrote too: a Stephens block only the second solve moved has its entry, and one both moved holds the second value (#2269).

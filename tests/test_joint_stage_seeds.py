@@ -10,6 +10,8 @@ tied-bound rows.
 """
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -21,6 +23,7 @@ from rietx.model.forward import compile_model
 from rietx.params.multi import MultiParameterTable, SharingMap
 from rietx.params.vector import ParameterTable
 from rietx.schemas.instrument import BackgroundChebyshev
+from rietx.strategy.staged import STRAIN_SEED_PPM
 
 p = rx.Parameter
 _DOFS = "phases.*.microstrain.dof.*"
@@ -369,10 +372,19 @@ def test_a_refit_pass_that_moves_the_block_records_the_value_it_first_moved(
         300.0, _cell())
     data = _pattern(_instrument(1.5406), 15.0, 80.0, _zero())
     ref = rx.Refinement(_structure(block), _instrument(1.5406), history=False)
-    stage = ref.fit(data, plan=_seed_plan(60)).stages[0]
+    # a stage seed unlike STRAIN_SEED_PPM, which the refit's move writes, so
+    # that the two writes of a block both passes move differ
+    plan = rx.RefinementPlan(stages=[dataclasses.replace(
+        _seed_plan(60).stages[0], strain_seed=2.0 * STRAIN_SEED_PPM)])
+    stage = ref.fit(data, plan=plan).stages[0]
     assert len(asked) == 2 and not asked[1]
     assert bool(asked[0]) == (start == "outside")
     caller = _dofs(block)
+    # ``seeded`` holds what the last solve started from: the refit's move onto
+    # the ray at STRAIN_SEED_PPM, whether or not the first solve moved it too
+    assert {p: v for p, v in stage.seeded.items() if ".microstrain." in p} == \
+        pytest.approx(_dofs(rx.StephensStrain.isotropic(STRAIN_SEED_PPM, _cell())),
+                      rel=1e-12)
     if start == "outside":
         assert stage.strain_start_moved == pytest.approx(caller, rel=1e-12)
     else:

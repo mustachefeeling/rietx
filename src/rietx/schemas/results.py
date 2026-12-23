@@ -1958,6 +1958,9 @@ class StageResult(Base):
     #: WP-1930's floor seed sized by unit went with WP-1938: it existed because
     #: a softplus column at its floor was twelve orders below its neighbours,
     #: and a row refined in its own units has its physical column there.
+    #: A stage solved twice (:attr:`window_refit_loss`,
+    #: :attr:`pawley_regrouped`) holds both solves' paths, and for a path both
+    #: wrote the second value, which is what the last solve started from.
     #: ``None`` means a result stored before the field; all three runners write
     #: a mapping, and an empty one is a stage that lifted nothing.  A result
     #: stored before B14 lacks the Stephens rows of a stage that seeded them.

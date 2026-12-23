@@ -6618,8 +6618,10 @@ class Refinement:
                 hold, window_refit_loss=first_loss if stale_windows else None,
                 pawley_regrouped=regrouped or None,
                 # what the stage did before the refit stays on its record:
-                # its seeds, what it put back, the Le Bail cycles it ran
-                seeded=first_hold.seeded,
+                # its seeds, what it put back, the Le Bail cycles it ran.  A
+                # path both solves wrote keeps the last value, what the second
+                # solve started from
+                seeded={**first_hold.seeded, **hold.seeded},
                 strain_start_moved={**hold.strain_start_moved,
                                     **first_hold.strain_start_moved},
                 # the second solve's own fix finds these already fixed, so
