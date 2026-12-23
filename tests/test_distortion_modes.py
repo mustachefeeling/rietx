@@ -626,16 +626,20 @@ def test_a_deuterated_child_pairs_with_its_hydrogenous_parent():
     assert decomposition.basis.species == ("Mn", "H")
 
 
-def test_an_unidentified_probe_leaves_primary_unanswered(monkeypatch):
-    """spglib naming no group checked nothing; a False there would read as "secondary"."""
+def test_primary_is_answered_when_spglib_names_nothing(monkeypatch):
+    """``primary`` compares two operation lists; spglib only writes the group's name."""
     import spglib
 
     parent, child, transform = _i4mcm(0.01)
+    child = child.model_copy(update={"space_group": "I 4/m m m"})  # one primary, one not
     named = D.distortion_basis(parent, child, transform)
-    assert all(isinstance(c.primary, bool) for c in named.components)  # positive arm
+    assert "unidentified" not in {c.isotropy_group for c in named.components}
+    assert {c.primary for c in named.components} == {True, False}
+    D._group_name.cache_clear()
     monkeypatch.setattr(spglib, "get_symmetry_dataset", lambda *a, **k: None)
     blind = D.distortion_basis(parent, child, transform)
-    assert [c.primary for c in blind.components] == [None] * len(blind.components)
+    D._group_name.cache_clear()
+    assert [c.primary for c in blind.components] == [c.primary for c in named.components]
     assert {c.isotropy_group for c in blind.components} == {"unidentified"}
 
 
@@ -650,6 +654,97 @@ def test_a_supergroup_with_the_childs_operation_count_is_not_primary():
     assert by_irrep["S4"].primary is False
     assert by_irrep["S6"].isotropy_group == "I4/mmm (139)"  # positive arm: the child's own
     assert by_irrep["S6"].primary is True
+
+
+def _pmmm_supercell(parent, multiples):
+    """The P m m m child of a cubic ``parent`` over ``multiples`` of its cell."""
+    a = parent.cell.a.value
+    child = rx.Phase(name="super", space_group="P m m m", cell=_cell(*(a * m for m in multiples)),
+                     atoms=[_atom("Mn", "Mn", 0, 0, 0)])  # a basis reads the group and cell only
+    return parent, child, (np.diag(multiples).astype(float), np.zeros(3))
+
+
+def test_a_large_child_names_the_group_its_small_one_does():
+    """The R-point S6 modes of P m m m are the same fields in a 2×2×2 and a 2×2×6 cell.
+
+    So they have the same group, Fmmm.  A displacement of a stated size, spread
+    over 120 atoms and read by spglib at 1e-3 Å, was named I4/mmm in the second.
+    """
+    half = ("1/2", "1/2", "1/2")
+    for multiples in ((2, 2, 2), (2, 2, 6)):
+        basis = D.distortion_basis(*_pmmm_supercell(_perovskite(), multiples))
+        assert {c.irrep: c.isotropy_group for c in basis.components if c.k == half} == {
+            "S4": "Fm-3m (225)", "S6": "Fmmm (69)"}, multiples
+
+
+@pytest.mark.parametrize("space_group, groups", [
+    # the polar modes along the 2-fold axis, then O(1/2, 0, 0) against its two images
+    ("P 2 3", ["P2 (3)"]),                    # P m m 2 read from the atoms
+    ("P 4 3 2", ["P4 (75)", "C222 (21)"]),    # P 4 m m and P -4 m 2
+    ("P -4 3 m", ["Cmm2 (35)", "P-4 (81)"]),  # P 4 m m and P -4 m 2
+])
+def test_an_isotropy_group_is_a_subgroup_of_the_stated_parent(space_group, groups):
+    """Perovskite atoms sit on the sites of P m -3 m whichever cubic group is stated.
+
+    An isotropy group is a subgroup of the parent group.  Read from the displaced
+    atoms alone it held mirrors and inversion axes the stated group has not.
+    """
+    parent = _perovskite().model_copy(update={"space_group": space_group})
+    child = parent.model_copy(update={"space_group": "P 2"})
+    basis = D.distortion_basis(parent, child, (np.eye(3), np.zeros(3)))
+    assert [c.isotropy_group for c in basis.components] == groups
+
+
+def test_an_operation_list_parent_at_an_odd_origin_keeps_its_group_names():
+    """R 3 2 on rhombohedral axes, its origin moved by (2/3, 3/8, 1/4): the same names.
+
+    An operation list may put the origin at any 24th; on hexagonal axes that is a 72nd.
+    """
+    from rietx.crystallography.representation import subgroups as S
+
+    group = S._group_of("R 3 2:R")
+    moved = group.transformed(S._mat([[1, 0, 0], [1, 1, 0], [0, 2, 1]]),
+                              (Fraction(2, 3), Fraction(3, 8), Fraction(1, 4)))
+    assert D._group_name(moved.key(), moved.key()) == "R32 (155)"
+
+
+def test_what_decides_an_isotropy_group_does_not_depend_on_the_site(monkeypatch):
+    """‖g·Q − Q‖ is round-off or a number the groups fix, at any distance from a special position.
+
+    O at (δ, δ, δ) of P m -3 m, for δ from 1e-4 to 0.13: the sorted numbers are
+    the same list at every δ, and none lies between 1e-12 and 1.  A 24-cell
+    chain, whose smallest translation turns a mode by 2π/24, comes nearest to
+    the cut from above, at √2·2·sin(π/24) = 0.369.
+    """
+    seen: list[float] = []
+    change = D._change
+
+    def spy(moved, modes):
+        seen.append(change(moved, modes))
+        return seen[-1]
+
+    monkeypatch.setattr(D, "_change", spy)
+
+    def numbers(parent, space_group, multiples):
+        seen.clear()
+        cell = _cell(*(parent.cell.a.value * m for m in multiples))
+        child = parent.model_copy(update={"space_group": space_group, "cell": cell})
+        basis = D.distortion_basis(parent, child, (np.diag(multiples).astype(float), np.zeros(3)))
+        return np.sort(seen), [c.isotropy_group for c in basis.components]
+
+    def parent(*xyz):
+        return rx.Phase(name="p", space_group="P m -3 m", cell=rx.Cell.cubic(8.0),
+                        atoms=[_atom("O", "O", *xyz)])
+
+    reference, groups = numbers(parent(0.13, 0.13, 0.13), "P m m 2", (1, 1, 1))
+    assert not np.any((reference > 1e-12) & (reference < 1.0))
+    assert reference[0] < 1e-12 and reference[-1] > 1.0  # both arms are there
+    for delta in (1e-4, 1e-3, 0.0092, 0.03):
+        got, names = numbers(parent(delta, delta, delta), "P m m 2", (1, 1, 1))
+        assert names == groups, delta
+        np.testing.assert_allclose(got, reference, atol=1e-12)
+    chain, _ = numbers(parent(0, 0, 0), "P 4 m m", (1, 1, 24))
+    assert chain[chain > 1e-12].min() == pytest.approx(2 ** 1.5 * np.sin(np.pi / 24))
 
 
 # --------------------------------------------------------------------------

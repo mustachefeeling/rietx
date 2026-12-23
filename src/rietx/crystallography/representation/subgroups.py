@@ -1418,6 +1418,11 @@ def _halls_of(number: int) -> tuple[int, ...]:
     return _halls_by_number().get(number, ())
 
 
+def _international(number: int) -> str:
+    """The short Hermann–Mauguin symbol of a type, as spglib writes it: ``P2_1/c``."""
+    return str(spglib.get_spacegroup_type(_halls_of(number)[0]).international_short)
+
+
 def _hall_of(G: _Group, number: int) -> int | None:
     """spglib's Hall number of the setting G is in, or None when G is in none of them."""
     key = G.key()

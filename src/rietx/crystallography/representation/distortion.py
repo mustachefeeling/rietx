@@ -157,7 +157,7 @@ import numpy as np
 
 from ..species import element_symbol
 from ..symmetry import _group_arrays, group_key, resolve_group, site_orbit
-from ..wyckoff import SPGLIB_REFUSALS
+from . import subgroups as _subgroups
 from .irreps import canonical_kvector, equivalent_kvectors, small_irreps
 from .modes import basis_vectors, magnetic_representation
 
@@ -180,11 +180,6 @@ _POSITION_TOL = 1e-6
 #: :data:`_POSITION_TOL` a fraction, so each is retuned without moving the other.
 _RESIDUAL_TOL = 1e-6
 
-#: The order-of-magnitude scale (Å) of the generic displacement used to read a
-#: component's isotropy subgroup with spglib, and spglib's tolerance on it.
-_PROBE_AMPLITUDE = 0.05
-_PROBE_SYMPREC = 1e-3
-
 REFERENCES = ("average", "parent")
 
 
@@ -200,10 +195,13 @@ class IrrepModes:
     per Å of amplitude, on :attr:`ModeBasis.positions`; the set is orthonormal
     over the child's primitive cell in the reference metric.  ``k`` is the
     first arm of the star present in the child (parent conventional reciprocal
-    coordinates) and ``arms`` all of them.  ``isotropy_group`` is the group of
+    coordinates) and ``arms`` all of them.  ``isotropy_group`` names the group of
     a generic displacement inside this irrep's modes (Table 13's subgroup
-    column), and ``primary`` says whether that group is the child's own, ``None`` when spglib
-    named no group for the probe (nothing was checked, so neither answer is given).
+    column): the operations of the parent group that leave every one of them
+    unchanged, checked one by one, so it is always a subgroup of the *stated*
+    parent group.  Where the parent's atoms have a higher symmetry than that
+    group, the displaced atoms can too.  ``primary`` says whether it is the
+    child's own group, the one all the child's modes leave together.
     It is primary from the symmetry viewpoint (Perez-Mato, Orobengoa & Aroyo
     2010, *Acta Cryst.* A**66**, 558, § 2), not § 4's energetic sense, which
     this flag cannot decide.  All ``False`` on Pnma means the primaries are
@@ -215,7 +213,7 @@ class IrrepModes:
     arms: tuple[tuple[str, str, str], ...]
     irrep: str
     isotropy_group: str
-    primary: bool | None
+    primary: bool
     vectors: np.ndarray  # (m, N, 3) child fractions per Å
 
     @property
@@ -248,7 +246,7 @@ class ModeAmplitude:
     k: tuple[str, str, str]
     irrep: str
     isotropy_group: str
-    primary: bool | None
+    primary: bool
     n_modes: int
     amplitude: float
     mode_amplitudes: tuple[float, ...]
@@ -705,25 +703,119 @@ def _star_key(group, k, stars: list) -> int:
     return len(stars) - 1
 
 
-def _isotropy(field_frac, ref: _Reference, metric) -> tuple[str, int | None, int | None]:
-    """spglib's name, space-group number and operation count of the reference displaced by ``field_frac``.
+def _change(moved, modes) -> float:
+    """‖g·Q − Q‖, Q the orthonormal modes of a component and ``moved`` = g·Q: zero or far from it.
 
-    Name ``"unidentified"`` and both numbers ``None`` when spglib refuses.  The
-    operation count alone cannot tell a group from its supergroup, since spglib
-    lists only the operations that preserve the input cell.
+    The modes of one irrep ρ are the H-invariant vectors of every copy of ρ the
+    atoms hold, so ‖g·Q − Q‖² = 2·c·(d − Re tr(ρ(g)·P)): c copies, P the
+    projector on ρ's H-invariant vectors, d their number.  The irrep, g and H
+    fix it up to the whole number c.  No coordinate enters, so a site moved
+    towards a special position does not carry it towards zero.
+    Test: tests/test_distortion_modes.py::test_what_decides_an_isotropy_group_does_not_depend_on_the_site
     """
-    import spglib
+    return float(np.linalg.norm(moved - modes))
 
-    lattice = np.linalg.cholesky(metric)
-    types = {s: i + 1 for i, s in enumerate(sorted(set(ref.species)))}
-    cell = (lattice, _wrap(ref.child_frac + field_frac), [types[s] for s in ref.species])
+
+def _isotropy_group(modes, operations, translations, child_lattice) -> _subgroups._Group:
+    """The parent operations that leave every field of ``modes`` unchanged, as an exact group.
+
+    ``modes`` holds orthonormal fields as columns, ``(N, 3, m)`` in whitened
+    coordinates; ``operations`` one ``(W, w, W whitened, permutation)`` per
+    rotation of the parent group G; ``translations`` one ``(t, permutation)``
+    per parent lattice translation modulo ``child_lattice``.  W, w and t are
+    exact, so the group is, and the fields only say which operations are in it.
+
+    **Which operations are asked.**  The translations come first.  An
+    operation of the group maps the group's own translation lattice onto
+    itself, so only the rotations that keep that lattice are asked, each with
+    every translation.  That list is complete, and it is not the operations
+    that keep the child's lattice: a component's group can hold a rotation the
+    child's cell breaks (#1002).  On such a rotation the permutation is defined
+    only up to the group's translations, which the fields do not see.
+
+    An operation is in the group when it moves the modes by round-off
+    (:func:`_change`).
+    """
+    def fixed(moved) -> bool:
+        return _change(moved, modes) <= _RANK_TOL
+
+    lattice = _subgroups._lattice(
+        [*_subgroups._columns(child_lattice),
+         *(t for t, perm in translations if fixed(modes[perm]))])
+    inverse = _subgroups._inv(lattice)
+    kept = []
+    for rot, tran, whitened, perm in operations:
+        image = _subgroups._mm(_subgroups._mm(inverse, rot), lattice)
+        if not all(_subgroups._integral(row) for row in image):
+            continue
+        moved = np.einsum("ab,nbm->nam", whitened, modes[perm])
+        shift = next((t for t, by in translations if fixed(moved[by])), None)
+        if shift is not None:
+            kept.append((rot, _subgroups._add(tran, shift)))
+    return _subgroups._Group(kept, lattice)
+
+
+@functools.lru_cache(maxsize=1024)
+def _group_name(key, parent_key) -> str:
+    """The Hermann–Mauguin symbol and number of the group with ``key``, a subgroup of ``parent_key``'s.
+
+    Both are :meth:`subgroups._Group.key`.  spglib proposes the type and
+    :func:`subgroups._standardise` accepts it only when the group is that
+    type's standard setting operation for operation.  ``"unidentified"`` when
+    no proposal passes, which leaves the group itself, and every comparison
+    made on it, as they are.
+    """
+    group, parent = (_subgroups._Group(reps, lattice) for lattice, reps in (key, parent_key))
+    cells = abs(_subgroups._rational_determinant(_subgroups._mm(parent.Linv, group.L)))
+    index = int(cells * parent.order / group.order)
     try:
-        data = spglib.get_symmetry_dataset(cell, symprec=_PROBE_SYMPREC)
-    except SPGLIB_REFUSALS:  # the same refusal in spglib's other error mode
-        data = None
-    if data is None:
-        return "unidentified", None, None
-    return f"{data.international} ({data.number})", int(data.number), len(data.rotations)
+        # an operation list puts the parent's origin at any 24th of its cell, so the group's
+        # can be a 2·3·24th per index in its own axes, 12 times the bound a table setting needs
+        number, _symbol, _setting = _subgroups._standardise(
+            group, _subgroups._metric(parent), 12 * index)
+    except RuntimeError:
+        return "unidentified"
+    return f"{_subgroups._international(number)} ({number})"
+
+
+def _exact_groups(rot_g, tran_g, big, child_centrings):
+    """The parent group in exact fractions, and the child's lattice as a sublattice of its own.
+
+    ``child_centrings`` are in child fractions.  Every vector of the child
+    lattice is a parent lattice vector, so each is the nearest one.
+    """
+    group = _subgroups._from_pairs(zip(rot_g, tran_g))
+    to_parent = np.array(group.Linv, dtype=float)
+    vectors = [*big.T, *(big @ c for c in child_centrings)]
+    whole = [tuple(int(round(v)) for v in to_parent @ x) for x in vectors]
+    lattice = _subgroups._lattice([_subgroups._mv(group.L, v) for v in whole])
+    ratio = abs(_subgroups._rational_determinant(_subgroups._mm(group.Linv, lattice)))
+    expected = abs(np.linalg.det(big)) * len(_centrings(rot_g, tran_g)) / len(child_centrings)
+    if abs(float(ratio) - expected) > 1e-6:
+        raise RuntimeError(f"the child lattice has index {ratio} in the parent's but the volume "
+                           f"ratio says {expected:.4g}; this is a bug")
+    return group, lattice
+
+
+def _translations_modulo(parent_lattice, child_lattice, steps) -> list:
+    """Every parent lattice translation modulo the child's, as ``(t, permutation)``, t exact.
+
+    ``steps`` holds the permutation of the reference atoms each basis vector of
+    the parent lattice makes; the rest are their products, translations
+    commuting.  The classes are the box the diagonal of the Hermite normal form
+    of the child lattice, in parent lattice coordinates, spans.
+    """
+    inside = _subgroups._mm(_subgroups._inv(parent_lattice), child_lattice)
+    form = _subgroups._lattice(_subgroups._columns(inside))
+    out = [((Fraction(0),) * 3, np.arange(len(steps[0])))]
+    for i, (vector, by) in enumerate(zip(_subgroups._columns(parent_lattice), steps)):
+        longer = []
+        for t, perm in out:
+            for _ in range(int(form[i][i])):
+                longer.append((t, perm))
+                t, perm = _subgroups._add(t, vector), perm[by]
+        out = longer
+    return out
 
 
 def distortion_basis(parent, child, transform, *, reference: str = "parent") -> ModeBasis:
@@ -780,8 +872,9 @@ def _distortion_basis(parent, child, transform, reference: str, *, metric=None
     for r, t in zip(rot_g, tran_g):
         coset.setdefault(r.tobytes(), (r, t))
     g_ops = list(coset.values())
-    g_actions = [_action(r.astype(float), _permutation(r, t, ref, inv, small), chol_t, chol_t_inv)
-                 for r, t in g_ops]
+    g_perms = [_permutation(r, t, ref, inv, small) for r, t in g_ops]
+    g_actions = [_action(r.astype(float), perm, chol_t, chol_t_inv)
+                 for (r, _), perm in zip(g_ops, g_perms)]
     h_actions = [_action(r.astype(float), _permutation(r, t, ref, inv, small), chol_t, chol_t_inv)
                  for r, t in h_ops]
     fix_h = sum(h_actions) / len(h_actions)
@@ -876,35 +969,42 @@ def _distortion_basis(parent, child, transform, reference: str, *, metric=None
             f"the irrep subspaces span {total_dim} dimensions but the fields periodic on the "
             f"child lattice, less the translations, span {expected}; this is a bug")
 
-    probes = []
+    parent_group, child_lattice = _exact_groups(rot_g, tran_g, big, child_centrings)
+    translations = _translations_modulo(
+        parent_group.L, child_lattice,
+        [_permutation(np.eye(3), np.array(t, dtype=float), ref, inv, small)
+         for t in _subgroups._columns(parent_group.L)])
+    operations = [(tuple(tuple(int(v) for v in row) for row in r),
+                   tuple(_subgroups._q(v) for v in t), chol_t @ r @ chol_t_inv, perm)
+                  for (r, t), perm in zip(g_ops, g_perms)]
+
+    def isotropy_group(modes):
+        return _isotropy_group(modes.reshape(n_atoms, 3, -1), operations, translations,
+                               child_lattice).key()
+
+    found = []
     for members, q in spaces:
         modes = _orth(fix_h @ q)
         if not modes.shape[1]:
             continue
         modes = _canonical(modes)
-        first = items[members[0]]
-        arms = tuple(dict.fromkeys(_k_text(items[i][1]) for i in members))
         fields_frac = np.array([(chol_t_inv @ m.reshape(n_atoms, 3).T).T
                                 for m in modes.T])  # parent fractions
         fields_child = np.einsum("ij,mnj->mni", inv, fields_frac)
         vectors = normalise_in_cell(fields_child, g_ref, lattice_points=lattice_points)
-        generic = np.tensordot(_PROBE_AMPLITUDE * (1.0 + 0.618 * np.arange(len(vectors))),
-                               vectors, axes=1)
-        probes.append((first, arms, vectors, generic))
+        found.append((members, modes, vectors, isotropy_group(modes)))
 
-    # the child's own group, read the way each component's is: a generic field invariant
-    # under H has exactly H for its group
-    _, child_number, n_child_ops = _isotropy(sum(p[3] for p in probes), ref, g_ref)
+    # the group the child's atoms give it, read the way each component's is: that of every
+    # mode together, which is H unless these atoms cannot realise H
+    whole = isotropy_group(np.hstack([modes for _, modes, _, _ in found])) if found else None
     components = []
-    for first, arms, vectors, generic in probes:
-        name, number, n_ops = _isotropy(generic, ref, g_ref)
-        # the operation count alone passes a supergroup whose extra operations do not
-        # preserve the child's cell, so the group itself is compared (#1002)
-        primary = (None if n_ops is None or child_number is None
-                   else n_ops == n_child_ops and number == child_number)
+    for members, _modes, vectors, own in found:
+        first = items[members[0]]
         components.append(IrrepModes(
-            k=_k_text(first[1]), arms=arms, irrep=first[2], isotropy_group=name,
-            primary=primary, vectors=vectors))
+            k=_k_text(first[1]),
+            arms=tuple(dict.fromkeys(_k_text(items[i][1]) for i in members)),
+            irrep=first[2], isotropy_group=_group_name(own, parent_group.key()),
+            primary=own == whole, vectors=vectors))
 
     n_modes = sum(c.n_modes for c in components)
     fixed_translations = _orth(fix_h @ translation).shape[1]

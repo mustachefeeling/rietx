@@ -5423,8 +5423,6 @@ ROWS: tuple[Row, ...] = (
                   "matrices, which differ from the exact value by round-off (the #1998 review's "
                   "reading of the numerical-floor clause). The residual bound in A is "
                   "_RESIDUAL_TOL")),
-    Row("rietx.crystallography.representation.distortion._PROBE_AMPLITUDE", "constant", value=0.05),
-    Row("rietx.crystallography.representation.distortion._PROBE_SYMPREC", "constant", value=0.001),
     Row("rietx.crystallography.representation.distortion._RANK_TOL", "constant", value=1e-08),
     Row("rietx.crystallography.representation.distortion._RESIDUAL_TOL", "constant", tier=1, value=1e-06,
         evidence=("numerical round-off bound in A: a paired displacement field the child's own "
@@ -12258,8 +12256,6 @@ UNAUDITED_BASELINE: tuple[str, ...] = (
     "rietx.crystallography.magnetic.scattering.INVARIANCE_MOMENT_TOL",
     "rietx.crystallography.magnetic.scattering.INVARIANCE_POS_TOL",
     "rietx.crystallography.magnetic.scattering.METRIC_TOL",
-    "rietx.crystallography.representation.distortion._PROBE_AMPLITUDE",
-    "rietx.crystallography.representation.distortion._PROBE_SYMPREC",
     "rietx.crystallography.representation.distortion._RANK_TOL",
     "rietx.crystallography.representation.irreps.K_FLOAT_TOL",
     "rietx.crystallography.representation.irreps._SEEDS",
