@@ -547,7 +547,7 @@ def test_a_floor_under_one_b_is_not_set_by_another_atom_s_pair():
 
 
 def test_an_atom_the_data_do_not_show_costs_no_more_than_the_range():
-    """Its B grows until a peak is as wide as the data are long, and stops there.
+    """Its B grows until a peak's tail is as long as the data and extension, and stops there.
 
     The pairs that reach the data go up as the cube of the distance, so without
     an end they filled the memory."""
@@ -557,16 +557,18 @@ def test_an_atom_the_data_do_not_show_costs_no_more_than_the_range():
     data = PDFData(r=R.tolist(), g=(model.evaluate(values) + noise).tolist(),
                    record=dict(RECORD))
     phase.atoms[1].z.value = .05
-    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+    result = rx.refine_pdf(*_start(phase), data, rmax=8.0, extension=8.0,
                            stages=[["instrument.*", "phases.0.atoms.*.biso"]])
-    largest = 8 * np.pi**2 * model.largest_u
+    tail = np.sqrt(-2 * np.log(np.finfo(float).eps))        # σ to where a peak is nothing
+    largest = 8 * np.pi**2 * (16.0 / tail)**2 / 2
     row = next(p for p in result.parameters if p.path == "phases.0.atoms.1.biso")
     assert row.value == pytest.approx(largest, rel=1e-6)
-    said, = (d.message for d in result.diagnostics if d.code == "BISO_UNUSUALLY_LARGE")
-    assert "these data show no peak of this atom" in said
+    said = {d.code: d.message for d in result.diagnostics}
+    assert set(said) == {"BISO_UNUSUALLY_LARGE", "BOUND_HIT"} and row.at_bound
+    assert "a larger extension raises it" in said["BOUND_HIT"]
     phase.atoms[1].biso.value = 1.01 * largest
-    with pytest.raises(ValueError, match="a background and not a peak"):
-        rx.refine_pdf(*_start(phase), data, extension=20.0)
+    with pytest.raises(ValueError, match="further than the data and their extension are long"):
+        rx.refine_pdf(*_start(phase), data, rmax=8.0, extension=8.0)
 
 
 def test_a_right_angle_no_symmetry_fixes_has_no_esd_of_the_step_s_making():
@@ -597,3 +599,68 @@ def test_a_fit_goes_on_along_the_edge_it_met():
         assert _values(result)["phases.0.atoms.1.biso"] < .02
         rw.append(result.statistics.rw)
     assert rw[0] == pytest.approx(rw[1], rel=1e-3)
+
+
+def test_a_broad_atom_is_no_unseen_one():
+    """B = 10 Å² seen over 2.5 Å: the peak is as wide as the range, and there."""
+    phase = _phase("P 1", (4, 4.4, 5.1, 90, 90, 90), [
+        ("Zn", (0, 0, 0), 1, .5, None), ("O", (.5, .5, .4), 1, 10., None)])
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    phase.atoms[1].biso.value = 2.0
+    result = rx.refine_pdf(*_start(phase, flagged=False), data, rmax=4.0, extension=20.0,
+                           stages=[["phases.0.atoms.*.biso"]])
+    assert result.parameters[1].value > 5       # scale and qdamp are held a little off
+    assert "BOUND_HIT" not in {d.code for d in result.diagnostics}
+    start = _start(phase, flagged=False)
+    start[1].scale.value, start[1].envelope.qdamp.value = 1.0, .05
+    result = rx.refine_pdf(*start, data, rmax=4.0, extension=20.0,
+                           stages=[["phases.0.atoms.*.biso"]])
+    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(10, abs=.05)
+    assert result.diagnostics == []
+
+
+def test_an_empty_site_holds_nothing_back():
+    phase = _phase("P 1", (4, 4.4, 5.1, 90, 90, 90), [
+        ("Zn", (0, 0, 0), 1, .5, None), ("O", (.5, .5, .4), 1, .5, None),
+        ("O", (0, 0, .18), 0, .5, None)], pdf=PDFTerms(delta2=P(value=2.5)))
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    phase.pdf.delta2.value = 0.0
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.pdf.delta2"]])
+    assert _values(result)["phases.0.pdf.delta2"] == pytest.approx(2.5, abs=1e-4)
+
+
+def test_whole_cells_change_nothing_and_very_many_are_refused():
+    """The list of pairs was as large as the cells between two atoms were many."""
+    phase, _ = _true("triclinic")
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    here = model.evaluate(values)
+    for cells in (3.0, -40.0):
+        moved = phase.model_copy(deep=True)
+        moved.atoms[1].x.value += cells
+        model, values = _model(moved, "xray", r=R, qdamp=.05, record=dict(RECORD))
+        np.testing.assert_allclose(model.evaluate(values), here, atol=1e-9)
+    moved.atoms[1].x.value = 3e10
+    with pytest.raises(ValueError, match="cells away from another of the same phase"):
+        _model(moved, "xray", r=R, qdamp=.05, record=dict(RECORD))
+
+
+def test_a_grid_as_printed_is_even_enough_for_esds():
+    phase = _phase(*CRYSTALS["wurtzite"])
+    r = np.round(np.arange(1.5, 12, .0125), 3)
+    model, values = _model(phase, "xray", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    assert rx.refine_pdf(*_start(phase), data, extension=20.0).statistics.esd_basis == "nyquist"
+
+
+def test_data_coarser_than_the_s_of_q_allows_are_judged_on_their_own_points():
+    phase, _ = _true()
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    sq = SQData(q=Q.tolist(), convention="F_reduced", values=dataclasses.replace(
+        model, q_step=dataclasses.replace(model.q_step, back=np.eye(len(Q)))
+    ).evaluate(values).tolist())
+    data = transform_sq(sq, qmax=28.0, r=np.arange(1.5, 12, .2))
+    result = rx.refine_pdf(*_start(phase), data, sq=sq, extension=20.0)
+    assert result.statistics.n_covariance_points == len(data.r)

@@ -152,9 +152,16 @@ def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: flo
     two.  A site holds one of its alternatives at a time.
     """
     start = np.einsum("kab,kb->ka", sites.rot, x[sites.of]) + sites.tran - x[i]
+    # the whole cells between the two, which a coordinate may have any number of
+    cells = np.rint(start)
+    if np.abs(cells).max() > 1000:
+        raise ValueError(f"an atom is {np.abs(cells).max():.3g} cells away from another of the "
+                         f"same phase. The data do not hold its position. Give coordinates "
+                         f"between 0 and 1, and hold it")
+    start = start - cells
     # the sphere's reach along each axis: |Δ_a| = |a* · Δ| ≤ |a*| radius
     reach = radius * np.linalg.norm(np.linalg.inv(m), axis=1)
-    n = np.ceil(reach + np.abs(start).max(axis=0)).astype(np.int64)
+    n = np.ceil(reach + 0.5).astype(np.int64)
     grid = np.stack(np.meshgrid(*(np.arange(-k, k + 1) for k in n), indexing="ij"),
                     axis=-1).reshape(-1, 3)
     lattice = grid @ m.T
@@ -165,7 +172,7 @@ def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: flo
         d2 = np.einsum("kna,kna->kn", d2, d2)
         near, to = np.nonzero((d2 <= radius**2) & (d2 >= SAME_SITE**2))
         images.append(near + k)
-        shifts.append(grid[to])
+        shifts.append(grid[to] - cells[near + k].astype(np.int64))
     return np.concatenate(images), np.concatenate(shifts)
 
 
@@ -417,6 +424,8 @@ class CompiledPDFModel:
     has_diameter: bool
     #: the last r the pairs are summed at (Å)
     end: float
+    #: how far past that a peak's tail may reach (Å): the data and their extension
+    longest: float
     #: whether the data are a sum over known points of an S(Q)
     summed: bool = False
     #: ``None`` where the data state no cutoff: G(r) is then the bare sum
@@ -643,9 +652,9 @@ class CompiledPDFModel:
         where that widens, and R is where that peak's tail ends on the last
         point.
 
-        A tail as long as the whole range has no edge in the data: it is a
-        background and not a peak.  Every pair of the crystal would come to
-        reach the data that way, so it is refused.
+        A displacement that spreads the tail of a peak further than the data
+        and their extension are long is refused: the pairs that reach the data
+        go up as the cube of the distance, and would come to fill the memory.
         """
         m = cartesian_basis(*self._cell(values))
         largest = eigvalsh(m @ self._displacements(values, m) @ m.T).max()
@@ -659,18 +668,21 @@ class CompiledPDFModel:
                 f"up to U = {largest:.3g} Å² widens a peak faster than its distance grows, so "
                 f"every pair of the crystal reaches the fitted range. Give a smaller qbroad")
         out = (last + math.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
-        if out - last > self.r[-1]:
+        if out - last > self.longest:
             raise ValueError(
                 f"displacements up to U = {largest:.3g} Å² (a B of {8 * math.pi**2 * largest:.4g}) "
                 f"with instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ spread the peak of a "
-                f"pair {out - last:.3g} Å past the data, which end at {self.r[-1]:g} Å. That is a "
-                f"background and not a peak. Give smaller ones")
+                f"pair {out - last:.3g} Å past the range, further than the data and their "
+                f"extension are long ({self.longest:g} Å). Give smaller ones, or a larger extension")
         return out
 
-    @property
-    def largest_u(self) -> float:
-        """The U (Å²) at which a peak's tail is as long as the data's whole range."""
-        return (float(self.r[-1]) / TAIL) ** 2 / 2
+    def largest_u(self, values: dict) -> float:
+        """The largest U (Å²) that :meth:`radius` allows."""
+        far = self.end + self.longest
+        wide = 1 + (values["instrument.qbroad"] * far) ** 2
+        if self.rcut is not None:
+            wide *= max(1.0, values["phases.0.pdf.sratio"]) ** 2
+        return (self.longest / TAIL) ** 2 / (2 * wide)
 
     def missing_pairs(self, values: dict) -> int:
         """Orbits of pairs that reach the grid at ``values`` and have no row.
@@ -800,7 +812,8 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
         aniso=compiled.aniso, peak_shape=peak_shape, weighting=weighting, rcut=rcut,
         inside=np.zeros(0, dtype=bool), has_terms=phase.pdf is not None,
         has_diameter=phase.pdf is not None and phase.pdf.spdiameter is not None,
-        end=float(data.r_values()[-1]) + (extension if cut else 0.0))
+        end=float(data.r_values()[-1]) + (extension if cut else 0.0),
+        longest=float(data.r_values()[-1]) + (extension or 0.0))
     cell = model._cell(values)
     _refuse_overlaps(phase, symmetry, model.positions(values), cartesian_basis(*cell),
                      model._of_atoms(values, "occ"))

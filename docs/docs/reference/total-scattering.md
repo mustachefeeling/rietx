@@ -163,7 +163,7 @@ There is no way to tie two parameters yourself yet.
 A parameter on its bound keeps an esd, which is the one it would have without the bound.
 A value that G(r) is even about has none, as `qdamp` at 0 or a right angle that symmetry does not fix.
 A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NONPOSITIVE` says when the fit wanted to go further.
-It also stops where a peak would be as wide as the data are long, which is a background and not a peak.
+It also stops where the tail of a peak would be longer than the data and `extension` together, and `BOUND_HIT` says so.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
 A factor on all the occupancies is a factor on the scale, so those do not refine together.

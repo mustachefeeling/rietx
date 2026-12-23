@@ -2821,8 +2821,8 @@ ROWS: tuple[Row, ...] = (
                   "that is not positive is not a weight (CLAUDE.md § Invariants, Weights). The "
                   "ranges are listed and value is the share of points; nothing is filled in, "
                   "because the gap is an unmeasured value and not a small one. Info and not "
-                  "PATTERN_SIGMA_NONPOSITIVE's warning because no fit takes these esds yet; the "
-                  "level is open again when one does"),
+                  "PATTERN_SIGMA_NONPOSITIVE's warning because the one fit that takes them, "
+                  "refine_pdf, needs all of them and names the basis it used instead"),
         response="info",
         responds=("use the esds only outside the listed ranges: SQData.sig_f() gives them with "
                   "the gaps as NaN, sigma_gaps() lists the gaps")),
