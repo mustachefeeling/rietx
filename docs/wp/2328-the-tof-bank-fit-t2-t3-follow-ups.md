@@ -342,10 +342,10 @@ pull `alpha1` down.
       evaluation of the pattern, on every `report()`. And two places print a census that never
       ran as zero: `summary(report=build_report(result))` and `plot_for_vlm(result)` with no
       report.
-- [ ] What PR #2237's review left, both on the TOPAS reader and both silent. A `for xdds` loop
+- [x] What PR #2237's review left, both on the TOPAS reader and both silent. A `for xdds` loop
       hides the range of a dataset it cannot reach, so a law is not checked there. An end written
-      `start_X = Xm;: 1000` reads as no end, where TOPAS printed 1000. *Open with Mike:* what to
-      do with a law holding an `Exp` or `Ln` where the file's end cannot be evaluated.
+      `start_X = Xm;: 1000` reads as no end, where TOPAS printed 1000. A law holding an `Exp` or
+      `Ln` where the file's end cannot be evaluated is refused (ruled by Mike, 2026-12-23).
 - [ ] What PR #2545's review left. The comment above `_COUNTS_CORE` (`io/formats/base.py`) calls
       the divisor a scalar, which the PR's own measurement contradicts. The message says `W(T)`
       and never says it is the channel width (the GSAS, NeXus and `.xy` readers share it).
@@ -370,6 +370,23 @@ unit, and each other task is ticked or declined with its reason.
   WP-2318 (absorption on a bank).
 
 ## Handover log
+
+- **2026-12-23** — A TOPAS time-of-flight file whose range rietx cannot read no longer loses part
+  of a peak-shape equation in silence. Where the file gives `start_X` or `finish_X` in a form the
+  reader cannot settle, a width, rate or position that holds an `Exp`, `Ln`, `Abs` or the like of
+  `D_spacing` is refused. The message quotes what the file gives and asks for a number. This is
+  the last task PR #2237's review left, in a pull request of its own.
+  - *Ruled by Mike, 2026-12-23.* Refuse such a law, and read the two forms of an end that good
+    files may carry in the same change: the value TOPAS prints after an equation, and a range a
+    `for xdds` loop states for the datasets it reaches. No threshold is added.
+  - *Measured.* All 695 banks of the 303 TOPAS time-of-flight files at hand read, or are refused,
+    exactly as on `main`; none of them states an end that does not read. 400 random laws of
+    rietx's own, written and read back with both ends unreadable: none refused. The same 400 with
+    an `Exp` term planted at 0.05 Å: all refused.
+  - *Left as it was.* An `extra_X_left` or `extra_X_right` that does not read counts as TOPAS's
+    0.5. A macro with arguments is not opened, even where it states the end as a plain number.
+  - *Found on `main`, not changed here.* A law that goes through a `prm` with a printed value
+    (`prm w = 3 D_spacing;: 4.5`, then `pv_fwhm = w;`) is read as that constant, with nothing said.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the
   peaks no reflection explains and the regions that hold the misfit, in µs. Before, it declined
