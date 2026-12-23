@@ -619,15 +619,34 @@ def test_a_reading_past_a_quarter_of_an_edge_with_no_translation_is_not_shifted(
         assert reading.shifted == {} and reading.repaired == () and reading.unsettled is None
 
 
+def test_only_the_atom_a_translation_moved_is_named():
+    """Of three atoms moved 0.3, 0.3 and -0.6 of the 4 A b edge, the third is nearer the next image
+    of its site (0.4) and is named; the two past a quarter of the edge are not (WP-2374)."""
+    parent = rx.Phase(name="p", space_group="P m -3 m", cell=rx.Cell.cubic(A),
+                      atoms=[_atom("Fe", "Fe", 0, 0, 0)])
+    child = rx.Phase(name="c", space_group="P 1", cell=_cell(3 * A, A, A),
+                     atoms=[_atom(f"Fe{i + 1}", "Fe", i / 3 + 0.001 * i, 0.002 * i * i, 0.003 * i)
+                            for i in range(3)])
+    phase, _, vectors = _stated(parent, child, (np.diag([3.0, 1.0, 1.0]), (0, 0, 0)))
+    reading = D.fitted_reading(phase, _moves(vectors, phase, [[0, 0.3, 0], [0, 0.3, 0], [0, -0.6, 0]]))
+    assert reading.unsettled is None
+    assert reading.shifted == {2: (0, -1, 0)} and reading.repaired == ()
+
+
 @pytest.mark.parametrize("scale", [0.0, 1.0, 3.0])
 def test_a_reading_of_an_r_centred_child_is_not_shifted(scale):
-    """An R 3 m child: its images carry thirds of a translation, where t and -t differ, so an
-    image placed at one and read at the other pairs with another image (WP-2374)."""
+    """An R 3 m child: its images carry thirds of a translation, where t and -t differ.  Each image
+    is placed by the operation it is read with, so nothing is shifted (WP-2374)."""
     parent = rx.Phase(name="p", space_group="R -3 m:H", cell=_hexagonal(4.0, 10.0), atoms=[
         _atom("Ge", "Ge", 0, 0, 0), _atom("Te", "Te", 0, 0, 0.5)])
     child = rx.Phase(name="c", space_group="R 3 m:H", cell=_hexagonal(4.0, 10.0), atoms=[
         _atom("Ge", "Ge", 0, 0, 0.01), _atom("Te", "Te", 0, 0, 0.48)])
     phase, amps, _ = _stated(parent, child, (np.eye(3), (0, 0, 0)))
+    cell = D._record_cell(phase)
+    base = np.array(phase.distortion_modes.base)[cell.owner]
+    off = np.einsum("nij,nj->ni", cell.rotations, base) + cell.translations - cell.positions
+    np.testing.assert_allclose(off, np.rint(off), atol=1e-12)
+    assert len(cell.positions) == 6
     reading = D.fitted_reading(phase, scale * amps)
     np.testing.assert_array_equal(reading.amplitudes, scale * amps)
     assert reading.shifted == {} and reading.repaired == () and reading.unsettled is None
