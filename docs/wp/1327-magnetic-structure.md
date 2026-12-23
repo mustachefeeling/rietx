@@ -951,7 +951,8 @@ describes.
     `where` is `space_group`, relative to the returned phase, because the
     statement cannot know its phase's index.
   - **The anti-centring ties are part of the statement.**
-    `anti_translation_ties` gives the affine ties for `Refinement.tie`, and
+    `anti_translation_ties` gives the affine ties for `Refinement.tie` (since
+    #1081 the parameter table derives them, from `site_ties`), and
     `anti_translation_residual` measures how far a refinement has left the
     declared group. Without the ties, the two cosets of a parent site are
     independent columns, and their ferromagnetic combination is free. Both

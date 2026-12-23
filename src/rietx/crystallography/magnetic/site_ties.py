@@ -43,6 +43,7 @@ import math
 from dataclasses import dataclass, field
 from fractions import Fraction
 
+import gemmi
 import numpy as np
 
 from ..symmetry import (
@@ -74,9 +75,6 @@ _MAX_ROTATIONS = 48
 #: amplitudes is rounding: the vectors are stored in float64 and the check the
 #: table makes of one against its site symmetry is ``DISTORTION_SITE_TOL``.
 _AMPLITUDE_TOL = 1e-6
-
-#: gemmi's denominator for a translation (``gemmi.Op.DEN``).
-_GEMMI_DEN = 24
 
 
 @dataclass(frozen=True)
@@ -129,12 +127,13 @@ def _combined(space_group: str, operations: tuple[str, ...] | None,
 
     group = MagneticGroup.from_xyz(*magnetic)
     sg = resolve_group(space_group, operations)
+    unit = gemmi.Op.DEN
     nuclear = [(np.rint(r).astype(np.int64),
-                [Fraction(int(round(v * _GEMMI_DEN)), _GEMMI_DEN) for v in t])
+                [Fraction(int(round(v * unit)), unit) for v in t])
                for r, t in map(_op_arrays, sg.operations())]
     primed = [(op.matrix, [Fraction(v) for v in op.translation])
               for op in group.all_operations()]
-    den = math.lcm(_GEMMI_DEN, *(v.denominator for _, t in primed for v in t))
+    den = math.lcm(unit, *(v.denominator for _, t in primed for v in t))
 
     def key(r, t):
         return (tuple(int(v) for v in np.asarray(r).ravel()),

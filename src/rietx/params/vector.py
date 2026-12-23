@@ -115,12 +115,6 @@ _SIGMA_MAX = float(np.sqrt(np.finfo(np.float64).max))
 #: 1e-12 moves the moment by 1e-12 of its modulus.
 _MOMENT_REFRAME_TOL = 1e-12
 
-#: How far, in Å², a stored U^ij may sit from the one the declared magnetic
-#: group gives it before the table refuses it: one unit in the fourth decimal,
-#: the last place a tensor is usually printed to, and the size of the group
-#: check's own tolerance on Biso (``scattering.group_symmetry_violations``).
-COPY_U_TOL = 1e-4
-
 #: The exact invariance test of :meth:`ParameterTable._refuse_body_off_its_sites`,
 #: in units of ``symmetry.SITE_TOL``.  For an operation fixing both a body atom
 #: and its origin (mod the lattice), R(p − o) − (p − o) is a lattice vector
@@ -3193,8 +3187,11 @@ class ParameterTable:
                        u0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The U^ij patterns the combined group allows a site, and θ₀ on them.
 
-        Refuses a stored tensor further than :data:`COPY_U_TOL` from the one
-        the declared magnetic group gives it, naming the atom it follows.
+        Refuses a stored tensor that is not the one the declared magnetic
+        group gives it, naming the atom it follows.  The bar is
+        :func:`~rietx.crystallography.wyckoff.adp_projection`'s, round-off: the
+        projection of the stored tensor on the copy's own patterns has to be
+        the tensor, and its coefficients the source's.
         """
         lead = j if copy is None else copy.source
         basis = adp_basis(ties.stabilizers[lead])
@@ -3205,7 +3202,8 @@ class ParameterTable:
                              ).reshape(-1, len(U_NAMES))
             nearest = carried_tensor(copy.rotation, nearest)
         off = np.abs(nearest - u0)
-        if float(off.max()) > COPY_U_TOL:
+        # a source outside its own patterns is refused as itself, first
+        if float(off.max()) > 1e-6 * max(float(np.abs(u0).max()), 1e-6):
             worst = int(np.argmax(off))
             whose = ("the site symmetry of the declared magnetic group"
                      if source is None else

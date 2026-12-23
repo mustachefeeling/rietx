@@ -134,6 +134,31 @@ A number resolves to the group's default setting, which can disagree with the nu
 Each would build a different structure from the group's, so the readers and `Refinement(...)` refuse it by name.
 State the nuclear operations with the translation in `Phase.symmetry_operations`, give the operator list in the nuclear setting, or pick the matching setting with `rietx.crystallography.magnetic.operators.database_settings` and `rietx.crystallography.magnetic.operators.magnetic_group`'s `hall_number=`.
 
+### What the magnetic group ties
+
+A magnetic space group is a symmetry of the whole structure: time reversal acts on the moments alone, and every operation maps the atoms onto atoms {cite}`gallego2012`.
+`Phase.space_group` can state less, and then the phase lists as two atoms what the magnetic group makes one.
+A supercell built for k ≠ 0 is the usual case.
+
+Every fit holds what the group requires, with nothing to declare:
+
+| Row | What the group requires |
+|---|---|
+| Coordinates | A copy moves with its atom, by the operation's rotation, and an atom on a site only the magnetic group fixes stays there |
+| Occupancy, Biso | A copy's equals its atom's |
+| U<sup>ij</sup> | A copy's tensor is its atom's rotated |
+| Moment | A copy's moment is ε·det(R)·R times its atom's |
+| Cell | A length or angle is tied or fixed where the magnetic group has rotations the nuclear group lacks |
+| Distortion-mode amplitude | One the group forbids is fixed at zero, and one it relates to others follows them |
+
+A copy's rows are listed by `Refinement.parameters()`, tied to the atom it copies, and `Refinement.tie` refuses a second source for them.
+Where the nuclear group already has every operation of the magnetic group with its time reversal dropped, nothing is added.
+
+Three things are not derived.
+The coordinates of an atom a rigid body places are the body's.
+A Stephens strain block and a texture follow the nuclear group.
+A phase that declares a magnetic group and no moment is tied only where its atoms have the group's symmetry.
+
 ### Moment components
 
 | Field | Holds |

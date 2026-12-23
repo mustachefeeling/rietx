@@ -5486,6 +5486,17 @@ ROWS: tuple[Row, ...] = (
         evidence=('arithmetic: after x % 1.0 a coordinate within 1e-12 of 1 is the lattice point '
                   '0 (-1e-17 % 1.0 is 1.0 in floating point, outside [0, 1)); the two values '
                   'name one point to 1e-12 of an edge, eight orders under SITE_TOL (p1.py:68-83)')),
+    Row("rietx.crystallography.magnetic.site_ties._AMPLITUDE_TOL", "constant", tier=1, value=1e-06,
+        evidence=("arithmetic: round-off in a null space of mode vectors stored in float64, "
+                  "each column scaled to a largest entry of 1, so a coefficient below it is "
+                  "zero; the bar adp_projection holds a stored tensor to. A relation the "
+                  "group requires has coefficients of order one "
+                  "(tests/test_magnetic_site_ties.py::"
+                  "test_amplitudes_the_group_relates_are_tied_and_a_forbidden_one_is_fixed)")),
+    Row("rietx.crystallography.magnetic.site_ties._MAX_ROTATIONS", "constant", tier=1, value=48,
+        evidence=("mathematical fact: m-3m, of order 48, is the largest crystallographic point "
+                  "group, so a closure with more distinct rotation parts is no group of a "
+                  "three-dimensional lattice and the derivation stops there")),
     Row("rietx.crystallography.magnetic.scattering.INVARIANCE_MOMENT_TOL", "constant", value=0.001,
         evidence=("back to Mike, unaudited: he ruled tier 3 on PR #1636 (2026-11-23), and "
                   "the judge (2026-11-24) called it weak: Mike's own FYI is a dissent, since an "
