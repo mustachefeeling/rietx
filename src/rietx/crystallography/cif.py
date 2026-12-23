@@ -26,6 +26,7 @@ from .magnetic.scattering import check_group_is_structure_symmetry
 from .symmetry import (
     DUPLICATE_COORD_TOL,
     OperatorGroup,
+    get_spacegroup,
     setting_alternatives,
     setting_diagnostics,
     site_orbit,
@@ -1001,6 +1002,89 @@ def _legacy_origin(block, settings: tuple[str, ...]) -> str | None:
     return sg.xhm() if sg is not None and sg.xhm() in settings else None
 
 
+def _named_settings(symbol: str) -> frozenset[str] | None:
+    """The settings an H-M symbol names, as Hall symbols, or ``None`` if unread.
+
+    A symbol that states its setting names one.  A bare symbol the tables hold
+    in several (the two origins of ``F d -3 m``, the two axes of ``R -3 m``)
+    names each, because it fixes none of them.  ``None`` where gemmi's tables
+    do not know the symbol (``F d -3 m Z``, a long symbol such as
+    ``P 21/n 21/m 21/a``).
+    """
+    try:
+        taken, others = setting_alternatives(symbol)
+        return frozenset(get_spacegroup(s).hall for s in (taken, *others)) \
+            if others else frozenset({get_spacegroup(symbol).hall})
+    except ValueError:
+        return None
+
+
+def _stated_symbols(block) -> list[tuple[str, str]]:
+    """``(tag, value)`` for each of the two H-M tags the block fills in.
+
+    The tag is spelled as the file spells it.  A placeholder (``?``, ``.``)
+    states nothing.
+    """
+    found = []
+    for tag in ("_space_group_name_H-M_alt", _LEGACY_HM_TAG):
+        pair = block.find_pair(tag)
+        value = pair[1].strip().strip("'\"").strip() if pair is not None else ""
+        if value not in ("", "?", "."):
+            found.append((pair[0], value))
+    return found
+
+
+def _check_two_symbols(path: str, block,
+                       diagnostics: list[Diagnostic] | None) -> None:
+    """Refuse a file whose two H-M tags name different settings.
+
+    ``_space_group_name_H-M_alt`` and the legacy ``_symmetry_space_group_name_H-M``
+    each state the group, and gemmi's small-structure read takes the first alone,
+    so a file whose second says another group or origin was read without a word.
+    The reader cannot tell which tag is the stale one, and the coordinates are
+    placed against the symbol, so it refuses, naming both tags and values.
+
+    Two symbols differ only if both can be read and name no setting in common.
+    A bare symbol names every setting the tables hold under it, so one that
+    leaves the origin open beside one that states it agree, and the stated
+    origin is the one read (:func:`_legacy_origin`).  A symbol the tables do
+    not know is no difference: it is said to be unread
+    (``CIF_SPACE_GROUP_TAG_UNREAD``) and the other is used.
+    """
+    stated = _stated_symbols(block)
+    if len(stated) != 2:
+        return
+    (tag_a, one), (tag_b, two) = stated
+    if "".join(one.split()) == "".join(two.split()):
+        return
+    first, second = _named_settings(one), _named_settings(two)
+    if first is not None and second is not None:
+        if first & second:
+            return
+        number = [gemmi.find_spacegroup_by_name(s).number for s in (one, two)]
+        if number[0] == number[1]:
+            what = f"two settings of space group No. {number[0]}"
+        else:
+            what = f"space groups No. {number[0]} and No. {number[1]}"
+        raise ValueError(
+            f"{path} states two space-group symbols that name {what}: {tag_a} "
+            f"{one!r} and {tag_b} {two!r}. The file contradicts itself and the "
+            f"reader cannot tell which tag is wrong. Write the same symbol "
+            f"(with its origin, if the group has two) under both tags, or "
+            f"remove the one that does not describe the structure.")
+    unread = [f"{tag} {value!r}" for tag, value, names in
+              ((tag_a, one, first), (tag_b, two, second)) if names is None]
+    if len(unread) == 2 or diagnostics is None:
+        return      # nothing is readable: the missing group is refused later
+    diagnostics.append(Diagnostic(
+        level="info", code="CIF_SPACE_GROUP_TAG_UNREAD",
+        where=["phases.0.space_group"],
+        message=(f"{path} states its space group twice, {tag_a} {one!r} and "
+                 f"{tag_b} {two!r}. Not read: {unread[0]}, which names no "
+                 f"space group this reader knows. The two are not taken to "
+                 f"differ, and the other symbol is the one used.")))
+
+
 def _unusable_statements(block) -> list[str]:
     """The operator and Hall entries of a block whose setting they do not fix.
 
@@ -1275,6 +1359,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         magnetic_symmetry = magcif.read_magnetic_symmetry(
             block, text, path, diagnostics=diagnostics)
 
+    _check_two_symbols(path, source, diagnostics)
     listed = None
     if split_group_label(small.spacegroup_hm or "") is not None and small.symops:
         listed = [str(op) for op in small.symops]

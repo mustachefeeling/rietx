@@ -926,6 +926,19 @@ ROWS: tuple[Row, ...] = (
         response="info",
         responds=("note that the structure was read from the one block with atom sites and "
                   "which blocks, stating nothing, were skipped")),
+    Row("CIF_SPACE_GROUP_TAG_UNREAD", "code", tier=1, ambiguity=1,
+        evidence=("a record of which symbol was not read: a file stating both "
+                  "_space_group_name_H-M_alt and _symmetry_space_group_name_H-M is refused "
+                  "where the two name no setting in common, and two symbols differ only if "
+                  "both can be read, so a symbol the tables do not know is no difference; "
+                  "fires exactly when one of the two cannot be read and names it "
+                  "(tests/test_cif_two_hm_tags.py, issue #2548)"),
+        grounds=("Unanimity: every competent refiner takes the readable symbol where the "
+                 "other names no group the tables hold; a contradiction between two "
+                 "readable symbols is refused naming both tags, never chosen between."),
+        response="info",
+        responds=("note that one of the two H-M symbols was not read and is not taken to "
+                  "differ from the other")),
     Row("CIF_MAGNETIC_CENTERING_ASSUMED", "code", tier=2, ambiguity=1,
         evidence=('read the raise site at magcif.py:636-653: fires exactly when a magCIF states '
                   'an operation loop and no _space_group_symop_magn_centering.xyz loop; the '

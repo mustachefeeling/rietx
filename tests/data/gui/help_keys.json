@@ -65,6 +65,7 @@
   "diagnostics:CIF_SITE_LISTED_TWICE",
   "diagnostics:CIF_SITE_MULTIPLICITY_DISAGREES",
   "diagnostics:CIF_SITE_TWINS_MERGED",
+  "diagnostics:CIF_SPACE_GROUP_TAG_UNREAD",
   "diagnostics:CIF_SPECIES_NORMALISED",
   "diagnostics:COMPARISON_UNCONVERGED",
   "diagnostics:CONSTRAINT_ACTIVE",

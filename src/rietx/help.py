@@ -2600,6 +2600,19 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "disagrees with the file's source, and read the file again."
         ),
     ),
+    "CIF_SPACE_GROUP_TAG_UNREAD": HelpEntry(
+        title="One of two space-group symbols was not read",
+        description=(
+            "The file states its H-M symbol under both _space_group_name_H-M_alt and "
+            "the legacy _symmetry_space_group_name_H-M, and one of them names no space "
+            "group this reader knows (for example a TOPAS-style trailing Z or S). Two "
+            "symbols differ only if both can be read, so the two are not taken to "
+            "differ and the other symbol is the one used. Two readable symbols that "
+            "name no setting in common are refused, naming both tags. Nothing is to be "
+            "done unless the symbol used is not the group meant: then correct or remove "
+            "the unread tag."
+        ),
+    ),
     "CIF_MAGNETIC_PARENT_TAG_UNDEFINED": HelpEntry(
         title="Parent space group read from an undefined tag",
         description=(
