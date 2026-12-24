@@ -36,6 +36,7 @@ so each block below turns on something specific:
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -2834,3 +2835,184 @@ def test_the_x_point_refusal_is_an_abstention_that_says_why(x_point_solution):
     assert "not a result about the specimen" in solution.reason
     # the refusal is magnetic_supercell's, named (its text cites issue #612)
     assert "|det P| = 1/2" in solution.reason
+
+
+# ==================================== a row's word: the ratio, then the ΔBIC
+
+def _word_row(m, esd, **kw):
+    return MomentRow(label="Mn1", ion="Mn3+", magnitude=m, esd=esd,
+                     crystalaxis=(m, 0.0, 0.0),
+                     supported=None if esd is None
+                     else m > MOMENT_SUPPORT_SIGMA * esd, **kw)
+
+
+@pytest.mark.parametrize(
+    ("m", "esd", "delta_bic", "word"),
+    [pytest.param(3.0, 0.1, 214.0, "supported", id="both-pass"),
+     pytest.param(3.0, 0.1, SOLVE_TIE_DELTA_BIC, "undecided", id="at-the-bar"),
+     pytest.param(2.8, 0.6, -4.6, "undecided", id="ratio-only"),
+     pytest.param(3.0, 0.1, None, "undecided", id="no-delta-bic"),
+     pytest.param(8219.0, 22000.0, 6.18, "unsupported", id="delta-bic-only"),
+     pytest.param(0.2, 0.3, -5.0, "unsupported", id="neither"),
+     pytest.param(3.0, None, 214.0, None, id="no-esd")])
+def test_a_rows_word_asks_for_the_ratio_and_then_for_the_delta_bic(
+        m, esd, delta_bic, word):
+    """Each arm alone gives a wrong word: the ratio passes on a moment whose
+    fit gain does not pay for its parameter, and a ΔBIC above the bar sits on
+    a modulus of thousands of μ_B with an esd larger still."""
+    trial = replace(_trial(0, delta_bic=delta_bic, r_mag=0.1, free=1),
+                    moments=(_word_row(m, esd),))
+    row = trial.moments[0]
+    assert row.support == word
+    # the gate keeps the ratio alone, whatever the word
+    assert trial.supported == (esd is not None and m > MOMENT_SUPPORT_SIGMA * esd)
+
+
+def test_a_row_carries_its_own_trials_delta_bic():
+    """``replace`` on the trial re-stamps its rows, so no row is judged
+    against another fit's ΔBIC."""
+    trial = _trial(0, delta_bic=100.0, r_mag=0.1, free=1)
+    assert trial.moments[0].support == "supported"
+    weaker = replace(trial, delta_bic=2.0)
+    assert weaker.moments[0].delta_bic == 2.0
+    assert weaker.moments[0].support == "undecided"
+    # a row in no trial has no ΔBIC and claims nothing from one
+    assert _word_row(3.0, 0.1).support == "undecided"
+
+
+def test_an_undecided_row_prints_both_numbers_and_never_reads_as_no_moment():
+    trial = replace(_trial(0, delta_bic=-4.6, r_mag=0.1, free=1),
+                    moments=(_word_row(2.82, 0.6),))
+    ordered, tied, verdict, why = _rank([trial], SOLVE_TIE_DELTA_BIC)
+    text = str(_solution(ordered, tied, verdict, why))
+    assert "2.820 ± 0.600 (undecided)" in text
+    line = next(ln for ln in text.splitlines() if "class 0: undecided" in ln)
+    assert "4.7 esds" in line and "-4.6" in line
+    assert "neither establishes the moment nor excludes it" in line
+    # the verdict beside it says the same, and nothing says the moment is absent
+    assert "undecided" in why and "nor excludes" in why
+    assert "unsupported" not in text and "no moment" not in text.lower()
+
+
+def test_a_huge_modulus_inside_its_esd_is_not_supported_by_its_delta_bic():
+    """One site, ΔBIC above the bar, the modulus running away: the class
+    improves the fit and the moment is still not measured."""
+    trial = replace(_trial(0, delta_bic=6.18, r_mag=0.1, free=1),
+                    moments=(_word_row(8219.0, 22000.0),))
+    ordered, tied, verdict, why = _rank([trial], SOLVE_TIE_DELTA_BIC)
+    text = str(_solution(ordered, tied, verdict, why))
+    assert "(unsupported)" in text
+    assert "supported" not in text.replace("unsupported", "").replace(
+        "a supported moment", "")
+
+
+def test_a_two_site_class_with_one_weak_site_keeps_its_verdict():
+    """The word is per row and the verdict is the class's: a strong site and
+    ΔBIC 195 stay ``solved`` beside a site the ratio does not pass."""
+    trial = replace(_trial(0, delta_bic=195.0, r_mag=0.1, free=2),
+                    moments=(_word_row(3.0, 0.1), _word_row(0.4, 0.3)))
+    _o, tied, verdict, why = _rank([trial], SOLVE_TIE_DELTA_BIC)
+    assert verdict == "solved" and tied == (0,)
+    assert "undecided" not in why
+    assert [r.support for r in trial.moments] == ["supported", "unsupported"]
+
+
+def test_a_lone_winner_at_or_below_the_bar_says_its_moment_is_undecided():
+    """A lone class wins on ΔBIC > 0, a lower bar than the word's, so the
+    reason has to say which of the two was met."""
+    weak = _trial(0, delta_bic=3.0, r_mag=0.1, free=1)
+    _o, _t, verdict, why = _rank([weak], SOLVE_TIE_DELTA_BIC)
+    assert verdict == "solved" and "the moment itself is undecided" in why
+    strong = _trial(0, delta_bic=30.0, r_mag=0.1, free=1)
+    _o, _t, verdict, why = _rank([strong], SOLVE_TIE_DELTA_BIC)
+    assert verdict == "solved" and "undecided" not in why
+
+
+def test_a_degenerate_pairs_word_is_the_pairs():
+    pair = _paired_trial(0, delta_bic=3500.0, m=2.0, esd=4.8,
+                         pair_m=2.83, pair_esd=0.045)
+    assert {r.support for r in pair.moments} == {"supported"}
+    text = str(_solution((pair,), (0,), "solved", "for the test"))
+    assert "(pair supported)" in text and "undecided" not in text
+    weak = replace(pair, delta_bic=1.0)
+    assert {r.support for r in weak.moments} == {"undecided"}
+    text = str(_solution((weak,), (0,), "solved", "for the test"))
+    assert "(pair undecided)" in text
+    assert "Mn1 paired quadrature sum is 62.9 esds from zero" in text
+
+
+def _one_amplitude_solve(moment):
+    """The tetragonal cell at k = (0, 0, 1/2), where each class has one free
+    amplitude, with ``moment`` μ_B planted along c (0 plants none)."""
+    from rietx.crystallography.magnetic.supercell import magnetic_supercell
+
+    instrument, k = neutron(), (0, 0, "1/2")
+    phase = tetragonal()
+    if moment:
+        truth = candidate_named("P 4/m m m", (0.0, 0.0, 0.0), k, "124.360")
+        phase = magnetic_supercell(phase, truth, magnetic_species=["Mn1"],
+                                   ion={"Mn1": "Mn3+"}, magnitude=moment).phase
+    data = simulate(phase, instrument)
+    ref = nuclear_fit(tetragonal(), data, instrument)
+    return rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+", k=k)
+
+
+#: z up to which the one-amplitude identity is claimed; past it the gain is no
+#: longer quadratic in the step.
+IDENTITY_MAX_Z = 10.0
+
+
+@pytest.mark.parametrize("planted", [0.0, 0.05, 0.1, 0.3, 1.0])
+def test_one_amplitudes_delta_bic_is_a_quarter_of_z_squared_less_its_charge(planted):
+    """ΔBIC = z²/4 − ln(N/f²) near the null, for one free amplitude.
+
+    I ∝ m², so I/σ(I) = z/2 and the χ² it buys is z²/4: the arithmetic behind
+    reading three esds on a modulus as 1.5 on the intensity.  z is in the
+    trial's own error scale and ΔBIC in the reference's, so z² is carried from
+    one to the other.  The same check on z in counting errors, and on z² in
+    place of z²/4, must fail, or it could not see a z at the wrong scale.
+    """
+    solution = _one_amplitude_solve(planted)
+    charged = [float(c.split("charges ")[1].split(" ")[0])
+               for c in solution.caveats if "ΔBIC charges" in c]
+    checked = 0
+    for trial in solution.trials:
+        row = trial.moments[0]
+        assert trial.n_moment_parameters == 1
+        z = row.sigma or 0.0
+        if z > IDENTITY_MAX_Z:
+            continue
+        own = _magnetic_module._effective_count(trial._result)
+        n_ref = charged[0] if charged else trial._result.statistics.n_points
+        gain = z**2 / 4 * n_ref / own
+
+        def off(value, n_ref=n_ref, trial=trial):
+            return abs(trial.delta_bic - (value - math.log(n_ref)))
+
+        assert off(gain) <= 0.5, (trial.bns_number, z, trial.delta_bic)
+        checked += 1
+        if z > MOMENT_SUPPORT_SIGMA:
+            assert off(4 * gain) > 0.5
+            f2 = trial._result.statistics.n_points / own
+            if f2 > 1.5:
+                assert off(gain * f2) > 0.5
+    assert checked
+
+
+def test_a_pattern_with_no_moment_prints_no_supported_row():
+    """The negative control.  On this noise draw one class's modulus comes
+    back 4.5 esds from zero with nothing planted, so the ratio alone calls it
+    supported; its ΔBIC is below zero and the word is undecided."""
+    solution = _one_amplitude_solve(0.0)
+    assert any(t.supported for t in solution.trials), "the control lost its bite"
+    words = {r.support for t in solution.trials for r in t.moments}
+    assert words == {"undecided", "unsupported"}
+    assert solution.verdict == "nothing to solve"
+
+
+def test_a_planted_moment_reads_supported():
+    """The positive control, on the same pattern with 0.3 μ_B planted."""
+    solution = _one_amplitude_solve(0.3)
+    assert solution.verdict == "solved"
+    assert solution.best.moments[0].support == "supported"
+    assert solution.best.moments[0].magnitude == pytest.approx(0.3, abs=0.03)
