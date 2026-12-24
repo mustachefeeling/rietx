@@ -186,7 +186,7 @@ The default first pass lets a cell leave two driven lines unindexed.
 A run with no lattice two engines agree on is searched again under the inlier rule, RANSAC's acceptance {cite}`fischler1981`: a cell must index at least 60 % of the driven lines, the five strongest included, and four more than the metric's degrees of freedom.
 That retry only adds candidates, and [`INDEX_INLIER_RETRY`](diagnostics-indexing.md#index_inlier_retry) says so.
 Only such a run retries, because the inlier rule changes the pool the panel ranks.
-A run still without one searches once more on the lines at or above 5 % of the strongest ([`INDEX_WEAK_LINE_RETRY`](diagnostics-indexing.md#index_weak_line_retry)).
+A run still without one searches once more on the lines at or above 5 % of the strongest ([`INDEX_WEAK_LINE_RETRY`](diagnostics-indexing.md#index_weak_line_retry)), and if two engines then agree its list replaces the first.
 `n_unindexed="inliers"` uses the inlier rule from the start, and any declared value forbids both retries.
 A list whose lines all carry one intensity, such as `PeakList.from_positions` without intensities, has no strongest five and keeps the count of two.
 
@@ -270,6 +270,7 @@ It has no `cell` and no `best`: the only route to one cell is `IndexingResult.be
 | Field | Holds |
 |---|---|
 | `IndexingResult.candidates` | the ranked `CellCandidate` list, at most `max_candidates` long |
+| `IndexingResult.replaced_candidates` | the full peak list's candidates, neither fitted nor checked for ambiguity, where the retry without the weak lines replaced them; otherwise `None` |
 | `IndexingResult.engines_run` | the engines that ran, the denominator of the agreement gate |
 | `IndexingResult.systems_searched` | the systems any engine entered |
 | `IndexingResult.search_complete` | per system, whether every engine that ran entered it and exhausted its domain |

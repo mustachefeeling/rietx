@@ -156,6 +156,19 @@ def _draw(key: str, res) -> None:
         plt.close(fig)
 
 
+def _keeps_what_it_replaced(res, fx) -> None:
+    """The full list's candidates, counted on every usable line and claiming
+    neither a fit nor a grade above ``low`` (Mike, #1059 answer 8)."""
+    assert res.replaced_candidates is not None
+    for c in res.replaced_candidates:
+        assert c.n_lines == len(fx.peaks.usable()) > res.n_usable_lines
+        assert c.confidence == "low" and "not_validated" in c.confidence_caveats
+    (said,) = [d for d in res.diagnostics if d.code == "INDEX_WEAK_LINE_RETRY"]
+    n = len(res.replaced_candidates)
+    assert (f"the full list's {n} candidate(s) are on replaced_candidates"
+            if n else "the full list had given no candidate") in said.message
+
+
 def _n_weak(fx: W.WeakLineFixture, two_theta) -> int:
     weak = np.asarray(fx.weak_two_theta)
     return int(sum(np.min(np.abs(weak - t)) < MATCH_DEG for t in two_theta))
@@ -276,6 +289,7 @@ def test_a_trace_second_phase_leaves_the_truth_first():
     n_set_aside = len(fx.peaks.usable()) - len(weak_line_floor(fx.peaks).usable())
     assert f"its {n_set_aside} line(s)" in retry[0].message
     assert res.n_usable_lines == len(weak_line_floor(fx.peaks).usable())
+    _keeps_what_it_replaced(res, fx)
 
 
 @pytest.mark.xdist_group("weak-lines-b")
@@ -286,6 +300,45 @@ def test_a_superlattice_keeps_its_supercell_first():
     _finished(res)
     assert rank == 1
     assert "INDEX_WEAK_LINE_RETRY" not in {d.code for d in res.diagnostics}
+
+
+@pytest.mark.xdist_group("weak-lines-b")
+def test_the_list_the_retry_replaces_keeps_the_supercell(monkeypatch):
+    """What the retry can lose, and where it stays (Mike, #1059 answer 8).  On
+    (b)'s full list svd alone is let find anything, so no two engines agree and
+    the retry runs; its floor drops the ordering lines, every engine finds the
+    subcell, and the list that held the true supercell is replaced.  It is
+    still on ``replaced_candidates``, counted on every line."""
+    from rietx.indexing import engines
+    from rietx.indexing.engines import EngineResult
+
+    fx = _fixture("b")
+    n_full = len(fx.peaks.usable())
+    real = engines.get_engine
+
+    def stubbed(name):
+        def run(peaks, *, spec, **kw):
+            if name == "svd" or len(peaks.usable()) < n_full:
+                return real(name)(peaks, spec=spec, **kw)
+            return EngineResult(engine=name, systems_searched=(),
+                                search_complete={})
+        return run
+
+    monkeypatch.setattr(engines, "get_engine", stubbed)
+    res = index_pattern(fx.peaks, spec=SearchSpec(systems=("cubic",)),
+                        preset="full")
+
+    def rank(cands):
+        return rank_of_lattice([{"centring": c.centring,
+                                 "af": [float(v) for v in c.af]}
+                                for c in cands], fx.cell, fx.centring, 5e-3)
+
+    assert rank(res.candidates) != 1
+    assert rank(res.replaced_candidates) is not None
+    _keeps_what_it_replaced(res, fx)
+    assert "replaced_candidates" in str(res)
+    # the answer is untouched by it: the singleton reads ``candidates`` only
+    assert res.best_or_none() not in res.replaced_candidates
 
 
 # ----------------------------------------------------------------------------
@@ -368,7 +421,9 @@ def test_a_superlattice_with_a_trace_decides_the_retry(trace, engines, fires):
     if not fires:
         assert not retry
         assert res.n_usable_lines == len(fx.peaks.usable())
+        assert res.replaced_candidates is None
         return
     assert len(retry) == 1
     assert "the candidates are that search's" in retry[0].message
     assert res.n_usable_lines == len(weak_line_floor(fx.peaks).usable())
+    _keeps_what_it_replaced(res, fx)

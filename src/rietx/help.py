@@ -4147,13 +4147,14 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "engines agree on. The lines under 5 % of the strongest were set aside and "
             "the search ran again on the rest. This is the second attempt of the 2004 "
             "indexing round robin (Bergmann et al.). If that search found agreement, "
-            "the candidates are its own, ranked and scored on the kept lines only. "
+            "the candidates are its own, ranked and scored on the kept lines only, and "
+            "the full list's stay on `replaced_candidates`. "
             "Otherwise they are the full list's. A trace second phase, or a peak the "
             "picker split, adds weak lines the host's cell cannot index. Check the "
             "set-aside lines against the leading candidate's predicted positions. A line "
             "it does not predict is a second phase, a picker's artefact or an ordering "
-            "line of a supercell. A supercell of the leading cell predicts the last kind. "
-            "Declaring "
+            "line of a supercell. A supercell of the leading cell predicts the last kind, "
+            "so look for one on `replaced_candidates`. Declaring "
             "`n_unindexed` forbids both retries."
         ),
     ),

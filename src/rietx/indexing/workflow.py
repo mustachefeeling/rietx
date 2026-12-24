@@ -769,6 +769,28 @@ def _stream_system_snapshot(progress, system: str, units: dict, names,
                              for i, c in enumerate(outcome.candidates)])
 
 
+def _replaced_candidates(results, peaks, *, spec, quality, screen, top: int):
+    """The full list's ranked candidates, taken before an adopted weak-line
+    retry replaces them (Mike, #1059 answer 8).
+
+    They are ranked, scored and capped as the answer would have been, on every
+    usable line.  None is fitted to the pattern and none is checked for another
+    cell that fits as well: the run spends that time on the list it reports,
+    and each caveat list says so.  The gate cannot grade one above ``low``,
+    because the retry runs only where no two engines agree.
+    """
+    from .consensus import apply_gate, consensus
+
+    outcome = consensus(results, peaks, spec=spec, quality=quality, top=top,
+                        ambiguity=False, screen=screen)
+    apply_gate(outcome.candidates, engines_run=outcome.engines_run,
+               panel_disagrees=outcome.fom_panel_disagrees, validated=False,
+               search_complete=outcome.search_complete,
+               shift_allowance_assumed=outcome.shift_allowance_assumed,
+               checked=outcome.ambiguity_checked, quality=quality)
+    return outcome.candidates
+
+
 def index_pattern(peaks: PeakList | None = None, *,
                   data: PatternData | None = None,
                   instrument: Instrument | None = None,
@@ -1179,6 +1201,7 @@ def index_pattern(peaks: PeakList | None = None, *,
 
     retry_diagnostics: list = []
     retry_unadopted = False
+    replaced = None
     if (spec_caller.n_unindexed is None and _no_agreement(results)
             and not (search_cancel is not None and bool(search_cancel))):
         # the weak-line retry (WP-2078, ruled 2026-11-13): a run that still
@@ -1187,7 +1210,10 @@ def index_pattern(peaks: PeakList | None = None, *,
         # a fresh call on that list would search it, and is scored on those
         # lines alone, because scoring the second search's cells on the full
         # list left a trace phase's truth 2nd-9th (WP-2078 task 4).  The full
-        # list's answer stands unless that search finds agreement.  Never
+        # list's answer stands unless that search finds agreement, and is kept
+        # on ``replaced_candidates`` when it does not: a true cell that differs
+        # from a smaller one by weak lines only is what the retry can lose
+        # (Mike, #1059 answer 8).  Never
         # before every search: no floor separates a trace phase's lines from
         # a superlattice's own, and the floor regrades SRM 660c
         kept = weak_line_floor(peaks)
@@ -1213,11 +1239,15 @@ def index_pattern(peaks: PeakList | None = None, *,
             adopted = bool(kept_results) and not _no_agreement(kept_results)
             retry_unadopted = not adopted
             if adopted:
+                replaced = _replaced_candidates(
+                    results, peaks, spec=spec, quality=quality,
+                    screen=pattern_screen, top=top)
                 results, spec, peaks, quality = (kept_results, kept_spec, kept,
                                                  kept_quality)
                 pattern_screen, ordered_systems = kept_screen, kept_systems
             retry_diagnostics.append(weak_line_retry_diagnostic(
                 set_aside, len(kept.usable()), adopted,
+                n_replaced=len(replaced or ()),
                 stopped=search_cancel is not None and bool(search_cancel)))
     prior_cands, prior_reports = [], []
     if spec.prior_cells or spec.prior_spacegroups:
@@ -1327,13 +1357,14 @@ def index_pattern(peaks: PeakList | None = None, *,
                search_complete=outcome.search_complete,
                shift_allowance_assumed=outcome.shift_allowance_assumed,
                checked=outcome.ambiguity_checked, quality=quality)
-    for cand in outcome.candidates:
+    for cand in [*outcome.candidates, *(replaced or ())]:
         cand.diagnostics = list(cand.diagnostics) + candidate_diagnostics(cand)
         if formula is not None:
             cand.formula_units = cand.volume / v_fu
 
     result = IndexingResult(
-        candidates=outcome.candidates, engines_run=outcome.engines_run,
+        candidates=outcome.candidates, replaced_candidates=replaced,
+        engines_run=outcome.engines_run,
         systems_searched=outcome.systems_searched,
         search_complete=outcome.search_complete,
         engine_stats=outcome.engine_stats,

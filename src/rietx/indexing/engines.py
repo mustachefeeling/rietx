@@ -1390,12 +1390,15 @@ def weak_line_floor(peaks: PeakList,
 
 
 def weak_line_retry_diagnostic(set_aside: Sequence[float], n_kept: int,
-                               adopted: bool, *, stopped: bool = False) -> Diagnostic:
+                               adopted: bool, *, n_replaced: int = 0,
+                               stopped: bool = False) -> Diagnostic:
     """``INDEX_WEAK_LINE_RETRY`` — the full list gave no lattice two engines
     agree on, so the lines under :data:`WEAK_LINE_RETRY_FLOOR` of the strongest
     were set aside and the search ran again (WP-2078).  ``adopted`` says whether
     the ranked list is that second search's, scored on the kept lines only, or
-    still the full list's because the second search found no agreement either."""
+    still the full list's because the second search found no agreement either;
+    ``n_replaced`` is how many of the full list's candidates an adopted run
+    keeps on ``IndexingResult.replaced_candidates`` (#1059)."""
     tt = sorted(float(t) for t in set_aside)
     shown = ", ".join(f"{t:.3f}" for t in tt[:12]) + (
         f" and {len(tt) - 12} more" if len(tt) > 12 else "")
@@ -1406,12 +1409,17 @@ def weak_line_retry_diagnostic(set_aside: Sequence[float], n_kept: int,
     if adopted:
         message = (head + "; the candidates are that search's, ranked and "
                    "scored on the kept lines only, and the set-aside lines at "
-                   f"2θ {shown} are not part of any candidate's count")
+                   f"2θ {shown} are not part of any candidate's count; "
+                   + (f"the full list's {n_replaced} candidate(s) are on "
+                      "replaced_candidates" if n_replaced else
+                      "the full list had given no candidate"))
         suggestion = ("check the set-aside lines against the leading "
                       "candidate's predicted positions: lines it does not "
                       "predict are a second phase or the picker's artefacts, "
-                      "and a supercell would predict some of them; declare "
-                      "n_unindexed to forbid the retry")
+                      "and a supercell would predict some of them"
+                      + (", so look for one on replaced_candidates"
+                         if n_replaced else "")
+                      + "; declare n_unindexed to forbid the retry")
     else:
         why = ("which was stopped before it found agreement" if stopped
                else "which found no agreement either")

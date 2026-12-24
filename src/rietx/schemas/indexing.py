@@ -2100,6 +2100,15 @@ class IndexingResult(Base):
     """
 
     candidates: list[CellCandidate] = Field(default_factory=list)
+    #: the full peak list's ranked candidates where the weak-line retry
+    #: (``INDEX_WEAK_LINE_RETRY``) replaced them with its own (Mike, #1059
+    #: answer 8), counted and scored on every usable line.  ``None`` where no
+    #: retry took over, and on a result recorded before the field; ``[]`` where
+    #: the full list gave no candidate.  A cell that differs from a smaller one
+    #: by weak lines only can be here and not in :attr:`candidates`.  Nothing
+    #: here was fitted to the pattern or checked for another cell that fits as
+    #: well, and :meth:`best_or_none` never reads it.
+    replaced_candidates: list[CellCandidate] | None = None
     #: engines that actually ran, from the live registry.  This is the
     #: denominator of the agreement gate, so it must be what ran and not what was
     #: requested.
@@ -2210,6 +2219,10 @@ class IndexingResult(Base):
                                f"{c.pawley.n_reflections} reflections absent")))
             if c.confidence_caveats:
                 lines.append(f"      not higher because: {', '.join(c.confidence_caveats)}")
+        if result.replaced_candidates:
+            lines.append(f"(a retry without the weak lines gave these; the full "
+                         f"list's {len(result.replaced_candidates)} are on "
+                         "replaced_candidates)")
         if result.diagnostics or any(c.diagnostics for c in result.candidates):
             lines.append("")
         # ``where`` is load-bearing for the run-level codes: it names which

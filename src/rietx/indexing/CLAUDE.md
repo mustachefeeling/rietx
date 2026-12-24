@@ -336,5 +336,6 @@ roughly the shift.
 - **Still no agreement → once more on the lines ≥ 5 % of the strongest**
   (`INDEX_WEAK_LINE_RETRY`, WP-2078; Bergmann 2004's second attempt), the
   trigger read **after** the inlier retry (before it, it fired on correct
-  mixtures); searched *and scored* as a fresh call, adopted only on agreement.
+  mixtures); searched *and scored* as a fresh call, adopted only on agreement, the
+  full list's candidates kept on `replaced_candidates` (#1059).
   **Never a floor first**: trace-phase and superlattice lines overlap in intensity.

@@ -517,6 +517,7 @@ OTHER_RECORD_FIELDS: frozenset[str] = frozenset({
     "rietx.schemas.indexing.IndexingResult.preset",
     "rietx.schemas.indexing.IndexingResult.provenance",
     "rietx.schemas.indexing.IndexingResult.quality",
+    "rietx.schemas.indexing.IndexingResult.replaced_candidates",
     "rietx.schemas.indexing.IndexingResult.search_complete",
     "rietx.schemas.indexing.IndexingResult.systems_searched",
     "rietx.schemas.indexing.IndexingResult.temperature",
@@ -2310,7 +2311,7 @@ ROWS: tuple[Row, ...] = (
                  "sits under it; ruled by Yue 2026-12-03 on #1999 (B, both volume caveats "
                  "cap; WP-2007 § Inherited, WP-2249)."),
         approved="2026-12-03"),
-    Row("INDEX_WEAK_LINE_RETRY", "code", tier=2, ambiguity=1,
+    Row("INDEX_WEAK_LINE_RETRY", "code", tier=3, ambiguity=1,
         evidence=("info; fires when the full list, inlier retry included, ends with no lattice "
                   "two engines agree on (workflow._no_agreement, the inlier retry's own test, "
                   "asked again), the search was not stopped, the caller declared no "
@@ -2321,17 +2322,20 @@ ROWS: tuple[Row, ...] = (
                   "run whose truth ranked first, SRM 660c LaB6 included.  The inlier retry's "
                   "first-pass test alone fired on four correct mixture runs, which is why the "
                   "trigger is read after it"),
-        grounds=("Bergmann, Le Bail, Shirley & Zlokazov (2004, Z. Kristallogr. 219, 783, "
-                 "p. 789): removing weak peaks is not for routine use and is worth a try when "
-                 "the full list gives no clear answer (docs/practice.md, Which lines an "
-                 "indexing search is given).  The action is that retry, taken only where the "
-                 "package has no answer, and the diagnostic says which list the candidates "
-                 "came from (ruled by Yue 2026-11-13: a retry, never a floor before every "
-                 "search)."),
+        grounds=("Ruled by Mike on #1059, answer 8, 2026-12-23, on our own runs: the retry "
+                 "found the true cell where the full list had lost it to a trace phase, and "
+                 "touched no run whose truth ranked first (WP-2078).  It runs only where no two "
+                 "engines agree, and never as a floor before every search (ruled by Yue "
+                 "2026-11-13).  What it can lose is a cell that differs from a smaller one by "
+                 "weak lines only: on a synthetic double perovskite with a trace phase the "
+                 "subcells led and the true supercell came 3rd or 4th (WP-2147).  So the full "
+                 "list's candidates stay on IndexingResult.replaced_candidates."),
         response="info",
         responds=("note that the candidates were searched and scored without the lines under "
                   "5 % of the strongest, and check those set-aside lines against the leading "
-                  "candidate's predicted positions"),
+                  "candidate's predicted positions; read replaced_candidates for a larger "
+                  "cell that predicts them"),
+        approved="2026-12-23",
         scope=("all",)),
     Row("K_SEARCH_PARTNER", "code", tier=1, ambiguity=2,
         evidence=("a geometric fact of the cell: fires once per image of k under a near-symmetry "
@@ -12614,7 +12618,8 @@ ROWS: tuple[Row, ...] = (
         evidence=("arithmetic: names the set-aside lines and asks whether the leading cell "
                   "predicts them, lists the three readings of a line it does not predict "
                   "(second phase, picker artefact, a supercell's ordering line) without "
-                  "ranking them, and names the argument that forbids the retry")),
+                  "ranking them, names the field that holds the full list's candidates, and "
+                  "names the argument that forbids the retry")),
     Row("K_SEARCH_PARTNER.suggestion", "suggestion", tier=1, ambiguity=2, value=1,
         evidence=("arithmetic: the metric is unchanged within tol by the map between the two "
                   "k, so the suggestion names the calls that would separate them (score the "

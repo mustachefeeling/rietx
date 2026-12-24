@@ -1347,3 +1347,9 @@ defaulted to ``None``: ``StrainAnalysis.instrument_y_included``, whether the
 widths read include the instrument's Y, and
 ``StrainAnalysis.instrument_y_refined``, whether that Y was refined on this
 pattern.
+
+Also in 0.64 (#1059, Mike's ruling of 2026-12-23):
+``IndexingResult.replaced_candidates``, the full peak list's candidates where
+the retry without the weak lines (``INDEX_WEAK_LINE_RETRY``) replaced them.
+Additive and defaulted to ``None``, "no retry took over, or a result stored
+before the field".  An older build refuses a result carrying the key.
