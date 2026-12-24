@@ -74,6 +74,12 @@ modulus alone rides a flat direction and fails the ratio however large it is,
 so the gate reads the quadrature sum the powder does measure
 (:attr:`MomentRow.pair_supported`).
 
+**A row's word asks for more than the gate.**  The table calls a moment
+supported when it passes that ratio *and* its class's ΔBIC is above
+:data:`SOLVE_TIE_DELTA_BIC`, and undecided when only the ratio passes
+(:attr:`MomentRow.support`).  The ratio alone is an intensity at half as many
+esds.  The gate, the pairing and the verdict still read the ratio.
+
 **What it refuses.**  A ``plan`` that leaves no moment free at its end in some
 class, before any fit.  An X-ray pattern, by name: the *position* of a magnetic
 satellite and of a superstructure reflection are the same and the inference is
@@ -120,6 +126,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -348,7 +355,9 @@ class MomentRow:
 
     ``supported`` is :attr:`~rietx.report.schemas.MomentEvidence.supported`
     as the report wrote it: ``None`` where the modulus has no esd, so nothing
-    tested it, and never ``False``, which reads as a measured absence.
+    tested it, and never ``False``, which reads as a measured absence.  It is
+    the ratio alone.  :attr:`support` is the word the solver prints, and asks
+    for the class's ΔBIC as well.
     """
 
     label: str
@@ -366,6 +375,10 @@ class MomentRow:
     #: covariance, when :attr:`paired_with` is non-empty; ``None`` otherwise.
     paired_magnitude: float | None = None
     paired_magnitude_esd: float | None = None
+    #: the ΔBIC of the class this row belongs to, one number for all its
+    #: sites.  Written by :class:`MagneticTrial`, so it is always
+    #: :attr:`MagneticTrial.delta_bic`; ``None`` on a row in no trial.
+    delta_bic: float | None = None
 
     @property
     def sigma(self) -> float | None:
@@ -405,6 +418,40 @@ class MomentRow:
         if self.paired_magnitude is None:
             return None
         return moment_supported(self.paired_magnitude, self.paired_magnitude_esd)
+
+    @property
+    def support(self) -> Literal["supported", "undecided", "unsupported"] | None:
+        """What this pattern says about the moment, in one word.
+
+        ``"supported"``: the null test passes, on the modulus
+        (:attr:`supported`) or on the degenerate pair's quadrature sum
+        (:attr:`pair_supported`), and the class's ΔBIC is above
+        :data:`SOLVE_TIE_DELTA_BIC`.  ``"undecided"``: the null test passes
+        and the ΔBIC is not above that bar, or is undefined.  The pattern
+        neither establishes the moment nor excludes it.  ``"unsupported"``:
+        the null test fails.  ``None``: there is no esd, so nothing was tested.
+
+        The null test alone is weaker than its three esds suggest.  A magnetic
+        intensity goes as m², so I/σ(I) is half of |m|/σ(|m|), and with one
+        free amplitude ΔBIC ≈ (|m|/σ)²/4 − ln(N/f²): a modulus at 3 esds is
+        an intensity at 1.5, below any charge for the added parameter.
+
+        The ΔBIC is the whole class's.  In a class with several magnetic sites
+        it does not say which site earned it.
+        """
+        if self.supported or self.pair_supported:
+            enough = (self.delta_bic is not None
+                      and self.delta_bic > SOLVE_TIE_DELTA_BIC)
+            return "supported" if enough else "undecided"
+        tested = self.pair_supported if self.paired_with else self.supported
+        return None if tested is None else "unsupported"
+
+    def _tested_sigma(self) -> tuple[str, float]:
+        """What passed the null test, in words, and its size in its own esds."""
+        if self.supported:
+            return f"{self.label} |m|", self.sigma
+        return (f"{self.label} paired quadrature sum",
+                abs(self.paired_magnitude) / self.paired_magnitude_esd)
 
 
 @dataclass(frozen=True)
@@ -540,10 +587,19 @@ class MagneticTrial:
     _refinement: object | None = field(default=None, repr=False, compare=False)
     _plan: RefinementPlan | None = field(default=None, repr=False, compare=False)
 
+    def __post_init__(self):
+        # the one writer of a row's ΔBIC, so ``replace(trial, moments=...)``
+        # cannot leave a row judged against another fit's
+        object.__setattr__(self, "moments", tuple(
+            replace(m, delta_bic=self.delta_bic) for m in self.moments))
+
     @property
     def supported(self) -> bool:
         """Whether any site's moment — or any degenerate pair's quadrature sum
-        (:attr:`MomentRow.pair_supported`) — survived WP-1327's null test."""
+        (:attr:`MomentRow.pair_supported`) — survived WP-1327's null test.
+
+        The gate the ranking reads, and the ratio alone: a class can pass it
+        with every row reading ``"undecided"`` (:attr:`MomentRow.support`)."""
         return any(m.supported or m.pair_supported for m in self.moments)
 
     @property
@@ -776,9 +832,7 @@ class MagneticSolution:
             moment = "-" if best is None else (
                 f"{abs(best.magnitude):.3f} ± "
                 + ("-" if best.esd is None else f"{best.esd:.3f}")
-                + ("" if best.supported else
-                   " (not tested)" if best.supported is None
-                   else " (unsupported)"))
+                + _support_mark(best))
             rows.append("  ".join(str(v).ljust(w) for v, w in zip(
                 (trial.class_index, trial.bns_number,
                  f"{trial.irrep}{trial.direction}", trial.site,
@@ -794,6 +848,17 @@ class MagneticSolution:
                 rows.append(f"  class {trial.class_index}: "
                             f"{trial.stopped_short}, not 'converged', so it is "
                             f"listed and not ranked")
+        for trial in self.trials:
+            undecided = [m for m in trial.moments if m.support == "undecided"]
+            if undecided:
+                sizes = ", ".join("{} is {:.1f} esds from zero".format(
+                    *m._tested_sigma()) for m in undecided)
+                gain = ("undefined" if trial.delta_bic is None else
+                        f"{trial.delta_bic:.1f}, not above "
+                        f"{SOLVE_TIE_DELTA_BIC:g}")
+                rows.append(f"  class {trial.class_index}: undecided. {sizes}, "
+                            f"but the class's dBIC is {gain}. This pattern "
+                            f"neither establishes the moment nor excludes it")
         for trial in self.trials:
             if len(trial.members) > 1:
                 rows.append(f"  class {trial.class_index}: the powder cannot "
@@ -2176,9 +2241,22 @@ def _within_k_offset_margin(satellite_score: dict, reference_k, candidate_k,
             and abs(cand.worst_offset_deg - ref.worst_offset_deg) <= margin)
 
 
+def _support_mark(row: MomentRow) -> str:
+    """:attr:`MomentRow.support` as the table's suffix.  A supported modulus
+    carries none.  A degenerate pair's word is the pair's and says so, since
+    the modulus printed before it is not what was measured."""
+    word = row.support
+    if word is None:
+        return " (not tested)"
+    if row.paired_with and not row.supported and word != "unsupported":
+        return f" (pair {word})"
+    return "" if word == "supported" else f" ({word})"
+
+
 def _eligible_trials(trials) -> list["MagneticTrial"]:
     """Every trial ``_rank`` would let compete for the win: refined to a
-    converged fit, a supported moment, ΔBIC > 0.
+    converged fit, a moment past the null test (:attr:`MagneticTrial.supported`),
+    ΔBIC > 0.
 
     The one definition of "eligible" in this module — :func:`_rank`,
     :func:`_best_eligible_delta_bic` and :attr:`MagneticSolution.margin` all
@@ -2436,22 +2514,30 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
         n_supported = sum(1 for t in refined if t.supported)
         return (tuple(ordered), (), "nothing to solve",
                 f"{n_supported} of {len(refined)} refined candidate(s) came back "
-                f"with a supported moment but none improved on the nuclear "
-                f"model (every ΔBIC ≤ 0), so "
-                f"the moment is buying no agreement and there is nothing here "
-                f"a magnetic model explains{stopped}")
+                f"with a moment past the null test (more than "
+                f"MOMENT_SUPPORT_SIGMA of its own esd), but none improved on "
+                f"the nuclear model by more than its added parameters cost "
+                f"(every ΔBIC ≤ 0). No class is chosen, and those moments are "
+                f"undecided: this pattern neither establishes them nor "
+                f"excludes them{stopped}")
     best = eligible[0]
     tie = [t for t in eligible if best.delta_bic - t.delta_bic <= tie_width]
     if len(tie) == 1:
-        return (tuple(ordered), (best.class_index,), "solved",
+        # a lone eligible class wins on ΔBIC > 0, a lower bar than the word's
+        weak = ("" if best.delta_bic > SOLVE_TIE_DELTA_BIC else
+                f". That ΔBIC is not above {SOLVE_TIE_DELTA_BIC:g}, so the "
+                f"moment itself is undecided: the class is the best of those "
+                f"tried, and this pattern does not establish that the moment "
+                f"is there")
+        return (tuple(ordered), (best.class_index,), "solved", (
                 f"class {best.class_index} ({best.label}) leads on ΔBIC by "
                 f"{best.delta_bic - eligible[1].delta_bic:.1f} "
                 f"({best.delta_bic:.1f} against {eligible[1].delta_bic:.1f}), "
                 f"more than the tie width of {tie_width:.1f}"
                 if len(eligible) > 1 else
                 f"class {best.class_index} ({best.label}) is the only class "
-                f"with a supported moment and evidence in its favour "
-                f"(ΔBIC {best.delta_bic:.1f})")
+                f"with a moment past the null test and evidence in its favour "
+                f"(ΔBIC {best.delta_bic:.1f})") + weak)
     spread = best.delta_bic - tie[-1].delta_bic
     # the convention's order, fewest moment parameters first, ΔBIC after
     tie = sorted(tie, key=lambda t: (parsimony(t), -t.delta_bic, t.bns_number))
@@ -3242,7 +3328,7 @@ _CRITERION = (
     "moment paths (n_added = the rank of the moment rows the trial leaves "
     "free, jointly over its magnetic sites, read before the fit, held rows "
     "included), charged at the "
-    "reference's N/f² observations; a supported moment (WP-1327's null test) "
+    "reference's N/f² observations; a moment past WP-1327's null test "
     "is a precondition, and classes inside the tie width are an abstention, "
     "never a winner, listed fewest moment parameters first. The "
     "magnetic-only R, over the channels the nuclear model puts nothing on, is "
