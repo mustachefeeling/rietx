@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 
 import numpy as np
 import pytest
@@ -210,6 +211,48 @@ def test_a_declared_free_capillary_offset_is_refused_by_name():
     ins.geometry.capillary_offset_along_beam.vary = True
     with pytest.raises(ValueError, match="neutron_tof bank"):
         ParameterTable(silicon(), ins)
+
+
+def _set_value(path, value):
+    def mutate(ins):
+        holder = ins
+        for name in path.split("."):
+            holder = getattr(holder, name)
+        holder.value = value
+    return mutate
+
+
+def _free_axial(ins):
+    ins.geometry.axial_sl.vary = True
+
+
+def _capillary_offset(ins):
+    ins.geometry.goniometer_radius_mm = 200.0
+    ins.geometry.capillary_offset_along_beam.value = 0.3
+
+
+@pytest.mark.parametrize(("field", "mutate"), [
+    *((path, _set_value(path.removeprefix("instrument."), 0.01)) for path in (
+        "instrument.zero_shift",
+        "instrument.geometry.sample_displacement",
+        "instrument.geometry.sample_transparency",
+        "instrument.geometry.axial_sl",
+        "instrument.geometry.axial_hl",
+        "instrument.profile.u", "instrument.profile.v",
+        "instrument.profile.w", "instrument.profile.x",
+        "instrument.profile.y")),
+    ("instrument.geometry.axial_sl.vary", _free_axial),
+    ("instrument.geometry.capillary_offset_along_beam", _capillary_offset),
+])
+def test_a_constant_wavelength_value_on_a_bank_is_refused_by_name(field, mutate):
+    """Each of these compiled and left y bit-identical: the caller believed it
+    was applied (DESIGN-RULES rule 4)."""
+    from rietx.model.forward_tof import compile_tof_model
+
+    data, ins = _synthetic_pattern(), bank()
+    mutate(ins)
+    with pytest.raises(ValueError, match=re.escape(field)):
+        compile_tof_model(silicon(), ins, data)
 
 
 def test_a_tof_table_round_trips_values_and_esds_through_apply_to_models():

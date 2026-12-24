@@ -118,7 +118,12 @@ from ..crystallography.structure_factor import (
     structure_factors_squared,
 )
 from ..crystallography.symmetry import generate_reflections, resolve_group
-from ..schemas.instrument import HUMP_FIELDS, Instrument, TOFSource
+from ..schemas.instrument import (
+    CAPILLARY_OFFSETS,
+    HUMP_FIELDS,
+    Instrument,
+    TOFSource,
+)
 from ..schemas.pattern import (
     IntensityBasis,
     PatternData,
@@ -1220,6 +1225,10 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
     reinterpreted.  A model that silently ignored a declared correction would
     report a fit the caller did not ask for.
 
+    A constant-wavelength value this arm never reads (``zero_shift``, the
+    geometry's position and axial rows, a ``profile`` width off its default)
+    is refused by name.
+
     A bank whose ``pattern.intensity_basis`` is ``None`` is refused too
     (:func:`~rietx.schemas.pattern.require_intensity_basis`): whether a
     channel holds counts or counts per µs decides whether W(T) multiplies the
@@ -1305,6 +1314,34 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
              "constant-wavelength line (WP-2351), and a time-of-flight bank's "
              "line carries its own rise and decay exponentials (profile_tof). "
              "Remove the tail_extent equation.")
+    # A constant-wavelength value this arm never reads is refused rather than
+    # dropped (DESIGN-RULES rule 4).  The comparison is with the field's
+    # default, so a loaded file that carries the default still compiles.  A
+    # ``vary=True`` on the rows a bank's table omits, and on the capillary
+    # offsets, is refused by ``ParameterTable``; the axial ratios are only
+    # force-fixed there, so their flag is refused here.
+    cw_default = type(instrument.profile)()
+    unread = [
+        f"{name} = {p.value!r}" for name, p in (
+            ("instrument.zero_shift", instrument.zero_shift),
+            *((f"instrument.geometry.{n}", getattr(geom, n))
+              for n in ("sample_displacement", "sample_transparency",
+                        "axial_sl", "axial_hl", *CAPILLARY_OFFSETS)))
+        if p.value != 0.0]
+    unread += [
+        f"instrument.profile.{n} = {getattr(instrument.profile, n).value!r}"
+        for n in ("u", "v", "w", "x", "y")
+        if getattr(instrument.profile, n).value != getattr(cw_default, n).value]
+    unread += [f"instrument.geometry.{n}.vary = True"
+               for n in ("axial_sl", "axial_hl") if getattr(geom, n).vary]
+    _require(not unread,
+             f"compile_tof_model(): {', '.join(unread)}: constant-wavelength "
+             f"setting(s) a neutron_tof bank does not read, so the fit would "
+             f"not be the one declared. Put each back to its default (0, "
+             f"Instrument().profile's widths, vary unset). A bank's widths are "
+             f"instrument.source.profile_tof.*, its zero is "
+             f"instrument.source.tzero and its position calibration "
+             f"instrument.source.difc/difa/difb.")
     # a row on the structure's own list (WP-1942) is refused as a phase's is
     _require(not structure.restraints,
              f"compile_tof_model(): the structure's restraints list holds "
