@@ -359,6 +359,8 @@ class _Said:
                 left.pop()
                 if not one._done and not one.scope.varies(one.eq):
                     one._number = _constant(one.eq, one.scope)
+                    if one._number is None:         # `Get(k)`, as the symbol table does
+                        one._number = _constant(_topas._GET.sub(r"\g<name>", one.eq), one.scope)
                 one._done = True
                 continue
             one._begun = True
@@ -413,8 +415,10 @@ class _Scope:
         for where, body in (may or {}).items():
             for stated in self._read(body):
                 for name, said in stated.items():
-                    self.may.setdefault(name, []).extend((where, one) for one in said
-                                                         if one.kw)
+                    if said[0].kw == "prm" and where.startswith("the loop"):
+                        self.file.shared.setdefault(name, []).extend(said)
+                    elif said[0].kw:                # a `prm` is the file's anyway
+                        self.may.setdefault(name, []).extend((where, one) for one in said)
 
     def _read(self, text: str) -> tuple[dict, dict]:
         local, shared = {}, {}
@@ -434,8 +438,9 @@ class _Scope:
                     continue
                 eq, value, words = None, read.value, f"{name} {read.value}"
                 if read.expr is not None:
-                    m = re.search(rf"{re.escape(read.expr)}\s*;(?:{_PRINT})?", bare)
-                    eq = text[m.start():m.start() + len(read.expr)]
+                    m = re.search(rf"\b{name}\s*[!@]?\s*=\s*(?P<eq>{re.escape(read.expr)})"
+                                  rf"\s*;(?:{_PRINT})?", bare)
+                    eq = text[m.start("eq"):m.end("eq")]
                     value = m["printed"] and float(m["printed"])
                     words = f"{name} = {eq};"
                 shared[name] = [_Said("", eq, value, read.vary, self, words)]
@@ -463,6 +468,8 @@ class _Scope:
         said = self.file.shared.get(name, [])
         own = [x for x in said if x.scope.dataset is self.dataset]
         stated = [x for x in said if x.kw]
+        if not any(x.kw for x in own):              # the first seen from here
+            own = [x for x in own if x.scope in (self.dataset, self)][:1] or own
         return ([] if any(x.kw for x in own) else own) + stated or said[:1]
 
     def lookup(self, name: str) -> "_Said | _Unsettled | None":
@@ -940,7 +947,8 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
     file's (:func:`~.topas.expand_for_loops`, measured), and one in a macro
     stands where the macro is called.  So one may reach any dataset above it
     where its range does not read, where it counts datasets and this reader
-    does not see them all (:data:`_OPENER`), or where its macro is not settled (:func:`_settled`)."""
+    does not see them all (:data:`_OPENER`), or where its
+    macro is not settled (:func:`_settled`)."""
     bodies = {n: (_unquoted(body), args) for n, (body, args) in bodies.items()}
     called = [bodies[n][0] for n in _invoked(quoted, bodies)]
     uncounted = (len(_OPENER.findall(quoted)) != len(starts)
@@ -962,7 +970,7 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
 
 
 def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
-                  dataset, scopes: list, keywords=("start_X", "finish_X")) -> tuple:
+                  dataset, inside: list, keywords=("start_X", "finish_X")) -> tuple:
     """``keywords`` of a dataset, as ``(ends, unread)``.  ``ends`` holds a
     flight time each, ``None`` for an end the file does not state, and NaN for
     one that is stated and not known here.  That is one this reader cannot
@@ -970,21 +978,22 @@ def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
     conditional, through an argument or in one of two definitions, or a
     ``for xdds`` loop states for datasets that do not read (``loops``, from
     :func:`_reaching`).  ``unread`` says for each of those what the file
-    states.  An end reads the names of the ``dataset`` or the phase (one of
-    ``scopes``) it stands in, and one a macro or a loop states those of all."""
+    states.  An end reads the names of the ``dataset`` or the block (one of
+    ``inside``) it stands in, or its macro is called in, and one a loop states
+    those of all."""
     reach, may = loops
     bodies = _plain_bodies(bodies)
-    names = dataset.spanning(scopes)
-    head, blocks, pieces = _split(_without_loops(span))
-    places, phases = [(head, dataset)], iter(scopes)
-    if sum(o["kw"] == "str" for o in blocks) != len(scopes):
-        phases = iter([names] * len(blocks))        # a loop holds some of them
-    for block, piece in zip(blocks, pieces):
-        places.append((piece, next(phases) if block["kw"] == "str" else dataset))
+    names = dataset.spanning(inside)
+    head, _, pieces = _split(_without_loops(span))
+    if len(pieces) != len(inside):                  # a loop holds some of them
+        inside = [names] * len(pieces)
+    places = [(head, dataset), *zip(pieces, inside), (reach, names)]
     span = "\n".join([_without_loops(span), reach])
     # a macro reached only through one of those is no better known than it is
     plain = _invoked(span, _settled(bodies, unsettled))
-    places.append(("\n".join([reach, *(bodies[n][0] for n in plain)]), names))
+    settled = {n: bodies[n] for n in plain}
+    places = [("\n".join([text, *(bodies[n][0] for n in _invoked(text, settled))]), at)
+              for text, at in places]
     unknown = {f"the macro `{n}`, whose text this reader does not settle (an "
                f"argument, a conditional or a second definition)": bodies[n][0]
                for n in _invoked(span, bodies) if n not in plain}
@@ -1187,9 +1196,9 @@ def _split(span: str) -> tuple:
 
 
 def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
-    """``(loops, dataset, phases)`` for each dataset opening at ``starts``: what
+    """``(loops, dataset, inside)`` for each dataset opening at ``starts``: what
     its ``for xdds`` loops state (:func:`_reaching`), its :class:`_Scope` and that
-    of each of its phases, all in one scope of the file."""
+    of each block in it (:func:`_split`), all in one scope of the file."""
     plain = _plain_bodies(bodies)
     whole = {n: (_unquoted(body), args) for n, (body, args) in bodies.items()}
 
@@ -1209,15 +1218,16 @@ def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
             span, reach, [o.start() for o in blocks if o["kw"] == "str"])
         may, may_phase = ({where: stated(body, whole) for where, body in m.items()}
                           for m in (may, may_phase))
-        dataset = _Scope(bare(head) + "\n" + bare(reach), file, may)
-        phases, turn = [], iter(looped)
+        dataset = _Scope(bare(head) + "\n" + bare(reach), file, {
+            where: _without_loops(body, "strs") for where, body in may.items()})
+        for where, body in may.items():             # what such a loop gives its phases
+            may_phase[where] = "\n".join(inner for _, inner, *_ in _loops(body, "strs"))
+        inside, turn = [], iter(looped)
         for block, piece in zip(blocks, pieces):
-            if block["kw"] == "str":
-                phases.append(_Scope(bare(piece) + "\n" + stated(next(turn)), dataset,
-                                     {**may, **may_phase}))
-            else:                                   # its `prm`s are the file's
-                _Scope(bare(piece), dataset)
-        out.append((loops, dataset, phases))
+            inside.append(
+                _Scope(bare(piece) + "\n" + stated(next(turn)), dataset, may_phase)
+                if block["kw"] == "str" else _Scope(bare(piece), dataset))
+        out.append((loops, dataset, inside))
     return out
 
 
@@ -1245,7 +1255,7 @@ def _of_phases(span: str, reach: str, at: list) -> tuple[list, dict]:
 
 
 def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
-               scopes) -> TopasTOFBank:
+               inside) -> TopasTOFBank:
     """One dataset, read **phase by phase**: a dataset-level card reaches every
     phase and a phase-level one only its own, so each phase is read as the
     dataset's head plus its own block, and the bank is what they agree on —
@@ -1253,7 +1263,8 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
     different ones are refused rather than one picked."""
     bank = TopasTOFBank(dataset=k, constructs=constructs)
     head, blocks, pieces = _split(span)
-    chunks = [piece for o, piece in zip(blocks, pieces) if o["kw"] == "str"] or [""]
+    phases = [(piece, scope) for o, piece, scope in zip(blocks, pieces, inside)
+              if o["kw"] == "str"] or [("", dataset)]
     whole = _with_macros(bank, span, bodies)
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:
         if re.search(rf"\b{kw}\b", whole):
@@ -1272,15 +1283,15 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
         bank.refuse("lam", "an emission profile on a time-of-flight bank "
                     "offsets every peak by its `lo` (measured)")
 
-    extra, _ = _stated_range(span, loops, bodies, unsettled, dataset, scopes,
+    extra, _ = _stated_range(span, loops, bodies, unsettled, dataset, inside,
                              ("extra_X_left", "extra_X_right"))
     if extra != (None, None):       # 0.5 is TOPAS's, and stands for one not known
         bank.extra_x = tuple(0.5 if x is None or math.isnan(x) else x for x in extra)
-    bank.ends, bank.unread = _stated_range(span, loops, bodies, unsettled, dataset, scopes)
+    bank.ends, bank.unread = _stated_range(span, loops, bodies, unsettled, dataset, inside)
     bank.start_x, bank.finish_x = (
         None if x is None or math.isnan(x) else x for x in bank.ends)
     per_phase = []
-    for chunk, scope in zip(chunks, scopes or [dataset]):
+    for chunk, scope in phases:
         one = TopasTOFBank(dataset=k, ends=bank.ends, unread=bank.unread,
                            extra_x=bank.extra_x)
         above = _with_macros(one, head, bodies) + "\n"
@@ -1311,7 +1322,7 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
     bank.flagged = first.flagged
     bank.held = list(first.held)
     bank.lorentz_d4 = all(one.lorentz_d4 for one in per_phase)
-    _profile_flags(bank, [scope.reads() for scope in scopes or [dataset]])
+    _profile_flags(bank, [scope.reads() for _, scope in phases])
 
     if m := re.search(rf"\bTOF_LAM\s*\(\s*({_topas._NUM})", whole):
         bank.tof_lam = float(m[1])

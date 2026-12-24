@@ -1662,3 +1662,34 @@ def test_an_end_in_the_datasets_head_reads_the_heads_names(tmp_path, top, head):
 def test_a_keywords_equation_keeps_its_parentheses(tmp_path):
     said = "prm k 2 scale sc = (1 + k)*2; prm u = 2; pv_fwhm = sc;"
     assert _widths(tmp_path, _HEAD + _phases(said)) == pytest.approx([6.0])
+
+
+_UNKNOWN = "macro NB { 1 }\n"
+
+
+@pytest.mark.parametrize("text, width", [
+    # the print of another equation that ends in the same words
+    ("prm k 4\n" + _HEAD + _phases("scale = 0.001 k;: 0.0041 a lpa = k; pv_fwhm = lpa;"), 4),
+    ("prm !k 5\nprm w = 2*Get(k);\n" + _HEAD + _phases("pv_fwhm = w;"), 10),
+    # a call that refers to what the calibration declares
+    ("macro Restrain(p, v, s) { penalty = ((p - v)/s)^2; }\n" + _HEAD
+     + _phases("Restrain(t1, 9990, 5) pv_fwhm = 0.0005 t1;"), 5),
+    # a `prm` is the file's, whichever dataset the loop reaches
+    (_UNKNOWN + _HEAD + _phases("pv_fwhm = w;") + "for xdds 1 to NB { prm w 5 }\n", 5),
+    # a phase's own `local` is inside anything a loop over datasets declares
+    (_UNKNOWN + _HEAD + _phases("local w 5 pv_fwhm = w;")
+     + "for xdds 1 to NB { local w 3 }\n", 5),
+])
+def test_a_name_reads_past_what_is_not_its_statement(tmp_path, text, width):
+    assert _widths(tmp_path, text) == pytest.approx([width])
+
+
+@pytest.mark.parametrize("top, head, after, said", [
+    # in a phase of another kind, and in a macro the head calls
+    ("local tm 6000\n", "", "  hkl_Is\n    local tm 5000\n    start_X = tm;\n", ""),
+    ("macro R { start_X = tm; }\n", "local tm 5000\n  R", "", "local tm 4000 "),
+])
+def test_an_end_reads_the_names_seen_where_it_stands(tmp_path, top, head, after, said):
+    text = (top + _HEAD.replace("start_X 5000", head) + after + _phases(said + _f(3)))
+    (bank,) = read_topas_inp(_inp(tmp_path, text)).tof_banks.values()
+    assert bank.start_x == 5000
