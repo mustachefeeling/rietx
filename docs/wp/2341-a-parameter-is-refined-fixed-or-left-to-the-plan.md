@@ -506,7 +506,25 @@ RIETAN-FP's `NAUTO=2` and MAUD's wizard also order the stages for the user
 
 ### Inherited
 
-None open. The three entries were folded on 2026-12-21: see that day's handover entry.
+- **2026-12-24, from the issue triage in PR #2595 (#2574, a bug, and its other half in #2585): a function that
+  rebuilds a phase does not carry the refine setting over.** Two failures, one mechanism. Checked at `0b6208092` (Windows, `[dev]`),
+  each function given a phase with every setting `None`, `False` or `True`:
+
+  | function | cell and coordinates | Biso, occupancy |
+  |---|---|---|
+  | `change_basis`, `standard_setting` (`crystallography/setting.py`, `_held`) | always `False` | kept |
+  | `restate_phase_in_p1` (`crystallography/magnetic/p1.py`, `_held`) | always `False` | always `False` |
+  | `magnetic_supercell` (`crystallography/carrier.py`, `_restated`) | always `None` | always `None` |
+
+  *Seen:* on synthetic Si + CeO₂ started 200 ppm high, silicon passed through `change_basis` with the
+  identity keeps its 200 ppm error, and `HOLD_BLOCKED_PLAN` reports a hold the caller never made. The
+  other direction frees what the caller fixed, against Yue's ruling of 2026-12-05 (`docs/rulings.md`
+  § Defaults and bounds). `representation/distortion.py` (two sites) and `crystallography/symmetry.py`
+  (`held`, the rhombohedral restatement) write `vary=False` the same way and were read, not run.
+  *Direction:* the rule for a mixed cell exists. A derived row is fixed when any source is fixed,
+  refined when any is set to refine and none is fixed, and left to the plan otherwise
+  (§ Rows that have no `Parameter`; `schemas.common.combined_setting`). Part B's kind of work, as one
+  change over every site. The magnetic child's half is Mike's and is filed on WP-1418.
 
 ## Rulings
 
@@ -1055,6 +1073,31 @@ measured number.
   (the package's per-stage hold).
 
 ## Handover log
+
+### 2026-12-23 (follow-up, ghostshift runner): a value a series hook writes wins on a merged site
+
+A coordinate or U^ij that a series' `constrain=` hook writes on a site that merged at a pattern
+boundary is now used. `set_values` lost it, and PR #2566 said so in a message. `Refinement.edit` kept
+it and took the site's other coordinates back to the series' own structure. Both routes now give
+the hook's value, and the other coordinates keep their warm values. PR #2576.
+
+- **Settled by Claude after a blind check, not ruled by Yue.** The explicit value wins, because the
+  same module already says so for a held value (`_keep_held_values`). The alternative was #2566's:
+  drop it and point to `prepare=`.
+- **What the hook is lent.** The warm site, with only as many coordinates at their declared values as
+  the declared numbering needs. PbSO4's O5 on the mirror is lent its warm x and z and the declared y.
+  It used to be lent all three declared coordinates and the declared tensor.
+- **A `dof.k` step.** It starts from the coordinate the hook reads on `ref`, as `set_values` does
+  everywhere. That is the warm coordinate wherever both positions leave the direction free. So
+  `set_values({dof: 0.02})` and `set_values({dof: target - current})` both mean on a merged pattern
+  what they mean on a clean one. Dropping the step was the alternative. It would have left
+  `set_values` with no way to write a coordinate there, since x, y and z are written through `dof.k`.
+- **What the position does not allow** is dropped and named on the site's finding. Nothing raises.
+  A coordinate the position couples to a written one follows it: on (x, 2x, z), y follows x.
+- **Changed for `edit`.** An edit that moved the site off its merged position, such as y off a
+  mirror, was kept. That y is now dropped and named.
+- **Not generalised.** Only sites that renumbered take this path. A clean pattern runs the hook on
+  the model as built, as before.
 
 ### 2026-12-23 (repair, ghostshift runner) — a series keeps a hold when a site merges
 
