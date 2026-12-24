@@ -133,6 +133,7 @@ class _Eq:
 
     def __init__(self, text: str, names: dict, depth: int = 0):
         self.toks, pos = [], 0
+        names = _seen_by(text, names)
         text = text.strip().rstrip(";")
         while pos < len(text):
             m = self._TOKEN.match(text, pos)
@@ -226,7 +227,7 @@ class _Eq:
                 if isinstance(got, str):
                     if self.depth > 20:
                         raise _Unreadable(f"`{val}` is defined in terms of itself")
-                    return _Eq(got, _seen_by(got, self.names), self.depth + 1)(self.d)
+                    return _Eq(got, self.names, self.depth + 1)(self.d)
                 if got is None:
                     raise _Unreadable(f"`{val}` has no value this reader can read")
                 if isinstance(got, _Unsettled):
@@ -251,8 +252,7 @@ def _reads_d(toks, names, seen: frozenset = frozenset()) -> bool:
             return True
         got, at = names.get(val), (id(names), val)
         if at not in seen and isinstance(got, str):
-            inside = _seen_by(got, names)
-            if _reads_d(_Eq(got, inside).toks, inside, seen | {at}):
+            if _reads_d(_Eq(got, names).toks, _seen_by(got, names), seen | {at}):
                 return True
     return False
 
@@ -279,9 +279,23 @@ class _Unsettled:
 
 
 class _Text(str):
-    """An equation, with the ``names`` it sees where it is stated."""
+    """An equation, with the ``names`` it sees where it is stated; or a phase's
+    text after its dataset's head, which ends at ``cut`` and has ``names``."""
 
     names: "_Scope"
+    cut: int = 0
+
+    @classmethod
+    def of(cls, text: str, names: "_Scope", cut: int = 0) -> "_Text":
+        out = cls(text)
+        out.names, out.cut = names, cut
+        return out
+
+
+def _stated_at(value: str, text: str, at: int) -> str:
+    """``value``, stated at ``at`` in ``text``, with the head's names if that is
+    where it stands."""
+    return _Text.of(value, text.names) if at < getattr(text, "cut", 0) else value
 
 
 @dataclass(eq=False)
@@ -297,24 +311,67 @@ class _Said:
     scope: "_Scope"
     words: str
     _key: object = None
+    _number: "float | None" = None
+    _begun: bool = False
+    _done: bool = False
 
     def key(self):
         """Equal for one statement in two spellings (``3`` and ``3.0``), and
         not for one text over names that differ where the two are written."""
-        if self._key is None:
-            at = self.value if self.eq is None else _constant(self.eq, {})
+        if self._key is not None:
+            return self._key
+        at = self.value if self.eq is None else _constant(self.eq, {})
+        if at is None:
             self._key = "itself"                    # what a name in a circle reads
-            if at is None:
-                toks = list(_Eq._TOKEN.finditer(self.eq))
-                over = {t["name"]: self.scope.lookup(t["name"]) for t in toks if t["name"]}
-                key = (tuple(float(t["num"]) if t["num"] else t.group().strip()
-                             for t in toks),
-                       tuple(sorted((n, str(got.key() if isinstance(got, _Said) else got.why))
-                                    for n, got in over.items() if got is not None)))
-                known = self.scope.file.known       # by number, or a chain's key doubles
-                at = ("equation", known.setdefault(key, len(known)))
-            self._key = at
-        return self._key
+            try:
+                at = self._words_and_names()
+            except RecursionError:
+                self._key = None
+                raise
+        self._key = at
+        return at
+
+    def _words_and_names(self) -> tuple:
+        toks = list(_Eq._TOKEN.finditer(self.eq))
+        over = {t["name"]: self.scope.lookup(t["name"]) for t in toks if t["name"]}
+        # what TOPAS printed tells two apart where this reader has no number
+        printed = (self.value is not None and not self.scope.varies(self.eq)
+                   and _constant(self.eq, self.scope) is None)
+        key = (tuple(float(t["num"]) if t["num"] else t.group().strip() for t in toks),
+               f"{self.value:.4g}" if printed else None,
+               tuple(sorted((n, str(got.key() if isinstance(got, _Said) else got.why))
+                            for n, got in over.items() if got is not None)))
+        known = self.scope.file.known               # by number, or a chain's key doubles
+        return "equation", known.setdefault(key, len(known))
+
+    def number(self) -> float | None:
+        """The one number this is, or ``None``: TOPAS's print, else its equation
+        evaluated once, the names it reads first, so a long chain is no deep
+        recursion."""
+        left = [] if self._begun else [self]
+        while left:
+            one = left[-1]
+            if one._begun:                          # the names it reads are done
+                left.pop()
+                if not one._done and not one.scope.varies(one.eq):
+                    one._number = _constant(one.eq, one.scope)
+                one._done = True
+                continue
+            one._begun = True
+            if one.eq is None or one.value is not None and not one.scope.varies(one.eq):
+                one._number, one._done = one.value, True
+                continue
+            over = (one.scope.lookup(m["name"]) for m in _Eq._TOKEN.finditer(one.eq)
+                    if m["name"])
+            left += [x for x in {id(x): x for x in over}.values()
+                     if isinstance(x, _Said) and not x._begun]
+        return self._number
+
+
+def _printed(number) -> float | None:
+    """What TOPAS printed after an equation.  A 0 is none: it asks TOPAS to
+    write the value there (reference v6, § 2.5)."""
+    return float(number or 0) or None
 
 
 class _Scope:
@@ -336,6 +393,7 @@ class _Scope:
         self.shared: dict[str, list] = {}           # the file's alone, as `known`
         self.known: dict = {}
         self.found: dict = {}
+        self.table: dict | None = None
         self.local, shared = self._read(text)
         for name, said in shared.items():
             self.file.shared.setdefault(name, []).extend(said)
@@ -354,38 +412,47 @@ class _Scope:
             number = m["num"] if eq is None else m["printed"]
             words = f"{name} {number}" if eq is None else f"{name} = {' '.join(eq.split())};"
             (local if m["kw"] == "local" else shared).setdefault(name, []).append(_Said(
-                m["kw"], eq, None if number is None else float(number),
+                m["kw"], eq, _printed(number) if eq else number and float(number),
                 read.vary if read else None, self, words))
-        for name, read in _topas._symbol_reads(text).items():
-            if name not in local and name not in shared:
-                shared[name] = [_Said("", read.expr, read.value, read.vary, self, name)]
+        for reads in _topas._declarations(text):
+            for name, read in reads.items():
+                if name not in local and name not in shared:
+                    value = _printed(read.value) if read.expr else read.value
+                    shared[name] = [_Said("", read.expr, value, read.vary, self, name)]
         return local, shared
 
     def spanning(self, inner: list) -> "_Scope":
         """This scope with the ``local`` names of those inside it, for what a
-        dataset states once wherever it is written (``start_X``)."""
+        dataset states once wherever it is written (``start_X``): a name they
+        and this one state in two ways is not settled."""
         whole = _Scope(parent=self.parent)
         whole.dataset = self
         whole.may = {n: [x for s in (self, *inner) for x in s.may.get(n, ())]
                      for s in (self, *inner) for n in s.may}
-        whole.local = {n: [x for s in (self, *inner) for x in s.local.get(n, ())]
-                       for s in (self, *inner) for n in s.local}
+        for n in {n for s in inner for n in s.local} | self.local.keys():
+            at = self.lookup(n)
+            whole.local[n] = [*(at.said if isinstance(at, _Unsettled) else [at] if at else []),
+                              *(x for s in inner for x in s.local.get(n, ()))]
         return whole
 
     def _shared(self, name: str) -> list:
         """The statements of a name of the file's.  A ``prm`` is one parameter,
-        stated in two ways an error (§ 2.6), so all of its count; a name a keyword
-        gives is this dataset's own, else the first."""
+        stated in two ways an error (§ 2.6), so all of its count; as do a
+        dataset's of a name a keyword gives, else the first of the file's."""
         said = self.file.shared.get(name, [])
         own = [x for x in said if x.scope.dataset is self.dataset]
         stated = [x for x in said if x.kw]
         if stated and (not own or any(x.kw for x in own)):
             return stated
-        return (own or said)[:1]
+        return own or said[:1]
 
     def lookup(self, name: str) -> "_Said | _Unsettled | None":
         if name not in self.found:
-            self.found[name] = self._lookup(name)
+            try:
+                self.found[name] = self._lookup(name)
+            except RecursionError:
+                self.found[name] = _Unsettled("is stated more than once, over more "
+                                              "names than this reader follows")
         return self.found[name]
 
     def _lookup(self, name: str) -> "_Said | _Unsettled | None":
@@ -430,28 +497,25 @@ class _Scope:
         got = self.lookup(name)
         if not isinstance(got, _Said):
             return got
-        if got.eq is None or got.value is not None and not got.scope.varies(got.eq):
-            return got.value
-        text = _Text(got.eq)
-        text.names = got.scope
-        return text
+        number = got.number()
+        return number if number is not None or got.eq is None else _Text.of(got.eq, got.scope)
 
     get = __getitem__
 
     def reads(self) -> dict:
         """The symbol table seen here, a name that is no one number without a
         value."""
-        out, scope, seen = {}, self, set(self.file.shared)
-        while scope is not None:
-            seen, scope = seen | scope.local.keys(), scope.parent
-        for name in seen:
-            got, value = self.lookup(name), self[name]
-            if isinstance(got, _Said):
-                if isinstance(value, _Text):
-                    value = (None if value.names.varies(value)
-                             else _constant(value, value.names))
-                out[name] = _topas._Read(value, got.vary, name, expr=got.eq)
-        return out
+        if self.table is None:
+            self.table, scope, seen = {}, self, set(self.file.shared)
+            while scope is not None:
+                seen, scope = seen | scope.local.keys(), scope.parent
+            for name in seen:
+                if isinstance(got := self.lookup(name), _Said):
+                    self.table[name] = _topas._Read(got.number(), got.vary, name, expr=got.eq)
+        return self.table
+
+    def symbols(self) -> dict:
+        return {n: r.value for n, r in self.reads().items() if r.value is not None}
 
 
 def _constant(expr: str, names) -> float | None:
@@ -481,7 +545,7 @@ def _bends(law, seen: frozenset = frozenset()) -> bool:
     for i, (kind, val) in enumerate(toks):
         got, at = names.get(val) if kind == "name" else None, (id(names), val)
         if at not in seen and isinstance(got, str):
-            if _bends(_Eq(got, _seen_by(got, names)), seen | {at}):
+            if _bends(_Eq(got, names), seen | {at}):
                 return True
         if (kind, val) == ("op", "^") or (
                 kind == "name" and val in _Eq._FUNCS and val != "Sqrt"
@@ -623,10 +687,11 @@ class TopasTOFBank:
                 self.flagged[group].append(name)
 
 
-def _refined_in(expr: str | None, reads: dict) -> list[str]:
+def _refined_in(expr: str | None, names) -> list[str]:
     """The names ``expr`` reads that the file declares refined (``@``)."""
     if not expr:
         return []
+    reads = _seen_by(expr, names).reads()
     return [n for n in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", expr))
             if (r := reads.get(n)) is not None and r.vary]
 
@@ -722,18 +787,21 @@ def _macro_calls(text: str, name: str) -> list[list[str]]:
                 cur.append(ch)
             i += 1
         args.append("".join(cur).strip())
-        out.append(args)
+        out.append([_stated_at(a, text, m.start()) for a in args])
     return out
 
 
-def _pair(c: str, v: str, symbols, names) -> "_topas._Read | None":
+def _pair(c: str, v: str, names) -> "_topas._Read | None":
     """A TOPAS ``(c, v)`` macro argument pair — a parameter's name or flag,
     then its value — read through the reader's one value grammar.  An equation
     that varies by reflection has no value here, whatever is printed after it."""
-    read = _topas._read_tail(f"{c} {v}", symbols)
+    names = _seen_by(v, names)
+    read = _topas._read_tail(f"{c} {v}", names.symbols())
     eq = re.search(r"=([^;]*);", f"{c} {v}")
     if read and eq and names.varies(eq[1]):
         return replace(read, value=None)
+    if read and eq and not read.value:              # `: 0`, as in `_printed`
+        return replace(read, value=_constant(eq[1], names))
     return read
 
 
@@ -750,7 +818,7 @@ def _keyword_values(text: str, keyword: str) -> list[str]:
     for m in re.finditer(rf"\b{keyword}\b", text):
         tail = text[m.end():]
         if (eq := re.match(r"\s*(?:[@!]\s*)?(?:[A-Za-z_]\w*\s*)?=([^;]*);", tail)):
-            out.append(eq.group(1))
+            out.append(_stated_at(eq.group(1), text, m.start()))
         elif (val := re.match(r"\s*(?:[@!]\s*)?(?:[A-Za-z_]\w*\s+)?"
                               r"([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)", tail)):
             out.append(val.group(1))
@@ -783,7 +851,7 @@ def _stated_ends(text: str, keyword: str, names: dict) -> list[tuple]:
             at = (float(stated["num"]) if stated["num"]
                   else _constant(stated["eq"], names))
             if at is None:
-                at = float(stated["printed"] or 0) or math.nan
+                at = _printed(stated["printed"]) or math.nan
         words = (stated or re.match(r"\s*(?:[@!]\w*\s*)?(?:(?!start_X|finish_X|extra_X)"
                                     r"[^\s{}]+)?", tail)).group()
         out.append((at, f"`{' '.join((keyword + words).split())}`"))
@@ -810,8 +878,8 @@ def _settled(bodies: dict, unsettled: set) -> dict:
 
 
 def _loops(text: str, kind: str = "xdds") -> list[tuple]:
-    """Each ``for xdds`` (or ``for strs``) loop of ``text``: its head's match, its body, and where the
-    whole of it starts and ends."""
+    """Each ``for xdds`` (or ``for strs``) loop of ``text``: its head's match,
+    its body, and where the whole of it starts and ends."""
     out = []
     for m in _topas._FOR_HEAD.finditer(text):
         if m["kind"] == kind:
@@ -1187,17 +1255,16 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
     bank.start_x, bank.finish_x = (
         None if x is None or math.isnan(x) else x for x in bank.ends)
     per_phase = []
-    tables = []
     for chunk, scope in zip(chunks, scopes or [dataset]):
-        reads = scope.reads()
-        tables.append(reads)
-        symbols = {n: r.value for n, r in reads.items() if r.value is not None}
         one = TopasTOFBank(dataset=k, ends=bank.ends, unread=bank.unread,
                            extra_x=bank.extra_x)
-        text = _with_macros(one, head + "\n" + chunk, bodies)
-        _read_calibration(one, text, scope, symbols, reads)
+        above = _with_macros(one, head, bodies) + "\n"
+        text = _Text.of(above + _with_macros(one, chunk, {
+            n: b for n, b in bodies.items() if n not in _invoked(head, {n: b})}),
+            dataset, len(above))
+        _read_calibration(one, text, scope)
         _read_scale(one, text)
-        _read_shape(one, text, scope, symbols, reads)
+        _read_shape(one, text, scope)
         per_phase.append(one)
     for one in per_phase:
         for c, why in one.refused:
@@ -1219,7 +1286,7 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
     bank.flagged = first.flagged
     bank.held = list(first.held)
     bank.lorentz_d4 = all(one.lorentz_d4 for one in per_phase)
-    _profile_flags(bank, tables)
+    _profile_flags(bank, [scope.reads() for scope in scopes or [dataset]])
 
     if m := re.search(rf"\bTOF_LAM\s*\(\s*({_topas._NUM})", whole):
         bank.tof_lam = float(m[1])
@@ -1230,7 +1297,7 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
     return bank
 
 
-def _read_calibration(bank, text, names, symbols, reads) -> None:
+def _read_calibration(bank, text, names) -> None:
     calls = _macro_calls(text, "TOF_x_axis_calibration")
     pk = _keyword_values(text, "pk_xo")
     if len(calls) + len(pk) > 1:
@@ -1243,7 +1310,7 @@ def _read_calibration(bank, text, names, symbols, reads) -> None:
             bank.refuse("TOF_x_axis_calibration", f"takes 6 arguments, the file "
                         f"gives {len(args)}")
             return
-        reads = [_pair(args[i], args[i + 1], symbols, names) for i in (0, 2, 4)]
+        reads = [_pair(args[i], args[i + 1], names) for i in (0, 2, 4)]
         if any(r is None or r.value is None for r in reads):
             bank.refuse("TOF_x_axis_calibration", "an argument does not read")
             return
@@ -1272,8 +1339,8 @@ def _read_calibration(bank, text, names, symbols, reads) -> None:
             bank.refuse("pk_xo", f"`{pk[0].strip()}` is not t0 + t1·d + t2·d² "
                         f"+ t3/d")
             return
-        decl = _term_flags(pk[0], reads)
-        refined = _refined_in(pk[0], reads) + (
+        decl = _term_flags(pk[0], _seen_by(pk[0], names).reads())
+        refined = _refined_in(pk[0], names) + (
             ["pk_xo"] if _keyword_flagged(text, "pk_xo") else [])
         for key, c, unit in zip(("tzero", "difc", "difa", "difb"), coef,
                                 ("us", "us/A", "us/A^2", "us*A")):
@@ -1338,7 +1405,7 @@ def _read_scale(bank, text) -> None:
                     "carries no d⁴ and rietx's always does")
 
 
-def _read_shape(bank, text, names, symbols, reads) -> None:
+def _read_shape(bank, text, names) -> None:
     difc = bank.calibration.get("difc")
     difc_name = bank.sources.get("difc_name")
     t1_value = difc.value if difc is not None else None
@@ -1347,7 +1414,7 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
         a = arg.strip().lstrip("!@").strip()
         if difc_name and a == difc_name:
             return t1_value
-        return symbols.get(a)
+        return _seen_by(arg, names).symbols().get(a)
 
     # widths: TOF_PV, or pv_fwhm / pv_lor stated directly
     fwhm_law = eta_law = None
@@ -1358,7 +1425,7 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
         bank.refuse("pseudo-Voigt", "the width is stated more than once")
     elif pvs:
         args = pvs[0]
-        fw, lor = (_pair(args[i], args[i + 1], symbols, names) if len(args) == 5
+        fw, lor = (_pair(args[i], args[i + 1], names) if len(args) == 5
                    else None for i in (0, 2))
         t1 = t1_of(args[4]) if len(args) == 5 else None
         if fw is None or lor is None or fw.value is None or lor.value is None or t1 is None:
@@ -1381,8 +1448,8 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
             bank.refuse("pv_fwhm / pv_lor", why or why2)
         else:
             fwhm_law, eta_law = fl, el
-            bank.flag("widths", _refined_in(fw_direct[0], reads)
-                      + (_refined_in(lor_direct[0], reads) if lor_direct else [])
+            bank.flag("widths", _refined_in(fw_direct[0], names)
+                      + (_refined_in(lor_direct[0], names) if lor_direct else [])
                       + [kw for kw in ("pv_fwhm", "pv_lor")
                          if _keyword_flagged(text, kw)])
             bank.sources["widths"] = "pv_fwhm/pv_lor"
@@ -1400,11 +1467,11 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
         if len(args) != 7:
             bank.refuse("TOF_Exponential", f"takes 7 arguments, the file gives {len(args)}")
             continue
-        a0, a1 = _pair(args[0], args[1], symbols, names), _pair(args[2], args[3], symbols, names)
+        a0, a1 = _pair(args[0], args[1], names), _pair(args[2], args[3], names)
         try:
             w = float(args[4])
         except ValueError:
-            w = symbols.get(args[4].strip())
+            w = _seen_by(args[4], names).symbols().get(args[4].strip())
         t1 = t1_of(args[5])
         side = {"+": "late", "-": "early"}.get(args[6].strip())
         if None in (a0, a1, w, t1, side) or a0.value is None or a1.value is None:
@@ -1421,7 +1488,7 @@ def _read_shape(bank, text, names, symbols, reads) -> None:
         if law is None:
             bank.refuse("exp_conv_const", why)
             continue
-        bank.flag("exponentials", _refined_in(expr, reads)
+        bank.flag("exponentials", _refined_in(expr, names)
                   + (["exp_conv_const"] if _keyword_flagged(text, "exp_conv_const")
                      else []))
         c1 = law(1.0)

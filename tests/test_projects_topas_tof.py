@@ -1518,3 +1518,89 @@ def test_a_named_macro_argument_is_the_banks_own(tmp_path):
     laws = _HEAD.replace("t1, 10000", "dc, 10000") + _phases(_f("0.0003 dc"))
     text = laws + _HEAD + _phases("local w 5 prm dc = w D_spacing; " + _f(15))
     assert _widths(tmp_path, text) == pytest.approx([3.0, 15.0])
+
+
+def _headed(head, *said):
+    """A dataset whose head states the width, and its phases' declarations."""
+    return _HEAD + f"  {head}\n" + "".join(
+        f"{_PHASE}    peak_type pv pv_lor = 0;\n    {s}\n{_ENDS}" for s in said)
+
+
+@pytest.mark.parametrize("top, text, width", [
+    ("", _headed("local w 5 pv_fwhm = w;", "local w 3"), 5.0),
+    ("local w 5\n", _headed("pv_fwhm = w;", "local w 3"), 5.0),
+    ("macro F { pv_fwhm = w; }\nlocal w 5\n", _headed("F", "local w 3"), 5.0),
+    ("local w 5\n", _headed("pv_fwhm = w;", "local w 3", ""), 5.0),
+    # a phase's `prm` is the file's, so the head sees it
+    ("", _headed("pv_fwhm = 2 w;", "prm w 3"), 6.0)])
+def test_a_law_in_the_datasets_head_reads_the_heads_names(tmp_path, top, text, width):
+    assert _widths(tmp_path, top + text) == pytest.approx([width])
+
+
+def test_a_calibration_in_the_datasets_head_reads_the_heads_names(tmp_path):
+    head = _HEAD.replace("!t0, 7.5", "!t0, = z;")
+    assert head != _HEAD
+    for top, own in (("local z 7\n", ""), ("", "  local z 7\n")):
+        (bank,) = read_topas_inp(_inp(tmp_path, top + head + own + _phases(
+            f"local z 0.5 {_f(3)}"))).tof_banks.values()
+        assert not bank.refused and bank.calibration["tzero"].value == 7.0
+
+
+def test_an_end_over_a_name_a_phase_states_again_is_not_the_phases(tmp_path):
+    text = ("local Lo 5000\n" + _HEAD + "  start_X = Lo;\n"
+            + _phases(f"local Lo 7000 {_f(3)}"))
+    (bank,) = read_topas_inp(_inp(tmp_path, text)).tof_banks.values()
+    assert bank.start_x != 7000
+
+
+@pytest.mark.parametrize("one, two", [
+    ("CS_L(cs, 200) pv_fwhm = 0.01 cs;", "CS_L(cs, 300) pv_fwhm = 0.01 cs;"),
+    ("beq b1 0.5 pv_fwhm = b1;", "beq b1 0.7 pv_fwhm = b1;"),
+    # not evaluated here, so TOPAS's numbers are what tells the two apart
+    ("prm w = Get(a);: 4 pv_fwhm = w;", "prm w = Get(a);: 5 pv_fwhm = w;"),
+    ("local g = Get(a);: 4 prm q = 2 g; pv_fwhm = q;",
+     "local g = Get(a);: 5 prm q = 2 g; pv_fwhm = q;"),
+])
+def test_two_phases_that_give_one_name_two_values_build_no_bank(tmp_path, one, two):
+    assert _widths(tmp_path, _HEAD + _phases(one, two)) == [None]
+    (alone,) = _widths(tmp_path, _HEAD + _phases(one, one))
+    assert alone is not None
+
+
+@pytest.mark.parametrize("top, head, phase", [
+    ("prm k 3", "", "scale sc = 2*k; pv_fwhm = sc;"),
+    ("local w 3", "", "beq bb = 2*w; pv_fwhm = bb;"),
+    ("", "prm k 3", "a lp = 2*k; pv_fwhm = lp;")])
+def test_a_keywords_equation_reads_the_names_outside_it(tmp_path, top, head, phase):
+    text = f"{top}\n{_HEAD}  {head}\n{_phases(phase)}"
+    assert _widths(tmp_path, text) == pytest.approx([6.0])
+
+
+def test_a_long_chain_of_names_reads(tmp_path):
+    chain = "prm q0 = 3;\n" + "".join(
+        f"prm q{i} = q{i - 1} + 0.1*q{i - 1} - 0.1*q{i - 1};\n" for i in range(1, 400))
+    assert _widths(tmp_path, chain + _HEAD + _phases(_f("q399"))) == pytest.approx([3.0])
+    # stated twice, it may refuse, and does not raise
+    twice = chain + _HEAD + _phases(chain + _f(3))
+    assert _widths(tmp_path, twice) == pytest.approx([3.0])
+
+
+@pytest.mark.parametrize("said", ["prm w = 9/2;: 0 pv_fwhm = w;",
+                                  "scale w = 9/2;: 0 pv_fwhm = w;"])
+def test_a_print_that_is_only_asked_for_is_not_the_names_value(tmp_path, said):
+    """``: 0`` asks TOPAS to write the value (Technical Reference v6, § 2.5)."""
+    assert _widths(tmp_path, _HEAD + _phases(said)) == pytest.approx([4.5])
+
+
+def test_a_macro_arguments_print_that_is_only_asked_for_is_not_its_value(tmp_path):
+    (bank,) = read_topas_inp(_inp(tmp_path, _HEAD.replace(
+        "!t0, 7.5", "!t0, = 15/2;: 0") + _phases(_f(3)))).tof_banks.values()
+    assert not bank.refused and bank.calibration["tzero"].value == 7.5
+
+
+@pytest.mark.parametrize("top", [
+    "prm a 1\nprm b = a + 1;\nprm w = a + b;",
+    "prm a = Get(x);: 1\nprm b = a + 1;\nprm w = a + b;"])
+def test_a_name_reached_by_two_ways_keeps_its_number(top):
+    # asked of the scope, `w` first: a bank asks in no fixed order
+    assert TT._Scope(top)["w"] == 3.0
