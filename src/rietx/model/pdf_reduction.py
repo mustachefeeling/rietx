@@ -235,7 +235,7 @@ def _refuse_missing(model: ReductionModel, axis: str) -> None:
     if model.qmax is None:
         wants.append("qmax in Å⁻¹, the end of the useful counts")
     if model.polynomial.on and model.polynomial.r_poly is None:
-        wants.append("polynomial.r_poly in Å: just under the shortest bond for a fit in rietx, "
+        wants.append("polynomial.r_poly in Å: a little under the shortest bond for a fit in rietx, "
                      "which puts its model through the same polynomial; about 0.9 for a G(r) "
                      "another program will fit")
     if wants:

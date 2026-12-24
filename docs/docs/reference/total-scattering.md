@@ -74,11 +74,11 @@ The route gives no absolute scale.
 A density, a packing fraction or a coordination number needs one, so none can be read from this S(Q) or its G(r), and `ReductionRecord.scale_is` is `"arbitrary"`.
 Time-of-flight counts are refused.
 
-### Choose r_poly
+### Choose the reach of the polynomial
 
 `PolynomialCorrection.r_poly` says how fast the polynomial may vary: it takes off what a distance under `r_poly` would show in F(Q).
 
-- For a fit with `refine_pdf`, put it just under the shortest bond. The model goes through the same polynomial, so nothing of the crystal is lost.
+- For a fit with `refine_pdf`, put it a little under the shortest bond. The model goes through the same polynomial, so nothing of the crystal is lost.
 - For a G(r) that another program will fit, about 0.9 Å is a compromise. That program does not know what the polynomial took from the crystal, so more is lost the larger `r_poly` is, and more background is left the smaller it is. [The theory page](../theory/pair-distribution.md#from-counts-to-s-q) has a table.
 
 How large the polynomial is says nothing about whether the inputs are right.
