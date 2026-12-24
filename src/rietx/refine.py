@@ -17129,9 +17129,9 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
     them always, so a torsion that folds the molecule onto itself is
     restrained only by a row the caller wrote for that pair, and is never
     named.  Declared bonds (``RigidBody.bonds``, WP-1816) let both search the
-    body, so it is silent here, unless some moved pairs have no bond path
-    (:func:`rietx.model.restraints.unchecked_body_pairs`): those alone are
-    then named.  A Z-matrix body's freed length, angle or dihedral moves its pairs
+    body, so it is silent here, unless they and the list leave some pairs open
+    (:func:`rietx.model.restraints.unchecked_body_pairs`): the message is then
+    about those alone.  A Z-matrix body's freed length, angle or dihedral moves its pairs
     the same way.  One warning per body with a torsion whose ``angle`` moved,
     or a Z-matrix internal whose value moved, during the run, in a phase with
     an anti-bump row; the message counts the rows the list holds inside the
@@ -17203,26 +17203,39 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
                     "pairs")
             unchecked, named, fix = "contacts inside the molecule", body.atoms, ""
             if body.bonds is not None:
-                # bonds declared: only the pairs they leave without a count
-                pairs, images = unchecked_body_pairs(phase, body)
+                # bonds declared: only what they and the list leave open
+                left = unchecked_body_pairs(phase, body)
                 gaps = []
-                if pairs:
+                if left.unjoined:
                     shown = ", ".join(f"{a}–{b}" for a, b in
-                                      pairs[:RESTRAINT_PAIRS_STALE_LISTED])
-                    more = len(pairs) - RESTRAINT_PAIRS_STALE_LISTED
-                    gaps.append(f"no path of declared bonds joins {len(pairs)} of its "
-                                f"pairs ({shown}" + (f", and {more} more)" if more > 0
-                                                     else ")"))
-                    fix = ("add the bond missing from RigidBody.bonds, if the "
-                           "groups are bonded, and rebuild the anti-bump list; "
-                           "otherwise ")
-                if images:
-                    gaps.append("its bonds to its images under the site symmetry of "
-                                "its origin cannot be stated")
-                held = " and ".join(gaps)
-                unchecked = "those contacts"
-                if pairs and not images:
-                    named = [a for a in body.atoms if any(a in p for p in pairs)]
+                                      left.unjoined[:RESTRAINT_PAIRS_STALE_LISTED])
+                    more = len(left.unjoined) - RESTRAINT_PAIRS_STALE_LISTED
+                    gaps.append(f"no path of declared bonds joins {len(left.unjoined)} "
+                                f"of its pairs ({shown}"
+                                + (f", and {more} more)" if more > 0 else ")"))
+                    if not left.images:
+                        fix += ("add the bond missing from RigidBody.bonds, if the "
+                                "groups are bonded, and rebuild the anti-bump list; ")
+                if left.unstated:
+                    species = {a.label: a.species for a in phase.atoms}
+                    kinds = sorted({"–".join(sorted((species[a], species[b])))
+                                    for a, b, _ in left.unstated})
+                    a, b, d = left.unstated[0]
+                    gaps.append(f"the anti-bump list has no {' or '.join(kinds)} row to "
+                                f"read a minimum from for {len(left.unstated)} of its "
+                                f"contacts (closest {a}–{b}, {d:.3f} Å)")
+                    fix += ("if you gave those species a minimum, rebuild the anti-bump "
+                            "list from these coordinates or with a wider margin, and "
+                            "refit; ")
+                if left.images:
+                    gaps.append("its pairs with its own images under the site symmetry "
+                                "of its origin are skipped, since a bond to an image "
+                                "cannot be stated")
+                held, unchecked = " and ".join(gaps), "those pairs"
+                fix += "otherwise " if fix else ""
+                if not left.images:
+                    open_ = {x for p in (*left.unjoined, *left.unstated) for x in p[:2]}
+                    named = [a for a in body.atoms if a in open_]
             out.append(Diagnostic(
                 level="warning", code="RESTRAINT_BODY_CONTACTS_UNCHECKED",
                 where=[f"{phase.name} {label}" for label in named],

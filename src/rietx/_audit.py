@@ -3632,7 +3632,8 @@ ROWS: tuple[Row, ...] = (
     Row("RESTRAINT_BODY_CONTACTS_UNCHECKED", "code", tier=1, ambiguity=1, response="warning",
         responds=("before quoting a coordinate of a body whose torsion or Z-matrix internal moved, read the "
                   "distances between its own atoms in result.geometry.distances (a folded "
-                  "pair can be short enough to be listed as a bond): no check searched them"),
+                  "pair can be short enough to be listed as a bond): no check searched the pairs "
+                  "the message is about"),
         evidence=("arithmetic: a fact about the pair list, not a threshold.  For a body that "
                   "declares no bonds the anti-bump "
                   "builder skips two atoms of one rigid body in the body's own molecule by default "
@@ -3645,8 +3646,10 @@ ROWS: tuple[Row, ...] = (
                   "phase has an anti-bump row and a declared torsion's angle or a Z-matrix "
                   "internal moved during the run (a dihedral compared wrapped); the message counts the rows inside the body "
                   "(model.restraints.body_own_rows).  With RigidBody.bonds declared both searches read "
-                  "the bond count (WP-1816), so it fires only where a moved pair has no bond path or the "
-                  "molecule holds images under the site group, and names those pairs "
+                  "the bond count (WP-1816), so it fires only for the pairs a declared parameter can move "
+                  "that are still open: pairs with no bond path and no row, which it names; contacts "
+                  "whose species pair no row names, so the end-of-run search has no minimum for them, "
+                  "of which it names the closest; and pairs with the body's own site images "
                   "(model.restraints.unchecked_body_pairs); moves no value and gates nothing.  Scope "
                   "as RESTRAINT_PAIRS_STALE: the purposes whose numbers depend on atom "
                   "coordinates"),
@@ -8866,12 +8869,14 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.model.restraints.CONTACT_BONDS_APART", "constant", tier=2, value=4,
         evidence=("pairs one to three bonds apart are excluded and four or more are contacts: "
                   "Rosetta gives weight 0 up to three bonds apart (Alford et al. 2017, J. Chem. "
-                  "Theory Comput. 13, 3031, eq. 5), Probe excludes up to three, and GROMACS's "
-                  "shipped force fields set nrexcl 3 (docs/practice.md, Which pairs inside a "
-                  "molecule a contact term checks).  A floor on a torsion's own two ends, three "
-                  "apart, biases the conformation.  Ruled by the maintainer 2026-11-13 on #1507.  "
-                  "Dissent on record: CHARMM, AMBER and OPLS-AA keep the three-apart pairs, "
-                  "scaled, and Probe also excludes four apart when one end is a hydrogen")),
+                  "Theory Comput. 13, 3031, eq. 5) and Probe excludes up to three (docs/practice.md, "
+                  "Which pairs inside a molecule a contact term checks).  A floor on a torsion's own "
+                  "two ends, three apart, biases the conformation.  Ruled by the maintainer "
+                  "2026-11-13 on #1507, tier as WP-1816 states it.  Dissent on record: GROMACS's "
+                  "force fields, CHARMM, AMBER and OPLS-AA keep the three-apart pairs, scaled; "
+                  "Rosetta weights four apart by 0.2 and Probe excludes four apart when one end is "
+                  "a hydrogen, where this rule takes four in full.  No default of a Rietveld "
+                  "program was read for it")),
     Row("rietx.model.restraints._SAME_CONTACT_A", "constant", tier=1, value=1e-06,
         evidence=("arithmetic: symmetry copies of one contact sit at exactly one distance, so "
                   "matching a contact to a listed row by distance is an identity test; 1e-6 A "
@@ -12973,20 +12978,23 @@ ROWS: tuple[Row, ...] = (
         approved="2026-12-15"),
     Row("rietx.model.restraints.anti_bump_restraints:exclude_same_body", "default", tier=2,
         ambiguity=1, value=True,
-        evidence=("inside a rigid body, no row on a bonded pair, a bond angle's ends, a torsion's "
-                  "ends or a pair the body holds rigid: the exclusion Rosetta, Probe and GROMACS's "
-                  "nrexcl 3 make by default (docs/practice.md, Which pairs inside a molecule a "
-                  "contact term checks); no refiner puts an intermolecular minimum on a bond.  "
-                  "Pairs four or more bonds apart that a declared parameter moves are contacts "
-                  "when RigidBody.bonds is declared (WP-1816); without it every inside pair is "
-                  "skipped and RESTRAINT_BODY_CONTACTS_UNCHECKED says so.  False lists every pair")),
+        evidence=("inside a rigid body's molecule, no row on a pair one to three declared bonds "
+                  "apart: every surveyed program that counts bonds excludes a bond and a bond "
+                  "angle's ends (docs/practice.md, Which pairs inside a molecule a contact term "
+                  "checks), and the torsion's ends follow CONTACT_BONDS_APART, dissent recorded "
+                  "there; nor on a pair no declared torsion or Z-matrix internal can move, whose "
+                  "row would be a constant.  Any other inside pair is a contact (WP-1816), but for a "
+                  "pair no bond path joins or one with a site image, which has no count.  A body "
+                  "with no declared bonds has every inside pair skipped, the rule before WP-1816, "
+                  "and a fit that moves one of its internals under an anti-bump list warns "
+                  "RESTRAINT_BODY_CONTACTS_UNCHECKED.  False lists inside pairs as any other")),
     Row("rietx.model.restraints.anti_bump_restraints:atoms", "default", tier=1, ambiguity=1,
         value=None,
-        evidence="None means every atom of the phase, so the list is complete for it"),
+        evidence="None means every atom of the phase is a first atom: no choice is made for the caller"),
     Row("rietx.model.restraints.anti_bump_restraints:weight", "default", tier=1, ambiguity=1,
         value=1.0,
         evidence=("arithmetic: with weight 1 the row is deviation over sigma, the statistical "
-                  "weight of one observation; any other value rescales the caller's sigma")),
+                  "weight of one observation; any other value rescales sigma")),
     Row("rietx.model.restraints.anti_bump_restraints:sigma", "default", value=0.05),
     Row("rietx.model.restraints.anti_bump_restraints:margin", "default", value=0.5),
     Row("rietx.crystallography.setting.standard_setting:origin_choice", "default", tier=2,

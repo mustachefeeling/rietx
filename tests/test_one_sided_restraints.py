@@ -396,40 +396,77 @@ def test_a_folded_chain_with_declared_bonds_gets_a_row_on_its_ends():
     assert _own_pairs(none, anti_bump_restraints(none, ALL_RULE, margin=3.0)) == set()
 
 
+def _neighbour_rows(*pairs) -> list:
+    """One row per label pair of the chain, to the molecule one cell along a:
+    it states that species pair's 3.0 Å minimum and restrains nothing here."""
+    return [AntiBumpRestraint(atom_i=CHAIN_LABELS.index(a) + 1,
+                              atom_j=CHAIN_LABELS.index(b) + 1, min_distance=3.0,
+                              sigma=0.05, op_index=0, translation=(1, 0, 0))
+            for a, b in pairs]
+
+
+def _bonded_run(rows) -> tuple[Structure, list]:
+    """The bonded chain listed extended with ``rows`` and answered folded."""
+    start = _with_bonds(_chain_phase(0.0, 0.0), CHAIN_BONDS)
+    start.restraints = rows
+    answer = _with_bonds(_chain_phase(-120.0, -120.0), CHAIN_BONDS)
+    answer.restraints = list(rows)
+    return Structure(phases=[answer]), [start]
+
+
 def test_a_run_that_folds_a_bonded_chain_names_the_pair_and_not_the_warning():
     """Listed extended, answered folded: the end-of-run search names N1–O6,
     and the body's contacts are checked, so nothing says they are not."""
-    from rietx.model.restraints import body_own_rows, stale_anti_bump_pairs
+    from rietx.model.restraints import body_own_rows
     from rietx.refine import (
         _body_contacts_unchecked_diagnostics,
         _restraint_pairs_stale_diagnostics,
     )
 
-    start = _with_bonds(_chain_phase(0.0, 0.0), CHAIN_BONDS)
-    # N1···O6 starts at 4.50 Å, outside 3.0 + 0.5, so the builder's default
-    # margin lists nothing; one row to a neighbouring molecule states the rule
-    assert anti_bump_restraints(start, {("N", "O"): 3.0}) == []
-    start.restraints = [AntiBumpRestraint(atom_i=CHAIN_LABELS.index("N1") + 1,
-                                          atom_j=CHAIN_LABELS.index("O6") + 1,
-                                          min_distance=3.0, sigma=0.05, op_index=0,
-                                          translation=(1, 0, 0))]
-    answer = _with_bonds(_chain_phase(-120.0, -120.0), CHAIN_BONDS)
-    answer.restraints = list(start.restraints)
-    n1, o6 = (CHAIN_LABELS.index(k) + 1 for k in ("N1", "O6"))
-    ((i, j, d, r0),) = stale_anti_bump_pairs(answer)
-    assert (i, j, r0) == (n1, o6, 3.0) and d == pytest.approx(1.498, abs=1e-3)
-    structure = Structure(phases=[answer])
-    (stale,) = _restraint_pairs_stale_diagnostics(structure, [start])
+    structure, since = _bonded_run(
+        _neighbour_rows(("N1", "O6"), ("N1", "C5"), ("C2", "O6")))
+    (stale,) = _restraint_pairs_stale_diagnostics(structure, since)
     assert "N1–O6 1.498 Å" in stale.message
-    assert body_own_rows(answer) == {}
-    assert _body_contacts_unchecked_diagnostics(structure, [start]) == []
+    assert body_own_rows(structure.phases[0]) == {}
+    assert _body_contacts_unchecked_diagnostics(structure, since) == []
     # the same run with nothing declared: silent on the pair, warned on the body
-    for phase in (start, answer):
+    for phase in (structure.phases[0], since[0]):
         phase.rigid_bodies[0].bonds = None
-    structure = Structure(phases=[answer])
-    assert _restraint_pairs_stale_diagnostics(structure, [start]) == []
-    (d,) = _body_contacts_unchecked_diagnostics(structure, [start])
+    assert _restraint_pairs_stale_diagnostics(structure, since) == []
+    (d,) = _body_contacts_unchecked_diagnostics(structure, since)
     assert d.where == [f"p {k}" for k in CHAIN_LABELS]
+
+
+def test_a_contact_whose_species_have_no_row_is_not_called_checked():
+    """The end-of-run search reads its minima off the rows, so a list with no
+    N–O row (N1···O6 starts at 4.50 Å, outside 3.0 + 0.5) cannot see that pair
+    fold.  Declared bonds must not silence the warning then: it names the
+    species with no row and the closest such pair."""
+    from rietx.model.restraints import stale_anti_bump_pairs
+    from rietx.refine import _body_contacts_unchecked_diagnostics
+
+    structure, since = _bonded_run(_neighbour_rows(("N1", "C5"), ("C2", "O6")))
+    assert anti_bump_restraints(since[0], {("N", "O"): 3.0}) == []
+    assert not any({i, j} == {1, 6} for i, j, _, _ in
+                   stale_anti_bump_pairs(structure.phases[0]))
+    (d,) = _body_contacts_unchecked_diagnostics(structure, since)
+    assert ("the anti-bump list has no N–O row to read a minimum from for 1 of its "
+            "contacts (closest N1–O6, 1.498 Å), so those pairs are not checked"
+            ) in d.message
+    assert d.suggestion.startswith("if you gave those species a minimum, rebuild")
+    assert d.where == ["p N1", "p O6"]
+
+
+def test_a_ring_needs_its_closing_bond_declared():
+    """Six atoms closed into a ring: with every bond declared no two are more
+    than three apart, so nothing is a contact.  Left out, the closing bond's
+    two atoms are five apart by the list, and the builder can only believe it."""
+    folded = _chain_phase(-120.0, -120.0)
+    ring = _with_bonds(folded, [*CHAIN_BONDS, ("O6", "N1")])
+    assert _own_pairs(ring, anti_bump_restraints(ring, ALL_RULE, margin=3.0)) == set()
+    opened = _with_bonds(folded, CHAIN_BONDS)
+    assert ("N1", "O6") in _own_pairs(
+        opened, anti_bump_restraints(opened, ALL_RULE, margin=3.0))
 
 
 def test_a_pair_no_torsion_moves_keeps_the_skip():
@@ -451,7 +488,8 @@ def test_a_pair_no_torsion_moves_keeps_the_skip():
 def test_a_bond_left_out_warns_and_adds_no_row_across_the_gap():
     """Without C3–C4 the two halves have no path, so no pair across them has a
     count: none gets a row, and the warning names those pairs, the missing
-    bond being the remedy.  A forgotten bond never puts a floor on itself."""
+    bond being the remedy: in a chain a forgotten bond puts no floor on itself.
+    A row the caller writes for such a pair holds it, so it is then not named."""
     from rietx.model.restraints import body_own_rows, unchecked_body_pairs
     from rietx.refine import _body_contacts_unchecked_diagnostics
 
@@ -460,17 +498,24 @@ def test_a_bond_left_out_warns_and_adds_no_row_across_the_gap():
     phase = structure.phases[0]
     phase.rigid_bodies[0].bonds = gap
     assert _own_pairs(phase, anti_bump_restraints(phase, ALL_RULE, margin=3.0)) == set()
-    pairs, images = unchecked_body_pairs(phase, phase.rigid_bodies[0])
+    left = unchecked_body_pairs(phase, phase.rigid_bodies[0])
     # t1 moves N1 against the far half and t2 moves O6 against the near one;
     # the missing bond C3–C4 lies on both axes, so nothing moves it
-    assert not images and pairs == [("N1", "C4"), ("N1", "C5"), ("N1", "O6"),
-                                    ("C2", "O6"), ("C3", "O6")]
+    assert left.unjoined == [("N1", "C4"), ("N1", "C5"), ("N1", "O6"),
+                             ("C2", "O6"), ("C3", "O6")]
+    assert not left.images and not left.unstated
     assert body_own_rows(phase) == {"chain": 0}
     (d,) = _body_contacts_unchecked_diagnostics(structure, since)
     assert ("no path of declared bonds joins 5 of its pairs (N1–C4, N1–C5, N1–O6, "
-            "C2–O6, C3–O6), so those contacts are not checked") in d.message
+            "C2–O6, C3–O6), so those pairs are not checked") in d.message
     assert d.suggestion.startswith("add the bond missing from RigidBody.bonds")
     assert d.where == [f"p {k}" for k in CHAIN_LABELS]
+    own = [r.model_copy(update={"translation": (0, 0, 0)})
+           for r in _neighbour_rows(*left.unjoined)]
+    phase.restraints = [*phase.restraints, *own[:-1]]
+    assert unchecked_body_pairs(phase, phase.rigid_bodies[0]).unjoined == [("C3", "O6")]
+    phase.restraints = [*phase.restraints, own[-1]]
+    assert _body_contacts_unchecked_diagnostics(structure, since) == []
 
 
 def test_a_body_that_declares_no_bonds_reads_as_before():
@@ -663,6 +708,9 @@ def test_a_folded_z_chain_with_declared_bonds_is_checked():
         == {("N0", "C4"), ("N0", "O5"), ("C1", "O5")}
     ((i, j, d, _),) = stale_anti_bump_pairs(phase)
     assert (i, j) == (1, 6) and d == pytest.approx(0.228, abs=1e-3)
+    (d,) = _body_contacts_unchecked_diagnostics(structure, since)
+    assert "no C–N or C–O row to read a minimum from for 2 of its contacts" in d.message
+    phase.restraints = [*phase.restraints, *_neighbour_rows(("N1", "C5"), ("C2", "O6"))]
     assert body_own_rows(phase) == {}
     assert _body_contacts_unchecked_diagnostics(structure, since) == []
 
@@ -784,18 +832,37 @@ def test_a_site_body_with_declared_bonds_still_skips_its_images():
     phase.rigid_bodies[0].bonds = [("C3x", "C2x"), ("C2x", "C1x")]
     assert anti_bump_restraints(phase, SITE_RULE, margin=1.0) == listed
     assert _distances(phase, listed) == [3.593, 3.919, 3.927]
-    assert unchecked_body_pairs(phase, phase.rigid_bodies[0]) == ([], True)
     phase.restraints = listed
+    left = unchecked_body_pairs(phase, phase.rigid_bodies[0])
+    assert (left.unjoined, left.unstated, left.images) == ([], [], True)
     assert body_own_rows(phase) == {"chain": 0}
     start = phase.model_copy(deep=True)
     start.rigid_bodies[0].torsions[0].angle = 20.0
     (d,) = _body_contacts_unchecked_diagnostics(Structure(phases=[phase]), [start])
-    assert "images under the site symmetry of its origin cannot be stated" in d.message
+    assert "its pairs with its own images under the site symmetry" in d.message
     assert "add the bond" not in d.suggestion
     # in a minus-prefixed disorder group the images are never beside it
     for atom in phase.atoms[1:]:
         atom.disorder_group = "-1"
-    assert unchecked_body_pairs(phase, phase.rigid_bodies[0]) == ([], False)
+    assert not unchecked_body_pairs(phase, phase.rigid_bodies[0])
+
+
+def test_a_planar_body_on_a_mirror_has_no_images():
+    """Every atom of the zigzag lies on the mirror and is its own image, so the
+    declared bonds decide every pair and nothing is left open."""
+    from rietx.model.restraints import body_molecules, unchecked_body_pairs
+
+    flat = _chain_phase(0.0, 0.0)
+    template = np.array(flat.rigid_bodies[0].template)[:, [0, 2, 1]]    # y = 0
+    cell = flat.model_copy(update={"space_group": "P m", "atoms": flat.atoms[:1],
+                                   "rigid_bodies": []})
+    phase = add_body(cell, "chain", CHAIN_LABELS, ["N", "C", "C", "C", "C", "O"],
+                     template, (0.5, 0.0, 0.5), bonds=CHAIN_BONDS,
+                     torsions=flat.rigid_bodies[0].torsions)
+    assert phase.rigid_bodies[0].atoms == CHAIN_LABELS
+    assert all(len(rows) == 2 for rows in body_molecules(phase).values())
+    phase.restraints = _neighbour_rows(("N1", "O6"), ("N1", "C5"), ("C2", "O6"))
+    assert not unchecked_body_pairs(phase, phase.rigid_bodies[0])
 
 
 def test_add_body_on_a_site_names_the_bonds_that_go_with_its_images():

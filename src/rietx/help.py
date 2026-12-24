@@ -5507,9 +5507,14 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "`body_from_atoms`, `zmatrix_body_from_atoms` and `add_body`, or a fragment's own) "
             "and rebuild the list. Both checks then treat two of its atoms as a contact when "
             "they are four or more bonds apart and a torsion or an internal moves one against "
-            "the other. On such a body the message appears only for what the bonds leave open: "
-            "pairs that no path of declared bonds joins, which it names, or a body on a special "
-            "position, whose bonds to its own images cannot be stated."
+            "the other. Declare every bond, ring closures included: a bond left out of a ring "
+            "puts its two atoms far apart by the count, and they then get a minimum distance. "
+            "On such a body the message appears only for what is still open. That is a pair "
+            "that no path of declared bonds joins, which it names. It is a contact between two "
+            "species that no row of the list pairs, because the end-of-run check reads its "
+            "minimum distances from the rows; the message gives the closest one. And it is a "
+            "pair with one of the body's own images on a special position, because a bond to "
+            "an image cannot be stated."
         ),
     ),
     "RESTRAINT_ON_FIXED_BODY_GEOMETRY": HelpEntry(

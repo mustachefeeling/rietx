@@ -1223,6 +1223,8 @@ def _in_molecule(y, images, g) -> bool:
 #: the fewest declared bonds apart at which a pair inside a rigid body is a
 #: contact (WP-1816).  Closer pairs are a bond, a bond angle's ends or a
 #: torsion's ends, and a floor on those fights the geometry they belong to
+#: *(Chosen: WP-1816, 2026-11-13 — the maintainer's ruling on #1507: pairs one
+#: to three bonds apart are left out, not scaled)*
 CONTACT_BONDS_APART = 4
 
 
@@ -1235,36 +1237,100 @@ def _checked_inside(body, apart, a: str, b: str) -> bool:
     is ``crystallography.bodies.bonds_apart(body)``.  A pair no bond path
     joins has no count: a bond left out of the list would look the same, so
     it is skipped and :func:`unchecked_body_pairs` names it.
+
+    Leaving out one to three bonds is the count-pair rule of the Rosetta
+    energy function (Alford et al. 2017, *J. Chem. Theory Comput.* 13, 3031,
+    eq. 5; it weights four bonds by 0.2, where this rule is all or nothing);
+    ``docs/practice.md`` has the survey.
     """
     n = None if apart is None else apart.get((a, b))
     return n is not None and n >= CONTACT_BONDS_APART and _body_moves(body, {a, b})
 
 
-def unchecked_body_pairs(phase, body) -> tuple[list[tuple[str, str]], bool]:
-    """What the anti-bump checks cannot decide inside a body with declared bonds.
+def _rows_inside(phase, body, listed) -> list[tuple[str, str, bool]]:
+    """The ``listed`` rows inside ``body``'s own molecule: the two labels, and
+    whether the second atom is at its stored position (not a site image)."""
+    from ..crystallography.structure_factor import compile_phase_sites
 
-    Returns ``(pairs, images)``: the pairs of stored atoms that no declared
-    bond path joins and a declared parameter moves, by label; and whether the
-    body's molecule holds images under its origin's site group, whose bonds no
-    label can state, so every pair with an image is skipped (#1987).  Images of
-    a body in a minus-prefixed disorder group are its other orientations, never
-    beside it, and do not count (CIF core ``_atom_site_disorder_group``).  Both are
-    empty for a body with neither torsion nor Z-matrix, which keeps its
-    template distances.  Call it on a body whose ``bonds`` are not ``None``.
+    index = {a.label: k for k, a in enumerate(phase.atoms)}
+    members = {index[label] for label in body.atoms if label in index}
+    sites = compile_phase_sites(phase)
+    g = _metric_g(phase.cell.lengths_angles())
+    molecule = body_molecules(phase)
+    out = []
+    for r in listed:
+        if r.atom_i not in members or r.atom_j not in members:
+            continue
+        x_i, x_j = _atom_xyz(phase, r.atom_i), _atom_xyz(phase, r.atom_j)
+        rot, tr, n = _resolve_image(sites, r.atom_j, x_i, x_j,
+                                    r.op_index, r.translation, g)
+        y = rot @ x_j + tr + n
+        if _in_molecule(y, molecule[r.atom_j], g):
+            out.append((phase.atoms[r.atom_i].label, phase.atoms[r.atom_j].label,
+                        _in_molecule(y, molecule[r.atom_j][:1], g)))
+    return out
+
+
+@dataclass(frozen=True)
+class UncheckedPairs:
+    """What the anti-bump checks leave open inside a body with declared bonds."""
+
+    #: pairs of stored atoms no declared bond path joins and no row holds
+    unjoined: list[tuple[str, str]]
+    #: contacts whose species pair no row names, so no minimum is known for
+    #: them: ``(label, label, distance in Å)``, closest first
+    unstated: list[tuple[str, str, float]]
+    #: whether the molecule holds images of its atoms under the site group,
+    #: whose pairs are skipped because a bond to one has no label
+    images: bool
+
+    def __bool__(self) -> bool:
+        return bool(self.unjoined or self.unstated or self.images)
+
+
+def unchecked_body_pairs(phase, body) -> UncheckedPairs:
+    """What the anti-bump checks cannot decide inside a body with declared
+    bonds (WP-1816): call it where ``body.bonds`` is not ``None``.
+
+    Only pairs a declared parameter moves count, so a body with neither torsion
+    nor Z-matrix leaves nothing open.  The end-of-run search reads its minima
+    off the rows (:func:`_inside_contacts`), so a contact between two species
+    no row pairs is not searched, whether the caller gave no minimum for them
+    or the builder found none inside its margin: the list does not say which.
+    An image that coincides with its own stored atom (a planar body on a
+    mirror) is no image.  Those of a minus-prefixed disorder group are the
+    body's other orientations, never beside it, and do not count (CIF core
+    ``_atom_site_disorder_group``).
     """
     from ..crystallography.bodies import bonds_apart
-    from ..crystallography.symmetry import resolve_group
 
     if not (body.torsions or body.zmatrix):
-        return [], False
+        return UncheckedPairs([], [], False)
+    listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
+    atom = {a.label: a for a in phase.atoms}
+    index = {a.label: k for k, a in enumerate(phase.atoms)}
+    g = _metric_g(phase.cell.lengths_angles())
     apart = bonds_apart(body)
-    pairs = [(a, b) for k, a in enumerate(body.atoms) for b in body.atoms[k + 1:]
-             if (a, b) not in apart and _body_moves(body, {a, b})]
-    _, rots = _site_group(resolve_group(phase.space_group, phase.symmetry_operations),
-                          body)
-    group = {a.label: str(a.disorder_group or "") for a in phase.atoms}
-    present = any(not group.get(a, "").startswith("-") for a in body.atoms)
-    return pairs, len(rots) > 1 and present
+    held = {frozenset((a, b)) for a, b, stored in _rows_inside(phase, body, listed)
+            if stored}
+    stated = {frozenset((phase.atoms[r.atom_i].species, phase.atoms[r.atom_j].species))
+              for r in listed}
+    unjoined, unstated = [], []
+    for k, a in enumerate(body.atoms):
+        for b in body.atoms[k + 1:]:
+            if (a, b) not in apart:
+                if frozenset((a, b)) not in held and _body_moves(body, {a, b}):
+                    unjoined.append((a, b))
+            elif (frozenset((atom[a].species, atom[b].species)) not in stated
+                  and _checked_inside(body, apart, a, b)):
+                dx = _atom_xyz(phase, index[a]) - _atom_xyz(phase, index[b])
+                unstated.append((a, b, math.sqrt(float(dx @ (g @ dx)))))
+    molecule = body_molecules(phase)
+    images = any(not str(atom[label].disorder_group or "").startswith("-")
+                 and not all(_in_molecule(y, molecule[index[label]][:1], g)
+                             for y in molecule[index[label]])
+                 for label in body.atoms)
+    return UncheckedPairs(unjoined, sorted(unstated, key=lambda p: p[2]), images)
 
 
 def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
@@ -1301,8 +1367,11 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
     bond path joins, or one with an image.  A body that declares no bonds has
     every pair skipped, so **contacts inside its molecule are not checked**
     (WP-2144, #1507).  A fit that turns a torsion or moves a Z-matrix internal
-    where pairs were skipped for want of bonds warns
-    ``RESTRAINT_BODY_CONTACTS_UNCHECKED`` (:func:`body_own_rows`).
+    where pairs were skipped for want of bonds, or where no row pairs the two
+    species of a contact, warns
+    ``RESTRAINT_BODY_CONTACTS_UNCHECKED`` (:func:`unchecked_body_pairs`).
+    Declare every bond, ring closures included: one left out of a ring leaves
+    the long way round, and its two atoms then count as a contact.
     ``exclude_same_body=False`` lists the body's own pairs like any other, the
     bonded ones included, each held to the same intermolecular minimum; as for
     every pair, only those inside the minimum plus ``margin`` at the present
@@ -1402,38 +1471,18 @@ def body_own_rows(phase) -> dict[str, int]:
     listed with any count.  A Z-matrix body is listed for the same reason,
     since a freed internal moves most of its pairs (WP-1814).  A body with
     neither keeps its template distances and is left out.  So is one whose
-    declared bonds decide every pair that moves (:func:`unchecked_body_pairs`
-    finds none), since both checks then search it (WP-1816).  Empty when the
-    phase has no anti-bump row.
+    declared bonds and listed species leave no moving pair open
+    (:func:`unchecked_body_pairs`), since both checks then search it
+    (WP-1816).  Empty when the phase has no anti-bump row.
     Keys come in ``Phase.rigid_bodies`` order.
     """
-    from ..crystallography.structure_factor import compile_phase_sites
-
     listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
-    bodies = [b for b in getattr(phase, "rigid_bodies", []) if b.torsions or b.zmatrix]
     if not listed:
         return {}
-    bodies = [b for b in bodies
-              if b.bonds is None or any(unchecked_body_pairs(phase, b))]
-    if not bodies:
-        return {}
-    index = {a.label: k for k, a in enumerate(phase.atoms)}
-    sites = compile_phase_sites(phase)
-    g = _metric_g(phase.cell.lengths_angles())
-    molecule = body_molecules(phase)
-    out: dict[str, int] = {}
-    for body in bodies:
-        members = {index[label] for label in body.atoms if label in index}
-        count = 0
-        for r in listed:
-            if r.atom_i not in members or r.atom_j not in members:
-                continue
-            x_i, x_j = _atom_xyz(phase, r.atom_i), _atom_xyz(phase, r.atom_j)
-            rot, tr, n = _resolve_image(sites, r.atom_j, x_i, x_j,
-                                        r.op_index, r.translation, g)
-            count += _in_molecule(rot @ x_j + tr + n, molecule[r.atom_j], g)
-        out[body.name] = count
-    return out
+    return {body.name: len(_rows_inside(phase, body, listed))
+            for body in getattr(phase, "rigid_bodies", [])
+            if (body.torsions or body.zmatrix)
+            and (body.bonds is None or unchecked_body_pairs(phase, body))}
 
 
 #: two contacts of one atom pair are one contact when their distances agree to

@@ -16,7 +16,7 @@ The schema is ``schemas.structure.RigidBody`` and the refinement map is
 * :func:`body_fractional` — where a body puts its atoms, without a table;
 * :func:`bonds_apart` — how many declared bonds separate two of its atoms.
 
-All four use the one map the table uses, x_i = o + M⁻¹·R·T_i, with M the
+All but the last use the one map the table uses, x_i = o + M⁻¹·R·T_i, with M the
 closed-form frame of ``params.derived``.
 
 **A body on a special position** (WP-1807) lists one atom per image under its
@@ -220,7 +220,9 @@ def zmatrix_body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
     ``bonds`` declares the body's bonds (``RigidBody.bonds``, WP-1816), as in
     :func:`body_from_atoms`.  ``tree`` is not read as bonds: it is the order of
     construction, and it leaves out one bond of each ring.  Where every tree
-    entry is a bond, pass ``bonds=[*tree, *ring_closures]``.
+    entry is a bond, pass ``bonds=[*tree, *ring_closures]``: without the
+    closures a ring's two closing atoms count as far apart, and an anti-bump
+    list then puts a minimum distance on their bond.
     """
     by_label = {a.label: a for a in phase.atoms}
     labels = list(dict.fromkeys(labels))
