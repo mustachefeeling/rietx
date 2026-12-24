@@ -426,16 +426,19 @@ def _site_representatives(phase: Phase, name: str, labels, species, body,
                     f"on a special position of {phase.space_group!r} (site "
                     f"symmetry of order {len(orbit.stabilizer_ops)}), and its "
                     f"point {labels[k]!r} maps under {ops[int(g)].triplet()} "
-                    f"{float(d.min()):.3g} Å from the nearest {species[k]!r} point "
+                    f"{min(float(d[j]) for j in range(len(d)) if species[j] == species[k]):.3g}"
+                    f" Å from the nearest {species[k]!r} point "
                     "of the template; a body on a site must map onto itself under "
-                    "the site's symmetry — orient it so that it does, or list it "
+                    "the site's symmetry — orient it so that it does, put its "
+                    "origin on a site whose symmetry it has, state the structure in "
+                    "a subgroup where this site is less special, or list it "
                     "as atoms and declare the body over one atom per image "
                     "(body_from_atoms(..., origin=...))")
             first[k] = min(first[k], int(same[0]))
     return [k for k in range(len(labels)) if first[k] == k]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class SiteAlignment:
     """One way a body can sit on a site, from :func:`site_alignments`.
 
@@ -443,8 +446,10 @@ class SiteAlignment:
     :func:`add_body` takes it.  ``turn_axes`` rows are the unit Cartesian
     directions the body may still turn about there, and ``origin_basis`` rows
     the fractional directions its origin may move along, as
-    ``wyckoff.SiteConstraints.coord_basis`` states them: the rotation and
-    origin DOFs a refinement gives a body on that site.
+    ``wyckoff.SiteConstraints.coord_basis`` states them.  They are read from
+    the whole body.  The parameter table reads its rotation DOFs from the atoms
+    a body lists, one per image, and where those lie on one line and the body
+    does not it refuses the body or leaves out a turn.
     """
 
     orientation: tuple[float, float, float, float]
@@ -457,18 +462,23 @@ def site_alignments(phase: Phase, name: str, labels: Sequence[str],
                     orientation=(1.0, 0.0, 0.0, 0.0)) -> list[SiteAlignment]:
     """Every discrete way a body fits the site at ``origin``, each once (WP-2342).
 
-    The arguments are :func:`add_body`'s, and every ``orientation`` returned is
-    one it accepts for them.  ``template`` is given about its centroid.  A
-    template ``orientation`` does not align with the site is refused
-    ``RIGID_BODY_NOT_INVARIANT``, whatever occupancy it would take.
+    The arguments are :func:`add_body`'s, and it accepts every ``orientation``
+    returned, unless the site makes all the atoms images of one (N₂ on a
+    centre), which leaves a body of one atom.  ``template`` is given about its
+    centroid.  A template ``orientation`` does not align with the site is
+    refused ``RIGID_BODY_NOT_INVARIANT``, whatever occupancy it would take.
 
-    With G_o the origin's site group, R fits when R⁻¹·G_o·R lies in the body's
-    own symmetry group B.  Two fits are one alignment when a turn the site
+    With G_o the origin's site-symmetry group (International Tables for
+    Crystallography Vol. A, Hahn ed., 2005, sect. 8.3.2), R fits when
+    R⁻¹·G_o·R lies in the body's own symmetry group B: the condition a molecule
+    on a Wyckoff position meets in crystal structure prediction (Fredericks et
+    al., 2021, *Comput. Phys. Commun.* **261**, 107810).  Two fits are one alignment when a turn the site
     allows (``turn_axes``) joins them, or when a proper operation of B does,
     since the atoms are then the same.  So a sulfate on a 3-fold has two (its
     apex up or down the axis) and one on a 2-fold has one.  A continuous family
     is returned once, at an arbitrary point of its free turn, and never sampled.
-    The given orientation stands for its own alignment, and is first.
+    The given orientation stands for its own alignment, and is first; the order
+    of the others carries no meaning.
 
     The alignments are found from B's elements and not by acting on the given
     orientation with the normaliser of G_o, which reaches only one class of
@@ -490,11 +500,21 @@ def site_alignments(phase: Phase, name: str, labels: Sequence[str],
             f"site_alignments {name!r}: {len(labels)} labels, {len(species)} species "
             f"and a template of shape {pts.shape} do not agree")
     off = float(np.linalg.norm(pts.mean(axis=0)))
-    if off > RIGID_BODY_INVARIANCE_TOL:
+    if not off <= RIGID_BODY_INVARIANCE_TOL:  # a NaN too
         raise ValueError(
             f"site_alignments {name!r}: the template's centroid is {off:.3g} Å from "
             "its zero point; give it about its centroid (xyz - xyz.mean(axis=0))")
     pts = pts - _site_fixed_part(phase, origin, pts.mean(axis=0))
+    # points nearer than twice the bound could both be another's image, and
+    # which atom goes where would have no answer
+    other = np.array([[a != b for b in species] for a in species])
+    gap = np.linalg.norm(pts[:, None] - pts[None], axis=2)
+    gap[other | np.eye(len(pts), dtype=bool)] = np.inf
+    i, j = divmod(int(np.argmin(gap)), len(pts))
+    if gap[i, j] <= 2.0 * RIGID_BODY_INVARIANCE_TOL:
+        raise ValueError(
+            f"site_alignments {name!r}: points {labels[i]!r} and {labels[j]!r} are both "
+            f"{species[i]!r} and {float(gap[i, j]):.3g} Å apart; list each atom once")
     cell = phase.cell.lengths_angles()
     m, minv = _frames(cell)
     sg = resolve_group(phase.space_group, phase.symmetry_operations)
@@ -534,9 +554,9 @@ def site_alignments(phase: Phase, name: str, labels: Sequence[str],
     if turns is None:  # site symmetry 1 or -1: every orientation is one family
         found = [r0]
     elif rotation_axes(pts).shape[1] == 2:
-        found = _linear_alignments(pts, species, rots, ops, r0, fits)
+        found = _linear_alignments(pts, other, rots, ops, r0, fits)
     else:
-        found = _solid_alignments(pts, species, rots, ops, r0, fits)
+        found = _solid_alignments(pts, other, rots, ops, r0, fits)
     out = []
     for r in found:
         q = given if r is r0 else quaternion(r)
@@ -578,27 +598,34 @@ def _axis_frame(p: np.ndarray, q: np.ndarray | None = None) -> np.ndarray:
     return np.stack([e1, np.cross(e3, e1), e3], axis=1)
 
 
-def _point_map(moved: np.ndarray, pts: np.ndarray, species) -> tuple[int, ...] | None:
-    """The nearest same-species point of ``pts`` to each of ``moved``, or
-    ``None`` when two of them share one."""
+def _point_map(moved: np.ndarray, pts: np.ndarray, other: np.ndarray
+               ) -> tuple[int, ...] | None:
+    """The nearest point of ``pts`` to each of ``moved``, or ``None`` when two
+    of them share one.  ``other[i, j]`` marks a pair of different species."""
     d = np.linalg.norm(moved[:, None] - pts[None], axis=2)
-    d[np.array([[a != b for b in species] for a in species])] = np.inf
+    d[other] = np.inf
     to = tuple(int(j) for j in np.argmin(d, axis=1))
     return to if len(set(to)) == len(to) else None
 
 
-def _body_operations(pts: np.ndarray, species) -> dict[tuple[tuple[int, ...], int], np.ndarray]:
+def _body_operations(pts: np.ndarray, other: np.ndarray
+                     ) -> dict[tuple[tuple[int, ...], int], np.ndarray]:
     """B, the point operations that map a non-linear body onto itself, by
     (point map, determinant), which names an operation of such a body uniquely.
 
     Two points that span a plane with the centroid fix an operation up to a
     reflection, so B is read from every pair they could map to.  Each is
-    refitted over all points, and belongs to B when its root-mean-square miss
-    is within ``RIGID_BODY_INVARIANCE_TOL``: any operation that holds every
-    point to that bound passes, since the fit minimises the mean square.
+    refitted over all points (Kabsch 1976, *Acta Cryst.* A32, 922), and belongs
+    to B when its root-mean-square miss is within ``RIGID_BODY_INVARIANCE_TOL``:
+    any operation that holds every point to that bound passes, since the fit
+    minimises the mean square.  B is then closed under products, which a
+    template near the bound could otherwise leave one short.
     """
     from ..schemas.structure import RIGID_BODY_INVARIANCE_TOL as tol
     from .fragments import proper_rotation
+
+    def fitted(to, det) -> np.ndarray:
+        return det * proper_rotation(pts, det * pts[list(to)])
 
     radius = np.linalg.norm(pts, axis=1)
     i = int(np.argmax(radius))
@@ -606,10 +633,9 @@ def _body_operations(pts: np.ndarray, species) -> dict[tuple[tuple[int, ...], in
     here = _axis_frame(pts[i], pts[j])
     apart = np.linalg.norm(pts[i] - pts[j])
     out: dict[tuple[tuple[int, ...], int], np.ndarray] = {}
-    first = [k for k in range(len(pts)) if species[k] == species[i]
-             and abs(radius[k] - radius[i]) <= tol]
-    second = [k for k in range(len(pts)) if species[k] == species[j]
-              and abs(radius[k] - radius[j]) <= tol]
+    # a point and its image agree to ``tol`` in radius, so two pairs to twice it
+    first = np.flatnonzero(~other[i] & (np.abs(radius - radius[i]) <= tol))
+    second = np.flatnonzero(~other[j] & (np.abs(radius - radius[j]) <= tol))
     for a in first:
         for b in second:
             if (a == b or abs(np.linalg.norm(pts[a] - pts[b]) - apart) > 2.0 * tol
@@ -618,42 +644,55 @@ def _body_operations(pts: np.ndarray, species) -> dict[tuple[tuple[int, ...], in
             there = _axis_frame(pts[a], pts[b])
             for det in (1, -1):
                 w = there @ np.diag([1.0, 1.0, float(det)]) @ here.T
-                to = _point_map(pts @ w.T, pts, species)
+                to = _point_map(pts @ w.T, pts, other)
                 if to is None or (to, det) in out:
                     continue
-                w = det * proper_rotation(pts, det * pts[list(to)])
+                w = fitted(to, det)
                 miss = pts @ w.T - pts[list(to)]
                 if np.sqrt((miss * miss).sum(axis=1).mean()) <= tol:
                     out[to, det] = w
+    read, every = list(out), list(out)
+    for to, det in every:  # grows as products are found
+        for to2, det2 in read:
+            key = tuple(to[k] for k in to2), det * det2
+            if key not in out:
+                out[key] = fitted(*key)
+                every.append(key)
     return out
 
 
-def _settle(r: np.ndarray, pts: np.ndarray, species, ops):
+def _settle(r: np.ndarray, pts: np.ndarray, other: np.ndarray, ops
+            ) -> tuple[np.ndarray, list[tuple[int, ...]]] | None:
     """``r`` moved onto the nearest orientation the site keeps, and the point
-    map of each operation there; ``None`` when an operation has no point map.
+    map of each operation **there**; ``None`` when an operation has none.
 
     Each step fits the template to the site average of its own images, which
     the site keeps exactly.  A template typed to three decimals has axes good
     to its rounding only, and this spreads that rounding over every point.
+    The maps are read again at every step: a start built from two axes at the
+    wrong angle to each other can begin where an image is as near to one atom
+    as to the next, and end where the answer is neither tie.
     """
     from .fragments import proper_rotation
 
-    maps = [_point_map(pts @ (w @ r).T, pts @ r.T, species) for w in ops]
-    if any(p is None for p in maps):
-        return None
-    for _ in range(10):  # quadratic: two or three steps reach rounding
+    # from a true start the error squares at each step and rounding is two or
+    # three away; the cap only ends a start that has nowhere to go
+    for _ in range(50):
         at = pts @ r.T
+        maps = [_point_map(at @ w.T, at, other) for w in ops]
+        if any(p is None for p in maps):
+            return None
         mean = sum(at[list(p)] @ np.linalg.inv(w).T
                    for w, p in zip(ops, maps, strict=True)) / len(ops)
         new = proper_rotation(pts, mean)
-        done = float(np.abs(new - r).max()) <= 1e-15
+        step = float(np.abs(new - r).max())
         r = new
-        if done:
+        if step <= 1e-14:
             break
     return r, maps
 
 
-def _solid_alignments(pts, species, rots, ops, r0, fits) -> list[np.ndarray]:
+def _solid_alignments(pts, other, rots, ops, r0, fits) -> list[np.ndarray]:
     """:func:`site_alignments` for a body that is not linear.
 
     One axis n₁ of the site fixes a fit up to its free turn, and a second,
@@ -667,13 +706,20 @@ def _solid_alignments(pts, species, rots, ops, r0, fits) -> list[np.ndarray]:
     """
     from .wyckoff import axial_basis
 
-    group = _body_operations(pts, species)
+    group = _body_operations(pts, other)
+    proper = [(np.array(to), w) for (to, det), w in group.items() if det == 1]
     kinds = [_proper_axis(w) for w in ops]
     turning = sorted((k for k, (_, _, n) in enumerate(kinds) if n is not None),
                      key=lambda k: -kinds[k][1])
     use = [turning[0]]
     use += [k for k in turning if not len(axial_basis([rots[use[0]], rots[k]]))][:1]
     axes = [kinds[k][2] for k in use]
+
+    def joined(maps, ways, maps2, ways2) -> bool:
+        return any(all(np.array_equal(to[list(p)], np.array(p2)[to])
+                       for p, p2 in zip(maps, maps2, strict=True))
+                   and all((w @ u) @ u2 > 0.0 for u, u2 in zip(ways, ways2, strict=True))
+                   for to, w in proper)
 
     def directions(k):
         det, trace, _ = kinds[k]
@@ -683,35 +729,44 @@ def _solid_alignments(pts, species, rots, ops, r0, fits) -> list[np.ndarray]:
                 continue
             _, t, u = _proper_axis(w)
             if u is not None and t == trace:
-                yield from (u, -u)
+                yield from ((to, u), (to, -u))
 
+    # n₁ onto one direction of each class: R·b⁻¹ is R's alignment, so the
+    # others give nothing new
+    first: list[tuple[tuple[int, ...], np.ndarray]] = []
+    for to, u in directions(use[0]):
+        if not any(joined([to], [u], [to2], [u2]) for to2, u2 in first):
+            first.append((to, u))
     if len(axes) == 1:
-        seeds = [_axis_frame(axes[0]) @ _axis_frame(u).T for u in directions(use[0])]
+        seeds = [_axis_frame(axes[0]) @ _axis_frame(u).T for _, u in first]
     else:
         there = _axis_frame(*axes)
-        seeds = [there @ _axis_frame(u, v).T for u in directions(use[0])
-                 for v in directions(use[1]) if np.cross(u, v).any()]
-    proper = [(np.array(to), w) for (to, det), w in group.items() if det == 1]
-    found: list[tuple[np.ndarray, list, list]] = []
-    for r in [r0, *seeds]:
-        settled = _settle(r, pts, species, ops)
-        if settled is None:
+        second = [v for _, v in directions(use[1])]
+        seeds = [there @ _axis_frame(u, v).T for _, u in first
+                 for v in second if np.cross(u, v).any()]
+    at = pts @ r0.T
+    found = [(r0, [_point_map(at @ w.T, at, other) for w in ops], [r0.T @ n for n in axes])]
+    for seed in seeds:
+        settled = _settle(seed, pts, other, ops)
+        if settled is None or any((p, det) not in group for p, (det, _, _)
+                                  in zip(settled[1], kinds, strict=True)):
             continue
-        maps = settled[1]
-        if r is not r0:
-            r = settled[0]
+        r, maps = settled
         ways = [r.T @ n for n in axes]
-        if any(all(np.array_equal(to[list(p)], np.array(p2)[to])
-                   for p, p2 in zip(maps, maps2, strict=True))
-               and all((w @ u) @ u2 > 0.0 for u, u2 in zip(ways, ways2, strict=True))
-               for _, maps2, ways2 in found for to, w in proper):
+        if any(joined(maps, ways, maps2, ways2) for _, maps2, ways2 in found):
             continue
-        if fits(r):
-            found.append((r, maps, ways))
+        # a template near the bound meets it in some of the equivalent poses
+        # R·b⁻¹ and not in others, so each is asked before the fit is given up
+        for again in (r, *(r @ w.T for _, w in proper)):
+            settled = _settle(again, pts, other, ops)
+            if settled is not None and fits(settled[0]):
+                r, maps = settled
+                found.append((r, maps, [r.T @ n for n in axes]))
+                break
     return [r for r, _, _ in found]
 
 
-def _linear_alignments(pts, species, rots, ops, r0, fits) -> list[np.ndarray]:
+def _linear_alignments(pts, other, rots, ops, r0, fits) -> list[np.ndarray]:
     """:func:`site_alignments` for a linear body, whose line is all it has.
 
     Every site operation keeps the line or reverses it, so the line lies along
@@ -724,7 +779,7 @@ def _linear_alignments(pts, species, rots, ops, r0, fits) -> list[np.ndarray]:
 
     across = rotation_axes(pts)
     line = np.cross(across[:, 0], across[:, 1])
-    back = _point_map(-pts, pts, species)
+    back = _point_map(-pts, pts, other)
     miss = None if back is None else pts + pts[list(back)]
     same_reversed = (miss is not None and np.sqrt((miss * miss).sum(axis=1).mean())
                      <= RIGID_BODY_INVARIANCE_TOL)
@@ -745,12 +800,14 @@ def _linear_alignments(pts, species, rots, ops, r0, fits) -> list[np.ndarray]:
     own = int(np.argmax(near))
     found = [r0]
     for k, (n, both) in enumerate(ways):
-        for v in (n, -n) if both else (n,):
+        for v in (n, -n):
             if k == own and (not both or float(u @ v) > 0.0):
                 continue
             r = _axis_frame(v) @ _axis_frame(line).T
             if fits(r):
                 found.append(r)
+                if not both:  # the other way up is the same alignment
+                    break
     return found
 
 
