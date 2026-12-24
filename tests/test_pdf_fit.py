@@ -13,7 +13,7 @@ from rietx.model.pdf_transform import transform_sq
 from rietx.pdf_fit import _nyquist_points
 from rietx.schemas.common import Parameter
 from rietx.schemas.pdf import GaussianEnvelope, PDFData, PDFInstrument, PDFTerms, SQData
-from rietx.schemas.structure import BondRestraint, Structure
+from rietx.schemas.structure import AnisoU, BondRestraint, Structure
 from tests.test_pdf_model import CRYSTALS, _phase
 from tests.test_pdf_qspace import _model
 
@@ -694,3 +694,144 @@ def test_a_narrow_pair_that_is_held_is_no_edge():
     result = rx.refine_pdf(*_start(phase), data, extension=20.0,
                            stages=[["instrument.*", "phases.0.cell.a"]])
     assert result.statistics.rw < 1e-6 and result.diagnostics == []
+
+
+#: Å², the tensor of an atom that is narrow along one direction off every axis
+TILTED = (.0045, .0052, .0034, .0021, -.0016, .0012)
+
+
+def _tilted(u, b):
+    return _phase("P 1", (4.1, 5.3, 6.2, 81, 97, 104), [
+        ("Ti", (.11, .23, .37), 1, b, None),
+        ("O", (.55, .62, .71), 1, .5, AnisoU.from_values(u))], pdf=PDFTerms())
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_the_rows_that_hold_the_widths_hold_every_pair(tensor):
+    """Rows left out are ones another row reaches first, whatever way the fit goes."""
+    phase = _tilted(TILTED, .5)
+    if not tensor:
+        phase.atoms[1].aniso = None
+    phase.pdf.delta2 = P(value=1.0)
+    owner = rx.PDFRefinement(*_start(phase, flagged=False), extension=4.0)
+    data = PDFData(r=R.tolist(), g=np.zeros(len(R)).tolist(), record=dict(RECORD))
+    table = pdf_fit.PDFParameterTable(owner.structure, owner.instrument)
+    table.set_vary(["phases.0.atoms.*.biso", "phases.0.atoms.*.adp.*", "phases.0.pdf.delta2"], True)
+    fit = pdf_fit._Fit(owner, owner.structure, owner.instrument, data, None, table, 400, 10)
+    at, rng = table.x0(), np.random.default_rng(3)
+    rows, model = fit.widths(at), fit.model
+
+    def variances(theta):
+        values = table.decode(theta)
+        return model.variances(values, *model.distances_and_spreads(values))
+    here, met = variances(at), 0
+    assert len(rows.T) < len(here) or tensor
+    for _ in range(200):
+        way = rng.normal(size=len(at)) * np.maximum(np.abs(at), 1e-3)
+        slope = (variances(at + 1e-5 * way) - variances(at - 1e-5 * way)) / 2e-5
+        if (rows.T @ way).min() >= 0:
+            assert slope.min() > -1e-9
+            continue
+        # as far as the rows let it go, and there along the tangents
+        far = min(-(v / w) for v, w in zip(rows.T @ at + rows.c, rows.T @ way, strict=True) if w < 0)
+        least = 2 * (model.q_step.finest if model.q_step else pdf_fit.NARROWEST)**2
+        assert (here + far * slope).min() == pytest.approx(least, rel=1e-3)
+        met += 1
+    assert met > 100
+
+
+def test_a_narrow_tensor_ends_a_fit_with_a_result():
+    """Its narrowest pair is in a direction, neither the nearest nor the furthest."""
+    r = np.arange(150, 601, 2) * .01
+    q = np.linalg.qr(np.random.default_rng(1).normal(size=(3, 3)))[0]
+    u = q @ np.diag([.0008, .006, .009]) @ q.T
+    true = _tilted((u[0, 0], u[1, 1], u[2, 2], u[0, 1], u[0, 2], u[1, 2]), .2)
+    model, values = _model(true, "xray", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    for held in (.3, .8):
+        result = rx.refine_pdf(
+            *_start(_tilted((.007, .007, .007, .001, 0, 0), held), flagged=False), data, extension=4.0,
+            stages=[["instrument.scale", "phases.0.atoms.1.adp.*"]])
+        assert result.status == "converged" and np.isfinite(result.statistics.rw)
+
+
+def test_a_step_with_no_curve_either_way_is_a_column_of_nothing(monkeypatch):
+    phase, data = _true()
+    owner = rx.PDFRefinement(*_start(phase), extension=20.0)
+    table = pdf_fit.PDFParameterTable(owner.structure, owner.instrument)
+    fit = pdf_fit._Fit(owner, owner.structure, owner.instrument, data, None, table, 400, 10)
+    at, curve = table.x0(), fit.residual
+    column = 1
+
+    def none_beside(theta, model=None, weight=None):
+        out = curve(theta, model, weight)
+        return out if theta[column] == at[column] else out * np.nan
+    monkeypatch.setattr(fit, "residual", none_beside)
+    slopes = fit.jacobian(at)
+    assert np.isfinite(slopes).all() and not slopes[:, column].any() and slopes[:, 0].any()
+
+
+@pytest.mark.parametrize("qbroad", [.08, .15])
+def test_a_qbroad_that_leaves_does_not_hold_a_b_back(qbroad):
+    """The largest B was worked out at the qbroad the fit started from."""
+    r = np.arange(1., 4.001, .02)
+
+    def phase(b):
+        return _phase("P 1", (4.2, 4.6, 5.1, 90, 90, 90), [
+            ("Zn", (0, 0, 0), 1, .6, None), ("O", (.5, .42, .12), 1, b, None)])
+    record = {"qmin": None}
+    model, values = _model(phase(7.), "neutron", r=r, record=record)
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=record)
+    structure, instrument = _start(phase(2.), kind="neutron", flagged=False)
+    instrument.qbroad_form = "multiplicative"
+    instrument.qbroad.value = qbroad
+    instrument.envelope.qdamp.value = values["instrument.envelope.qdamp"]
+    result = rx.refine_pdf(structure, instrument, data, stages=[
+        ["instrument.scale", "instrument.qbroad", "phases.0.atoms.*.biso"]])
+    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(7, abs=1e-3)
+    assert "BOUND_HIT" not in {d.code for d in result.diagnostics
+                               if "phases.0.atoms.1.biso" in d.where}
+
+
+@pytest.mark.parametrize("qbroad, sratio", [(0., 1.), (.03, 1.), (0., 1.4), (.03, 1.4)])
+def test_the_largest_u_is_the_one_the_pairs_of_can_be_listed(qbroad, sratio):
+    phase = _isotropic(.5)
+    phase.pdf = PDFTerms(rcut=3.0, sratio=P(value=sratio))
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    values = {**values, "instrument.qbroad": qbroad}
+    largest = 8 * np.pi**2 * model.largest_u(values)
+    at = {**values, "phases.0.atoms.0.biso": largest * (1 - 1e-9)}
+    assert model.radius(at) == pytest.approx(model.end + model.longest)
+    with pytest.raises(ValueError, match="larger extension"):
+        model.radius({**at, "phases.0.atoms.0.biso": largest * 1.001})
+
+
+def test_only_a_step_that_gains_something_is_stopped_at_the_edge():
+    """σ = 0.012 Å is drawn, and a fit that starts at it is at its minimum."""
+    def crystal(sigma):
+        return _isotropic(8 * np.pi**2 * sigma**2 / 2)
+    model, values = _model(crystal(.012), "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    for start, stopped in ((.012, False), (.05, True)):
+        structure, instrument = _start(crystal(start), flagged=False)
+        instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .05
+        result = rx.refine_pdf(structure, instrument, data, extension=20.0,
+                               stages=[["phases.0.atoms.*.biso"]])
+        said = [d.message for d in result.diagnostics if d.code == "PDF_WIDTH_NONPOSITIVE"]
+        assert bool(said) == stopped
+
+
+def test_pairs_too_many_for_the_memory_end_the_listing_and_not_the_fit(monkeypatch):
+    phase, data = _true()
+    listed, times = pdf_fit._Fit.compile, []
+
+    def compile_(self, *args, **kwargs):
+        times.append(1)
+        if len(times) > 1:
+            raise MemoryError
+        return listed(self, *args, **kwargs)
+    monkeypatch.setattr(pdf_fit._Fit, "compile", compile_)
+    result = rx.refine_pdf(*_start(phase, atoms__1__biso=.3), data, extension=20.0,
+                           stages=[["instrument.*", "phases.0.atoms.*.biso"]])
+    said, = (d for d in result.diagnostics if d.code == "PDF_PAIRS_UNSETTLED")
+    assert "too many for the memory" in said.message

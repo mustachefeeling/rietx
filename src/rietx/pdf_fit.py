@@ -357,6 +357,8 @@ class _Fit:
                 out[:, c] = (self.residual(moved, model, weight) - base) / step
                 if np.isfinite(out[:, c]).all():
                     break
+            else:       # no curve either way: this step leaves the row where it is
+                out[:, c] = 0.0
         return out
 
     def slopes(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
@@ -380,12 +382,26 @@ class _Fit:
                 out[:, c] = slope if np.linalg.norm(slope) > np.linalg.norm(bend) else 0.0
         return out
 
+    @property
+    def rounding(self) -> float:
+        """The misfit a noiseless curve ends at, where a relative test never settles."""
+        return np.finfo(float).eps * _cost(self.weight * self.model.y_obs)
+
     def limits(self) -> tuple[np.ndarray, np.ndarray]:
         """The table's bounds, with each free B ending where the model lists no
-        pair of a broader one."""
+        pair of a broader one.
+
+        Qbroad and sratio lower that end.  Where one is free it counts as
+        absent, for its start says nothing of where it goes, and a pair of the
+        two that is too broad is refused when the pairs are listed again.
+        """
         lo, hi = (np.array(b, dtype=np.float64) for b in self.table.bounds())
         theta = self.table.x0()
-        largest = 8 * math.pi**2 * self.model.largest_u(self.table.decode(theta)) * (1 - 1e-9)
+        values = self.table.decode(theta)
+        for path, absent in (("instrument.qbroad", 0.0), ("phases.0.pdf.sratio", 1.0)):
+            if path in self.table.free_paths:
+                values = {**values, path: absent}
+        largest = 8 * math.pi**2 * self.model.largest_u(values) * (1 - 1e-9)
         for c, path in enumerate(self.table.free_paths):
             if path.endswith(".biso"):
                 hi[c] = min(hi[c], max(largest, theta[c]))
@@ -417,14 +433,20 @@ class _Fit:
             (model._areas(values) != 0) | np.array(fills)[i] | np.array(fills)[j]))
         if not len(some):
             return None
-        # of the pairs of two atoms, the nearest, the furthest and the narrowest: what takes
-        # width off one is even in between, and the narrowest is asked anew at each listing
+        # Between two isotropic atoms the nearest pair, the furthest and the narrowest are
+        # enough: one B sum serves them all, and δ₁ and δ₂ of one sign take off less with
+        # the distance. The narrowest is asked anew at each listing. A tensor is another
+        # width in each direction, so there every pair counts.
         kind = (i * len(fills) + j)[some]
         if model.rcut is not None:
             kind = 2 * kind + model.inside[some]
+        tensor = np.array([a.aniso is not None for a in self.structure.phases[0].atoms])
         d = model.distances_and_spreads(values)[0][some]
-        ends = [np.lexsort((by, kind)) for by in (d, -d, here[some])]
-        some = some[np.unique([at[np.unique(kind[at], return_index=True)[1]] for at in ends])]
+        keep = (tensor[i] | tensor[j])[some]
+        for by in (d, -d, here[some]):
+            order = np.lexsort((by, kind))
+            keep[order[np.unique(kind[order], return_index=True)[1]]] = True
+        some = some[keep]
         slope = np.zeros((len(some), len(theta)))
         for c, typical in enumerate(_fd_typicals(self.table)):
             if _WIDTH.search(free[c]):
@@ -449,12 +471,14 @@ class _Fit:
         data are weak, and may end where there is no crystal.
         """
         theta = self.table.x0()
-        jac = self.slopes(theta)[:, ~held]
+        jac, misfit = self.slopes(theta)[:, ~held], self.residual(theta)
         size = np.linalg.norm(jac, axis=0)
         size[size == 0] = 1.0
         step = np.zeros(len(theta))
-        step[~held] = lstsq(jac / size, -self.residual(theta),
-                             rcond=math.sqrt(PINV_RCOND))[0] / size
+        step[~held] = lstsq(jac / size, -misfit, rcond=math.sqrt(PINV_RCOND))[0] / size
+        gained = _cost(misfit) - _cost(misfit + jac @ step[~held])
+        if gained <= FTOL * _cost(misfit) + self.rounding:
+            return None         # there is nothing to gain that way
         lo, hi = self.table.bounds()
         step[[_WIDTH.search(path) is None for path in self.table.free_paths]] = 0.0
         found = self.model.too_narrow(self.table.decode(np.clip(theta + step, lo, hi)),
@@ -489,18 +513,16 @@ class _Fit:
             grid = self.model.q_step
             try:
                 self.model = self.compile(self.table.decode(self.table.x0()))
-            except ValueError as exc:
-                refused = str(exc)
+            except (ValueError, MemoryError) as exc:
+                refused = str(exc) or "there are too many for the memory"
                 break
             after = _cost(self.residual(self.table.x0()))
-            # a noiseless curve ends at rounding, where a relative test never settles
-            floor = np.finfo(float).eps * _cost(self.weight * self.model.y_obs)
             # a solve that met the edge of its grid of r stopped there, minimum or not
             finer = grid is not None and self.model.q_step.finest < grid.finest
             # and one that met the edge of what has a width went along its tangent
-            further = pressed and started - before > FTOL * started + floor
+            further = pressed and started - before > FTOL * started + self.rounding
             settled = (not finer and not further
-                       and abs(after - before) <= FTOL * before + floor)
+                       and abs(after - before) <= FTOL * before + self.rounding)
             if settled:
                 return
         why = (f"listing the pairs at the refined values was refused: {refused}" if refused else
@@ -663,13 +685,14 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     found = fit.asked + fit.found + _origin_diagnostics(table)
     own = {p for p, value, mine, given in zip(
         free, theta, fit.box[1], table.bounds()[1], strict=True) if value >= mine < given}
+    listed = all(d.code != "PDF_PAIRS_UNSETTLED" for d in fit.found)
     for d in _guard_diagnostics(guards):
         if d.code == "BISO_UNUSUALLY_LARGE":
             d = d.model_copy(update={"suggestion": None})
         elif d.code == "BOUND_HIT" and own & set(d.where):
             d = d.model_copy(update={"suggestion": None, "message": d.message + (
                 " That is the largest whose pairs are all listed, and a larger extension "
-                "raises it. An atom that these data do not show ends there too.")})
+                "raises it. An atom that these data do not show ends there too.") * listed})
         found.append(d)
     if esds.why is not None:
         found.append(Diagnostic(
