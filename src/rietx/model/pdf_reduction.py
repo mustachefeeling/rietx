@@ -251,7 +251,7 @@ def _refuse_missing(model: ReductionModel, axis: str) -> None:
 # -- the counts ----------------------------------------------------------------
 
 def _columns(data, name: str):
-    """``(axis, x, counts, esds or None, which points count)``.
+    """``(axis, x, counts, esds or None, which points count, which have no usable esd)``.
 
     A point is left out where a fit of the pattern would leave it out: in one of
     its excluded regions, or with an esd of 0 or less unless
@@ -273,10 +273,11 @@ def _columns(data, name: str):
     good = _outside(x, regions)
     s = None if data.sigma is None else np.asarray(data.sigma, dtype=np.float64)
     if s is None or not (s > 0).any():
-        return axis, x, y, None, good
+        return axis, x, y, None, good, np.zeros(len(x), dtype=bool)
     if isinstance(data, PatternData) and data.nonpositive_sigma == "poisson":
         s = data.sig()
-    return axis, x, y, s, good & np.isfinite(s) & (s > 0)
+    dark = ~(np.isfinite(s) & (s > 0))
+    return axis, x, y, s, good & ~dark, dark
 
 
 def _outside(x: np.ndarray, regions) -> np.ndarray:
@@ -311,7 +312,7 @@ class _Counts:
     """The points of one set of counts that a reduction uses, sample and blanks alike."""
 
     def __init__(self, sample, model: ReductionModel, given: dict):
-        self.axis, x, y, s, good = _columns(sample, "sample")
+        self.axis, x, y, s, good, dark = _columns(sample, "sample")
         _refuse_missing(model, self.axis)
         if self.axis == "Q" and model.zero_shift.value != 0:
             raise ValueError(f"zero_shift={model.zero_shift.value:g} is in degrees of 2θ, and "
@@ -329,25 +330,27 @@ class _Counts:
         lo, hi = model.qmin.value, model.qmax.value
         used = self._between(q, lo, hi)
         inside = int(used.sum())
+        self.dark = {"the sample": int((used & dark).sum())}
         used &= good & _outside(x, model.excluded_regions)
         columns = {name: self._on(name, given[name], x, used)
                    for name, blank in model.blanks.items() if blank.on}
-        for *_, usable in columns.values():
+        for name, (*_, usable, dark) in columns.items():
+            self.dark[f"blanks[{name!r}]"] = int((used & dark).sum())
             used &= usable
         self.n_excluded = inside - int(used.sum())
         if used.sum() < 3:
             raise ValueError(f"qmin={lo:g}, qmax={hi:g} leave {int(used.sum())} points, with "
-                             f"{self.n_excluded} left out for an excluded region or an esd of 0 "
-                             "or less; a reduction needs 3 or more")
+                             f"{self.n_excluded} left out; a reduction needs 3 or more"
+                             + self._why())
         self.bridged = self._holes(x, q, used, model.gaps, lo, hi)
         self.q, self.width = q[used], np.gradient(q[used])
         self.y, self.var = y[used], None if s is None else s[used]**2
         self.sources = {"sample": _source(sample, s is not None)}
         self.sources |= {name: _source(given[name], _columns(given[name], name)[3] is not None)
                          for name in model.blanks}
-        self.blanks = {name: yb[used] for name, (yb, _, _) in columns.items()}
+        self.blanks = {name: yb[used] for name, (yb, *_) in columns.items()}
         self.blank_var = {name: None if sb is None else sb[used]**2
-                          for name, (_, sb, _) in columns.items()}
+                          for name, (_, sb, *_) in columns.items()}
         for name, counts in {"sample": self.y, **self.blanks}.items():
             if not np.isfinite(counts).all():
                 raise ValueError(f"{name} has counts that are not finite between qmin and qmax")
@@ -369,13 +372,13 @@ class _Counts:
         return (q >= lo * (1 - 1e-9)) & (q <= hi * (1 + 1e-9))
 
     def _holes(self, x, q, used, rule, lo, hi) -> list[tuple[float, float]]:
-        at = np.flatnonzero(used)
-        for name, asked, i, near in (("qmin", lo, at[0], np.diff(q[at[0]:at[0] + _NEARBY + 1])),
-                                     ("qmax", hi, at[-1],
-                                      np.diff(q[max(at[-1] - _NEARBY, 0):at[-1] + 1]))):
-            if len(near) and abs(q[i] - asked) >= MISSING_IN_A_ROW * _step(near) * (1 + 1e-9):
+        at, steps = np.flatnonzero(used), np.diff(q)
+        for name, asked, i in ("qmin", lo, at[0]), ("qmax", hi, at[-1]):
+            step = max(_step(steps[max(i - _NEARBY, 0):i]), _step(steps[i:i + _NEARBY]))
+            if abs(q[i] - asked) >= MISSING_IN_A_ROW * step * (1 + 1e-9):
                 raise ValueError(f"{name}={asked:g} Å⁻¹, and the counts there are missing or left "
-                                 f"out: the nearest point used is at {q[i]:.5g}. Set {name} there")
+                                 f"out: the nearest point used is at {q[i]:.5g}. Set {name} there"
+                                 + self._why())
         missing = _missing(x, used)
         found = [(float(q[at[i]]), float(q[at[i + 1]]), int(missing[i]))
                  for i in np.flatnonzero(missing)]
@@ -387,14 +390,21 @@ class _Counts:
                 f"{', …' * (len(long) > 3)}. "
                 "G(r) is a sum over Q, so a hole puts ripples in all of it. Narrow qmin and qmax "
                 "to leave it out, or set gaps='bridge' to join the points on either side by a "
-                "straight line")
+                "straight line" + self._why())
         return [(a, b) for a, b, _ in found]
 
+    def _why(self) -> str:
+        """What a refusal adds where points went for want of an esd."""
+        lost = " and ".join(f"{n} points of {name}" for name, n in self.dark.items() if n)
+        return lost and (f". {lost} were left out because their esd is 0, less or not a number. If "
+                         "they are good counts that came to 0, set nonpositive_sigma='poisson' "
+                         "on that pattern, or give them esds")
+
     def _on(self, name, data, x, used):
-        """``(counts, esds, usable)`` of one blank on every point of the sample.
+        """``(counts, esds, usable, dark)`` of one blank on every point of the sample.
 
         Only the points ``used`` have to be there, and hold for a use."""
-        axis, xb, yb, sb, good = _columns(data, f"blanks[{name!r}]")
+        axis, xb, yb, sb, good, dark = _columns(data, f"blanks[{name!r}]")
         if axis != self.axis:
             raise ValueError(f"the sample is against {self.axis} and blanks[{name!r}] against "
                              f"{axis}; reduce both from the same axis")
@@ -409,7 +419,7 @@ class _Counts:
                 f"{x[off][0]:.5g} and {int(off.sum()) - 1} more of {int(used.sum())}. A blank "
                 "drawn between its own points has esds that are too small, so integrate both on "
                 "one grid")
-        return yb[near], None if sb is None else sb[near], good[near]
+        return yb[near], None if sb is None else sb[near], good[near], dark[near]
 
     # -- one pass ------------------------------------------------------
     def reduce(self, model: ReductionModel) -> dict:

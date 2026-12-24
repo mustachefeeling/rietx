@@ -68,6 +68,7 @@ sq2 = rx.reduce_total_scattering(
 
 The sample and the blanks are `PatternData` against 2θ, or a `QCounts` where the integration program wrote Q.
 A point is left out where a fit of the pattern would leave it out: in the pattern's own `excluded_regions`, or with an esd of 0 or less.
+Where few counts were made, a good point can hold 0 counts with an esd of 0: set `nonpositive_sigma="poisson"` on that pattern, or a hole is refused that is none.
 A blank has to be on the sample's points.
 Nothing is resampled onto an even grid of Q, because a value drawn between two points has a noise that its neighbours share, and peaks lose height.
 

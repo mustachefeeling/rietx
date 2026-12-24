@@ -34,7 +34,6 @@ NumberOrigin = Literal["measured", "stated", "tuned", "refined", "default", "com
 GapRule = Literal["refuse", "bridge"]
 
 
-
 class _Closes(Base):
     """A schema that takes no assignment once it is part of a reduction that was made."""
 
@@ -270,7 +269,15 @@ class ReductionModel(_Part):
                              "is for X-rays. Leave polarization out")
         if self.outcome is not None:
             _close(self)
+        else:       # a part of a record, reused here, is a copy that can be edited
+            for name in ("polarization", "polynomial"):
+                self.__dict__[name] = _open(getattr(self, name))
+            self.__dict__["blanks"] = {name: _open(blank) for name, blank in self.blanks.items()}
         return self
+
+
+def _open(part: _Correction | None) -> _Correction | None:
+    return type(part).model_validate(part.model_dump()) if part is not None and part._made else part
 
 
 def _close(part: Base) -> None:

@@ -279,14 +279,22 @@ def _between(data: PDFData, rmin: float | None, rmax: float | None) -> PDFData:
     return data.model_copy(update=cut)
 
 
+def _polynomial_of(record) -> tuple | None:
+    """What fixes the polynomial a reduction took off, or ``None`` where there was none."""
+    made = record.reduction
+    if made is None or made.outcome is None or not made.polynomial.on:
+        return None
+    return (made.polynomial.r_poly.value, made.qmin.value, made.qmax.value, made.outcome.n_points)
+
+
 class _Transform:
     """The sum that made the data, and the esds that went into it."""
 
     def __init__(self, sq: SQData, data: PDFData):
         record = data.record
-        if record.reduction != sq.record.reduction:
-            raise ValueError("sq= and this G(r) do not record the same reduction, so the model "
-                             "could go through a polynomial the data did not, or miss one they "
+        if _polynomial_of(record) != _polynomial_of(sq.record):
+            raise ValueError("sq= and this G(r) do not record the same polynomial taken off, so "
+                             "the model would go through one the data did not, or miss one they "
                              "did. Pass the S(Q) that transform_sq was given")
         if record.rule is None or record.qmax is None:
             raise ValueError("sq= needs the G(r) that transform_sq made from it; this one does "
@@ -309,9 +317,13 @@ class _Transform:
         """L with Σ = L Lᵀ, the covariance of G at ``r``."""
         if self.polynomial is None:
             return _sines(r, self.q) * (self.weights * self.esd)
+        return self.through(r) * self.sq.sig_f()
+
+    def through(self, r: np.ndarray) -> np.ndarray:
+        """The transform after the polynomial, T·M, over every point that was reduced."""
         every = np.zeros((len(self.polynomial.q), len(r)))
         every[np.isin(self.polynomial.q, self.q)] = (_sines(r, self.q) * self.weights).T
-        return (self.polynomial.transposed(every) * self.sq.sig_f()[:, None]).T
+        return self.polynomial.transposed(every).T
 
 
 def _transform_of(sq: SQData, data: PDFData) -> _Transform:
@@ -667,9 +679,15 @@ def _independent(r: np.ndarray, spacing: float) -> float:
     return float(np.minimum(np.diff(r), spacing).sum() / spacing)
 
 
-def _even_noise(record, r: np.ndarray, q: np.ndarray | None) -> np.ndarray:
+def _even_noise(record, r: np.ndarray, q: np.ndarray | None, transform=None) -> np.ndarray:
     """L with L Lᵀ the correlation of G at ``r``, for noise as large at every Q
-    of F(Q), per unit of Q, and the window the data state.  ``q`` is the points of the S(Q), where they are known."""
+    of F(Q), per unit of Q, and the window the data state.  ``q`` is the points of the S(Q), where they are known.
+
+    Where ``transform`` knows a polynomial that was taken off, the noise lost what that took:
+    nearly all of it at short r, so there L Lᵀ is the covariance, 1 at the noisiest point."""
+    if transform is not None and transform.polynomial is not None:
+        out = transform.through(r) / np.sqrt(np.gradient(transform.polynomial.q))
+        return out / np.linalg.norm(out, axis=1).max()
     bare = record.model_copy(update={"window": "none"})
     (q, step), (_, weight) = (_q_points(of, 2 * r[-1], q) for of in (bare, record))
     out = _sines(r, q) * (weight / np.sqrt(step))
@@ -772,7 +790,7 @@ class _Esds:
         take = np.concatenate([at, np.arange(len(r), len(resid))])
         self.rw = float(np.linalg.norm(resid[at]) / np.linalg.norm(model.y_obs[at] * weight[at]))
         return self._carried(jac[take], resid[take], _even_noise(
-            fit.data.record, r[at], None if transform is None else transform.q))
+            fit.data.record, r[at], None if transform is None else transform.q, transform))
 
 
 def _guards(fit: _Fit, esds: _Esds) -> GuardReport:

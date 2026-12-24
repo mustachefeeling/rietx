@@ -16,7 +16,7 @@ import rietx as rx
 from rietx.crystallography.neutron import b_coh
 from rietx.crystallography.scattering import f0
 from rietx.model.pdf_reduction import PolynomialStep, polynomial_step
-from rietx.pdf_fit import _transform_of
+from rietx.pdf_fit import _even_noise, _transform_of
 from rietx.schemas.common import Diagnostic, Parameter
 from rietx.schemas.pattern import PatternData
 from rietx.schemas.pdf import GaussianEnvelope, PDFInstrument, QCounts, SQData
@@ -207,6 +207,31 @@ def test_the_esds_are_the_scatter_of_the_counts():
     assert in_q[0] > 3
 
 
+def test_the_esds_are_the_counts_and_the_scaled_blanks_together():
+    sample, blank = _counts()
+    sq = _reduce(counts=(sample, blank))
+    q = sq.q_values()
+    used = np.isin(_q(ANGLE), q)
+    var = sample[used] + .5**2 * np.maximum(blank[used], 1)
+    level = sq.record.reduction.outcome.level.value
+    np.testing.assert_allclose(
+        sq.sigma, level * np.sqrt(var) / (_polarized(q) * _averages("xray", q)[0]**2), rtol=1e-9)
+
+
+def test_even_noise_loses_what_the_polynomial_takes_from_it():
+    """Where the counts have no esds, the noise a fit assumes went through the step as well."""
+    sq, r = _reduce(), np.arange(1, 1000, 13) * .01
+    q = sq.q_values()
+    even = sq.model_copy(update={"sigma": (1 / (q * np.sqrt(np.gradient(q)))).tolist()})
+    data = rx.transform_sq(even, qmax=22.0, r=r)
+    transform = _transform_of(even, data)
+    ours, known = _even_noise(data.record, r, transform.q, transform), transform.factor(r)
+    known = known / np.linalg.norm(known, axis=1).max()
+    np.testing.assert_allclose(ours @ ours.T, known @ known.T, atol=1e-9)
+    size = np.linalg.norm(ours, axis=1)
+    assert size[r < 1].max() < .3 and size[r > 3].min() > .8
+
+
 # -- what a fit makes of it ----------------------------------------------------
 
 @pytest.mark.parametrize("kind", ["xray", "neutron"])
@@ -243,8 +268,12 @@ def test_a_fit_needs_the_s_of_q_the_polynomial_was_taken_off():
     with pytest.raises(ValueError, match="Pass that S.Q. as sq="):
         rx.refine_pdf(phase, ins, data, extension=20.0)
     bare = sq.model_copy(update={"record": sq.record.model_copy(update={"reduction": None})})
-    with pytest.raises(ValueError, match="do not record the same reduction"):
+    with pytest.raises(ValueError, match="do not record the same polynomial"):
         rx.refine_pdf(phase, ins, data, sq=bare, extension=20.0)
+    # the same numbers with another history are the same polynomial
+    other = _reduce("neutron", polynomial=PolynomialCorrection(
+        r_poly=ReductionNumber(value=R_POLY, origin="tuned")))
+    assert _transform_of(other, data).polynomial is not None
     fewer = sq.model_copy(update={"q": sq.q[:-5], "values": sq.values[:-5],
                                   "sigma": sq.sigma[:-5]})
     with pytest.raises(ValueError, match="cannot be worked out again"):
@@ -343,6 +372,15 @@ def test_each_correction_switches_off_and_says_how_large_it_was(path):
     made = part(on.record.reduction)
     assert made.effect == pytest.approx(moved, rel=1e-9) and made.size > 0
     assert (part(off.record.reduction).size, part(off.record.reduction).effect) == (None, None)
+
+
+def test_a_part_of_a_record_is_a_part_of_a_new_model():
+    made = _reduce().record.reduction
+    model = _reduction(polynomial=made.polynomial, blanks=made.blanks)
+    model.polynomial.r_poly = 1.5
+    model.blanks["can"].scale.value = .4
+    assert (made.polynomial.r_poly.value, made.blanks["can"].scale.value) == (R_POLY, .5)
+    assert model.polynomial.r_poly.origin == "stated" and model.polynomial.r_poly.unit == "A"
 
 
 def test_a_model_is_edited_until_it_is_used():
@@ -448,11 +486,11 @@ def _dead(where, how):
     if how == "region":
         marked.excluded_regions = [(ANGLE[300] - .01, ANGLE[309] + .01)]
     else:
-        marked.sigma[300:310] = [0.0] * 10
+        marked.sigma[300:310] = [0.0 if how == "esd of 0" else float("nan")] * 10
     return patterns
 
 
-@pytest.mark.parametrize("how", ["region", "esd of 0"])
+@pytest.mark.parametrize("how", ["region", "esd of 0", "esd not a number"])
 @pytest.mark.parametrize("where", [0, 1], ids=["sample", "blank"])
 def test_a_channel_a_fit_would_leave_out_is_left_out(where, how):
     sample, blank = _dead(where, how)
@@ -463,6 +501,27 @@ def test_a_channel_a_fit_would_leave_out_is_left_out(where, how):
     assert sq.record.reduction.outcome.n_excluded == 10 and sq.sigma is not None
     assert not np.isin(sq.q, _q(ANGLE[300:310])).any()
     assert _values(_refine("neutron", sq))["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=2e-3)
+
+
+def test_empty_channels_of_a_short_blank_can_be_kept():
+    """0 counts with an esd of 0 is a measurement of a blank counted for a moment."""
+    sample, blank = (_pattern(y) for y in _counts("neutron"))
+    blank.intensity[400:] = blank.sigma[400:] = [0.0] * (len(ANGLE) - 400)
+    with pytest.raises(ValueError, match=r"Set qmax there.*of blanks\['can'\] .*'poisson'"):
+        rx.reduce_total_scattering(sample, _reduction("neutron"), blanks={"can": blank})
+    blank.nonpositive_sigma = "poisson"
+    sq = rx.reduce_total_scattering(sample, _reduction("neutron"), blanks={"can": blank})
+    assert sq.record.reduction.outcome.n_excluded == 0
+    assert min(sq.sigma) > 0
+
+
+def test_a_limit_in_a_coarser_stretch_of_the_scan_is_no_hole():
+    angle = np.r_[np.arange(1.2, 12.0, .02), np.arange(12.0, 34.0, .05)]
+    q = _q(angle)
+    at = np.searchsorted(angle, 12.0 - 1e-6)
+    for share in (.1, .5, .9):
+        limit = float(q[at] + share * (q[at + 1] - q[at]))
+        assert _reduce("neutron", q=q, qmax=limit).record.reduction.outcome.bridged == []
 
 
 def test_a_blank_that_is_off_decides_nothing():
