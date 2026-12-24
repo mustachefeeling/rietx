@@ -2546,16 +2546,16 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     result records which of its three routes it took.
 
     ``plan`` overrides :data:`SOLVE_STAGE_PATHS` for both the trials and the
-    nuclear reference; pass one whose stages differ only by the moment paths,
-    or ΔBIC stops meaning what it says.  The reference runs every stage of it
-    with that stage's own settings, less the moment paths.  A plan that leaves no moment free at
-    its end in some candidate class is refused before any fit, since that class
-    could not be tested: ``phases.*.atoms.*.moment.dof*`` frees every class's.
-    Without one, the trials and the
-    reference run no closing stage, and the winner then runs one
-    (:func:`_close`), so its moments and their esds are measured on peaks with
-    their tails; a caller's plan keeps its own ``closing_window_tol`` for every
-    fit, the winner's included.
+    nuclear reference.  The reference runs every stage of it with that stage's
+    own settings, less the moment paths.  The reference has no magnetic
+    width, so a plan that frees one gives the trial parameters ΔBIC does not
+    charge, and a caveat counts them.  A plan that leaves no moment free at
+    its end in some candidate class is refused before any fit, since that
+    class could not be tested: ``phases.*.atoms.*.moment.dof*`` frees every
+    class's.  Without a plan, the trials and the reference run no closing
+    stage, and the winner then runs one (:func:`_close`), so its moments and
+    their esds are measured on peaks with their tails; a caller's plan keeps
+    its own ``closing_window_tol`` for every fit, the winner's included.
 
     ``tie_to_parent=True`` (default ``False``, which is the behaviour above
     unchanged) takes a k ≠ 0 trial's nuclear freedom from the parent: the child
