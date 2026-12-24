@@ -262,10 +262,18 @@ def _reads_d(toks, names, seen: frozenset = frozenset()) -> bool:
 _PER_REFLECTION = frozenset(("D_spacing", "H", "K", "L", "M", "Th", "Xo"))
 
 
+#: The number TOPAS printed after an equation.  A bare ``0`` is none: it asks
+#: TOPAS to write the value there (reference v6, § 2.5), which it does with
+#: decimals.
+_PRINT = rf"\s*:\s*(?!0(?![\d.`_eE]))(?P<printed>{_topas._NUM})"
+
+#: An equation, whose functions' arguments declare nothing (``Max(w, 3)``).
+_EQUATION = re.compile(r"(?<![=<>!])=(?!=)[^;{}]*;")
+
 #: ``prm`` or ``local`` with the equation or the number it states.
 _STATED = re.compile(
     r"\b(?P<kw>prm|local)\s*[!@]?\s*(?P<name>[A-Za-z_]\w*)"
-    rf"(?:\s*[!@]?\s*=(?P<eq>[^;]*);(?:\s*:\s*(?P<printed>{_topas._NUM}))?"
+    rf"(?:\s*[!@]?\s*=(?P<eq>[^;]*);(?:{_PRINT})?"
     rf"|(?=[\s!@])\s*[!@]?\s*(?P<num>{_topas._NUM}))")
 
 
@@ -334,11 +342,7 @@ class _Said:
     def _words_and_names(self) -> tuple:
         toks = list(_Eq._TOKEN.finditer(self.eq))
         over = {t["name"]: self.scope.lookup(t["name"]) for t in toks if t["name"]}
-        # what TOPAS printed tells two apart where this reader has no number
-        printed = (self.value is not None and not self.scope.varies(self.eq)
-                   and _constant(self.eq, self.scope) is None)
         key = (tuple(float(t["num"]) if t["num"] else t.group().strip() for t in toks),
-               f"{self.value:.4g}" if printed else None,
                tuple(sorted((n, str(got.key() if isinstance(got, _Said) else got.why))
                             for n, got in over.items() if got is not None)))
         known = self.scope.file.known               # by number, or a chain's key doubles
@@ -368,10 +372,18 @@ class _Said:
         return self._number
 
 
-def _printed(number) -> float | None:
-    """What TOPAS printed after an equation.  A 0 is none: it asks TOPAS to
-    write the value there (reference v6, § 2.5)."""
-    return float(number or 0) or None
+def _ways(said: list) -> list:
+    """The statements among ``said`` that differ: in their words, in what those
+    come to where each is written, or in what TOPAS printed after them."""
+    ways = list({x.key(): x for x in said}.values())
+    for printed in (True, False):
+        if len(ways) == 1 < len(said):
+            of = [x for x in said if x.eq is not None and (x.value is not None) == printed]
+            told = {x.number(): x for x in reversed(of) if x.number() is not None}
+            ways = list(told.values())[::-1] or ways
+            if printed and told and len(ways) == 1:
+                break                               # TOPAS's number, for them all
+    return ways
 
 
 class _Scope:
@@ -410,15 +422,23 @@ class _Scope:
             name, eq = m["name"], m["eq"]
             read = _topas._read_tail(text[m.end("kw"):], {})
             number = m["num"] if eq is None else m["printed"]
-            words = f"{name} {number}" if eq is None else f"{name} = {' '.join(eq.split())};"
+            words = (f"{name} {number}" if eq is None else f"{name} = {' '.join(eq.split())};"
+                     + (f": {number}" if number else ""))
             (local if m["kw"] == "local" else shared).setdefault(name, []).append(_Said(
-                m["kw"], eq, _printed(number) if eq else number and float(number),
+                m["kw"], eq, number and float(number),
                 read.vary if read else None, self, words))
-        for reads in _topas._declarations(text):
+        bare = _EQUATION.sub(lambda m: m.group().replace("(", "[").replace(",", "|"), text)
+        for reads in _topas._declarations(bare):
             for name, read in reads.items():
-                if name not in local and name not in shared:
-                    value = _printed(read.value) if read.expr else read.value
-                    shared[name] = [_Said("", read.expr, value, read.vary, self, name)]
+                if name in local or name in shared:
+                    continue
+                eq, value, words = None, read.value, f"{name} {read.value}"
+                if read.expr is not None:
+                    m = re.search(rf"{re.escape(read.expr)}\s*;(?:{_PRINT})?", bare)
+                    eq = text[m.start():m.start() + len(read.expr)]
+                    value = m["printed"] and float(m["printed"])
+                    words = f"{name} = {eq};"
+                shared[name] = [_Said("", eq, value, read.vary, self, words)]
         return local, shared
 
     def spanning(self, inner: list) -> "_Scope":
@@ -437,14 +457,13 @@ class _Scope:
 
     def _shared(self, name: str) -> list:
         """The statements of a name of the file's.  A ``prm`` is one parameter,
-        stated in two ways an error (§ 2.6), so all of its count; as do a
-        dataset's of a name a keyword gives, else the first of the file's."""
+        stated in two ways an error (§ 2.6), so all of its count, and what a
+        keyword or a macro argument of this dataset gives beside another's; else
+        the dataset's of those, or the first of the file's."""
         said = self.file.shared.get(name, [])
         own = [x for x in said if x.scope.dataset is self.dataset]
         stated = [x for x in said if x.kw]
-        if stated and (not own or any(x.kw for x in own)):
-            return stated
-        return own or said[:1]
+        return ([] if any(x.kw for x in own) else own) + stated or said[:1]
 
     def lookup(self, name: str) -> "_Said | _Unsettled | None":
         if name not in self.found:
@@ -461,16 +480,16 @@ class _Scope:
             loops += scope.may.get(name, [])
             said, scope = scope.local.get(name), scope.parent
         said = self._shared(name) if said is None else said
-        ways = {x.key(): x for x in said} if len(said) > 1 or loops else {}
+        ways = _ways(said) if len(said) > 1 else said
         if len(ways) > 1:
             return _Unsettled(
-                f"is stated as {' and as '.join(f'`{x.words}`' for x in ways.values())}, "
+                f"is stated as {' and as '.join(f'`{x.words}`' for x in ways)}, "
                 f"and this reader does not settle which one an equation reads. Give "
                 f"each statement its own name", tuple(said))
         for where, one in loops:
-            if one.key() not in ways:
+            if len(_ways([*ways, one])) > 1 or not ways:
                 return _Unsettled(f"is stated in {where}", (*said, one))
-        return said[0] if said else None
+        return ways[0] if ways else None
 
     def varies(self, equation: str) -> bool:
         """Whether ``equation``, written here, has a value per reflection.  Read
@@ -800,7 +819,7 @@ def _pair(c: str, v: str, names) -> "_topas._Read | None":
     eq = re.search(r"=([^;]*);", f"{c} {v}")
     if read and eq and names.varies(eq[1]):
         return replace(read, value=None)
-    if read and eq and not read.value:              # `: 0`, as in `_printed`
+    if read and eq and not read.value and not re.search(rf";{_PRINT}", v):
         return replace(read, value=_constant(eq[1], names))
     return read
 
@@ -851,7 +870,7 @@ def _stated_ends(text: str, keyword: str, names: dict) -> list[tuple]:
             at = (float(stated["num"]) if stated["num"]
                   else _constant(stated["eq"], names))
             if at is None:
-                at = _printed(stated["printed"]) or math.nan
+                at = float(stated["printed"] or 0) or math.nan
         words = (stated or re.match(r"\s*(?:[@!]\w*\s*)?(?:(?!start_X|finish_X|extra_X)"
                                     r"[^\s{}]+)?", tail)).group()
         out.append((at, f"`{' '.join((keyword + words).split())}`"))
@@ -943,7 +962,7 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
 
 
 def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
-                  names: dict, keywords=("start_X", "finish_X")) -> tuple:
+                  dataset, scopes: list, keywords=("start_X", "finish_X")) -> tuple:
     """``keywords`` of a dataset, as ``(ends, unread)``.  ``ends`` holds a
     flight time each, ``None`` for an end the file does not state, and NaN for
     one that is stated and not known here.  That is one this reader cannot
@@ -951,13 +970,21 @@ def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
     conditional, through an argument or in one of two definitions, or a
     ``for xdds`` loop states for datasets that do not read (``loops``, from
     :func:`_reaching`).  ``unread`` says for each of those what the file
-    states."""
+    states.  An end reads the names of the ``dataset`` or the phase (one of
+    ``scopes``) it stands in, and one a macro or a loop states those of all."""
     reach, may = loops
     bodies = _plain_bodies(bodies)
+    names = dataset.spanning(scopes)
+    head, blocks, pieces = _split(_without_loops(span))
+    places, phases = [(head, dataset)], iter(scopes)
+    if sum(o["kw"] == "str" for o in blocks) != len(scopes):
+        phases = iter([names] * len(blocks))        # a loop holds some of them
+    for block, piece in zip(blocks, pieces):
+        places.append((piece, next(phases) if block["kw"] == "str" else dataset))
     span = "\n".join([_without_loops(span), reach])
     # a macro reached only through one of those is no better known than it is
     plain = _invoked(span, _settled(bodies, unsettled))
-    text = "\n".join([span, *(bodies[n][0] for n in plain)])
+    places.append(("\n".join([reach, *(bodies[n][0] for n in plain)]), names))
     unknown = {f"the macro `{n}`, whose text this reader does not settle (an "
                f"argument, a conditional or a second definition)": bodies[n][0]
                for n in _invoked(span, bodies) if n not in plain}
@@ -966,7 +993,7 @@ def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
             [body, *(bodies[n][0] for n in _invoked(body, bodies))])
     ends, unread = [], {}
     for keyword in keywords:
-        stated = _stated_ends(text, keyword, names)
+        stated = [x for text, at in places for x in _stated_ends(text, keyword, at)]
         behind = [where for where, body in unknown.items()
                   if _stated_ends(body, keyword, names)]
         values = [at for at, _ in stated] + [math.nan] * len(behind)
@@ -1228,8 +1255,6 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
     head, blocks, pieces = _split(span)
     chunks = [piece for o, piece in zip(blocks, pieces) if o["kw"] == "str"] or [""]
     whole = _with_macros(bank, span, bodies)
-    names = dataset.spanning(scopes)
-
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:
         if re.search(rf"\b{kw}\b", whole):
             bank.refuse(kw, "rietx's time-of-flight bank has no counterpart")
@@ -1247,11 +1272,11 @@ def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
         bank.refuse("lam", "an emission profile on a time-of-flight bank "
                     "offsets every peak by its `lo` (measured)")
 
-    extra, _ = _stated_range(span, loops, bodies, unsettled, names,
+    extra, _ = _stated_range(span, loops, bodies, unsettled, dataset, scopes,
                              ("extra_X_left", "extra_X_right"))
     if extra != (None, None):       # 0.5 is TOPAS's, and stands for one not known
         bank.extra_x = tuple(0.5 if x is None or math.isnan(x) else x for x in extra)
-    bank.ends, bank.unread = _stated_range(span, loops, bodies, unsettled, names)
+    bank.ends, bank.unread = _stated_range(span, loops, bodies, unsettled, dataset, scopes)
     bank.start_x, bank.finish_x = (
         None if x is None or math.isnan(x) else x for x in bank.ends)
     per_phase = []

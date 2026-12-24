@@ -1514,10 +1514,12 @@ def test_a_name_is_read_in_the_scope_that_states_it(
     assert _widths(tmp_path, text) == [w and pytest.approx(w) for w in widths]
 
 
-def test_a_named_macro_argument_is_the_banks_own(tmp_path):
+def test_a_macro_argument_another_dataset_states_as_a_prm_is_not_settled(tmp_path):
+    """The macro declares ``dc``, and one name is one ``prm`` (§ 2.6)."""
     laws = _HEAD.replace("t1, 10000", "dc, 10000") + _phases(_f("0.0003 dc"))
+    assert _widths(tmp_path, laws) == pytest.approx([3.0])
     text = laws + _HEAD + _phases("local w 5 prm dc = w D_spacing; " + _f(15))
-    assert _widths(tmp_path, text) == pytest.approx([3.0, 15.0])
+    assert _widths(tmp_path, text) == [None, pytest.approx(15.0)]
 
 
 def _headed(head, *said):
@@ -1604,3 +1606,59 @@ def test_a_macro_arguments_print_that_is_only_asked_for_is_not_its_value(tmp_pat
 def test_a_name_reached_by_two_ways_keeps_its_number(top):
     # asked of the scope, `w` first: a bank asks in no fixed order
     assert TT._Scope(top)["w"] == 3.0
+
+
+@pytest.mark.parametrize("one, two, widths", [
+    # one text, and two numbers TOPAS printed after it
+    ("prm w = Get(x);: 2.2681", "prm w = Get(x);: 2.2684", [None, None]),
+    ("prm w = 2 k;: 4.1 prm k 2", "prm w = 2 k;: 4.3", [None, None]),
+    ("local g = Get(x);: 2.2681 prm w = 2 g;", "local g = Get(x);: 2.2684 prm w = 2 g;",
+     [None, None]),
+    # a print one of them lacks tells nothing apart
+    ("prm w = Get(x);: 4", "prm w = Get(x);", [4, 4]),
+    ("prm w = Get(x);: 0", "prm w = Get(x);: 4", [4, 4]),
+    # a number a macro of the file's names, against another dataset's `prm`
+    ("prm w 4", "Lim(w, 3)", [4, None]),
+])
+def test_one_prm_in_two_datasets_is_one_number(tmp_path, one, two, widths):
+    text = "".join(_HEAD + _phases(f"{x} {_f('w')}") for x in (one, two))
+    assert _widths(tmp_path, text) == [w and pytest.approx(w) for w in widths]
+
+
+def test_two_prints_of_one_equation_are_both_in_the_refusal(tmp_path):
+    text = "".join(_HEAD + _phases(f"prm w = Get(x);: {x} {_f('w')}") for x in (4, 5))
+    for bank in read_topas_inp(_inp(tmp_path, text)).tof_banks.values():
+        assert all(f"`w = Get(x);: {x}`" in bank.refused[0][1] for x in (4, 5))
+
+
+@pytest.mark.parametrize("top, said, width", [
+    ("prm w 5\n", "prm q = Max(w, 3); pv_fwhm = w;", 5),
+    ("", "beq w 0.5 prm q = Max(w, 3); pv_fwhm = w;", 0.5),
+    ("prm w 5\n", "scale sc = 2 w; prm q = Max(w, 3); pv_fwhm = sc;", 10)])
+def test_a_functions_arguments_declare_nothing(tmp_path, top, said, width):
+    assert _widths(tmp_path, top.replace("\\\n", "\n") + _HEAD + _phases(said)) == (
+        pytest.approx([width]))
+
+
+def test_a_term_topas_evaluated_to_zero_is_zero(tmp_path):
+    """``0.00000`` is written by TOPAS, where a bare ``0`` asks it to."""
+    text = _HEAD + _phases("prm base 3 prm more = If(base > 5, base, 0);: 0.00000 "
+                           "pv_fwhm = base + more;")
+    assert _widths(tmp_path, text) == pytest.approx([3.0])
+    head = _HEAD.replace("!t2, -3.25", "!t2, = Max(q, 0);: 0.00000")
+    (bank,) = read_topas_inp(_inp(tmp_path, head + _phases(_f(3)))).tof_banks.values()
+    assert not bank.refused and bank.calibration["difa"].value == 0.0
+
+
+@pytest.mark.parametrize("top, head", [("", "local Lo 6000 start_X = Lo;"),
+                                       ("prm Lo 6000\n", "start_X = Lo;")])
+def test_an_end_in_the_datasets_head_reads_the_heads_names(tmp_path, top, head):
+    text = (top + _HEAD.replace("start_X 5000", head)
+            + _phases("local Lo 7000 pv_fwhm = 3 Exp(Ln(D_spacing));"))
+    (bank,) = read_topas_inp(_inp(tmp_path, text)).tof_banks.values()
+    assert bank.start_x == 6000 and not bank.refused
+
+
+def test_a_keywords_equation_keeps_its_parentheses(tmp_path):
+    said = "prm k 2 scale sc = (1 + k)*2; prm u = 2; pv_fwhm = sc;"
+    assert _widths(tmp_path, _HEAD + _phases(said)) == pytest.approx([6.0])
