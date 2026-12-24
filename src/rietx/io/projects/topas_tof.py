@@ -397,11 +397,13 @@ class _Scope:
     An equation that varies by reflection (:data:`_PER_REFLECTION`) stands for
     itself: the number TOPAS printed after it (``;: 4.5``) is that of one peak.
     Any other has its print, or is evaluated.  ``may`` is what a loop states
-    that may reach this scope (:func:`_reaching`)."""
+    that may reach this scope (:func:`_reaching`), and ``aside`` marks what
+    follows a ``fit_obj``, whose names are its own: they count where no other
+    statement does."""
 
     def __init__(self, text: str = "", parent: "_Scope | None" = None,
-                 may: dict | None = None):
-        self.parent = parent
+                 may: dict | None = None, aside: bool = False):
+        self.parent, self.aside = parent, aside
         self.file = parent.file if parent else self
         self.dataset = self if parent in (None, self.file) else parent.dataset
         self.shared: dict[str, list] = {}           # the file's alone, as `known`
@@ -466,6 +468,7 @@ class _Scope:
         keyword or a macro argument of this dataset gives beside another's; else
         the dataset's of those, or the first of the file's."""
         said = self.file.shared.get(name, [])
+        said = [x for x in said if not x.scope.aside] or said
         own = [x for x in said if x.scope.dataset is self.dataset]
         stated = [x for x in said if x.kw]
         if not any(x.kw for x in own):              # the first seen from here
@@ -1195,6 +1198,11 @@ def _split(span: str) -> tuple:
     return span[:at[0]], blocks, [span[a:b] for a, b in zip(at, at[1:])]
 
 
+#: Where what a ``fit_obj`` holds begins: a parameter stated after it is its own
+#: (reference v6, on ``Plot_Fit_Obj``).
+_FIT_OBJ = re.compile(r"(?=\bfit_obj\b)")
+
+
 def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
     """``(loops, dataset, inside)`` for each dataset opening at ``starts``: what
     its ``for xdds`` loops state (:func:`_reaching`), its :class:`_Scope` and that
@@ -1205,10 +1213,23 @@ def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
     def stated(text, bodies=plain):
         return _with_macros(TopasTOFBank(dataset=None), text, bodies)
 
-    def bare(text):
-        return stated(_without_loops(_without_loops(text), "strs"))
+    cut = {n: (re.split(_FIT_OBJ, body, maxsplit=1), args)
+           for n, (body, args) in plain.items()}
+    before = {n: (parts[0], args) for n, (parts, args) in cut.items()}
+    after = {n: ("".join(parts[1:]), args) for n, (parts, args) in cut.items()}
 
-    file = _Scope(stated(quoted[:starts[0]])) if starts else None
+    def scope(text, parent=None, may=None, more=""):
+        """The scope of ``text`` and of ``more``, less what a ``fit_obj`` in it
+        or in a macro it calls states, which has one inside."""
+        text = _without_loops(_without_loops(text), "strs")
+        text, *rest = re.split(_FIT_OBJ, text, maxsplit=1)
+        out = _Scope(stated(text, before) + "\n" + stated(more), parent, may)
+        aside = stated("".join(rest)) + stated(text, after)[len(text):]
+        if aside.strip():
+            _Scope(aside, out, aside=True)
+        return out
+
+    file = scope(quoted[:starts[0]]) if starts else None
     out = []
     for k, (at, end) in enumerate(zip(starts, [*starts[1:], len(quoted)])):
         reach, may = loops = _reaching(quoted, starts, k, bodies, unsettled)
@@ -1218,15 +1239,18 @@ def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
             span, reach, [o.start() for o in blocks if o["kw"] == "str"])
         may, may_phase = ({where: stated(body, whole) for where, body in m.items()}
                           for m in (may, may_phase))
-        dataset = _Scope(bare(head) + "\n" + bare(reach), file, {
+        dataset = scope(head, file, more=_without_loops(reach, "strs"), may={
             where: _without_loops(body, "strs") for where, body in may.items()})
         for where, body in may.items():             # what such a loop gives its phases
             may_phase[where] = "\n".join(inner for _, inner, *_ in _loops(body, "strs"))
         inside, turn = [], iter(looped)
         for block, piece in zip(blocks, pieces):
-            inside.append(
-                _Scope(bare(piece) + "\n" + stated(next(turn)), dataset, may_phase)
-                if block["kw"] == "str" else _Scope(bare(piece), dataset))
+            if block["kw"] == "str":
+                inside.append(scope(piece, dataset, may_phase, next(turn)))
+            elif block["kw"] == "fit_obj":
+                inside.append(_Scope(stated(_without_loops(piece)), dataset, aside=True))
+            else:
+                inside.append(scope(piece, dataset))
         out.append((loops, dataset, inside))
     return out
 

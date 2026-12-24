@@ -1693,3 +1693,23 @@ def test_an_end_reads_the_names_seen_where_it_stands(tmp_path, top, head, after,
     text = (top + _HEAD.replace("start_X 5000", head) + after + _phases(said + _f(3)))
     (bank,) = read_topas_inp(_inp(tmp_path, text)).tof_banks.values()
     assert bank.start_x == 5000
+
+
+_BUMP = "fit_obj = a1 Exp(-((X - xc)/w)^2); prm a1 3 prm xc 7000 {} w 200\n"
+
+
+@pytest.mark.parametrize("text, widths", [
+    (_HEAD + _phases("prm w 5 pv_fwhm = w;") + "  " + _BUMP.format("prm"), [5]),
+    (_HEAD + _phases("local w 5 pv_fwhm = w; " + _BUMP.format("local")), [5]),
+    ("prm w 5\n" + _HEAD + _phases("pv_fwhm = w;") + "  " + _BUMP.format("prm"), [5]),
+    ("macro Bump { " + _BUMP.format("prm") + " }\nmacro W { prm w 5 }\n" + _HEAD
+     + "  Bump\n  W\n" + _phases("pv_fwhm = w;"), [5]),
+    (_HEAD + _phases("prm w 5 pv_fwhm = w;") + "  " + _BUMP.format("prm")
+     + _HEAD + _phases("pv_fwhm = w;"), [5, 5]),
+    # the only statement there is
+    (_HEAD + _phases("pv_fwhm = w;") + "  " + _BUMP.format("prm"), [200]),
+])
+def test_what_follows_a_fit_obj_is_its_own(tmp_path, text, widths):
+    """A parameter "lives locally to the fit_obj as it is defined after" it
+    (Technical Reference v6), so it is no second statement of the bank's."""
+    assert _widths(tmp_path, text) == pytest.approx(widths)
