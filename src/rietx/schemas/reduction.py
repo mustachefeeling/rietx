@@ -132,16 +132,16 @@ class BlankCorrection(_Correction):
 
 
 class PolarizationCorrection(_Correction):
-    """The counts divided by ``fraction`` + (1 − ``fraction``)·cos²2θ (International Tables C, § 6.2;
-    Azároff, 1955).
+    """The counts divided by ``fraction`` + (1 − ``fraction``)·cos²2θ, the form of
+    ``Source.polarization`` (Larson & Von Dreele, 2004, GSAS manual).
 
     ``fraction`` is the share of the beam polarised at right angles to the
     scattering plane, K in ``Source.polarization``: 0.5 for an unpolarised beam.
     A pattern averaged over whole rings of an area detector sees every plane
     alike, so there it is 0.5 whatever the beam: at an azimuth φ from the
     polarisation the factor is 1 − sin²2θ·cos²φ, which averages to
-    (1 + cos²2θ)/2.  Counts the integration program
-    has already divided need ``on=False``.
+    (1 + cos²2θ)/2.  Counts the integration program has already divided need
+    ``on=False``.
     """
 
     _declared_optional: ClassVar[dict] = {"fraction": _number(0.5, min=0.0, max=1.0)}
