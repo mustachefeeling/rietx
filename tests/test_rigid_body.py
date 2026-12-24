@@ -1669,3 +1669,25 @@ def test_the_body_verbs_a_joint_fit_lacks_are_refused_by_name(verb, args):
     with pytest.raises(NotImplementedError,
                        match=rf"JointRefinement has no {verb}: .* call its {verb}\("):
         getattr(joint, verb)(*args)
+
+
+def test_a_lone_body_in_p1_names_its_floating_origin():
+    """P 1 with one body: no origin is fixed, and the body's origin is a null direction.
+
+    Its three columns are rounding (1e-12 against 1e3 for a rotation), the first
+    step moves it about 1e11 cells, and the commit refuses a body whose
+    distances fp64 no longer holds (6e-4 Å).  The refusal has to say which
+    declaration ends it, and with that declaration the same fit converges.
+    """
+    data = synthesize(body_structure(Q_TRUE, sg="P1"))
+    start = body_structure(_turned(Q_TRUE, 1.0, (1, 0, 0)), sg="P1")
+    plan = RefinementPlan(stages=[Stage("body", BODY_GLOBS, max_iter=200)])
+    with pytest.raises(ValueError, match="RIGID_BODY_TEMPLATE_DRIFT at commit") as refused:
+        Refinement(start, INS, history=False).fit(data, plan=plan)
+    assert "hold_floating_origin()" in str(refused.value)
+    assert "[1, 0, 0], [0, 1, 0], [0, 0, 1]" in str(refused.value)
+    held = Refinement(start, INS, history=False)
+    held.hold_floating_origin()
+    result = held.fit(data, plan=plan)
+    assert result.status == "converged"
+    assert max(abs(v) for v in held.structure.phases[0].rigid_bodies[0].origin.values()) < 1.0

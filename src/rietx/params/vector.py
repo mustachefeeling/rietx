@@ -1626,6 +1626,9 @@ class ParameterTable:
         #: that restart at every build while the record moves, which is what
         #: :meth:`_refuse_body_increment_tie` refuses as a tie source
         self._body_origin_dofs: dict[str, tuple[str, ...]] = {}
+        #: body base → the directions its phase's origin floats in while the
+        #: phase declares no ``floating_origin``: what a refused commit names
+        self._body_floats: dict[str, tuple[tuple[int, ...], ...]] = {}
         #: body base path → (q₀, R₀, E) as the last :meth:`commit` found them,
         #: so a stage that restores a collapsed phase to where it began can
         #: put the anchor back too (:meth:`restore_body_anchors`)
@@ -2037,6 +2040,9 @@ class ParameterTable:
                 self._collect_atom_moment(f"{base}.atoms.{j}", phase, atom)
             for b, body in enumerate(phase.rigid_bodies):
                 self._collect_body(base, sg, phase, b, body)
+                if phase.floating_origin is None:
+                    self._body_floats[f"{base}.rigid_bodies.{b}"] = tuple(
+                        tuple(int(v) for v in f) for f in floating_origin_basis(sg))
             if phase.floating_origin is not None:
                 self._declare_origin(ip, sg, phase)
 
@@ -5870,6 +5876,12 @@ class ParameterTable:
         model that is not the stage's answer, so it refuses: ``ValueError``,
         the error :meth:`__init__`'s drift check raises, which :meth:`commit`
         turns into a no-op before re-raising.
+
+        In a polar group with no ``Phase.floating_origin`` the pattern does not
+        depend on where the whole phase sits.  When one body is all the phase
+        holds, its origin's columns are rounding alone, the solver scales them
+        to unit size and steps by 1e11 cells, and at such a coordinate fp64
+        cannot hold an interatomic distance.  The refusal names that.
         """
         from .derived import cartesian_frame
 
@@ -5892,7 +5904,27 @@ class ParameterTable:
                    "in Å)" if bad else "")
                 + ("; " if bad and moved else "")
                 + (f"rigid bodies {moved} left the solver's answer (largest "
-                   "atom shift in Å)" if moved else ""))
+                   "atom shift in Å)" if moved else "")
+                + self._floating_bodies_text({*bad, *moved}, answer))
+
+    def _floating_bodies_text(self, names: set[str],
+                              answer: Mapping[str, float]) -> str:
+        """Which refused bodies have a free origin that nothing fixes, and the way out."""
+        free = set(self.free_paths)
+        text = ""
+        for bbase, name, _ in self._bodies:
+            floats = self._body_floats.get(bbase, ())
+            if name not in names or not floats or free.isdisjoint(
+                    self._body_origin_dofs[bbase]):
+                continue
+            at = ", ".join(f"{answer[f'{bbase}.origin.{c}']:.3g}" for c in "xyz")
+            axes = ", ".join(str(list(f)) for f in floats)
+            text += (f". The origin of rigid body {name!r} is free and the solve put it "
+                     f"at ({at}): its phase's space group fixes no origin along {axes}, "
+                     "so the pattern does not depend on where the whole phase sits there. "
+                     "Call Refinement.hold_floating_origin(), or set the phase's "
+                     "floating_origin to 'hold' or 'centroid', and fit again")
+        return text
 
     def _chart_matrix(self, signs: np.ndarray | None,
                       charts: Mapping[str, np.ndarray]) -> np.ndarray:
