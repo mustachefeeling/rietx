@@ -2812,7 +2812,9 @@ ROWS: tuple[Row, ...] = (
                   "positive number. A count of the data's own values, no threshold. G(r) is signed "
                   "and correlated point to point, so no counting law gives a fallback (Toby & Egami "
                   "1992 eq 26 propagates from S(Q), and transform_sq does so where S(Q) has them); every refiner "
-                  "shown a file with no esds has none to use. Fires on the G(r) of two "
+                  "shown a file with no esds has none to use. Counts "
+                  "may be averages over a detector, whose square root is not their esd, so "
+                  "reduce_total_scattering guesses none and says how to give sqrt(N). Fires on the G(r) of two "
                   "X-ray reduction programs and the S(Q) of one, silent where a file has esds"),
         response="info",
         responds="read R_w and the difference curve, not χ², on a fit to this file"),
@@ -7154,23 +7156,35 @@ ROWS: tuple[Row, ...] = (
                   "peak's height. tests/test_pdf_model.py::test_the_radius_reaches_the_last_tail "
                   "holds the radius to it, and ::test_g_is_the_sum_over_every_pair holds G(r) to "
                   "1e-10 relative rms of a sum with no cut on nine crystals")),
-    Row("rietx.model.pdf_reduction.MISSING_IN_A_ROW", "constant", tier=2, value=2,
-        evidence=("points missing in a row from which a hole is refused, unless gaps='bridge'. "
+    Row("rietx.model.pdf_reduction.MISSING_IN_A_ROW", "constant", tier=3, value=2,
+        evidence=("points missing in a row from which a hole is refused, unless gaps='bridge'; "
+                  "one is joined by a line and recorded. "
                   "Made counts of three crystals, X-ray and neutron, a hole at each of five places: "
                   "one missing point moved G(r) by 0.01 to 1.15 of its own noise, two by up to "
-                  "4.7, ten by up to 47. The noise is of 2e5 counts a point, so a poorer scan "
-                  "would bear more. tests/test_pdf_reduction.py::test_a_hole_is_refused_unless_bridged")),
-    Row("rietx.model.pdf_reduction._NEARBY", "constant", tier=2, value=5,
-        evidence=("points; the step beside a hole is the median of this many on each side, the "
-                  "wider of the two, so one more hole among them does not move it. Decides only "
-                  "what counts as a missing point. tests/test_pdf_reduction.py takes two holes "
-                  "three points apart and a scan that changes its step")),
-    Row("rietx.model.pdf_reduction._SAME_POINT", "constant", tier=2, value=0.01,
+                  "4.7, ten by up to 47; fails: no measured scan has tried it, and it counts "
+                  "points where the ripple follows the width in Q, so two points of a fine scan "
+                  "may matter less than one of a coarse one. "
+                  "tests/test_pdf_reduction.py::test_a_hole_is_refused_unless_bridged"),
+        grounds=("no source found states a bar. The evidence is the ripple measured on made "
+                 "counts, and the caller overrides it with gaps='bridge', which is recorded")),
+    Row("rietx.model.pdf_reduction._NEARBY", "constant", tier=3, value=5,
+        evidence=("steps on each side of a hole that say what a step is there, by the second "
+                  "widest of them. Decides only what counts as a missing point; fails: three "
+                  "holes within five points of one another hide each other, and 2 or 3 points "
+                  "missing where the step widens threefold count as none. "
+                  "tests/test_pdf_reduction.py takes two holes three points apart, a scan that "
+                  "changes its step, and two scans merged into one"),
+        grounds=("how far to look for a step is rietx's own choice. It only feeds "
+                 "MISSING_IN_A_ROW, which the caller overrides")),
+    Row("rietx.model.pdf_reduction._SAME_POINT", "constant", tier=3, value=0.01,
         evidence=("steps; how far a blank's point may lie from the sample's. The size "
                   "model.pdf_transform._even allows a printed grid, and rounding to 4 decimals "
-                  "stays within it at steps of 0.01 deg. A blank on points 2 or 5 times coarser, "
-                  "drawn between, gave cell and B esds that covered 0.54 to 0.63 and 0.43 to 0.53 "
-                  "of made draws, where 0.68 is right")),
+                  "stays within it at steps of 0.01 deg; fails: Juhas et al. 2013 draw "
+                  "a blank between its points, which this refuses. Drawn so from points "
+                  "2 or 5 times coarser, a blank gave cell and B esds that covered 0.54 to 0.63 "
+                  "and 0.43 to 0.53 of made draws, where 0.68 is right"),
+        grounds=("rietx's own choice, and stricter than the program it follows, because the esds "
+                 "would be wrong. The message says which point has none and what to do")),
     Row("rietx.model.pdf_transform.DEFAULT_DR", "constant", tier=2, value=0.01,
         evidence=("the step a G(r) gets when the caller gives no grid, Angstrom; decides how the "
                   "curve is sampled and no value at a point. Under pi/Q_max, the Nyquist step "

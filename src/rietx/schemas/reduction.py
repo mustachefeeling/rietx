@@ -35,15 +35,22 @@ GapRule = Literal["refuse", "bridge"]
 
 
 
-def _refuse_edit(part: Base, name: str) -> None:
-    if part._made and name in type(part).model_fields:
-        raise ValueError(
-            f"{name}: this is the record of a reduction that was made, so it is not edited in "
-            "place. Reduce again with the change: reduce_total_scattering(sample, model, "
-            "changes={'polynomial.r_poly': 1.8})")
+class _Closes(Base):
+    """A schema that takes no assignment once it is part of a reduction that was made."""
+
+    #: whether it is
+    _made: bool = PrivateAttr(default=False)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in type(self).model_fields and self._made:
+            raise ValueError(
+                f"{name}: this is the record of a reduction that was made, so it is not edited in "
+                "place. Reduce again with the change: reduce_total_scattering(sample, model, "
+                "changes={'polynomial.r_poly': 1.8})")
+        super().__setattr__(name, value)
 
 
-class ReductionNumber(Parameter):
+class ReductionNumber(_Closes, Parameter):
     """One number of a reduction, and where it came from.
 
     ``value``, ``stderr``, ``unit``, ``min`` and ``max`` are ``Parameter``'s own.
@@ -53,8 +60,6 @@ class ReductionNumber(Parameter):
     """
 
     origin: NumberOrigin = "stated"
-    #: whether this is part of the record of a reduction that was made
-    _made: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def _held(self) -> "ReductionNumber":
@@ -66,18 +71,14 @@ class ReductionNumber(Parameter):
         return self
 
     def __setattr__(self, name: str, value: object) -> None:
-        _refuse_edit(self, name)
         new = name == "value" and value != self.value
         super().__setattr__(name, value)
         if new:
             self.stderr, self.origin = None, "stated"
 
 
-class _Part(_InheritsDeclaredDefaults):
-    """A part of a reduction: bare numbers become :class:`ReductionNumber`, and a record of one
-    that was made takes no edits."""
-
-    _made: bool = PrivateAttr(default=False)
+class _Part(_Closes, _InheritsDeclaredDefaults):
+    """A part of a reduction, where a bare number becomes a :class:`ReductionNumber`."""
 
     @classmethod
     def _inherit_declared(cls, name: str, raw: object) -> object:
@@ -98,10 +99,6 @@ class _Part(_InheritsDeclaredDefaults):
             return data
         return {name: cls._inherit_declared(name, raw) if name in cls.model_fields else raw
                 for name, raw in data.items()}
-
-    def __setattr__(self, name: str, value: object) -> None:
-        _refuse_edit(self, name)
-        super().__setattr__(name, value)
 
 
 def _number(value: float = 1.0, **kw):
@@ -135,12 +132,15 @@ class BlankCorrection(_Correction):
 
 
 class PolarizationCorrection(_Correction):
-    """The counts divided by ``fraction`` + (1 − ``fraction``)·cos²2θ.
+    """The counts divided by ``fraction`` + (1 − ``fraction``)·cos²2θ (International Tables C, § 6.2;
+    Azároff, 1955).
 
     ``fraction`` is the share of the beam polarised at right angles to the
     scattering plane, K in ``Source.polarization``: 0.5 for an unpolarised beam.
     A pattern averaged over whole rings of an area detector sees every plane
-    alike, so there it is 0.5 whatever the beam.  Counts the integration program
+    alike, so there it is 0.5 whatever the beam: at an azimuth φ from the
+    polarisation the factor is 1 − sin²2θ·cos²φ, which averages to
+    (1 + cos²2θ)/2.  Counts the integration program
     has already divided need ``on=False``.
     """
 
@@ -164,19 +164,19 @@ class PolynomialCorrection(_Correction):
     r_poly: ReductionNumber | None = None
 
 
-class ReductionSource(Base):
-    """One set of counts that went in: its file, and a fingerprint of its columns."""
+class ReductionSource(_Closes):
+    """One set of counts that went in: its file, and a fingerprint of its positions and counts."""
 
     file: str | None = None
     fingerprint: str
     n_points: int
-    #: whether every point used has an esd
+    #: whether it came with esds
     has_esds: bool
     #: the wavelength the file itself states (Å), recorded and never used
     file_wavelength: str | None = None
 
 
-class ReductionOutcome(Base):
+class ReductionOutcome(_Closes):
     """What the reduction worked out, all of it anew on every call."""
 
     #: the factor on the counts that brings S(Q) nearest to 1, by least squares
@@ -187,9 +187,11 @@ class ReductionOutcome(Base):
     #: of the polynomial in S(Q), on Legendre polynomials over [qmin, qmax]
     coefficients: list[float]
     n_points: int
-    #: points between the limits that ``excluded_regions`` took out
+    #: points between the limits left out: in an excluded region of the model or
+    #: of a pattern, or with an esd of 0 or less where that excludes a channel
     n_excluded: int
-    #: the holes left where ``gaps="bridge"``, in Å⁻¹
+    #: the holes joined by a straight line, in Å⁻¹: each single missing point,
+    #: and with ``gaps="bridge"`` the longer ones
     bridged: list[tuple[float, float]] = Field(default_factory=list)
     sample: ReductionSource
     blanks: dict[str, ReductionSource] = Field(default_factory=dict)
@@ -210,7 +212,8 @@ class ReductionModel(_Part):
     always, and X-rays need a ``polarization``, on or off.  None of them has a
     default, since none has a value most measurements share; what is missing is
     refused in one message.  ``zero_shift`` (degrees) is taken off 2θ.
-    ``excluded_regions`` are in the units of the counts' own axis.
+    ``excluded_regions`` are in the units of the counts' own axis, and add to
+    those the patterns carry themselves.
 
     The scale of the S(Q) is arbitrary: the polynomial route puts S(Q) near 1
     and does not know the sample's density, so a coordination number read off
@@ -272,7 +275,7 @@ class ReductionModel(_Part):
 
 def _close(part: Base) -> None:
     """Mark ``part`` and all it holds as the record of a reduction that was made."""
-    if isinstance(part, (ReductionNumber, _Part)):
+    if isinstance(part, _Closes):
         part._made = True
     for name in type(part).model_fields:
         held = getattr(part, name)

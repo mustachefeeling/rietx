@@ -17,7 +17,7 @@ from rietx.crystallography.neutron import b_coh
 from rietx.crystallography.scattering import f0
 from rietx.model.pdf_reduction import PolynomialStep, polynomial_step
 from rietx.pdf_fit import _transform_of
-from rietx.schemas.common import Parameter
+from rietx.schemas.common import Diagnostic, Parameter
 from rietx.schemas.pattern import PatternData
 from rietx.schemas.pdf import GaussianEnvelope, PDFInstrument, QCounts, SQData
 from rietx.schemas.reduction import (
@@ -242,6 +242,9 @@ def test_a_fit_needs_the_s_of_q_the_polynomial_was_taken_off():
     phase, ins = Structure(phases=[_crystal()]), PDFInstrument(kind="pdf_neutron")
     with pytest.raises(ValueError, match="Pass that S.Q. as sq="):
         rx.refine_pdf(phase, ins, data, extension=20.0)
+    bare = sq.model_copy(update={"record": sq.record.model_copy(update={"reduction": None})})
+    with pytest.raises(ValueError, match="do not record the same reduction"):
+        rx.refine_pdf(phase, ins, data, sq=bare, extension=20.0)
     fewer = sq.model_copy(update={"q": sq.q[:-5], "values": sq.values[:-5],
                                   "sigma": sq.sigma[:-5]})
     with pytest.raises(ValueError, match="cannot be worked out again"):
@@ -345,6 +348,7 @@ def test_a_model_is_edited_until_it_is_used():
 def test_nothing_in_a_record_is_edited_in_place():
     made = _reduce().record.reduction
     for part, name in ((made, "qmin"), (made.qmin, "value"), (made.polynomial, "on"),
+                       (made.outcome, "terms"), (made.outcome.sample, "n_points"),
                        (made.blanks["can"].scale, "origin")):
         with pytest.raises(ValueError, match="changes="):
             setattr(part, name, 1.0)
@@ -404,8 +408,60 @@ def test_a_hole_is_refused_unless_bridged(holes):
 
 
 def test_one_missing_point_and_a_change_of_step_are_no_hole():
-    assert _reduce("neutron", q=_with_holes((300, 301))).record.reduction.outcome.bridged == []
-    _reduce("neutron", q=_q(STEPPED))
+    [one] = _reduce("neutron", q=_with_holes((300, 301))).record.reduction.outcome.bridged
+    assert one == pytest.approx((_q(ANGLE[299]), _q(ANGLE[301])))
+    assert _reduce("neutron", q=_q(STEPPED)).record.reduction.outcome.bridged == []
+
+
+@pytest.mark.parametrize("offset", [.004, .01, .02])
+def test_two_scans_merged_into_one_have_no_hole(offset):
+    angle = np.sort(np.r_[ANGLE, ANGLE[200:600] + offset])
+    assert _reduce("neutron", q=_q(angle)).record.reduction.outcome.bridged == []
+
+
+@pytest.mark.parametrize("name, region", [("qmin", (0, 4.5)), ("qmax", (25, 40))])
+def test_a_hole_at_a_limit_is_refused_by_the_limit_it_belies(name, region):
+    for gaps in ("refuse", "bridge"):
+        with pytest.raises(ValueError, match=f"{name}=.*Set {name} there"):
+            _reduce("neutron", excluded_regions=[region], gaps=gaps)
+    holed = _with_holes((3, 60))
+    with pytest.raises(ValueError, match="Set qmin there"):
+        _reduce("neutron", q=holed)
+
+
+def _dead(where, how):
+    """The two neutron patterns, with ten dead channels in one of them, marked one of two ways."""
+    patterns = [_pattern(y) for y in _counts("neutron")]
+    marked = patterns[where]
+    marked.intensity[300:310] = [0.0] * 10
+    if how == "region":
+        marked.excluded_regions = [(ANGLE[300] - .01, ANGLE[309] + .01)]
+    else:
+        marked.sigma[300:310] = [0.0] * 10
+    return patterns
+
+
+@pytest.mark.parametrize("how", ["region", "esd of 0"])
+@pytest.mark.parametrize("where", [0, 1], ids=["sample", "blank"])
+def test_a_channel_a_fit_would_leave_out_is_left_out(where, how):
+    sample, blank = _dead(where, how)
+    with pytest.raises(ValueError, match="10 between"):
+        rx.reduce_total_scattering(sample, _reduction("neutron"), blanks={"can": blank})
+    sq = rx.reduce_total_scattering(sample, _reduction("neutron", gaps="bridge"),
+                                    blanks={"can": blank})
+    assert sq.record.reduction.outcome.n_excluded == 10 and sq.sigma is not None
+    assert not np.isin(sq.q, _q(ANGLE[300:310])).any()
+    assert _values(_refine("neutron", sq))["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=2e-3)
+
+
+def test_a_blank_lacking_a_point_beside_a_hole_is_refused():
+    sample, blank = _counts("neutron")
+    fewer = np.delete(np.arange(len(ANGLE)), 299)
+    other = PatternData(two_theta=ANGLE[fewer].tolist(), intensity=blank[fewer].tolist())
+    with pytest.raises(ValueError, match="has no point where the sample has one"):
+        rx.reduce_total_scattering(
+            _pattern(sample), _reduction("neutron", gaps="bridge", excluded_regions=[
+                (ANGLE[300] - .01, ANGLE[500] + .01)]), blanks={"can": other})
 
 
 def test_an_excluded_region_leaves_a_hole_and_counts_it():
@@ -486,6 +542,28 @@ def test_a_change_to_nothing_is_refused(path, hint):
     with pytest.raises(ValueError, match="to change") as err:
         _reduce(changes={path: 1.0})
     assert hint in str(err.value)
+
+
+def test_a_change_to_a_part_and_inside_it_is_refused():
+    with pytest.raises(ValueError, match="give one or the other"):
+        _reduce(changes={"blanks": {"can": BlankCorrection(scale=.4)}, "blanks.can.scale": .3})
+
+
+def test_a_beam_with_nothing_at_90_degrees_is_refused():
+    angle = np.arange(10, 130.01, .1)
+    counts = PatternData(two_theta=angle.tolist(), intensity=np.full(len(angle), 50.0).tolist())
+    model = ReductionModel(radiation="xray", composition=COMPOSITION, wavelength=1.0, qmin=1.2,
+                           qmax=11.0, polynomial=PolynomialCorrection(r_poly=1.0),
+                           polarization=PolarizationCorrection(fraction=0.0))
+    with pytest.raises(ValueError, match="2θ = 90°"):
+        rx.reduce_total_scattering(counts, model)
+
+
+def test_what_the_reader_said_of_the_counts_stays_with_the_s_of_q():
+    sample, blank = (_pattern(y) for y in _counts())
+    sample.diagnostics = [Diagnostic(level="info", code="PDF_SIGMA_BANDED", message="said")]
+    sq = rx.reduce_total_scattering(sample, _reduction(), blanks={"can": blank})
+    assert [d.message for d in sq.diagnostics] == ["said"]
 
 
 def test_counts_without_esds_give_none_and_say_whose():

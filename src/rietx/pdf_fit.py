@@ -284,6 +284,10 @@ class _Transform:
 
     def __init__(self, sq: SQData, data: PDFData):
         record = data.record
+        if record.reduction != sq.record.reduction:
+            raise ValueError("sq= and this G(r) do not record the same reduction, so the model "
+                             "could go through a polynomial the data did not, or miss one they "
+                             "did. Pass the S(Q) that transform_sq was given")
         if record.rule is None or record.qmax is None:
             raise ValueError("sq= needs the G(r) that transform_sq made from it; this one does "
                              "not say how it was made. Pass transform_sq(sq, qmax=...) as the "

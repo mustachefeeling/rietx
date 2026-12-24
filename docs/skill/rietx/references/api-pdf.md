@@ -30,13 +30,13 @@ this; everything in `rx.` is `import rietx as rx`.*
   Fields: `value: float`, `vary: bool | None = None`, `min: float = -inf`, `max: float = inf`, `unit: str | None = None`, `stderr: float | None = None`, `origin: Literal['measured', 'stated', 'tuned', 'refined', 'default', 'computed'] = 'stated'`
 - `rx.BlankCorrection` — `scale` times a second measurement, subtracted from the counts.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `scale: ReductionNumber`
-- `rx.PolarizationCorrection` — The counts divided by `fraction` + (1 − `fraction`)·cos²2θ.
+- `rx.PolarizationCorrection` — The counts divided by `fraction` + (1 − `fraction`)·cos²2θ (International Tables C, § 6.2; Azároff, 1955).
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `fraction: ReductionNumber | None = None`
 - `rx.PolynomialCorrection` — A polynomial in Q taken off F(Q) = Q[S(Q) − 1] (Juhás et al., J.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `r_poly: ReductionNumber | None = None`
 - `rx.ReductionOutcome` — What the reduction worked out, all of it anew on every call.
   Fields: `level: ReductionNumber`, `terms: ReductionNumber`, `coefficients: list[float]`, `n_points: int`, `n_excluded: int`, `bridged: list[tuple[float, float]] = []`, `sample: ReductionSource`, `blanks: dict[str, ReductionSource] = {}`
-- `rx.ReductionSource` — One set of counts that went in: its file, and a fingerprint of its columns.
+- `rx.ReductionSource` — One set of counts that went in: its file, and a fingerprint of its positions and counts.
   Fields: `file: str | None = None`, `fingerprint: str`, `n_points: int`, `has_esds: bool`, `file_wavelength: str | None = None`
 - `rx.QCounts` — Counts on a Q axis, before any reduction.
   Fields: `q: list[float]`, `intensity: list[float]`, `sigma: list[float] | None = None`, `metadata: dict[str, str] = {}`

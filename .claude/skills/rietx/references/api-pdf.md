@@ -17,7 +17,29 @@ this; everything in `rx.` is `import rietx as rx`.*
 - `rx.SQData` — A reduced structure function on a Q axis: S(Q), or F(Q) = Q[S(Q) − 1].
   Fields: `q: list[float]`, `values: list[float]`, `sigma: list[float] | None = None`, `convention: Literal['S_fz', 'F_reduced']`, `record: ReductionRecord = ReductionRecord(…)`, `metadata: dict[str, str] = {}`, `diagnostics: list[Diagnostic] = []`
 - `rx.ReductionRecord` — How a total-scattering function was made, as far as the file says.
-  Fields: `writer: Literal['PDFgetX2', 'PDFgetX3', 'PDFgetN'] | None = None`, `writer_version: str | None = None`, `labels: tuple[str, str] | None = None`, `radiation: Literal['xray', 'neutron'] | None = None`, `wavelength: float | None = None`, `composition: dict[str, float] | None = None`, `normalisation: Literal['<f>^2'] | None = None`, `header_qmin: float | None = None`, `header_qmax: float | None = None`, `header_qmaxinst: float | None = None`, `rpoly: float | None = None`, `header_rho0: float | None = None`, `corrections: dict[str, bool] | None = None`, `sigma_source: Literal['file', 'propagated'] | None = None`, `qmin: float | None = None`, `qmax: float | None = None`, `rule: Literal['rectangle', 'trapezoid'] | None = None`, `window: Literal['none', 'lorch'] | None = None`, `n_q: int | None = None`, `dq: float | None = None`, `q_even: bool | None = None`, `quadrature_endpoint_rms: float | None = None`
+  Fields: `writer: Literal['PDFgetX2', 'PDFgetX3', 'PDFgetN'] | None = None`, `writer_version: str | None = None`, `labels: tuple[str, str] | None = None`, `radiation: Literal['xray', 'neutron'] | None = None`, `wavelength: float | None = None`, `composition: dict[str, float] | None = None`, `normalisation: Literal['<f>^2'] | None = None`, `header_qmin: float | None = None`, `header_qmax: float | None = None`, `header_qmaxinst: float | None = None`, `rpoly: float | None = None`, `header_rho0: float | None = None`, `corrections: dict[str, bool] | None = None`, `reduction: ReductionModel | None = None`, `scale_is: Literal['arbitrary'] | None = None`, `sigma_source: Literal['file', 'propagated'] | None = None`, `qmin: float | None = None`, `qmax: float | None = None`, `rule: Literal['rectangle', 'trapezoid'] | None = None`, `window: Literal['none', 'lorch'] | None = None`, `n_q: int | None = None`, `dq: float | None = None`, `q_even: bool | None = None`, `quadrature_endpoint_rms: float | None = None`
+
+## S(Q) from counts
+
+`rx.reduce_total_scattering(sample, rx.ReductionModel(...), blanks={...})` takes constant-wavelength counts to an S(Q) of arbitrary scale. `print(sq.record.reduction)` shows every number and its origin; `changes={"polynomial.r_poly": 1.8}` reduces again with one changed.
+
+- `rx.reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel, *, blanks: Mapping[str, PatternData | QCounts] | None = None, changes: Mapping[str, Any] | None = None) -> SQData` — S(Q) from counts, by the polynomial route of the module docstring.
+- `rx.ReductionModel` — How counts become an S(Q): every number, every correction, and what is on.
+  Fields: `radiation: Literal['xray', 'neutron']`, `composition: dict[str, float] | None = None`, `wavelength: ReductionNumber | None = None`, `zero_shift: ReductionNumber = ReductionNumber(…)`, `qmin: ReductionNumber | None = None`, `qmax: ReductionNumber | None = None`, `blanks: dict[str, BlankCorrection] = {}`, `polarization: PolarizationCorrection | None = None`, `polynomial: PolynomialCorrection = PolynomialCorrection(…)`, `excluded_regions: list[tuple[float, float]] = []`, `gaps: Literal['refuse', 'bridge'] = 'refuse'`, `outcome: ReductionOutcome | None = None`
+- `rx.ReductionNumber` — One number of a reduction, and where it came from.
+  Fields: `value: float`, `vary: bool | None = None`, `min: float = -inf`, `max: float = inf`, `unit: str | None = None`, `stderr: float | None = None`, `origin: Literal['measured', 'stated', 'tuned', 'refined', 'default', 'computed'] = 'stated'`
+- `rx.BlankCorrection` — `scale` times a second measurement, subtracted from the counts.
+  Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `scale: ReductionNumber`
+- `rx.PolarizationCorrection` — The counts divided by `fraction` + (1 − `fraction`)·cos²2θ (International Tables C, § 6.2; Azároff, 1955).
+  Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `fraction: ReductionNumber | None = None`
+- `rx.PolynomialCorrection` — A polynomial in Q taken off F(Q) = Q[S(Q) − 1] (Juhás et al., J.
+  Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `r_poly: ReductionNumber | None = None`
+- `rx.ReductionOutcome` — What the reduction worked out, all of it anew on every call.
+  Fields: `level: ReductionNumber`, `terms: ReductionNumber`, `coefficients: list[float]`, `n_points: int`, `n_excluded: int`, `bridged: list[tuple[float, float]] = []`, `sample: ReductionSource`, `blanks: dict[str, ReductionSource] = {}`
+- `rx.ReductionSource` — One set of counts that went in: its file, and a fingerprint of its positions and counts.
+  Fields: `file: str | None = None`, `fingerprint: str`, `n_points: int`, `has_esds: bool`, `file_wavelength: str | None = None`
+- `rx.QCounts` — Counts on a Q axis, before any reduction.
+  Fields: `q: list[float]`, `intensity: list[float]`, `sigma: list[float] | None = None`, `metadata: dict[str, str] = {}`
 
 ## G(r) from S(Q)
 

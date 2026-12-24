@@ -166,7 +166,15 @@ F(Q) = Q\,(k y - t) - Q\,P(Q) .
 $k$ is the factor that brings $ky$ nearest to $t$, and is not an absolute scale.
 $Q\,P(Q)$ is the least-squares fit of a polynomial with $n = r_\mathrm{poly}(Q_\mathrm{max} - Q_\mathrm{min})/\pi$ terms, weighted by $\Delta Q$.
 Where $n$ lies between two whole numbers, the last term counts by its share.
-It takes off what no correction accounted for, such as Compton scattering and the rest of the background, as long as that varies slowly.
+The counts' esds and the blanks', with $c_b$ the scale of blank $b$ and $K(\theta)$ the polarisation factor, give
+
+```{math}
+:label: pdf-reduction-esd
+
+\sigma(S) = \frac{k}{K\langle f\rangle^2}\sqrt{\sigma^2(I_\mathrm{sample}) + \sum_b c_b^2\,\sigma^2(I_b)} .
+```
+
+The polynomial takes off what no correction accounted for, such as Compton scattering and the rest of the background, as long as that varies slowly.
 
 The polynomial also takes off the slow part of the crystal's own $F(Q)$.
 That is a linear map, $F = \mathbf{M} F_\mathrm{m}$, and the points of the $S(Q)$ and $n$ give $\mathbf{M}$ exactly, so a model put through $\mathbf{M}$ is a model of the reduced data.

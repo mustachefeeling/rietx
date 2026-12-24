@@ -536,6 +536,7 @@ FEATURES: dict[str, Feature] = {
             "pair-distribution § Esds of a fit",
             "pair-distribution § Peak widths",
             "pair-distribution § Damping",
+            "pair-distribution § From counts to S(Q)",
         ),
     ),
     "extinction_symbols": Feature(

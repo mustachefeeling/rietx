@@ -50,7 +50,7 @@ from ..schemas.reduction import (
 
 #: Points missing in a row from which a hole is refused.
 MISSING_IN_A_ROW = 2
-#: Steps either side of a hole that say what a step is there.
+#: Steps on each side of a hole that say what a step is there.
 _NEARBY = 5
 #: How far a blank's point may lie from the sample's, in steps.  A hundredth, as
 #: ``model.pdf_transform._even`` allows a printed grid.
@@ -149,6 +149,8 @@ def reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel
                                  polynomial=off(model.polynomial))
     model = ReductionModel.model_validate(model.model_copy(update=filled).model_dump())
     sigma, found = counts.sigma(made)
+    found = [note for data in (sample, *(blanks or {}).values())
+             for note in getattr(data, "diagnostics", [])] + found
     record = ReductionRecord(
         radiation=model.radiation, composition=dict(model.composition), normalisation="<f>^2",
         wavelength=None if model.wavelength is None else model.wavelength.value,
@@ -174,6 +176,9 @@ def _changed(model: ReductionModel, changes: Mapping[str, Any] | None) -> Reduct
         if part is not None:
             part.update(size=None, effect=None)
     for path, value in (changes or {}).items():
+        if twice := [other for other in changes if other.startswith(path + ".")]:
+            raise ValueError(f"changes= sets {path!r} and, inside it, {', '.join(twice)}: give one "
+                             "or the other")
         at, name = data, path
         if path.startswith("blanks."):
             blank, _, name = path[len("blanks."):].rpartition(".")
@@ -184,7 +189,7 @@ def _changed(model: ReductionModel, changes: Mapping[str, Any] | None) -> Reduct
             part, _, name = path.partition(".")
             if part not in ("polarization", "polynomial"):
                 raise ValueError(_no_path(path, model))
-            if data[part] is None:
+            if data[part] is None:       # a part the model does not have yet
                 data[part] = {}
             at = data[part]
         if path not in _paths(model):
@@ -244,41 +249,59 @@ def _refuse_missing(model: ReductionModel, axis: str) -> None:
 
 # -- the counts ----------------------------------------------------------------
 
-def _columns(data, name: str) -> tuple[str, np.ndarray, np.ndarray, np.ndarray | None]:
-    """``(axis, x, counts, esds)``, an unusable esd as NaN."""
+def _columns(data, name: str):
+    """``(axis, x, counts, esds or None, which points count)``.
+
+    A point is left out where a fit of the pattern would leave it out: in one of
+    its excluded regions, or with an esd of 0 or less unless
+    ``nonpositive_sigma="poisson"`` weighs it.  A column of esds that holds no
+    positive one is no column.
+    """
     if isinstance(data, QCounts):
-        axis, x, y = "Q", data.q, data.intensity
+        axis, x, y, regions = "Q", data.q, data.intensity, ()
     elif isinstance(data, PatternData):
         if data.axis == "tof":
             raise ValueError(f"{name} is a time-of-flight pattern. Every point of one mixes "
                              "wavelengths, which this route has no correction for: it takes "
                              "constant-wavelength counts, against 2θ or Q")
-        axis, x, y = "2θ", data.two_theta, data.intensity
+        axis, x, y, regions = "2θ", data.two_theta, data.intensity, data.excluded_regions
     else:
         raise TypeError(f"{name} is a {type(data).__name__}; reduce_total_scattering takes the "
                         "PatternData that read_pattern returns, or a QCounts")
     x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
-    if data.sigma is None:
-        return axis, x, y, None
-    s = np.asarray(data.sigma, dtype=np.float64)
+    good = _outside(x, regions)
+    s = None if data.sigma is None else np.asarray(data.sigma, dtype=np.float64)
+    if s is None or not (s > 0).any():
+        return axis, x, y, None, good
     if isinstance(data, PatternData) and data.nonpositive_sigma == "poisson":
         s = data.sig()
-    return axis, x, y, np.where(np.isfinite(s) & (s > 0), s, np.nan)
+    return axis, x, y, s, good & np.isfinite(s) & (s > 0)
+
+
+def _outside(x: np.ndarray, regions) -> np.ndarray:
+    out = np.ones(len(x), dtype=bool)
+    for lo, hi in regions:
+        out &= (x < lo) | (x > hi)
+    return out
+
+
+def _step(steps: np.ndarray) -> float:
+    """A step of these: the second widest, so that one hole among them is not taken for it
+    and the short steps of two scans merged into one are not either."""
+    return float(np.sort(steps)[-2:][0]) if len(steps) else 0.0
 
 
 def _missing(x: np.ndarray, kept: np.ndarray) -> np.ndarray:
     """How many points are missing between each two kept neighbours.
 
     A step is what the steps nearby are, on whichever side they are wider, so a
-    scan that changes its step has no hole there and two holes side by side do
-    not hide each other.
+    scan that changes its step has no hole there.
     """
     steps, at = np.diff(x), np.flatnonzero(kept)
     out = np.zeros(max(len(at) - 1, 0), dtype=int)
     for i, (a, b) in enumerate(zip(at[:-1], at[1:], strict=True)):
-        sides = [side for side in (steps[max(a - _NEARBY, 0):a], steps[b:b + _NEARBY]) if len(side)]
-        if sides:
-            out[i] = round((x[b] - x[a]) / max(np.median(side) for side in sides)) - 1
+        step = max(_step(steps[max(a - _NEARBY, 0):a]), _step(steps[b:b + _NEARBY]))
+        out[i] = max(round((x[b] - x[a]) / step) - 1, 0) if step else 0
     return out
 
 
@@ -286,7 +309,7 @@ class _Counts:
     """The points of one set of counts that a reduction uses, sample and blanks alike."""
 
     def __init__(self, sample, model: ReductionModel, given: dict):
-        self.axis, x, y, s = _columns(sample, "sample")
+        self.axis, x, y, s, good = _columns(sample, "sample")
         _refuse_missing(model, self.axis)
         if self.axis == "Q" and model.zero_shift.value != 0:
             raise ValueError(f"zero_shift={model.zero_shift.value:g} is in degrees of 2θ, and "
@@ -304,21 +327,26 @@ class _Counts:
         lo, hi = model.qmin.value, model.qmax.value
         used = self._between(q, lo, hi)
         inside = int(used.sum())
-        for a, b in model.excluded_regions:
-            used &= (x < a) | (x > b)
+        used &= good & _outside(x, model.excluded_regions)
+        columns = {name: self._on(name, given[name], x, used) for name in model.blanks}
+        for *_, usable in columns.values():
+            used &= usable
         self.n_excluded = inside - int(used.sum())
         if used.sum() < 3:
-            raise ValueError(f"qmin={lo:g}, qmax={hi:g} and the excluded regions leave "
-                             f"{int(used.sum())} points; a reduction needs 3 or more")
-        self.bridged = self._holes(x, q, used, model.gaps)
+            raise ValueError(f"qmin={lo:g}, qmax={hi:g} leave {int(used.sum())} points, with "
+                             f"{self.n_excluded} left out for an excluded region or an esd of 0 "
+                             "or less; a reduction needs 3 or more")
+        self.bridged = self._holes(x, q, used, model.gaps, lo, hi)
         self.q, self.width = q[used], np.gradient(q[used])
         self.y, self.var = y[used], None if s is None else s[used]**2
-        if not np.isfinite(self.y).all():
-            raise ValueError("sample has counts that are not finite between qmin and qmax")
-        self.sources = {"sample": _source(sample, x, y, self.var)}
+        self.sources = {"sample": _source(sample, s is not None)}
         self.blanks, self.blank_var = {}, {}
-        for name in model.blanks:
-            self._add(name, given[name], x, used)
+        for name, (yb, sb, _) in columns.items():
+            self.blanks[name], self.blank_var[name] = yb[used], None if sb is None else sb[used]**2
+            self.sources[name] = _source(given[name], sb is not None)
+        for name, counts in {"sample": self.y, **self.blanks}.items():
+            if not np.isfinite(counts).all():
+                raise ValueError(f"{name} has counts that are not finite between qmin and qmax")
         self.no_esds = [name for name, source in self.sources.items() if not source.has_esds
                         and (name == "sample" or model.blanks[name].on)]
         if lam is not None and self.q[-1] * lam / (4 * np.pi) <= 1:
@@ -336,41 +364,48 @@ class _Counts:
                              f"sample runs from {q[0]:.5g} to {q[-1]:.5g} Å⁻¹")
         return (q >= lo * (1 - 1e-9)) & (q <= hi * (1 + 1e-9))
 
-    def _holes(self, x, q, used, rule) -> list[tuple[float, float]]:
-        missing, at = _missing(x, used), np.flatnonzero(used)
+    def _holes(self, x, q, used, rule, lo, hi) -> list[tuple[float, float]]:
+        at = np.flatnonzero(used)
+        for name, asked, i, near in (("qmin", lo, at[0], np.diff(q[at[0]:at[0] + _NEARBY + 1])),
+                                     ("qmax", hi, at[-1],
+                                      np.diff(q[max(at[-1] - _NEARBY, 0):at[-1] + 1]))):
+            if len(near) and abs(q[i] - asked) >= MISSING_IN_A_ROW * _step(near) * (1 + 1e-9):
+                raise ValueError(f"{name}={asked:g} Å⁻¹, and the counts there are missing or left "
+                                 f"out: the nearest point used is at {q[i]:.5g}. Set {name} there")
+        missing = _missing(x, used)
         found = [(float(q[at[i]]), float(q[at[i + 1]]), int(missing[i]))
-                 for i in np.flatnonzero(missing >= MISSING_IN_A_ROW)]
-        if found and rule == "refuse":
-            said = ", ".join(f"{n} between {a:.4g} and {b:.4g}" for a, b, n in found[:3])
+                 for i in np.flatnonzero(missing)]
+        long = [hole for hole in found if hole[2] >= MISSING_IN_A_ROW]
+        if long and rule == "refuse":
+            said = ", ".join(f"{n} between {a:.4g} and {b:.4g}" for a, b, n in long[:3])
             raise ValueError(
-                f"points are missing from the counts, in Å⁻¹: {said}{', …' * (len(found) > 3)}. "
+                f"points are missing from the counts or left out, in Å⁻¹: {said}"
+                f"{', …' * (len(long) > 3)}. "
                 "G(r) is a sum over Q, so a hole puts ripples in all of it. Narrow qmin and qmax "
                 "to leave it out, or set gaps='bridge' to join the points on either side by a "
                 "straight line")
         return [(a, b) for a, b, _ in found]
 
-    def _add(self, name, data, x, used) -> None:
-        """One blank, on the sample's own points."""
-        axis, xb, yb, sb = _columns(data, f"blanks[{name!r}]")
+    def _on(self, name, data, x, used):
+        """``(counts, esds, usable)`` of one blank on every point of the sample.
+
+        Only the points ``used`` have to be there, and hold for a use."""
+        axis, xb, yb, sb, good = _columns(data, f"blanks[{name!r}]")
         if axis != self.axis:
             raise ValueError(f"the sample is against {self.axis} and blanks[{name!r}] against "
                              f"{axis}; reduce both from the same axis")
-        want = x[used]
-        near = np.clip(np.searchsorted(xb, want), 1, len(xb) - 1)
-        near -= want - xb[near - 1] < xb[near] - want
-        off = np.abs(xb[near] - want) > _SAME_POINT * np.gradient(want)
+        near = np.clip(np.searchsorted(xb, x), 1, len(xb) - 1)
+        near -= x - xb[near - 1] < xb[near] - x
+        steps = np.diff(x)
+        off = used & (np.abs(xb[near] - x) > _SAME_POINT * np.minimum(
+            np.r_[steps[0], steps], np.r_[steps, steps[-1]]))
         if off.any():
             raise ValueError(
                 f"blanks[{name!r}] has no point where the sample has one, at {self.axis} = "
-                f"{want[off][0]:.5g} and {int(off.sum()) - 1} more of {len(want)}. A blank drawn "
-                "between its own points has esds that are too small, so integrate both on one "
-                "grid")
-        self.blanks[name] = yb[near]
-        if not np.isfinite(yb[near]).all():
-            raise ValueError(f"blanks[{name!r}] has counts that are not finite between qmin and "
-                             "qmax")
-        self.blank_var[name] = None if sb is None else sb[near]**2
-        self.sources[name] = _source(data, xb, yb, self.blank_var[name])
+                f"{x[off][0]:.5g} and {int(off.sum()) - 1} more of {int(used.sum())}. A blank "
+                "drawn between its own points has esds that are too small, so integrate both on "
+                "one grid")
+        return yb[near], None if sb is None else sb[near], good[near]
 
     # -- one pass ------------------------------------------------------
     def reduce(self, model: ReductionModel) -> dict:
@@ -382,7 +417,7 @@ class _Counts:
         factor = 1.0
         if pol is not None and pol.on:
             factor = pol.fraction.value + (1 - pol.fraction.value) * self.cos2
-            if not np.min(factor) > 0:
+            if np.min(factor) < 1e-9:       # cos²90° is not 0 in floating point
                 raise ValueError(f"polarization.fraction={pol.fraction.value:g} leaves no counts "
                                  "at 2θ = 90°, which is inside the range")
         norm = factor * self.mean**2
@@ -415,15 +450,14 @@ class _Counts:
 
     def sigma(self, made: dict) -> tuple[list[float] | None, list[Diagnostic]]:
         if made["variance"] is not None:
-            esd = made["level"] * np.sqrt(made["variance"]) / made["norm"]
-            if np.isfinite(esd).all():
-                return esd.tolist(), []
+            return (made["level"] * np.sqrt(made["variance"]) / made["norm"]).tolist(), []
         lack = [f"the {'sample' if name == 'sample' else name + ' blank'}" for name in self.no_esds]
         return None, [Diagnostic(
             level="info", code="PDF_SIGMA_ABSENT", where=list(self.no_esds),
-            message=f"This S(Q) carries no esds, because the counts of {' and '.join(lack)} have "
-                    "none at some or all of the points used. None are guessed: an average over a "
-                    "detector is not a count, so its square root is not its esd.")]
+            message=f"This S(Q) carries no esds, because the counts of {' and '.join(lack)} came "
+                    "with none. None are guessed: an average over a detector is not a count, so "
+                    "its square root is not its esd. For counts as a step scan records them, "
+                    "give their square root as the pattern's sigma.")]
 
     def outcome(self, model: ReductionModel, made: dict) -> ReductionOutcome:
         def computed(value):
@@ -435,11 +469,12 @@ class _Counts:
             blanks={name: self.sources[name] for name in model.blanks})
 
 
-def _source(data, x, y, var) -> ReductionSource:
+def _source(data, has_esds: bool) -> ReductionSource:
     from ..history.store import fingerprint
+    x, y = (data.q if isinstance(data, QCounts) else data.two_theta), data.intensity
     return ReductionSource(
         file=data.metadata.get("source_file"), fingerprint=fingerprint(x, y), n_points=len(x),
-        has_esds=var is not None and bool(np.isfinite(var).all()),
+        has_esds=has_esds,
         file_wavelength=data.metadata.get("wavelength"))
 
 

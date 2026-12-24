@@ -67,12 +67,14 @@ sq2 = rx.reduce_total_scattering(
 ```
 
 The sample and the blanks are `PatternData` against 2θ, or a `QCounts` where the integration program wrote Q.
+A point is left out where a fit of the pattern would leave it out: in the pattern's own `excluded_regions`, or with an esd of 0 or less.
 A blank has to be on the sample's points.
 Nothing is resampled onto an even grid of Q, because a value drawn between two points has a noise that its neighbours share, and peaks lose height.
 
 The route gives no absolute scale.
 A density, a packing fraction or a coordination number needs one, so none can be read from this S(Q) or its G(r), and `ReductionRecord.scale_is` is `"arbitrary"`.
 Time-of-flight counts are refused.
+The X-ray form factors carry no resonant terms, so near an absorption edge of the sample the normalisation is off.
 
 ### Choose the reach of the polynomial
 
@@ -114,6 +116,7 @@ A bare number is taken as `"stated"`.
 
 What has no default and is missing is refused in one message.
 Two or more missing points in a row are refused unless `gaps="bridge"`, because a hole puts ripples in the whole of G(r).
+A hole at `qmin` or `qmax` is always refused: move the limit to where the counts begin.
 
 | Correction | Is |
 |---|---|
@@ -128,14 +131,14 @@ Two or more missing points in a row are refused unless `gaps="bridge"`, because 
 |---|---|
 | `ReductionOutcome.level` | k, the factor on the counts |
 | `ReductionOutcome.terms`, `ReductionOutcome.coefficients` | how many terms the polynomial has, and their coefficients in S(Q) on Legendre polynomials over `qmin` to `qmax` |
-| `ReductionOutcome.n_points`, `ReductionOutcome.n_excluded` | the points used, and those that `excluded_regions` took out |
-| `ReductionOutcome.bridged` | the holes that `gaps="bridge"` joined, in Å⁻¹ |
+| `ReductionOutcome.n_points`, `ReductionOutcome.n_excluded` | the points used, and those between the limits that were left out |
+| `ReductionOutcome.bridged` | the holes joined by a straight line, in Å⁻¹: single missing points, and with `gaps="bridge"` longer ones |
 | `ReductionOutcome.sample`, `ReductionOutcome.blanks` | a `ReductionSource` for each set of counts |
-| `ReductionSource.file`, `ReductionSource.fingerprint`, `ReductionSource.n_points`, `ReductionSource.has_esds` | the file, a fingerprint of its columns, how many points it has, and whether every point used has an esd |
+| `ReductionSource.file`, `ReductionSource.fingerprint`, `ReductionSource.n_points`, `ReductionSource.has_esds` | the file, a fingerprint of its positions and counts, how many points it has, and whether it came with esds |
 | `ReductionSource.file_wavelength` | the wavelength the file states, recorded and never used |
 
 The model you pass is not altered, and can be edited like any other.
-The record of a reduction that was made cannot, so it always describes the S(Q) beside it.
+Assigning to the record of a reduction that was made is refused: reduce again with `changes` instead.
 A new value for a number is `"stated"` and has no esd, unless you pass a `ReductionNumber` that says otherwise.
 
 The esds of S(Q) are those of the counts and the blanks, carried through.

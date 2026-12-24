@@ -558,7 +558,7 @@ pick_peaks, fit_peaks and their flags.
 
 The pair distribution function G(r).
 
-**Verified by:** unit tests `tests/test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form`, `tests/test_pdf_model.py::test_g_is_the_sum_over_every_pair`, `tests/test_pdf_model.py::test_the_first_peak_holds_the_coordination_number`, `tests/test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff`, `tests/test_pdf_fit.py::test_a_structure_comes_back`, `tests/test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers`
+**Verified by:** unit tests `tests/test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form`, `tests/test_pdf_model.py::test_g_is_the_sum_over_every_pair`, `tests/test_pdf_model.py::test_the_first_peak_holds_the_coordination_number`, `tests/test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff`, `tests/test_pdf_fit.py::test_a_structure_comes_back`, `tests/test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers`, `tests/test_pdf_reduction.py::test_the_steps_are_the_ones_in_the_paper`, `tests/test_pdf_reduction.py::test_a_structure_comes_back_from_counts`
 
 **State:** not yet validated.
 

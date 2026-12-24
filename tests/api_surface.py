@@ -147,6 +147,30 @@ EXCLUSIONS: dict[str, str] = {
         "inherited from Trajectory, whose table in reference/series.md "
         "describes it, and read the same way on this subclass (WP-1991)."
     ),
+    "ReductionNumber.value": (
+        "inherited from Parameter, which reference/input-schemas.md describes, and "
+        "read the same way on this subclass."
+    ),
+    "ReductionNumber.min": (
+        "inherited from Parameter, which reference/input-schemas.md describes, and "
+        "read the same way on this subclass."
+    ),
+    "ReductionNumber.max": (
+        "inherited from Parameter, which reference/input-schemas.md describes, and "
+        "read the same way on this subclass."
+    ),
+    "ReductionNumber.unit": (
+        "inherited from Parameter, which reference/input-schemas.md describes, and "
+        "read the same way on this subclass."
+    ),
+    "ReductionNumber.stderr": (
+        "inherited from Parameter, which reference/input-schemas.md describes, and "
+        "read the same way on this subclass."
+    ),
+    "ReductionNumber.vary": (
+        "inherited from Parameter, which reference/input-schemas.md describes, and "
+        "read the same way on this subclass."
+    ),
     "GuardFinding.detail": (
         "a rendering fragment, not a fact about the fit (WP-1434): the "
         "already-formatted clause the BOUND_HIT or FLOOR_HIT diagnostic "
@@ -304,7 +328,9 @@ def _defining_class(cls: type, name: str) -> type | None:
 # "declared in a rietx module" by the letter of rule 1 and machinery by its
 # intent.  Filtered structurally rather than listed as exclusions: they are
 # not this package's surface at all.
-_PYDANTIC_CLASS_ATTRS = frozenset({"model_config", "model_fields", "model_computed_fields"})
+# model_post_init is written by pydantic on a class that has a private attribute.
+_PYDANTIC_CLASS_ATTRS = frozenset({"model_config", "model_fields", "model_computed_fields",
+                                   "model_post_init"})
 
 
 def _instance_attributes(cls: type) -> set[str]:

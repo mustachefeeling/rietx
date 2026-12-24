@@ -4850,7 +4850,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "no positive number, or the counts an S(Q) was reduced from had none. "
             "Most reduction programs write none. No esd is "
             "invented: G(r) is signed and is not a count, so there is no Poisson "
-            "value to fall back on. A fit to such a G(r) weights every point alike, "
+            "value to fall back on, and counts may be averages over a detector. For counts "
+            "as a step scan records them, give their square root as the `sigma` of the "
+            "pattern. A fit to such a G(r) weights every point alike, "
             "and reports no χ², so read `statistics.rw` and the difference curve instead. The "
             "refined parameters still get esds, scaled by the misfit."
         ),
