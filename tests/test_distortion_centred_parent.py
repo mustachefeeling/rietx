@@ -376,3 +376,68 @@ def test_a_six_decimal_approximation_of_thirds_is_refused_at_once(decimals):
     # the exact matrix passes the gate
     exact = np.asarray(transform[0], dtype=float)
     assert len(D._lost_translations(exact, D._centrings(rot, tran))) >= 1
+
+
+def _images_onto_itself(positions, species, big, small, group):
+    """Parent operations {R|t + n} that carry the listed atoms onto themselves, counted by hand.
+
+    ``positions`` are the atoms of an I-centred child cell.  An operation counts
+    when it maps the lattice (edges and centring) into itself and each atom onto
+    one of its species; the translations are taken once per conventional cell.
+    """
+    inv = np.linalg.inv(big)
+    lattice = np.vstack([np.eye(3), [0.5, 0.5, 0.5]])
+    off = lambda d: np.abs(d - np.rint(d)).max(axis=-1)  # noqa: E731
+    in_lattice = lambda d: min(off(d), off(d - 0.5)) < 1e-6  # noqa: E731
+    steps = []
+    for n in itertools.product(range(-3, 4), repeat=3):
+        v = inv @ np.array(n, dtype=float)
+        if not any(off(v - w) < 1e-6 for w in steps):
+            steps.append(v)
+    same = species[:, None] == species[None]
+    count = 0
+    for rot, tran in zip(*D._operations(resolve_group(group, None)), strict=True):
+        rc = inv @ rot @ big
+        if not all(in_lattice(rc @ g) for g in lattice):
+            continue
+        for v in steps:
+            moved = positions @ rc.T + inv @ (rot @ small + tran - small) + v
+            hit = same & (off(moved[:, None] - positions[None]) < 1e-7)
+            count += bool(hit.any(axis=1).all())
+    return count
+
+
+def test_an_operation_of_the_centred_lattice_counts_although_it_moves_the_cell():
+    """Pm-3m perovskite → I4/mmm on (a−b, a+b, 2c): one R-point mode keeps Fm-3m.
+
+    The breathing of the oxygens about B leaves Fm-3m, 48 × 4 / 2 = 96
+    operations per I-centred child cell, and so does an explicit listing of the
+    displaced atoms' images.  64 of them move the cell's edges and keep its
+    I lattice (the 3-fold axes do); without them the count is 32, the child's
+    own, and the mode was reported as giving the child's symmetry by itself.
+    """
+    big = np.array([[1.0, -1, 0], [1, 1, 0], [0, 0, 2]])
+    small = np.array([0.5, 0.5, 0.5])
+    transform = (big.tolist(), small.tolist())
+    parent = _phase("parent", "P m -3 m", _cell(4.0, 4.0, 4.0),
+                    [_atom("A", "Ba", (0, 0, 0)), _atom("B", "Bi", (0.5, 0.5, 0.5)),
+                     _atom("O", "O", (0.5, 0.5, 0))])
+    child = _phase("child", "I 4/m m m", _child_cell(D._cell_metric(parent.cell), big),
+                   [_atom("B1", "Bi", (0, 0, 0)), _atom("B2", "Bi", (0, 0, 0.5)),
+                    _atom("A1", "Ba", (0, 0.5, 0.25)), _atom("O1", "O", (0, 0, 0.256)),
+                    _atom("O2", "O", (0.247, 0.247, 0))])
+    phase = D.displacive_statement(parent, child, transform).phase
+    action = D.amplitude_action(phase)
+    cell = D._record_cell(phase)
+    species = np.array(cell.species)
+    modes = phase.distortion_modes.modes
+    counts = {}
+    for i, mode in enumerate(modes):
+        amplitude = np.eye(len(modes))[i]
+        field = np.tensordot(amplitude, cell.fields, axes=1)
+        listed = _images_onto_itself(cell.positions + 0.01 * field / np.abs(field).max(),
+                                     species, big, small, "P m -3 m")
+        counts[mode.isotropy_group] = len(action.stabiliser(amplitude))
+        assert counts[mode.isotropy_group] == listed, mode.isotropy_group
+    assert action.n_child == 32
+    assert max(counts.values()) == 96

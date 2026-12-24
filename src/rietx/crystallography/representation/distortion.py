@@ -2242,8 +2242,10 @@ class AmplitudeAction:
     ``fields[ν]`` is mode ν's displacement field over every atom of the child
     cell, child fractions per Å; ``operations`` holds one (R, perm) per
     operation g of the parent group G whose rotation keeps the child lattice,
-    lost translations included, modulo that lattice, with
-    (g·u)_{perm[n]} = R·u_n.  ``n_child`` is the order of the phase's own group
+    its centrings included, lost translations included, modulo the cell's
+    integer vectors, with (g·u)_{perm[n]} = R·u_n.  R is an integer matrix
+    where g also keeps the cell's edges, and has fractional entries where it
+    keeps the centred lattice alone.  ``n_child`` is the order of the phase's own group
     H counted the same way, and ``parent_invariant`` is the record's flag per
     mode.  An operation that changes the child lattice is left out: it maps a
     field over the child cell to one with another period, which no list of the
@@ -2428,6 +2430,15 @@ def amplitude_action(phase) -> AmplitudeAction:
     ``base`` carries the global translation the statement removed, so each
     operation is matched with the smallest uniform offset that maps every atom
     onto one of its own species.
+
+    A centred child's lattice can have more symmetry than its cell's edges: the
+    I cell a√2 × a√2 × 2a of a cubic parent holds an F-centred cubic lattice, so
+    the parent's threefold axes keep the lattice and not the edges.  Such an
+    operation maps a field with the child's period onto another with the same
+    period, so it is listed.  Modulo the edges alone its images of two atoms can
+    coincide, so it is matched on one atom per centring class, and the rest of
+    the class follows by the centrings, which is where a field periodic on
+    them has equal values.
     """
     from ..magnetic.operators import parse_transform
 
@@ -2436,23 +2447,30 @@ def amplitude_action(phase) -> AmplitudeAction:
         raise ValueError(f"phase {phase.name!r} has no distortion_modes")
     big, small = (np.asarray(x, dtype=np.float64) for x in parse_transform(record.transform))
     inv = np.linalg.inv(big)
-    rot_h, _ = _operations(_group(phase))
+    rot_h, tran_h = _operations(_group(phase))
     cell = _record_cell(phase)
     positions, species, field = cell.positions, cell.species, cell.fields
     metric = _cell_metric_from(record.reference_cell)
 
     codes = np.unique(np.asarray(species), return_inverse=True)[1]
 
-    def matched(rc, tc) -> np.ndarray | None:
-        """perm[n] = m with g·r_n ≡ r_m + δ for one uniform δ, the smallest that works."""
-        moved = positions @ rc.T + tc[None, :]
+    # member[n, k] is the atom at r_n + centring k; one row per centring class in ``member[lead]``
+    centrings = _centrings(rot_h, tran_h)
+    apart = positions[:, None, None, :] + centrings[None, :, None, :] - positions[None, None, :, :]
+    apart -= np.rint(apart)
+    member = np.argmin(np.abs(apart).max(axis=3), axis=2)
+    lead = np.unique(member.min(axis=1))
+
+    def matched(rc, tc, atoms) -> np.ndarray | None:
+        """For n in ``atoms``, m with g·r_n ≡ r_m + δ for one uniform δ, the smallest that works."""
+        moved = positions[atoms] @ rc.T + tc[None, :]
         best = None
-        for m0 in np.flatnonzero(codes == codes[0]):
+        for m0 in np.flatnonzero(codes == codes[atoms[0]]):
             delta = moved[0] - positions[m0]
             delta -= np.rint(delta)
             d = (moved - delta)[:, None, :] - positions[None, :, :]
             d -= np.rint(d)
-            hits = np.all(np.abs(d) < 1e-5, axis=2) & (codes[:, None] == codes[None, :])
+            hits = np.all(np.abs(d) < 1e-5, axis=2) & (codes[atoms][:, None] == codes[None, :])
             if not np.all(hits.sum(axis=1) == 1):
                 continue
             size = float(delta @ metric @ delta)
@@ -2465,17 +2483,23 @@ def amplitude_action(phase) -> AmplitudeAction:
     seen: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
     for r, t in zip(rot_g, tran_g):
         rc = inv @ r.astype(np.float64) @ big
-        if not _keeps_lattice(rc, np.zeros((1, 3))):  # the cell edges' lattice, no centring
+        if not _keeps_lattice(rc, centrings):
             continue  # changes the child lattice
-        rc = np.rint(rc)
+        edges = _keeps_lattice(rc, np.zeros((1, 3)))  # the cell edges' lattice, no centring
+        if edges:
+            rc = np.rint(rc)
         for lost in lost_all:
             tc = inv @ (r.astype(np.float64) @ small + t + lost - small)
-            perm = matched(rc, tc)
+            perm = matched(rc, tc, np.arange(len(positions)) if edges else lead)
+            if perm is not None and not edges:
+                whole = np.empty(len(positions), dtype=np.intp)
+                whole[member[lead]] = member[perm]
+                perm = whole
             if perm is None:
                 raise RuntimeError(
                     "a parent operation did not map the child's reference structure onto "
                     "itself; the record's base, transform and parent group disagree")
-            seen.setdefault((rc.astype(np.int64).tobytes(), perm.tobytes()), (rc, perm))
+            seen.setdefault((r.tobytes(), perm.tobytes()), (rc, perm))
     return AmplitudeAction(
         fields=field, operations=tuple(seen.values()), n_child=len(rot_h),
         parent_invariant=np.array([m.parent_invariant for m in record.modes], dtype=bool),
