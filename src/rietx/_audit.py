@@ -3649,7 +3649,8 @@ ROWS: tuple[Row, ...] = (
                   "the bond count (WP-1816), so it fires only for the pairs a declared parameter can move "
                   "that are still open: pairs with no bond path and no row, which it names; contacts "
                   "whose species pair no row names, so the end-of-run search has no minimum for them, "
-                  "of which it names the closest; and pairs with the body's own site images "
+                  "of which it names the closest; contacts with no row that were inside the minimum "
+                  "at the start, which that search leaves out; and pairs with the body's own site images "
                   "(model.restraints.unchecked_body_pairs); moves no value and gates nothing.  Scope "
                   "as RESTRAINT_PAIRS_STALE: the purposes whose numbers depend on atom "
                   "coordinates"),

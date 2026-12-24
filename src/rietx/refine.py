@@ -17175,7 +17175,7 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
         # torsion turned or an internal moved
         if not turned_in and not moved_in:
             continue
-        for name, rows in body_own_rows(phase).items():
+        for name, rows in body_own_rows(phase, start).items():
             if name not in turned_in and name not in moved_in:
                 continue
             body = next(b for b in phase.rigid_bodies if b.name == name)
@@ -17204,7 +17204,7 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
             unchecked, named, fix = "contacts inside the molecule", body.atoms, ""
             if body.bonds is not None:
                 # bonds declared: only what they and the list leave open
-                left = unchecked_body_pairs(phase, body)
+                left = unchecked_body_pairs(phase, body, start)
                 gaps = []
                 if left.unjoined:
                     shown = ", ".join(f"{a}–{b}" for a, b in
@@ -17227,6 +17227,14 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
                     fix += ("if you gave those species a minimum, rebuild the anti-bump "
                             "list from these coordinates or with a wider margin, and "
                             "refit; ")
+                if left.early:
+                    a, b, d = left.early[0]
+                    gaps.append(f"{len(left.early)} of its contacts had come inside the "
+                                "minimum before the run started and have no row "
+                                f"(closest {a}–{b}, {d:.3f} Å)")
+                    if not left.unstated:
+                        fix += ("rebuild the anti-bump list from these coordinates "
+                                "and refit; ")
                 if left.images:
                     gaps.append("its pairs with its own images under the site symmetry "
                                 "of its origin are skipped, since a bond to an image "
@@ -17234,7 +17242,8 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
                 held, unchecked = " and ".join(gaps), "those pairs"
                 fix += "otherwise " if fix else ""
                 if not left.images:
-                    open_ = {x for p in (*left.unjoined, *left.unstated) for x in p[:2]}
+                    open_ = {x for p in (*left.unjoined, *left.unstated, *left.early)
+                             for x in p[:2]}
                     named = [a for a in body.atoms if a in open_]
             out.append(Diagnostic(
                 level="warning", code="RESTRAINT_BODY_CONTACTS_UNCHECKED",

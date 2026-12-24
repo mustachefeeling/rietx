@@ -239,12 +239,18 @@ bonds across these images.
   and named [a forgotten bond would otherwise get a floor, #1987's harm]; a pair
   with a site image stays skipped [a bond to an image has no label]; the warning
   stays for a contact whose species pair no row names [the end-of-run search reads
-  its minima off the rows, so it cannot see that pair]; on a site, `add_body` drops
+  its minima off the rows, so it cannot see that pair] or that was already inside
+  its minimum when the run started [the search takes that for the user's own
+  state; without bonds the warning fired there]; on a site, `add_body` drops
   the bonds that name an image and says which [refusing would break a call that
   works today].
 
   *Limits.* A bond left out of a ring leaves the long way round, so its two atoms
-  count as a contact; the docs say to list ring closures. Next: the field's name
+  count as a contact; the docs say to list ring closures. The builder reads no
+  disorder group, between free atoms or inside a body, so with bonds declared two
+  alternatives that are never present together get a row where a torsion moves
+  one. Reading them would change the rows of phases without bonds, so it is left
+  as a question. Next: the field's name
   and form are the maintainer's to approve.
 
 - **2026-12-07** — PR #2059 merged (a ghostshift runner, close-only PR #2065). The

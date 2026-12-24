@@ -5512,7 +5512,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "On such a body the message appears only for what is still open. That is a pair "
             "that no path of declared bonds joins, which it names. It is a contact between two "
             "species that no row of the list pairs, because the end-of-run check reads its "
-            "minimum distances from the rows; the message gives the closest one. And it is a "
+            "minimum distances from the rows; the message gives the closest one. It is a "
+            "contact without a row that was already inside its minimum when the run started; "
+            "rebuild the list from these coordinates and refit. And it is a "
             "pair with one of the body's own images on a special position, because a bond to "
             "an image cannot be stated."
         ),

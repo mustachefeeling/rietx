@@ -457,6 +457,56 @@ def test_a_contact_whose_species_have_no_row_is_not_called_checked():
     assert d.where == ["p N1", "p O6"]
 
 
+def test_a_contact_already_inside_when_the_run_starts_is_still_named():
+    """A second run on a list that was never rebuilt: the ends start inside
+    3.0 Å without a row, so the end-of-run search takes them for the user's own
+    state.  Without bonds the body warned here; with them it names the pair."""
+    from rietx.refine import (
+        _body_contacts_unchecked_diagnostics,
+        _restraint_pairs_stale_diagnostics,
+    )
+
+    rows = _neighbour_rows(("N1", "O6"), ("N1", "C5"), ("C2", "O6"))
+    start = _with_bonds(_chain_phase(-85.0, -85.0), CHAIN_BONDS)
+    answer = _with_bonds(_chain_phase(-120.0, -120.0), CHAIN_BONDS)
+    start.restraints, answer.restraints = rows, list(rows)
+    structure = Structure(phases=[answer])
+    assert _restraint_pairs_stale_diagnostics(structure, [start]) == []
+    (d,) = _body_contacts_unchecked_diagnostics(structure, [start])
+    assert ("3 of its contacts had come inside the minimum before the run started and "
+            "have no row (closest N1–O6, 1.498 Å), so those pairs are not checked"
+            ) in d.message
+    assert d.where == ["p N1", "p C2", "p C5", "p O6"]
+    assert d.suggestion.startswith("rebuild the anti-bump list from these coordinates")
+    # the rebuilt list holds the pair, and nothing is left to say
+    built = [r for r in anti_bump_restraints(start, 3.0) if r.translation == (0, 0, 0)]
+    for phase in (start, answer):
+        phase.restraints = [*rows, *built]
+    assert _body_contacts_unchecked_diagnostics(structure, [start]) == []
+
+
+def test_add_body_names_the_pairs_a_cut_ring_counts_too_far_apart():
+    """Two six-rings across a centre, listed so that one ring keeps C1's image
+    in place of C1: C2 and C6 are two bonds apart, and four by the bonds kept."""
+    turn = np.radians(60.0 * np.arange(6) + 180.0)
+    ring = np.c_[1.45 * np.cos(turn) + 2.2, 1.45 * np.sin(turn), np.zeros(6)]
+    a, b = [f"C{k}" for k in range(1, 7)], [f"C{k}q" for k in range(1, 7)]
+    xyz = dict(zip(a + b, np.vstack([ring, -ring]), strict=True))
+    bonds = [(r[k], r[(k + 1) % 6]) for r in (a, b) for k in range(6)] + [("C1", "C1q")]
+    seed = _chain_phase(0.0, 0.0).model_copy(update={"space_group": "P -1"})
+    cell = seed.model_copy(update={"atoms": seed.atoms[:1], "rigid_bodies": []})
+
+    def message(order):
+        with pytest.warns(UserWarning, match="special position") as seen:
+            add_body(cell, "b", order, ["C"] * 12, np.array([xyz[k] for k in order]),
+                     (0.5, 0.5, 0.5), bonds=bonds)
+        return str(seen[0].message)
+
+    assert "farther apart" not in message(a + b)
+    assert ("[('C2', 'C6')] then count as farther apart than they are"
+            in message(a[1:] + ["C1q", "C1"] + b[1:]))
+
+
 def test_a_ring_needs_its_closing_bond_declared():
     """Six atoms closed into a ring: with every bond declared no two are more
     than three apart, so nothing is a contact.  Left out, the closing bond's

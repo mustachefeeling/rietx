@@ -341,7 +341,8 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
     misses.  It then keeps the first listed point of each image set — the
     space group places the others — and warns naming the labels it dropped,
     and each declared bond that goes with them, since a bond to an image has
-    no label.
+    no label; if a kept ring loses an atom that way, the warning also names
+    the pairs whose count of bonds apart grows.
     A Z-matrix keeps a dropped atom's line as a dummy, placed where the image
     is at declaration and still a reference for later lines; a free internal
     that would part it from the image is refused at stage start
@@ -387,16 +388,26 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
     keep = _site_representatives(phase, name, labels, species, body, frac)
     if len(keep) < len(labels):
         dropped = [lab for k, lab in enumerate(labels) if k not in keep]
-        kept_bonds, lost = body.bonds, []
+        kept_bonds, lost, longer = body.bonds, [], []
         if body.bonds is not None:
             lost = [b for b in body.bonds if set(b) & set(dropped)]
             kept_bonds = [b for b in body.bonds if b not in lost]
+            # a ring that loses an atom leaves the long way round, so two of
+            # its atoms would count as farther apart than they are
+            full = bonds_apart(body)
+            cut = bonds_apart(body.model_copy(update={"bonds": kept_bonds}))
+            kept = [labels[k] for k in keep]
+            longer = [(a, b) for k, a in enumerate(kept) for b in kept[k + 1:]
+                      if (a, b) in cut and cut[a, b] > full[a, b]]
         warnings.warn(
             f"add_body {name!r}: its origin is on a special position, so the "
             f"space group places {dropped} as images of the atoms kept; the "
             f"body lists {len(keep)} of the template's {len(labels)} points"
             + (f", and keeps none of the declared bonds {lost}, which name an image"
-               if lost else ""),
+               if lost else "")
+            + (f"; {longer} then count as farther apart than they are, and can be "
+               "given a minimum distance: list the atoms of one copy of the ring "
+               "before any of their images" if longer else ""),
             UserWarning, stacklevel=2)
         for t in torsions:
             named = {*t.axis, *t.moves} & set(dropped)

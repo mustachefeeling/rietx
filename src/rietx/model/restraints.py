@@ -1280,15 +1280,18 @@ class UncheckedPairs:
     #: contacts whose species pair no row names, so no minimum is known for
     #: them: ``(label, label, distance in Å)``, closest first
     unstated: list[tuple[str, str, float]]
+    #: contacts inside their minimum with no row that were inside it when the
+    #: run started, which the end-of-run search leaves out: same form
+    early: list[tuple[str, str, float]]
     #: whether the molecule holds images of its atoms under the site group,
     #: whose pairs are skipped because a bond to one has no label
     images: bool
 
     def __bool__(self) -> bool:
-        return bool(self.unjoined or self.unstated or self.images)
+        return bool(self.unjoined or self.unstated or self.early or self.images)
 
 
-def unchecked_body_pairs(phase, body) -> UncheckedPairs:
+def unchecked_body_pairs(phase, body, start=None) -> UncheckedPairs:
     """What the anti-bump checks cannot decide inside a body with declared
     bonds (WP-1816): call it where ``body.bonds`` is not ``None``.
 
@@ -1297,6 +1300,9 @@ def unchecked_body_pairs(phase, body) -> UncheckedPairs:
     off the rows (:func:`_inside_contacts`), so a contact between two species
     no row pairs is not searched, whether the caller gave no minimum for them
     or the builder found none inside its margin: the list does not say which.
+    ``start`` is the phase as the run began; a contact already inside its
+    minimum there is one :func:`stale_anti_bump_pairs` never names, so it is
+    named here if it has no row.  Without ``start`` that is not known.
     An image that coincides with its own stored atom (a planar body on a
     mirror) is no image.  Those of a minus-prefixed disorder group are the
     body's other orientations, never beside it, and do not count (CIF core
@@ -1305,7 +1311,7 @@ def unchecked_body_pairs(phase, body) -> UncheckedPairs:
     from ..crystallography.bodies import bonds_apart
 
     if not (body.torsions or body.zmatrix):
-        return UncheckedPairs([], [], False)
+        return UncheckedPairs([], [], [], False)
     listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
     atom = {a.label: a for a in phase.atoms}
     index = {a.label: k for k, a in enumerate(phase.atoms)}
@@ -1315,22 +1321,34 @@ def unchecked_body_pairs(phase, body) -> UncheckedPairs:
             if stored}
     stated = {frozenset((phase.atoms[r.atom_i].species, phase.atoms[r.atom_j].species))
               for r in listed}
-    unjoined, unstated = [], []
+    unlisted: dict[frozenset, list[float]] = {}
+    if start is not None:
+        named = stale_anti_bump_pairs(phase, since=anti_bump_contact_keys(start))
+        for pair in stale_anti_bump_pairs(phase):
+            if pair not in named:
+                i, j, d, _ = pair
+                unlisted.setdefault(frozenset((i, j)), []).append(d)
+    unjoined, unstated, early = [], [], []
     for k, a in enumerate(body.atoms):
         for b in body.atoms[k + 1:]:
             if (a, b) not in apart:
                 if frozenset((a, b)) not in held and _body_moves(body, {a, b}):
                     unjoined.append((a, b))
-            elif (frozenset((atom[a].species, atom[b].species)) not in stated
-                  and _checked_inside(body, apart, a, b)):
+            elif _checked_inside(body, apart, a, b):
                 dx = _atom_xyz(phase, index[a]) - _atom_xyz(phase, index[b])
-                unstated.append((a, b, math.sqrt(float(dx @ (g @ dx)))))
+                d = math.sqrt(float(dx @ (g @ dx)))
+                if frozenset((atom[a].species, atom[b].species)) not in stated:
+                    unstated.append((a, b, d))
+                elif any(abs(d - x) <= _SAME_CONTACT_A for x in
+                         unlisted.get(frozenset((index[a], index[b])), ())):
+                    early.append((a, b, d))
     molecule = body_molecules(phase)
     images = any(not str(atom[label].disorder_group or "").startswith("-")
                  and not all(_in_molecule(y, molecule[index[label]][:1], g)
                              for y in molecule[index[label]])
                  for label in body.atoms)
-    return UncheckedPairs(unjoined, sorted(unstated, key=lambda p: p[2]), images)
+    return UncheckedPairs(unjoined, sorted(unstated, key=lambda p: p[2]),
+                          sorted(early, key=lambda p: p[2]), images)
 
 
 def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
@@ -1367,11 +1385,15 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
     bond path joins, or one with an image.  A body that declares no bonds has
     every pair skipped, so **contacts inside its molecule are not checked**
     (WP-2144, #1507).  A fit that turns a torsion or moves a Z-matrix internal
-    where pairs were skipped for want of bonds, or where no row pairs the two
-    species of a contact, warns
+    where pairs were skipped for want of bonds, where no row pairs the two
+    species of a contact, or where a contact without a row was inside its
+    minimum from the start, warns
     ``RESTRAINT_BODY_CONTACTS_UNCHECKED`` (:func:`unchecked_body_pairs`).
     Declare every bond, ring closures included: one left out of a ring leaves
-    the long way round, and its two atoms then count as a contact.
+    the long way round, and its two atoms then count as a contact.  Disorder
+    groups are not read, inside a body or between free atoms: two alternatives
+    that are never present together get a row like any other pair, for the
+    caller to take out.
     ``exclude_same_body=False`` lists the body's own pairs like any other, the
     bonded ones included, each held to the same intermolecular minimum; as for
     every pair, only those inside the minimum plus ``margin`` at the present
@@ -1458,7 +1480,7 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
     return rows
 
 
-def body_own_rows(phase) -> dict[str, int]:
+def body_own_rows(phase, start=None) -> dict[str, int]:
     """Per rigid body with a torsion or a Z-matrix, its anti-bump rows inside its molecule (WP-2144).
 
     A row is inside the body's own molecule when both atoms are the body's and
@@ -1472,8 +1494,8 @@ def body_own_rows(phase) -> dict[str, int]:
     since a freed internal moves most of its pairs (WP-1814).  A body with
     neither keeps its template distances and is left out.  So is one whose
     declared bonds and listed species leave no moving pair open
-    (:func:`unchecked_body_pairs`), since both checks then search it
-    (WP-1816).  Empty when the phase has no anti-bump row.
+    (:func:`unchecked_body_pairs`, which reads ``start``), since both checks
+    then search it (WP-1816).  Empty when the phase has no anti-bump row.
     Keys come in ``Phase.rigid_bodies`` order.
     """
     listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
@@ -1482,7 +1504,7 @@ def body_own_rows(phase) -> dict[str, int]:
     return {body.name: len(_rows_inside(phase, body, listed))
             for body in getattr(phase, "rigid_bodies", [])
             if (body.torsions or body.zmatrix)
-            and (body.bonds is None or unchecked_body_pairs(phase, body))}
+            and (body.bonds is None or unchecked_body_pairs(phase, body, start))}
 
 
 #: two contacts of one atom pair are one contact when their distances agree to
