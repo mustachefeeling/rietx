@@ -349,7 +349,7 @@ class _Fit:
         #: what the last solve found: an earlier stage's is cured or repeated by it
         self.found: list[Diagnostic] = []
         self.n_compiles = 0
-        self.nfev = 0
+        self.nfev = self.trials = 0
         self.outcome = None
         r, spacing = data.r_values(), _spacing(data.record)
         sigma = data.sig()
@@ -389,6 +389,12 @@ class _Fit:
                 self.met.update(found)
                 raise _MetPairError
         return out
+
+    def trial(self, theta: np.ndarray) -> np.ndarray:
+        """:meth:`residual` as a solve asks for it, counted: one that starts over
+        returns no count of its own."""
+        self.trials += 1
+        return self.residual(theta)
 
     def _variances(self, theta: np.ndarray) -> np.ndarray:
         """σ² of every listed pair, over the least there is a curve for."""
@@ -546,7 +552,8 @@ class _Fit:
             stuck, f"The fit could not try {', '.join(stuck)}: a step up or down leaves a pair "
             f"of atoms no peak width to draw. The value{'s' * (len(stuck) > 1)} stayed where the "
             f"steps ended.",
-            "Raise the biso or U of the atoms named here, or hold these parameters.")
+            "Give the atoms more width, with a larger biso or U or a smaller delta1 or delta2, "
+            "or hold the parameters named here.")
         size = np.linalg.norm(jac, axis=0)
         size[size == 0] = 1.0
         step = np.zeros(len(theta))
@@ -578,21 +585,21 @@ class _Fit:
         self.found = []
         for tried in range(1, self.max_compiles + 1):
             started, self.no_curve = _cost(self.residual(self.table.x0())), 0
-            self.met, theta = set(), self.table.x0()
+            self.met, self.laid, theta = set(), set(), self.table.x0()
             self.box = self.limits()
             # a solve that meets a pair without a row starts over with one: from where it
             # jammed, that row would have no room left to hold the pair in
             for left in range(self.max_compiles, -1, -1):
                 edge = self.widths(theta)
-                self.watch = left > 0
+                self.watch, self.trials = left > 0, 0
                 try:
-                    self.outcome = _lm_outcome(self.residual, self.jacobian, theta, *self.box,
+                    self.outcome = _lm_outcome(self.trial, self.jacobian, theta, *self.box,
                                                max_nfev=self.max_nfev, ftol=FTOL,
                                                inequalities=None if edge is None else [edge],
                                                events=None, stage="pdf")
                     break
                 except _MetPairError:
-                    continue
+                    self.nfev += self.trials
                 finally:
                     self.watch = False
             self.nfev += self.outcome.nfev
@@ -615,7 +622,7 @@ class _Fit:
             # and one that met the edge of what has a width went along its tangent
             further = pressed and started - before > FTOL * started + self.rounding
             settled = (not finer and not further
-                       and abs(after - before) <= FTOL * before + self.rounding)
+                       and abs(after - before) <= FTOL * before)
             if settled:
                 return
         why = ("the pairs of atoms at these values cannot be listed, for "
@@ -644,8 +651,8 @@ def _independent(r: np.ndarray, spacing: float) -> float:
 
 
 def _even_noise(record, r: np.ndarray, q: np.ndarray | None) -> np.ndarray:
-    """L with L Lᵀ the correlation of G at ``r``, for noise even in F(Q) and the
-    window the data state.  ``q`` is the points of the S(Q), where they are known."""
+    """L with L Lᵀ the correlation of G at ``r``, for noise as large at every Q
+    of F(Q), per unit of Q, and the window the data state.  ``q`` is the points of the S(Q), where they are known."""
     bare = record.model_copy(update={"window": "none"})
     (q, step), (_, weight) = (_q_points(of, 2 * r[-1], q) for of in (bare, record))
     out = _sines(r, q) * (weight / np.sqrt(step))

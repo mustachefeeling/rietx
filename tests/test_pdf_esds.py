@@ -21,9 +21,9 @@ import pytest
 from rietx.model.pdf_transform import transform_sq
 from rietx.optimize.statistics import normal_covariance
 from rietx.params.pdf import PDFParameterTable
-from rietx.pdf_fit import PDFRefinement, _Esds, _Fit, _transform_of
+from rietx.pdf_fit import PDFRefinement, _Esds, _even_noise, _Fit, _transform_of
 from rietx.schemas.common import Parameter
-from rietx.schemas.pdf import GaussianEnvelope, PDFInstrument, SQData
+from rietx.schemas.pdf import GaussianEnvelope, PDFInstrument, ReductionRecord, SQData
 from rietx.schemas.structure import BondRestraint, Structure
 from tests.test_pdf_model import CRYSTALS, _phase
 
@@ -188,6 +188,24 @@ def test_the_esds_are_the_textbook_formula_written_out(basis, window):
     if basis == "nyquist":
         observed = np.array(fit.data.g)[rows] * weight[rows]
         assert ours.rw == pytest.approx(np.linalg.norm(resid[rows]) / np.linalg.norm(observed))
+
+
+@pytest.mark.parametrize("window", [None, "lorch"])
+def test_even_noise_is_correlated_as_the_integral_over_q_says(window):
+    """Between the cutoffs a file states, and over uneven points of an S(Q)."""
+    r, fine = np.arange(20) * .11, np.linspace(1, 28, 40001)
+    seen = np.sinc(fine / 28) if window else 1.0
+    sines = np.sin(np.outer(r, fine)) * seen
+    whole = np.trapezoid(sines[:, None] * sines, fine)
+    size = np.sqrt(np.diag(whole))[1:]
+    points = np.r_[np.arange(1, 8, .01), np.linspace(8, 28, 401)]
+    summed = dict(rule="rectangle", n_q=len(points), q_even=False)
+    for q, how in ((None, {}), (points, summed)):
+        record = ReductionRecord(qmin=1.0, qmax=28.0, window=window, **how)
+        ours = _even_noise(record, r, q)
+        assert not ours[0].any()        # G(0) is 0 whatever the noise
+        np.testing.assert_allclose((ours @ ours.T)[1:, 1:], whole[1:, 1:] / np.outer(size, size),
+                                   atol=.003)
 
 
 def _without_sq(fit):

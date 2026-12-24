@@ -925,7 +925,7 @@ def test_a_minimum_with_a_row_no_step_could_try_is_not_called_an_edge():
     result = _with_an_empty_site(4.1, 4.1, "instrument.envelope.qdamp")
     said, = (d for d in result.diagnostics if d.code == "PDF_WIDTH_NONPOSITIVE")
     assert result.statistics.rw < 1e-9 and said.where == ["phases.0.atoms.0.occ"]
-    assert "not at a minimum" not in said.message and "Raise the biso" in said.suggestion
+    assert "not at a minimum" not in said.message and "larger biso or U" in said.suggestion
 
 
 def test_a_solve_that_meets_a_new_pair_leaves_that_pair_its_room():
@@ -949,6 +949,74 @@ def test_a_solve_that_meets_a_new_pair_leaves_that_pair_its_room():
     fit.compile = compile_
     fit.solve()
     assert kept[0] > 1.5        # the rows stand at 2, and 1 is where there is no curve
+
+
+def test_the_evaluations_of_a_solve_that_starts_over_are_counted(monkeypatch):
+    r = np.arange(150, 601, 2) * .01
+    q = np.linalg.qr(np.random.default_rng(1).normal(size=(3, 3)))[0]
+    u = q @ np.diag([.0008, .006, .009]) @ q.T
+    model, values = _model(_tilted((u[0, 0], u[1, 1], u[2, 2], u[0, 1], u[0, 2], u[1, 2]), .2),
+                           "xray", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    solve, dropped, ends = pdf_fit._lm_outcome, [], []
+
+    def counted(residual, *args, **kwargs):
+        asked = []
+
+        def one(theta):
+            asked.append(1)
+            return residual(theta)
+        try:
+            out = solve(one, *args, **kwargs)
+        except pdf_fit._MetPairError:
+            dropped.append(len(asked))
+            raise
+        ends.append(out.nfev)
+        return out
+    monkeypatch.setattr(pdf_fit, "_lm_outcome", counted)
+    result = rx.refine_pdf(
+        *_start(_tilted((.007, .007, .007, .001, 0, 0), .8), flagged=False), data, extension=4.0,
+        stages=[["instrument.scale", "phases.0.atoms.1.adp.*"]])
+    assert dropped and result.n_iterations == sum(dropped) + sum(ends)
+
+
+def test_a_solve_is_not_said_to_have_gone_past_its_cap():
+    """The solver measures a curvature at a qdamp of 0, and does not count that."""
+    phase = _isotropic(.5)
+    model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    phase.atoms[1].biso.value, phase.cell.a.value = 1.5, 4.03
+    structure, instrument = _start(phase, flagged=False)
+    instrument.envelope.qdamp.value = 0.0
+    fit = rx.PDFRefinement(structure, instrument, extension=4.0)
+    result = fit.fit(data, max_nfev=12, max_compiles=1, stages=[
+        ["instrument.*", "phases.0.atoms.*.biso", "phases.0.cell.a"]])
+    assert result.n_iterations <= 12
+
+
+def test_an_edge_is_looked_for_in_the_crystal_refined(monkeypatch):
+    """The least-squares step moves the cell too, and a pair of that crystal is not in this one."""
+    model, values = _model(_isotropic(.012), "xray", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    start = _isotropic(.03)
+    start.cell.a.value *= 1.001
+    fit = _fit_of(start, data, ["phases.0.atoms.*.biso", "phases.0.cell.a"], 20.0)
+    look, asked = fit.model.too_narrow, []
+    monkeypatch.setattr(fit.model, "too_narrow",
+                        lambda at, *more: asked.append(at) or look(at, *more))
+    fit.stopped_by(np.zeros(3, dtype=bool))
+    (at,), here = asked, fit.table.decode(fit.table.x0())
+    assert at["phases.0.cell.a"] == here["phases.0.cell.a"]
+    assert at["phases.0.atoms.1.biso"] < here["phases.0.atoms.1.biso"]
+
+
+def test_a_new_list_of_pairs_has_no_row_yet(monkeypatch):
+    """Rows of the list before may be numbers past the end of this one."""
+    fit = _fit_of(_isotropic(.5), NOTHING, ["phases.0.atoms.0.biso"])
+    fit.laid, seen = {10**9}, []
+    monkeypatch.setattr(fit, "widths", lambda theta: seen.append(set(fit.laid)))
+    fit.solve()
+    assert seen and not any(seen)
 
 
 def test_a_model_with_no_pair_in_range_has_none_too_narrow():

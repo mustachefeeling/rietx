@@ -177,7 +177,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 | `esd_basis` | When | How |
 |---|---|---|
 | `"covariance"` | `sq` is given and every point of it has an esd | the esds of S(Q) are carried through the transform and the fit into the parameters, with all their correlations |
-| `"nyquist"` | the data state a `qmax` | points a little under π/`qmax` apart are counted, and nothing is interpolated |
+| `"nyquist"` | the data state a `qmax` | points a little under π/`qmax` apart are counted, with the correlation that the cutoffs and the window give even noise, and nothing is interpolated |
 | `None` | the data state no `qmax`, hold no more independent points than there are free parameters, or have uneven steps and no esds from the S(Q) | there are no esds, and `PDF_NO_ESDS` says why |
 
 [The theory page](../theory/pair-distribution.md#esds-of-a-fit) has the equations and how well each was found to hold.

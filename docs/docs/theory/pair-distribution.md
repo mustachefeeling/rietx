@@ -102,6 +102,11 @@ These are the worst of eight synthetic crystals with X-ray weights, from 1.5 to 
 A weaker damping needs more: the row for 20 Å becomes 0.0045 and 0.0018 at 0.03 Å⁻¹, and about 0.03 and 0.008 with none.
 Under `window="lorch"` 20 Å leaves 0.00005 or less in every case.
 
+The pairs of two atoms are listed as far out as the displacements of those two need, which costs memory when a B runs up.
+With 20 independent atoms in P-1, data to 30 Å and an `extension` of 20 Å, a fit takes 0.6 GB.
+It takes 0.8 GB with one atom at the largest B the fit allows, and 3.3 GB with all of them there.
+A shorter range or `extension` takes less.
+
 An $S(Q)$ in steps $\Delta Q$ repeats itself in $r$, so a pair at $2\pi/\Delta Q - r$ shows at $r$ in the data.
 For data that end at 20 Å, steps of 0.02 Å⁻¹ fold in pairs 294 Å long and longer, which a `qdamp` of 0.05 Å⁻¹ has damped to nothing.
 Steps of 0.1 Å⁻¹ fold in pairs from 43 Å, which that damping leaves a tenth of, and a crystal carried to 40 Å does not have them.
@@ -160,8 +165,9 @@ With $\mathbf{J}$ the derivatives, $\mathbf{W}$ the weights, $\mathbf{A} = \math
 
 $\mathbf{T}$ is the sum of [the first section](#the-function-and-its-transform) and $\sigma(F_k)$ the esds of the $S(Q)$.
 $\hat{s}^2$ is the weighted sum of squares over the value it would have if the noise were the esds alone, the role $\chi^2_\mathrm{red}$ has in a powder fit.
-Where a point of the $S(Q)$ has no esd, or the $S(Q)$ is not given, the same formula is taken over points a little under $\pi/Q_\mathrm{max}$ apart (doi:10.1103/PhysRevB.84.134105), with every $\sigma(F_k)$ alike.
-Then $\boldsymbol{\Sigma}$ holds only what the cutoffs and the window do to even noise, and any other noise is judged as if it were even.
+Where a point of the $S(Q)$ has no esd, or the $S(Q)$ is not given, the same formula is taken over points a little under $\pi/Q_\mathrm{max}$ apart (doi:10.1103/PhysRevB.84.134105), for noise that is even in $F(Q)$: $\sigma^2(F_k)\,\Delta Q_k$ is one number.
+Then $\boldsymbol{\Sigma}$ holds what the cutoffs and the window do to such noise, scaled to the esds of the $G(r)$ where it has them.
+Any other noise is judged as if it were even.
 
 Neither is the inverse matrix over every point, which is too small by about the square root of how many times over the curve is sampled.
 In 400 noisy copies of an $S(Q)$ to 28 Å⁻¹, transformed to steps of 0.01 Å and refined with 7 parameters, this is how often an answer fell within one esd of the truth, where 0.68 is right:
@@ -173,7 +179,7 @@ In 400 noisy copies of an $S(Q)$ to 28 Å⁻¹, transformed to steps of 0.01 Å 
 | `"nyquist"` | 0.66 | 0.84 |
 | every point, as if independent | 0.21 | 0.33 |
 
-So `"nyquist"` esds are too large, by up to a factor of 2, where the noise grows with $Q$, as it does for an $S(Q)$ with even esds.
-That holds with `window="lorch"` too.
+So `"nyquist"` esds are too large, by a factor of about 2 for some parameters, where the noise grows with $Q$, as it does for an $S(Q)$ with even esds.
+With `window="lorch"` and even noise the share was 0.68 on both bases, and 0.18 for every point as if independent.
 A window that the record does not name is in neither the model nor the esds.
 Both were tested on made noise only, and neither covers what a wrong model or a wrong reduction adds.

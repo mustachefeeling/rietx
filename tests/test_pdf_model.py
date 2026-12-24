@@ -159,9 +159,9 @@ def _all_pairs(phase, values, radius):
     return np.array(i), np.array(j), np.concatenate(d), np.concatenate(s), atoms, m
 
 
-def _g(phase, values, r, shape="debye"):
+def _g(phase, values, r, shape="debye", past=3.0):
     """G(r) summed over every pair, with the formulas written out."""
-    i, j, d, s, atoms, m = _all_pairs(phase, values, r[-1] + 3.0)
+    i, j, d, s, atoms, m = _all_pairs(phase, values, r[-1] + past)
     site = [a[0] for a in atoms]
     occ = np.array([values[f"phases.0.atoms.{k}.occ"] for k in range(len(phase.atoms))])
     b = np.array([b_coh(a.species) for a in phase.atoms])
@@ -307,7 +307,7 @@ def test_a_broad_atom_lists_its_own_pairs_further_and_no_others():
     assert d[broad].max() > d[~broad].max() + 5
     among = (still.pairs.i != 2) & (still.sites.of[still.pairs.image] != 2)
     assert (~broad).sum() == among.sum()
-    assert _relative(model.evaluate(values), _g(phase, values, model.r)) < 1e-10
+    assert _relative(model.evaluate(values), _g(phase, values, model.r, past=14.0)) < 1e-10
 
 
 def test_the_radius_reaches_the_last_tail():
