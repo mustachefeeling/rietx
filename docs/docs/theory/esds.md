@@ -343,6 +343,12 @@ parabola through that probe puts the end, halved, until a probe lands inside,
 and solves the end in the logarithm of its distance from $\hat p$, where the
 quartic profile of a dead column is a straight line.
 
+The same square sets what a modulus over its esd is worth. With
+$z = m/\sigma(m)$, $I \propto m^2$ gives $I/\sigma(I) = z/2$, so for one free
+amplitude the moment lowers $\chi^2$ by $z^2/4$, and
+$\Delta\mathrm{BIC} \approx z^2/4 - \ln(N/f^2)$ with $z$ in the error scale
+of the ΔBIC. Three esds on a modulus are 1.5 on the intensity.
+
 A bound the data press against is not a stationary point of $\chi^2$. There
 $\chi^2$ rises from the bound with a slope and a curvature, and the
 one-sided end lies inside $\sqrt{c}$ esd. On the BT-1 neutron fit in the test

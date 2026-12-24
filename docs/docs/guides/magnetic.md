@@ -84,7 +84,8 @@ modulus: 95 % interval 3.47 to 3.65 μB
 The modulus is 3.56 ± 0.04 μ<sub>B</sub>.
 That is below the spin-only moment of Mn³⁺, 4 μ<sub>B</sub>, by more than three esds.
 `supported` means the modulus is above three of its own esds ([Moment evidence](../reference/magnetic.md#moment-evidence)).
-A moment refined on a pattern with no magnetic order fails that test.
+A moment refined on a pattern with no magnetic order usually fails that test.
+It can pass, because the intensity goes as m² and three esds on the modulus are 1.5 on the intensity.
 
 The angle from c ends about 5° short of 90°, so the moment lies close to a.
 At 90° the pattern is even in that angle, so its slope is zero there and an esd read from it would depend on where the solver stopped.

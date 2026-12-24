@@ -1283,17 +1283,23 @@ one modulus comes back 4.5 esds from zero, at ΔBIC −2.8.
 *Done.* `MomentRow.support` is the word: `"supported"` when the ratio passes, on the modulus or on
 the degenerate pair's sum, and the class's ΔBIC is above `SOLVE_TIE_DELTA_BIC`; `"undecided"` when
 only the ratio passes; `"unsupported"` when it fails. An undecided class prints both numbers and
-says that the pattern neither establishes the moment nor excludes it. `MomentRow.delta_bic` is
-written by `MagneticTrial` alone, so a row cannot carry another fit's. The gate, the pairing, the
+says that the pattern neither establishes the moment nor excludes it, or names the class that
+describes the pattern better. `MomentRow.delta_bic` is written by `MagneticTrial` alone, and is
+`None` where the fit or its reference stopped short, so no word rests on a ΔBIC the solver did not
+finish. `MomentRow.pair_sigma` is the pair's size in its own esds. The gate, the pairing, the
 verdicts and their order still read the ratio, as do the FitReport, the hold and the series.
 `MOMENT_SUPPORT_SIGMA`'s comment no longer calls the test conservative.
 
 *Not settled.* Whether the stored `supported` should be renamed and a stored verdict sit beside it
-is the maintainer's; the pull request asks. A class with several magnetic sites has one ΔBIC, so
+is the maintainer's; the pull request asks. Until then "supported" means the ratio in the
+FitReport and the series, and the ratio with ΔBIC in the solver's table. A class that another one
+beats can read supported: the word is about that class's model. A class with several magnetic sites has one ΔBIC, so
 its word does not say which site earned it. A lone class still wins on ΔBIC > 0, and its reason now
 says when the moment itself is undecided.
 
 *Audit.* `SOLVE_TIE_DELTA_BIC` gained this use in its evidence; its date is older than the use.
+`MomentRow.support` is itself a heuristic the table cannot see, since it adds no constant and no code.
+A one-amplitude class at 150 effective observations needs 6.6 esds on the modulus to read supported.
 
 *Next:* the stored field, then the per-site refit that would give each site its own ΔBIC.
 

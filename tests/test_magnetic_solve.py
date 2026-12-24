@@ -2894,6 +2894,63 @@ def test_an_undecided_row_prints_both_numbers_and_never_reads_as_no_moment():
     assert "unsupported" not in text and "no moment" not in text.lower()
 
 
+@pytest.mark.parametrize("stop", ["fit_status", "reference_status"])
+def test_a_fit_that_stopped_short_supports_no_moment(stop):
+    """A ΔBIC from a fit, or a reference, that ran out of iterations says where
+    the solver stopped.  At 500 it would otherwise read "supported" beside a
+    line that says the class is not ranked."""
+    trial = replace(_trial(0, delta_bic=500.0, r_mag=0.1, free=1),
+                    moments=(_word_row(3.0, 0.1),))
+    assert trial.moments[0].support == "supported"
+    short = replace(trial, **{stop: "max_iter"})
+    assert short.moments[0].support == "undecided"
+    assert short.moments[0].delta_bic is None and short.delta_bic == 500.0
+    line = next(ln for ln in str(_solution((short,), (), "abstained", "x")).splitlines()
+                if "class 0: undecided" in ln)
+    assert "'max_iter'" in line and "neither establishes" not in line
+
+
+def test_an_undecided_class_another_one_beats_names_it():
+    """Beside a winner the pattern does say something about the loser, so the
+    line names the winner.  Without one, or inside the tie width, it does not."""
+    winner = replace(_trial(0, delta_bic=80.0, r_mag=0.1, free=1),
+                     moments=(_word_row(3.0, 0.1),))
+    loser = replace(_trial(1, delta_bic=0.3, r_mag=0.4, free=1),
+                    moments=(_word_row(1.1, 0.17),))
+
+    def line(*trials):
+        ordered, tied, verdict, why = _rank(list(trials), SOLVE_TIE_DELTA_BIC)
+        text = str(_solution(ordered, tied, verdict, why))
+        return next(ln for ln in text.splitlines() if "class 1: undecided" in ln)
+
+    assert "Class 0 describes the pattern better, by 79.7" in line(winner, loser)
+    assert "neither establishes" not in line(winner, loser)
+    assert "neither establishes the moment nor excludes it" in line(loser)
+    near = replace(winner, delta_bic=5.0)
+    assert "neither establishes the moment nor excludes it" in line(near, loser)
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_an_undecided_row_with_a_zero_esd_prints(pair):
+    """The fold of a pair at a correlation of exactly -1 gives an esd of 0, and
+    0 has no ratio to print."""
+    trial = (_paired_trial(0, delta_bic=1.0, m=2.0, esd=4.8, pair_m=2.83, pair_esd=0.0)
+             if pair else
+             replace(_trial(0, delta_bic=1.0, r_mag=0.1, free=1),
+                     moments=(_word_row(2.0, 0.0),)))
+    row = trial.moments[0]
+    assert row.support == "undecided"
+    assert (row.pair_sigma if pair else row.sigma) is None
+    assert "has an esd of zero" in str(_solution((trial,), (0,), "solved", "x"))
+
+
+def test_a_class_with_no_delta_bic_says_its_gain_was_not_judged():
+    trial = replace(_trial(0, delta_bic=None, r_mag=0.1, free=1),
+                    moments=(_word_row(3.0, 0.1),))
+    text = str(_solution((trial,), (), "nothing to solve", "x"))
+    assert "the class has no dBIC, so its gain in fit was not judged" in text
+
+
 def test_a_huge_modulus_inside_its_esd_is_not_supported_by_its_delta_bic():
     """One site, ΔBIC above the bar, the modulus running away: the class
     improves the fit and the moment is still not measured."""

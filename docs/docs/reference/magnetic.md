@@ -331,8 +331,11 @@ The word beside a moment, `MomentRow.support`, asks for more than that test.
 A magnetic intensity goes as m², so three esds on the modulus are 1.5 on the intensity, and a pattern with no moment can pass.
 A moment is `"supported"` when it passes and its class's ΔBIC is above 6.
 It is `"undecided"` when it passes and the ΔBIC is not above 6: the pattern neither establishes the moment nor excludes it, and the table prints both numbers.
+A strongly negative ΔBIC does not exclude it either: that is the charge for the parameters, not a limit on the moment.
+With one free amplitude and 150 effective observations, a ΔBIC above 6 takes a modulus of about 6.6 esds, 3.3 on the intensity.
 A pattern measured further below the ordering temperature, or a better nuclear fit, may settle it.
 It is `"unsupported"` when it fails, whatever the ΔBIC.
+The word is about that class's model, so a class that another one beats can still read `"supported"`.
 
 Classes whose ΔBIC lies within `MagneticSolution.tie_width` of the leader's are tied on ΔBIC.
 A tie is an abstention: `MagneticSolution.tied` names the classes, the verdict is `"abstained"`, and the reason gives each tied class's moment-parameter count and magnetic-only R.
@@ -456,8 +459,9 @@ The nuclear model it starts from is the one in the refinement you hand it, fitte
 | `MomentRow.crystalaxis` | the three components | |
 | `MomentRow.support` | `"supported"`, `"undecided"` or `"unsupported"`, the word the table prints | read this one; `None` when nothing was tested |
 | `MomentRow.supported` | whether this site's modulus is above three of its own esds | the first half of `support`; `None` without an esd |
-| `MomentRow.delta_bic` | the ΔBIC of the row's class, the second half of `support` | one number for all the class's sites, so it does not say which site earned it |
+| `MomentRow.delta_bic` | the ΔBIC of the row's class, the second half of `support` | one number for all the class's sites, so it does not say which site earned it; `None` when the class's fit or its nuclear reference stopped short of a minimum |
 | `MomentRow.unmeasured_directions` | directions the powder average did not determine | a result about the measurement |
 | `MomentRow.paired_with` | the other site this modulus is powder-degenerate with | |
 | `MomentRow.paired_magnitude`, `MomentRow.paired_magnitude_esd` | the pair's quadrature sum and its esd | the number the powder measures for the pair; `None` without a pair |
 | `MomentRow.pair_supported` | the same three-esd test on the quadrature sum | each modulus of a degenerate pair fails alone, its esd being the length of the flat direction, so the gate reads this; false for an ordinary row, `None` with no esd |
+| `MomentRow.pair_sigma` | the quadrature sum over its own esd | `None` for an ordinary row, or without an esd |

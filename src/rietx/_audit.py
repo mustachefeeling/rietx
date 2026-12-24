@@ -11219,10 +11219,10 @@ ROWS: tuple[Row, ...] = (
                   "report.distortion's default retest (compute only, no word; the same bar "
                   "Mike ruled for the block tests' coming 'supported' verdict; retuning it "
                   "moves the retest's members); also the bar a class's ΔBIC must "
-                  "pass before MomentRow.support reads 'supported' (WP-1418): Cr2WO6 4 K stays "
-                  "supported at 197, two Ni(NCS)2 patterns above the ordering temperature print "
-                  "no supported row, and on a synthetic pattern with no moment a modulus 4.5 esds "
-                  "from zero has ΔBIC -2.8; that use is newer than this row's date"),
+                  "pass before MomentRow.support reads 'supported' (WP-1418): the winners at "
+                  "Cr2WO6 4 K and LaMnO3 50 K stay supported at 167 and 424, and on a synthetic "
+                  "pattern with no moment a modulus 4.5 esds from zero has ΔBIC -2.8 "
+                  "(tests/test_magnetic_solve.py, one noise draw); that use is newer than this row's date"),
         grounds=("Rare feature inside solve_magnetic, a pick verb whose whole ranking travels "
                  "with the pick; the Kass-Raftery band is cited, the N/f² count it is applied "
                  "to is rietx's own, so the row stays tier 3 (B12, ruled 2026-10-19)."),
