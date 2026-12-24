@@ -143,19 +143,21 @@ def test_the_esds_are_the_scatter_of_the_linear_answer(power, window):
     covariance, nyquist, dense = (e / scatter for e in _esds(fit))
     # ŝ is one draw's own, and the scatter is of the esds as given
     np.testing.assert_allclose(covariance / np.sqrt(_Esds(fit).chi2_red), 1, atol=0.06)
-    # a Lorch window correlates points further apart than π/Q_max
-    assert (nyquist > (0.8 if window == "none" else 0.7)).all()
+    assert (nyquist > 0.8).all()
+    if power == 0:      # the noise this basis takes there to be, window and all
+        np.testing.assert_allclose(nyquist / np.sqrt(_without_sq(fit).chi2_red), 1, atol=0.06)
     if window == "none":
         assert (dense < 0.6).all()
 
 
-@pytest.mark.parametrize("basis", ["covariance", "nyquist"])
-def test_the_esds_are_the_textbook_formula_written_out(basis):
+@pytest.mark.parametrize(("basis", "window"), [
+    ("covariance", "none"), ("nyquist", "none"), ("nyquist", "lorch")])
+def test_the_esds_are_the_textbook_formula_written_out(basis, window):
     """With a restraint, uneven weights, a short range and a cutoff at each end."""
     truth, esd = _noise(1)
     noisy = truth + np.random.default_rng(3).normal(size=len(Q)) * esd
     bond = BondRestraint(atom_i=0, atom_j=1, target=1.98, sigma=.004)
-    fit = _fit(noisy, esd, r=np.arange(150, 451) * .01, restraints=[bond], qmin=2.0)
+    fit = _fit(noisy, esd, window, r=np.arange(150, 451) * .01, restraints=[bond], qmin=2.0)
     fit.solve()
     ours, theta = _Esds(fit) if basis == "covariance" else _without_sq(fit), fit.table.x0()
     n = len(fit.data.r)
@@ -167,17 +169,18 @@ def test_the_esds_are_the_textbook_formula_written_out(basis):
     assert len(resid) == n + 1
     a = jac[take].T @ jac[take]
     inverse = np.linalg.inv(a)
-    if basis == "nyquist":
-        s2 = resid[take] @ resid[take] / (len(take) - len(theta))
-        cov = s2 * inverse
+    q = Q[(Q >= 2.0) & (Q <= 28.0)]
+    sines = np.sin(np.outer(np.array(fit.data.r)[rows], q))
+    if basis == "nyquist":      # noise of one size at every Q, and σ(G) as the data give it
+        sigma = (sines * (np.sinc(q / 28) if window == "lorch" else 1.0)**2) @ sines.T
+        sigma /= np.sqrt(np.outer(np.diag(sigma), np.diag(sigma)))
     else:
-        q = Q[(Q >= 2.0) & (Q <= 28.0)]
-        l_ = weight[:, None] * (2 / np.pi) * np.sin(np.outer(fit.data.r, q)) * .025
+        l_ = weight[:, None] * (2 / np.pi) * sines * .025
         sigma = (l_ * esd[(Q >= 2.0) & (Q <= 28.0)]**2) @ l_.T
-        keeps = np.eye(n) - jac[:n] @ inverse @ jac[:n].T
-        s2 = resid[:n] @ resid[:n] / np.trace(keeps @ sigma @ keeps)
-        cov = inverse @ (s2 * jac[:n].T @ sigma @ jac[:n]
-                         + np.outer(jac[n], jac[n])) @ inverse
+    slopes, misfit = jac[rows], resid[rows]
+    keeps = np.eye(len(rows)) - slopes @ inverse @ slopes.T
+    s2 = misfit @ misfit / np.trace(keeps @ sigma @ keeps)
+    cov = inverse @ (s2 * slopes.T @ sigma @ slopes + np.outer(jac[n], jac[n])) @ inverse
     np.testing.assert_allclose(ours.chi2_red, s2, rtol=1e-5)
     np.testing.assert_allclose(ours.internal, np.sqrt(np.diag(cov)), rtol=1e-4)
     root = np.sqrt(np.diag(cov))
@@ -223,8 +226,8 @@ def test_esds_the_data_came_with_are_the_ones_the_answer_is_judged_by():
     fit = _fit(truth + np.random.default_rng(2).normal(size=len(Q)) * esd, esd)
     fit.transform.esd = None
     ours, alone = _Esds(fit), _without_sq(fit)
-    assert ours.basis == "nyquist" and ours.chi2_red == alone.chi2_red
-    np.testing.assert_array_equal(ours.internal, alone.internal)
+    assert ours.basis == "nyquist" and ours.chi2_red == pytest.approx(alone.chi2_red, rel=1e-12)
+    np.testing.assert_allclose(ours.internal, alone.internal, rtol=1e-12)
 
 
 def test_an_envelope_at_0_has_no_esd_of_the_step_s_making():

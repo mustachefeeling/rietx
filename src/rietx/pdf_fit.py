@@ -15,10 +15,12 @@ many times over the curve is sampled.  Two ways to do it right are here, and
     scaled by ŝ² = rᵀr / E[rᵀr], the same role χ²_red plays in a powder fit.
 
 ``"nyquist"``
-    Otherwise.  JᵀJ is summed over points a little under π/Q_max apart, scaled by
-    χ²_red over the same points.  Nothing is interpolated: the points are
-    some of the data's, or, with the S(Q) in hand and no esds in the G(r), a
-    grid of their own that it is transformed to.
+    Otherwise.  The same formula over points a little under π/Q_max apart, with
+    the Σ that noise even in F(Q) has after the window the data state.  Without a
+    window that is close to the unit matrix, and a Lorch window, which takes
+    the noise off the high Q, correlates points further apart.  Nothing is
+    interpolated: the points are some of the data's, or, with the S(Q) in hand
+    and no esds in the G(r), a grid of their own that it is transformed to.
 
 The Bérar-Lelann factor of a powder fit is not used.  It is made for a
 residual whose points have independent noise, and here the noise itself is
@@ -39,7 +41,7 @@ import numpy as np
 
 from ._nearmiss import check_choice, did_you_mean
 from .model import rows
-from .model.forward_pdf import NARROWEST, CompiledPDFModel, compile_pdf_model
+from .model.forward_pdf import NARROWEST, CompiledPDFModel, _q_points, compile_pdf_model
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
@@ -641,6 +643,16 @@ def _independent(r: np.ndarray, spacing: float) -> float:
     return float(np.minimum(np.diff(r), spacing).sum() / spacing)
 
 
+def _even_noise(record, r: np.ndarray, q: np.ndarray | None) -> np.ndarray:
+    """L with L Lᵀ the correlation of G at ``r``, for noise even in F(Q) and the
+    window the data state.  ``q`` is the points of the S(Q), where they are known."""
+    bare = record.model_copy(update={"window": "none"})
+    (q, step), (_, weight) = (_q_points(of, 2 * r[-1], q) for of in (bare, record))
+    out = _sines(r, q) * (weight / np.sqrt(step))
+    size = np.linalg.norm(out, axis=1)
+    return out / np.where(size > 0, size, 1.0)[:, None]     # G(0) is 0, with no noise
+
+
 class _Esds:
     """The covariance of the free parameters, on one of the two bases."""
 
@@ -694,14 +706,17 @@ class _Esds:
         r = fit.data.r_values()
         self.n_points = len(r)
         self.step = float(np.diff(r).max())
-        jac = fit.slopes(theta)
-        resid = fit.residual(theta)
+        noise = (fit.weight * math.sqrt(fit.share))[:, None] * transform.factor(r)
+        return self._carried(fit.slopes(theta), fit.residual(theta), noise)
+
+    def _carried(self, jac, resid, noise):
+        """The covariance of a least-squares answer whose data have the noise L Lᵀ,
+        ``noise`` being L, one row a point of the data and none for a restraint."""
         # a residual whose χ²_red is 1 leaves the inverse as it is
         unit = np.zeros(len(resid))
         unit[0] = math.sqrt(max(len(resid) - jac.shape[1], 1))
         k, inv_d, _ = normal_factors(jac, unit, jac.shape[1])
-        n = len(r)
-        noise = (fit.weight * math.sqrt(fit.share))[:, None] * transform.factor(r)
+        n = len(noise)
         scaled = jac * inv_d
         inner = scaled[:n].T @ noise
         # what is left of the noise once the fit has taken its part
@@ -732,8 +747,8 @@ class _Esds:
         jac = fit.slopes(theta, model, weight)
         take = np.concatenate([at, np.arange(len(r), len(resid))])
         self.rw = float(np.linalg.norm(resid[at]) / np.linalg.norm(model.y_obs[at] * weight[at]))
-        k, inv_d, self.chi2_red = normal_factors(jac[take], resid[take], len(theta))
-        return k, inv_d, discarded_directions(jac[take])
+        return self._carried(jac[take], resid[take], _even_noise(
+            fit.data.record, r[at], None if transform is None else transform.q))
 
 
 def _guards(fit: _Fit, esds: _Esds) -> GuardReport:

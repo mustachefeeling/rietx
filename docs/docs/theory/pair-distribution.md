@@ -160,8 +160,8 @@ With $\mathbf{J}$ the derivatives, $\mathbf{W}$ the weights, $\mathbf{A} = \math
 
 $\mathbf{T}$ is the sum of [the first section](#the-function-and-its-transform) and $\sigma(F_k)$ the esds of the $S(Q)$.
 $\hat{s}^2$ is the weighted sum of squares over the value it would have if the noise were the esds alone, the role $\chi^2_\mathrm{red}$ has in a powder fit.
-Where a point of the $S(Q)$ has no esd, or the $S(Q)$ is not given, $\mathbf{A}^{-1}\chi^2_\mathrm{red}$ is taken over points a little under $\pi/Q_\mathrm{max}$ apart (doi:10.1103/PhysRevB.84.134105).
-That is right for noise that is even in $F(Q)$ and leaves some correlation out for any other.
+Where a point of the $S(Q)$ has no esd, or the $S(Q)$ is not given, the same formula is taken over points a little under $\pi/Q_\mathrm{max}$ apart (doi:10.1103/PhysRevB.84.134105), with every $\sigma(F_k)$ alike.
+Then $\boldsymbol{\Sigma}$ holds only what the cutoffs and the window do to even noise, and any other noise is judged as if it were even.
 
 Neither is the inverse matrix over every point, which is too small by about the square root of how many times over the curve is sampled.
 In 400 noisy copies of an $S(Q)$ to 28 Å⁻¹, transformed to steps of 0.01 Å and refined with 7 parameters, this is how often an answer fell within one esd of the truth, where 0.68 is right:
@@ -174,5 +174,6 @@ In 400 noisy copies of an $S(Q)$ to 28 Å⁻¹, transformed to steps of 0.01 Å 
 | every point, as if independent | 0.21 | 0.33 |
 
 So `"nyquist"` esds are too large, by up to a factor of 2, where the noise grows with $Q$, as it does for an $S(Q)$ with even esds.
-With `window="lorch"` they are too small by up to a quarter where the noise is even.
+That holds with `window="lorch"` too.
+A window that the record does not name is in neither the model nor the esds.
 Both were tested on made noise only, and neither covers what a wrong model or a wrong reduction adds.
