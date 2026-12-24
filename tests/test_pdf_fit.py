@@ -850,7 +850,7 @@ def test_the_largest_u_is_the_one_the_pairs_of_can_be_listed(qbroad, sratio):
     values = {**values, "instrument.qbroad": qbroad}
     largest = 8 * np.pi**2 * model.largest_u(values)
     at = {**values, "phases.0.atoms.0.biso": largest * (1 - 1e-9)}
-    assert model.radius(at) == pytest.approx(model.end + model.longest)
+    assert model.radius(at).max() == pytest.approx(model.end + model.longest)
     with pytest.raises(ValueError, match="larger extension"):
         model.radius({**at, "phases.0.atoms.0.biso": largest * 1.001})
 

@@ -222,7 +222,7 @@ def test_the_frozen_rows_give_every_distance_after_the_atoms_move(name, change):
         model, values = _compile(phase, change=values_change)
         d, _ = model.distances_and_spreads(values)
         a, b = model.pairs.i, model.sites.of[model.pairs.image]
-        safe = min(d.max(), model.radius(values)) - .5    # where both lists are complete
+        safe = min(d.max(), model.radius(values).min()) - .5    # where both lists are complete
         i, j, full, *_ = _all_pairs(phase, values, safe)
         for p in range(len(phase.atoms)):
             for q in range(len(phase.atoms)):
@@ -294,6 +294,22 @@ def test_a_cell_that_shrinks_brings_pairs_the_list_lacks():
     assert again.missing_pairs(now) == 0
 
 
+def test_a_broad_atom_lists_its_own_pairs_further_and_no_others():
+    """One radius for all lists every pair of the crystal as far as the broadest atom's."""
+    atoms = [("Zn", (0, 0, 0), 1, .4, None), ("O", (.5, .5, .4), 1, .4, None),
+             ("O", (.5, .1, .8), 1, 60., None)]
+    phase = _phase("P 1", (4, 4.4, 5.1, 90, 90, 90), atoms)
+    model, values = _compile(phase)
+    d, _ = model.distances_and_spreads(values)
+    broad = (model.pairs.i == 2) | (model.sites.of[model.pairs.image] == 2)
+    still, _ = _compile(_phase("P 1", (4, 4.4, 5.1, 90, 90, 90), [
+        *atoms[:2], ("O", (.5, .1, .8), 1, .4, None)]))
+    assert d[broad].max() > d[~broad].max() + 5
+    among = (still.pairs.i != 2) & (still.sites.of[still.pairs.image] != 2)
+    assert (~broad).sum() == among.sum()
+    assert _relative(model.evaluate(values), _g(phase, values, model.r)) < 1e-10
+
+
 def test_the_radius_reaches_the_last_tail():
     ins = PDFInstrument(kind="pdf_neutron", qbroad=P(value=.05), qbroad_form="multiplicative")
     model, values = _compile(_phase(*CRYSTALS["corundum"]), instrument=ins)
@@ -301,7 +317,8 @@ def test_the_radius_reaches_the_last_tail():
     sigma = np.sqrt(model.variances(values, d, s))
     far = d > model.r[-1]
     assert far.any()
-    assert model.radius(values) >= (model.r[-1] + 8.4 * sigma[far].max())
+    reach = model.radius(values)[model.pairs.i, model.sites.of[model.pairs.image]]
+    assert (reach >= model.r[-1] + 8.4 * sigma)[far].all()
     wide = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(sratio=P(value=2.), rcut=40.))
     model, values = _compile(wide)
     assert _relative(model.evaluate(values), _g(wide, values, model.r)) < 1e-10

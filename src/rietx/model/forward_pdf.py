@@ -144,8 +144,9 @@ def _compile_symmetry(phase) -> _Sites:
                   fix_tran, np.array(mult))
 
 
-def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: float):
-    """``(image, shift)`` of every atom that coexists with atom ``i`` within ``radius``.
+def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: np.ndarray):
+    """``(image, shift)`` of every atom that coexists with atom ``i``, each atom of
+    the phase within its own ``radius``.
 
     An atom closer than :data:`SAME_SITE` is left out: atom ``i`` itself, a
     second element listed on its site, or the other half of a site split in
@@ -162,17 +163,17 @@ def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: flo
                          f"between 0 and 1, and hold it")
     start = start - cells
     # the sphere's reach along each axis: |Δ_a| = |a* · Δ| ≤ |a*| radius
-    reach = radius * np.linalg.norm(np.linalg.inv(m), axis=1)
+    reach = radius.max() * np.linalg.norm(np.linalg.inv(m), axis=1)
     n = np.ceil(reach + 0.5).astype(np.int64)
     grid = np.stack(np.meshgrid(*(np.arange(-k, k + 1) for k in n), indexing="ij"),
                     axis=-1).reshape(-1, 3)
     lattice = grid @ m.T
     images, shifts = [], []
-    block = max(1, 10**6 // len(grid))
+    block, furthest = max(1, 10**6 // len(grid)), radius[sites.of, None]**2
     for k in range(0, len(start), block):
         d2 = ((start[k:k + block] @ m.T)[:, None, :] + lattice[None, :, :])
         d2 = np.einsum("kna,kna->kn", d2, d2)
-        near, to = np.nonzero((d2 <= radius**2) & (d2 >= SAME_SITE**2))
+        near, to = np.nonzero((d2 <= furthest[k:k + block]) & (d2 >= SAME_SITE**2))
         images.append(near + k)
         shifts.append(grid[to] - cells[near + k].astype(np.int64))
     return np.concatenate(images), np.concatenate(shifts)
@@ -239,10 +240,10 @@ def _refuse_overlaps(phase, sites: _Sites, x: np.ndarray, m: np.ndarray, occ: np
                 f"halves of a split site occupancies that sum to 1 or less")
 
 
-def _build_pairs(sites: _Sites, x: np.ndarray, m: np.ndarray, radius: float) -> PairTable:
+def _build_pairs(sites: _Sites, x: np.ndarray, m: np.ndarray, radius: np.ndarray) -> PairTable:
     rows_i, rows_k, rows_n, rows_c, codes = [], [], [], [], []
     for i, mult in enumerate(sites.multiplicity):
-        image, shift = _neighbours(sites, x, m, i, radius)
+        image, shift = _neighbours(sites, x, m, i, radius[i])
         code, first, count = np.unique(_orbit_codes(sites, x, i, image, shift),
                                        return_index=True, return_counts=True)
         rows_i.append(np.full(len(first), i))
@@ -662,35 +663,38 @@ class CompiledPDFModel:
         return values["instrument.scale"] * out
 
     # -- is the frozen list still the right one? -----------------------
-    def radius(self, values: dict) -> float:
-        """How far a pair can be and still put its peak on the grid (Å).
+    def radius(self, values: dict) -> np.ndarray:
+        """How far a pair can be and still put its peak on the grid (Å), for each
+        two atoms of the asymmetric unit.
 
-        No pair spreads by more than twice the largest displacement, so its σ
-        is at most √(2U(1 + Q_broad²R²)) at a distance R, times ``sratio``
-        where that widens, and R is where that peak's tail ends on the last
-        point.
+        No pair spreads by more than the largest displacement of the one atom and
+        of the other, U together, so its σ is at most √(U(1 + Q_broad²R²)) at a
+        distance R, times ``sratio`` where that widens, and R is where that peak's
+        tail ends on the last point.  One radius for all would list every pair of
+        the crystal as far out as those of the broadest atom.
 
         A displacement that spreads the tail of a peak further than the data
         and their extension are long is refused: the pairs that reach the data
         go up as the cube of the distance, and would come to fill the memory.
         """
         m = cartesian_basis(*self._cell(values))
-        largest = eigvalsh(m @ self._displacements(values, m) @ m.T).max()
-        reach = TAIL**2 * 2 * max(float(largest), 0.0)
+        each = np.maximum(eigvalsh(m @ self._displacements(values, m) @ m.T).max(axis=1), 0.0)
+        largest = each.max()
+        reach = TAIL**2 * (each[:, None] + each)
         if self.rcut is not None:
             reach *= max(1.0, values["phases.0.pdf.sratio"]) ** 2
         last, broad = self.end, reach * values["instrument.qbroad"] ** 2
-        if broad >= 1:
+        if broad.max() >= 1:
             raise ValueError(
                 f"instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ with displacements "
                 f"up to U = {largest:.3g} Å² widens a peak faster than its distance grows, so "
                 f"every pair of the crystal reaches the fitted range. Give a smaller qbroad")
-        out = (last + math.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
-        if out - last > self.longest:
+        out = (last + np.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
+        if out.max() - last > self.longest:
             raise ValueError(
                 f"displacements up to U = {largest:.3g} Å² (a B of {8 * math.pi**2 * largest:.4g}) "
                 f"with instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ spread the peak of a "
-                f"pair {out - last:.3g} Å past the range, further than the data and their "
+                f"pair {out.max() - last:.3g} Å past the range, further than the data and their "
                 f"extension are long ({self.longest:g} Å). Give smaller ones, or a larger extension")
         return out
 
@@ -712,7 +716,7 @@ class CompiledPDFModel:
         x, m = self.positions(values), cartesian_basis(*self._cell(values))
         out = 0
         for i, known in enumerate(self.pairs.codes):
-            image, shift = _neighbours(self.sites, x, m, i, self.radius(values))
+            image, shift = _neighbours(self.sites, x, m, i, self.radius(values)[i])
             now = np.unique(_orbit_codes(self.sites, x, i, image, shift))
             out += len(np.setdiff1d(now, known, assume_unique=True))
         return out
