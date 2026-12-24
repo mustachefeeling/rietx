@@ -390,8 +390,9 @@ unit, and each other task is ticked or declined with its reason.
     that constant, with nothing said. A declaration or macro argument that varies by reflection
     (`D_spacing`, `H`, `K`, `L`, `M`, `Th`, `Xo`) now reads as its equation. Names are read phase
     by phase, as `local` is scoped: phases that differ under one name had built one bank, and are
-    refused. In 4000 random files with names reused across scopes, 959 of 5641 banks read a wrong
-    number on `main` and 1 does now; 441 that could be read are refused, against 74. The banks at
+    refused. In 4500 random files that reuse names across scopes, 1117 of 6346 banks read a wrong
+    number on `main` and none does now; 740 that could be read are refused, against 196, mostly
+    where a scope states a name again inside another that states it. The banks at
     hand still read the same.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the

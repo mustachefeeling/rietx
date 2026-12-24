@@ -1363,3 +1363,88 @@ def test_a_banks_own_range_reads_beside_a_loop_that_names_the_same(
                        after=loop)
     assert banks[1].start_x == at
     assert bool(banks[1].refused) is (at is None)
+
+
+_ENDS = (f"    exp_conv_const = {_DIRECT['early']};\n"
+         f"    exp_conv_const = {_DIRECT['late']};\n")
+
+
+def _widths(tmp_path, text):
+    """The width each bank of ``text`` has at d = 1, or ``None`` if refused."""
+    return [None if b.refused else math.sqrt(8 * math.log(2) * sum(
+        b.profile[k].value for k in ("sig0", "sig1", "sig2")))
+        for b in read_topas_inp(_inp(tmp_path, text)).tof_banks.values()]
+
+
+def _phases(*said):
+    """A phase each, whose width is ``w`` where it says nothing else."""
+    return "".join(f"{_PHASE}    peak_type pv pv_lor = 0;\n    {s}\n"
+                   + ("" if "pv_fwhm" in s else "    pv_fwhm = w;\n") + _ENDS
+                   for s in said)
+
+
+@pytest.mark.parametrize("eq, one", [("3*w", "6"), ("3 w", "6"), ("w D_spacing", "2 D_spacing")])
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_prm_over_a_phases_local_is_that_phases_everywhere(tmp_path, eq, one, swap):
+    """``q`` is written where ``w`` is 5, whichever phase reads it."""
+    said = [f"local w 5\n    prm q = {eq};\n    pv_fwhm = {one};", "pv_fwhm = q;"]
+    text = "local w 2\n" + _HEAD + _phases(*(said[::-1] if swap else said))
+    assert _widths(tmp_path, text) == [None]
+    if "D" not in eq:                       # and it reads, where that is a number
+        text = text.replace(f"= {one};", "= 15;")
+        assert _widths(tmp_path, text) == pytest.approx([15.0])
+
+
+def test_a_prm_over_another_datasets_local_is_that_datasets(tmp_path):
+    text = ("local w 2\n" + _HEAD + _phases("pv_fwhm = q;") + _HEAD
+            + _phases("local w 5\n    prm q = 3*w;\n    pv_fwhm = q;"))
+    assert _widths(tmp_path, text) == pytest.approx([15.0, 15.0])
+
+
+def test_a_prm_over_a_name_another_dataset_states_twice_is_not_settled(tmp_path):
+    text = (_HEAD + _phases("pv_fwhm = q;") + _HEAD + "local w 2\n"
+            + _phases("local w 5\n    prm q = 3*w;\n    pv_fwhm = 15;"))
+    assert _widths(tmp_path, text) == [None, pytest.approx(15.0)]
+
+
+def test_a_name_only_another_datasets_loop_declares_is_no_end_here(tmp_path):
+    banks = _two_banks(tmp_path, ("start_X 5000 finish_X 30000",
+                                  "start_X = Lo; finish_X 30000"),
+                       after="for xdds 1 to 1 { local Lo 700 }\n")
+    assert banks[1].start_x is None and "start_X = Lo;" in str(banks[1].refused)
+
+
+@pytest.mark.parametrize("head, top, body, width", [
+    ("local w 5\n", "", "W", None), ("", "local w 5\n", "W", None),
+    ("", "local w 5\n", "local w 3", None), ("", "", "local w 3", None),
+    # the loop says what the file says, so it does not matter whom it reaches
+    ("", "prm w 3\n", "local w 3.0", 3.0), ("local w 3\n", "", "W", 3.0)])
+def test_a_name_a_loop_of_unknown_reach_states_is_not_the_outer_one(
+        tmp_path, head, top, body, width):
+    text = ("macro W { local w 3 }\nmacro N { 1 to 1 }\n" + top + _HEAD + head
+            + _phases("") + f"for xdds N {{ {body} }}\n")
+    assert _widths(tmp_path, text) == [width and pytest.approx(width)]
+
+
+@pytest.mark.parametrize("loop, said, width", [
+    ("for strs { local w 3 }", ("", ""), 3.0),
+    ("for strs 1 to 1 { local w 3 }", ("", "pv_fwhm = 3;"), 3.0),
+    ("for strs 2 to 2 { local w 3 }", ("pv_fwhm = 3;", ""), 3.0),
+    ("for strs 1 to 1 { local w 3 }", ("", ""), None),
+    ("for xdds { for strs { local w 3 } }", ("", ""), 3.0),
+])
+def test_a_name_a_loop_over_phases_declares_is_that_of_each_it_reaches(
+        tmp_path, loop, said, width):
+    text = "local w 5\n" + _HEAD + _phases(*said) + loop + "\n"
+    assert _widths(tmp_path, text) == [width and pytest.approx(width)]
+
+
+@pytest.mark.parametrize("eq", ["3*k", "3 k"])
+def test_an_equation_above_the_datasets_is_a_macro_argument_too(tmp_path, eq):
+    call = _SHAPE.replace("@, 50,", "@, = w;,")
+    assert "= w;" in call
+    text = f"local w = {eq};\nlocal k 2\n{_HEAD}" + _PHASE + call
+    (alone,) = _widths(tmp_path, text)
+    assert alone is not None
+    (both,) = _widths(tmp_path, text + _PHASE + "    local w 6\n" + call)
+    assert both == pytest.approx(alone)
