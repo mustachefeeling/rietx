@@ -226,7 +226,7 @@ class _Eq:
                 if isinstance(got, str):
                     if self.depth > 20:
                         raise _Unreadable(f"`{val}` is defined in terms of itself")
-                    return _Eq(got, self.names, self.depth + 1)(self.d)
+                    return _Eq(got, _seen_by(got, self.names), self.depth + 1)(self.d)
                 if got is None:
                     raise _Unreadable(f"`{val}` has no value this reader can read")
                 if isinstance(got, _Unsettled):
@@ -236,12 +236,25 @@ class _Eq:
         raise _Unreadable(f"`{self.text}` ends early")
 
 
-def _reads_d(toks, names: dict, seen: frozenset = frozenset()) -> bool:
+def _seen_by(equation: str, names):
+    """What ``equation``'s own names resolve through: the scope that states it
+    (:class:`_Text`), or ``names`` for one that carries none."""
+    return getattr(equation, "names", names)
+
+
+def _reads_d(toks, names, seen: frozenset = frozenset()) -> bool:
     """Whether ``toks`` reach ``D_spacing``, themselves or through a name."""
-    return any(kind == "name" and (val == "D_spacing" or (
-        val not in seen and isinstance(names.get(val), str)
-        and _reads_d(_Eq(names[val], names).toks, names, seen | {val})))
-        for kind, val in toks)
+    for kind, val in toks:
+        if kind != "name":
+            continue
+        if val == "D_spacing":
+            return True
+        got, at = names.get(val), (id(names), val)
+        if at not in seen and isinstance(got, str):
+            inside = _seen_by(got, names)
+            if _reads_d(_Eq(got, inside).toks, inside, seen | {at}):
+                return True
+    return False
 
 
 #: The reserved names a peak keyword's equation may hold that have a value per
@@ -249,50 +262,199 @@ def _reads_d(toks, names: dict, seen: frozenset = frozenset()) -> bool:
 _PER_REFLECTION = frozenset(("D_spacing", "H", "K", "L", "M", "Th", "Xo"))
 
 
-def _reach(equations: dict, roots) -> set:
-    """The names whose equation holds one of ``roots``, itself or through
-    another's.  Read from the words of each, so an equation :class:`_Eq` cannot
-    evaluate counts too."""
-    words = {n: {m["name"] for m in _Eq._TOKEN.finditer(e)}     # `3D_spacing` too
-             for n, e in equations.items()}
-    reached = set(roots)
-    while more := {n for n, w in words.items() if n not in reached and w & reached}:
-        reached |= more
-    return reached & words.keys()
+#: ``prm`` or ``local`` with the equation or the number it states.
+_STATED = re.compile(
+    r"\b(?P<kw>prm|local)\s*[!@]?\s*(?P<name>[A-Za-z_]\w*)"
+    rf"(?:\s*[!@]?\s*=(?P<eq>[^;]*);(?:\s*:\s*(?P<printed>{_topas._NUM}))?"
+    rf"|(?=[\s!@])\s*[!@]?\s*(?P<num>{_topas._NUM}))")
 
 
 @dataclass(frozen=True)
 class _Unsettled:
-    """What a name resolves to where the file does not settle which statement
-    of it an equation reads: ``why``, as words for a refusal after the name."""
+    """What a name resolves to where the file does not settle which of its
+    statements ``said`` is read: ``why``, as words for a refusal after the name."""
 
     why: str
+    said: tuple = ()
 
 
-#: ``prm`` or ``local`` with the equation or the number it states.
-_STATED = re.compile(
-    r"\b(?P<kw>prm|local)\s*[!@]?\s*(?P<name>[A-Za-z_]\w*)"
-    rf"(?:\s*[!@]?\s*=(?P<eq>[^;]*);|(?=[\s!@])\s*[!@]?\s*(?P<num>{_topas._NUM}))")
+class _Text(str):
+    """An equation, with the ``names`` it sees where it is stated."""
+
+    names: "_Scope"
 
 
-def _stated_apart(text: str) -> dict:
-    """The names ``text`` declares in more than one way (``local`` in two
-    phases, or in a phase and above it), each with its statements."""
-    said: dict[str, dict] = {}
-    for m in _STATED.finditer(text):
-        eq = m["eq"]
-        # one statement in two spellings (`3` and `3.0`, `4.5` and `9/2`) is one
-        what = float(m["num"]) if eq is None else _constant(eq, {})
-        if what is None:
-            what = tuple(float(t["num"]) if t["num"] else t.group().strip()
-                         for t in _Eq._TOKEN.finditer(eq))
-        said.setdefault(m["name"], {}).setdefault(what, (
-            f"`{m['name']} {m['num']}`" if eq is None
-            else f"`{m['name']} = {' '.join(eq.split())};`"))
-    return {n: list(ways.values()) for n, ways in said.items() if len(ways) > 1}
+@dataclass(eq=False)
+class _Said:
+    """One statement of a name: its number, or its equation ``eq`` with the
+    ``value`` TOPAS printed after it.  ``kw`` is empty for a name a keyword or
+    a macro argument gives (``beq b1 0.5``), which is the file's as a ``prm``."""
+
+    kw: str
+    eq: str | None
+    value: float | None
+    vary: bool | None
+    scope: "_Scope"
+    words: str
+    _key: object = None
+
+    def key(self):
+        """Equal for one statement in two spellings (``3`` and ``3.0``), and
+        not for one text over names that differ where the two are written."""
+        if self._key is None:
+            at = self.value if self.eq is None else _constant(self.eq, {})
+            self._key = "itself"                    # what a name in a circle reads
+            if at is None:
+                toks = list(_Eq._TOKEN.finditer(self.eq))
+                over = {t["name"]: self.scope.lookup(t["name"]) for t in toks if t["name"]}
+                key = (tuple(float(t["num"]) if t["num"] else t.group().strip()
+                             for t in toks),
+                       tuple(sorted((n, str(got.key() if isinstance(got, _Said) else got.why))
+                                    for n, got in over.items() if got is not None)))
+                known = self.scope.file.known       # by number, or a chain's key doubles
+                at = ("equation", known.setdefault(key, len(known)))
+            self._key = at
+        return self._key
 
 
-def _constant(expr: str, names: dict) -> float | None:
+class _Scope:
+    """The names an equation sees where it is written: the file, a dataset in
+    it or a phase in that.  A ``local`` is seen in its scope and inside it, the
+    innermost first; every other name is the file's, over the names seen where
+    it is stated (reference v6, § 2.4).  It is the ``names`` of :class:`_Eq`.
+
+    An equation that varies by reflection (:data:`_PER_REFLECTION`) stands for
+    itself: the number TOPAS printed after it (``;: 4.5``) is that of one peak.
+    Any other has its print, or is evaluated.  ``may`` is what a loop states
+    that may reach this scope (:func:`_reaching`)."""
+
+    def __init__(self, text: str = "", parent: "_Scope | None" = None,
+                 may: dict | None = None):
+        self.parent = parent
+        self.file = parent.file if parent else self
+        self.dataset = self if parent in (None, self.file) else parent.dataset
+        self.shared: dict[str, list] = {}           # the file's alone, as `known`
+        self.known: dict = {}
+        self.found: dict = {}
+        self.local, shared = self._read(text)
+        for name, said in shared.items():
+            self.file.shared.setdefault(name, []).extend(said)
+        self.may: dict[str, list] = {}
+        for where, body in (may or {}).items():
+            for stated in self._read(body):
+                for name, said in stated.items():
+                    self.may.setdefault(name, []).extend((where, one) for one in said
+                                                         if one.kw)
+
+    def _read(self, text: str) -> tuple[dict, dict]:
+        local, shared = {}, {}
+        for m in _STATED.finditer(text):
+            name, eq = m["name"], m["eq"]
+            read = _topas._read_tail(text[m.end("kw"):], {})
+            number = m["num"] if eq is None else m["printed"]
+            words = f"{name} {number}" if eq is None else f"{name} = {' '.join(eq.split())};"
+            (local if m["kw"] == "local" else shared).setdefault(name, []).append(_Said(
+                m["kw"], eq, None if number is None else float(number),
+                read.vary if read else None, self, words))
+        for name, read in _topas._symbol_reads(text).items():
+            if name not in local and name not in shared:
+                shared[name] = [_Said("", read.expr, read.value, read.vary, self, name)]
+        return local, shared
+
+    def spanning(self, inner: list) -> "_Scope":
+        """This scope with the ``local`` names of those inside it, for what a
+        dataset states once wherever it is written (``start_X``)."""
+        whole = _Scope(parent=self.parent)
+        whole.dataset = self
+        whole.may = {n: [x for s in (self, *inner) for x in s.may.get(n, ())]
+                     for s in (self, *inner) for n in s.may}
+        whole.local = {n: [x for s in (self, *inner) for x in s.local.get(n, ())]
+                       for s in (self, *inner) for n in s.local}
+        return whole
+
+    def _shared(self, name: str) -> list:
+        """The statements of a name of the file's.  A ``prm`` is one parameter,
+        stated in two ways an error (§ 2.6), so all of its count; a name a keyword
+        gives is this dataset's own, else the first."""
+        said = self.file.shared.get(name, [])
+        own = [x for x in said if x.scope.dataset is self.dataset]
+        stated = [x for x in said if x.kw]
+        if stated and (not own or any(x.kw for x in own)):
+            return stated
+        return (own or said)[:1]
+
+    def lookup(self, name: str) -> "_Said | _Unsettled | None":
+        if name not in self.found:
+            self.found[name] = self._lookup(name)
+        return self.found[name]
+
+    def _lookup(self, name: str) -> "_Said | _Unsettled | None":
+        scope, loops, said = self, [], None
+        while scope is not None and said is None:
+            loops += scope.may.get(name, [])
+            said, scope = scope.local.get(name), scope.parent
+        said = self._shared(name) if said is None else said
+        ways = {x.key(): x for x in said} if len(said) > 1 or loops else {}
+        if len(ways) > 1:
+            return _Unsettled(
+                f"is stated as {' and as '.join(f'`{x.words}`' for x in ways.values())}, "
+                f"and this reader does not settle which one an equation reads. Give "
+                f"each statement its own name", tuple(said))
+        for where, one in loops:
+            if one.key() not in ways:
+                return _Unsettled(f"is stated in {where}", (*said, one))
+        return said[0] if said else None
+
+    def varies(self, equation: str) -> bool:
+        """Whether ``equation``, written here, has a value per reflection.  Read
+        from its words, so one :class:`_Eq` cannot evaluate counts too."""
+        seen, left = set(), [(self, equation)]
+        while left:
+            scope, text = left.pop()
+            for m in _Eq._TOKEN.finditer(text):                 # `3D_spacing` too
+                name, at = m["name"], (id(scope), m["name"])
+                if name in _PER_REFLECTION:
+                    return True
+                if not name or at in seen:
+                    continue
+                seen.add(at)
+                got = scope.lookup(name)
+                said = got.said if isinstance(got, _Unsettled) else [got] if got else []
+                left += [(one.scope, one.eq) for one in said if one.eq is not None]
+        return False
+
+    def __contains__(self, name: str) -> bool:
+        return self.lookup(name) is not None
+
+    def __getitem__(self, name: str) -> "float | _Text | _Unsettled | None":
+        got = self.lookup(name)
+        if not isinstance(got, _Said):
+            return got
+        if got.eq is None or got.value is not None and not got.scope.varies(got.eq):
+            return got.value
+        text = _Text(got.eq)
+        text.names = got.scope
+        return text
+
+    get = __getitem__
+
+    def reads(self) -> dict:
+        """The symbol table seen here, a name that is no one number without a
+        value."""
+        out, scope, seen = {}, self, set(self.file.shared)
+        while scope is not None:
+            seen, scope = seen | scope.local.keys(), scope.parent
+        for name in seen:
+            got, value = self.lookup(name), self[name]
+            if isinstance(got, _Said):
+                if isinstance(value, _Text):
+                    value = (None if value.names.varies(value)
+                             else _constant(value, value.names))
+                out[name] = _topas._Read(value, got.vary, name, expr=got.eq)
+        return out
+
+
+def _constant(expr: str, names) -> float | None:
     """``expr`` as the one number it is, or ``None`` where it does not evaluate
     or varies with d."""
     try:
@@ -317,8 +479,9 @@ def _bends(law, seen: frozenset = frozenset()) -> bool:
         return False
     toks, names = law.toks, law.names
     for i, (kind, val) in enumerate(toks):
-        if kind == "name" and val not in seen and isinstance(names.get(val), str):
-            if _bends(_Eq(names[val], names), seen | {val}):
+        got, at = names.get(val) if kind == "name" else None, (id(names), val)
+        if at not in seen and isinstance(got, str):
+            if _bends(_Eq(got, _seen_by(got, names)), seen | {at}):
                 return True
         if (kind, val) == ("op", "^") or (
                 kind == "name" and val in _Eq._FUNCS and val != "Sqrt"
@@ -569,8 +732,7 @@ def _pair(c: str, v: str, symbols, names) -> "_topas._Read | None":
     that varies by reflection has no value here, whatever is printed after it."""
     read = _topas._read_tail(f"{c} {v}", symbols)
     eq = re.search(r"=([^;]*);", f"{c} {v}")
-    equations = {n: e for n, e in names.items() if isinstance(e, str)}
-    if read and eq and "" in _reach({**equations, "": eq[1]}, _PER_REFLECTION):
+    if read and eq and names.varies(eq[1]):
         return replace(read, value=None)
     return read
 
@@ -885,17 +1047,7 @@ def read_tof_banks(stripped: str, active: str, time_of_flight: dict) -> dict:
                                bool(head[2] and head[2].strip("() \t")))
     starts = [o.start() for o in _topas._BLOCK.finditer(active)
               if o["kw"] in _topas._DATASET_OPENERS]
-    file = _File.of(quoted, starts)
-    plain = _plain_bodies(bodies)
-    lent = []
-    for at, end in zip(starts, [*starts[1:], len(quoted)]):
-        head, _, pieces = _split(quoted[at:end])
-        lent.append({})
-        for piece in pieces or [""]:
-            text = _with_macros(TopasTOFBank(dataset=None), head + piece, plain)
-            for n, value in _lent(text, file.names).items():
-                if not isinstance(lent[-1].get(n), _Unsettled):
-                    lent[-1][n] = value
+    scopes = _scopes(quoted, starts, bodies, unsettled)
     banks = {}
     for k, constructs in time_of_flight.items():
         if k is None or k >= len(starts):
@@ -906,10 +1058,7 @@ def read_tof_banks(stripped: str, active: str, time_of_flight: dict) -> dict:
             continue
         end = starts[k + 1] if k + 1 < len(starts) else len(active)
         banks[k] = _read_bank(k, constructs, quoted[starts[k]:end],
-                              bodies, file, unsettled,
-                              _reaching(quoted, starts, k, bodies, unsettled),
-                              {n: value for j, theirs in enumerate(lent) if j != k
-                               for n, value in theirs.items()})
+                              bodies, unsettled, *scopes[k])
     return banks
 
 
@@ -933,137 +1082,6 @@ def _with_macros(bank, text, bodies) -> str:
     return out
 
 
-def _without_locals(text: str, nor=()) -> str:
-    """``text`` less its ``local`` statements, what another phase sees of it
-    (reference v6, § 2.4), and those of the names ``nor``."""
-    return _STATED.sub(lambda m: " " if m["kw"] == "local" or m["name"] in nor
-                       else m.group(), text)
-
-
-def _lent(text: str, names: dict) -> dict:
-    """What each ``prm`` of ``text`` stated over a ``local`` of ``text`` is to
-    the rest of the file, where that ``local`` is not: its number, or
-    :class:`_Unsettled` where it is none.  ``names`` are the file's own."""
-    own = {m["name"]: m["eq"] for m in _STATED.finditer(text) if m["eq"] is not None}
-    of = {kw: {m["name"] for m in _STATED.finditer(text) if m["kw"] == kw}
-          for kw in ("prm", "local")}
-    varying = _reach(own, _PER_REFLECTION)
-    twice = _reach(own, _stated_apart(text))
-    here = {n: r.value for n, r in _topas._symbol_reads(text).items()
-            if r.value is not None and n not in varying}
-    names = {**names, **own, **here}
-    out = {}
-    for n in _reach(own, of["local"]) & of["prm"]:
-        at = None if n in twice else here.get(n, _constant(own[n], names))
-        out[n] = _Unsettled("is stated in another phase or dataset, over a name it "
-                            "declares `local`, which this one does not see"
-                            ) if at is None else at
-    return out
-
-
-@dataclass(frozen=True)
-class _File:
-    """What a dataset sees of the file outside it: the ``text`` above the first
-    dataset, and the rest less its ``local`` statements (reference v6, § 2.4).
-    ``reads`` is its symbol table, an equation that table does not evaluate
-    standing for itself, and ``apart`` the names the file states in two ways."""
-
-    text: str
-    reads: dict
-    apart: frozenset
-
-    @classmethod
-    def of(cls, quoted: str, starts: list) -> "_File":
-        top = min(starts, default=len(quoted))
-        text = quoted[:top] + _without_locals(quoted[top:])
-        reads = _topas._symbol_reads(text)
-        for m in _STATED.finditer(text):
-            if m["eq"] and m["name"] not in reads:
-                reads[m["name"]] = _topas._Read(None, None, m["name"],
-                                                expr=m["eq"].strip())
-        return cls(text, reads, frozenset(_stated_apart(quoted)))
-
-    @property
-    def names(self) -> dict:
-        varying = _reach({n: r.expr for n, r in self.reads.items() if r.expr},
-                         _PER_REFLECTION)
-        return {n: r.expr if r.value is None or n in varying else r.value
-                for n, r in self.reads.items()}
-
-
-def _names_in(whole: str, may: dict, file: _File, lent: dict, inner=frozenset()
-              ) -> tuple:
-    """``(names, reads, span_reads, file_reads)`` for the dataset, or the
-    phase of one, whose declarations are in ``whole``: what :class:`_Eq` resolves a name through,
-    and its symbol table, the two together and the file's, less every value that
-    is not one here.  ``may`` is what a loop states that may reach it
-    (:func:`_reaching`), ``lent`` what other scopes' names are here
-    (:func:`_lent`), and ``inner`` the names a phase declares for itself.
-
-    * An equation the symbol table does not evaluate stands for itself, before
-      a number another dataset gave the same name.
-    * So does one that varies by reflection (:data:`_PER_REFLECTION`): the
-      number TOPAS printed after it (``;: 4.5``), or one resolved through such
-      a print, is that of one peak.
-    * A name ``whole`` states in two ways (:func:`_stated_apart`; ``local`` in
-      a phase and in the dataset above it) is not settled: this reader does not
-      nest one in the other.  Nor is an equation written outside the dataset,
-      or the phase, over a name that has its own of and the file states in two
-      ways, nor a name ``may`` states otherwise.
-    """
-    apart = file.apart
-    file_reads = {**file.reads, **{
-        n: _topas._Read(None if isinstance(at, _Unsettled) else at, None, n)
-        for n, at in lent.items()}}
-    span_reads = _topas._symbol_reads(whole)
-    reads = {**file_reads, **span_reads}
-    names = {n: (r.value if r.value is not None else r.expr) for n, r in reads.items()}
-    here, own = set(), {}
-    for m in _STATED.finditer(whole):
-        here.add(m["name"])
-        if m["eq"] is not None:
-            own.setdefault(m["name"], m["eq"])
-    fresh = {n: eq for n, eq in own.items() if n not in span_reads}
-    equations = {**{n: r.expr for n, r in reads.items() if r.expr}, **own}
-    remedy = ("and this reader does not settle which one an equation reads. "
-              "Give each statement its own name")
-    unsettled = {n: _Unsettled(f"is stated as {' and as '.join(ways)} in this "
-                               f"dataset, {remedy}")
-                 for n, ways in _stated_apart(whole).items()}
-    unsettled.update((n, at) for n, at in lent.items()
-                     if isinstance(at, _Unsettled) and n not in here)
-    for where, body in may.items():
-        inside, outside = (_stated_apart(t + "\n" + body) for t in (whole, file.text))
-        for m in _STATED.finditer(body):
-            n = m["name"]
-            if n in (inside if n in here else outside) or (
-                    n not in here and n not in file.reads):
-                unsettled.setdefault(m["name"], _Unsettled(f"is stated in {where}"))
-    above = {n: r.expr for n, r in file_reads.items() if r.expr}
-    valueless = (_reach(equations, _PER_REFLECTION) | _reach(equations, unsettled)
-                 | unsettled.keys() | (_reach(above, _PER_REFLECTION) - here))
-    names.update((n, equations[n]) for n in valueless | fresh.keys() if n in equations)
-    for mine, where, outside in (
-            (here, "dataset", {n: e for n, e in names.items()
-                               if isinstance(e, str) and n not in here}),
-            (inner, "phase", {n: e for n, e in equations.items() if n not in inner})):
-        for name in sorted(mine & apart):
-            for n in _reach(outside, {name}):
-                names[n] = _Unsettled(f"is stated outside this {where} over `{name}`, "
-                                      f"which this {where} states for itself, {remedy}")
-                valueless.add(n)
-    names.update(unsettled)
-    fresh.update((n, r.expr) for n, r in file_reads.items()
-                 if r.value is None and r.expr and n not in here)
-    values = {n: _constant(eq, names) for n, eq in fresh.items() if n not in valueless}
-
-    def valued(scope: dict) -> dict:
-        return {n: replace(r, value=None if n in valueless else values.get(n, r.value))
-                for n, r in scope.items()}
-
-    return names, *map(valued, (reads, span_reads, file_reads))
-
-
 def _split(span: str) -> tuple:
     """A dataset's text as its head, the blocks that open its phases, and the
     text of each."""
@@ -1073,32 +1091,66 @@ def _split(span: str) -> tuple:
     return span[:at[0]], blocks, [span[a:b] for a, b in zip(at, at[1:])]
 
 
-def _of_phases(span: str, reach: str, at: list) -> tuple[list, dict, str]:
+def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
+    """``(loops, dataset, phases)`` for each dataset opening at ``starts``: what
+    its ``for xdds`` loops state (:func:`_reaching`), its :class:`_Scope` and that
+    of each of its phases, all in one scope of the file."""
+    plain = _plain_bodies(bodies)
+    whole = {n: (_unquoted(body), args) for n, (body, args) in bodies.items()}
+
+    def stated(text, bodies=plain):
+        return _with_macros(TopasTOFBank(dataset=None), text, bodies)
+
+    def bare(text):
+        return stated(_without_loops(_without_loops(text), "strs"))
+
+    file = _Scope(stated(quoted[:starts[0]])) if starts else None
+    out = []
+    for k, (at, end) in enumerate(zip(starts, [*starts[1:], len(quoted)])):
+        reach, may = loops = _reaching(quoted, starts, k, bodies, unsettled)
+        span = quoted[at:end]
+        head, blocks, pieces = _split(span)
+        looped, may_phase = _of_phases(
+            span, reach, [o.start() for o in blocks if o["kw"] == "str"])
+        may, may_phase = ({where: stated(body, whole) for where, body in m.items()}
+                          for m in (may, may_phase))
+        dataset = _Scope(bare(head) + "\n" + bare(reach), file, may)
+        phases, turn = [], iter(looped)
+        for block, piece in zip(blocks, pieces):
+            if block["kw"] == "str":
+                phases.append(_Scope(bare(piece) + "\n" + stated(next(turn)), dataset,
+                                     {**may, **may_phase}))
+            else:                                   # its `prm`s are the file's
+                _Scope(bare(piece), dataset)
+        out.append((loops, dataset, phases))
+    return out
+
+
+def _of_phases(span: str, reach: str, at: list) -> tuple[list, dict]:
     """What the ``for strs`` loops of a dataset state for each of its phases,
-    which open at ``at`` in ``span``; what those may whose range does not read
-    (as :func:`_reaching` gives it); and the text of them all.  A loop reaches
-    the phases above it or the ``N to M``-th, and one in ``reach`` all of them."""
+    which open at ``at`` in ``span``, and what those may whose range does not
+    read (as :func:`_reaching` gives it).  A loop reaches the phases above it or
+    the ``N to M``-th, and one in ``reach`` all of them."""
     flat = span
     for _, _, start, end in _loops(span):
         flat = flat[:start] + _topas._blank(flat[start:end]) + flat[end:]
-    each, may, every = [""] * len(at), {}, ""
+    each, may = [""] * len(at), {}
     for m, body, start, _ in [*_loops(flat, "strs"), *(
             (m, body, len(span), None) for m, body, *_ in _loops(reach, "strs"))]:
-        every += "\n" + body
         if m["rest"].strip():
             head = " ".join(m.group().rstrip("{").split())
-            may[f"the loop `{head}`, and this reader cannot tell which phases it "
-                "reaches"] = body
+            where = f"the loop `{head}`, and this reader cannot tell which phases it reaches"
+            may[where] = "\n".join([may.get(where, ""), body])
             continue
         for p, opens in enumerate(at):
             if (opens < start if m["lo"] is None else
                     int(m["lo"]) <= p + 1 <= int(m["hi"])):
                 each[p] += "\n" + body
-    return each, may, every
+    return each, may
 
 
-def _read_bank(k, constructs, span, bodies, file,
-               unsettled=frozenset(), loops=("", {}), lent=None) -> TopasTOFBank:
+def _read_bank(k, constructs, span, bodies, unsettled, loops, dataset,
+               scopes) -> TopasTOFBank:
     """One dataset, read **phase by phase**: a dataset-level card reaches every
     phase and a phase-level one only its own, so each phase is read as the
     dataset's head plus its own block, and the bank is what they agree on —
@@ -1106,22 +1158,9 @@ def _read_bank(k, constructs, span, bodies, file,
     different ones are refused rather than one picked."""
     bank = TopasTOFBank(dataset=k, constructs=constructs)
     head, blocks, pieces = _split(span)
-    phases = [i for i, o in enumerate(blocks) if o["kw"] == "str"] or [None]
+    chunks = [piece for o, piece in zip(blocks, pieces) if o["kw"] == "str"] or [""]
     whole = _with_macros(bank, span, bodies)
-    reach, may = loops
-    plain = _plain_bodies(bodies)
-
-    def stated(text):
-        text = _without_loops(_without_loops(text), "strs")
-        return _with_macros(TopasTOFBank(dataset=k), text, plain)
-
-    lent = lent or {}
-    may = {where: stated(body) for where, body in may.items()}
-    names, _, span_reads, all_reads = _names_in(
-        stated(span) + "\n" + stated(reach), may, file, lent)
-    looped, may_phase, every = _of_phases(
-        span, reach, [blocks[i].start() for i in phases if i is not None])
-    may.update((where, stated(body)) for where, body in may_phase.items())
+    names = dataset.spanning(scopes)
 
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:
         if re.search(rf"\b{kw}\b", whole):
@@ -1148,24 +1187,17 @@ def _read_bank(k, constructs, span, bodies, file,
     bank.start_x, bank.finish_x = (
         None if x is None or math.isnan(x) else x for x in bank.ends)
     per_phase = []
-    for p, i in enumerate(phases):
-        chunk = "" if i is None else pieces[i]
-        mine = stated(chunk) + "\n" + stated("".join(looped[p:p + 1]))
-        theirs = [stated(piece) for j, piece in enumerate(pieces) if j != i]
-        borrowed = {**lent, **{n: at for text in theirs
-                               for n, at in _lent(text, file.names).items()}}
-        seen, reads, _, _ = _names_in(
-            "\n".join([stated(head), mine, stated(reach), *(
-                _without_locals(text, borrowed) for text in [*theirs, stated(every)])]),
-            may, file, borrowed,
-            {m["name"] for m in _STATED.finditer(mine)})
+    tables = []
+    for chunk, scope in zip(chunks, scopes or [dataset]):
+        reads = scope.reads()
+        tables.append(reads)
         symbols = {n: r.value for n, r in reads.items() if r.value is not None}
         one = TopasTOFBank(dataset=k, ends=bank.ends, unread=bank.unread,
                            extra_x=bank.extra_x)
         text = _with_macros(one, head + "\n" + chunk, bodies)
-        _read_calibration(one, text, seen, symbols, reads)
+        _read_calibration(one, text, scope, symbols, reads)
         _read_scale(one, text)
-        _read_shape(one, text, seen, symbols, reads)
+        _read_shape(one, text, scope, symbols, reads)
         per_phase.append(one)
     for one in per_phase:
         for c, why in one.refused:
@@ -1187,7 +1219,7 @@ def _read_bank(k, constructs, span, bodies, file,
     bank.flagged = first.flagged
     bank.held = list(first.held)
     bank.lorentz_d4 = all(one.lorentz_d4 for one in per_phase)
-    _profile_flags(bank, [span_reads, all_reads])
+    _profile_flags(bank, tables)
 
     if m := re.search(rf"\bTOF_LAM\s*\(\s*({_topas._NUM})", whole):
         bank.tof_lam = float(m[1])

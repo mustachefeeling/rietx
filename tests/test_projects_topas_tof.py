@@ -1228,25 +1228,35 @@ def test_a_dataset_reads_the_files_own_name_and_not_another_datasets(tmp_path):
 
 
 @pytest.mark.parametrize("head", ["local w 4.5", "local w = 5 D_spacing;: 7"])
-def test_a_name_a_phase_states_again_under_its_dataset_is_refused(tmp_path, head):
+def test_a_name_a_phase_states_again_under_its_dataset_is_the_phases(tmp_path, head):
+    """The innermost ``local``, as in C (Technical Reference v6, § 2.4)."""
     _, bank = _declared(tmp_path, "local w = 3 D_spacing;: 4.5",
                         head=_HEAD + f"  {head}\n", fwhm="w")
-    (why,) = [w for c, w in bank.refused if c == "pv_fwhm / pv_lor"]
-    # the refusal quotes both sides
-    assert f"`{head[6:].partition(':')[0]}`" in why and "`w = 3 D_spacing;`" in why
+    _, direct = _declared(tmp_path / "direct")
+    assert not bank.refused and _read_as(bank) == _read_as(direct)
 
 
-@pytest.mark.parametrize("top, head, decls", [
-    ("local k 3\n", "local w = 5*k;", "local k 5"),
-    ("local w = 1.5 D_spacing;\n", "local q = 3 w;: 7", "local w 1.5"),
-    ("local v = 3*w;: 25.5\nlocal w = 5 D_spacing;: 8.5\n", "local w 3", ""),
+@pytest.mark.parametrize("top, head, decls, width", [
+    ("local k 3\n", "local w = 5*k;", "local k 5", 15.0),
+    ("local w = 1.5 D_spacing;\n", "local q = 3 w;: 7", "local w 1.5", 4.5),
+    ("local v = 3*w;: 25.5\nlocal w = 5 D_spacing;: 8.5\n", "local w 3", "", 15.0),
 ])
-def test_an_equation_is_not_read_with_a_name_a_scope_inside_it_states_again(
-        tmp_path, top, head, decls):
+def test_an_equation_is_read_with_the_names_seen_where_it_is_written(
+        tmp_path, top, head, decls, width):
     law = {"local w = 5*k;": "w", "local q = 3 w;: 7": "q"}.get(head, "v")
-    _, bank = _declared(tmp_path, decls, head=_HEAD + f"  {head}\n", top=top, fwhm=law)
-    (why,) = [w for c, w in bank.refused if c == "pv_fwhm / pv_lor"]
-    assert "states for itself" in why
+    text = f"{top}{_HEAD}  {head}\n" + _phases(f"{decls} {_f(law)}")
+    assert _widths(tmp_path, text) == pytest.approx([width])
+
+
+@pytest.mark.parametrize("one, two", [
+    ("prm q 4", "prm q 5"), ("prm q = 2 b;", "prm q = b;"),
+    ("local a 1 prm q = a;", "local a 2 prm q = a;")])
+def test_a_prm_stated_in_two_ways_is_refused_with_both(tmp_path, one, two):
+    """TOPAS calls it a redefinition error (Technical Reference v6, § 2.6)."""
+    text = "prm b 3\n" + "".join(_HEAD + _phases(f"{x} {_f('q')}") for x in (one, two))
+    for bank in read_topas_inp(_inp(tmp_path, text)).tof_banks.values():
+        (why,) = [w for c, w in bank.refused if c == "pv_fwhm / pv_lor"]
+        assert all(f"`{x[x.index('q'):]}`" in why for x in (one, two))
 
 
 def test_a_name_stated_twice_that_no_law_reads_refuses_nothing(tmp_path):
@@ -1277,10 +1287,8 @@ def test_a_dataset_reads_its_own_equation_and_not_anothers_number(
 def test_an_equation_above_the_datasets_is_not_read_with_a_datasets_own_name(
         tmp_path, tail):
     """``w`` is written where ``k`` is 2, whatever a dataset calls ``k``."""
-    _, bank = _declared(tmp_path, "local k 5", fwhm="w",
-                        top=f"local k 2\nlocal w = k D_spacing;{tail}\n")
-    assert [c for c, _ in bank.refused] == ["pv_fwhm / pv_lor"]
-    assert "`k`" in bank.refused[0][1]
+    text = f"local k 2\nlocal w = k D_spacing;{tail}\n{_HEAD}" + _phases(f"local k 5 {_f('w')}")
+    assert _widths(tmp_path, text) == pytest.approx([2.0])
 
 
 @pytest.mark.parametrize("tail", ["", ": 4.5"])
@@ -1401,10 +1409,10 @@ def test_a_prm_over_another_datasets_local_is_that_datasets(tmp_path):
     assert _widths(tmp_path, text) == pytest.approx([15.0, 15.0])
 
 
-def test_a_prm_over_a_name_another_dataset_states_twice_is_not_settled(tmp_path):
+def test_a_prm_over_a_name_another_dataset_states_twice_reads_the_inner_one(tmp_path):
     text = (_HEAD + _phases("pv_fwhm = q;") + _HEAD + "local w 2\n"
             + _phases("local w 5\n    prm q = 3*w;\n    pv_fwhm = 15;"))
-    assert _widths(tmp_path, text) == [None, pytest.approx(15.0)]
+    assert _widths(tmp_path, text) == pytest.approx([15.0, 15.0])
 
 
 def test_a_name_only_another_datasets_loop_declares_is_no_end_here(tmp_path):
@@ -1448,3 +1456,65 @@ def test_an_equation_above_the_datasets_is_a_macro_argument_too(tmp_path, eq):
     assert alone is not None
     (both,) = _widths(tmp_path, text + _PHASE + "    local w 6\n" + call)
     assert both == pytest.approx(alone)
+
+
+def _f(width):
+    return f"pv_fwhm = {width};"
+
+
+@pytest.mark.parametrize("top, banks, loop, widths", [
+    # each bank is (its head, its phases); `q` is written where `w` is 5
+    ("local w 2\nprm r = 2*q;", [("", [_f("r")]), ("", ["local w 5 prm q = 3*w; " + _f("r")])],
+     "", [30, 30]),
+    # the print of a `local` is no print of the statement before it
+    ("", [("", [_f("q")]), ("", ["prm q = 3;\n    local w = 2*4;: 8\n    " + _f("q")])],
+     "", [3, 3]),
+    ("", [("", [_f("q"), "prm q = 3;\n    local w = 2*4;: 8\n    " + _f("q")])], "", [3]),
+    # a name above the datasets is not one another dataset uses for itself
+    ("local k 2\nlocal w = 3*k;", [("", [_f("w")]), ("scale w 0.001\n", [_f(4)])], "", [6, 4]),
+    ("local q 4", [("", [_f("q")]), ("", ["local w 5 prm q = 3*w; " + _f(15)])], "", [4, 15]),
+    # two statements of one `prm`, over two `local`s
+    ("", [("", [_f("q"), "local w 5 prm q = 3*w; " + _f(6),
+                "local w 2 prm q = 3*w; " + _f(6)])], "", [None]),
+    ("", [("", [_f("q")]), ("", ["local w 5 prm q = w D_spacing; " + _f(6)]),
+          ("", ["local w 2 prm q = 3*w; " + _f(6)])], "", [None, 6, 6]),
+    # a loop written in a dataset it does not reach
+    ("local w 2", [("", [_f("q")]), ("", ["prm q = 3*w; " + _f(6)])],
+     "for xdds 1 to 1 { local w 5 }", [6, 6]),
+    ("macro N { 1 to 1 }\nlocal w 5", [("", [_f("w")])],
+     "for xdds N { for strs { local w 3 } }", [None]),
+    ("macro N { 1 to 1 }\nlocal w 5", [("", [_f("w")])],
+     "for strs N { local w 3 }\nfor strs N { local u 3 }", [None]),
+    # a phase's `prm` sees the dataset's head
+    ("local k 10", [("local k 2\n", [_f("q"), "local w 5 prm q = k*w; " + _f(50)])],
+     "", [None]),
+    ("", [("local k 2\n", [_f("q"), "local w 5 prm q = k*w; " + _f("q")])], "", [10]),
+    # one `prm` in two datasets, stated in two ways
+    ("", [("", [_f("q"), "prm q 4 " + _f(4)]), ("", ["local w 5 prm q = 3*w; " + _f(15)])],
+     "", [None, 15]),
+    ("", [("local q = 2*w;\n", ["prm w 3 " + _f("q")]), ("local w 4\n", [_f("w")])],
+     "", [6, 4]),
+    ("", [("", [_f("q")]), ("local w 5 prm q = 3*w;\n", ["local w 2 " + _f(15)])],
+     "", [15, 15]),
+    # an inner statement is the one read, and an outer equation keeps its own
+    ("", [("local w 5\n", [_f("w"), "local w 3 " + _f(5)])], "", [5]),
+    ("", [("local w 5\n", ["local w = 3;: 3 " + _f("w")])], "", [3]),
+    ("local k 2\nlocal w = 3 k;", [("local k 5\n", ["local k 7 " + _f("w")])], "", [6]),
+    ("local k 2\nlocal w = k D_spacing;: 9", [("local k 5\n", [_f("w")])], "", [2]),
+    # TOPAS's print is right where a constant does not evaluate, inside or out
+    ("local w = 3 Xk;: 6", [("", [_f("w"), "local v = w/2;: 3 " + _f("2 v")])], "", [6]),
+])
+def test_a_name_is_read_in_the_scope_that_states_it(
+        tmp_path, top, banks, loop, widths):
+    """``local`` scopes a name to the file, a dataset or a phase, as C does
+    (Technical Reference v6, § 2.4); a ``prm`` is the file's, over the names
+    seen where it is written."""
+    text = f"{top}\n" + "\n".join(
+        f"{_HEAD}{head}{_phases(*said)}" for head, said in banks) + loop + "\n"
+    assert _widths(tmp_path, text) == [w and pytest.approx(w) for w in widths]
+
+
+def test_a_named_macro_argument_is_the_banks_own(tmp_path):
+    laws = _HEAD.replace("t1, 10000", "dc, 10000") + _phases(_f("0.0003 dc"))
+    text = laws + _HEAD + _phases("local w 5 prm dc = w D_spacing; " + _f(15))
+    assert _widths(tmp_path, text) == pytest.approx([3.0, 15.0])
