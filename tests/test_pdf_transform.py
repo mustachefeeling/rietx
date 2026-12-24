@@ -190,7 +190,7 @@ def test_a_grid_with_r_0_says_why_it_has_no_esds():
     g = rx.transform_sq(s, qmax=25.0, r=np.arange(0, 5, 0.1))
     assert g.sig() is None and np.isnan(g.sigma).sum() == 1
     assert [d.code for d in g.diagnostics] == ["PDF_SIGMA_BANDED"]
-    assert "leave r = 0 out" in g.diagnostics[0].message
+    assert "start the grid above 0" in g.diagnostics[0].message
     assert rx.transform_sq(s, qmax=25.0, r=np.arange(0.1, 5, 0.1)).sig() is not None
 
 

@@ -327,7 +327,7 @@ def _sigma(p: Path, x: np.ndarray, rows: np.ndarray, labels: list[str] | None,
         return None, Diagnostic(
             level="info", code="PDF_SIGMA_ABSENT", where=[p.name],
             message=(f"{p.name} carries no esds: {why}. " + (
-                "A fit to it weights every point alike, and its χ² has no scale."
+                "A fit to it weights every point alike and reports no χ²."
                 if letter == "G" else "A G(r) made from it carries none either.")))
     if usable.all():
         return column.tolist(), None
@@ -338,7 +338,8 @@ def _sigma(p: Path, x: np.ndarray, rows: np.ndarray, labels: list[str] | None,
         message=(f"{p.name} has no usable esd on {int((~usable).sum())} of "
                  f"{len(x)} points: {axis} = {_runs(gaps)} {unit}. The esds are kept as "
                  "written and none is filled in" + (
-                     ", so PDFData.sig() answers None." if letter == "G" else
+                     ". A fit over any of these points uses no esds at all: set rmin and rmax "
+                     "to leave them out." if letter == "G" else
                      "; SQData.sig_f() gives the esd of F(Q) with these points as NaN.")))
 
 

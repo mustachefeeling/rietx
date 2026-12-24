@@ -2463,7 +2463,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "The refined value finished on its minimum or maximum, and the data were "
             "pushing it further. The number is the limit you set, so it is not a "
-            "measurement. Look for a correlated parameter or a tie that drives it there "
+            "measurement. In a fit to a G(r) the limit on a `biso` can be the program's own, the "
+            "largest B the range allows. Look for a correlated parameter or a tie that drives it there "
             "before you widen the limit."
         ),
     ),
@@ -4824,12 +4825,13 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         ),
     ),
     "PDF_NO_ESDS": HelpEntry(
-        title="A fit to a G(r) that has no esds",
+        title="The refined parameters have no esds",
         description=(
             "The points of a G(r) are not independent, so its esds need the cutoff in Q, more "
             "independent points than parameters, and even steps in r. The message says which "
             "is missing. With `sq=` and an esd at every point of the S(Q), uneven steps are "
-            "no hindrance. The refined values stand."
+            "no hindrance. The refined values stand, except where more parameters are free than "
+            "there are independent points: then the data do not determine the values either."
         ),
     ),
     "PDF_PAIRS_UNSETTLED": HelpEntry(
@@ -4838,7 +4840,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "A G(r) is summed over a list of atom pairs, made at the starting values and again at "
             "the refined ones until that no longer changes the fit. Here it still did at the last "
             "try, or the refined values allow no list, as when two atoms have moved onto each "
-            "other. The values are the best of a model that is not quite their own."
+            "other. Do not quote the values. Refit from them, or hold what led there."
         ),
     ),
     "PDF_SIGMA_ABSENT": HelpEntry(
@@ -4848,7 +4850,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "no positive number. Most reduction programs write none. No esd is "
             "invented: G(r) is signed and is not a count, so there is no Poisson "
             "value to fall back on. A fit to such a G(r) weights every point alike, "
-            "and its χ² has no scale, so read the weighted profile residual and the difference curve instead."
+            "and reports no χ², so read `statistics.rw` and the difference curve instead. The "
+            "refined parameters still get esds, scaled by the misfit."
         ),
     ),
     "PDF_SIGMA_BANDED": HelpEntry(
@@ -4856,10 +4859,10 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "A file's esd column is missing, zero or negative over some ranges of Q or "
             "r, as in the S(Q) files of PDFgetX2 and PDFgetN, or a transform met such a "
-            "point. The column is kept as written and nothing is filled in, so use the "
-            "esds only outside those ranges. `sigma_gaps()` lists them, `SQData.sig_f()` "
-            "gives the esds with the gaps as NaN, and `PDFData.sig()` answers `None` while a "
-            "G(r) has one. `transform_sq` carries esds to G(r) only where every point "
+            "point. The column is kept as written and nothing is filled in. `sigma_gaps()` "
+            "lists the ranges, and `SQData.sig_f()` gives the esds with the gaps as NaN. A fit "
+            "to a G(r) with such a point uses none of its esds, so set `rmin` and `rmax` to "
+            "leave the range out. `transform_sq` carries esds to G(r) only where every point "
             "it uses above Q = 0 has one. A G(r) grid that starts at r = 0 has a gap "
             "there, since G(0) is 0 whatever S(Q) is; leave that point out."
         ),
@@ -4868,7 +4871,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         title="The steps in r are too wide for the cutoff in Q",
         description=(
             "A G(r) whose S(Q) ends at a cutoff in Q holds detail down to π over that cutoff, and "
-            "this one has wider steps. Part of what was measured is folded onto the rest. "
+            "this one has wider steps. Part of what was measured is mixed into the rest, and "
+            "refined values and esds may be off. "
             "`transform_sq` uses steps of 0.01 Å unless told otherwise."
         ),
     ),
@@ -4876,8 +4880,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         title="A pair of atoms has no width left",
         description=(
             "The width of a pair's peak in G(r) comes from the displacements of both atoms, less "
-            "what they move together. The fit drove one pair's width to nothing and stopped there, "
-            "at an edge and not a minimum, so no value or esd means what it usually does. A light "
+            "what they move together. The next step of the fit would leave one pair no width, so it "
+            "stopped at an edge and not at a minimum. Do not quote its values or esds. A light "
             "atom the data hardly see does this, and so does a δ too large for the shortest bond."
         ),
     ),
@@ -5931,7 +5935,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         ),
     ),
     "STAGE_PATH_NOT_FREE": HelpEntry(
-        title="A stage named a fixed parameter",
+        title="A stage freed nothing with a name it was given",
         description=(
             "A stage asked to refine a parameter that symmetry or the model fixes, or "
             "that follows another parameter. Nothing was freed for it, yet the fit "
@@ -5943,7 +5947,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "no directions, so its `dof.*` pattern matches no parameter. A pattern "
             "that names one phase's cell, such as `phases.0.cell.*`, gets it too. On "
             "a phase whose cell is derived from its parent's, it reaches no free "
-            "row, and `phases.0.parent_cell.cell.*` frees the parent's edges."
+            "row, and `phases.0.parent_cell.cell.*` frees the parent's edges. In a fit to a "
+            "G(r), a pattern that matches no parameter at all gets it as well."
         ),
     ),
     "STAGE_PATH_UNKNOWN": HelpEntry(

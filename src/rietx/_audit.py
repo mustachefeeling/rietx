@@ -2842,7 +2842,8 @@ ROWS: tuple[Row, ...] = (
         evidence=("the least-squares step from the values the solver ended at leads to a pair "
                   "with no width, where the model has no curve: the solver stopped because it "
                   "could go no further, not because the residual is stationary. At a minimum "
-                  "that step is nothing. Decided by the model's own smallest width "
+                  "that step is nothing: it has to lower the cost by more than the FTOL the solver "
+                  "stops at (row rietx.optimize.lm.FTOL). Decided by the model's own smallest width "
                   "(NARROWEST) and, for the directions the data do not determine, by the cut the "
                   "esds are made with (row rietx.optimize.statistics.PINV_RCOND). tests/test_pdf_fit.py::"
                   "test_a_fit_that_ends_against_the_edge_says_so has both sides"),
@@ -12487,6 +12488,10 @@ ROWS: tuple[Row, ...] = (
         evidence=('arithmetic: tells the reader to free in the target program the hexagonal '
                   'parameters they mean to refine, which the writer held (symmetry.py:205-206)')),
     Row("rietx.refine._dedup_high_correlations.suggestion", "suggestion", value=1),
+    Row("rietx.pdf_fit._result.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
+        evidence=("arithmetic: on BOUND_HIT, for a B at the largest whose pairs a G(r) fit lists. "
+                  "That end is set by the range and the extension, so a larger extension moves it, "
+                  "and a peak that broad is one the data do not show; picks no cause")),
     Row("rietx.schemas.results._cap_one_code.suggestion", "suggestion", tier=1, ambiguity=1,
         value=1,
         evidence=("arithmetic: names result.diagnostics, the stored list that keeps every "

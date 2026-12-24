@@ -178,7 +178,7 @@ def _propagated(sq: SQData, used: slice, w: np.ndarray, r: np.ndarray,
         return None, Diagnostic(
             level="info", code="PDF_SIGMA_ABSENT", where=_where(sq),
             message=("This G(r) carries no esds, because the S(Q) it was made from has "
-                     "none. A fit to it weights every point alike, and its χ² has no scale."))
+                     "none. A fit to it weights every point alike and reports no χ²."))
     q = sq.q_values()[used]
     s = np.asarray(sq.sigma, dtype=np.float64)[used]
     s = np.where(q == 0, 0.0, s)            # F(0) = 0 whatever S is
@@ -189,7 +189,8 @@ def _propagated(sq: SQData, used: slice, w: np.ndarray, r: np.ndarray,
             message=(f"This G(r) carries no esds: {int(bad.sum())} of the {len(q)} points of "
                      f"S(Q) used, up to {q[-1]:.4g} Å⁻¹, have none, the first at Q = "
                      f"{q[bad][0]:.4g} Å⁻¹. SQData.sigma_gaps() lists the ranges. "
-                     "None is filled in."))
+                     "None is filled in. A qmin and qmax that leave them out bring the esds "
+                     "back, at the cost of those data."))
     if sq.convention == "S_fz":
         s = s * q
     sigma = np.where(r > 0, np.sqrt(sines**2 @ (s * w)**2), np.nan).tolist()
@@ -197,8 +198,9 @@ def _propagated(sq: SQData, used: slice, w: np.ndarray, r: np.ndarray,
         return sigma, None
     return sigma, Diagnostic(
         level="info", code="PDF_SIGMA_BANDED", where=_where(sq), value=1 / len(r),
-        message=("G(r) has no usable esd at r = 0, where it is 0 whatever S(Q) is, so "
-                 "PDFData.sig() answers None; leave r = 0 out of the grid to have them."))
+        message=("G(r) has no usable esd at r = 0, where it is 0 whatever S(Q) is, and a fit "
+                 "over that point uses no esds at all. Fit from an rmin above 0, or start the "
+                 "grid above 0."))
 
 
 def _relative(g: np.ndarray, d: np.ndarray) -> float:

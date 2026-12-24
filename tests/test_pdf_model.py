@@ -360,7 +360,7 @@ def test_the_first_peak_holds_the_coordination_number():
 def test_a_pair_with_no_width_is_refused_and_named(terms, biso):
     sg, cell, atoms = CRYSTALS["corundum"]
     atoms = [(sp, xyz, occ, biso, u) for sp, xyz, occ, _, u in atoms]
-    with pytest.raises(ValueError, match="PDF_WIDTH_NONPOSITIVE.*pair .* at .* rows of pairs"):
+    with pytest.raises(ValueError, match="PDF_WIDTH_NONPOSITIVE.*pair .* at .* pairs are this narrow"):
         _compile(_phase(sg, cell, atoms, pdf=terms))
 
 
@@ -548,7 +548,7 @@ def test_what_the_model_cannot_compute_is_refused_by_name():
         return compile_pdf_model(structure, instrument, data or _data(r), values=values, **kw)
 
     go()
-    with pytest.raises(ValueError, match="header says xray"):
+    with pytest.raises(ValueError, match="data are xray"):
         go(data=_data(r, radiation="xray"))
     with pytest.raises(ValueError, match="record.qmax is None"):
         go(instrument=PDFInstrument(kind="pdf_xray"))

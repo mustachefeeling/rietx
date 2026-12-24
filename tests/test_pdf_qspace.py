@@ -188,7 +188,7 @@ def test_coarse_steps_fold_far_pairs_in_and_the_model_says_what_it_lacks():
 
 def test_uneven_steps_need_the_points_themselves():
     q = np.concatenate([np.arange(25, 500) * .02, np.arange(100, 201) * .1])
-    with pytest.raises(ValueError, match="uneven steps.*give the S.Q. as well"):
+    with pytest.raises(ValueError, match="uneven steps.*pass the S.Q. as sq="):
         _made(q, extension=80.0)
     model, values, off = _made(q, extension=80.0, q=q)
     assert off < 1e-6
@@ -271,7 +271,7 @@ def test_a_peak_too_narrow_to_exist_gives_no_curve():
     assert np.isnan(model.evaluate(values)).all()
     assert np.isnan(uncut.evaluate(values)).all()
     phase.pdf.delta2.value = critical * (1 - 1e-4)
-    with pytest.raises(ValueError, match="PDF_WIDTH_NONPOSITIVE.*under 0.01 "):
+    with pytest.raises(ValueError, match="PDF_WIDTH_NONPOSITIVE.*from a σ of 0.01 "):
         _model(phase)
 
 

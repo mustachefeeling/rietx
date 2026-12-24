@@ -156,12 +156,16 @@ class PDFRefinement:
                 if table.set_vary([glob], True):
                     continue
                 if not any(c in glob for c in "*?["):
-                    raise ValueError(f"stages: {glob!r} frees no parameter of this fit" + (
-                        "; its own vary=False holds it" if table.held_by_setting(glob) else ""))
+                    there = any(e.path == glob for e in table.entries)
+                    raise ValueError(
+                        f"stages: {glob!r} frees no parameter of this fit: " + (
+                            _held_by(glob, table) if there else
+                            did_you_mean(glob, table.moving_paths, n=1) or "there is none"))
                 work.asked.append(_freed_nothing(glob, n, table))
             if not table.free_paths:
-                raise ValueError("nothing is free: set vary=True on what should refine, or name "
-                                 "it in stages=[[...]]")
+                raise ValueError(" ".join(
+                    ["nothing is free: set vary=True on what should refine, or name it in "
+                     "stages=[[...]].", *(d.message for d in work.asked)]))
             work.solve()
         result = _result(self, work)
         self.structure, self.instrument = structure, instrument
@@ -186,20 +190,39 @@ def _refuse_stages(stages, table: PDFParameterTable) -> None:
                          f"{'it' if len(left) == 1 else 'them'} in a stage, or set vary=None")
 
 
+def _held_by(path: str, table: PDFParameterTable) -> str:
+    """Why no stage can free the row at ``path``."""
+    entry = next(e for e in table.entries if e.path == path)
+    if table.held_by_setting(path):
+        return f"{path} is held by its own vary=False"
+    if entry.tie is not None:
+        return f"{path} follows another parameter"
+    if path == "instrument.qbroad":
+        return f"{path} needs a qbroad_form"
+    return f"{path} is fixed by the symmetry or the model"
+
+
 def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
     """What to say of a pattern that matched no row, or only rows no fit moves."""
     held = [e.path for e in table.entries if fnmatch.fnmatchcase(e.path, glob)]
     can = [e.path for e in table.entries if e.tie is None and not e.locked]
-    hint = "" if held else did_you_mean(glob, can, n=1)
-    if any(path.endswith((".x", ".y", ".z")) for path in held):
-        hint = "free a position by its dof rows, as phases.0.atoms.*.dof.*"
-    what = (f"matches only rows that are fixed or tied ({', '.join(held[:3])}"
-            f"{', …' * (len(held) > 3)})" if held else "matches no parameter")
+    dofs = any(".dof." in path for path in can)
+    if dofs and any(path.endswith((".x", ".y", ".z")) for path in held):
+        hint = "Free a position by its dof rows, as phases.0.atoms.*.dof.*."
+    elif held:
+        hint = "Leave it out of the stage, or change what holds it."
+    elif ".pdf." in glob and not any(".pdf." in path for path in can):
+        hint = "Give the phase pdf=PDFTerms(...) to refine delta1 or delta2."
+    elif ".dof." in glob and not dofs:
+        hint = "No atom of this phase has a position that is free to move. Leave it out."
+    else:
+        hint = did_you_mean(glob, can, n=1) or "Leave it out of the stage."
+        hint = hint[:1].upper() + hint[1:]
+    what = (f"matches nothing it can free ({'; '.join(_held_by(p, table) for p in held[:3])}"
+            f"{'; …' * (len(held) > 3)})" if held else "matches no parameter")
     return Diagnostic(
-        level="warning", code="STAGE_PATH_NOT_FREE", where=[glob],
-        message=f"Stage {n} asked for {glob}, which {what}, so nothing was freed for it.",
-        suggestion=(f"{hint[:1].upper()}{hint[1:]}" if hint else
-                    "PDFResult.free_paths lists what was refined."))
+        level="warning", code="STAGE_PATH_NOT_FREE", where=[glob], suggestion=hint,
+        message=f"Stage {n} asked for {glob}, which {what}, so nothing was freed for it.")
 
 
 def refine_pdf(structure: Structure, instrument: PDFInstrument, data: PDFData, *,
@@ -302,6 +325,11 @@ class _Fit:
         self.kept: list[str] = []
         #: how often the residual was asked for where there is no curve
         self.no_curve = 0
+        #: pairs of the present list that were then too narrow, and those with a row
+        self.met: set[int] = set()
+        self.laid: set[int] = set()
+        #: free rows no step of which, up or down, has a curve
+        self.stuck: list[int] = []
         #: the patterns that freed nothing, of any stage
         self.asked: list[Diagnostic] = []
         #: what the last solve found: an earlier stage's is cured or repeated by it
@@ -313,8 +341,8 @@ class _Fit:
         sigma = data.sig()
         if sigma is None and any(phase.restraints for phase in structure.phases):
             raise ValueError("a restraint is weighed against the esds of the data, and this G(r) "
-                             "has none at some point. Hold the parameter, or fit data with "
-                             "esds")
+                             "has none, or has gaps. Set rmin and rmax to leave the gaps out, make "
+                             "the G(r) from an S(Q) with esds, or take the restraint off")
         #: the share of an independent point one point of the data is, so a
         #: restraint meets as many observations as were made
         self.share = 1.0 if spacing is None else min(1.0, float(np.diff(r).mean()) / spacing)
@@ -341,14 +369,45 @@ class _Fit:
         except np.linalg.LinAlgError:       # a trial at angles that make no cell
             held = model.restraints
             out = np.full(model.n_points + (0 if held is None else held.n_rows), np.nan)
-        self.no_curve += not np.isfinite(out).all()
+        if not np.isfinite(out).all():
+            self.no_curve += 1
+            if model is self.model:
+                self.met.update(self._too_narrow(theta))
         return out
+
+    def _variances(self, theta: np.ndarray) -> np.ndarray:
+        """σ² of every listed pair, over the least there is a curve for."""
+        values, model = self.table.decode(theta), self.model
+        least = NARROWEST if model.q_step is None else model.q_step.finest
+        return model.variances(values, *model.distances_and_spreads(values)) / least**2
+
+    def _kinds(self) -> np.ndarray:
+        """A number for each listed pair, the same for all of the same two atoms."""
+        model = self.model
+        kind = model.pairs.i * len(model.sites.multiplicity) + model.sites.of[model.pairs.image]
+        return kind if model.rcut is None else 2 * kind + model.inside
+
+    def _too_narrow(self, theta: np.ndarray) -> list[int]:
+        """Of each two atoms, the listed pair with the least width at ``theta``, where
+        that is none to draw and no pair with a row is as narrow."""
+        try:
+            left = self._variances(theta)
+        except np.linalg.LinAlgError:
+            return []
+        left[self.model._areas(self.table.decode(theta)) == 0] = np.inf
+        _, kind = np.unique(self._kinds(), return_inverse=True)
+        least, laid = np.full(kind.max() + 1, np.inf), np.array(sorted(self.laid), dtype=int)
+        np.minimum.at(least, kind[laid], left[laid])
+        order = np.lexsort((left, kind))
+        first = order[np.unique(kind[order], return_index=True)[1]]
+        rounding = 1e-9 * np.abs(left[first])
+        return first[(left[first] <= 1) & (left[first] < least[kind[first]] - rounding)].tolist()
 
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
         """∂residual/∂θ by forward differences, backward where a step gives no curve."""
         base = self.residual(theta, model, weight)
         lo, hi = self.table.bounds()
-        out = np.empty((len(base), len(theta)))
+        out, self.stuck = np.empty((len(base), len(theta))), []
         for c, typical in enumerate(_fd_typicals(self.table)):
             h = fd_step(theta[c], typical)
             for step in ((h, -h) if theta[c] + h <= hi[c] else (-h, h)):
@@ -357,8 +416,9 @@ class _Fit:
                 out[:, c] = (self.residual(moved, model, weight) - base) / step
                 if np.isfinite(out[:, c]).all():
                     break
-            else:       # no curve either way: this step leaves the row where it is
+            else:       # the step leaves the row where it is, and `stopped_by` says so
                 out[:, c] = 0.0
+                self.stuck.append(c)
         return out
 
     def slopes(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
@@ -393,7 +453,8 @@ class _Fit:
 
         Qbroad and sratio lower that end.  Where one is free it counts as
         absent, for its start says nothing of where it goes, and a pair of the
-        two that is too broad is refused when the pairs are listed again.
+        two that is too broad is refused when the pairs are listed again.  To
+        bring B down there and go on is worse: Qbroad then grows in its place.
         """
         lo, hi = (np.array(b, dtype=np.float64) for b in self.table.bounds())
         theta = self.table.x0()
@@ -418,14 +479,8 @@ class _Fit:
         twice the smallest σ² there is a curve for.
         """
         model, free = self.model, self.table.free_paths
-
-        def variances(at):
-            values = self.table.decode(at)
-            return model.variances(values, *model.distances_and_spreads(values))
-        values, least = self.table.decode(theta), NARROWEST
-        if model.q_step is not None:
-            least = model.q_step.finest
-        here = variances(theta) / (2 * least**2)
+        values = self.table.decode(theta)
+        here = self._variances(theta) / 2
         i, j = model.pairs.i, model.sites.of[model.pairs.image]
         # an empty site draws no pair, unless it may fill
         fills = [f"phases.0.atoms.{k}.occ" in free for k in range(len(model.sites.multiplicity))]
@@ -433,27 +488,24 @@ class _Fit:
             (model._areas(values) != 0) | np.array(fills)[i] | np.array(fills)[j]))
         if not len(some):
             return None
-        # Between two isotropic atoms the nearest pair, the furthest and the narrowest are
-        # enough: one B sum serves them all, and δ₁ and δ₂ of one sign take off less with
-        # the distance. The narrowest is asked anew at each listing. A tensor is another
-        # width in each direction, so there every pair counts.
-        kind = (i * len(fills) + j)[some]
-        if model.rcut is not None:
-            kind = 2 * kind + model.inside[some]
-        tensor = np.array([a.aniso is not None for a in self.structure.phases[0].atoms])
-        d = model.distances_and_spreads(values)[0][some]
-        keep = (tensor[i] | tensor[j])[some]
+        # Of the pairs of two atoms, the nearest, the furthest and the narrowest. Between
+        # isotropic atoms they stand for the rest: one B sum serves all, and δ₁ and δ₂ of one
+        # sign take off less with the distance. Of any other, and of a tensor, which is another
+        # width in each direction, a step may meet a pair in between, and `solve` adds that one.
+        kind, d = self._kinds()[some], model.distances_and_spreads(values)[0][some]
+        keep = np.isin(some, list(self.met))
         for by in (d, -d, here[some]):
             order = np.lexsort((by, kind))
             keep[order[np.unique(kind[order], return_index=True)[1]]] = True
         some = some[keep]
+        self.laid = set(some.tolist())
         slope = np.zeros((len(some), len(theta)))
         for c, typical in enumerate(_fd_typicals(self.table)):
             if _WIDTH.search(free[c]):
                 h, up, down = fd_step(theta[c], typical), theta.copy(), theta.copy()
                 up[c] += h
                 down[c] -= h
-                slope[:, c] = (variances(up) - variances(down))[some] / (4 * h * least**2)
+                slope[:, c] = (self._variances(up) - self._variances(down))[some] / (4 * h)
         held = slope.any(axis=1)
         if not held.any():
             return None
@@ -472,6 +524,10 @@ class _Fit:
         """
         theta = self.table.x0()
         jac, misfit = self.slopes(theta)[:, ~held], self.residual(theta)
+        stuck = [self.table.free_paths[c] for c in self.stuck if not held[c]]
+        if stuck:
+            return stuck, (f"neither a step up nor a step down of {', '.join(stuck)} leaves "
+                           f"every pair of atoms a peak width to draw")
         size = np.linalg.norm(jac, axis=0)
         size[size == 0] = 1.0
         step = np.zeros(len(theta))
@@ -487,34 +543,41 @@ class _Fit:
                                       self.table.decode(theta))
         if found is None:
             return None
-        *pair, said = found
+        *pair, name, _ = found
         return [path for path in self.table.free_paths
-                if path.startswith("phases.0.pdf.") or (
+                if re.search(r"\.pdf\.(delta[12]|sratio)$", path) or (
                     path.startswith(tuple(f"phases.0.atoms.{j}." for j in pair))
-                    and re.search(r"\.(biso|adp\.\w+)$", path))], said
+                    and re.search(r"\.(biso|adp\.\w+)$", path))], (
+                        f"its next step would leave {name} no peak width to draw")
 
     def solve(self) -> None:
         """Refine what is free, listing the pairs again until that changes nothing."""
         settled = refused = None
         self.found = []
         for tried in range(1, self.max_compiles + 1):
-            theta = self.table.x0()
-            started, self.no_curve = _cost(self.residual(theta)), 0
-            edge = self.widths(theta)
+            started, self.no_curve = _cost(self.residual(self.table.x0())), 0
+            self.met, self.laid, pressed = set(), set(), False
             self.box = self.limits()
-            self.outcome = _lm_outcome(self.residual, self.jacobian, theta, *self.box,
-                                       max_nfev=self.max_nfev, ftol=FTOL,
-                                       inequalities=None if edge is None else [edge],
-                                       events=None, stage="pdf")
-            self.nfev += self.outcome.nfev
-            pressed = self.outcome.n_truncated + self.no_curve > 0
-            self.table.commit(self.outcome.x)
+            for _ in range(self.max_compiles):
+                known, theta = set(self.met), self.table.x0()
+                edge = self.widths(theta)
+                self.outcome = _lm_outcome(self.residual, self.jacobian, theta, *self.box,
+                                           max_nfev=self.max_nfev, ftol=FTOL,
+                                           inequalities=None if edge is None else [edge],
+                                           events=None, stage="pdf")
+                self.nfev += self.outcome.nfev
+                pressed |= self.outcome.n_truncated + self.no_curve > 0
+                self.table.commit(self.outcome.x)
+                if self.met <= known | self.laid:
+                    break       # no step was held up by a pair that has no row
             before = _cost(self.residual(self.table.x0()))
             grid = self.model.q_step
             try:
                 self.model = self.compile(self.table.decode(self.table.x0()))
             except (ValueError, MemoryError) as exc:
-                refused = str(exc) or "there are too many for the memory"
+                refused = str(exc) if isinstance(exc, ValueError) else (
+                    "there are more than the memory holds; fit a shorter range or a smaller "
+                    "extension")
                 break
             after = _cost(self.residual(self.table.x0()))
             # a solve that met the edge of its grid of r stopped there, minimum or not
@@ -525,13 +588,14 @@ class _Fit:
                        and abs(after - before) <= FTOL * before + self.rounding)
             if settled:
                 return
-        why = (f"listing the pairs at the refined values was refused: {refused}" if refused else
-               f"the fit still changed when they were listed again, {tried} "
-               f"time{'s' * (tried > 1)}")
+        why = ("the pairs of atoms at these values cannot be listed, for "
+               + refused.removeprefix("PDF_WIDTH_NONPOSITIVE: ") if refused else
+               f"the pairs of atoms in range changed as the fit moved, and after {tried} "
+               f"round{'s' * (tried > 1)} the fit still did")
         self.found.append(Diagnostic(
             level="warning", code="PDF_PAIRS_UNSETTLED", where=[], value=float(tried),
-            message=f"The pairs of atoms this fit is made of did not settle: {why}.",
-            suggestion=("Hold the parameter that led there." if refused else
+            message=f"The refined values are not final: {why}.",
+            suggestion=("Hold or bound what is named here, and refit." if refused else
                         "Start from the refined values, or free fewer parameters first.")))
 
 
@@ -572,13 +636,16 @@ class _Esds:
         whole = transform is not None and transform.esd is not None
         if spacing is None:
             self.why = "the data state no Q_max"
+            self.cure = "Read the file with read_pdf(path, qmin=..., qmax=...)."
         elif (points := _independent(r, spacing)) <= len(theta):
             self.why = (f"the data hold at most {points:.3g} independent points, and "
                         f"{len(theta)} parameters are free")
+            self.cure = "Fit a longer range, or free fewer parameters."
         elif not whole and np.abs(r - np.linspace(r[0], r[-1], len(r))).max() > np.diff(r).mean() / 2:
             # each point is not in the step it would have on an even grid
             self.why = ("the steps in r are uneven, so the fit weighs a dense stretch by its "
                         "points, and that needs the esds of the S(Q)")
+            self.cure = "Pass the S(Q) with its esds as sq=, or fit a G(r) in even steps."
         if self.why is not None:
             return
         if whole:
@@ -627,7 +694,7 @@ class _Esds:
             made = transform_sq(transform.sq, r=grid, **transform.how)
             try:
                 model = fit.compile(fit.table.decode(theta), made)
-            except ValueError:
+            except (ValueError, MemoryError):
                 pass        # said by PDF_PAIRS_UNSETTLED; points of the data then
             else:
                 r, weight, at = grid, np.ones(len(grid)), np.arange(len(grid))
@@ -686,20 +753,26 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     own = {p for p, value, mine, given in zip(
         free, theta, fit.box[1], table.bounds()[1], strict=True) if value >= mine < given}
     listed = all(d.code != "PDF_PAIRS_UNSETTLED" for d in fit.found)
-    for d in _guard_diagnostics(guards):
+    said = _guard_diagnostics(guards)
+    ended = {p for d in said if d.code == "BOUND_HIT" for p in own & set(d.where)}
+    for d in said:
         if d.code == "BISO_UNUSUALLY_LARGE":
+            if ended >= set(d.where):
+                continue        # the BOUND_HIT on it says what to do
             d = d.model_copy(update={"suggestion": None})
-        elif d.code == "BOUND_HIT" and own & set(d.where):
-            d = d.model_copy(update={"suggestion": None, "message": d.message + (
-                " That is the largest whose pairs are all listed, and a larger extension "
-                "raises it. An atom that these data do not show ends there too.") * listed})
+        elif d.code == "BOUND_HIT" and ended & set(d.where):
+            d = d.model_copy(update=dict(
+                message=f"{', '.join(d.where)} ran up to {values[d.where[0]]:.4g} Å², the "
+                        f"largest B that this range of r and extension allow.",
+                suggestion="Check the atom's position, species and occupancy, or remove it: one "
+                           "that the data do not show ends there. A larger extension allows a "
+                           "larger B.") if listed else {"suggestion": None})
         found.append(d)
     if esds.why is not None:
         found.append(Diagnostic(
             level="warning", code="PDF_NO_ESDS", where=[],
             message=f"The parameters have no esds: {esds.why}.",
-            suggestion="State the data's Q_max, fit even steps over a longer range, or free "
-                       "fewer parameters."))
+            suggestion=esds.cure))
     lo, hi = fit.box
     at_limit = held & ((theta <= lo) | (theta >= hi))
     # a solve that ran out is on its way, and its next step may be any length
@@ -708,19 +781,19 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         found.append(Diagnostic(
             level="warning", code="PDF_WIDTH_NONPOSITIVE",
             where=edge[0],
-            message=("The fit stopped at the edge of what a G(r) can be drawn for, and not at a "
-                     f"minimum: {edge[1]}"),
-            suggestion="Check the displacements that are held, which these may be making up for, "
-                       "then hold this pair's at a known value."))
+            message=f"The fit stopped at an edge and not at a minimum: {edge[1]}.",
+            suggestion="Check the displacements that are held, which these may be making up for. "
+                       "Then hold the parameters named here at known values, and refit."))
     step = float(np.diff(r).max())
     if spacing is not None and step >= spacing:
         found.append(Diagnostic(
             level="warning", code="PDF_UNDERSAMPLED", where=[], value=step,
-            message=(f"This G(r) is sampled every {step:.4g} Å, and its cutoff of "
-                     f"{data.record.qmax:.4g} Å⁻¹ needs a step under {spacing:.4g} Å. "
-                     f"What S(Q) holds above {math.pi / step:.4g} Å⁻¹ is folded back."),
+            message=(f"The widest step of this G(r) is {step:.4g} Å, and its cutoff of "
+                     f"{data.record.qmax:.4g} Å⁻¹ needs steps under {spacing:.4g} Å. What S(Q) "
+                     f"holds above {math.pi / step:.4g} Å⁻¹ is mixed into the rest, so the "
+                     f"refined values and esds may be off."),
             suggestion="Make the G(r) again on a finer grid: transform_sq(sq, qmax=..., r=...) "
-                       "does it from the S(Q)."))
+                       "does it from the S(Q), and a reduction program can export one."))
     statistics = PDFStatistics(
         n_points=len(r), n_covariance_points=esds.n_points, covariance_step=esds.step,
         covariance_step_over_nyquist=(None if spacing is None or esds.step is None

@@ -155,8 +155,10 @@ def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: flo
     # the whole cells between the two, which a coordinate may have any number of
     cells = np.rint(start)
     if np.abs(cells).max() > 1000:
-        raise ValueError(f"an atom is {np.abs(cells).max():.3g} cells away from another of the "
-                         f"same phase. The data do not hold its position. Give coordinates "
+        far = int(np.abs(cells).max(axis=1).argmax())
+        raise ValueError(f"atoms {i} and {sites.of[far]} of the phase, counted from 0, are "
+                         f"{np.abs(cells).max():.3g} cells away from each other. If a fit led "
+                         f"here, the data do not hold the position. Give coordinates "
                          f"between 0 and 1, and hold it")
     start = start - cells
     # the sphere's reach along each axis: |Δ_a| = |a* · Δ| ≤ |a*| radius
@@ -224,6 +226,12 @@ def _refuse_overlaps(phase, sites: _Sites, x: np.ndarray, m: np.ndarray, occ: np
         if len(hit):
             k = hit[np.argmin(d[hit])]
             other = phase.atoms[sites.of[k]]
+            if other is atom:
+                raise ValueError(
+                    f"atom {atom.label} is {d[k]:.3g} Å from its own symmetry image, closer than "
+                    f"any bond ({SAME_SITE:g} Å), and its occupancy, {occ[i]:g}, says both are "
+                    f"there. Put it on the special position between them, or give it an "
+                    f"occupancy of 0.5 or less")
             raise ValueError(
                 f"atoms {atom.label} and {other.label} are {d[k]:.3g} Å apart, closer than any "
                 f"bond ({SAME_SITE:g} Å), and their occupancies, {occ[i]:g} and "
@@ -382,10 +390,10 @@ def _refuse_cutoffs(record, q: np.ndarray | None, extension: float | None) -> No
         if record.q_even is None:
             raise ValueError("record.q_even is None, so this G(r) does not say whether the S(Q) "
                              "it was summed over had even steps; transform_sq fills it in, or "
-                             "give the S(Q) as well")
+                             "pass the S(Q) as sq=")
         if not record.q_even:
             raise ValueError("this G(r) was summed over an S(Q) in uneven steps, and its record "
-                             "holds how many there were and not where; give the S(Q) as well")
+                             "holds how many there were and not where; pass the S(Q) as sq=")
     if q is not None:
         _checked_points(record, q)
     if extension is None:
@@ -517,9 +525,9 @@ class CompiledPDFModel:
 
     def too_narrow(self, values: dict, labels: list[str],
                    least: float = NARROWEST, than: dict | None = None
-                   ) -> tuple[int, int, str] | None:
+                   ) -> tuple[int, int, str, str] | None:
         """The two atoms of the listed pair whose σ is ``least`` (Å) or less, too
-        little to draw a peak with, and what to say of it, or ``None``.
+        little to draw a peak with, its name, and what to say of it, or ``None``.
 
         With ``than``, only a pair that is narrower at ``values`` than there."""
         d, spread = self.distances_and_spreads(values)
@@ -531,12 +539,16 @@ class CompiledPDFModel:
             return None
         k = int(np.argmin(variance))
         i, j = int(self.pairs.i[k]), int(self.sites.of[self.pairs.image[k]])
-        return (i, j, f"the pair {labels[i]}-{labels[j]} at {d[k]:.4g} Å has a mean-square width "
-                f"of {variance[k]:.3g} Å², and {int((variance <= least**2).sum())} of {len(d)} "
-                f"rows of pairs have none to speak of (σ under {least:.2g} Å), so there is no "
-                f"peak to draw. The atoms' displacements along the pair give {spread[k]:.3g} Å²; "
-                f"delta1, delta2 and sratio scale that. Raise the displacements above zero, or "
-                f"lower delta1 or delta2")
+        cures = ["raise their biso or U"]
+        if any(values.get(f"phases.0.pdf.{name}", 0) > 0 for name in ("delta1", "delta2")):
+            cures.append("lower delta1 or delta2")
+        if self.rcut is not None and values["phases.0.pdf.sratio"] < 1:
+            cures.append("raise sratio")
+        pair = f"the pair {labels[i]}-{labels[j]} at {d[k]:.4g} Å"
+        return i, j, pair, (
+            f"{pair} has a mean-square peak width of {variance[k]:.3g} Å², and a peak is drawn "
+            f"from a σ of {least:.2g} Å up; {int((variance <= least**2).sum())} of {len(d)} pairs "
+            f"are this narrow. To change that, {' or '.join(cures)}")
 
     def _concentrations(self, values: dict) -> tuple[float, np.ndarray]:
         """Atoms per cell, and each site's share of them."""
@@ -721,7 +733,7 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
                          f"diffraction pattern")
     kind = instrument.kind.removeprefix("pdf_")
     if data.record.radiation not in (None, kind):
-        raise ValueError(f"the data's header says {data.record.radiation} and the instrument "
+        raise ValueError(f"the data are {data.record.radiation} (record.radiation) and the instrument "
                          f"is {instrument.kind!r}; give the instrument the data's radiation")
     if kind == "xray" and data.record.qmax is None:
         raise ValueError("an X-ray G(r) depends on the cutoff in Q its data were transformed "
@@ -731,7 +743,9 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
         raise ValueError(f"instrument.qbroad = {instrument.qbroad.value:g} with qbroad_form=None: "
                          f"the number has two published meanings; state qbroad_form")
     if instrument.qbroad_form == "additive":
-        raise ValueError("qbroad_form='additive' is not computed yet; 'multiplicative' is")
+        raise ValueError("qbroad_form='additive' is not computed yet. 'multiplicative' "
+                         "is, and the same number means another width there, so refine qbroad "
+                         "again on the standard")
     if len(structure.phases) != 1:
         raise ValueError(f"a PDF model takes one phase, and the structure has "
                          f"{len(structure.phases)}")
@@ -748,7 +762,7 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
                          "diffraction pattern; use 'hold' for a G(r)")
     if kind == "neutron" and any(a.moment is not None for a in phase.atoms):
         raise ValueError("a magnetic moment adds pairs of its own to a neutron G(r), which are "
-                         "not computed yet; remove the moments, or fit a range they do not reach")
+                         "not computed yet; remove the moments")
     if structure.restraints:
         raise ValueError("structure.restraints are not read by a PDF model yet; put a bond, "
                          "angle or value restraint on the phase")
@@ -845,7 +859,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
                          "occupancies, and G(r) is divided by that average squared; a "
                          "null-scattering composition has no G(r) in this normalisation")
     if (narrow := model.too_narrow(values, [a.label for a in phase.atoms])) is not None:
-        raise ValueError(f"PDF_WIDTH_NONPOSITIVE: {narrow[2]}")
+        raise ValueError(f"PDF_WIDTH_NONPOSITIVE: {narrow[3]}")
     if cut:
         # an atom at an occupancy of 0 may be refined away from it, pairs and all
         every = model.variances(values, d, spread)
