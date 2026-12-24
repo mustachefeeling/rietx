@@ -2200,7 +2200,8 @@ ROWS: tuple[Row, ...] = (
     Row("INDEX_BUDGET_EXHAUSTED", "code", tier=1, ambiguity=1,
         evidence=("a statement about the run: fires exactly when the run's own clock, and not "
                   "a caller's cancel, stopped it, and names each engine, system and candidate "
-                  "left; the budgets are constants with their own rows")),
+                  "left, the candidates left without an ambiguity check counted (#1059, answer "
+                  "1); the budgets are constants with their own rows")),
     Row("INDEX_CANDIDATES_TRUNCATED", "code", tier=1, ambiguity=1,
         evidence=("a statement about the run: fires exactly when the merge held more distinct "
                   "lattices than the list, which it counts, or a unit returned a full pool, "
@@ -2219,8 +2220,9 @@ ROWS: tuple[Row, ...] = (
     Row("INDEX_NOT_VALIDATED", "code", tier=1, ambiguity=1,
         evidence=("a statement about the run: fires exactly when result.validated is False: "
                   "no pattern or no instrument, validate=False, or a list refused before the "
-                  "search. A run cut short before its first fit reads validated and is "
-                  "INDEX_BUDGET_EXHAUSTED's to report. Until WP-2007 the text said no pattern "
+                  "search, or fits that all raised, which measured nothing (#1059, answer 2) "
+                  "and get a message of their own. A run cut short before its first fit reads "
+                  "validated and is INDEX_BUDGET_EXHAUSTED's to report. Until WP-2007 the text said no pattern "
                   "was supplied, whichever it was")),
     Row("INDEX_PANEL_REDUCED", "code"),
     Row("INDEX_PREDICTED_BUT_ABSENT", "code", tier=3, ambiguity=2,
@@ -12547,9 +12549,10 @@ ROWS: tuple[Row, ...] = (
     Row("INDEX_MULTIPLE_SOLUTIONS.suggestion", "suggestion", tier=1, ambiguity=2, value=1,
         evidence=("arithmetic: names the recorded figures to compare, where the profile one "
                   "cannot compare, and the range that would separate them; picks none")),
-    Row("INDEX_NOT_VALIDATED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+    Row("INDEX_NOT_VALIDATED.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
         evidence=("arithmetic: names the two arguments whose absence skipped the validation "
-                  "fit")),
+                  "fit, or, where every fit raised, the input they share and the field that "
+                  "holds each error")),
     Row("INDEX_PANEL_REDUCED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=("arithmetic: names the field holding the reason for each absent figure, and "
                   "the one input that restores it")),

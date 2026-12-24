@@ -1347,3 +1347,12 @@ defaulted to ``None``: ``StrainAnalysis.instrument_y_included``, whether the
 widths read include the instrument's Y, and
 ``StrainAnalysis.instrument_y_refined``, whether that Y was refined on this
 pattern.
+
+Also in 0.64 (#1059, Mike's ruling of 2026-12-23): two members of
+``IndexCaveat``, ``ambiguity_unchecked`` and ``validation_raised``.
+``IndexingResult.validated`` is ``False`` too where every validation fit that
+ran stopped with an error, and ``CandidateEvidence.validated`` is ``False`` on
+a candidate whose own fit did.  A stored record keeps the caveats and the grade
+its writer gave it, and an older build refuses one carrying a new caveat name.
+The event schema stays 5: the candidates a ``consensus:<system>`` unit streams
+no longer carry ``confidence``.

@@ -452,8 +452,15 @@ Confidence = Literal["high", "medium", "low"]
 #: ``engines_disagree`` — fewer than every engine run found this lattice.
 #: ``geometric_ambiguity`` — a distinct lattice fits the positions as well
 #: (Mighell & Santoro 1975); the partner carries the reflections that would
-#: break the tie.  ``fom_panel_disagrees`` — the panel's members put different
-#: candidates first, so at least one blind spot is active.  ``not_validated`` —
+#: break the tie.  ``ambiguity_unchecked`` — nobody looked for such a lattice:
+#: the candidate was outside the checked set, the run's clock or a cancel
+#: stopped the sweep, or the sweep refused the cell.  **Capping**, apart from
+#: ``geometric_ambiguity`` since thresholds 1.15 (Mike's ruling of 2026-12-23,
+#: #1059 answer 1): an unasked question is not evidence against a cell.
+#: ``fom_panel_disagrees`` — the panel's members put different
+#: candidates first, so at least one blind spot is active.  **Capping** since
+#: 1.15 (answer 3): it is one flag for the whole list, seen about as often on
+#: true cells as on wrong ones.  ``not_validated`` —
 #: this candidate has no validation fit behind it, either because no pattern was
 #: supplied at all (``IndexingResult.validated`` is then False) or because the
 #: run's ceiling expired part-way down the shortlist, which
@@ -491,9 +498,13 @@ Confidence = Literal["high", "medium", "low"]
 #: one-atom primitive cell of fcc Cu or bcc Fe is about 11.8 Å³, and Smith's
 #: estimate is 1.40·p times a true cell's volume (p the share of its lines
 #: picked), so a true cell clears the slack whenever p is under about 0.48.
-#: ``validation_failed`` — the validation fit raised or diverged, which is evidence
+#: ``validation_failed`` — the validation fit ran and diverged, which is evidence
 #: about the candidate and is kept distinct from ``not_validated`` (no fit was
 #: attempted): absence of a test and a failed test are not the same statement.
+#: ``validation_raised`` — the validation fit stopped with an error, so nothing
+#: was measured.  **Capping**, apart from ``validation_failed`` since 1.15
+#: (answer 2): a raised fit is no evidence (WP-2076), and a mis-declared
+#: instrument raises on every candidate alike.
 #: ``supercell_refuted`` — another reported candidate is a sublattice of this
 #: one, and the lines this one adds that no extinction could remove are seen no
 #: more often than chance (``CellCandidate.supercell_checks``); the candidate is
@@ -507,10 +518,12 @@ Confidence = Literal["high", "medium", "low"]
 IndexCaveat = Literal[
     "engines_disagree",
     "geometric_ambiguity",
+    "ambiguity_unchecked",
     "fom_panel_disagrees",
     "fom_panel_reduced",
     "not_validated",
     "validation_failed",
+    "validation_raised",
     "predicted_but_absent",
     "indexed_fraction_low",
     "indexed_lines_low",
@@ -524,12 +537,14 @@ IndexCaveat = Literal[
 #: Caveats that **refute** a candidate rather than merely qualifying it: each is
 #: positive evidence against the cell, or evidence that the data cannot choose,
 #: so any one of them puts the candidate at ``"low"``.  The others cap it at
-#: ``"medium"``.  The split is the whole content of the gate, so it is one
+#: ``"medium"``, which therefore says that nothing has been found against the
+#: cell so far, and no more: a question nobody asked caps too, so several cells
+#: can be ``"medium"`` and the true one may not be listed.  The split is the whole content of the gate, so it is one
 #: constant read by :func:`rietx.indexing.consensus.grade` rather than
 #: a chain of conditions.
 INDEX_REFUTING_CAVEATS: frozenset[str] = frozenset({
-    "geometric_ambiguity", "fom_panel_disagrees",
-    "indexed_fraction_low", "validation_failed", "supercell_refuted"})
+    "geometric_ambiguity", "indexed_fraction_low", "validation_failed",
+    "supercell_refuted"})
 
 
 #: The caveat both volume tests wrote before thresholds 1.13 split it.
@@ -1992,9 +2007,9 @@ class CandidateEvidence(Base):
     #: members exist is a property of the peak list, not of the candidate —
     #: ``IndexingEvidence.fom_undefined`` names the absent ones with reasons
     fom: dict[str, float] = Field(default_factory=dict)
-    #: ``True`` when a validation fit ran on *this* candidate — distinct from
-    #: ``IndexingResult.validated`` (a pattern was supplied at all): under a
-    #: budget the shortlist can be validated only partway down
+    #: ``True`` when a validation fit measured *this* candidate, so a fit that
+    #: raised reads ``False`` — distinct from ``IndexingResult.validated`` (the
+    #: run's): under a budget the shortlist can be validated only partway down
     validated: bool = False
     #: the validation fit's status and Rwp; ``lebail_status`` and
     #: ``lebail_rwp`` until WP-2062, and a record carrying those keys reads them here
@@ -2031,7 +2046,7 @@ def candidate_evidence(index: int, c: CellCandidate) -> CandidateEvidence:
         found_by=list(c.found_by),
         n_indexed=c.n_indexed, n_lines=c.n_lines,
         fom={f.name: f.value for f in c.fom},
-        validated=c.pawley is not None,
+        validated=c.pawley is not None and c.pawley.status != "failed",
         pawley_status=None if c.pawley is None else c.pawley.status,
         pawley_rwp=None if c.pawley is None else c.pawley.rwp,
         predicted_but_absent=(None if c.pawley is None
@@ -2067,8 +2082,21 @@ class IndexingEvidence(Base):
     #: members undefined on this list, name → reason — absent for cause is a
     #: different statement from silently zero (WP-1043)
     fom_undefined: dict[str, str] = Field(default_factory=dict)
-    #: was a pattern supplied, i.e. could the Pawley validation run at all
+    #: :attr:`IndexingResult.validated`
     validated: bool = False
+
+
+def _floor_note(found_by: list[str]) -> str:
+    """What a row says of a cell under the gate's agreement floor, which no
+    caveat names: the grade is low for want of a second engine, whatever else
+    holds it there (#1059, answer 6)."""
+    from ..indexing.engines import MIN_AGREEMENT, _engines_behind
+
+    n = _engines_behind(found_by)
+    if not found_by or n >= MIN_AGREEMENT:
+        return ""
+    return (" (one engine found it, so it grades low)" if n == 1
+            else " (no engine found it, so it grades low)")
 
 
 def _candidate_label(c: CellCandidate) -> str:
@@ -2116,11 +2144,11 @@ class IndexingResult(Base):
     engine_stats: dict[str, float] = Field(default_factory=dict)
     #: do the panel's members put different candidates first?  A *result*-level
     #: fact (it is a statement about the comparison, not about one cell) that
-    #: refutes every candidate: ``fom_panel_disagrees`` is a refuting caveat, so
-    #: each grades ``low``
+    #: caps every candidate through the ``fom_panel_disagrees`` caveat
     fom_panel_disagrees: bool = False
     quality: DataQualityReport | None = None
     #: was a pattern supplied, i.e. did the Pawley validation run at all?  ``False``
+    #: too when every fit that ran raised, since nothing was measured.  ``False``
     #: caps every candidate at ``"medium"`` and fires ``INDEX_NOT_VALIDATED`` —
     #: the *result* abstains rather than one field being quietly downgraded
     validated: bool = False
@@ -2187,7 +2215,8 @@ class IndexingResult(Base):
             lines.append(f"{i:2}. [{c.confidence:^6}] {c.system} {c.centring}"
                          f"   {a:.5f} {b:.5f} {cc:.5f} Å  {al:.3f} {be:.3f} {ga:.3f}°"
                          f"   V = {c.volume:.2f} Å³")
-            lines.append(f"      found by {', '.join(c.found_by)};  indexed "
+            lines.append(f"      found by {', '.join(c.found_by)}"
+                         f"{_floor_note(c.found_by)};  indexed "
                          f"{c.n_indexed}/{c.n_lines} lines;  chi2_red {c.chi2_red:.2f}"
                          + ("" if c.pawley is None else
                             # a check that did not run measured no Rwp and

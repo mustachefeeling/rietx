@@ -2476,7 +2476,9 @@ def budget_exhausted_diagnostic(total_seconds: float,
                                 systems_not_reached: Sequence[str],
                                 candidates_not_validated: int,
                                 unit_share: float | None = None,
-                                n_engines: int = 0) -> Diagnostic:
+                                n_engines: int = 0, *,
+                                candidates_ambiguity_cut: int = 0
+                                ) -> Diagnostic:
     """``INDEX_BUDGET_EXHAUSTED`` — the declared whole-run ceiling bound.
 
     Written only when the *clock* stopped the run
@@ -2485,7 +2487,9 @@ def budget_exhausted_diagnostic(total_seconds: float,
     ``systems_searched`` — a system searched to completion said something, a
     truncated one said less, and one never reached said nothing at all — plus
     the candidates whose validation never ran (they read ``not_validated``,
-    which is the honest cap, never ``validation_failed``).  Until WP-2011 a
+    which is the honest cap, never ``validation_failed``) and those whose
+    ambiguity sweep the ceiling cut (``candidates_ambiguity_cut``; they read
+    ``ambiguity_unchecked``).  Until WP-2011 a
     validation fit could also run out of its equal slice with the run's clock
     unspent, and a second message said so; the fits now run on the run's
     clock, so a cancelled fit means the ceiling bound.
@@ -2504,6 +2508,9 @@ def budget_exhausted_diagnostic(total_seconds: float,
         where.append("not reached: " + ", ".join(systems_not_reached))
     if candidates_not_validated:
         where.append(f"{candidates_not_validated} candidate(s) not validated")
+    if candidates_ambiguity_cut:
+        where.append(f"{candidates_ambiguity_cut} candidate(s) not checked for "
+                     "another cell that fits as well")
     suggestion = ("Read systems_searched and search_complete before you "
                   "treat an absence as evidence. Raise total_budget_seconds, "
                   "or narrow systems= to where the answer can live.")

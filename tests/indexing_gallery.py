@@ -977,7 +977,9 @@ GLOSSARY = (
      "Four lines of logic, no thresholds. <b>low</b> — fewer than two engines "
      "found this lattice, <i>or</i> any refuting caveat stands. <b>high</b> — "
      "every engine that ran found it and there is <i>nothing</i> to qualify. "
-     "<b>medium</b> — everything else. Caveat <i>count</i> deliberately does not "
+     "<b>medium</b> — everything else: nothing has been found against the cell "
+     "so far, several cells can be medium, and the true one may not be listed. "
+     "Caveat <i>count</i> deliberately does not "
      "separate medium from low: two capping caveats are the ordinary state of a "
      "peaks-only run, and counting them would make every answer low."),
     ("Promoted",

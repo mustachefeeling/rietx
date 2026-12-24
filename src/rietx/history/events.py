@@ -208,7 +208,9 @@ from ..schemas.common import Base
 #: ``EventRecord``-validating reader of version 2 refuses.
 #: "4" since #562 S2b added the ``solve_start``/``solve_step``/``solve_end``
 #: kinds.
-#: "5" since WP-2007 took ``abstained`` and ``cell`` off ``index_end``.
+#: "5" since WP-2007 took ``abstained`` and ``cell`` off ``index_end``; in the
+#: same release #1059 took ``confidence`` off the candidates a completed system
+#: streams.
 EVENT_SCHEMA_VERSION = "5"
 
 #: The ``record`` tag of the one line a stream writes when it opens a file.

@@ -276,7 +276,7 @@ It has no `cell` and no `best`: the only route to one cell is `IndexingResult.be
 | `IndexingResult.engine_stats` | per-engine counters, each key prefixed with the engine's name and a dot |
 | `IndexingResult.fom_panel_disagrees` | whether the panel's members put different candidates first |
 | `IndexingResult.quality` | the `DataQualityReport` the run used |
-| `IndexingResult.validated` | whether a pattern was supplied and validation ran at all; it says nothing about any one candidate |
+| `IndexingResult.validated` | whether a pattern was supplied and validation ran at all, false when every fit stopped with an error; it says nothing about any one candidate |
 | `IndexingResult.n_usable_lines` | the usable lines the answer is about |
 | `IndexingResult.wavelength` | the primary wavelength, Å |
 | `IndexingResult.preset` | the preset that set the ceiling, `"custom"` when your own `total_budget_seconds` did, or `None` on a result recorded before presets |
@@ -515,37 +515,42 @@ A nonzero count raises [`INDEX_PREDICTED_BUT_ABSENT`](diagnostics-indexing.md#in
 - `high` when every engine that ran found it and no caveat applies at all;
 - `medium` otherwise: at least two engines, and only capping caveats.
 
+`medium` means that nothing has been found against the cell so far.
+Several cells can be `medium`, and the true one may not be listed.
+
 Every reason a candidate falls short is a member of a closed vocabulary in `CellCandidate.confidence_caveats`.
-Five of the fifteen refute the candidate, each being evidence against the cell or evidence that the data cannot choose.
-The other ten cap it.
+Four of the seventeen refute the candidate, each being evidence against the cell or evidence that the data cannot choose.
+The other thirteen cap it.
 The count of caveats decides nothing.
 
 | Caveat | Written when | Effect |
 |---|---|---|
-| `geometric_ambiguity` | the candidate has an ambiguity partner, or the ambiguity walk never reached it | refutes |
-| `fom_panel_disagrees` | the panel's members put different candidates first; written on every candidate of the run | refutes |
+| `geometric_ambiguity` | the candidate has an ambiguity partner | refutes |
 | `indexed_fraction_low` | the intensity share the cell explains (`indexed_intensity_fraction`, falling back to the `indexed_fraction` line count where there is none) is below 0.9, or missing | refutes |
-| `validation_failed` | the validation fit's status is `"failed"` or `"diverged"` | refutes |
+| `validation_failed` | the validation fit diverged | refutes |
 | `supercell_refuted` | a `SupercellCheck` on this candidate reads `"refuted"` | refutes |
 | `indexed_lines_low` | the intensity share passes 0.9 but the `indexed_fraction` line count is below 0.9, as a sub-cell missing a superstructure would be | caps |
 | `volume_too_small` | the volume is below 15 Å³ | caps |
 | `volume_too_large` | the volume is above 1.5 times Smith's envelope | caps |
 | `predicted_but_absent` | the line screen found lines this lattice predicts, that no extinction could remove, inside the first twenty lines, where the pattern has nothing | caps |
 | `engines_disagree` | some engine that ran did not find this lattice | caps |
+| `fom_panel_disagrees` | the panel's members put different candidates first; written on every candidate of the run | caps |
+| `ambiguity_unchecked` | the ambiguity walk did not check this candidate | caps |
 | `not_validated` | this candidate has no validation fit behind it | caps |
+| `validation_raised` | the validation fit stopped with an error | caps |
 | `search_incomplete` | the candidate's own crystal system was not searched to completion | caps |
 | `shift_allowance_assumed` | the matching window was widened by an assumed allowance | caps |
 | `fom_panel_reduced` | the list is too short for `m20` and `f_n` | caps |
 | `bravais_ambiguous` | `BravaisOpinion.ambiguous` or `BravaisOpinion.methods_disagree`, or no opinion could be formed | caps |
 
-A candidate the ambiguity walk never reached reads `geometric_ambiguity` with an empty `CellCandidate.ambiguity`.
-Not enumerated is not the same as none found, and the gate will not read an unasked question as a clean answer.
-On a run whose clock ran out before the walk, every candidate carries this caveat and grades `low`.
+An empty `CellCandidate.ambiguity` under `ambiguity_unchecked` means not checked, not none found.
+`INDEX_BUDGET_EXHAUSTED` counts the candidates the clock left unchecked.
 
 The volume caveats raise [`INDEX_VOLUME_TOO_SMALL`](diagnostics-indexing.md#index_volume_too_small) and [`INDEX_VOLUME_TOO_LARGE`](diagnostics-indexing.md#index_volume_too_large).
 
-`not_validated` and `validation_failed` are separate on purpose: the absence of a test and a failed test are different statements, and only the second is evidence about the cell.
-`not_validated` has two causes, and they are not the same news.
+`not_validated`, `validation_raised` and `validation_failed` are separate on purpose, and only the last is evidence about the cell.
+An error usually means a wrong instrument description or profile, so check those first.
+`not_validated` has two causes.
 Either no pattern was supplied, so no candidate could be validated, and `IndexingResult.validated` is false with [`INDEX_NOT_VALIDATED`](diagnostics-indexing.md#index_not_validated) on the run.
 Or a pattern was supplied and this candidate's fit did not run, because it was outside the checked set or the ceiling expired partway down it, which `INDEX_BUDGET_EXHAUSTED` counts.
 So `IndexingResult.validated` true does not mean any one candidate was validated: on the bundled fluorapatite pattern a default run reports it true while none of its twelve candidates carries a fit.
@@ -557,7 +562,7 @@ Never take `candidates[0]` because it is ranked first.
 The order leads with corroboration and moves a supercell by its checks.
 
 On the default corundum run above, the certified trigonal R lattice comes back first, found by two of the three engines, with a converged Pawley fit.
-It grades `low`, so `best_or_none` returns `None`.
+It grades `medium`, so `best_or_none` returns `None`.
 `PawleyValidation.predicted_but_absent` counts the c-glide's reflections, the shape a space-group extinction takes when read against a lattice group that does not know about it; none of them is a line no space group could extinguish, so the caveat is silent, and the extinction screen ([The extinction symbol](extinction.md)) is what names the glide.
-`geometric_ambiguity` is there on every candidate because the ceiling stopped the run before the ambiguity walk, and `fom_panel_disagrees` because the panel's members split.
+`ambiguity_unchecked` is there on every candidate because the ceiling stopped the run before the ambiguity walk, and `fom_panel_disagrees` because the panel's members split.
 None of the caveats says the cell is wrong; they say what has not been established.
