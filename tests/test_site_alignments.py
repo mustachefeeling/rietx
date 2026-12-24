@@ -429,7 +429,8 @@ def test_add_body_takes_every_alignment_and_the_table_has_its_free_turns(case):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             phase = add_body(_phase(case.space_group, case.cell), "B", _labels(species),
-                             species, xyz, case.at, orientation=a.orientation)
+                             species, xyz, case.at, orientation=a.orientation,
+                             centre=False)
         try:
             paths = [e.path for e in ParameterTable(Structure(phases=[phase]), LAB).entries]
         except ValueError as exc:
@@ -504,8 +505,26 @@ def test_a_template_that_lists_an_atom_twice_is_refused():
         site_alignments(_phase("P 1 1 2", TETRAGONAL), "B", _labels(species), species, xyz, AT)
 
 
-def test_a_template_with_no_number_in_it_is_refused():
+@pytest.mark.parametrize("name", ["SO4 on mm2 of -43m", "CO2 on 2", "FeO6 on 2"])
+def test_a_centroid_off_by_its_rounding_costs_no_alignment(name):
+    """A template typed to three decimals is off its centroid by up to 0.87e-3 Å,
+    in any direction of whatever frame it is typed in."""
+    case = next(c for c in CASES if c.name == name)
+    species, xyz = case.body
+    rng = np.random.default_rng(5)
+    for _ in range(40):
+        frame = _turn(*(rng.uniform(5.0, 175.0), rng.normal(size=3)))
+        off = rng.normal(size=3)
+        off *= 0.86e-3 / np.linalg.norm(off)
+        found = _list(case, aligned=case.aligned @ frame.T, template=xyz @ frame.T + off)
+        assert len(found) == len(case.turns)
+
+
+def test_a_template_or_an_origin_with_no_number_in_it_is_refused():
     species, xyz = H2O
+    with pytest.raises(ValueError, match=r"origin \(nan, 0.0, 0.0\) is not a point"):
+        site_alignments(_phase("P 1 1 2", TETRAGONAL), "B", _labels(species), species, xyz,
+                        (math.nan, 0.0, 0.0))
     with pytest.raises(ValueError, match="centroid is nan Å from its zero point"):
         site_alignments(_phase("P 1 1 2", TETRAGONAL), "B", _labels(species), species,
                         xyz * np.nan, AT)

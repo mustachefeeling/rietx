@@ -462,8 +462,8 @@ def site_alignments(phase: Phase, name: str, labels: Sequence[str],
                     orientation=(1.0, 0.0, 0.0, 0.0)) -> list[SiteAlignment]:
     """Every discrete way a body fits the site at ``origin``, each once (WP-2342).
 
-    The arguments are :func:`add_body`'s, and it accepts every ``orientation``
-    returned, unless the site makes all the atoms images of one (N₂ on a
+    The arguments are :func:`add_body`'s, and with ``centre=False`` it accepts
+    every ``orientation`` returned, unless the site makes all the atoms images of one (N₂ on a
     centre), which leaves a body of one atom.  ``template`` is given about its
     centroid.  A template ``orientation`` does not align with the site is
     refused ``RIGID_BODY_NOT_INVARIANT``, whatever occupancy it would take.
@@ -499,12 +499,17 @@ def site_alignments(phase: Phase, name: str, labels: Sequence[str],
         raise ValueError(
             f"site_alignments {name!r}: {len(labels)} labels, {len(species)} species "
             f"and a template of shape {pts.shape} do not agree")
+    if not np.isfinite(np.asarray(origin, dtype=np.float64)).all():
+        raise ValueError(f"site_alignments {name!r}: origin "
+                         f"{tuple(float(v) for v in origin)} is not a point")
+    # half the bound is one point's rounding, so a template typed about its
+    # centroid passes; and an offset m moves an image from its atom by at most
+    # 2|m|, so one that passes keeps every image within the bound as it is given
     off = float(np.linalg.norm(pts.mean(axis=0)))
-    if not off <= RIGID_BODY_INVARIANCE_TOL:  # a NaN too
+    if not off <= RIGID_BODY_INVARIANCE_TOL / 2.0:  # a NaN too
         raise ValueError(
             f"site_alignments {name!r}: the template's centroid is {off:.3g} Å from "
             "its zero point; give it about its centroid (xyz - xyz.mean(axis=0))")
-    pts = pts - _site_fixed_part(phase, origin, pts.mean(axis=0))
     # points nearer than twice the bound could both be another's image, and
     # which atom goes where would have no answer
     other = np.array([[a != b for b in species] for a in species])
@@ -706,7 +711,7 @@ def _solid_alignments(pts, other, rots, ops, r0, fits) -> list[np.ndarray]:
     """
     from .wyckoff import axial_basis
 
-    group = _body_operations(pts, other)
+    group = _body_operations(pts - pts.mean(axis=0), other)
     proper = [(np.array(to), w) for (to, det), w in group.items() if det == 1]
     kinds = [_proper_axis(w) for w in ops]
     turning = sorted((k for k, (_, _, n) in enumerate(kinds) if n is not None),
@@ -779,8 +784,9 @@ def _linear_alignments(pts, other, rots, ops, r0, fits) -> list[np.ndarray]:
 
     across = rotation_axes(pts)
     line = np.cross(across[:, 0], across[:, 1])
-    back = _point_map(-pts, pts, other)
-    miss = None if back is None else pts + pts[list(back)]
+    about = pts - pts.mean(axis=0)
+    back = _point_map(-about, about, other)
+    miss = None if back is None else about + about[list(back)]
     same_reversed = (miss is not None and np.sqrt((miss * miss).sum(axis=1).mean())
                      <= RIGID_BODY_INVARIANCE_TOL)
     axes: list[tuple[np.ndarray, np.ndarray]] = []
