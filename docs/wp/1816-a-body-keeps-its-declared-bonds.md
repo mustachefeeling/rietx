@@ -162,25 +162,25 @@ bonds across these images.
 - [ ] Ask Mike on #1507 for his view of the direction (the draft comment is
       in the WP-2144 runner's scratch), and fold his answer in here before
       the first code commit.
-- [ ] `RigidBody.bonds: list[tuple[str, str]] | None = None`, by atom label,
+- [x] `RigidBody.bonds: list[tuple[str, str]] | None = None`, by atom label,
       validated (both ends body atoms, no self-bond, no duplicate); schema
       version bump; an old document loads with `None`. `add_body` carries a
       `Fragment`'s bonds; `body_from_atoms` takes `bonds=`.
-- [ ] `.rxt` and JSON round-trip of the field, if WP-1812 has not given the
+- [x] `.rxt` and JSON round-trip of the field, if WP-1812 has not given the
       body a textdoc form yet, then JSON only and a note in WP-1812.
-- [ ] The rule: with bonds, `anti_bump_restraints` keeps a row for an
+- [x] The rule: with bonds, `anti_bump_restraints` keeps a row for an
       own-copy pair four or more bonds apart that a declared torsion moves
       (#1510's predicate); `stale_anti_bump_pairs` names such a pair the
       same way; one to three bonds apart stays skipped.
       `RESTRAINT_BODY_CONTACTS_UNCHECKED` then fires only for a body without
       bonds, so WP-2144's warning narrows to it.
-- [ ] Tests: the chain fixture (N1–O6 gets a row; C2–C5, three bonds apart,
+- [x] Tests: the chain fixture (N1–O6 gets a row; C2–C5, three bonds apart,
       does not); a pair no torsion moves keeps the skip; a body with
       `bonds=None` still warns; a positive control that fails with the rule
       reverted.
-- [ ] Skill: the `RESTRAINT_BODY_CONTACTS_UNCHECKED` row says the warning
+- [x] Skill: the `RESTRAINT_BODY_CONTACTS_UNCHECKED` row says the warning
       means the body declared no bonds; `references/` row for declaring them.
-- [ ] Manual: the theory chapter's anti-bump paragraph states the bond-count
+- [x] Manual: the theory chapter's anti-bump paragraph states the bond-count
       rule with its sources.
 - [x] A site body is one molecule (#1987, folded 2026-12-03): its stored
       atoms plus their images under the origin's stabiliser, read by the
@@ -212,6 +212,40 @@ bonds across these images.
   Distribution Bias).
 
 ## Handover log
+
+- **2026-12-24** — the declared-bonds half, built on PR #2187's branch. A user who
+  states a body's bonds now has its own contacts checked. On the chain of #1507,
+  folded to 1.50 Å, the builder lists N1–O6 and leaves C2–C5 alone; if the ends
+  close up during a fit, `RESTRAINT_PAIRS_STALE` names them. Without bonds nothing
+  changes, and the warning stays.
+
+  *Done.* `RigidBody.bonds`, validated; `bonds=` on `body_from_atoms`,
+  `zmatrix_body_from_atoms` and `add_body`, which also keeps a `Fragment`'s own.
+  A Z-matrix's lines and `tree=` are never read as bonds: a construction distance
+  can run to a dummy point or across a ring. `crystallography.bodies.bonds_apart`
+  counts by shortest path. #1510's test of which pairs a torsion moves is now
+  `model.restraints._body_moves`, shared by both readers. The GUI's atom rename
+  rewrites the bonds. JSON only: the text form is WP-1812's.
+
+  *Measured* (X-ray pattern computed from the #1507 chain folded to 1.50 Å, with
+  counting noise, so the data pull the ends together; both torsions freed, N–O
+  minimum 3.0 Å, σ 0.05 Å, default margin, six starts with N1···O6 at
+  2.70-3.26 Å). With bonds declared the row stops the ends at 2.40 Å; without,
+  they close to 1.75-1.92 Å. From four starts outside the margin (3.55-3.72 Å)
+  the list has no such row either way, the ends close, and the run warns. With
+  the rule reverted the chain tests fail. Untested on measured data.
+
+  *Settled by Claude* (grounds in brackets): a pair no bond path joins is skipped
+  and named [a forgotten bond would otherwise get a floor, #1987's harm]; a pair
+  with a site image stays skipped [a bond to an image has no label]; the warning
+  stays for a contact whose species pair no row names [the end-of-run search reads
+  its minima off the rows, so it cannot see that pair]; on a site, `add_body` drops
+  the bonds that name an image and says which [refusing would break a call that
+  works today].
+
+  *Limits.* A bond left out of a ring leaves the long way round, so its two atoms
+  count as a contact; the docs say to list ring closures. Next: the field's name
+  and form are the maintainer's to approve.
 
 - **2026-12-07** — PR #2059 merged (a ghostshift runner, close-only PR #2065). The
   entry below is now on `main` as written: a rigid body whose origin sits on a special
