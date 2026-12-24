@@ -113,8 +113,6 @@ After a run, every crystal system is in one of three states:
 A system counts as complete only when every engine that ran both entered it and exhausted its domain.
 [`INDEX_SEARCH_INCOMPLETE`](diagnostics-indexing.md#index_search_incomplete) says which engine stopped where and why, and [`INDEX_SYSTEMS_NOT_COVERED`](diagnostics-indexing.md#index_systems_not_covered) names the systems never searched.
 
-Measured on the round-robin corundum scan with every default (2026-10-22, Linux, `[dev]`), the run ran to its 120 s ceiling and entered four of the seven systems: cubic, hexagonal and trigonal completed, tetragonal was truncated, and the three lowest were never reached.
-
 ### The search specification
 
 `SearchSpecSpec` is the whole control surface.
@@ -185,7 +183,6 @@ Under a count, a cell must index all but that many of the driven lines, an absol
 The default first pass lets a cell leave two driven lines unindexed.
 A run with no lattice two engines agree on is searched again under the inlier rule, RANSAC's acceptance {cite}`fischler1981`: a cell must index at least 60 % of the driven lines, the five strongest included, and four more than the metric's degrees of freedom.
 That retry only adds candidates, and [`INDEX_INLIER_RETRY`](diagnostics-indexing.md#index_inlier_retry) says so.
-Only such a run retries, because the inlier rule changes the pool the panel ranks.
 A run still without one searches once more on the lines at or above 5 % of the strongest ([`INDEX_WEAK_LINE_RETRY`](diagnostics-indexing.md#index_weak_line_retry)), and if two engines then agree its list replaces the first.
 `n_unindexed="inliers"` uses the inlier rule from the start, and any declared value forbids both retries.
 A list whose lines all carry one intensity, such as `PeakList.from_positions` without intensities, has no strongest five and keeps the count of two.
