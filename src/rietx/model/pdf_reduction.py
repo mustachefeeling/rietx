@@ -41,6 +41,7 @@ from .._nearmiss import did_you_mean
 from ..schemas.common import Diagnostic
 from ..schemas.pattern import PatternData
 from ..schemas.pdf import QCounts, ReductionRecord, SQData
+from ..schemas.project import check_interval
 from ..schemas.reduction import (
     ReductionModel,
     ReductionNumber,
@@ -281,6 +282,7 @@ def _columns(data, name: str):
 def _outside(x: np.ndarray, regions) -> np.ndarray:
     out = np.ones(len(x), dtype=bool)
     for lo, hi in regions:
+        check_interval("an excluded region", lo, hi)       # an append reaches no validator
         out &= (x < lo) | (x > hi)
     return out
 
@@ -328,7 +330,8 @@ class _Counts:
         used = self._between(q, lo, hi)
         inside = int(used.sum())
         used &= good & _outside(x, model.excluded_regions)
-        columns = {name: self._on(name, given[name], x, used) for name in model.blanks}
+        columns = {name: self._on(name, given[name], x, used)
+                   for name, blank in model.blanks.items() if blank.on}
         for *_, usable in columns.values():
             used &= usable
         self.n_excluded = inside - int(used.sum())
@@ -340,15 +343,16 @@ class _Counts:
         self.q, self.width = q[used], np.gradient(q[used])
         self.y, self.var = y[used], None if s is None else s[used]**2
         self.sources = {"sample": _source(sample, s is not None)}
-        self.blanks, self.blank_var = {}, {}
-        for name, (yb, sb, _) in columns.items():
-            self.blanks[name], self.blank_var[name] = yb[used], None if sb is None else sb[used]**2
-            self.sources[name] = _source(given[name], sb is not None)
+        self.sources |= {name: _source(given[name], _columns(given[name], name)[3] is not None)
+                         for name in model.blanks}
+        self.blanks = {name: yb[used] for name, (yb, _, _) in columns.items()}
+        self.blank_var = {name: None if sb is None else sb[used]**2
+                          for name, (_, sb, _) in columns.items()}
         for name, counts in {"sample": self.y, **self.blanks}.items():
             if not np.isfinite(counts).all():
                 raise ValueError(f"{name} has counts that are not finite between qmin and qmax")
         self.no_esds = [name for name, source in self.sources.items() if not source.has_esds
-                        and (name == "sample" or model.blanks[name].on)]
+                        and (name == "sample" or name in columns)]
         if lam is not None and self.q[-1] * lam / (4 * np.pi) <= 1:
             self.cos2 = np.cos(2 * np.arcsin(self.q * lam / (4 * np.pi)))**2
         elif lam is not None:

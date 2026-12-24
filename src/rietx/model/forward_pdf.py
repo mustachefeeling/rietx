@@ -288,6 +288,7 @@ class _QStep:
     Q; ``back`` is (2/π)·ΔQ·M·sin(Qr), one row per Q and one column per point of
     the data, less the polynomial of a reduction where there was one; ``f`` is
     each species' scattering at each Q, in the order of the model's species.
+    ``widest`` is the widest step of the points the transform summed.
     """
 
     q: np.ndarray
@@ -296,6 +297,7 @@ class _QStep:
     finest: float
     r: np.ndarray
     into: np.ndarray
+    widest: float
 
 
 def _inner_grid(sigma: float, end: float, qmax: float) -> tuple[float, np.ndarray]:
@@ -339,6 +341,7 @@ def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
                     narrowest: float, polynomial=None) -> _QStep:
     """The passage to Q for peaks whose narrowest σ is ``narrowest`` at the compile."""
     q, w = _q_points(record, model.end + model.r[-1], q)
+    widest = float(np.diff(q).max())
     if polynomial is not None:      # it acts on every point reduced, transformed or not
         every = np.zeros(len(polynomial.q))
         every[np.isin(polynomial.q, q)] = w
@@ -354,7 +357,7 @@ def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
     if polynomial is not None:
         back = polynomial.transposed(back)
     return _QStep(q, f, back, finest, r,
-                  np.sin(np.outer(r, q)) * (2 * r[0]))
+                  np.sin(np.outer(r, q)) * (2 * r[0]), widest)
 
 
 def _checked_points(record, q) -> np.ndarray:
@@ -618,7 +621,7 @@ class CompiledPDFModel:
         """
         if self.q_step is None or not self.summed:
             return None
-        nearest = 2 * math.pi / np.diff(self.q_step.q).max() - self.r[-1]
+        nearest = 2 * math.pi / self.q_step.widest - self.r[-1]
         return float(self.envelope(values, np.array([max(nearest, self.end)]))[0])
 
     def envelope(self, values: dict, r: np.ndarray) -> np.ndarray:

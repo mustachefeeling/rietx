@@ -454,6 +454,34 @@ def test_a_channel_a_fit_would_leave_out_is_left_out(where, how):
     assert _values(_refine("neutron", sq))["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=2e-3)
 
 
+def test_a_blank_that_is_off_decides_nothing():
+    sample, blank = _dead(1, "esd of 0")
+    off = {"blanks.can.on": False}
+    sq = rx.reduce_total_scattering(sample, _reduction("neutron"), blanks={"can": blank},
+                                    changes=off)
+    assert sq.record.reduction.outcome.n_excluded == 0
+    elsewhere = PatternData(two_theta=(ANGLE + .013).tolist(), intensity=blank.intensity)
+    again = rx.reduce_total_scattering(sample, _reduction("neutron"), blanks={"can": elsewhere},
+                                       changes=off)
+    assert again.values == sq.values
+
+
+def test_an_inverted_region_is_refused_as_a_fit_of_the_pattern_refuses_it():
+    sample, blank = (_pattern(y) for y in _counts("neutron"))
+    sample.excluded_regions.append((13.0, 12.0))
+    with pytest.raises(ValueError, match="excluded region"):
+        rx.reduce_total_scattering(sample, _reduction("neutron"), blanks={"can": blank})
+
+
+def test_a_hole_the_transform_leaves_out_does_not_count_as_its_step():
+    q = _with_holes((600, 640))
+    sq = _reduce("neutron", q=q, gaps="bridge")
+    cut = float(_q(ANGLE[590]))
+    result = _refine("neutron", sq, moved=False, qmax=cut)
+    whole = _refine("neutron", _reduce("neutron"), moved=False, qmax=cut)
+    assert result.statistics.folded == pytest.approx(whole.statistics.folded, rel=1e-6)
+
+
 def test_a_blank_lacking_a_point_beside_a_hole_is_refused():
     sample, blank = _counts("neutron")
     fewer = np.delete(np.arange(len(ANGLE)), 299)
