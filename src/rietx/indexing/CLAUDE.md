@@ -332,7 +332,8 @@ roughly the shift.
   acceptance, the dichotomy prunes (anchor included) and the panel trim. Never
   the default for every run — it moves the pool Borda ranks (WP-1969);
   no anchor (one intensity), no fraction. Candidates report
-  `n_search_unindexed`/`unindexed_two_theta` under every rule.
+  `n_search_unindexed`/`unindexed_two_theta` under every rule. A system the retry
+  never reached reads `False` in `search_complete` (#2525).
 - **Still no agreement → once more on the lines ≥ 5 % of the strongest**
   (`INDEX_WEAK_LINE_RETRY`, WP-2078; Bergmann 2004's second attempt), the
   trigger read **after** the inlier retry (before it, it fired on correct
