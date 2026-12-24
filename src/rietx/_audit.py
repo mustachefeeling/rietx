@@ -12228,7 +12228,7 @@ ROWS: tuple[Row, ...] = (
                  "too.  Refused: every wrong setting of the P3_221 quartz child on the beta-quartz "
                  "parent, 2.59 A or more.  Not a complete list: other published pairs were run in the "
                  "same census.  Ruled by Mike on PR #2010."),
-        approved="2026-12-15"),
+        approved="2026-12-24"),
     Row("rietx.crystallography.representation.distortion.displacive_statement:child", "default", tier="caller", ambiguity=1, value=None,
         evidence=("not given: the call names child and transform, or candidate=, and is refused "
                   "with a ValueError naming both forms when it names neither or both")),
@@ -12249,7 +12249,7 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.crystallography.representation.distortion.displacive_statement:tolerance", "default", tier=3, ambiguity=1, value=1.5,
         evidence=("as rietx.crystallography.representation.distortion.mode_amplitudes:tolerance, on the child= route's pairing"),
         grounds=("As mode_amplitudes:tolerance, whose pairing the child= route uses.  Ruled by Mike on PR #2010."),
-        approved="2026-12-15"),
+        approved="2026-12-24"),
     Row("rietx.crystallography.setting.standard_setting:origin_choice", "default", tier=2,
         ambiguity=1, value=2,
         evidence=("Parthé & Gelato (1984) Acta Cryst. A40, 169, p. 172 rule 2(c), page-verified: the "
