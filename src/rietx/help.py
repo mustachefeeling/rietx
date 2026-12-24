@@ -4881,7 +4881,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "The width of a pair's peak in G(r) comes from the displacements of both atoms, less "
             "what they move together. The next step of the fit would leave one pair no width, so it "
-            "stopped at an edge and not at a minimum. Do not quote its values or esds. A light "
+            "stopped at an edge and not at a minimum, or no step of the parameter named here could "
+            "be tried at all. Do not quote those values or esds. A light "
             "atom the data hardly see does this, and so does a δ too large for the shortest bond."
         ),
     ),

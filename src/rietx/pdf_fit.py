@@ -127,6 +127,8 @@ class PDFRefinement:
         Pairs are listed at the starting values.  After a solve they are
         listed again at the refined ones, and the solve repeats until the new
         list no longer changes the fit, ``max_compiles`` times a stage at most.
+        A solve that meets a pair too narrow to draw starts again with that pair
+        held off, as many times at most.
         """
         if not isinstance(data, PDFData):
             raise TypeError(f"PDFRefinement.fit takes a PDFData, not {type(data).__name__}; "
@@ -207,12 +209,16 @@ def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
     held = [e.path for e in table.entries if fnmatch.fnmatchcase(e.path, glob)]
     can = [e.path for e in table.entries if e.tie is None and not e.locked]
     dofs = any(".dof." in path for path in can)
-    if dofs and any(path.endswith((".x", ".y", ".z")) for path in held):
+    atoms = tuple(re.match(r"(.*\.)[xyz]$", path)[1] + "dof." for path in held
+                  if re.search(r"\.[xyz]$", path) and not table.held_by_setting(path))
+    if atoms and any(path.startswith(atoms) for path in can):
         hint = "Free a position by its dof rows, as phases.0.atoms.*.dof.*."
+    elif any(re.search(r"\.u\d\d$", path) for path in held) and any(".adp." in p for p in can):
+        hint = "Free a tensor by its adp rows, as phases.0.atoms.*.adp.*."
     elif held:
         hint = "Leave it out of the stage, or change what holds it."
     elif ".pdf." in glob and not any(".pdf." in path for path in can):
-        hint = "Give the phase pdf=PDFTerms(...) to refine delta1 or delta2."
+        hint = "Give the phase pdf=PDFTerms(...) to refine its terms."
     elif ".dof." in glob and not dofs:
         hint = "No atom of this phase has a position that is free to move. Leave it out."
     else:
@@ -312,6 +318,10 @@ def _cost(residual: np.ndarray) -> float:
     return 0.5 * float(residual @ residual)
 
 
+class _MetPairError(Exception):
+    """A step of a solve found a pair too narrow to draw that has no row."""
+
+
 class _Fit:
     """The solves of one fit: the model of the moment, and where it stands."""
 
@@ -328,6 +338,8 @@ class _Fit:
         #: pairs of the present list that were then too narrow, and those with a row
         self.met: set[int] = set()
         self.laid: set[int] = set()
+        #: whether to end a solve at the first such pair without one
+        self.watch = False
         #: free rows no step of which, up or down, has a curve
         self.stuck: list[int] = []
         #: the patterns that freed nothing, of any stage
@@ -371,8 +383,9 @@ class _Fit:
             out = np.full(model.n_points + (0 if held is None else held.n_rows), np.nan)
         if not np.isfinite(out).all():
             self.no_curve += 1
-            if model is self.model:
-                self.met.update(self._too_narrow(theta))
+            if self.watch and model is self.model and (found := self._too_narrow(theta)):
+                self.met.update(found)
+                raise _MetPairError
         return out
 
     def _variances(self, theta: np.ndarray) -> np.ndarray:
@@ -395,13 +408,15 @@ class _Fit:
         except np.linalg.LinAlgError:
             return []
         left[self.model._areas(self.table.decode(theta)) == 0] = np.inf
+        if not len(left):
+            return []
         _, kind = np.unique(self._kinds(), return_inverse=True)
         least, laid = np.full(kind.max() + 1, np.inf), np.array(sorted(self.laid), dtype=int)
         np.minimum.at(least, kind[laid], left[laid])
         order = np.lexsort((left, kind))
         first = order[np.unique(kind[order], return_index=True)[1]]
-        rounding = 1e-9 * np.abs(left[first])
-        return first[(left[first] <= 1) & (left[first] < least[kind[first]] - rounding)].tolist()
+        first = first[left[first] <= 1]
+        return first[left[first] + 1e-9 * np.abs(left[first]) < least[kind[first]]].tolist()
 
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
         """∂residual/∂θ by forward differences, backward where a step gives no curve."""
@@ -512,9 +527,9 @@ class _Fit:
         return LinearInequality(T=slope[held], c=(here[some] - 1 - slope @ theta)[held],
                                 label="pair widths")
 
-    def stopped_by(self, held: np.ndarray) -> tuple[list[str], str] | None:
-        """The rows of a pair the least-squares step from here leaves no width, and
-        what to say of it, or ``None``.
+    def stopped_by(self, held: np.ndarray) -> tuple[list[str], str, str] | None:
+        """The rows of a pair the least-squares step from here leaves no width, what
+        to say of it and what to do, or ``None``.
 
         At a minimum that step is nothing.  A fit that ends against the edge
         of what the model can draw still wants to go past it.  A direction the
@@ -525,16 +540,18 @@ class _Fit:
         theta = self.table.x0()
         jac, misfit = self.slopes(theta)[:, ~held], self.residual(theta)
         stuck = [self.table.free_paths[c] for c in self.stuck if not held[c]]
-        if stuck:
-            return stuck, (f"neither a step up nor a step down of {', '.join(stuck)} leaves "
-                           f"every pair of atoms a peak width to draw")
+        untried = None if not stuck else (
+            stuck, f"The fit could not try {', '.join(stuck)}: a step up or down leaves a pair "
+            f"of atoms no peak width to draw. The value{'s' * (len(stuck) > 1)} stayed where the "
+            f"steps ended.",
+            "Raise the biso or U of the atoms named here, or hold these parameters.")
         size = np.linalg.norm(jac, axis=0)
         size[size == 0] = 1.0
         step = np.zeros(len(theta))
         step[~held] = lstsq(jac / size, -misfit, rcond=math.sqrt(PINV_RCOND))[0] / size
         gained = _cost(misfit) - _cost(misfit + jac @ step[~held])
         if gained <= FTOL * _cost(misfit) + self.rounding:
-            return None         # there is nothing to gain that way
+            return untried      # there is nothing else to gain
         lo, hi = self.table.bounds()
         step[[_WIDTH.search(path) is None for path in self.table.free_paths]] = 0.0
         found = self.model.too_narrow(self.table.decode(np.clip(theta + step, lo, hi)),
@@ -542,13 +559,16 @@ class _Fit:
                                       math.sqrt(2) * NARROWEST * (1 - 1e-6),
                                       self.table.decode(theta))
         if found is None:
-            return None
+            return untried
         *pair, name, _ = found
         return [path for path in self.table.free_paths
-                if re.search(r"\.pdf\.(delta[12]|sratio)$", path) or (
+                if re.search(r"\.(delta[12]|sratio|qbroad)$", path) or (
                     path.startswith(tuple(f"phases.0.atoms.{j}." for j in pair))
                     and re.search(r"\.(biso|adp\.\w+)$", path))], (
-                        f"its next step would leave {name} no peak width to draw")
+                        f"The fit stopped at an edge and not at a minimum: its next step would "
+                        f"leave {name} no peak width to draw."), (
+                        "Check the displacements that are held, which these may be making up for. "
+                        "Then hold the parameters named here at known values, and refit.")
 
     def solve(self) -> None:
         """Refine what is free, listing the pairs again until that changes nothing."""
@@ -556,28 +576,36 @@ class _Fit:
         self.found = []
         for tried in range(1, self.max_compiles + 1):
             started, self.no_curve = _cost(self.residual(self.table.x0())), 0
-            self.met, self.laid, pressed = set(), set(), False
+            self.met, theta = set(), self.table.x0()
             self.box = self.limits()
-            for _ in range(self.max_compiles):
-                known, theta = set(self.met), self.table.x0()
+            # a solve that meets a pair without a row starts over with one: from where it
+            # jammed, that row would have no room left to hold the pair in
+            for left in range(self.max_compiles, -1, -1):
                 edge = self.widths(theta)
-                self.outcome = _lm_outcome(self.residual, self.jacobian, theta, *self.box,
-                                           max_nfev=self.max_nfev, ftol=FTOL,
-                                           inequalities=None if edge is None else [edge],
-                                           events=None, stage="pdf")
-                self.nfev += self.outcome.nfev
-                pressed |= self.outcome.n_truncated + self.no_curve > 0
-                self.table.commit(self.outcome.x)
-                if self.met <= known | self.laid:
-                    break       # no step was held up by a pair that has no row
+                self.watch = left > 0
+                try:
+                    self.outcome = _lm_outcome(self.residual, self.jacobian, theta, *self.box,
+                                               max_nfev=self.max_nfev, ftol=FTOL,
+                                               inequalities=None if edge is None else [edge],
+                                               events=None, stage="pdf")
+                    break
+                except _MetPairError:
+                    continue
+                finally:
+                    self.watch = False
+            self.nfev += self.outcome.nfev
+            pressed = self.outcome.n_truncated + self.no_curve > 0
+            self.table.commit(self.outcome.x)
             before = _cost(self.residual(self.table.x0()))
             grid = self.model.q_step
             try:
                 self.model = self.compile(self.table.decode(self.table.x0()))
             except (ValueError, MemoryError) as exc:
-                refused = str(exc) if isinstance(exc, ValueError) else (
-                    "there are more than the memory holds; fit a shorter range or a smaller "
-                    "extension")
+                refused, cure = (
+                    (str(exc), "Hold or bound what is named here, and refit.")
+                    if isinstance(exc, ValueError) else
+                    ("there are more than the memory holds",
+                     "Fit a shorter range, or with a smaller extension."))
                 break
             after = _cost(self.residual(self.table.x0()))
             # a solve that met the edge of its grid of r stopped there, minimum or not
@@ -590,12 +618,12 @@ class _Fit:
                 return
         why = ("the pairs of atoms at these values cannot be listed, for "
                + refused.removeprefix("PDF_WIDTH_NONPOSITIVE: ") if refused else
-               f"the pairs of atoms in range changed as the fit moved, and after {tried} "
-               f"round{'s' * (tried > 1)} the fit still did")
+               f"after {tried} round{'s' * (tried > 1)} of listing the pairs of atoms and "
+               f"solving again, the fit was still moving")
         self.found.append(Diagnostic(
             level="warning", code="PDF_PAIRS_UNSETTLED", where=[], value=float(tried),
             message=f"The refined values are not final: {why}.",
-            suggestion=("Hold or bound what is named here, and refit." if refused else
+            suggestion=(cure if refused else
                         "Start from the refined values, or free fewer parameters first.")))
 
 
@@ -781,9 +809,7 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         found.append(Diagnostic(
             level="warning", code="PDF_WIDTH_NONPOSITIVE",
             where=edge[0],
-            message=f"The fit stopped at an edge and not at a minimum: {edge[1]}.",
-            suggestion="Check the displacements that are held, which these may be making up for. "
-                       "Then hold the parameters named here at known values, and refit."))
+            message=edge[1], suggestion=edge[2]))
     step = float(np.diff(r).max())
     if spacing is not None and step >= spacing:
         found.append(Diagnostic(

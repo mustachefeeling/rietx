@@ -750,11 +750,14 @@ def test_a_pair_that_a_step_finds_too_narrow_gets_a_row():
         flat = .007 * np.eye(3) - .0075 * np.outer(u, u)
         there = at.copy()
         there[:] = (flat[0, 0], flat[1, 1], flat[2, 2], flat[0, 1], flat[0, 2], flat[1, 2])
-        fit.met = set()
-        if np.isfinite(fit.residual(there)).all():
+        fit.met, fit.watch = set(), True
+        try:
+            fit.residual(there)
+        except pdf_fit._MetPairError:
+            assert fit.met and not fit.met & first
+            found += 1
+        else:
             continue
-        assert not fit.met & first
-        found += bool(fit.met)
         rows = fit.widths(at)
         assert fit.met <= fit.laid
         # with its row, that step is one the solver may not take
@@ -789,8 +792,9 @@ def test_a_row_that_no_step_can_move_is_said(monkeypatch):
     monkeypatch.setattr(fit, "residual", none_beside)
     slopes = fit.jacobian(at)
     assert np.isfinite(slopes).all() and not slopes[:, column].any()
-    where, said = fit.stopped_by(np.zeros(len(at), dtype=bool))
-    assert where == ["phases.0.atoms.1.biso"] and "neither a step up" in said
+    where, said, _ = fit.stopped_by(np.zeros(len(at), dtype=bool))
+    assert where == ["phases.0.atoms.1.biso"] and "could not try phases.0.atoms.1.biso" in said
+    assert "not at a minimum" not in said
 
 
 def test_an_unseen_atom_with_a_free_qbroad_is_named_with_it():
@@ -892,3 +896,65 @@ def test_what_is_said_of_a_pattern_could_be_done(crystal, glob, hint):
     phase = _phase(*(CRYSTALS[crystal] if crystal else fixed))
     table = pdf_fit.PDFParameterTable(*_start(phase, flagged=False))
     assert hint in pdf_fit._freed_nothing(glob, 1, table).suggestion
+
+
+def _with_an_empty_site(true, start, free, **setting):
+    """An atom of no width that is not there: any step of its occupancy has no curve."""
+    def crystal(a):
+        return _phase("P 1", (a, 4.4, 5.1, 90, 90, 90), [
+            ("O", (.5, 0, .6), 0, 0., None), ("Zn", (0, 0, 0), 1, .5, None),
+            ("O", (.5, .5, .4), 1, .5, None)])
+    r = np.arange(150, 801, 2) * .01
+    model, values = _model(crystal(true), "xray", r=r, qdamp=.05, record=dict(RECORD),
+                           extension=4.0)
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    structure, instrument = _start(crystal(start), flagged=False)
+    instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .05
+    return rx.PDFRefinement(structure, instrument, extension=4.0).fit(
+        data, stages=[["instrument.scale", "phases.0.atoms.0.occ", free]], **setting)
+
+
+def test_a_fit_that_ran_out_of_rounds_reads_the_list_it_ended_on():
+    result = _with_an_empty_site(4.1, 3.9, "phases.0.cell.a", max_compiles=1)
+    assert _values(result)["phases.0.cell.a"] == pytest.approx(4.1, abs=1e-4)
+    said, = (d.message for d in result.diagnostics if d.code == "PDF_PAIRS_UNSETTLED")
+    assert "after 1 round of listing" in said
+
+
+def test_a_minimum_with_a_row_no_step_could_try_is_not_called_an_edge():
+    result = _with_an_empty_site(4.1, 4.1, "instrument.envelope.qdamp")
+    said, = (d for d in result.diagnostics if d.code == "PDF_WIDTH_NONPOSITIVE")
+    assert result.statistics.rw < 1e-9 and said.where == ["phases.0.atoms.0.occ"]
+    assert "not at a minimum" not in said.message and "Raise the biso" in said.suggestion
+
+
+def test_a_solve_that_meets_a_new_pair_leaves_that_pair_its_room():
+    """Taken up where it jammed, the pair's row had none, and held nothing."""
+    r = np.arange(150, 601, 2) * .01
+    q = np.linalg.qr(np.random.default_rng(1).normal(size=(3, 3)))[0]
+    u = q @ np.diag([.0008, .006, .009]) @ q.T
+    model, values = _model(_tilted((u[0, 0], u[1, 1], u[2, 2], u[0, 1], u[0, 2], u[1, 2]), .2),
+                           "xray", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    fit = _fit_of(_tilted((.007, .007, .007, .001, 0, 0), .8), data,
+                  ["instrument.scale", "phases.0.atoms.1.adp.*"])
+    first = fit.model
+    fit.max_compiles = 12
+    kept, compiled = [], fit.compile
+
+    def compile_(values, *more):
+        if fit.model is first:
+            kept.append(fit._variances(fit.table.x0()).min())
+        return compiled(values, *more)
+    fit.compile = compile_
+    fit.solve()
+    assert kept[0] > 1.5        # the rows stand at 2, and 1 is where there is no curve
+
+
+def test_a_model_with_no_pair_in_range_has_none_too_narrow():
+    r = np.arange(100, 301, 2) * .01
+    phase = _phase("P 1", (12, 12, 12, 90, 90, 90), [("Zn", (0, 0, 0), 1, .5, None)])
+    data = PDFData(r=r.tolist(), g=(-r).tolist(), record=dict(RECORD))
+    fit = _fit_of(phase, data, ["phases.0.atoms.0.biso"], 0.0)
+    fit.watch = True
+    assert len(fit.model.pairs.i) == 0 and fit._too_narrow(fit.table.x0()) == []

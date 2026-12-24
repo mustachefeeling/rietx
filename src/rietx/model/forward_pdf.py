@@ -231,7 +231,7 @@ def _refuse_overlaps(phase, sites: _Sites, x: np.ndarray, m: np.ndarray, occ: np
                     f"atom {atom.label} is {d[k]:.3g} Å from its own symmetry image, closer than "
                     f"any bond ({SAME_SITE:g} Å), and its occupancy, {occ[i]:g}, says both are "
                     f"there. Put it on the special position between them, or give it an "
-                    f"occupancy of 0.5 or less")
+                    f"occupancy of at most 1 over the number of its images there")
             raise ValueError(
                 f"atoms {atom.label} and {other.label} are {d[k]:.3g} Å apart, closer than any "
                 f"bond ({SAME_SITE:g} Å), and their occupancies, {occ[i]:g} and "
