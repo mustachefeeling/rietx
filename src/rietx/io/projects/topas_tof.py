@@ -398,8 +398,8 @@ class _Scope:
     itself: the number TOPAS printed after it (``;: 4.5``) is that of one peak.
     Any other has its print, or is evaluated.  ``may`` is what a loop states
     that may reach this scope (:func:`_reaching`), and ``aside`` marks what
-    follows a ``fit_obj``, whose names are its own: they count where no other
-    statement does."""
+    follows a ``fit_obj``, whose ``prm`` is its own: elsewhere it counts where
+    no other statement does."""
 
     def __init__(self, text: str = "", parent: "_Scope | None" = None,
                  may: dict | None = None, aside: bool = False):
@@ -468,7 +468,9 @@ class _Scope:
         keyword or a macro argument of this dataset gives beside another's; else
         the dataset's of those, or the first of the file's."""
         said = self.file.shared.get(name, [])
-        said = [x for x in said if not x.scope.aside] or said
+        if self.aside and any(x.scope is self for x in said):
+            return [x for x in said if x.scope is self]
+        said = [x for x in said if not (x.kw and x.scope.aside)] or said
         own = [x for x in said if x.scope.dataset is self.dataset]
         stated = [x for x in said if x.kw]
         if not any(x.kw for x in own):              # the first seen from here
@@ -1213,18 +1215,19 @@ def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
     def stated(text, bodies=plain):
         return _with_macros(TopasTOFBank(dataset=None), text, bodies)
 
-    cut = {n: (re.split(_FIT_OBJ, body, maxsplit=1), args)
-           for n, (body, args) in plain.items()}
+    cut = {n: ([body] if n in unsettled else re.split(_FIT_OBJ, body, maxsplit=1), args)
+           for n, (body, args) in plain.items()}    # one in a conditional may not be there
     before = {n: (parts[0], args) for n, (parts, args) in cut.items()}
     after = {n: ("".join(parts[1:]), args) for n, (parts, args) in cut.items()}
 
     def scope(text, parent=None, may=None, more=""):
         """The scope of ``text`` and of ``more``, less what a ``fit_obj`` in it
         or in a macro it calls states, which has one inside."""
-        text = _without_loops(_without_loops(text), "strs")
-        text, *rest = re.split(_FIT_OBJ, text, maxsplit=1)
-        out = _Scope(stated(text, before) + "\n" + stated(more), parent, may)
-        aside = stated("".join(rest)) + stated(text, after)[len(text):]
+        parts = [re.split(_FIT_OBJ, x, maxsplit=1)
+                 for x in (_without_loops(_without_loops(text), "strs"), more)]
+        out = _Scope("\n".join(stated(x[0], before) for x in parts), parent, may)
+        aside = "\n".join(stated("".join(x[1:])) + stated(x[0], after)[len(x[0]):]
+                          for x in parts)
         if aside.strip():
             _Scope(aside, out, aside=True)
         return out

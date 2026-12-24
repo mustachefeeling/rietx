@@ -1713,3 +1713,34 @@ def test_what_follows_a_fit_obj_is_its_own(tmp_path, text, widths):
     """A parameter "lives locally to the fit_obj as it is defined after" it
     (Technical Reference v6), so it is no second statement of the bank's."""
     assert _widths(tmp_path, text) == pytest.approx(widths)
+
+
+def _bumped(before, t1="10000"):
+    """A dataset head with ``before`` in front of its calibration."""
+    return _HEAD.replace("TOF_x_axis_calibration(", f"{before} TOF_x_axis_calibration(").replace(
+        "t1, 10000", f"t1, {t1}")
+
+
+_ONE_LINE = "prm a1 3 fit_obj = a1 Exp(-((X - 7000)/300)^2);"
+
+
+@pytest.mark.parametrize("text, widths", [
+    # a macro argument after one on its line is the dataset's all the same
+    (_bumped(_ONE_LINE) + _phases("pv_fwhm = 0.0005 t1;")
+     + _bumped("", 20000) + _phases("pv_fwhm = 0.0005 t1;"), [5, 10]),
+    (_bumped("") + _phases("pv_fwhm = 0.0005 t1;")
+     + _bumped(_ONE_LINE, 20000) + _phases("pv_fwhm = 0.0005 t1;"), [5, 10]),
+    # one a conditional holds may not be there
+    ("prm w 9\nmacro Setup {\n#ifdef BUMP\nfit_obj = 1; prm a1 3\n#endif\nlocal w 5\n}\n"
+     + _HEAD + "  Setup\n" + _phases("pv_fwhm = w;"), [5]),
+    # in a loop, itself or by a macro
+    (_HEAD + _phases("prm w 5 pv_fwhm = w;")
+     + "for xdds { " + _BUMP.format("prm") + " }\n", [5]),
+    ("macro Bump { " + _BUMP.format("prm") + " }\n" + _HEAD
+     + _phases("prm w 5 pv_fwhm = w;") + "for xdds { Bump }\n", [5]),
+    # its own equations read its own names
+    ("prm q 1\n" + _HEAD + _phases("pv_fwhm = w;") + "  fit_obj = 1; prm q 5 prm w = 2 q;\n",
+     [10]),
+])
+def test_a_fit_obj_hides_nothing_of_the_bank(tmp_path, text, widths):
+    assert _widths(tmp_path, text) == pytest.approx(widths)
