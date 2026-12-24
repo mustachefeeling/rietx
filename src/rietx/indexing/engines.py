@@ -1348,27 +1348,41 @@ def shift_allowance_diagnostic(allowance_deg: float) -> Diagnostic:
                     "an internal standard."))
 
 
-def inlier_retry_diagnostic(n_first: int) -> Diagnostic:
+def inlier_retry_diagnostic(n_first: int,
+                            not_reached: Sequence[str] = ()) -> Diagnostic:
     """``INDEX_INLIER_RETRY`` — the default run found no lattice two engines
     agree on under the absolute count, and searched again under :data:`INLIERS`.
     Reported because the answer then rests on the second rule, and because
-    each candidate's ``n_search_unindexed`` is the number to read."""
-    return Diagnostic(
-        level="info", code="INDEX_INLIER_RETRY",
-        message=(f"no lattice two engines agree on came back while a cell could "
-                 f"leave at most {DEFAULT_N_UNINDEXED} search lines unindexed "
-                 f"({n_first} candidate(s) from single engines), so the search "
-                 f"ran again accepting a cell that indexes at least "
-                 f"{INLIER_FRACTION:.0%} of the search lines and the "
-                 f"{ANCHOR_LINES} strongest — the reading of a list carrying "
-                 "foreign lines: an impurity, a container halo, unresolved "
-                 "shoulders"),
-        where=[f"n_unindexed = {INLIERS!r} (retry)"],
-        suggestion=("read each candidate's n_search_unindexed and "
-                    "unindexed_two_theta: lines left out can be a second "
-                    "phase, the picker's junk or a wrong cell's misses; "
-                    "declare n_unindexed='inliers' to search "
-                    "this way from the start, or an int to forbid the retry"))
+    each candidate's ``n_search_unindexed`` is the number to read.
+
+    ``not_reached`` names the systems the retry stopped before searching with
+    every engine (#2525).  They were searched only under the count of
+    :data:`DEFAULT_N_UNINDEXED`, so ``search_complete`` reads False for each
+    and the message says why."""
+    message = (f"no lattice two engines agree on came back while a cell could "
+               f"leave at most {DEFAULT_N_UNINDEXED} search lines unindexed "
+               f"({n_first} candidate(s) from single engines), so the search "
+               f"ran again accepting a cell that indexes at least "
+               f"{INLIER_FRACTION:.0%} of the search lines and the "
+               f"{ANCHOR_LINES} strongest — the reading of a list carrying "
+               "foreign lines: an impurity, a container halo, unresolved "
+               "shoulders")
+    where = [f"n_unindexed = {INLIERS!r} (retry)"]
+    suggestion = ("read each candidate's n_search_unindexed and "
+                  "unindexed_two_theta: lines left out can be a second "
+                  "phase, the picker's junk or a wrong cell's misses; "
+                  "declare n_unindexed='inliers' to search "
+                  "this way from the start, or an int to forbid the retry")
+    if not_reached:
+        named = ", ".join(not_reached)
+        message += (f". The run stopped before every engine had searched "
+                    f"{named} again, so search_complete reads False there and "
+                    "a cell missing from it is not evidence against that cell")
+        where.append(f"not reached by the retry: {named}")
+        suggestion += (f"; for {named}, search again with a larger "
+                       "total_budget_seconds or with systems= narrowed to it")
+    return Diagnostic(level="info", code="INDEX_INLIER_RETRY", message=message,
+                      where=where, suggestion=suggestion)
 
 
 def weak_line_floor(peaks: PeakList,

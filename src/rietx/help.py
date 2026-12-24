@@ -3941,7 +3941,11 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "second rule, so read each candidate's `n_search_unindexed` and "
             "`unindexed_two_theta`. A cell that leaves the weak lines is the phase, and "
             "the residue is a second phase or the picker's junk. Pass `n_unindexed='inliers'` "
-            "to search this way from the start, or an integer to forbid the retry."
+            "to search this way from the start, or an integer to forbid the retry. If the "
+            "run stopped during the second search, the message names the crystal systems "
+            "it did not reach. Those read False in `search_complete`: they were searched "
+            "only under the first rule, so a cell missing from them is not evidence "
+            "against that cell."
         ),
     ),
     "INDEX_MULTIPLE_SOLUTIONS": HelpEntry(

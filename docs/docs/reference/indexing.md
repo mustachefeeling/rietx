@@ -185,7 +185,7 @@ Under a count, a cell must index all but that many of the driven lines, an absol
 The default first pass lets a cell leave two driven lines unindexed.
 A run with no lattice two engines agree on is searched again under the inlier rule, RANSAC's acceptance {cite}`fischler1981`: a cell must index at least 60 % of the driven lines, the five strongest included, and four more than the metric's degrees of freedom.
 That retry only adds candidates, and [`INDEX_INLIER_RETRY`](diagnostics-indexing.md#index_inlier_retry) says so.
-Only such a run retries, because the inlier rule changes the pool the panel ranks.
+It names any system the retry was stopped before reaching, which reads False in `search_complete`.
 A run still without one searches once more on the lines at or above 5 % of the strongest ([`INDEX_WEAK_LINE_RETRY`](diagnostics-indexing.md#index_weak_line_retry)).
 `n_unindexed="inliers"` uses the inlier rule from the start, and any declared value forbids both retries.
 A list whose lines all carry one intensity, such as `PeakList.from_positions` without intensities, has no strongest five and keeps the count of two.

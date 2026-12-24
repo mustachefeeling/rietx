@@ -819,6 +819,8 @@ def index_pattern(peaks: PeakList | None = None, *,
     ``systems_searched`` then distinguishes three states — a system searched to
     completion (``search_complete`` true), one truncated mid-search (false),
     and one never reached (absent) — and ``INDEX_BUDGET_EXHAUSTED`` names them.
+    A system the inlier retry stopped before reaching is the second kind,
+    whatever the first pass finished there, and ``INDEX_INLIER_RETRY`` names it.
     ``estimate_ceiling`` is the pre-run arithmetic for choosing the value.
 
     ``preset`` names a row of ``engines.SEARCH_PRESETS`` and defaults to
@@ -1134,27 +1136,35 @@ def index_pattern(peaks: PeakList | None = None, *,
             # subcell) needs to stay in the list even where the retry's
             # anchors would have refused it.  First, so a lattice both passes
             # found keeps the stricter fit.  An engine the retry never reached
-            # (deadline, cancel) keeps its first-pass result whole, and one it
-            # reached only in part keeps the first pass's systems
+            # (deadline, cancel) keeps its first-pass result, and one it
+            # reached only in part keeps the first pass's systems — and there
+            # ``search_complete`` reads False (#2525): the first pass's True
+            # was earned under the count this retry replaces, and under the
+            # retry's own rule that system was never searched
             results = []
+            unreached: set[str] = set()
             for name in names:
                 prev = first_pass.get(name)
                 now = next((r for r in retried if r.engine == name), None)
+                left = [s for s in (() if prev is None else prev.systems_searched)
+                        if now is None or s not in now.systems_searched]
+                unreached.update(left)
                 if now is None:
                     if prev is not None:
+                        prev.search_complete.update(dict.fromkeys(left, False))
                         results.append(prev)
                     continue
                 if prev is not None:
                     now.candidates[:0] = prev.candidates
                     now.n_first_pass = len(prev.candidates)
-                    now.systems_searched += tuple(
-                        s for s in prev.systems_searched
-                        if s not in now.systems_searched)
+                    now.systems_searched += tuple(left)
                     now.search_complete = {**prev.search_complete,
+                                           **dict.fromkeys(left, False),
                                            **now.search_complete}
                 results.append(now)
             if results:
-                results[0].diagnostics.append(inlier_retry_diagnostic(first))
+                results[0].diagnostics.append(inlier_retry_diagnostic(
+                    first, [s for s in systems if s in unreached]))
         return results, spec
 
     results, spec = search(spec, peaks, quality, pattern_screen, ordered_systems)

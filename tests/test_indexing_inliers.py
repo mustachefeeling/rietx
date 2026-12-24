@@ -33,6 +33,9 @@ the budget arithmetic               ``"inliers"``: 20 driven lines → 8     the
                                                                            is returned verbatim
 the outputs                         the truth reports 6 driven lines left  the clean list's truth reports 0 and
                                     and every impurity in its residue      an empty residue
+a retry that is cut                 a system the retry did not reach with  a retry that finishes keeps every
+                                    every engine reads ``search_complete`` flag at True, and its diagnostic says
+                                    False, and the diagnostic names it     nothing of a stop
 ==================================  =====================================  =====================================
 
 Synthetic positions only (``PeakList.from_positions``), exact, with declared
@@ -314,6 +317,68 @@ def test_a_retry_cut_short_keeps_what_the_first_pass_found(monkeypatch):
                         cancel=token)
     assert any(_is_truth(c) for c in res.candidates)
     assert "cubic" in res.systems_searched
+
+
+@pytest.mark.parametrize("stopper", ["cancel", "clock"])
+@pytest.mark.parametrize("last_unit, unreached", [
+    ((-1, "cubic"), ["tetragonal"]),
+    # one engine entered tetragonal again; the other two did not
+    ((0, "tetragonal"), ["tetragonal"]),
+    # stopped inside the retry's first unit, before it entered its system
+    (None, ["cubic", "tetragonal"]),
+    ((-1, "tetragonal"), []),
+])
+def test_a_system_the_retry_never_reached_is_not_complete(
+        monkeypatch, stopper, last_unit, unreached):
+    """The first pass's True was earned under the count of two, the rule the
+    retry replaces, so a system the retry stopped short of reads False (#2525).
+    The flag is what is asserted, never which cells the uncut run finds: on the
+    issue's list that differs between platforms."""
+    from rietx.indexing import engines, index_pattern
+    from rietx.indexing.engines import EngineResult
+    from rietx.optimize.cancel import CancelToken
+
+    token = CancelToken()
+    names = engines.engine_names()
+    stops_after = last_unit and (names[last_unit[0]], last_unit[1])
+
+    def stop(search_cancel):
+        if stopper == "cancel":
+            token.cancel()
+        else:
+            # the ceiling's own clock, run out: a real wait would time the test
+            search_cancel.seconds = 1e-9
+
+    def stubbed(name):
+        def run(peaks, *, spec, cancel=None, **kw):
+            (system,) = spec.systems
+            if spec.inliers and stops_after is None:
+                stop(cancel)
+                return EngineResult(engine=name)
+            if spec.inliers and (name, system) == stops_after:
+                stop(cancel)
+            return EngineResult(engine=name, systems_searched=(system,),
+                                search_complete={system: True})
+        return run
+
+    monkeypatch.setattr(engines, "get_engine", stubbed)
+    res = index_pattern(
+        _peaks(impurities=True), preset="full",
+        spec=_spec(systems=("cubic", "tetragonal"),
+                   total_budget_seconds=3600.0 if stopper == "clock" else None),
+        cancel=token if stopper == "cancel" else None)
+    assert res.systems_searched == ["cubic", "tetragonal"]
+    assert res.search_complete == {s: s not in unreached
+                                   for s in ("cubic", "tetragonal")}
+    (retry,) = [d for d in res.diagnostics if d.code == "INDEX_INLIER_RETRY"]
+    note = [w for w in retry.where if w.startswith("not reached by the retry")]
+    assert note == ([f"not reached by the retry: {', '.join(unreached)}"]
+                    if unreached else [])
+    assert ("search_complete reads False" in retry.message) == bool(unreached)
+    ceiling = [d for d in res.diagnostics if d.code == "INDEX_BUDGET_EXHAUSTED"]
+    assert len(ceiling) == (stopper == "clock")
+    if ceiling and unreached:
+        assert f"truncated: {', '.join(unreached)}" in ceiling[0].where
 
 
 def test_the_panel_trim_accepts_the_inlier_string():

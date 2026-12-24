@@ -2109,7 +2109,9 @@ class IndexingResult(Base):
     #: per system: did *every* engine that searched it exhaust its domain?  An
     #: exhaustive engine that finished and found nothing has said "no such cell
     #: within these bounds"; the same engine stopped by its budget has said
-    #: nothing, and the two must not be one field.
+    #: nothing, and the two must not be one field.  A system the inlier retry
+    #: stopped before reaching reads False too, though the first pass finished
+    #: it under its own stricter count.
     search_complete: dict[str, bool] = Field(default_factory=dict)
     #: per-engine counters, prefixed ``<engine>.`` so two engines' numbers never
     #: collide
