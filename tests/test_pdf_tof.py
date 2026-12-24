@@ -480,7 +480,7 @@ def _gsas(path, banks=(1,), bintype="TIME_MAP", steps=((1, 10000, 20), (4, 10060
         lines += [f"BANK {bank} {n} 2 {bintype} 1 ESD"]
         pairs = [f"{10.0 * bank + i:8.1f}{1.0 + i:8.1f}" for i in range(n)]
         lines += ["".join(pairs[:5]), "".join(pairs[5:])]
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 
@@ -502,21 +502,21 @@ def test_the_reader_refuses_edges_it_would_have_to_guess(tmp_path):
         rx.read_tof_counts(_gsas(tmp_path / "c.gsa", banks=(1, 1)), exposure=1)
     with pytest.raises(ValueError, match="leaves a gap or an overlap"):
         rx.read_tof_counts(_gsas(tmp_path / "d.gsa", steps=((1, 10000, 20), (4, 10080, 40))), exposure=1)
-    (tmp_path / "e.gsa").write_text("nothing here\n")
+    (tmp_path / "e.gsa").write_text("nothing here\n", encoding="utf-8")
     with pytest.raises(ValueError, match="no BANK record"):
         rx.read_tof_counts(tmp_path / "e.gsa", exposure=1)
 
 
 def test_a_channel_the_file_gives_no_esd_is_not_a_good_zero(tmp_path):
     """Its esd stays 0, which the reduction refuses by bank and number of bins."""
-    text = _gsas(tmp_path / "f.gsa").read_text().replace("    10.0     1.0", "     0.0     0.0")
-    (tmp_path / "f.gsa").write_text(text)
+    text = _gsas(tmp_path / "f.gsa").read_text(encoding="utf-8").replace("    10.0     1.0", "     0.0     0.0")
+    (tmp_path / "f.gsa").write_text(text, encoding="utf-8")
     assert rx.read_tof_counts(tmp_path / "f.gsa", exposure=1)[1].sigma[:2] == [0.0, 2.0]
 
 
 def test_the_reader_says_what_it_did(tmp_path):
     path = _gsas(tmp_path / "g.gsa")
-    path.write_text(path.read_text().replace("BANK 1", "#BANK 1"))
+    path.write_text(path.read_text(encoding="utf-8").replace("BANK 1", "#BANK 1"), encoding="utf-8")
     said = []
     rx.read_tof_counts(path, exposure=1, diagnostics=said)
     assert [d.code for d in said] == ["GSAS_BANK_COMMENTED"]

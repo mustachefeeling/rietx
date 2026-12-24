@@ -37,6 +37,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..optimize import lapack
 from ..schemas.instrument import Instrument, TOFSource
 from ..schemas.pdf import BankSQ, TOFCounts
 from ..schemas.reduction import (
@@ -170,13 +171,13 @@ def _smooth(x: np.ndarray, counts: np.ndarray, shape: np.ndarray, noise: np.ndar
             "vanadium, and are the runs' exposures and tof.background.scale right?")
     start = np.log(np.maximum(counts / shape, 0.05 * counts.sum() / shape.sum()))
     keep = np.ones(len(x), dtype=bool)
-    coefficients = np.linalg.lstsq(design, start, rcond=None)[0]
+    coefficients = lapack.lstsq(design, start, rcond=None)[0]
     for _ in range(20):
         for _ in range(50):
             curve = shape * np.exp(design @ coefficients)
             spread = np.sqrt(noise * curve + floor)
             weighted = (curve / spread)[keep, None] * design[keep]
-            move = np.linalg.lstsq(weighted, ((counts - curve) / spread)[keep], rcond=None)[0]
+            move = lapack.lstsq(weighted, ((counts - curve) / spread)[keep], rcond=None)[0]
             coefficients = coefficients + np.clip(move, -1, 1)
             if np.abs(move).max() < 1e-9:
                 break
