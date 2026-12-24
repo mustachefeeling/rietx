@@ -101,7 +101,6 @@ So a binding ceiling cuts trailing systems for every engine alike, and a complet
 
 Under a ceiling, the search stops 15 % of it early when validation is going to run, so the validation fits are not starved.
 The fits then run cheapest first, by the number of reflections each refines, and each may use whatever the clock still holds.
-That order finishes the most fits before the ceiling.
 `rietx.indexing.engines.estimate_ceiling` is the arithmetic for choosing a value before starting, and [`rietx index --ceiling`](cli.md#the-cost-ceiling) prints it.
 
 After a run, every crystal system is in one of three states:
@@ -366,8 +365,7 @@ Coverage is scored in both directions, and that is what the reversed members are
 Share-of-observed alone puts a supercell above the truth, since a supercell indexes every observed line, while the reversed direction asks how much of what the cell predicts was actually seen.
 A candidate refitted with a shift column is scored on its own corrected positions, and every coverage member matches in the window the search matched with.
 
-`FigureOfMerit.blind_spot` is a field because every published figure of merit has a failure mode, and a value read without it is one step from a confident wrong answer.
-Where the search let lines go unindexed, it also says how many lines the mean discrepancy was trimmed by.
+Where the search let lines go unindexed, `FigureOfMerit.blind_spot` also says how many lines the mean discrepancy was trimmed by.
 
 The ranking puts corroboration first: every candidate at least two engines found ranks above every candidate fewer found, and the Borda count orders each group.
 `IndexingResult.fom_panel_disagrees` is true when the members' first choices differ, which means at least one blind spot is active, and the gate reads it ([The confidence gate](#the-confidence-gate)).
@@ -475,7 +473,7 @@ The middle one is the classic doubled-cell false positive, which is why validati
 | `PawleyValidation.absent_source` | `"line_screen"`, or `"fitted_background"` when no peak list was supplied |
 | `PawleyValidation.unmatched_observed` | observed peaks with no calculated reflection nearby, as the fit report's Layer 0 counts them. Compare it between candidates only: a correct cell reads anything from 0 to tens |
 | `PawleyValidation.predicted_but_absent_two_theta`, `PawleyValidation.unmatched_observed_two_theta` | where each of those is, ° 2θ |
-| `PawleyValidation.status` | the fit's status; `"failed"` when the fit raised, which is evidence about the cell and not a crash |
+| `PawleyValidation.status` | the fit's status; `"failed"` when the fit raised, which measured nothing |
 | `PawleyValidation.n_stages` | the stages the fit ran, of the validation plan's four |
 | `PawleyValidation.diagnostics` | findings from the fit; [`INDEX_VALIDATION_FAILED`](diagnostics-indexing.md#index_validation_failed) when it raised |
 | `PawleyValidation.mode` | the decomposition the fit ran: `"pawley"` since 1.11, `"lebail"` before it or on request |
