@@ -1036,6 +1036,8 @@ def _read_as(bank):
 
 @pytest.mark.parametrize("decls, laws", [
     ("prm w = 3 D_spacing;{}", dict(fwhm="w")),
+    ("prm w = 3D_spacing;{}", dict(fwhm="w")),
+    ("prm w = 3 D_spacing;{}\n    prm u = 1w;{}", dict(fwhm="u")),
     ("local w = 3 D_spacing;{}", dict(fwhm="w")),
     ("prm w = 3 D_spacing;{}\n    prm u = w;{}", dict(fwhm="u")),
     ("prm w = 3 D_spacing;{}\n    prm u = 1 w;", dict(fwhm="u")),
@@ -1113,3 +1115,18 @@ def test_an_end_through_a_declaration_of_d_takes_the_ends_own_print(
     _, bank = _declared(tmp_path, head=_HEAD.replace("start_X 5000", stated),
                         top="prm w = 3 D_spacing;: 4.5\n")
     assert bank.start_x == read
+
+
+@pytest.mark.parametrize("number_first", [True, False])
+def test_a_name_one_phase_states_as_a_number_is_not_overwritten_by_anothers_law(
+        tmp_path, number_first):
+    """``local`` belongs to its phase, and this reader has one name per bank:
+    where the phases differ, the bank is refused."""
+    number = "    local w 4.5\n    peak_type pv pv_lor = 0.3; pv_fwhm = w;\n"
+    law = ("    local w = 3 D_spacing;: 4.5\n"
+           "    peak_type pv pv_lor = 0.3; pv_fwhm = 3 D_spacing;\n")
+    rates = (f"    exp_conv_const = {_DIRECT['early']};\n"
+             f"    exp_conv_const = {_DIRECT['late']};\n")
+    pair = (number, law) if number_first else (law, number)
+    _, bank = _bank(tmp_path, phase="".join(_PHASE + one + rates for one in pair))
+    assert [c for c, _ in bank.refused] == ["per-phase profile"]

@@ -246,7 +246,8 @@ def _per_reflection(equations: dict) -> set:
     """The names whose equation reaches ``D_spacing``, itself or through
     another's.  Read from the words of each, so an equation :class:`_Eq` cannot
     evaluate counts too."""
-    words = {n: set(re.findall(r"\b[A-Za-z_]\w*", e)) for n, e in equations.items()}
+    words = {n: {m["name"] for m in _Eq._TOKEN.finditer(e)}     # `3D_spacing` too
+             for n, e in equations.items()}
     reached = {"D_spacing"}
     while more := {n for n, w in words.items() if n not in reached and w & reached}:
         reached |= more
@@ -902,7 +903,12 @@ def _read_bank(k, constructs, span, bodies, file_reads,
     # TOPAS printed after it (`;: 4.5`), or resolved through such a print, is
     # that of one d and is dropped: from a law, a constant and a flag alike.
     equations = {**{n: r.expr for n, r in reads.items() if r.expr}, **own}
-    varying = _per_reflection(equations)
+    # A name this dataset also states as a plain number is two things, one per
+    # phase, and is left as it reads so that the phases can still differ.
+    numbers = set(re.findall(r"\b(?:prm|local)\s*[!@]?\s*([A-Za-z_]\w*)(?=[\s!@])"
+                             r"\s*[!@]?\s*[-+]?\.?\d", whole))
+    varying = _per_reflection({n: e for n, e in equations.items()
+                               if n not in numbers})
     names.update((n, equations[n]) for n in varying)
 
     def unprinted(scope: dict) -> dict:
