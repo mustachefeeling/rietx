@@ -30,7 +30,7 @@ this; everything in `rx.` is `import rietx as rx`.*
   Fields: `value: float`, `vary: bool | None = None`, `min: float = -inf`, `max: float = inf`, `unit: str | None = None`, `stderr: float | None = None`, `origin: Literal['measured', 'stated', 'tuned', 'refined', 'default', 'computed'] = 'stated'`
 - `rx.BlankCorrection` — `scale` times a second measurement, subtracted from the counts.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `scale: ReductionNumber`
-- `rx.PolarizationCorrection` — The counts divided by `fraction` + (1 − `fraction`)·cos²2θ (International Tables C, § 6.2; Azároff, 1955).
+- `rx.PolarizationCorrection` — The counts divided by `fraction` + (1 − `fraction`)·cos²2θ, the form of `Source.polarization` (Larson & Von Dreele, 2004, GSAS manual).
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `fraction: ReductionNumber | None = None`
 - `rx.PolynomialCorrection` — A polynomial in Q taken off F(Q) = Q[S(Q) − 1] (Juhás et al., J.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `r_poly: ReductionNumber | None = None`
