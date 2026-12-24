@@ -1123,8 +1123,8 @@ def test_an_end_through_a_declaration_of_d_takes_the_ends_own_print(
 @pytest.mark.parametrize("number_first", [True, False])
 def test_a_name_one_phase_states_as_a_number_is_not_overwritten_by_anothers_law(
         tmp_path, number_first):
-    """``local`` belongs to its phase, and this reader has one name per bank:
-    the phase whose law reads ``w`` is refused, and the bank with it."""
+    """``local`` belongs to its phase: where the phases differ, the bank is
+    refused."""
     number = "    local w 4.5\n    peak_type pv pv_lor = 0.3; pv_fwhm = w;\n"
     law = ("    local w = 3 D_spacing;: 4.5\n"
            "    peak_type pv pv_lor = 0.3; pv_fwhm = 3 D_spacing;\n")
@@ -1132,8 +1132,7 @@ def test_a_name_one_phase_states_as_a_number_is_not_overwritten_by_anothers_law(
              f"    exp_conv_const = {_DIRECT['late']};\n")
     pair = (number, law) if number_first else (law, number)
     _, bank = _bank(tmp_path, phase="".join(_PHASE + one + rates for one in pair))
-    assert [c for c, _ in bank.refused] == ["pv_fwhm / pv_lor", "per-phase profile"]
-    assert all(said in bank.refused[0][1] for said in ("`w 4.5`", "`w = 3 D_spacing;`"))
+    assert [c for c, _ in bank.refused] == ["per-phase profile"]
 
 
 @pytest.mark.parametrize("word", ["Xo", "Th", "H", "K", "L", "M"])
@@ -1179,7 +1178,7 @@ def test_a_law_written_in_a_macro_argument_is_not_its_print(
     ("local k 3\n    local w = 2*k;", "local k 5\n    local w = 2*k;"),
 ])
 @pytest.mark.parametrize("swap", [False, True])
-def test_a_name_two_phases_state_differently_is_refused_where_a_law_reads_it(
+def test_two_phases_that_state_one_name_differently_are_refused(
         tmp_path, one, two, swap):
     """``local`` belongs to its phase (Technical Reference v6, § 2.4).  Both
     phases read the first one's, so they never differed and the bank built."""
@@ -1190,20 +1189,64 @@ def test_a_name_two_phases_state_differently_is_refused_where_a_law_reads_it(
             f"    exp_conv_const = {_DIRECT['late']};\n")
     phases = [f"{_PHASE}    {said}\n{laws}" for said in (one, two)]
     model, bank = _bank(tmp_path, phase="".join(phases))
-    (why,) = [w for c, w in bank.refused if c == "pv_fwhm / pv_lor"]
-    for said in (one, two):             # the refusal quotes both sides
-        assert " ".join(said.split("\n")[0].split()[1:]).partition(":")[0] in why
-    with pytest.raises(TopasInpError, match="its own name"):
+    assert [c for c, _ in bank.refused] == ["per-phase profile"]
+    with pytest.raises(TopasInpError, match="per-phase profile"):
         TT.to_tof_refinement(model, dataset=0, two_theta_bank_deg=90.0)
     _, same = _bank(tmp_path, phase=phases[0] + phases[0])
     assert not same.refused
+
+
+@pytest.mark.parametrize("top, head, one, two, refused", [
+    # the outer `w` is what the phase without its own reads
+    ("local w 3\n", "", "", "local w 5", True),
+    ("local w 3\n", "", "", "local w 3", False),
+    ("local w = 3 D_spacing;\n", "", "local w = 3 D_spacing;: 4.5", "", False),
+    ("", "", "local w 5", "local w = 5.0;", False),
+    # a `prm` belongs to the file, whichever phase states it
+    ("", "", "prm w 3", "", False), ("", "", "", "prm w = 3 D_spacing;: 4.5", False),
+])
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_phase_reads_its_own_name_or_the_one_outside_it(
+        tmp_path, top, head, one, two, refused, swap):
+    laws = ("    peak_type pv pv_lor = 0.3; pv_fwhm = w;\n"
+            f"    exp_conv_const = {_DIRECT['early']};\n"
+            f"    exp_conv_const = {_DIRECT['late']};\n")
+    _, bank = _bank(tmp_path, head=top + _HEAD + head, phase="".join(
+        f"{_PHASE}    {said}\n{laws}" for said in ((two, one) if swap else (one, two))))
+    assert [c for c, _ in bank.refused] == ["per-phase profile"] * refused
+
+
+def test_a_dataset_reads_the_files_own_name_and_not_another_datasets(tmp_path):
+    laws = ("    peak_type pv pv_lor = 0; pv_fwhm = w;\n"
+            f"    exp_conv_const = {_DIRECT['early']};\n"
+            f"    exp_conv_const = {_DIRECT['late']};\n")
+    text = "local w = 2 D_spacing;\n" + "\n".join(
+        f"{_HEAD}{_PHASE}    {said}\n{laws}" for said in ("", "local w = 3 D_spacing;: 5"))
+    banks = read_topas_inp(_inp(tmp_path, text)).tof_banks
+    assert [banks[k].profile["sig1"].value * 8 * np.log(2) for k in (0, 1)] == (
+        pytest.approx([4.0, 9.0]))
 
 
 @pytest.mark.parametrize("head", ["local w 4.5", "local w = 5 D_spacing;: 7"])
 def test_a_name_a_phase_states_again_under_its_dataset_is_refused(tmp_path, head):
     _, bank = _declared(tmp_path, "local w = 3 D_spacing;: 4.5",
                         head=_HEAD + f"  {head}\n", fwhm="w")
-    assert [c for c, _ in bank.refused] == ["pv_fwhm / pv_lor"]
+    (why,) = [w for c, w in bank.refused if c == "pv_fwhm / pv_lor"]
+    # the refusal quotes both sides
+    assert f"`{head[6:].partition(':')[0]}`" in why and "`w = 3 D_spacing;`" in why
+
+
+@pytest.mark.parametrize("top, head, decls", [
+    ("local k 3\n", "local w = 5*k;", "local k 5"),
+    ("local w = 1.5 D_spacing;\n", "local q = 3 w;: 7", "local w 1.5"),
+    ("local v = 3*w;: 25.5\nlocal w = 5 D_spacing;: 8.5\n", "local w 3", ""),
+])
+def test_an_equation_is_not_read_with_a_name_a_scope_inside_it_states_again(
+        tmp_path, top, head, decls):
+    law = {"local w = 5*k;": "w", "local q = 3 w;: 7": "q"}.get(head, "v")
+    _, bank = _declared(tmp_path, decls, head=_HEAD + f"  {head}\n", top=top, fwhm=law)
+    (why,) = [w for c, w in bank.refused if c == "pv_fwhm / pv_lor"]
+    assert "states for itself" in why
 
 
 def test_a_name_stated_twice_that_no_law_reads_refuses_nothing(tmp_path):

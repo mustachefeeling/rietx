@@ -887,11 +887,15 @@ def read_tof_banks(stripped: str, active: str, time_of_flight: dict) -> dict:
     starts = [o.start() for o in _topas._BLOCK.finditer(active)
               if o["kw"] in _topas._DATASET_OPENERS]
     # An equation the symbol table does not evaluate is still the file's, where
-    # a `prm` or the text above the datasets states it: every dataset sees it.
+    # a `prm` or the text above the datasets states it: every dataset sees it,
+    # and what is above them before a `local` of another dataset.
     for m in _STATED.finditer(quoted):
-        if m["eq"] and m["name"] not in file_reads and (
-                m["kw"] == "prm" or m.start() < min(starts, default=0)):
-            file_reads[m["name"]] = _topas._Read(None, None, m["name"], expr=m["eq"])
+        above = m.start() < min(starts, default=0)
+        held = file_reads.get(m["name"])
+        if m["eq"] and (above or m["kw"] == "prm" if held is None else
+                        above and held.expr != m["eq"].strip()):
+            file_reads[m["name"]] = _topas._Read(None, None, m["name"],
+                                                 expr=m["eq"].strip())
     apart = _stated_apart(quoted).keys()
     banks = {}
     for k, constructs in time_of_flight.items():
@@ -929,23 +933,30 @@ def _with_macros(bank, text, bodies) -> str:
     return out
 
 
-def _in_this_dataset(whole: str, may: dict, file_reads: dict, apart) -> tuple:
-    """``(names, reads, span_reads, file_reads)`` for the dataset whose
-    declarations are in ``whole``: what :class:`_Eq` resolves a name through,
+def _without_locals(text: str) -> str:
+    """``text`` less its ``local`` statements: what another phase sees of it
+    (reference v6, § 2.4)."""
+    return _STATED.sub(lambda m: " " if m["kw"] == "local" else m.group(), text)
+
+
+def _names_in(whole: str, may: dict, file_reads: dict, apart, inner=frozenset()
+              ) -> tuple:
+    """``(names, reads, span_reads, file_reads)`` for the dataset, or the
+    phase of one, whose declarations are in ``whole``: what :class:`_Eq` resolves a name through,
     and its symbol table, the two together and the file's, less every value that
     is not one here.  ``may`` is what a loop states that may reach it
-    (:func:`_reaching`).
+    (:func:`_reaching`), and ``inner`` the names a phase declares for itself.
 
     * An equation the symbol table does not evaluate stands for itself, before
       a number another dataset gave the same name.
     * So does one that varies by reflection (:data:`_PER_REFLECTION`): the
       number TOPAS printed after it (``;: 4.5``), or one resolved through such
       a print, is that of one peak.
-    * This reader has one table per dataset, so a name the dataset states in
-      two ways (:func:`_stated_apart`; ``local`` in two phases) is not settled.
-      Nor is an equation written outside it over a name the dataset has its own
-      of and the file states in two ways (``apart``), nor a name ``may`` states
-      otherwise.
+    * A name ``whole`` states in two ways (:func:`_stated_apart`; ``local`` in
+      a phase and in the dataset above it) is not settled: this reader does not
+      nest one in the other.  Nor is an equation written outside the dataset,
+      or the phase, over a name that has its own of and the file states in two
+      ways (``apart``), nor a name ``may`` states otherwise.
     """
     span_reads = _topas._symbol_reads(whole)
     reads = {**file_reads, **span_reads}
@@ -957,7 +968,7 @@ def _in_this_dataset(whole: str, may: dict, file_reads: dict, apart) -> tuple:
             own.setdefault(m["name"], m["eq"])
     fresh = {n: eq for n, eq in own.items() if n not in span_reads}
     equations = {**{n: r.expr for n, r in reads.items() if r.expr}, **own}
-    remedy = ("and this reader keeps one statement of a name for a dataset. "
+    remedy = ("and this reader does not settle which one an equation reads. "
               "Give each statement its own name")
     unsettled = {n: _Unsettled(f"is stated as {' and as '.join(ways)} in this "
                                f"dataset, {remedy}")
@@ -967,15 +978,19 @@ def _in_this_dataset(whole: str, may: dict, file_reads: dict, apart) -> tuple:
         for m in _STATED.finditer(body):
             if m["name"] in differs or m["name"] not in here:
                 unsettled.setdefault(m["name"], _Unsettled(f"is stated in {where}"))
+    above = {n: r.expr for n, r in file_reads.items() if r.expr}
     valueless = (_reach(equations, _PER_REFLECTION) | _reach(equations, unsettled)
-                 | unsettled.keys())
+                 | unsettled.keys() | (_reach(above, _PER_REFLECTION) - here))
     names.update((n, equations[n]) for n in valueless | fresh.keys() if n in equations)
-    outside = {n: e for n, e in names.items() if isinstance(e, str) and n not in here}
-    for inner in sorted(here & apart):
-        for n in _reach(outside, {inner}):
-            names[n] = _Unsettled(f"is stated outside this dataset over `{inner}`, "
-                                  f"which this dataset states for itself, {remedy}")
-            valueless.add(n)
+    for mine, where, outside in (
+            (here, "dataset", {n: e for n, e in names.items()
+                               if isinstance(e, str) and n not in here}),
+            (inner, "phase", {n: e for n, e in equations.items() if n not in inner})):
+        for name in sorted(mine & apart):
+            for n in _reach(outside, {name}):
+                names[n] = _Unsettled(f"is stated outside this {where} over `{name}`, "
+                                      f"which this {where} states for itself, {remedy}")
+                valueless.add(n)
     names.update(unsettled)
     values = {n: _constant(eq, names) for n, eq in fresh.items() if n not in valueless}
 
@@ -998,15 +1013,18 @@ def _read_bank(k, constructs, span, bodies, file_reads,
     blocks = [o for o in _topas._BLOCK.finditer(span)
               if o["kw"] not in _topas._DATASET_OPENERS]
     head = span[:blocks[0].start()] if blocks else span
-    chunks = [span[o.start():(blocks[i + 1].start() if i + 1 < len(blocks)
-                             else len(span))]
-              for i, o in enumerate(blocks) if o["kw"] == "str"] or [""]
+    pieces = [span[o.start():(blocks[i + 1].start() if i + 1 < len(blocks)
+                             else len(span))] for i, o in enumerate(blocks)]
+    phases = [i for i, o in enumerate(blocks) if o["kw"] == "str"] or [None]
     whole = _with_macros(bank, span, bodies)
     reach, may = loops
-    names, reads, span_reads, file_reads = _in_this_dataset(
-        _with_macros(TopasTOFBank(dataset=k), "\n".join([_without_loops(span), reach]),
-                     _plain_bodies(bodies)), may, file_reads, apart)
-    symbols = {n: r.value for n, r in reads.items() if r.value is not None}
+    plain = _plain_bodies(bodies)
+
+    def stated(text):
+        return _with_macros(TopasTOFBank(dataset=k), _without_loops(text), plain)
+
+    names, _, span_reads, all_reads = _names_in(
+        stated(span) + "\n" + stated(reach), may, file_reads, apart)
 
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:
         if re.search(rf"\b{kw}\b", whole):
@@ -1033,13 +1051,20 @@ def _read_bank(k, constructs, span, bodies, file_reads,
     bank.start_x, bank.finish_x = (
         None if x is None or math.isnan(x) else x for x in bank.ends)
     per_phase = []
-    for chunk in chunks:
+    for i in phases:
+        chunk = "" if i is None else pieces[i]
+        near = "\n".join([head, chunk, reach])
+        far = "\n".join(piece for j, piece in enumerate(pieces) if j != i)
+        seen, reads, _, _ = _names_in(
+            stated(near) + "\n" + _without_locals(stated(far)), may, file_reads, apart,
+            {m["name"] for m in _STATED.finditer(stated(chunk)) if m["kw"] == "local"})
+        symbols = {n: r.value for n, r in reads.items() if r.value is not None}
         one = TopasTOFBank(dataset=k, ends=bank.ends, unread=bank.unread,
                            extra_x=bank.extra_x)
         text = _with_macros(one, head + "\n" + chunk, bodies)
-        _read_calibration(one, text, names, symbols, reads)
+        _read_calibration(one, text, seen, symbols, reads)
         _read_scale(one, text)
-        _read_shape(one, text, names, symbols, reads)
+        _read_shape(one, text, seen, symbols, reads)
         per_phase.append(one)
     for one in per_phase:
         for c, why in one.refused:
@@ -1061,7 +1086,7 @@ def _read_bank(k, constructs, span, bodies, file_reads,
     bank.flagged = first.flagged
     bank.held = list(first.held)
     bank.lorentz_d4 = all(one.lorentz_d4 for one in per_phase)
-    _profile_flags(bank, [span_reads, file_reads])
+    _profile_flags(bank, [span_reads, all_reads])
 
     if m := re.search(rf"\bTOF_LAM\s*\(\s*({_topas._NUM})", whole):
         bank.tof_lam = float(m[1])

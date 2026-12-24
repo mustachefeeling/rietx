@@ -387,8 +387,12 @@ unit, and each other task is ticked or declined with its reason.
     0.5. A macro with arguments is not opened, even where it states the end as a plain number.
   - *Found on `main`, fixed in the same pull request (#2587, 2026-12-24).* A law that went through
     a `prm` with a printed value (`prm w = 3 D_spacing;: 4.5`, then `pv_fwhm = w;`) was read as
-    that constant, with nothing said. A declaration that reaches `D_spacing` now reads as its
-    equation. The 695 banks above still read the same.
+    that constant, with nothing said. A declaration or macro argument that varies by reflection
+    (`D_spacing`, `H`, `K`, `L`, `M`, `Th`, `Xo`) now reads as its equation. Names are read phase
+    by phase, as `local` is scoped: phases that differ under one name had built one bank, and are
+    refused. In 4000 random files with names reused across scopes, 959 of 5641 banks read a wrong
+    number on `main` and 1 does now; 441 that could be read are refused, against 74. The banks at
+    hand still read the same.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the
   peaks no reflection explains and the regions that hold the misfit, in µs. Before, it declined
