@@ -50,7 +50,7 @@ this; everything in `rx.` is `import rietx as rx`.*
 - `rx.BackgroundCorrection` — `scale` times the run with nothing in the beam, taken off every other run.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `scale: ReductionNumber = ReductionNumber(…)`
 - `rx.PulseCorrection` — The flight time less 1/β(d) − 1/α(d), by which the mean of a peak lags the time its d-spacing gives (Von Dreele, Jorgensen & Windsor, J.
-  Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`
+  Fields: `on: bool`, `size: float | None = None`, `effect: float | None = None`
 - `rx.BankReduction` — How one detector bank enters the merged S(Q).
   Fields: `on: bool = True`, `qmin: ReductionNumber | None = None`, `qmax: ReductionNumber | None = None`, `weight: ReductionNumber = ReductionNumber(…)`
 - `rx.TOFOutcome` — What the reduction of time-of-flight counts worked out.

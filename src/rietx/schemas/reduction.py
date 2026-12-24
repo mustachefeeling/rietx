@@ -206,6 +206,8 @@ class PulseCorrection(_Correction):
     that, so ``on`` is the caller's to state.
     """
 
+    on: bool
+
 
 class VanadiumAbsorption(_Correction):
     """What the vanadium rod keeps from the detector: the mean of exp(−μL) over the rod, L
@@ -483,6 +485,9 @@ class ReductionModel(_Part):
         if self.zero_shift.value != 0:
             wrong.append("a zero_shift: it is in degrees of 2θ, and a bank's offset is its "
                          "calibration's tzero")
+        if self.gaps != "refuse":
+            wrong.append(f"gaps={self.gaps!r}: where no bank counted there is nothing to bridge "
+                         "from. Widen a bank, or narrow qmin and qmax")
         if self.excluded_regions:
             wrong.append("excluded_regions: a flight time is another Q in each bank. Set "
                          "tof.banks.<n>.qmin and .qmax")

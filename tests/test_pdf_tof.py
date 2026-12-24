@@ -327,6 +327,25 @@ def test_every_two_banks_that_share_a_range_are_compared():
     assert [(o.first, o.second) for o in found] == [(1, 2), (1, 3), (2, 3)]
 
 
+def test_a_limit_inside_a_bin_does_not_move_the_banks_ratio():
+    """Only bins used throughout are compared: a part of one that is not would count as 0."""
+    # two limits between the same two bin centres, so the same bins are used
+    q = 2 * np.pi * made.difc(2) / made.edges()[::-1]
+    centre = (q[:-1] + q[1:]) / 2
+    low, high = centre[(k := np.searchsorted(centre, 6.0)):k + 2]
+    one, other = (_reduce(_runs(1), changes={"tof.banks": {2: BankReduction(qmin=float(
+        low + part * (high - low)))}}).record.reduction.outcome.tof for part in (0.1, 0.9))
+    assert one.banks[2].n_bins == other.banks[2].n_bins
+    assert one.overlaps == other.overlaps
+
+
+def test_a_rod_of_one_isotope_has_that_isotopes_mass():
+    from rietx.model.pdf_tof import _rod
+    args = 6.11, 1.0, 3.0, 40.0, 90.0, 0.5, 3.0
+    natural, isotope = (_rod(((name, 1.0),), *args)[2](1.8) for name in ("V", "51V"))
+    assert isotope == pytest.approx(natural, rel=0.05)
+
+
 def test_the_pulse_is_sized_where_both_reductions_count():
     """Without the pulse a bank ends elsewhere, by up to its lag."""
     calibration = {3: _calibration()[3]}
@@ -351,6 +370,11 @@ def test_a_run_that_is_off_is_recorded_and_not_asked_for_anything():
         runs, changes={"blanks.can.on": False}).values
     with pytest.raises(ValueError, match="the background has nothing for bank 2"):
         _reduce(runs, background=_without(runs, "empty", 2))
+
+
+def test_whether_the_pulse_comes_off_is_always_stated():
+    with pytest.raises(ValueError, match="on"):
+        PulseCorrection()
 
 
 def test_a_part_of_a_record_put_in_a_new_part_can_be_edited():
@@ -390,6 +414,8 @@ def test_an_alloy_needs_its_own_density():
     (dict(changes={"composition": {"Gd": 1}}), "resonance"),
     (dict(changes={"tof.vanadium.composition": {"Vv": 1}, "tof.vanadium.density": 6.0}),
      "tof.vanadium.composition.*Vv"),
+    (dict(changes={"composition": {"Li7": 1}}), "composition=.*Li7"),
+    (dict(changes={"gaps": "bridge"}), "gaps='bridge'"),
 ])
 def test_what_cannot_be_reduced_is_refused(kw, said):
     with pytest.raises(ValueError, match=said):

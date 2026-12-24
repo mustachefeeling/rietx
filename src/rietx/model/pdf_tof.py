@@ -125,11 +125,10 @@ def _rod(composition: tuple, density: float, packing: float, radius_mm: float,
     Reference: Blech, I. A. & Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, for
     the geometric series in δ.
     """
-    import gemmi
-
     from ..crystallography.neutron import properties, total_cross_section_neutron
+    from ..optimize.qpa import atomic_weight
     total = sum(amount for _, amount in composition)
-    mass = sum(amount * gemmi.Element(name).weight for name, amount in composition) / total
+    mass = sum(amount * atomic_weight(name) for name, amount in composition) / total
     atoms = density * packing / mass * _ATOMS       # per Å³, so barn times this is 1/cm
     radius, height = radius_mm / 10, height_mm / 10
     # Chebyshev points: what is interpolated is smooth in λ
@@ -438,16 +437,16 @@ class TOFRuns:
         from ..crystallography.neutron import is_resonant_absorber, total_cross_section_neutron
         for what, names in {"composition": model.composition,
                             "tof.vanadium.composition": model.tof.vanadium.composition}.items():
-            if bad := [name for name in names if is_resonant_absorber(name)]:
+            try:
+                bad = [name for name in names if is_resonant_absorber(name)]
+                for name in names:
+                    total_cross_section_neutron(name, 1.8)
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"{what}={names}: {exc.args[0]}") from None
+            if bad:
                 raise ValueError(f"{what} has {', '.join(bad)}, whose scattering length changes "
                                  "with wavelength near a resonance. Flight times span many "
                                  "wavelengths, so there is no one value to divide by")
-        for name in model.tof.vanadium.composition:
-            try:
-                total_cross_section_neutron(name, 1.8)
-            except (KeyError, ValueError) as exc:
-                raise ValueError(f"tof.vanadium.composition={model.tof.vanadium.composition}: "
-                                 f"{exc.args[0]}") from None
 
     def _reach(self) -> str:
         return "; ".join(f"bank {b.number} is used from {b.low:.4g} to {b.high:.4g} Å⁻¹"
@@ -578,8 +577,9 @@ class TOFRuns:
         out = []
         for i, a in enumerate(self.banks):
             for b in self.banks[i + 1:]:
-                lo = max(a.low, b.low, self.q[0])
-                hi = min(a.high, b.high, self.q[-1])
+                # whole bins alone: one a limit cuts through is not used, and would count as 0
+                lo = max(*(bank.edges[:-1][bank.used][0] for bank in (a, b)), self.q[0])
+                hi = min(*(bank.edges[1:][bank.used][-1] for bank in (a, b)), self.q[-1])
                 near = [bank.width[(bank.q > lo) & (bank.q < hi)].max(initial=0)
                         for bank in (a, b)]
                 if min(near) == 0 or hi - lo < 10 * max(near):
