@@ -176,7 +176,7 @@ In 400 noisy copies of an $S(Q)$ to 28 Å⁻¹, transformed to steps of 0.01 Å 
 |---|---|---|
 | the same model fitted to $S(Q)$ | 0.69 | 0.68 |
 | `"covariance"` | 0.68 | 0.69 |
-| `"nyquist"` | 0.66 | 0.84 |
+| `"nyquist"` | 0.68 | 0.85 |
 | every point, as if independent | 0.21 | 0.33 |
 
 So `"nyquist"` esds are too large, by a factor of about 2 for some parameters, where the noise grows with $Q$, as it does for an $S(Q)$ with even esds.
