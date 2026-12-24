@@ -61,13 +61,16 @@ per-Laue-class lookup table.  Degree 4 is inversion-even, so the point group
 and its Laue class give the same subspace and no Laue classification is needed.
 
 The derived dimensions are m-3m 2, 6/mmm and 6/m 3, -3m1 and -31m 4, -3 5,
-4/mmm 4, 4/m 5, mmm 6, 2/m 9, -1 15.  Stephens' Table 1 is by **crystal
-system** rather than by Laue class, so it has no row for 4/m or for -3 and
-gives the higher-symmetry member of each pair.  Where the two can be compared
-they agree: cubic 2, tetragonal 4, orthorhombic 6, monoclinic 9, hexagonal and
-trigonal-P 3, triclinic 15.  The finer classes are this module's own
-derivation, which is the point of deriving them from the operators rather than
-tabulating them.
+4/mmm 4, 4/m 5, mmm 6, 2/m 9, -1 15.  Stephens' Table 1 (p. 283) is by
+**crystal system**: cubic 2, tetragonal 4, orthorhombic 6, monoclinic 9,
+trigonal on a rhombohedral lattice 4, hexagonal and trigonal on a primitive
+lattice 3, triclinic 15.  He gives one width to reflections that the lattice's
+symmetry makes coincide in a powder pattern, which is stricter than the Laue
+group, so four classes here have more terms than his row: 4/m (5, his 4), and on a primitive lattice -3 (5)
+and -3m1 and -31m (4 each, his 3).  The Laue group is Popa's (1998) condition,
+as Stephens says (p. 287).  He warns there that a Le Bail fit, which has no
+structural intensities, is unstable when it refines a term that only separates
+the widths of coincident reflections.
 """
 
 from __future__ import annotations

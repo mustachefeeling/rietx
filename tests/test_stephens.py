@@ -1,8 +1,11 @@
 """Stephens (1999) anisotropic strain: the rank-4 symmetry-allowed subspace.
 
-The reference values are Stephens' Table 1 (J. Appl. Cryst. 32, 281): the
-number of independent S_HKL per Laue class, and the published monomial
-combinations for the high-symmetry classes.  Two property tests check the
+The reference values are Stephens' Table 1 (J. Appl. Cryst. 32, 281) where his
+crystal-system rows state the Laue group's own count, and the published monomial
+combinations for the high-symmetry classes.  For 4/m, and for -3, -3m1 and -31m
+on a primitive lattice, the Laue group allows more than his rows, which give one
+width to reflections coincident in the powder: there the character count is the
+reference.  Two property tests check the
 algebra independently of any table — every basis vector must be *exactly*
 fixed by every operator (integer arithmetic, no tolerance), and the dimension
 must equal the character-theory count ⟨χ₄(R)⟩ for the degree-4 symmetric power
@@ -52,7 +55,7 @@ from rietx.viz.plots import plot_result
 
 OUT = Path(__file__).parent / "output"
 
-# (space group, Laue class, number of independent S_HKL) — Stephens Table 1
+# (space group, Laue class, number of independent S_HKL the Laue group allows)
 DIMENSIONS = [
     ("P m -3 m", "m-3m", 2),
     ("F d -3 m", "m-3m", 2),
@@ -77,8 +80,35 @@ DIMENSIONS = [
 
 
 @pytest.mark.parametrize("symbol,laue,dim", DIMENSIONS)
-def test_dimension_matches_stephens_table1(symbol, laue, dim):
+def test_dimension_is_the_laue_groups(symbol, laue, dim):
     assert len(stephens_basis(symbol)) == dim, laue
+
+
+#: Stephens (1999) Table 1, p. 283: terms per crystal-system row
+TABLE_1 = {"cubic": 2, "tetragonal": 4, "orthorhombic": 6, "monoclinic": 9,
+           "trigonal R": 4, "hexagonal, trigonal P": 3, "triclinic": 15}
+
+
+@pytest.mark.parametrize("symbol, row, extra", [
+    ("P m -3 m", "cubic", 0), ("P 4/m m m", "tetragonal", 0), ("P 4/m", "tetragonal", 1),
+    ("P m m m", "orthorhombic", 0), ("P 1 2/m 1", "monoclinic", 0), ("R -3 m", "trigonal R", 0),
+    ("P 6/m m m", "hexagonal, trigonal P", 0), ("P 6/m", "hexagonal, trigonal P", 0),
+    ("P -3 m 1", "hexagonal, trigonal P", 1), ("P -3 1 m", "hexagonal, trigonal P", 1),
+    ("P -3", "hexagonal, trigonal P", 2), ("P -1", "triclinic", 0),
+])
+def test_terms_beyond_stephens_table_1_split_coincident_reflections(symbol, row, extra):
+    """The Laue group allows ``extra`` terms more than his row, and each is one
+    his condition removes: averaged over the reflections of one d-spacing that
+    the lattice's holohedry relates, it vanishes or falls in the row's own span."""
+    basis = np.array([[float(v) for v in r] for r in stephens_basis(symbol)])
+    assert len(basis) == TABLE_1[row] + extra
+    holohedry = {"tetragonal": "P 4/m m m", "hexagonal, trigonal P": "P 6/m m m"}.get(row)
+    if holohedry is None:
+        return
+    rots = np.rint(rotation_matrices(get_spacegroup(holohedry))).astype(np.int64)
+    hkl = np.random.default_rng(1).integers(-6, 7, size=(60, 3))
+    mean = np.mean([monomial_matrix(hkl @ r) for r in rots], axis=0) @ basis.T
+    assert np.linalg.matrix_rank(mean) == TABLE_1[row]
 
 
 def test_component_names_track_exponents():

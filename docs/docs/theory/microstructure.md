@@ -342,9 +342,17 @@ monomial coefficients. The allowed $S_{HKL}$ span $\bigcap_R \ker(A(R) - I)$,
 computed as an exact rational nullspace. It is the rank-4 twin of the rank-2
 construction used for ADPs {cite}`peterse1966`, and shares the same kernel.
 Degree 4 is inversion-even, so no Laue classification is needed.
-The derived dimensions reproduce Stephens' Table 1: $m\bar 3m$ 2, $6/mmm$
+The derived dimensions are $m\bar 3m$ 2, $6/mmm$
 and $6/m$ 3, $\bar 3m1$ and $\bar 31m$ 4, $\bar 3$ 5, $4/mmm$ 4, $4/m$ 5,
 $mmm$ 6, $2/m$ 9, $\bar 1$ 15.
+
+Stephens' Table 1 has fewer terms in some classes. He gives one width to
+reflections that the symmetry of the lattice makes coincide in a powder pattern,
+which is stricter than the Laue group. His tetragonal row has 4 terms, against 5 here for $4/m$. His row for
+hexagonal and primitive trigonal lattices has 3, against 5 here for $\bar 3$ and
+4 for $\bar 3m1$ and $\bar 31m$. The other classes agree. He warns that a Le Bail
+fit is unstable when it refines the extra terms, because they separate only the
+widths of reflections at the same position.
 
 The coefficients refine as absolute degrees of freedom on that basis, and a set
 outside the allowed subspace raises rather than being symmetrised. A Stephens
