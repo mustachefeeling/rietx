@@ -199,7 +199,8 @@ class BackgroundCorrection(BlankCorrection):
 
 class PulseCorrection(_Correction):
     """The flight time less 1/β(d) − 1/α(d), by which the mean of a peak lags the time its
-    d-spacing gives (Von Dreele, Jorgensen & Windsor, J. Appl. Cryst. 15, 581-589, 1982).
+    d-spacing gives: the mean of the pulse of Von Dreele, Jorgensen & Windsor (J. Appl.
+    Cryst. 15, 581-589, 1982), exponentials that rise with α and decay with β.
 
     α and β are the bank's ``source.profile_tof``.  Right only where they and the
     bank's DIFC came out of one refinement, with this pulse shape.  No file says

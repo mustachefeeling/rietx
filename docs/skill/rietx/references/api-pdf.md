@@ -49,7 +49,7 @@ this; everything in `rx.` is `import rietx as rx`.*
   Fields: `radius_mm: ReductionNumber | None = None`, `height_mm: ReductionNumber = ReductionNumber(…)`, `composition: dict[str, float] = {'V': 1.0}`, `density: ReductionNumber = ReductionNumber(…)`, `packing: ReductionNumber = ReductionNumber(…)`, `absorption: VanadiumAbsorption = VanadiumAbsorption(…)`, `multiple_scattering: VanadiumMultiple = VanadiumMultiple(…)`, `knots: int = 24`, `clip: float = 4.0`
 - `rx.BackgroundCorrection` — `scale` times the run with nothing in the beam, taken off every other run.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `scale: ReductionNumber = ReductionNumber(…)`
-- `rx.PulseCorrection` — The flight time less 1/β(d) − 1/α(d), by which the mean of a peak lags the time its d-spacing gives (Von Dreele, Jorgensen & Windsor, J.
+- `rx.PulseCorrection` — The flight time less 1/β(d) − 1/α(d), by which the mean of a peak lags the time its d-spacing gives: the mean of the pulse of Von Dreele, Jorgensen & Windsor (J.
   Fields: `on: bool`, `size: float | None = None`, `effect: float | None = None`
 - `rx.BankReduction` — How one detector bank enters the merged S(Q).
   Fields: `on: bool = True`, `qmin: ReductionNumber | None = None`, `qmax: ReductionNumber | None = None`, `weight: ReductionNumber = ReductionNumber(…)`

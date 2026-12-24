@@ -53,8 +53,8 @@ from .profiles.tof import tof_alpha, tof_beta
 
 #: Avogadro's number in atoms per mol, times 1e-24 cm³ per Å³.
 _ATOMS = 0.602214076
-#: µs/Å per metre of flight path at sin θ = 1: 2·m_n/h (Larson & Von Dreele, 2004,
-#: GSAS Technical Manual p. 141).
+#: µs/Å per metre of flight path at sin θ = 1: 2·m_n/h from the CODATA constants.  The
+#: form is Larson & Von Dreele's (2004, GSAS Technical Manual p. 141), who print 505.632.
 DIFC_PER_METRE = 505.5568
 #: Points of the merged S(Q) to a bin, at qmax and where the bins are narrowest there.
 POINTS_PER_BIN = 2

@@ -7189,9 +7189,9 @@ ROWS: tuple[Row, ...] = (
         evidence=("Avogadro's number per mol times 1e-24 cm^3 per A^3, exact in the SI since 2019; "
                   "turns g/cm^3 into atoms per A^3")),
     Row("rietx.model.pdf_tof.DIFC_PER_METRE", "constant", tier=1, value=505.5568,
-        evidence=("2 m_n/h in us/A per metre of flight path at sin(theta) = 1 (Larson & Von Dreele "
-                  "2004 GSAS manual p. 141). Feeds BankOutcome.difc_ratio alone, which moves no "
-                  "S(Q)")),
+        evidence=("2 m_n/h in us/A per metre of flight path at sin(theta) = 1, from the CODATA constants "
+                  "(Larson & Von Dreele 2004 GSAS manual p. 141 has the form, with 505.632). Feeds "
+                  "BankOutcome.difc_ratio alone, which moves no S(Q)")),
     Row("rietx.model.pdf_tof.POINTS_PER_BIN", "constant", tier=3, value=2,
         evidence=("points of the merged S(Q) to the narrowest bin at qmax, where the caller gives no "
                   "tof.q_step. On made counts of one crystal (tests/tof_counts.py), refined, 4 to a "

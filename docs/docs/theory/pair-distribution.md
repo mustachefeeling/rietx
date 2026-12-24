@@ -235,7 +235,8 @@ M(\lambda) = \bar A\,\frac{\delta}{1 - \delta}, \qquad \delta = \frac{n\sigma_s}
 {source}`rietx.model.pdf_tof.rod_collision`
 
 The edges of a bin go to $Q = 2\pi/d$ through the bank's calibration.
-A pulse that rises with $\alpha$ and decays with $\beta$ puts the mean of a peak later than the time $t(d)$ of its $d$-spacing {cite}`vondreele1982`:
+The pulse is two exponentials, rising with $\alpha$ and decaying with $\beta$ {cite}`vondreele1982`.
+Its mean lies off the time $t(d)$ of the peak's $d$-spacing by
 
 ```{math}
 :label: pdf-tof-lag
