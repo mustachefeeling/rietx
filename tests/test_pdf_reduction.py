@@ -252,27 +252,38 @@ def test_a_fit_needs_the_s_of_q_the_polynomial_was_taken_off():
 
 
 def coverage(seeds, use_blank_esd=True):
-    """How often the planted cell and Biso lie within one reported esd."""
-    clean, inside = _counts(level=400.0), []
+    """How often the planted cell edges and Biso lie within one reported esd, over all four.
+
+    The blank is counted so briefly that, scaled up tenfold, it is as noisy as the sample."""
+    sample, blank = _counts(level=400.0)
+    clean, inside, crystal = (sample, blank / 20), [], _crystal()
+    planted = {"phases.0.cell.a": crystal.cell.a.value, "phases.0.cell.c": crystal.cell.c.value,
+               "phases.0.atoms.0.biso": crystal.atoms[0].biso.value,
+               "phases.0.atoms.1.biso": crystal.atoms[1].biso.value}
     for seed in seeds:
         rng = np.random.default_rng(seed)
-        sample, blank = (y + rng.normal(size=len(y)) * np.sqrt(y) for y in clean)
-        esds = [np.sqrt(clean[0]), np.sqrt(clean[1]) * (1 if use_blank_esd else 1e-6)]
+        esds = [np.sqrt(y) for y in clean]
+        drawn = [y + rng.normal(size=len(y)) * e for y, e in zip(clean, esds, strict=True)]
+        if not use_blank_esd:
+            esds[1] = esds[1] * 1e-6
         given = [PatternData(two_theta=ANGLE.tolist(), intensity=y.tolist(), sigma=e.tolist())
-                 for y, e in zip((sample, blank), esds, strict=True)]
-        sq = rx.reduce_total_scattering(given[0], _reduction(), blanks={"can": given[1]})
+                 for y, e in zip(drawn, esds, strict=True)]
+        sq = rx.reduce_total_scattering(
+            given[0], _reduction(blanks={"can": BlankCorrection(scale=10)}),
+            blanks={"can": given[1]})
         result = _refine("xray", sq, moved=False)
         assert result.statistics.esd_basis == "covariance"
-        for path, true in (("phases.0.cell.a", 3.25), ("phases.0.atoms.0.biso", .5)):
+        for path, true in planted.items():
             row = next(p for p in result.parameters if p.path == path)
             esd = row.stderr / np.sqrt(result.statistics.chi2_red)  # of the counts alone
             inside.append(abs(row.value - true) < esd)
-    return float(np.mean(inside))
+    return np.mean(inside)
 
 
 @pytest.mark.slow
 def test_the_esds_cover_the_scatter_of_answers_from_counts():
-    assert abs(coverage(range(200)) - 0.68) < 0.05
+    assert coverage(range(200)) == pytest.approx(0.68, abs=0.05)
+    assert coverage(range(60), use_blank_esd=False) < 0.6
 
 
 # -- the record ----------------------------------------------------------------

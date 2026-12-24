@@ -81,7 +81,7 @@ The X-ray form factors carry no resonant terms, so near an absorption edge of th
 `PolynomialCorrection.r_poly` says how fast the polynomial may vary: it takes off what a distance under `r_poly` would show in F(Q).
 
 - For a fit with `refine_pdf`, put it a little under the shortest bond. The model goes through the same polynomial, so nothing of the crystal is lost.
-- For a G(r) that another program will fit, about 0.9 Å is a compromise. That program does not know what the polynomial took from the crystal, so more is lost the larger `r_poly` is, and more background is left the smaller it is. [The theory page](../theory/pair-distribution.md#from-counts-to-s-q) has a table.
+- For a G(r) that another program will fit, about 0.9 Å is a compromise, and the value of the example in {cite}`juhas2013`. That program does not know what the polynomial took from the crystal, so more is lost the larger `r_poly` is, and more background is left the smaller it is. [The theory page](../theory/pair-distribution.md#from-counts-to-s-q) has a table.
 
 How large the polynomial is says nothing about whether the inputs are right.
 A blank left out can make it smaller.
