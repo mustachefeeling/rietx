@@ -137,6 +137,7 @@ import numpy as np
 
 from ...schemas.common import Diagnostic
 from ...schemas.pattern import AxisKind, IntensityBasis, PatternData
+from ...schemas.pdf import TOFCounts
 from .base import (
     PatternFormat,
     ascending,
@@ -762,7 +763,72 @@ TIME_MAP_FIELD_CHARS = 8
 
 def _time_map_axis(lines: list[str], bank_line: str, n: int,
                    p: Path) -> np.ndarray:
-    """A ``TIME_MAP`` bank's flight times in µs, from its tabulated step table.
+    """The bin centres in µs of a ``TIME_MAP`` bank (:func:`_time_map_steps`)."""
+    start, step, clock_ns = _time_map_steps(lines, bank_line, n, p)
+    return (start + 0.5 * step) * clock_ns / 1000.0
+
+
+def read_tof_counts(path: str | Path, *, exposure: float,
+                    intensity_basis: IntensityBasis | None = None) -> dict[int, TOFCounts]:
+    """Every bank of a GSAS time-of-flight file, with the bin edges it states.
+
+    Returns ``{bank number: TOFCounts}`` for :func:`rietx.reduce_total_scattering`.
+    Only a ``TIME_MAP`` bank states its edges, in a table of steps (Larson & Von
+    Dreele, 2004, GSAS Technical Manual p. 219); a file with any other bank is
+    refused, since an edge guessed from bin centres is wrong wherever the step
+    changes.
+
+    ``exposure`` is what this run's counts are divided by before two runs are
+    compared: its proton charge or monitor sum, in the unit used for every other
+    run.  Give 1 where the program that wrote the file has already divided.
+    ``intensity_basis`` is for a file that does not say whether it holds counts
+    or counts per µs; one that does say is not overruled.
+    """
+    p = Path(path)
+    lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+    records, _ = _bank_records(lines)
+    if not records:
+        raise ValueError(f"{p.name}: no BANK record, so this is not a GSAS histogram")
+    out: dict[int, TOFCounts] = {}
+    for which, (_, bank_line, stated) in enumerate(records):
+        number, n = int(stated.group(1)), int(stated.group(2))
+        bintype = stated.group(4).upper()
+        if bintype != "TIME_MAP":
+            raise ValueError(
+                f"{p.name}: bank {number} is a {bintype} bank, which states no bin edges, and a "
+                "reduction divides each count by its bin's width. Only a TIME_MAP bank tabulates "
+                "them. If you know the edges, build a TOFCounts from them")
+        if number in out:
+            raise ValueError(f"{p.name}: bank {number} is in the file twice")
+        read = _read_bank(p, lines, records, which, None)
+        basis = read.intensity_basis or intensity_basis
+        if basis is None or intensity_basis not in (None, basis):
+            raise ValueError(
+                f"{p.name}: bank {number} " + (
+                    "does not say whether it holds counts or counts per µs. Say which with "
+                    "intensity_basis='counts' or 'density'" if basis is None else
+                    f"holds {basis} by its own record, not {intensity_basis}"))
+        start, step, clock_ns = _time_map_steps(lines, bank_line, n, p)
+        left, right = start * clock_ns / 1000.0, (start + step) * clock_ns / 1000.0
+        centres = read.tof_us()
+        if len(centres) != n or (np.abs(centres - 0.5 * (left + right)) > right - left).any():
+            raise ValueError(f"{p.name}: bank {number} has {len(centres)} usable channels and its "
+                             f"TIME_MAP places {n}, or places them elsewhere, so its counts "
+                             "cannot be given their bins")
+        if not np.allclose(left[1:], right[:-1], rtol=1e-12, atol=0.0):
+            raise ValueError(f"{p.name}: bank {number}'s TIME_MAP leaves a gap or an overlap "
+                             "between two channels, so its edges are not one list")
+        out[number] = TOFCounts(
+            edges=[*left.tolist(), float(right[-1])], intensity=read.intensity,
+            sigma=read.sig().tolist(), exposure=exposure,
+            intensity_basis=basis, metadata={"source_file": p.name})
+    return out
+
+
+def _time_map_steps(lines: list[str], bank_line: str, n: int,
+                    p: Path) -> tuple[np.ndarray, np.ndarray, float]:
+    """``(start, step, clock width in ns)`` of a ``TIME_MAP`` bank's channels, the
+    first two in clock ticks, from its tabulated step table.
 
     The table is a list of **triples** — (first channel, flight time, step),
     all in clock ticks — followed by one terminating flight time, and it says
@@ -777,7 +843,7 @@ def _time_map_axis(lines: list[str], bank_line: str, n: int,
     rather than assumed: it is the one internal check the format offers, and a
     map read one field out of step would still produce a plausible axis.
 
-    The value returned is the **bin centre**, ``start + step/2``, because that
+    :func:`_time_map_axis` takes the **bin centre**, ``start + step/2``, because that
     is where the counts in a channel are attributed and it is what the
     ``RALF``/``SLOG`` FXYE columns hold (measured: an ISIS GEM bank's first
     channel spans 1104.000-1108.416 µs and its FXYE x is 1106.1995).
@@ -850,7 +916,7 @@ def _time_map_axis(lines: list[str], bank_line: str, n: int,
             f"puts channel {n} at {extrapolated}. The map and the bank's "
             f"channel count disagree, so the flight time of every channel "
             f"after the last triple would be a guess.")
-    return (start + 0.5 * step) * clock_ns / 1000.0
+    return start, step, clock_ns
 
 
 def _map_number(bank_line: str, p: Path) -> int:

@@ -33,6 +33,7 @@ from .io.exporters import (
     write_refinement_cif,
     write_reflection_table,
 )
+from .io.formats.gsas import read_tof_counts
 from .io.instrument_profile import (
     load_instrument_profile,
     read_gsas2_instprm,
@@ -245,6 +246,7 @@ __all__ = [
     "read_gsas_tof_iparm",
     "read_pattern",
     "read_pdf",
+    "read_tof_counts",
     "reduce_total_scattering",
     "transform_sq",
     "compare_transform",

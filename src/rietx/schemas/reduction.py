@@ -163,6 +163,120 @@ class PolynomialCorrection(_Correction):
     r_poly: ReductionNumber | None = None
 
 
+class BackgroundCorrection(BlankCorrection):
+    """``scale`` times the run with nothing in the beam, taken off every other run.
+
+    It comes off the sample, each blank and the vanadium alike, so a blank's own
+    ``scale`` stands for that blank alone.  Runs are compared per unit of
+    exposure, which makes 1 the scale to start from.
+    """
+
+    _declared_optional: ClassVar[dict] = {"scale": _number(1.0, min=0.0)}
+
+    scale: ReductionNumber = Field(
+        default_factory=lambda: ReductionNumber(value=1.0, min=0.0, origin="default"))
+
+
+class PulseCorrection(_Correction):
+    """The flight time less 1/β(d) − 1/α(d), by which the mean of a peak lags the time its
+    d-spacing gives (Von Dreele, Jorgensen & Windsor, J. Appl. Cryst. 15, 581-589, 1982).
+
+    α and β are the bank's ``source.profile_tof``.  Right only where they and the
+    bank's DIFC came out of one refinement, with this pulse shape.  No file says
+    that, so ``on`` is the caller's to state.
+    """
+
+
+class VanadiumAbsorption(_Correction):
+    """What the vanadium rod keeps from the detector: the mean of exp(−μL) over the rod, L
+    the path in and out (Paalman & Pings, J. Appl. Phys. 33, 2635-2639, 1962)."""
+
+
+class VanadiumMultiple(_Correction):
+    """Neutrons the vanadium scattered more than once, in the approximation of Blech &
+    Averbach (Phys. Rev. 137, A1113-A1116, 1965): each scattering isotropic and
+    elastic, so the orders form a geometric series.
+
+    ``strength`` multiplies the calculated intensity; 1 is as calculated.
+    """
+
+    _declared_optional: ClassVar[dict] = {"strength": _number(1.0, min=0.0)}
+
+    strength: ReductionNumber = Field(
+        default_factory=lambda: ReductionNumber(value=1.0, min=0.0, origin="default"))
+
+
+class VanadiumCorrection(_Part):
+    """The vanadium rod whose nearly flat scattering measures the beam and the detectors.
+
+    ``radius_mm`` has no default.  μ is worked out from ``composition``,
+    ``density`` (g/cm³) and ``packing``, the share of the rod's volume that is
+    metal.  The rod stands across the beam and is bathed in it over ``height_mm``.
+
+    The measured rod over its calculated scattering is the beam times the
+    detectors, and varies slowly with wavelength: a cubic spline in ln λ with
+    ``knots`` intervals is fitted to it, so neither its noise nor vanadium's own weak
+    Bragg peaks get into S(Q).  A bin further than ``clip`` robust standard
+    deviations from the curve is set aside and the fit repeated.
+    """
+
+    _declared_optional: ClassVar[dict] = {
+        "radius_mm": _number(min=0.0, unit="mm"),
+        "height_mm": _number(40.0, min=0.0, unit="mm"),
+        "density": _number(6.11, min=0.0, unit="g/cm^3"),
+        "packing": _number(1.0, min=0.0, max=1.0)}
+
+    radius_mm: ReductionNumber | None = None
+    height_mm: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
+        value=40.0, min=0.0, unit="mm", origin="default"))
+    composition: dict[str, float] = Field(default_factory=lambda: {"V": 1.0})
+    density: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
+        value=6.11, min=0.0, unit="g/cm^3", origin="default"))
+    packing: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
+        value=1.0, min=0.0, max=1.0, origin="default"))
+    absorption: VanadiumAbsorption = Field(default_factory=VanadiumAbsorption)
+    multiple_scattering: VanadiumMultiple = Field(default_factory=VanadiumMultiple)
+    knots: int = Field(default=24, ge=4)
+    clip: float = Field(default=4.0, gt=0)
+
+
+class BankReduction(_Part):
+    """How one detector bank enters the merged S(Q).
+
+    ``qmin`` and ``qmax`` (Å⁻¹) default to the ends of what the bank counted.
+    ``weight`` multiplies the weight the vanadium counts give it.  ``on=False``
+    leaves the bank out, and a bank with no calibration has to be left out.
+    """
+
+    _declared_optional: ClassVar[dict] = {
+        "qmin": _number(min=0.0, unit="A^-1"), "qmax": _number(min=0.0, unit="A^-1"),
+        "weight": _number(1.0, min=0.0)}
+
+    on: bool = True
+    qmin: ReductionNumber | None = None
+    qmax: ReductionNumber | None = None
+    weight: ReductionNumber = Field(
+        default_factory=lambda: ReductionNumber(value=1.0, min=0.0, origin="default"))
+
+
+class TOFReduction(_Part):
+    """What a reduction of time-of-flight neutron counts needs beyond a :class:`ReductionModel`.
+
+    ``vanadium``, ``background`` and ``pulse`` have to be given; the last two may
+    be ``on=False``.  ``banks`` names only the banks that differ from
+    :class:`BankReduction`'s defaults.  ``q_step`` (Å⁻¹) is the even step of the
+    merged S(Q); left out, it is half the narrowest bin any bank has at ``qmax``.
+    """
+
+    _declared_optional: ClassVar[dict] = {"q_step": _number(min=0.0, unit="A^-1")}
+
+    vanadium: VanadiumCorrection | None = None
+    background: BackgroundCorrection | None = None
+    pulse: PulseCorrection | None = None
+    banks: dict[int, BankReduction] = Field(default_factory=dict)
+    q_step: ReductionNumber | None = None
+
+
 class ReductionSource(_Closes):
     """One set of counts that went in: its file, and a fingerprint of its positions and counts."""
 
@@ -173,6 +287,63 @@ class ReductionSource(_Closes):
     has_esds: bool
     #: the wavelength the file itself states (Å), recorded and never used
     file_wavelength: str | None = None
+
+
+class BankOutcome(_Closes):
+    """What the reduction found in one bank.  Each number is for the caller to judge: none is
+    held to a limit."""
+
+    qmin: float
+    qmax: float
+    n_bins: int
+    #: the vanadium's μ·radius at the shortest and the longest wavelength used
+    mu_r: tuple[float, float]
+    #: multiple over single scattering of the rod, at the same two
+    multiple_ratio: tuple[float, float]
+    #: bins of the vanadium set aside as Bragg peaks or outliers
+    n_clipped: int
+    #: reduced χ² of the vanadium's smooth curve, over the bins kept
+    vanadium_chi2: float
+    #: the bank's DIFC over the one its flight paths and angle give; near 1 where
+    #: the calibration is this bank's.  ``None`` where the file states no paths
+    difc_ratio: float | None = None
+    #: whether the calibration holds a rise and a decay the pulse correction could use
+    pulse_known: bool
+    #: the largest shift taken off a flight time, µs
+    pulse_shift: float | None = None
+
+
+class BankOverlap(_Closes):
+    """Two banks where both count: the ratio of their levels, 1 where they agree.
+
+    ``chi2`` is that of their difference, bin by bin, after the ratio.  Two banks
+    differ in resolution, so Bragg peaks raise it even when nothing is wrong.
+    """
+
+    first: int
+    second: int
+    qmin: float
+    qmax: float
+    ratio: float
+    chi2: float
+
+
+class TOFOutcome(_Closes):
+    """What the reduction of time-of-flight counts worked out.
+
+    ``not_corrected`` names what it leaves in S(Q).  The polynomial takes off the
+    slow part of what adds to S(Q); what multiplies it, such as the sample's own
+    absorption, goes into the displacement parameters of a fit.
+    """
+
+    q_step: ReductionNumber
+    banks: dict[int, BankOutcome]
+    overlaps: list[BankOverlap] = Field(default_factory=list)
+    #: the exposure each run was divided by, by run and bank
+    exposures: dict[str, dict[int, float]]
+    vanadium: ReductionSource
+    background: ReductionSource | None = None
+    not_corrected: list[str]
 
 
 class ReductionOutcome(_Closes):
@@ -194,6 +365,8 @@ class ReductionOutcome(_Closes):
     bridged: list[tuple[float, float]] = Field(default_factory=list)
     sample: ReductionSource
     blanks: dict[str, ReductionSource] = Field(default_factory=dict)
+    #: for time-of-flight counts, what only they have
+    tof: TOFOutcome | None = None
 
 
 #: What this route cannot give, asked for by the names people would use.
@@ -213,6 +386,10 @@ class ReductionModel(_Part):
     refused in one message.  ``zero_shift`` (degrees) is taken off 2θ.
     ``excluded_regions`` are in the units of the counts' own axis, and add to
     those the patterns carry themselves.
+
+    ``tof`` is for time-of-flight neutron counts, and only for them.  Their
+    wavelength differs from bin to bin and comes from the calibration, so
+    ``wavelength`` stays out.
 
     The scale of the S(Q) is arbitrary: the polynomial route puts S(Q) near 1
     and does not know the sample's density, so a coordination number read off
@@ -238,6 +415,7 @@ class ReductionModel(_Part):
     excluded_regions: list[tuple[float, float]] = Field(default_factory=list)
     #: two or more missing points in a row are refused unless this is "bridge"
     gaps: GapRule = "refuse"
+    tof: TOFReduction | None = None
     outcome: ReductionOutcome | None = None
 
     @model_validator(mode="before")
@@ -259,24 +437,64 @@ class ReductionModel(_Part):
         if self.wavelength is not None and self.wavelength.value == 0:
             raise ValueError("wavelength=0: give it in Å")
         if self.composition is not None:
-            bad = {k: v for k, v in self.composition.items()
-                   if not (math.isfinite(v) and v > 0)}
-            if bad or not self.composition:
+            if _bad_composition(self.composition):
                 raise ValueError(f"composition={self.composition}: give each element of the "
                                  "sample an amount above 0, as {'Ce': 1, 'O': 2}")
         if self.radiation == "neutron" and self.polarization is not None and self.polarization.on:
             raise ValueError("radiation='neutron' with a polarization that is on: the correction "
                              "is for X-rays. Leave polarization out")
+        self._usable_tof()
         if self.outcome is not None:
             _close(self)
         else:       # a part of a record, reused here, is a copy that can be edited
-            for name in ("polarization", "polynomial"):
+            for name in ("polarization", "polynomial", "tof"):
                 self.__dict__[name] = _open(getattr(self, name))
             self.__dict__["blanks"] = {name: _open(blank) for name, blank in self.blanks.items()}
         return self
 
+    def _usable_tof(self) -> None:
+        """Refuse what time-of-flight counts cannot be reduced with, in one message."""
+        if self.tof is None:
+            return
+        wrong = []
+        if self.radiation != "neutron":
+            wrong.append("radiation='xray': counts against flight time are neutrons'")
+        if self.wavelength is not None:
+            wrong.append("a wavelength: each flight time has its own, from the calibration")
+        if self.polarization is not None:
+            wrong.append("a polarization: that is for X-rays")
+        if self.zero_shift.value != 0:
+            wrong.append("a zero_shift: it is in degrees of 2θ, and a bank's offset is its "
+                         "calibration's tzero")
+        if self.excluded_regions:
+            wrong.append("excluded_regions: a flight time is another Q in each bank. Set "
+                         "tof.banks.<n>.qmin and .qmax")
+        vanadium = self.tof.vanadium
+        if vanadium is not None:
+            for name in ("radius_mm", "height_mm", "density", "packing"):
+                number = getattr(vanadium, name)
+                if number is not None and not number.value > 0:
+                    wrong.append(f"tof.vanadium.{name}={number.value:g}: it is above 0")
+            if vanadium.packing.value > 1:
+                wrong.append(f"tof.vanadium.packing={vanadium.packing.value:g}: it is a share, up to 1")
+            if _bad_composition(vanadium.composition):
+                wrong.append(f"tof.vanadium.composition={vanadium.composition}: give each element "
+                             "an amount above 0, as {'V': 1}")
+        if self.tof.q_step is not None and not self.tof.q_step.value > 0:
+            wrong.append(f"tof.q_step={self.tof.q_step.value:g}: it is above 0, in Å⁻¹")
+        for number, bank in self.tof.banks.items():
+            if not bank.weight.value > 0:
+                wrong.append(f"tof.banks.{number}.weight={bank.weight.value:g}: it is above 0; "
+                             "on=False leaves a bank out")
+        if wrong:
+            raise ValueError("a model with tof does not take: " + "; ".join(wrong))
 
-def _open(part: _Correction | None) -> _Correction | None:
+
+def _bad_composition(composition: dict[str, float]) -> bool:
+    return not composition or any(not (math.isfinite(v) and v > 0) for v in composition.values())
+
+
+def _open(part: _Part | None) -> _Part | None:
     return type(part).model_validate(part.model_dump()) if part is not None and part._made else part
 
 
@@ -286,6 +504,7 @@ def _close(part: Base) -> None:
         part._made = True
     for name in type(part).model_fields:
         held = getattr(part, name)
-        for one in held.values() if isinstance(held, dict) else (held,):
+        for one in (held.values() if isinstance(held, dict) else
+                    held if isinstance(held, list) else (held,)):
             if isinstance(one, Base):
                 _close(one)

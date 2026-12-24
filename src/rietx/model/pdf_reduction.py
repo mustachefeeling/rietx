@@ -32,6 +32,7 @@ out from M.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -39,8 +40,9 @@ import numpy as np
 
 from .._nearmiss import did_you_mean
 from ..schemas.common import Diagnostic
+from ..schemas.instrument import Instrument
 from ..schemas.pattern import PatternData
-from ..schemas.pdf import QCounts, ReductionRecord, SQData
+from ..schemas.pdf import QCounts, ReductionRecord, SQData, TOFCounts
 from ..schemas.project import check_interval
 from ..schemas.reduction import (
     ReductionModel,
@@ -98,8 +100,13 @@ def polynomial_step(sq: SQData) -> PolynomialStep | None:
     return PolynomialStep(q, made.qmin.value, made.qmax.value, made.outcome.terms.value)
 
 
-def reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel, *,
-                            blanks: Mapping[str, PatternData | QCounts] | None = None,
+def reduce_total_scattering(sample: PatternData | QCounts | Mapping[int, TOFCounts],
+                            model: ReductionModel, *,
+                            blanks: Mapping[str, PatternData | QCounts
+                                            | Mapping[int, TOFCounts]] | None = None,
+                            vanadium: Mapping[int, TOFCounts] | None = None,
+                            background: Mapping[int, TOFCounts] | None = None,
+                            calibration: Mapping[int, Instrument] | None = None,
                             changes: Mapping[str, Any] | None = None) -> SQData:
     """S(Q) from counts, by the polynomial route of the module docstring.
 
@@ -109,6 +116,14 @@ def reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel
     ``model`` is a :class:`~rietx.schemas.reduction.ReductionModel` and is not
     altered; the filled copy, with what every number was and where it came from,
     is ``SQData.record.reduction``.
+
+    **Time-of-flight neutron counts** are a dict of bank number to
+    :class:`~rietx.schemas.pdf.TOFCounts`, as :func:`rietx.read_tof_counts`
+    returns, for the sample and every other run alike.  They need ``model.tof``,
+    the ``vanadium`` run, the run with nothing in the beam as ``background``, and
+    ``calibration``, the :class:`~rietx.schemas.instrument.Instrument` of each bank
+    (:mod:`rietx.model.pdf_tof`).  The banks come back merged, and each alone in
+    ``SQData.banks``.
 
     ``changes`` maps a path in the model to a new value, as
     ``{"blanks.capillary.scale": 0.12}``.  With the record of an earlier S(Q) as
@@ -124,31 +139,23 @@ def reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel
         raise TypeError(f"reduce_total_scattering takes a ReductionModel, not "
                         f"{type(model).__name__}")
     model = _changed(model, changes)
-    counts = _Counts(sample, model, dict(blanks or {}))
+    white = isinstance(sample, Mapping)
+    if not white and (model.tof is not None or any(
+            run is not None for run in (vanadium, background, calibration))):
+        raise ValueError("vanadium=, background=, calibration= and a model with tof are for "
+                         "time-of-flight counts, and this sample is a "
+                         f"{type(sample).__name__}. For those, sample is a dict of bank number to "
+                         "TOFCounts, as read_tof_counts returns")
+    _refuse_unmatched(model, dict(blanks or {}))
+    if white:
+        from .pdf_tof import TOFRuns
+        counts = TOFRuns(sample, model, dict(blanks or {}), vanadium, background, calibration)
+    else:
+        counts = _Counts(sample, model, dict(blanks or {}))
     made = counts.reduce(model)
-    filled = {"outcome": counts.outcome(model, made)}
-
-    def without(**off) -> float:
-        other = counts.reduce(model.model_copy(update=off))["s"]
-        return _rms(made["s"] - other, counts.width)
-
-    def sized(part, term, **off):
-        return part.model_copy(update={"size": _rms(term, counts.width) if part.on else None,
-                                       "effect": without(**off) if part.on else None})
-
-    def off(part):
-        return part.model_copy(update={"on": False})
-
-    filled["blanks"] = {
-        name: sized(blank, made["level"] * made["blanks"].get(name, 0.0),
-                    blanks={**model.blanks, name: off(blank)})
-        for name, blank in model.blanks.items()}
-    if model.polarization is not None:
-        filled["polarization"] = sized(model.polarization, made["level"] * made["polarization"],
-                                       polarization=off(model.polarization))
-    filled["polynomial"] = sized(model.polynomial, made["polynomial"],
-                                 polynomial=off(model.polynomial))
-    model = ReductionModel.model_validate(model.model_copy(update=filled).model_dump())
+    filled = counts.sizes(model, made)
+    filled = filled.model_copy(update={"outcome": counts.outcome(model, made)})
+    model = ReductionModel.model_validate(filled.model_dump())
     sigma, found = counts.sigma(made)
     found = [note for data in (sample, *(blanks or {}).values())
              for note in getattr(data, "diagnostics", [])] + found
@@ -159,8 +166,19 @@ def reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel
         sigma_source=None if sigma is None else "propagated", scale_is="arbitrary",
         reduction=model)
     return SQData(q=counts.q.tolist(), values=made["s"].tolist(), sigma=sigma,
-                  convention="S_fz", record=record, metadata=dict(sample.metadata),
-                  diagnostics=found)
+                  convention="S_fz", record=record,
+                  metadata=dict((sample[min(sample)] if white else sample).metadata),
+                  diagnostics=found, banks=counts.curves(made) if white else None)
+
+
+def _refuse_unmatched(model: ReductionModel, given: dict) -> None:
+    if set(given) != set(model.blanks):
+        extra, short = sorted(set(given) - set(model.blanks)), sorted(set(model.blanks) - set(given))
+        said = [f"blanks= has {', '.join(extra)} and the model gives no scale for "
+                f"{'it' if len(extra) == 1 else 'them'}"] if extra else []
+        said += [f"the model has {', '.join(short)} and blanks= has no counts for "
+                 f"{'it' if len(short) == 1 else 'them'}"] if short else []
+        raise ValueError("; ".join(said) + ". Give each blank both, under one name")
 
 
 def _rms(values: np.ndarray, width: np.ndarray) -> float:
@@ -176,31 +194,55 @@ def _changed(model: ReductionModel, changes: Mapping[str, Any] | None) -> Reduct
     for part in (*data["blanks"].values(), data["polynomial"], data["polarization"]):
         if part is not None:
             part.update(size=None, effect=None)
+    if (tof := data["tof"]) is not None:
+        rod = tof["vanadium"] or {}
+        for part in (tof["background"], tof["pulse"], rod.get("absorption"),
+                     rod.get("multiple_scattering")):
+            if part is not None:
+                part.update(size=None, effect=None)
     for path, value in (changes or {}).items():
         if twice := [other for other in changes if other.startswith(path + ".")]:
             raise ValueError(f"changes= sets {path!r} and, inside it, {', '.join(twice)}: give one "
                              "or the other")
         at, name = data, path
-        if path.startswith("blanks."):
+        if path not in _paths(model) and not _BANK_PATH.fullmatch(path):
+            raise ValueError(_no_path(path, model))
+        if path.startswith("tof."):
+            *parts, name = path.split(".")
+            for part in parts:       # a part the model does not have yet starts empty
+                key = int(part) if part.isdigit() else part
+                if at.get(key) is None:
+                    at[key] = {}
+                at = at[key]
+        elif path.startswith("blanks."):
             blank, _, name = path[len("blanks."):].rpartition(".")
-            if blank not in data["blanks"]:
-                raise ValueError(_no_path(path, model))
             at = data["blanks"][blank]
         elif "." in path:
             part, _, name = path.partition(".")
-            if part not in ("polarization", "polynomial"):
-                raise ValueError(_no_path(path, model))
             if data[part] is None:       # a part the model does not have yet
                 data[part] = {}
             at = data[part]
-        if path not in _paths(model):
-            raise ValueError(_no_path(path, model))
         at[name] = value
     return ReductionModel.model_validate(data)
 
 
+#: A bank's own numbers, for a bank the model does not name yet as well.
+_BANK_PATH = re.compile(r"tof\.banks\.\d+\.(on|qmin|qmax|weight)")
+
+
 def _paths(model: ReductionModel) -> list[str]:
-    from ..schemas.reduction import BlankCorrection, PolarizationCorrection, PolynomialCorrection
+    from ..schemas.reduction import (
+        BackgroundCorrection,
+        BankReduction,
+        BlankCorrection,
+        PolarizationCorrection,
+        PolynomialCorrection,
+        PulseCorrection,
+        TOFReduction,
+        VanadiumAbsorption,
+        VanadiumCorrection,
+        VanadiumMultiple,
+    )
 
     def of(prefix, kind):
         return [f"{prefix}.{name}" for name in kind.model_fields if name not in ("size", "effect")]
@@ -209,6 +251,13 @@ def _paths(model: ReductionModel) -> list[str]:
     out += of("polarization", PolarizationCorrection) + of("polynomial", PolynomialCorrection)
     for blank in model.blanks:
         out += of(f"blanks.{blank}", BlankCorrection)
+    for prefix, kind in {"tof": TOFReduction, "tof.vanadium": VanadiumCorrection,
+                         "tof.vanadium.absorption": VanadiumAbsorption,
+                         "tof.vanadium.multiple_scattering": VanadiumMultiple,
+                         "tof.background": BackgroundCorrection, "tof.pulse": PulseCorrection,
+                         **{f"tof.banks.{n}": BankReduction
+                            for n in (model.tof.banks if model.tof else ())}}.items():
+        out += of(prefix, kind)
     return out
 
 
@@ -263,8 +312,9 @@ def _columns(data, name: str):
     elif isinstance(data, PatternData):
         if data.axis == "tof":
             raise ValueError(f"{name} is a time-of-flight pattern. Every point of one mixes "
-                             "wavelengths, which this route has no correction for: it takes "
-                             "constant-wavelength counts, against 2θ or Q")
+                             "wavelengths, and a pattern does not keep the edges of its bins. "
+                             "Read the file with read_tof_counts and give the vanadium run and the "
+                             "calibration")
         axis, x, y, regions = "2θ", data.two_theta, data.intensity, data.excluded_regions
     else:
         raise TypeError(f"{name} is a {type(data).__name__}; reduce_total_scattering takes the "
@@ -308,6 +358,32 @@ def _missing(x: np.ndarray, kept: np.ndarray) -> np.ndarray:
     return out
 
 
+def level_and_polynomial(q, width, y, t, model: ReductionModel, blanks: list[str]) -> dict:
+    """k, P(Q) and S(Q) of the module docstring, from y and t on the points ``q``."""
+    w = width
+    above, below = (w * y) @ t, (w * y) @ y
+    if not above > 0:
+        raise ValueError("nothing is left of the sample's counts after the blanks: their "
+                         f"weighted mean is {above / (w @ t):.3g}. The scale of "
+                         f"{', '.join(blanks) or 'the sample'} is too large, or the counts are "
+                         "not this composition's")
+    level = float(above / below)
+    f, terms, coefficients = q * (level * y - t), 0.0, np.zeros(0)
+    taken = np.zeros_like(f)
+    if model.polynomial.on:
+        terms = model.polynomial.r_poly.value * (model.qmax.value - model.qmin.value) / np.pi
+        if not 1 <= terms < len(f):
+            raise ValueError(
+                f"polynomial.r_poly={model.polynomial.r_poly.value:g} Å over qmin="
+                f"{model.qmin.value:g} to qmax={model.qmax.value:g} Å⁻¹ makes {terms:.2g} terms "
+                f"for {len(f)} points; it has to be 1 or more and fewer than the points. Raise "
+                "or lower r_poly, or set polynomial.on False")
+        taken, coefficients = PolynomialStep(
+            q, model.qmin.value, model.qmax.value, terms).polynomial(f)
+    return {"s": 1 + (f - taken) / q, "level": level, "terms": terms,
+            "coefficients": coefficients, "polynomial": taken / q}
+
+
 class _Counts:
     """The points of one set of counts that a reduction uses, sample and blanks alike."""
 
@@ -317,13 +393,7 @@ class _Counts:
         if self.axis == "Q" and model.zero_shift.value != 0:
             raise ValueError(f"zero_shift={model.zero_shift.value:g} is in degrees of 2θ, and "
                              "these counts are against Q")
-        if set(given) != set(model.blanks):
-            extra, short = sorted(set(given) - set(model.blanks)), sorted(set(model.blanks) - set(given))
-            said = [f"blanks= has {', '.join(extra)} and the model gives no scale for "
-                    f"{'it' if len(extra) == 1 else 'them'}"] if extra else []
-            said += [f"the model has {', '.join(short)} and blanks= has no counts for "
-                     f"{'it' if len(short) == 1 else 'them'}"] if short else []
-            raise ValueError("; ".join(said) + ". Give each blank both, under one name")
+        _refuse_unmatched(model, given)
         q, lam = x, None if model.wavelength is None else model.wavelength.value
         if self.axis == "2θ":
             q = 4 * np.pi / lam * np.sin(np.radians(x - model.zero_shift.value) / 2)
@@ -421,6 +491,31 @@ class _Counts:
                 "one grid")
         return yb[near], None if sb is None else sb[near], good[near], dark[near]
 
+    def sizes(self, model: ReductionModel, made: dict) -> ReductionModel:
+        """``model`` with the size and the effect of each part that is on filled in."""
+        def without(**off) -> float:
+            other = self.reduce(model.model_copy(update=off))["s"]
+            return _rms(made["s"] - other, self.width)
+
+        def sized(part, term, **off):
+            return part.model_copy(update={"size": _rms(term, self.width) if part.on else None,
+                                           "effect": without(**off) if part.on else None})
+
+        def off(part):
+            return part.model_copy(update={"on": False})
+
+        filled = {"blanks": {
+            name: sized(blank, made["level"] * made["blanks"].get(name, 0.0),
+                        blanks={**model.blanks, name: off(blank)})
+            for name, blank in model.blanks.items()}}
+        if model.polarization is not None:
+            filled["polarization"] = sized(
+                model.polarization, made["level"] * made["polarization"],
+                polarization=off(model.polarization))
+        filled["polynomial"] = sized(model.polynomial, made["polynomial"],
+                                     polynomial=off(model.polynomial))
+        return model.model_copy(update=filled)
+
     # -- one pass ------------------------------------------------------
     def reduce(self, model: ReductionModel) -> dict:
         """S(Q) and the terms that made it, for one set of numbers."""
@@ -435,28 +530,8 @@ class _Counts:
                 raise ValueError(f"polarization.fraction={pol.fraction.value:g} leaves no counts "
                                  "at 2θ = 90°, which is inside the range")
         norm = factor * self.mean**2
-        y, w, t = net / norm, self.width, self.ratio
-        above, below = (w * y) @ t, (w * y) @ y
-        if not above > 0:
-            raise ValueError("nothing is left of the sample's counts after the blanks: their "
-                             f"weighted mean is {above / (w @ t):.3g}. The scale of "
-                             f"{', '.join(gone) or 'the sample'} is too large, or the counts are "
-                             "not this composition's")
-        level = float(above / below)
-        f, terms, coefficients = self.q * (level * y - t), 0.0, np.zeros(0)
-        taken = np.zeros_like(f)
-        if model.polynomial.on:
-            terms = model.polynomial.r_poly.value * (model.qmax.value - model.qmin.value) / np.pi
-            if not 1 <= terms < len(f):
-                raise ValueError(
-                    f"polynomial.r_poly={model.polynomial.r_poly.value:g} Å over qmin="
-                    f"{model.qmin.value:g} to qmax={model.qmax.value:g} Å⁻¹ makes {terms:.2g} terms "
-                    f"for {len(f)} points; it has to be 1 or more and fewer than the points. Raise "
-                    "or lower r_poly, or set polynomial.on False")
-            taken, coefficients = PolynomialStep(
-                self.q, model.qmin.value, model.qmax.value, terms).polynomial(f)
-        return {"s": 1 + (f - taken) / self.q, "level": level, "terms": terms,
-                "coefficients": coefficients, "norm": norm, "polynomial": taken / self.q,
+        out = level_and_polynomial(self.q, self.width, net / norm, self.ratio, model, list(gone))
+        return out | {"norm": norm,
                 "polarization": net / self.mean**2 * (1 / factor - 1),
                 "blanks": {name: counts / norm for name, counts in gone.items()},
                 "variance": None if self.no_esds else self.var + sum(

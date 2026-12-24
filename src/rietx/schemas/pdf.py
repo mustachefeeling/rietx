@@ -27,6 +27,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .common import Base, Diagnostic, Parameter, _InheritsDeclaredDefaults
+from .pattern import IntensityBasis
 from .reduction import PDFRadiation, ReductionModel
 
 #: The total-scattering functions rietx reads (module docstring).
@@ -199,11 +200,74 @@ class QCounts(Base):
         return self
 
 
+class TOFCounts(Base):
+    """The counts of one time-of-flight bank in one run, bin by bin.
+
+    ``edges`` are the flight times in µs where the bins begin, and where the last
+    one ends, so there is one more of them than of ``intensity``.  Counts are
+    divided by the width of their bin, and a width taken from bin centres is wrong
+    wherever the step changes; :func:`rietx.read_tof_counts` reads the edges a file
+    states.  ``sigma`` is needed: for counts as recorded it is their square root.
+
+    ``intensity_basis`` says whether ``intensity`` is the ``"counts"`` in a bin or
+    their ``"density"`` per µs, as on :class:`~rietx.schemas.pattern.PatternData`.
+    ``exposure`` is what the run is divided by before it is compared with another:
+    its proton charge or monitor sum, in one unit for every run, or 1 where that
+    has been done.
+    """
+
+    edges: list[float]
+    intensity: list[float]
+    sigma: list[float]
+    exposure: float
+    intensity_basis: IntensityBasis
+    metadata: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _columns(self) -> TOFCounts:
+        n = len(self.intensity)
+        if len(self.edges) != n + 1 or len(self.sigma) != n or n < 2:
+            raise ValueError(f"{len(self.edges)} edges, {n} counts and {len(self.sigma)} esds: "
+                             "n bins have n counts, n esds and n + 1 edges, and need n of 2 or more")
+        edges = np.asarray(self.edges, dtype=np.float64)
+        if not (np.isfinite(edges).all() and edges[0] > 0 and (np.diff(edges) > 0).all()):
+            raise ValueError("edges are flight times in µs: finite, above 0 and increasing")
+        if not np.isfinite(np.asarray(self.intensity, dtype=np.float64)).all():
+            raise ValueError("a count that is not finite")
+        if not (np.isfinite(self.exposure) and self.exposure > 0):
+            raise ValueError(f"exposure={self.exposure}: give the run's charge or monitor sum, or "
+                             "1 where its counts are already divided by it")
+        return self
+
+
+class BankSQ(Base):
+    """What one bank alone says S(Q) is, over the part of the range it reaches.
+
+    On the merged S(Q)'s own scale and less the same polynomial, so the banks,
+    weighted as they were merged, average to the merged S(Q).
+    """
+
+    q: list[float]
+    values: list[float]
+    sigma: list[float]
+
+    @model_validator(mode="after")
+    def _columns(self) -> BankSQ:
+        _check_columns(self.q, self.values, self.sigma, axis="Q")
+        return self
+
+
 class SQData(Base):
     """A reduced structure function on a Q axis: S(Q), or F(Q) = Q[S(Q) − 1].
 
     ``values`` and ``sigma`` are what the file holds, in ``convention``;
     :meth:`f` and :meth:`s` give either function whichever was stored.
+
+    ``banks`` holds each detector bank's own curve where the S(Q) was merged from
+    several.  The esds of a merged S(Q) are for sums over Q, which is what G(r)
+    and a fit are: its points are finer than the counts' bins, so neighbours share
+    noise, and each ``sigma`` is set so that adding the points as if they were
+    independent gives the right total.  One point's own scatter is smaller.
     """
 
     q: list[float]
@@ -214,6 +278,8 @@ class SQData(Base):
     metadata: dict[str, str] = Field(default_factory=dict)
     #: what the reader found, kept for a caller who passed no list for it.
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+    #: by bank number, for an S(Q) merged from time-of-flight banks
+    banks: dict[int, BankSQ] | None = None
 
     @model_validator(mode="after")
     def _columns(self) -> SQData:
