@@ -242,6 +242,17 @@ def _reads_d(toks, names: dict, seen: frozenset = frozenset()) -> bool:
         for kind, val in toks)
 
 
+def _per_reflection(equations: dict) -> set:
+    """The names whose equation reaches ``D_spacing``, itself or through
+    another's.  Read from the words of each, so an equation :class:`_Eq` cannot
+    evaluate counts too."""
+    words = {n: set(re.findall(r"\b[A-Za-z_]\w*", e)) for n, e in equations.items()}
+    reached = {"D_spacing"}
+    while more := {n for n, w in words.items() if n not in reached and w & reached}:
+        reached |= more
+    return reached - {"D_spacing"}
+
+
 def _bends(law, seen: frozenset = frozenset()) -> bool:
     """Whether ``law`` is an equation that takes a function of ``D_spacing``
     no power of it makes (``Exp``, ``Ln``, a trigonometric one, ``Abs``) or
@@ -878,13 +889,27 @@ def _read_bank(k, constructs, span, bodies, file_reads,
     span_reads = _topas._symbol_reads(whole)
     reads = {**file_reads, **span_reads}
     names = {n: (r.value if r.value is not None else r.expr) for n, r in reads.items()}
-    # A declaration whose equation reaches `D_spacing` has no value until a
-    # reflection gives it one, so the reader's symbol table leaves it out; the
-    # equation itself is what a law here evaluates.
+    # The reader's symbol table leaves out a declaration whose equation it
+    # cannot evaluate; the equation itself is what a law here evaluates.
+    own = {}
     for m in re.finditer(r"\b(?:prm|local)\s*[!@]?\s*([A-Za-z_]\w*)\s*=([^;]*);",
                          whole):
-        if names.get(m[1]) is None:
-            names[m[1]] = m[2]
+        own.setdefault(m[1], m[2])
+    for n, eq in own.items():
+        if names.get(n) is None:
+            names[n] = eq
+    # One that reaches `D_spacing` has a value per reflection, so a number
+    # TOPAS printed after it (`;: 4.5`), or resolved through such a print, is
+    # that of one d and is dropped: from a law, a constant and a flag alike.
+    equations = {**{n: r.expr for n, r in reads.items() if r.expr}, **own}
+    varying = _per_reflection(equations)
+    names.update((n, equations[n]) for n in varying)
+
+    def unprinted(scope: dict) -> dict:
+        return {n: replace(r, value=None) if n in varying else r
+                for n, r in scope.items()}
+
+    reads, span_reads, file_reads = map(unprinted, (reads, span_reads, file_reads))
     symbols = {n: r.value for n, r in reads.items() if r.value is not None}
 
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:

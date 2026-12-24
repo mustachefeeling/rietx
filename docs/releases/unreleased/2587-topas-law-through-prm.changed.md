@@ -1,0 +1,2 @@
+- **A TOPAS time-of-flight law stated through a named parameter is no longer read as a constant** (#2587).
+  `prm w = 3 D_spacing;: 4.5` with `pv_fwhm = w;` gave a width of 4.5 at every d, with nothing said, because the number TOPAS prints after an equation was taken for its value. Where a declaration reaches `D_spacing`, itself or through another name, rietx now reads the equation. A file written that way reads different widths, decay rates or positions than before, and a law rietx cannot carry is now refused.

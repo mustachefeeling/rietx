@@ -385,8 +385,10 @@ unit, and each other task is ticked or declined with its reason.
     an `Exp` term planted at 0.05 Å: all refused.
   - *Left as it was.* An `extra_X_left` or `extra_X_right` that does not read counts as TOPAS's
     0.5. A macro with arguments is not opened, even where it states the end as a plain number.
-  - *Found on `main`, not changed here.* A law that goes through a `prm` with a printed value
-    (`prm w = 3 D_spacing;: 4.5`, then `pv_fwhm = w;`) is read as that constant, with nothing said.
+  - *Found on `main`, fixed in the same pull request (#2587, 2026-12-24).* A law that went through
+    a `prm` with a printed value (`prm w = 3 D_spacing;: 4.5`, then `pv_fwhm = w;`) was read as
+    that constant, with nothing said. A declaration that reaches `D_spacing` now reads as its
+    equation. The 695 banks above still read the same.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the
   peaks no reflection explains and the regions that hold the misfit, in µs. Before, it declined

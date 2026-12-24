@@ -1004,3 +1004,112 @@ def test_the_held_flag_counts_the_files_refined_names_not_the_coefficients(
     (d,) = [d for d in diagnostics if d.code == "TOPAS_TOF_FLAG_HELD"]
     assert "sig1, gam1 from fw; alpha0, alpha1, beta0, beta1 from a0" in d.message
     assert d.message.count(" fw") == 1 and d.message.count(" a0") == 1
+
+
+# ------------------------------------------- a law through a declaration (#2587)
+
+_PK = "  pk_xo = 10000 D_spacing;\n"
+_DIRECT = {
+    "fwhm": "3 D_spacing",
+    "lor": "0.3",
+    "early": "Ln(0.001) / (0.1 + 0.4 / D_spacing)",
+    "late": "-Ln(0.001) / (0.03 + 0.002 / D_spacing^4)",
+}
+
+
+def _declared(tmp_path, decls="", head=_HEAD, top="", **laws):
+    """A bank whose shape is stated by equations, ``laws`` replacing some."""
+    law = {**_DIRECT, **laws}
+    tmp_path.mkdir(exist_ok=True)
+    return _bank(tmp_path, head=top + head, phase=_PHASE + (
+        f"    peak_type pv\n    {decls}\n"
+        f"    pv_lor = {law['lor']};\n    pv_fwhm = {law['fwhm']};\n"
+        f"    exp_conv_const = {law['early']};\n"
+        f"    exp_conv_const = {law['late']};\n"))
+
+
+def _read_as(bank):
+    return ({k: p.value for k, p in bank.calibration.items()},
+            {k: p.value for k, p in bank.profile.items()},
+            bank.refused, bank.ends)
+
+
+@pytest.mark.parametrize("decls, laws", [
+    ("prm w = 3 D_spacing;{}", dict(fwhm="w")),
+    ("local w = 3 D_spacing;{}", dict(fwhm="w")),
+    ("prm w = 3 D_spacing;{}\n    prm u = w;{}", dict(fwhm="u")),
+    ("prm w = 3 D_spacing;{}\n    prm u = 1 w;", dict(fwhm="u")),
+    ("prm u = 1 w;{}\n    prm w = 3 D_spacing;", dict(fwhm="u")),
+    ("prm !w = 0.3 + 0 D_spacing;{}", dict(lor="w")),
+    ("prm w = 0.1 + 0.4 / D_spacing;{}", dict(early="Ln(0.001) / w")),
+    ("prm w = 0.03 + 0.002 / D_spacing^4;{}", dict(late="-Ln(0.001) / w")),
+])
+@pytest.mark.parametrize("tail", [": 4.5", ": 0", ": 4.5`_0.1"])
+def test_a_declaration_reaching_d_reads_as_its_equation_whatever_is_printed(
+        tmp_path, decls, laws, tail):
+    """TOPAS's ``;: 4.5`` is the equation at one d; the law is the equation."""
+    _, plain = _declared(tmp_path / "plain", decls.replace("{}", ""), **laws)
+    _, printed = _declared(tmp_path / "printed", decls.replace("{}", tail), **laws)
+    assert not plain.refused
+    assert _read_as(printed) == _read_as(plain)
+
+
+@pytest.mark.parametrize("tail", ["", ": 4.5"])
+def test_pk_xo_through_a_declaration_reads_as_its_equation(tmp_path, tail):
+    head = _HEAD.replace(
+        "  TOF_x_axis_calibration(!t0, 7.5, t1, 10000, !t2, -3.25)\n", _PK)
+    _, direct = _declared(tmp_path / "direct", head=head)
+    _, through = _declared(tmp_path / "through", f"prm w = 10000 D_spacing;{tail}",
+                           head=head.replace(_PK, "  pk_xo = w;\n"))
+    assert not direct.refused
+    assert _read_as(through) == _read_as(direct)
+
+
+def test_a_declaration_above_the_first_dataset_reads_as_its_equation(tmp_path):
+    _, direct = _declared(tmp_path / "direct")
+    _, through = _declared(tmp_path / "top", top="prm w = 3 D_spacing;: 4.5\n",
+                           fwhm="w")
+    assert _read_as(through) == _read_as(direct)
+
+
+def test_a_declaration_that_does_not_reach_d_reads_its_printed_value(tmp_path):
+    """``Xk`` is no name this reader has, so only the print gives ``k``."""
+    _, direct = _declared(tmp_path / "direct", fwhm="3 D_spacing")
+    _, through = _declared(tmp_path / "through", "prm k = Xk;: 3",
+                           fwhm="k D_spacing")
+    assert not through.refused
+    assert _read_as(through) == _read_as(direct)
+
+
+@pytest.mark.parametrize("tail", ["", ": 4.5"])
+def test_a_law_that_can_bend_is_seen_through_a_declaration(tmp_path, tail):
+    head = _HEAD.replace("finish_X 30000", "finish_X HI")
+    _, bank = _declared(tmp_path, f"prm w = 3 D_spacing{_SHORT};{tail}",
+                        head=head, top="macro HI { 30000 }\n", fwhm="w")
+    assert [c for c, _ in bank.refused] == ["peak width"]
+    assert "give finish_X once" in bank.refused[0][1]
+
+
+@pytest.mark.parametrize("tail", ["", ": 4.5"])
+def test_an_equation_reaching_d_that_does_not_read_is_refused_despite_a_print(
+        tmp_path, tail):
+    _, bank = _declared(tmp_path, f"prm w = If(D_spacing > 1, 1, 2);{tail}",
+                        fwhm="w")
+    assert [c for c, _ in bank.refused] == ["pv_fwhm / pv_lor"]
+
+
+@pytest.mark.parametrize("tail", ["", ": 10000"])
+def test_a_macro_argument_takes_no_printed_value_of_a_law_of_d(tmp_path, tail):
+    """``TOF_PV``'s last argument is a constant, which a law of d is not."""
+    _, bank = _bank(tmp_path, phase=_PHASE + f"    prm tw = 10000 D_spacing;{tail}\n"
+                    + _SHAPE.replace("@, 0.3, t1)", "@, 0.3, tw)"))
+    assert [c for c, _ in bank.refused] == ["TOF_PV"]
+
+
+@pytest.mark.parametrize("stated, read", [
+    ("start_X = w;", None), ("start_X = w;: 1000", 1000.0)])
+def test_an_end_through_a_declaration_of_d_takes_the_ends_own_print(
+        tmp_path, stated, read):
+    _, bank = _declared(tmp_path, head=_HEAD.replace("start_X 5000", stated),
+                        top="prm w = 3 D_spacing;: 4.5\n")
+    assert bank.start_x == read
