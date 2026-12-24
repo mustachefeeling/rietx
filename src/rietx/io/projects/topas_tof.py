@@ -281,8 +281,11 @@ def _stated_apart(text: str) -> dict:
     said: dict[str, dict] = {}
     for m in _STATED.finditer(text):
         eq = m["eq"]
-        what = (float(m["num"]) if eq is None else
-                tuple(t.group().strip() for t in _Eq._TOKEN.finditer(eq)))
+        # one statement in two spellings (`3` and `3.0`, `4.5` and `9/2`) is one
+        what = float(m["num"]) if eq is None else _constant(eq, {})
+        if what is None:
+            what = tuple(float(t["num"]) if t["num"] else t.group().strip()
+                         for t in _Eq._TOKEN.finditer(eq))
         said.setdefault(m["name"], {}).setdefault(what, (
             f"`{m['name']} {m['num']}`" if eq is None
             else f"`{m['name']} = {' '.join(eq.split())};`"))
@@ -663,6 +666,14 @@ def _without_loops(text: str) -> str:
     return text
 
 
+def _plain_bodies(bodies: dict) -> dict:
+    """The macros' bodies as what they state where they are called: a word in a
+    string states nothing, and a loop's text belongs to the datasets it reaches,
+    not to where it is written."""
+    return {n: (_without_loops(_unquoted(body)), args)
+            for n, (body, args) in bodies.items()}
+
+
 #: What opens a dataset, wherever it stands.  The reader sees one only at the
 #: start of a line and outside a macro, and never ``yobs_eqn`` or ``Create_XDDs``.
 _OPENER = re.compile(
@@ -671,11 +682,10 @@ _OPENER = re.compile(
 
 
 def _reaching(quoted: str, starts: list, k: int, bodies: dict,
-              unsettled: set) -> tuple[str, dict, set]:
+              unsettled: set) -> tuple[str, dict]:
     """What the ``for xdds`` loops of a file state for its dataset ``k``, the
     datasets opening at ``starts`` in ``quoted``: the bodies of those that
-    reach it, ``{where: body}`` of those that may, and the names any of the
-    file's loops declares, whose value depends on the loop.
+    reach it, and ``{where: body}`` of those that may.
 
     A loop reaches the datasets opened above it, or the ``N to M``-th of the
     file's (:func:`~.topas.expand_for_loops`, measured), and one in a macro
@@ -686,9 +696,6 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
     called = [bodies[n][0] for n in _invoked(quoted, bodies)]
     uncounted = (len(_OPENER.findall(quoted)) != len(starts)
                  or any(_OPENER.search(body) for body in called))
-    declared = {m[1] for text in (quoted, *called) for loop in _xdds_loops(text)
-                for m in re.finditer(r"\b(?:prm|local)\s*[!@]?\s*([A-Za-z_]\w*)",
-                                     loop[1])}
     below = quoted[starts[k]:]
     plain = _invoked(below, _settled(bodies, unsettled))
     loops = [(*loop[:2], True) for loop in _xdds_loops(below)]
@@ -702,7 +709,7 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
             may[where] = "\n".join([may.get(where, ""), body])
         elif m["lo"] is None or int(m["lo"]) <= k + 1 <= int(m["hi"]):
             reach.append(body)
-    return "\n".join(reach), may, declared
+    return "\n".join(reach), may
 
 
 def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
@@ -715,12 +722,8 @@ def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
     ``for xdds`` loop states for datasets that do not read (``loops``, from
     :func:`_reaching`).  ``unread`` says for each of those what the file
     states."""
-    # a word in a string states nothing, and a loop's text belongs to the
-    # datasets it reaches, not to where it is written
-    bodies = {n: (_without_loops(_unquoted(body)), args)
-              for n, (body, args) in bodies.items()}
-    reach, may, declared = loops
-    names = {n: v for n, v in names.items() if n not in declared}
+    reach, may = loops
+    bodies = _plain_bodies(bodies)
     span = "\n".join([_without_loops(span), reach])
     # a macro reached only through one of those is no better known than it is
     plain = _invoked(span, _settled(bodies, unsettled))
@@ -880,16 +883,16 @@ def read_tof_banks(stripped: str, active: str, time_of_flight: dict) -> dict:
                 unsettled.add(head[1])
             bodies[head[1]] = (_topas._brace_body(stripped, m.end() - 1),
                                bool(head[2] and head[2].strip("() \t")))
-    file_reads = _topas._symbol_reads(active)
+    file_reads = _topas._symbol_reads(quoted)
     starts = [o.start() for o in _topas._BLOCK.finditer(active)
               if o["kw"] in _topas._DATASET_OPENERS]
     # An equation the symbol table does not evaluate is still the file's, where
     # a `prm` or the text above the datasets states it: every dataset sees it.
-    for m in _STATED.finditer(active):
+    for m in _STATED.finditer(quoted):
         if m["eq"] and m["name"] not in file_reads and (
                 m["kw"] == "prm" or m.start() < min(starts, default=0)):
             file_reads[m["name"]] = _topas._Read(None, None, m["name"], expr=m["eq"])
-    apart = _stated_apart(active).keys()
+    apart = _stated_apart(quoted).keys()
     banks = {}
     for k, constructs in time_of_flight.items():
         if k is None or k >= len(starts):
@@ -926,11 +929,12 @@ def _with_macros(bank, text, bodies) -> str:
     return out
 
 
-def _in_this_dataset(whole: str, reads: dict, span_reads: dict, file_reads: dict,
-                     apart) -> tuple:
-    """``(names, reads, span_reads, file_reads)`` for the dataset ``whole``: what
-    :class:`_Eq` resolves a name through, and the three symbol tables less every
-    value that is not one here.
+def _in_this_dataset(whole: str, may: dict, file_reads: dict, apart) -> tuple:
+    """``(names, reads, span_reads, file_reads)`` for the dataset whose
+    declarations are in ``whole``: what :class:`_Eq` resolves a name through,
+    and its symbol table, the two together and the file's, less every value that
+    is not one here.  ``may`` is what a loop states that may reach it
+    (:func:`_reaching`).
 
     * An equation the symbol table does not evaluate stands for itself, before
       a number another dataset gave the same name.
@@ -940,8 +944,11 @@ def _in_this_dataset(whole: str, reads: dict, span_reads: dict, file_reads: dict
     * This reader has one table per dataset, so a name the dataset states in
       two ways (:func:`_stated_apart`; ``local`` in two phases) is not settled.
       Nor is an equation written outside it over a name the dataset has its own
-      of and the file states in two ways (``apart``).
+      of and the file states in two ways (``apart``), nor a name ``may`` states
+      otherwise.
     """
+    span_reads = _topas._symbol_reads(whole)
+    reads = {**file_reads, **span_reads}
     names = {n: (r.value if r.value is not None else r.expr) for n, r in reads.items()}
     here, own = set(), {}
     for m in _STATED.finditer(whole):
@@ -950,20 +957,26 @@ def _in_this_dataset(whole: str, reads: dict, span_reads: dict, file_reads: dict
             own.setdefault(m["name"], m["eq"])
     fresh = {n: eq for n, eq in own.items() if n not in span_reads}
     equations = {**{n: r.expr for n, r in reads.items() if r.expr}, **own}
-    two = _stated_apart(whole)
-    valueless = _reach(equations, _PER_REFLECTION) | _reach(equations, two) | two.keys()
-    names.update((n, equations[n]) for n in valueless | fresh.keys() if n in equations)
     remedy = ("and this reader keeps one statement of a name for a dataset. "
               "Give each statement its own name")
+    unsettled = {n: _Unsettled(f"is stated as {' and as '.join(ways)} in this "
+                               f"dataset, {remedy}")
+                 for n, ways in _stated_apart(whole).items()}
+    for where, body in may.items():
+        differs = _stated_apart(whole + "\n" + body)
+        for m in _STATED.finditer(body):
+            if m["name"] in differs or m["name"] not in here:
+                unsettled.setdefault(m["name"], _Unsettled(f"is stated in {where}"))
+    valueless = (_reach(equations, _PER_REFLECTION) | _reach(equations, unsettled)
+                 | unsettled.keys())
+    names.update((n, equations[n]) for n in valueless | fresh.keys() if n in equations)
     outside = {n: e for n, e in names.items() if isinstance(e, str) and n not in here}
     for inner in sorted(here & apart):
         for n in _reach(outside, {inner}):
             names[n] = _Unsettled(f"is stated outside this dataset over `{inner}`, "
                                   f"which this dataset states for itself, {remedy}")
             valueless.add(n)
-    for n, ways in two.items():
-        names[n] = _Unsettled(f"is stated as {' and as '.join(ways)} in this "
-                              f"dataset, {remedy}")
+    names.update(unsettled)
     values = {n: _constant(eq, names) for n, eq in fresh.items() if n not in valueless}
 
     def valued(scope: dict) -> dict:
@@ -974,7 +987,7 @@ def _in_this_dataset(whole: str, reads: dict, span_reads: dict, file_reads: dict
 
 
 def _read_bank(k, constructs, span, bodies, file_reads,
-               unsettled=frozenset(), loops=("", {}, set()),
+               unsettled=frozenset(), loops=("", {}),
                apart=frozenset()) -> TopasTOFBank:
     """One dataset, read **phase by phase**: a dataset-level card reaches every
     phase and a phase-level one only its own, so each phase is read as the
@@ -989,10 +1002,10 @@ def _read_bank(k, constructs, span, bodies, file_reads,
                              else len(span))]
               for i, o in enumerate(blocks) if o["kw"] == "str"] or [""]
     whole = _with_macros(bank, span, bodies)
-    span_reads = _topas._symbol_reads(whole)
-    reads = {**file_reads, **span_reads}
+    reach, may = loops
     names, reads, span_reads, file_reads = _in_this_dataset(
-        whole, reads, span_reads, file_reads, apart)
+        _with_macros(TopasTOFBank(dataset=k), "\n".join([_without_loops(span), reach]),
+                     _plain_bodies(bodies)), may, file_reads, apart)
     symbols = {n: r.value for n, r in reads.items() if r.value is not None}
 
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:

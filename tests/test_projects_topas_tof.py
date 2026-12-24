@@ -611,9 +611,12 @@ def test_a_loop_counts_the_datasets_a_data_file_macro_opens(tmp_path, loop, reac
 
 @pytest.mark.parametrize("head, after, starts", [
     # a name each loop declares for itself
-    ("", "for xdds 1 to 1 { local Lo 5000; start_X = Lo; }\n"
-     "for xdds 2 to 2 { local Lo 1000; start_X = Lo; }\n", ("?", "?")),
-    ("", "for xdds { local Lo 5000; start_X = Lo;: 1000 }\n", (1000.0, 1000.0)),
+    ("", "for xdds 1 to 1 { local Lo 1000; start_X = Lo; }\n"
+     "for xdds 2 to 2 { local Lo 900; start_X = Lo; }\n", (1000.0, 900.0)),
+    ("", "for xdds { local Lo 1000; start_X = Lo;: 5000 }\n", (1000.0, 1000.0)),
+    # one it states twice
+    ("", "for xdds { local Lo 5000 }\nfor xdds { local Lo 1000 start_X = Lo; }\n",
+     ("?", "?")),
     # a dataset opened where this reader does not count it
     ('macro Mon { xdd "mon.xye" }\nMon\n',
      "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
@@ -1252,3 +1255,68 @@ def test_an_end_whose_print_is_only_asked_for_does_not_read_as_zero(tmp_path):
         _, bank = _judged(tmp_path, "start_X = Xm;: 0 finish_X = Xn; : 0", f=term)
         assert (bank.start_x, bank.finish_x) == (None, None)
         assert [c for c, _ in bank.refused] == refused
+
+
+@pytest.mark.parametrize("one, two", [
+    ("local w = 3 D_spacing;", "local w = 3.0  D_spacing;: 4.5"),
+    ("local w 4.5", "local w = 9/2;"), ("local w 4.5", "local w @ 4.50`_0.1"),
+])
+def test_one_statement_in_two_spellings_is_one(tmp_path, one, two):
+    laws = ("    peak_type pv pv_lor = 0.3; pv_fwhm = w;\n"
+            f"    exp_conv_const = {_DIRECT['early']};\n"
+            f"    exp_conv_const = {_DIRECT['late']};\n")
+    _, bank = _bank(tmp_path, phase="".join(
+        f"{_PHASE}    {said}\n{laws}" for said in (one, two)))
+    assert not bank.refused
+
+
+@pytest.mark.parametrize("top, fwhm", [
+    ("", "k D_spacing"), ("prm w = k D_spacing;\n", "w")])
+def test_a_declaration_written_out_in_a_string_states_nothing(tmp_path, top, fwhm):
+    save = 'macro Save { out "o.inc" append Out(k, "prm k = %11.5f;\\n") }\n'
+    said = "prm k 3\n    Save\n    out \"p.inc\" Out(k, \"prm k = %11.5f;\\n\")"
+    _, direct = _declared(tmp_path / "direct")
+    _, bank = _declared(tmp_path / "saved", said, top=save + top, fwhm=fwhm)
+    assert not bank.refused
+    assert _read_as(bank)[1] == pytest.approx(_read_as(direct)[1])
+
+
+@pytest.mark.parametrize("own, loop, widths", [
+    # a loop's `local` belongs to the datasets the loop reaches
+    (("", "local w 5\n"), "for xdds 1 to 1 { local w 3 }\n", (3.0, 5.0)),
+    (("", "local w 5\n"), "for xdds 1 to 1 { local w = 1 3;: 3 }\n", (3.0, 5.0)),
+    (("local w 5\n", "local w 5\n"), "for xdds { local w 5.0 }\n", (5.0, 5.0)),
+    (("local w 5\n", ""), "for xdds { local w 3 }\n", (None, 3.0)),
+    (("local w 5\n", "local w 3\n"),
+     "macro N { 1 to 1 }\nfor xdds N { local w 3 }\n", (None, 3.0)),
+    (("", "local w 5\n"), "macro L { for xdds 1 to 1 { local w 3 } }\nL\n",
+     (3.0, 5.0)),
+])
+def test_a_name_a_loop_declares_is_that_of_the_datasets_it_reaches(
+        tmp_path, own, loop, widths):
+    laws = ("    peak_type pv pv_lor = 0; pv_fwhm = w;\n"
+            f"    exp_conv_const = {_DIRECT['early']};\n"
+            f"    exp_conv_const = {_DIRECT['late']};\n")
+    text = "\n".join(f"{_HEAD}  {said}{_PHASE}{laws}" for said in own) + loop
+    banks = read_topas_inp(_inp(tmp_path, text)).tof_banks.values()
+    for bank, width in zip(banks, widths, strict=True):
+        if width is None:
+            assert [c for c, _ in bank.refused] == ["pv_fwhm / pv_lor"]
+            assert "`w`" in bank.refused[0][1]
+        else:
+            assert not bank.refused
+            assert bank.profile["sig0"].value == pytest.approx(
+                width ** 2 / (8 * np.log(2)))
+
+
+@pytest.mark.parametrize("loop, at", [
+    ("for xdds { local Lo 5000 }\n", 5000.0),
+    ("for xdds 1 to 1 { local Lo 700 }\n", 5000.0),
+    ("for xdds 2 to 2 { local Lo 700 }\n", None)])
+def test_a_banks_own_range_reads_beside_a_loop_that_names_the_same(
+        tmp_path, loop, at):
+    banks = _two_banks(tmp_path, ("start_X 5000 finish_X 30000",
+                                  "local Lo 5000 start_X = Lo; finish_X 30000"),
+                       after=loop)
+    assert banks[1].start_x == at
+    assert bool(banks[1].refused) is (at is None)
