@@ -650,6 +650,8 @@ DIAGNOSTIC_GROUPS = (
     # no area: CORRECTION_CODE_PREFIXES files its codes
     ("diagnostics-corrections", "Corrections", ()),
     ("diagnostics-tof", "Time-of-flight banks", ("rietx/report/tof",)),
+    # no area: PDF_CODE_PREFIXES files its codes
+    ("diagnostics-pdf", "Pair distribution functions", ()),
     ("diagnostics-refinement", "Refinement", ("",)),
 )
 
@@ -672,6 +674,11 @@ CORRECTION_CODE_PREFIXES = (
     "STEPHENS_", "TEXTURE_",
 )
 
+#: The codes about a G(r), which took the Refinement page past the cap once
+#: more (#192).  By name and not by file: ``pdf_fit.py`` also raises codes that
+#: every refinement raises, and those stay where they are.
+PDF_CODE_PREFIXES = ("PDF_",)
+
 
 def diagnostic_group(files: set[str], code: str = "") -> str:
     """The page stem a code with these raising files is listed on."""
@@ -682,6 +689,8 @@ def diagnostic_group(files: set[str], code: str = "") -> str:
         return "diagnostics-stages"
     if stem == "diagnostics-refinement" and code.startswith(CORRECTION_CODE_PREFIXES):
         return "diagnostics-corrections"
+    if stem == "diagnostics-refinement" and code.startswith(PDF_CODE_PREFIXES):
+        return "diagnostics-pdf"
     return stem
 
 

@@ -958,3 +958,21 @@ def test_a_model_with_no_pair_in_range_has_none_too_narrow():
     fit = _fit_of(phase, data, ["phases.0.atoms.0.biso"], 0.0)
     fit.watch = True
     assert len(fit.model.pairs.i) == 0 and fit._too_narrow(fit.table.x0()) == []
+
+
+def test_a_noisy_minimum_near_the_edge_is_a_minimum():
+    """σ = 0.0125 Å from below, with nothing left to gain but the rounding of a step."""
+    def crystal(sigma):
+        return _isotropic(8 * np.pi**2 * sigma**2 / 2)
+    r = np.arange(150, 801, 2) * .01
+    model, values = _model(crystal(.0125), "xray", r=r, qdamp=.05, record=dict(RECORD))
+    noise = .02 * np.random.default_rng(1).normal(size=len(r))
+    data = PDFData(r=r.tolist(), g=(model.evaluate(values) + noise).tolist(),
+                   sigma=[.02] * len(r), record=dict(RECORD))
+    structure, instrument = _start(crystal(.0115), flagged=False)
+    instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .05
+    result = rx.refine_pdf(structure, instrument, data, extension=20.0,
+                           stages=[["instrument.scale", "phases.0.atoms.*.biso"]])
+    assert result.diagnostics == []
+    assert _values(result)["phases.0.atoms.0.biso"] == pytest.approx(
+        8 * np.pi**2 * .0125**2 / 2, rel=.05)
