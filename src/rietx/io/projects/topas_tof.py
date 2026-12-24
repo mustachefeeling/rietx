@@ -971,7 +971,7 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
             may[where] = "\n".join([may.get(where, ""), body])
         elif m["lo"] is None or int(m["lo"]) <= k + 1 <= int(m["hi"]):
             reach.append(body)
-    return "\n".join(reach), may
+    return "\f".join(reach), may
 
 
 def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
@@ -1200,9 +1200,10 @@ def _split(span: str) -> tuple:
     return span[:at[0]], blocks, [span[a:b] for a, b in zip(at, at[1:])]
 
 
-#: Where what a ``fit_obj`` holds begins: a parameter stated after it is its own
-#: (reference v6, on ``Plot_Fit_Obj``).
-_FIT_OBJ = re.compile(r"(?=\bfit_obj\b)")
+#: What a ``fit_obj`` holds: a parameter stated after it is its own (reference v6,
+#: on ``Plot_Fit_Obj``), to the end of the body it stands in (a form feed parts
+#: two loops') or to the next directive, since a conditional's may not be there.
+_FIT_OBJ = re.compile(r"\bfit_obj\b.*?(?=^[ \t]*#|\f|\Z)", re.S | re.M)
 
 
 def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
@@ -1215,19 +1216,19 @@ def _scopes(quoted: str, starts: list, bodies: dict, unsettled: set) -> list:
     def stated(text, bodies=plain):
         return _with_macros(TopasTOFBank(dataset=None), text, bodies)
 
-    cut = {n: ([body] if n in unsettled else re.split(_FIT_OBJ, body, maxsplit=1), args)
-           for n, (body, args) in plain.items()}    # one in a conditional may not be there
-    before = {n: (parts[0], args) for n, (parts, args) in cut.items()}
-    after = {n: ("".join(parts[1:]), args) for n, (parts, args) in cut.items()}
+    def held(text):
+        return "\n".join(_FIT_OBJ.findall(text))
+
+    before = {n: (_FIT_OBJ.sub("", body), args) for n, (body, args) in plain.items()}
+    after = {n: (held(body), args) for n, (body, args) in plain.items()}
 
     def scope(text, parent=None, may=None, more=""):
         """The scope of ``text`` and of ``more``, less what a ``fit_obj`` in it
         or in a macro it calls states, which has one inside."""
-        parts = [re.split(_FIT_OBJ, x, maxsplit=1)
-                 for x in (_without_loops(_without_loops(text), "strs"), more)]
-        out = _Scope("\n".join(stated(x[0], before) for x in parts), parent, may)
-        aside = "\n".join(stated("".join(x[1:])) + stated(x[0], after)[len(x[0]):]
-                          for x in parts)
+        text = _without_loops(_without_loops(text), "strs") + "\f" + more
+        rest = _FIT_OBJ.sub("", text)
+        out = _Scope(stated(rest, before), parent, may)
+        aside = stated(held(text)) + stated(rest, after)[len(rest):]
         if aside.strip():
             _Scope(aside, out, aside=True)
         return out
@@ -1277,7 +1278,7 @@ def _of_phases(span: str, reach: str, at: list) -> tuple[list, dict]:
         for p, opens in enumerate(at):
             if (opens < start if m["lo"] is None else
                     int(m["lo"]) <= p + 1 <= int(m["hi"])):
-                each[p] += "\n" + body
+                each[p] += "\f" + body
     return each, may
 
 

@@ -1733,6 +1733,13 @@ _ONE_LINE = "prm a1 3 fit_obj = a1 Exp(-((X - 7000)/300)^2);"
     # one a conditional holds may not be there
     ("prm w 9\nmacro Setup {\n#ifdef BUMP\nfit_obj = 1; prm a1 3\n#endif\nlocal w 5\n}\n"
      + _HEAD + "  Setup\n" + _phases("pv_fwhm = w;"), [5]),
+    ("macro Bump {\n#ifdef BUMP\n" + _BUMP.format("local") + "#endif\n}\n"
+     + _HEAD + "  Bump\n" + _phases("prm w 5 pv_fwhm = w;"), [5]),
+    # nor does one in a loop reach the next loop
+    ("local w 9\n" + _HEAD + _phases("pv_fwhm = w;")
+     + "for xdds { fit_obj = 1; prm a1 3 }\nfor xdds { local w 5 }\n", [5]),
+    ("prm w 9\n" + _HEAD + _phases("pv_fwhm = w;")
+     + "for strs { fit_obj = 1; prm a1 3 }\nfor strs { local w 5 }\n", [5]),
     # in a loop, itself or by a macro
     (_HEAD + _phases("prm w 5 pv_fwhm = w;")
      + "for xdds { " + _BUMP.format("prm") + " }\n", [5]),
