@@ -335,7 +335,7 @@ A strongly negative ΔBIC does not exclude it either: that is the charge for the
 With one free amplitude and 150 effective observations, a ΔBIC above 6 takes a modulus of about 6.6 esds, 3.3 on the intensity.
 A pattern measured further below the ordering temperature, or a better nuclear fit, may settle it.
 It is `"unsupported"` when it fails, whatever the ΔBIC.
-The word is about that class's model, so a class that another one beats can still read `"supported"`.
+The word is about that class's model, so a class that another one beats can still read `"supported"`. At k ≠ 0 only the free row of a degenerate pair carries the pair: its translation copy is tested on its own modulus and can read `"unsupported"` beside it.
 
 Classes whose ΔBIC lies within `MagneticSolution.tie_width` of the leader's are tied on ΔBIC.
 A tie is an abstention: `MagneticSolution.tied` names the classes, the verdict is `"abstained"`, and the reason gives each tied class's moment-parameter count and magnetic-only R.

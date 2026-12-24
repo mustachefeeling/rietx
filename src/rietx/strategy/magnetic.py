@@ -452,6 +452,10 @@ class MomentRow:
         The ΔBIC is the whole class's.  In a class with several magnetic sites
         it does not say which site earned it.  The word is about this class's
         model, too: a class another one beats can read ``"supported"``.
+
+        At k ≠ 0 only the free row of a degenerate pair carries the pair.  Its
+        translation copy is tested on its own modulus, so it can read
+        ``"unsupported"`` beside a ``"supported"`` row of the same site.
         """
         if self.supported or self.pair_supported:
             enough = (self.delta_bic is not None
