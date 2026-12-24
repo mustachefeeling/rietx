@@ -2266,6 +2266,7 @@ def test_a_formula_with_no_finite_slope_takes_the_forward_difference(config, pat
     """``v + sqrt(s)`` at s = 0.  Its slope is inf there, which a closed form
     writes into the column, and the stage ends ``STAGE_NOT_FINITE``."""
     model, table = _state(config)
+    table = copy.deepcopy(table)          # the cached state is every test's
     value = table.entries[table._paths[path]].value
     table.set_vary(["*"], False)
     table.add_parameter("vars.s", 0.0, vary=True, lo=0.0)
