@@ -15,17 +15,17 @@ this; everything in `rx.` is `import rietx as rx`.*
 - `rx.PDFData` — A reduced pair distribution function G(r).
   Fields: `r: list[float]`, `g: list[float]`, `sigma: list[float] | None = None`, `convention: Literal['G_pdf'] = 'G_pdf'`, `record: ReductionRecord = ReductionRecord(…)`, `metadata: dict[str, str] = {}`, `diagnostics: list[Diagnostic] = []`
 - `rx.SQData` — A reduced structure function on a Q axis: S(Q), or F(Q) = Q[S(Q) − 1].
-  Fields: `q: list[float]`, `values: list[float]`, `sigma: list[float] | None = None`, `convention: Literal['S_fz', 'F_reduced']`, `record: ReductionRecord = ReductionRecord(…)`, `metadata: dict[str, str] = {}`, `diagnostics: list[Diagnostic] = []`
+  Fields: `q: list[float]`, `values: list[float]`, `sigma: list[float] | None = None`, `convention: Literal['S_fz', 'F_reduced']`, `record: ReductionRecord = ReductionRecord(…)`, `metadata: dict[str, str] = {}`, `diagnostics: list[Diagnostic] = []`, `banks: dict[int, BankSQ] | None = None`
 - `rx.ReductionRecord` — How a total-scattering function was made, as far as the file says.
   Fields: `writer: Literal['PDFgetX2', 'PDFgetX3', 'PDFgetN'] | None = None`, `writer_version: str | None = None`, `labels: tuple[str, str] | None = None`, `radiation: Literal['xray', 'neutron'] | None = None`, `wavelength: float | None = None`, `composition: dict[str, float] | None = None`, `normalisation: Literal['<f>^2'] | None = None`, `header_qmin: float | None = None`, `header_qmax: float | None = None`, `header_qmaxinst: float | None = None`, `rpoly: float | None = None`, `header_rho0: float | None = None`, `corrections: dict[str, bool] | None = None`, `reduction: ReductionModel | None = None`, `scale_is: Literal['arbitrary'] | None = None`, `sigma_source: Literal['file', 'propagated'] | None = None`, `qmin: float | None = None`, `qmax: float | None = None`, `rule: Literal['rectangle', 'trapezoid'] | None = None`, `window: Literal['none', 'lorch'] | None = None`, `n_q: int | None = None`, `dq: float | None = None`, `q_even: bool | None = None`, `quadrature_endpoint_rms: float | None = None`
 
 ## S(Q) from counts
 
-`rx.reduce_total_scattering(sample, rx.ReductionModel(...), blanks={...})` takes constant-wavelength counts to an S(Q) of arbitrary scale. `print(sq.record.reduction)` shows every number and its origin; `changes={"polynomial.r_poly": 1.8}` reduces again with one changed.
+`rx.reduce_total_scattering(sample, rx.ReductionModel(...), blanks={...})` takes X-ray or neutron counts to an S(Q) of arbitrary scale. `print(sq.record.reduction)` shows every number and its origin; `changes={"polynomial.r_poly": 1.8}` reduces again with one changed. Time-of-flight counts come from `rx.read_tof_counts` and need `tof=rx.TOFReduction(...)`, a vanadium run and a calibration for each bank.
 
-- `rx.reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel, *, blanks: Mapping[str, PatternData | QCounts] | None = None, changes: Mapping[str, Any] | None = None) -> SQData` — S(Q) from counts, by the polynomial route of the module docstring.
+- `rx.reduce_total_scattering(sample: PatternData | QCounts | Mapping[int, TOFCounts], model: ReductionModel, *, blanks: Mapping[str, PatternData | QCounts | Mapping[int, TOFCounts]] | None = None, vanadium: Mapping[int, TOFCounts] | None = None, background: Mapping[int, TOFCounts] | None = None, calibration: Mapping[int, Instrument] | None = None, changes: Mapping[str, Any] | None = None) -> SQData` — S(Q) from counts, by the polynomial route of the module docstring.
 - `rx.ReductionModel` — How counts become an S(Q): every number, every correction, and what is on.
-  Fields: `radiation: Literal['xray', 'neutron']`, `composition: dict[str, float] | None = None`, `wavelength: ReductionNumber | None = None`, `zero_shift: ReductionNumber = ReductionNumber(…)`, `qmin: ReductionNumber | None = None`, `qmax: ReductionNumber | None = None`, `blanks: dict[str, BlankCorrection] = {}`, `polarization: PolarizationCorrection | None = None`, `polynomial: PolynomialCorrection = PolynomialCorrection(…)`, `excluded_regions: list[tuple[float, float]] = []`, `gaps: Literal['refuse', 'bridge'] = 'refuse'`, `outcome: ReductionOutcome | None = None`
+  Fields: `radiation: Literal['xray', 'neutron']`, `composition: dict[str, float] | None = None`, `wavelength: ReductionNumber | None = None`, `zero_shift: ReductionNumber = ReductionNumber(…)`, `qmin: ReductionNumber | None = None`, `qmax: ReductionNumber | None = None`, `blanks: dict[str, BlankCorrection] = {}`, `polarization: PolarizationCorrection | None = None`, `polynomial: PolynomialCorrection = PolynomialCorrection(…)`, `excluded_regions: list[tuple[float, float]] = []`, `gaps: Literal['refuse', 'bridge'] = 'refuse'`, `tof: TOFReduction | None = None`, `outcome: ReductionOutcome | None = None`
 - `rx.ReductionNumber` — One number of a reduction, and where it came from.
   Fields: `value: float`, `vary: bool | None = None`, `min: float = -inf`, `max: float = inf`, `unit: str | None = None`, `stderr: float | None = None`, `origin: Literal['measured', 'stated', 'tuned', 'refined', 'default', 'computed'] = 'stated'`
 - `rx.BlankCorrection` — `scale` times a second measurement, subtracted from the counts.
@@ -35,11 +35,28 @@ this; everything in `rx.` is `import rietx as rx`.*
 - `rx.PolynomialCorrection` — A polynomial in Q taken off F(Q) = Q[S(Q) − 1] (Juhás et al., J.
   Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `r_poly: ReductionNumber | None = None`
 - `rx.ReductionOutcome` — What the reduction worked out, all of it anew on every call.
-  Fields: `level: ReductionNumber`, `terms: ReductionNumber`, `coefficients: list[float]`, `n_points: int`, `n_excluded: int`, `bridged: list[tuple[float, float]] = []`, `sample: ReductionSource`, `blanks: dict[str, ReductionSource] = {}`
+  Fields: `level: ReductionNumber`, `terms: ReductionNumber`, `coefficients: list[float]`, `n_points: int`, `n_excluded: int`, `bridged: list[tuple[float, float]] = []`, `sample: ReductionSource`, `blanks: dict[str, ReductionSource] = {}`, `tof: TOFOutcome | None = None`
 - `rx.ReductionSource` — One set of counts that went in: its file, and a fingerprint of its positions and counts.
   Fields: `file: str | None = None`, `fingerprint: str`, `n_points: int`, `has_esds: bool`, `file_wavelength: str | None = None`
 - `rx.QCounts` — Counts on a Q axis, before any reduction.
   Fields: `q: list[float]`, `intensity: list[float]`, `sigma: list[float] | None = None`, `metadata: dict[str, str] = {}`
+- `rx.read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts]` — Every bank of a GSAS time-of-flight file, with the bin edges it states.
+- `rx.TOFCounts` — The counts of one time-of-flight bank in one run, bin by bin.
+  Fields: `edges: list[float]`, `intensity: list[float]`, `sigma: list[float]`, `exposure: float`, `intensity_basis: Literal['counts', 'density']`, `metadata: dict[str, str] = {}`
+- `rx.TOFReduction` — What a reduction of time-of-flight neutron counts needs beyond a `ReductionModel`.
+  Fields: `vanadium: VanadiumCorrection | None = None`, `background: BackgroundCorrection | None = None`, `pulse: PulseCorrection | None = None`, `banks: dict[int, BankReduction] = {}`, `q_step: ReductionNumber | None = None`
+- `rx.VanadiumCorrection` — The vanadium rod whose nearly flat scattering measures the beam and the detectors.
+  Fields: `radius_mm: ReductionNumber | None = None`, `height_mm: ReductionNumber = ReductionNumber(…)`, `composition: dict[str, float] = {'V': 1.0}`, `density: ReductionNumber = ReductionNumber(…)`, `packing: ReductionNumber = ReductionNumber(…)`, `absorption: VanadiumAbsorption = VanadiumAbsorption(…)`, `multiple_scattering: VanadiumMultiple = VanadiumMultiple(…)`, `knots: int = 24`, `clip: float = 4.0`
+- `rx.BackgroundCorrection` — `scale` times the run with nothing in the beam, taken off every other run.
+  Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`, `scale: ReductionNumber = ReductionNumber(…)`
+- `rx.PulseCorrection` — The flight time less 1/β(d) − 1/α(d), by which the mean of a peak lags the time its d-spacing gives (Von Dreele, Jorgensen & Windsor, J.
+  Fields: `on: bool = True`, `size: float | None = None`, `effect: float | None = None`
+- `rx.BankReduction` — How one detector bank enters the merged S(Q).
+  Fields: `on: bool = True`, `qmin: ReductionNumber | None = None`, `qmax: ReductionNumber | None = None`, `weight: ReductionNumber = ReductionNumber(…)`
+- `rx.TOFOutcome` — What the reduction of time-of-flight counts worked out.
+  Fields: `q_step: ReductionNumber`, `banks: dict[int, BankOutcome]`, `overlaps: list[BankOverlap] = []`, `exposures: dict[str, dict[int, float]]`, `vanadium: ReductionSource`, `background: ReductionSource | None = None`, `not_corrected: list[str]`
+- `rx.BankOutcome` — What the reduction found in one bank.
+  Fields: `qmin: float`, `qmax: float`, `n_bins: int`, `mu_r: tuple[float, float]`, `multiple_ratio: tuple[float, float]`, `n_clipped: int`, `vanadium_chi2: float`, `difc_ratio: float | None = None`, `pulse_known: bool`, `pulse_shift: float | None = None`
 
 ## G(r) from S(Q)
 

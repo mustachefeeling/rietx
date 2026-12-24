@@ -1358,3 +1358,8 @@ Also in 0.64 (#192): ``ReductionRecord.reduction`` and
 ``ReductionRecord.scale_is``, defaulted to ``None``, which is every record
 written before.  ``ReductionModel`` and its parts, ``ReductionNumber`` and
 ``QCounts`` are new classes.
+
+Also in 0.64 (#192): ``ReductionModel.tof``, ``ReductionOutcome.tof`` and
+``SQData.banks``, defaulted to ``None``, which is every record written before.
+``TOFCounts``, ``BankSQ``, ``TOFReduction`` and its parts, and ``TOFOutcome`` and
+its parts are new classes.

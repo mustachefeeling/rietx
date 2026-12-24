@@ -294,13 +294,17 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
             (
                 "S(Q) from counts",
                 "`rx.reduce_total_scattering(sample, rx.ReductionModel(...), "
-                "blanks={...})` takes constant-wavelength counts to an S(Q) of "
+                "blanks={...})` takes X-ray or neutron counts to an S(Q) of "
                 "arbitrary scale. `print(sq.record.reduction)` shows every number "
                 "and its origin; `changes={\"polynomial.r_poly\": 1.8}` reduces "
-                "again with one changed.",
+                "again with one changed. Time-of-flight counts come from `rx.read_tof_counts` and need "
+                "`tof=rx.TOFReduction(...)`, a vanadium run and a calibration for each bank.",
                 ("rx.reduce_total_scattering", "rx.ReductionModel", "rx.ReductionNumber",
                  "rx.BlankCorrection", "rx.PolarizationCorrection", "rx.PolynomialCorrection",
-                 "rx.ReductionOutcome", "rx.ReductionSource", "rx.QCounts"),
+                 "rx.ReductionOutcome", "rx.ReductionSource", "rx.QCounts",
+                 "rx.read_tof_counts", "rx.TOFCounts", "rx.TOFReduction", "rx.VanadiumCorrection",
+                 "rx.BackgroundCorrection", "rx.PulseCorrection", "rx.BankReduction",
+                 "rx.TOFOutcome", "rx.BankOutcome"),
             ),
             (
                 "G(r) from S(Q)",

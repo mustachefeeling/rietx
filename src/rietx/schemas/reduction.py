@@ -100,6 +100,14 @@ class _Part(_Closes, _InheritsDeclaredDefaults):
                 for name, raw in data.items()}
 
 
+#: What a :class:`VanadiumCorrection` assumes until told: the metal's density in g/cm³,
+#: the height in the beam in mm, the intervals of the smooth curve and its clip.
+VANADIUM_DENSITY = 6.11
+VANADIUM_HEIGHT_MM = 40.0
+VANADIUM_KNOTS = 24
+VANADIUM_CLIP = 4.0
+
+
 def _number(value: float = 1.0, **kw):
     return lambda: ReductionNumber(value=value, **kw)
 
@@ -222,22 +230,22 @@ class VanadiumCorrection(_Part):
 
     _declared_optional: ClassVar[dict] = {
         "radius_mm": _number(min=0.0, unit="mm"),
-        "height_mm": _number(40.0, min=0.0, unit="mm"),
-        "density": _number(6.11, min=0.0, unit="g/cm^3"),
+        "height_mm": _number(VANADIUM_HEIGHT_MM, min=0.0, unit="mm"),
+        "density": _number(VANADIUM_DENSITY, min=0.0, unit="g/cm^3"),
         "packing": _number(1.0, min=0.0, max=1.0)}
 
     radius_mm: ReductionNumber | None = None
     height_mm: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
-        value=40.0, min=0.0, unit="mm", origin="default"))
+        value=VANADIUM_HEIGHT_MM, min=0.0, unit="mm", origin="default"))
     composition: dict[str, float] = Field(default_factory=lambda: {"V": 1.0})
     density: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
-        value=6.11, min=0.0, unit="g/cm^3", origin="default"))
+        value=VANADIUM_DENSITY, min=0.0, unit="g/cm^3", origin="default"))
     packing: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
         value=1.0, min=0.0, max=1.0, origin="default"))
     absorption: VanadiumAbsorption = Field(default_factory=VanadiumAbsorption)
     multiple_scattering: VanadiumMultiple = Field(default_factory=VanadiumMultiple)
-    knots: int = Field(default=24, ge=4)
-    clip: float = Field(default=4.0, gt=0)
+    knots: int = Field(default=VANADIUM_KNOTS, ge=4)
+    clip: float = Field(default=VANADIUM_CLIP, gt=0)
 
 
 class BankReduction(_Part):

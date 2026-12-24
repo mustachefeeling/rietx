@@ -3607,6 +3607,9 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers",
         "test_pdf_reduction.py::test_the_steps_are_the_ones_in_the_paper",
         "test_pdf_reduction.py::test_a_structure_comes_back_from_counts",
+        "test_pdf_tof.py::test_a_structure_comes_back_from_counts",
+        "test_pdf_tof.py::test_a_peak_lies_at_its_d_once_the_pulse_is_taken_out",
+        "test_pdf_tof.py::test_the_vanadium_is_what_neutrons_followed_one_by_one_make_of_it",
     ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",

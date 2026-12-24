@@ -558,7 +558,7 @@ pick_peaks, fit_peaks and their flags.
 
 The pair distribution function G(r).
 
-**Verified by:** unit tests `tests/test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form`, `tests/test_pdf_model.py::test_g_is_the_sum_over_every_pair`, `tests/test_pdf_model.py::test_the_first_peak_holds_the_coordination_number`, `tests/test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff`, `tests/test_pdf_fit.py::test_a_structure_comes_back`, `tests/test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers`, `tests/test_pdf_reduction.py::test_the_steps_are_the_ones_in_the_paper`, `tests/test_pdf_reduction.py::test_a_structure_comes_back_from_counts`
+**Verified by:** unit tests `tests/test_pdf_transform.py::test_a_transform_that_loses_nothing_is_the_closed_form`, `tests/test_pdf_model.py::test_g_is_the_sum_over_every_pair`, `tests/test_pdf_model.py::test_the_first_peak_holds_the_coordination_number`, `tests/test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff`, `tests/test_pdf_fit.py::test_a_structure_comes_back`, `tests/test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers`, `tests/test_pdf_reduction.py::test_the_steps_are_the_ones_in_the_paper`, `tests/test_pdf_reduction.py::test_a_structure_comes_back_from_counts`, `tests/test_pdf_tof.py::test_a_structure_comes_back_from_counts`, `tests/test_pdf_tof.py::test_a_peak_lies_at_its_d_once_the_pulse_is_taken_out`, `tests/test_pdf_tof.py::test_the_vanadium_is_what_neutrons_followed_one_by_one_make_of_it`
 
 **State:** not yet validated.
 

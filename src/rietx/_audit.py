@@ -7185,6 +7185,21 @@ ROWS: tuple[Row, ...] = (
                   "and 0.43 to 0.53 of made draws, where 0.68 is right"),
         grounds=("rietx's own choice, and stricter than the program it follows, because the esds "
                  "would be wrong. The message says which point has none and what to do")),
+    Row("rietx.model.pdf_tof._ATOMS", "constant", tier=1, value=0.602214076,
+        evidence=("Avogadro's number per mol times 1e-24 cm^3 per A^3, exact in the SI since 2019; "
+                  "turns g/cm^3 into atoms per A^3")),
+    Row("rietx.model.pdf_tof.DIFC_PER_METRE", "constant", tier=1, value=505.5568,
+        evidence=("2 m_n/h in us/A per metre of flight path at sin(theta) = 1 (Larson & Von Dreele "
+                  "2004 GSAS manual p. 141). Feeds BankOutcome.difc_ratio alone, which moves no "
+                  "S(Q)")),
+    Row("rietx.model.pdf_tof.POINTS_PER_BIN", "constant", tier=3, value=2,
+        evidence=("points of the merged S(Q) to the narrowest bin at qmax, where the caller gives no "
+                  "tof.q_step. On made counts of one crystal (tests/tof_counts.py), refined, 4 to a "
+                  "bin moved the cell by 4 ppm and B by 0.12 %, against esds of 25 ppm and 1.6 %; "
+                  "fails: 1 to a bin moved the cell by 31 to 34 ppm, and 1 to two bins moved B by "
+                  "3.9 %. A silicon standard on one instrument gave the same order"),
+        grounds=("no source found states a number. The caller overrides it with tof.q_step, and the "
+                 "step used is on TOFOutcome.q_step")),
     Row("rietx.model.pdf_transform.DEFAULT_DR", "constant", tier=2, value=0.01,
         evidence=("the step a G(r) gets when the caller gives no grid, Angstrom; decides how the "
                   "curve is sampled and no value at a point. Under pi/Q_max, the Nyquist step "
@@ -10099,6 +10114,33 @@ ROWS: tuple[Row, ...] = (
                  "caller's option, PlanSpec.phase_support_sigma with None for off (B1, ruled "
                  "2026-10-19)."),
         approved="2026-10-19"),
+    Row("rietx.schemas.reduction.VANADIUM_CLIP", "constant", tier=3, value=4.0,
+        evidence=("robust standard deviations off the smooth curve at which a vanadium bin is set "
+                  "aside; the count is on BankOutcome.n_clipped. On made counts with vanadium's "
+                  "Bragg peaks in, 2.5 to 100 moved the refined cell by 0.6 ppm and B by 0.11 % or "
+                  "less; fails: 2.5 set aside 293 of the bins, nearly all good, and 100 left the "
+                  "peaks in, at a reduced chi-squared of 1.24"),
+        grounds=("sigma clipping is common practice and its bar is each program's own. The caller "
+                 "overrides it with tof.vanadium.clip")),
+    Row("rietx.schemas.reduction.VANADIUM_DENSITY", "constant", tier=1, value=6.11,
+        evidence=("g/cm^3: two atoms of V in a cube of 3.024 to 3.03 A make 6.12 to 6.08. Recorded "
+                  "with origin 'default'. On made counts 0.1 more or less moved the refined cell by "
+                  "0.2 ppm and B by 0.13 %")),
+    Row("rietx.schemas.reduction.VANADIUM_HEIGHT_MM", "constant", tier=3, value=40.0,
+        evidence=("the height of rod in the beam, for multiple scattering alone; recorded with "
+                  "origin 'default'. On made counts of a rod 6 mm across, 20 and 80 moved the "
+                  "refined cell by 0.1 ppm and B by 0.06 %; fails: where the rod is about as short "
+                  "as it is wide, its ends let out more than this says"),
+        grounds=("beam heights differ between instruments and no file states one. The caller "
+                 "overrides it with tof.vanadium.height_mm")),
+    Row("rietx.schemas.reduction.VANADIUM_KNOTS", "constant", tier=3, value=24,
+        evidence=("intervals of the smooth curve in ln(lambda) through the vanadium. On made counts "
+                  "8 to 48 moved the refined cell by 1.8 ppm and B by 0.30 % or less, against esds "
+                  "of 25 ppm and 1.6 %; fails: 96 are refused on the same counts, since nothing "
+                  "holds the curve where the vanadium is weakest, and a beam with sharper features "
+                  "than the made one needs more than 8"),
+        grounds=("no source found states a number. BankOutcome.vanadium_chi2 says how well the curve "
+                 "follows, and the caller overrides it with tof.vanadium.knots")),
     Row("rietx.schemas.results.HIGH_CORRELATION_MAX", "constant", tier=1, value=10,
         evidence=("report scope (tier 1's cap clause, ruled 2026-10-21): it bounds only the "
                   "printed view of HIGH_CORRELATION and of FLAT_DIRECTION, each on its own "

@@ -1,6 +1,6 @@
 # Total scattering
 
-This page gives `read_pdf`, which reads a reduced total-scattering file, `reduce_total_scattering`, which makes an S(Q) from counts, `transform_sq`, which makes a G(r) from an S(Q), `refine_pdf`, which refines a structure against a G(r), and the types they take and return.
+This page gives `read_pdf`, which reads a reduced total-scattering file, `reduce_total_scattering`, which makes an S(Q) from counts, `read_tof_counts`, which reads time-of-flight counts for it, `transform_sq`, which makes a G(r) from an S(Q), `refine_pdf`, which refines a structure against a G(r), and the types they take and return.
 A total-scattering measurement is reduced to a structure function on a Q axis and transformed into the pair distribution function (PDF), G(r), on a distance axis.
 Neither is a powder pattern, so `read_pattern` refuses these files ([Pattern files](pattern-files.md)).
 
@@ -39,7 +39,7 @@ The header's own limits are recorded and never used, because a header can name a
 
 ## Make S(Q) from counts
 
-`rx.reduce_total_scattering(sample, model, blanks=...)` returns the `SQData` for X-ray or constant-wavelength neutron counts, by the polynomial route {cite}`juhas2013`.
+`rx.reduce_total_scattering(sample, model, blanks=...)` returns the `SQData` for X-ray or neutron counts, by the polynomial route {cite}`juhas2013`.
 [The theory page](../theory/pair-distribution.md#from-counts-to-s-q) has the equations.
 
 <!-- api-doc: no-exec — it needs measured patterns on disk -->
@@ -67,14 +67,14 @@ sq2 = rx.reduce_total_scattering(
 ```
 
 The sample and the blanks are `PatternData` against 2θ, or a `QCounts` where the integration program wrote Q.
+[Time-of-flight counts](#time-of-flight-neutron-counts) need more, and have a section of their own.
 A point is left out where a fit of the pattern would leave it out: in the pattern's own `excluded_regions`, or with an esd of 0 or less.
 Where few counts were made, a good point can hold 0 counts with an esd of 0: set `nonpositive_sigma="poisson"` on that pattern, or a hole is refused that is none.
 A blank has to be on the sample's points.
-Nothing is resampled onto an even grid of Q, because a value drawn between two points has a noise that its neighbours share, and peaks lose height.
+Nothing but time-of-flight banks, which have to be merged, is resampled onto an even grid of Q, because a value drawn between two points has a noise that its neighbours share, and peaks lose height.
 
 The route gives no absolute scale.
 A density, a packing fraction or a coordination number needs one, so none can be read from this S(Q) or its G(r), and `ReductionRecord.scale_is` is `"arbitrary"`.
-Time-of-flight counts are refused.
 The X-ray form factors carry no resonant terms, so near an absorption edge of the sample the normalisation is off.
 
 ### Choose the reach of the polynomial
@@ -113,6 +113,7 @@ A bare number is taken as `"stated"`.
 | `ReductionModel.polynomial` | a `PolynomialCorrection` |
 | `ReductionModel.excluded_regions` | ranges to leave out, in the units of the counts' axis |
 | `ReductionModel.gaps` | `"refuse"`, or `"bridge"` to join the points on either side of a hole by a straight line |
+| `ReductionModel.tof` | a `TOFReduction`, for time-of-flight counts and only for them |
 | `ReductionModel.outcome` | the `ReductionOutcome`, filled in by the reduction |
 
 What has no default and is missing is refused in one message.
@@ -134,6 +135,7 @@ A hole at `qmin` or `qmax` is always refused: move the limit to where the counts
 | `ReductionOutcome.terms`, `ReductionOutcome.coefficients` | how many terms the polynomial has, and their coefficients in S(Q) on Legendre polynomials over `qmin` to `qmax` |
 | `ReductionOutcome.n_points`, `ReductionOutcome.n_excluded` | the points used, and those between the limits that were left out |
 | `ReductionOutcome.bridged` | the holes joined by a straight line, in Å⁻¹: single missing points, and with `gaps="bridge"` longer ones |
+| `ReductionOutcome.tof` | a `TOFOutcome`, for time-of-flight counts |
 | `ReductionOutcome.sample`, `ReductionOutcome.blanks` | a `ReductionSource` for each set of counts |
 | `ReductionSource.file`, `ReductionSource.fingerprint`, `ReductionSource.n_points`, `ReductionSource.has_esds` | the file, a fingerprint of its positions and counts, how many points it has, and whether it came with esds |
 | `ReductionSource.file_wavelength` | the wavelength the file states, recorded and never used |
@@ -149,6 +151,103 @@ At the low end of an X-ray S(Q), where the counts are best, that can be many tim
 In G(r) that noise lies below `r_poly`, where the esds `transform_sq` gives are too large.
 `refine_pdf` works out the right ones from the polynomial.
 Where the sample or a blank has none, S(Q) has none, and the diagnostic names which.
+
+### Time-of-flight neutron counts
+
+Give the counts of each bank in flight time, and `model.tof`.
+Four runs go in: the sample, its empty can, the empty instrument, and a vanadium rod, whose nearly flat scattering measures the beam and the detectors.
+
+<!-- api-doc: no-exec — it needs measured runs on disk -->
+```python
+run = {name: rx.read_tof_counts(f"{name}.gsa", exposure=1)
+       for name in ("sample", "can", "empty", "vanadium")}
+model = rx.ReductionModel(
+    radiation="neutron", composition={"Si": 1}, qmin=1.0, qmax=30.0,
+    polynomial=rx.PolynomialCorrection(r_poly=1.9),
+    blanks={"can": rx.BlankCorrection(scale=1.0)},
+    tof=rx.TOFReduction(vanadium=rx.VanadiumCorrection(radius_mm=3.0),
+                        background=rx.BackgroundCorrection(),
+                        pulse=rx.PulseCorrection(on=False)))
+sq = rx.reduce_total_scattering(
+    run["sample"], model, blanks={"can": run["can"]}, vanadium=run["vanadium"],
+    background=run["empty"], calibration=rx.read_gsas_tof_iparm("banks.iparm"))
+print(sq.record.reduction)
+for number, bank in sq.banks.items():
+    print(number, bank.q[0], bank.q[-1])
+```
+
+`rx.read_tof_counts(path, exposure=...)` reads every bank of a GSAS file whose banks are `TIME_MAP`, with the bin edges the file states.
+A count is divided by the width of its bin, and a width guessed from bin centres is wrong wherever the step changes, so a bank of another type is refused.
+Where you know the edges, build a `TOFCounts` for each bank yourself.
+
+| `TOFCounts` field | Is |
+|---|---|
+| `TOFCounts.edges` | the flight times in µs where the bins begin and the last one ends: one more than there are counts |
+| `TOFCounts.intensity`, `TOFCounts.sigma` | the counts and their esds |
+| `TOFCounts.intensity_basis` | `"counts"` for the counts in a bin, `"density"` for counts per µs |
+| `TOFCounts.exposure` | the run's proton charge or monitor sum, in one unit for every run, or 1 where the counts are already divided by it |
+| `TOFCounts.metadata` | what the file says of the run |
+
+These are refused: no vanadium run, no radius for its rod, a bank with no calibration that is not switched off, and an element whose absorption is a resonance.
+
+#### Take off the pulse's lag
+
+A neutron pulse rises and decays, so the mean of a peak lies later than its d-spacing says, by 1/β − 1/α.
+`PulseCorrection` takes that off.
+It is right only where the calibration's DIFC was refined together with that rise and decay, in this peak shape, and no file says whether it was.
+So you have to state `on`.
+With `on=True`, a bank whose calibration has no rise or decay is refused.
+
+#### What is left in
+
+The sample's own absorption and multiple scattering, and recoil, are not corrected, and `TOFOutcome.not_corrected` names them.
+The polynomial takes off the slow part of what adds to S(Q).
+What multiplies it, such as absorption, goes into the displacement parameters of a fit.
+
+#### The numbers of a time-of-flight reduction
+
+| `ReductionModel.tof` part | Is |
+|---|---|
+| `TOFReduction.vanadium` | the `VanadiumCorrection` |
+| `TOFReduction.background` | the `BackgroundCorrection`: the empty instrument, taken off the sample, each blank and the vanadium |
+| `TOFReduction.pulse` | the `PulseCorrection` |
+| `TOFReduction.banks` | a `BankReduction` by bank number, for the banks that differ from its defaults |
+| `TOFReduction.q_step` | the even step of the merged S(Q) in Å⁻¹; half the narrowest bin at `qmax` where left out |
+| `VanadiumCorrection.radius_mm`, `VanadiumCorrection.height_mm` | the rod, in mm; the height is the part of it in the beam, 40 unless you say |
+| `VanadiumCorrection.composition`, `VanadiumCorrection.density`, `VanadiumCorrection.packing` | the metal, its density in g/cm³, and the share of the rod's volume it fills: V, 6.11 and 1 unless you say |
+| `VanadiumCorrection.absorption` | a `VanadiumAbsorption`: what the rod keeps from the detector |
+| `VanadiumCorrection.multiple_scattering` | a `VanadiumMultiple`: neutrons scattered more than once |
+| `VanadiumMultiple.strength` | a factor on that calculated intensity |
+| `VanadiumCorrection.knots`, `VanadiumCorrection.clip` | the intervals of the smooth curve through the vanadium, and how many robust standard deviations off it a bin is set aside, as at a Bragg peak |
+| `BackgroundCorrection.scale` | the factor on the empty instrument, 1 by default |
+| `BankReduction.on`, `BankReduction.qmin`, `BankReduction.qmax` | whether the bank is used, and between which limits |
+| `BankReduction.weight` | a factor on the weight its vanadium counts give it in the merge |
+
+Each of the four corrections has the three fields of the blanks' and the polynomial's.
+
+| Field | Is |
+|---|---|
+| `BackgroundCorrection.on`, `PulseCorrection.on`, `VanadiumAbsorption.on`, `VanadiumMultiple.on` | whether it is applied |
+| `BackgroundCorrection.size`, `PulseCorrection.size`, `VanadiumAbsorption.size`, `VanadiumMultiple.size` | the root mean square over Q of its term in S(Q), with the rest held |
+| `BackgroundCorrection.effect`, `PulseCorrection.effect`, `VanadiumAbsorption.effect`, `VanadiumMultiple.effect` | the root-mean-square change of S(Q) without it, with the rest worked out again |
+
+| Outcome | Is |
+|---|---|
+| `SQData.banks` | a `BankSQ` for each bank: what it alone says S(Q) is |
+| `BankSQ.q`, `BankSQ.values`, `BankSQ.sigma` | that curve |
+| `TOFOutcome.banks`, `TOFOutcome.overlaps` | a `BankOutcome` for each bank, and a `BankOverlap` for each two that share a range |
+| `TOFOutcome.exposures`, `TOFOutcome.q_step` | what each run was divided by, and the step used |
+| `TOFOutcome.vanadium`, `TOFOutcome.background` | the `ReductionSource` of each |
+| `BankOutcome.qmin`, `BankOutcome.qmax`, `BankOutcome.n_bins` | the range and the bins used |
+| `BankOutcome.mu_r`, `BankOutcome.multiple_ratio` | the vanadium's μ·radius, and its multiple over single scattering, at the shortest and the longest wavelength |
+| `BankOutcome.n_clipped`, `BankOutcome.vanadium_chi2` | the vanadium bins set aside, and the reduced χ² of the smooth curve |
+| `BankOutcome.difc_ratio` | the calibration's DIFC over the one the flight paths and the angle give; far from 1, the calibration is another bank's |
+| `BankOutcome.pulse_known`, `BankOutcome.pulse_shift` | whether the calibration has a rise and a decay, and the largest shift taken off, in µs |
+| `BankOverlap.first`, `BankOverlap.second`, `BankOverlap.qmin`, `BankOverlap.qmax` | the two banks and the range they share |
+| `BankOverlap.ratio`, `BankOverlap.chi2` | the ratio of their levels, 1 where they agree, and the reduced χ² of what is left. Bragg peaks raise the second, since the banks differ in resolution |
+
+None of these numbers is held to a limit.
+A `BankOverlap.ratio` well off 1 says that one of the two banks is wrong and not which.
 
 ## Make G(r) from S(Q)
 

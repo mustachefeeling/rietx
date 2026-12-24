@@ -56,6 +56,8 @@ _ATOMS = 0.602214076
 #: µs/Å per metre of flight path at sin θ = 1: 2·m_n/h (Larson & Von Dreele, 2004,
 #: GSAS Technical Manual p. 141).
 DIFC_PER_METRE = 505.5568
+#: Points of the merged S(Q) to a bin, at qmax and where the bins are narrowest there.
+POINTS_PER_BIN = 2
 #: What :class:`~rietx.schemas.reduction.TOFOutcome` says is left in S(Q).
 NOT_CORRECTED = ["the sample's own absorption", "the sample's multiple scattering",
                  "what the sample and its can shade of each other", "recoil"]
@@ -411,7 +413,7 @@ class TOFRuns:
                   if bank.low < hi <= bank.high]
             if not at:
                 raise ValueError(f"qmax={hi:g} Å⁻¹: " + self._reach())
-            self.q_step = ReductionNumber(value=float(min(at)) / 2, unit="A^-1", origin="computed")
+            self.q_step = ReductionNumber(value=float(min(at)) / POINTS_PER_BIN, unit="A^-1", origin="computed")
         step = self.q_step.value
         self.q = lo + step * np.arange(int((hi - lo) / step + 1e-6) + 1)
         if len(self.q) < 3:

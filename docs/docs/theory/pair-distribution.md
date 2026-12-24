@@ -196,6 +196,72 @@ The X-ray counts hold Compton scattering that no correction takes off:
 
 A small $r_\mathrm{poly}$ leaves background in the data, and a large one takes more of the crystal.
 
+### Time-of-flight counts
+
+A time-of-flight bank counts every wavelength at one angle, and the beam and the detectors change with wavelength.
+The scattering of a vanadium rod is nearly all incoherent, so it is flat in $Q$ and measures both.
+With each run divided by its exposure and by the width of its bins, and $s$ the sample, $B$ the empty instrument, $C_b$ each blank and $V$ the vanadium,
+
+```{math}
+:label: pdf-tof-normalisation
+
+y = \frac{(s - k_B B) - \sum_b c_b\,(C_b - k_B B)}{\varphi(\lambda)}, \qquad
+\varphi(\lambda) = \frac{V - k_B B}{\sigma_s\,[A(\lambda) + m\,M(\lambda)]} .
+```
+
+{source}`rietx.model.pdf_tof.TOFRuns`
+
+$\varphi$ is replaced by a smooth curve in $\ln\lambda$, so that neither the vanadium's noise nor its weak Bragg peaks get into $S(Q)$.
+$y$ then goes through equation {eq}`pdf-reduction`.
+$A$ is the share of the singly scattered neutrons that leave the rod towards the detector (doi:10.1063/1.1729034), with $\mu = n[\sigma_s + \sigma_a \lambda/1.798\,\text{Å}]$ and $L$ the path in and out:
+
+```{math}
+:label: pdf-tof-absorption
+
+A(\lambda) = \langle e^{-\mu(\lambda) L}\rangle_\mathrm{rod} .
+```
+
+{source}`rietx.model.pdf_tof.rod_transmission`
+
+$M$ is what is scattered more than once, taken as isotropic and elastic at every step (doi:10.1103/physrev.137.a1113).
+The orders are then a geometric series, with $P$ the chance that a neutron set off anywhere in the rod, in any direction, meets a nucleus before it leaves, and $\bar A$ the mean of $A$ over the angles:
+
+```{math}
+:label: pdf-tof-multiple
+
+M(\lambda) = \bar A\,\frac{\delta}{1 - \delta}, \qquad \delta = \frac{n\sigma_s}{\mu}\,P(\mu) .
+```
+
+{source}`rietx.model.pdf_tof.rod_collision`
+
+The edges of a bin go to $Q = 2\pi/d$ through the bank's calibration.
+A pulse that rises with $\alpha$ and decays with $\beta$ puts the mean of a peak later than the time $t(d)$ of its $d$-spacing {cite}`vondreele1982`:
+
+```{math}
+:label: pdf-tof-lag
+
+\langle t\rangle = t(d) + \frac{1}{\beta(d)} - \frac{1}{\alpha(d)} .
+```
+
+{source}`rietx.model.profiles.tof.tof_alpha`
+
+The banks are merged onto an even grid by overlap.
+With $o_{ij}$ the part of bin $i$, of width $\Delta_i$ in $Q$, that lies in grid step $j$, and $W_j = \sum_i w_i o_{ij}$,
+
+```{math}
+:label: pdf-tof-merge
+
+y_j = \frac{1}{W_j}\sum_i w_i\,y_i\,o_{ij}, \qquad
+\operatorname{var}_j = \frac{1}{W_j^2}\sum_i w_i^2\,\sigma_i^2\,o_{ij}\,\Delta_i .
+```
+
+{source}`rietx.model.pdf_tof.TOFRuns`
+
+$w_i$ is the vanadium's smooth counts per unit of $Q$, times a parabola that is 0 at both limits of the bank, so a bank begins and ends without a step.
+Neighbours on the grid share the noise of one bin.
+$\operatorname{var}_j$ is the variance that gives a sum over many grid points, such as $G(r)$, its right variance when the points are taken as independent.
+It is not the variance of the one point.
+
 ## Esds of a fit
 
 The fit minimises $\sum_i w_i [G_\mathrm{obs}(r_i) - G_\mathrm{calc}(r_i)]^2$ over every point.
