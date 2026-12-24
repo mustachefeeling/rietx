@@ -347,8 +347,8 @@ def test_a_magnetic_solve_ties_its_nuclear_reference_as_its_trials(monkeypatch):
                      tie_axial_ratios="auto"),
             rx.Stage("moment", ["phases.*.atoms.*.moment.dof*", *free])],
             closing_window_tol=None))
-    # one reference, whose two stages differ by moments alone and so are one
-    assert [n for nuclear, n, _g in fits if nuclear] == [1]
+    # one reference, which runs both of the caller's stages as its trials do
+    assert [n for nuclear, n, _g in fits if nuclear] == [2]
     assert len(fits) > 1
     for _nuclear, _n, g in fits:
         assert g.axial_hl.value == g.axial_sl.value == pytest.approx(0.03, abs=2e-3)

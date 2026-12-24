@@ -2636,6 +2636,110 @@ def test_the_kept_covariance_is_the_answer_stages():
     assert rho == pytest.approx(top.rho, abs=1e-9)
 
 
+# ========================================= the reference runs the caller's stages
+
+def _strained(phase, ppm):
+    """``phase`` with an isotropic Stephens block at ``ppm`` (0: all zero)."""
+    phase.microstrain = (rx.StephensStrain.isotropic(ppm, phase.cell) if ppm
+                         else rx.StephensStrain.from_values([0.0] * 15))
+    return phase
+
+
+def _strain_plan(**settings):
+    """A caller's two-stage solve that also refines the strain, each stage
+    under ``settings``; its stages differ by moment paths alone."""
+    free = ["phases.*.scale", "instrument.background.c*", "phases.*.microstrain.*"]
+    return rx.RefinementPlan(stages=[
+        rx.Stage("moduli", ["phases.*.atoms.*.moment.dof0", *free], **settings),
+        rx.Stage("moment", ["phases.*.atoms.*.moment.dof*", *free], **settings)],
+        closing_window_tol=None)
+
+
+def _solve_spied(monkeypatch, ref, data, plan):
+    """The solution, and the plan each nuclear reference and trial was given."""
+    nuclear, trials, fit = [], [], _magnetic_module._fit
+
+    def spy(structure, instrument, data_, plan_, *args, **kw):
+        bare = all(a.moment is None for a in structure.phases[0].atoms)
+        (nuclear if bare else trials).append(plan_)
+        return fit(structure, instrument, data_, plan_, *args, **kw)
+
+    monkeypatch.setattr(_magnetic_module, "_fit", spy)
+    solution = rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+",
+                                 k=(0, 0, 0), plan=plan)
+    return solution, nuclear, trials
+
+
+@pytest.mark.parametrize("slack, refined_first", [
+    # a slack narrower than the default 0.3 deg, and one wider, on widths a
+    # fit had already refined: -81.7 and 80.9 when the reference dropped it
+    (0.2, True), (0.5, True),
+    # no slack at all, the strain starting from zero: 60.3 when the reference
+    # ran the two stages as one, its windows 1.95 % short of the peaks' area
+    # and so just inside the 2 % a stage may leave without fresh ones
+    (None, False)])
+def test_no_moment_is_never_evidence_for_one_whatever_the_stage_settings(
+        slack, refined_first):
+    """The two χ² of a ΔBIC are read on the windows each fit's last stage
+    compiled.  The pattern has no moment, so ΔBIC is about minus the one
+    parameter's charge, ln N; any other number is the windows' difference."""
+    data = simulate(_strained(tetragonal(), 1000.0), neutron(), seed=2)
+    ref = nuclear_fit(_strained(tetragonal(), 0.0), data, neutron())
+    if refined_first:
+        ref.fit(data, telemetry=False, plan=rx.RefinementPlan(stages=[
+            rx.Stage("strain", ["phases.*.scale", "instrument.background.c*",
+                                "phases.*.cell.*", "phases.*.microstrain.*"],
+                     strain_seed=1000.0)]))
+    solution = rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+", k=(0, 0, 0),
+                                 plan=_strain_plan(window_slack_deg=slack))
+    assert solution.verdict == "nothing to solve"
+    assert len(solution.trials) == 2
+    for trial in solution.trials:
+        assert trial.delta_bic == pytest.approx(-math.log(len(GRID)), abs=4.0)
+
+
+def test_the_nuclear_reference_takes_every_setting_of_the_callers_plan(monkeypatch):
+    """Field by field, so a field added to ``Stage`` or ``RefinementPlan`` is
+    the reference's from the day it is added.  Only the moment paths and, where
+    the table settles it, the closing window may differ."""
+    import dataclasses
+
+    data = simulate(tetragonal(), neutron())
+    ref = nuclear_fit(tetragonal(), data, neutron())
+    moved = dict(max_iter=37, ftol=1e-7, lebail_cycles=11, lebail_tol=1e-5, seed=0.01,
+                 strain_seed=500.0, restraint_weight_scale=2.0, window_slack_deg=0.4,
+                 lorentz_window_tol=0.01, tie_axial_ratios="auto")
+    paths = {"name", "turn_on", "turn_off"}
+    # a field this test does not move is one it does not check
+    assert set(moved) | paths == {f.name for f in dataclasses.fields(rx.Stage)}
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("moduli", ["phases.*.scale", "phases.*.atoms.*.moment.dof0"], **moved),
+        rx.Stage("moment", ["phases.*.scale", "phases.*.atoms.*.biso",
+                            "phases.*.atoms.*.moment.dof*"],
+                 turn_off=["phases.*.atoms.1.biso"], **moved)],
+        closing_window_tol=None, correlation_guard=0.97, phase_support_sigma=2.5,
+        intermediate_ftol=1e-5, intermediate_lorentz_window_tol=0.02,
+        shift_over_esd_tol=0.05)
+    _solution, nuclear, trials = _solve_spied(monkeypatch, ref, data, plan)
+    assert len(nuclear) == 1 and trials
+    for name in {f.name for f in dataclasses.fields(plan)} - {"stages"}:
+        assert getattr(nuclear[0], name) == getattr(plan, name), name
+    assert len(nuclear[0].stages) == len(plan.stages)
+    for got, asked in zip(nuclear[0].stages, plan.stages, strict=True):
+        assert got == dataclasses.replace(
+            asked, turn_on=[g for g in asked.turn_on if "moment" not in g])
+
+
+def test_the_packages_own_plan_fits_its_repeated_stage_once(monkeypatch):
+    """The built-in moduli and moment stages free one nuclear set, declare no
+    slack and are followed by a stage that sizes its own windows."""
+    data = simulate(tetragonal(), neutron())
+    ref = nuclear_fit(tetragonal(), data, neutron())
+    _solution, nuclear, trials = _solve_spied(monkeypatch, ref, data, None)
+    assert [[s.name for s in p.stages] for p in nuclear] == [["moduli", "all"]]
+    assert {len(p.stages) for p in trials} == {3}
+
+
 # ============================================== a budget stop is not a minimum
 
 def test_a_budget_stop_is_continued_from_where_it_stopped():
@@ -2668,6 +2772,31 @@ def test_a_budget_stop_is_continued_from_where_it_stopped():
     # each continuation keeps the last stage's one-iteration budget, so this
     # one may still stop short; whatever the last returns is the trial's
     assert result.status in ("converged", "max_iter")
+
+
+def test_a_continued_fit_keeps_the_last_stages_settings():
+    """A trial and its reference need not both stop on the budget, so one that
+    is continued ends on the windows and the free set of one that is not: the
+    last stage's slack, and nothing a stage fixed set free again."""
+    from rietx.strategy.magnetic import _fit
+
+    data = simulate(tetragonal(), neutron())
+    start = tetragonal()
+    start.cell.a.value += 0.004
+    start.cell.b.value = start.cell.a.value  # the cell's ties follow a
+    start.cell.c.value += 0.004
+    starved = rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.c*",
+                           "phases.*.atoms.*.biso"], max_iter=1),
+        rx.Stage("cell", ["phases.*.cell.*"], turn_off=["phases.*.atoms.*.biso"],
+                 max_iter=1, window_slack_deg=0.5, restraint_weight_scale=2.0)])
+    ref, result = _fit(rx.Structure(phases=[start]), neutron(), data, starved)
+    assert [s.name for s in result.stages] == ["cell (continued)"]
+    freed = {p.path for p in result.parameters if p.vary}
+    assert "phases.0.scale" in freed and "phases.0.cell.a" in freed
+    assert not [p for p in freed if p.endswith(".biso")]
+    action = ref.history.nodes[ref.history.head].action
+    assert (action.window_slack_deg, action.restraint_weight_scale) == (0.5, 2.0)
 
 
 def test_a_converged_fit_is_not_refitted():

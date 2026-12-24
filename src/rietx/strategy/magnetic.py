@@ -1630,6 +1630,34 @@ def _refuse_untestable_plan(fits: dict[tuple, bool],
         f"later one, frees the moments of every class.")
 
 
+def _model_paths(ref, plan) -> list[str] | None:
+    """The model's paths, which ``plan.closing_stage`` needs of a plan that
+    fixes (WP-2208); ``None`` where no stage does."""
+    return ([r.path for r in ref.parameters()]
+            if any(s.turn_off for s in plan.stages) else None)
+
+
+def _continuation(plan: RefinementPlan, ref) -> RefinementPlan:
+    """The plan a fit that ``plan`` left at ``max_iter`` is continued under.
+
+    One stage, everything ``plan`` left free at its end, under its last
+    stage's settings: ``RefinementPlan.closing_stage``'s own reading of both,
+    so a row a stage fixed stays fixed and a declared window slack still
+    sizes the windows.  The Lorentzian window tolerance is the last stage's as
+    well, because a continued fit's χ² is compared with fits that ended there.
+    Every setting of the plan is kept: the absent-phase hold and correlation
+    guard (WP-2002), the closing stage, so a continued trial ends on the
+    windows every other trial's χ² was measured on, and the stop its answer
+    stage ran (WP-2317 R6).
+    """
+    last = plan.stages[-1]
+    end = replace(plan, closing_window_tol=CLOSING_WINDOW_TOL).closing_stage(
+        _model_paths(ref, plan))
+    return replace(plan, stages=[replace(
+        end, name=f"{last.name} (continued)",
+        lorentz_window_tol=last.lorentz_window_tol)])
+
+
 def _fit(structure, instrument, data, plan, ties=None, limits=None, hold=()):
     """One trial fit, with the anti-centring ties applied before anything moves.
 
@@ -1658,24 +1686,11 @@ def _fit(structure, instrument, data, plan, ties=None, limits=None, hold=()):
     # freed by its end (staging is cumulative) and the last stage's budget and
     # tolerance, at most SOLVE_MAX_CONTINUATIONS times.  Whatever status the
     # last one returns is the fit's (``MagneticTrial.fit_status``).
-    last = plan.stages[-1]
-    freed = list(dict.fromkeys(g for st in plan.stages for g in st.turn_on))
     for _n in range(SOLVE_MAX_CONTINUATIONS):
         if result.status != "max_iter":
             break
-        # the plan's absent-phase hold and correlation guard carry into the
-        # continuation, or a trial run with the hold off would be continued
-        # under the default (WP-2002)
-        result = ref.fit(data, plan=RefinementPlan(stages=[Stage(
-            f"{last.name} (continued)", freed, max_iter=last.max_iter,
-            ftol=last.ftol)], phase_support_sigma=plan.phase_support_sigma,
-            correlation_guard=plan.correlation_guard,
-            # and its closing stage, so a continued trial ends on the windows
-            # every other trial's χ² was measured on (WP-2002)
-            closing_window_tol=plan.closing_window_tol,
-            # and the stop its answer stage ran (WP-2317 R6)
-            shift_over_esd_tol=plan.shift_over_esd_tol),
-            two_theta_limits=limits, telemetry=False)
+        result = ref.fit(data, plan=_continuation(plan, ref),
+                         two_theta_limits=limits, telemetry=False)
     return ref, result
 
 
@@ -1695,9 +1710,7 @@ def _close(trial: MagneticTrial, data, limits, mask) -> MagneticTrial:
     """
     plan = replace(trial._plan, closing_window_tol=CLOSING_WINDOW_TOL)
     ref = trial._refinement
-    # the model's paths, which a plan that fixes needs (WP-2208)
-    paths = ([r.path for r in ref.parameters()]
-             if any(s.turn_off for s in plan.stages) else None)
+    paths = _model_paths(ref, plan)
     # the window is named: run_stage's own default is the declared stages' 2 %
     # since WP-2222, and a closing stage there drops the tails it exists for
     result = ref.run_stage(data, plan.closing_stage(paths), two_theta_limits=limits,
@@ -2534,7 +2547,8 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
 
     ``plan`` overrides :data:`SOLVE_STAGE_PATHS` for both the trials and the
     nuclear reference; pass one whose stages differ only by the moment paths,
-    or ΔBIC stops meaning what it says.  A plan that leaves no moment free at
+    or ΔBIC stops meaning what it says.  The reference runs every stage of it
+    with that stage's own settings, less the moment paths.  A plan that leaves no moment free at
     its end in some candidate class is refused before any fit, since that class
     could not be tested: ``phases.*.atoms.*.moment.dof*`` frees every class's.
     Without one, the trials and the
@@ -2735,31 +2749,30 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         Stage(name, list(paths))
         for name, paths in zip(SOLVE_STAGE_NAMES, SOLVE_STAGE_PATHS, strict=True)],
         closing_window_tol=None)
-    # A stage that differed from its predecessor only by moment paths repeats
-    # it here, and is dropped: the default's moduli and moment stages would
-    # otherwise refit the reference twice under one free set, and move it.
+    # The reference runs the caller's stages whole, less their moment paths.
+    # ΔBIC compares its χ² with the trials', and both are read on the windows
+    # the last stage compiled, so every setting of a stage is the reference's
+    # too: its fixes (WP-2208), its axial tie (WP-2012), its window slack, its
+    # iterations and tolerance.  So is its place in the plan: two stages that
+    # differ by moment paths alone free one set here, and the second still
+    # compiles its windows at the widths the first one reached.  Run as one,
+    # they ended on the windows of the start wherever the runner gave no fresh
+    # ones: a declared ``window_slack_deg``, or a loss just inside its bar
+    # (``Refinement._run_stage``).  The package's own plan leaves its repeat
+    # out, because its last stage compiles the windows of every fit again.
     nuclear_stages: list[Stage] = []
     for stage in plan.stages:
-        turn_on = [p for p in stage.turn_on if _MOMENT_GLOB not in p]
-        # a caller's fixes hold for the reference too (WP-2208), or the ΔBIC
-        # compares trials against a fit with a different free set
-        turn_off = [p for p in stage.turn_off if _MOMENT_GLOB not in p]
-        if (nuclear_stages and turn_on == nuclear_stages[-1].turn_on
-                and turn_off == nuclear_stages[-1].turn_off
-                and stage.tie_axial_ratios in (False, nuclear_stages[-1].tie_axial_ratios)):
+        bare_stage = replace(
+            stage,
+            turn_on=[p for p in stage.turn_on if _MOMENT_GLOB not in p],
+            turn_off=[p for p in stage.turn_off if _MOMENT_GLOB not in p])
+        if (package_plan and nuclear_stages
+                and bare_stage.turn_on == nuclear_stages[-1].turn_on):
             continue
-        # and its axial tie, or the trials' H/L follows S/L and the
-        # reference's stays at 0 (WP-2012).  A tie outlives its stage, so a
-        # repeat that asks for none is still a repeat
-        nuclear_stages.append(Stage(stage.name, turn_on, turn_off=turn_off,
-                                    tie_axial_ratios=stage.tie_axial_ratios))
-    # the trials' absent-phase hold and correlation guard, so the reference a
-    # ΔBIC compares them with is fitted under the same rule (WP-2002, B1)
-    nuclear_plan = RefinementPlan(stages=nuclear_stages,
-                                  phase_support_sigma=plan.phase_support_sigma,
-                                  correlation_guard=plan.correlation_guard,
-                                  closing_window_tol=plan.closing_window_tol,
-                                  shift_over_esd_tol=plan.shift_over_esd_tol)
+        nuclear_stages.append(bare_stage)
+    # and the plan's own settings: the absent-phase hold and the correlation
+    # guard (WP-2002, B1), the closing window, the stops
+    nuclear_plan = replace(plan, stages=nuclear_stages)
 
     def enumerate_for(k_try):
         """Candidate classes for one k, or a sentence saying why there are none."""
