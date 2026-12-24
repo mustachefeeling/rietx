@@ -42,6 +42,7 @@ import numpy as np
 from ._nearmiss import check_choice, did_you_mean
 from .model import rows
 from .model.forward_pdf import NARROWEST, CompiledPDFModel, _q_points, compile_pdf_model
+from .model.pdf_reduction import polynomial_step
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
@@ -140,6 +141,10 @@ class PDFRefinement:
                             f"{type(sq).__name__}")
         if max_compiles < 1:
             raise ValueError(f"max_compiles={max_compiles}: need 1 or more")
+        made = data.record.reduction
+        if sq is None and made is not None and made.polynomial.on:
+            raise ValueError("this G(r)'s reduction took a polynomial off its S(Q), and the model "
+                             "has to lose the same. Pass that S(Q) as sq=")
         data = _between(data, rmin, rmax)
         transform = None if sq is None else _transform_of(sq, data)
         structure = self.structure.model_copy(deep=True)
@@ -289,6 +294,8 @@ class _Transform:
         used, _ = _used(sq, record.qmin, record.qmax, self.how["rule"], self.how["window"])
         self.q = sq.q_values()[used]
         self.weights = _weights(self.q, self.how["rule"], self.how["window"])
+        #: what the reduction of the S(Q) took off it, and so off the model
+        self.polynomial = polynomial_step(sq)
         esd = sq.sig_f()
         esd = None if esd is None else np.where(self.q == 0, 0.0, esd[used])
         #: σ(F) at the points used, or ``None`` where one has none
@@ -296,7 +303,11 @@ class _Transform:
 
     def factor(self, r: np.ndarray) -> np.ndarray:
         """L with Σ = L Lᵀ, the covariance of G at ``r``."""
-        return _sines(r, self.q) * (self.weights * self.esd)
+        if self.polynomial is None:
+            return _sines(r, self.q) * (self.weights * self.esd)
+        every = np.zeros((len(self.polynomial.q), len(r)))
+        every[np.isin(self.polynomial.q, self.q)] = (_sines(r, self.q) * self.weights).T
+        return (self.polynomial.transposed(every) * self.sq.sig_f()[:, None]).T
 
 
 def _transform_of(sq: SQData, data: PDFData) -> _Transform:
@@ -371,7 +382,9 @@ class _Fit:
                                  values=values, weighting=self.owner.weighting,
                                  peak_shape=self.owner.peak_shape,
                                  extension=self.owner.extension,
-                                 q=None if self.transform is None else self.transform.q)
+                                 **({} if self.transform is None else
+                                    {"q": self.transform.q,
+                                     "polynomial": self.transform.polynomial}))
 
     def residual(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
         """The weighted misfit of every point, then of every restraint."""

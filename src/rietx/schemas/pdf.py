@@ -27,6 +27,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from .common import Base, Diagnostic, Parameter, _InheritsDeclaredDefaults
+from .reduction import PDFRadiation, ReductionModel
 
 #: The total-scattering functions rietx reads (module docstring).
 CorrelationFunction = Literal["G_pdf", "S_fz", "F_reduced"]
@@ -34,10 +35,6 @@ CorrelationFunction = Literal["G_pdf", "S_fz", "F_reduced"]
 #: The unit of each function's ordinate; ``""`` is a pure number.
 CORRELATION_UNITS: dict[str, str] = {
     "G_pdf": "Å⁻²", "S_fz": "", "F_reduced": "Å⁻¹"}
-
-#: Which probe a reduction was for: it decides the pair weights.
-PDFRadiation = Literal["xray", "neutron"]
-
 
 #: How the sum over S(Q) weights its first and last points, and what multiplies
 #: F(Q) in it (:mod:`rietx.model.pdf_transform`).
@@ -81,6 +78,12 @@ class ReductionRecord(Base):
     header_rho0: float | None = None
     #: PDFgetX2's correction switches, verbatim name to on or off.
     corrections: dict[str, bool] | None = None
+    #: every number of a reduction rietx made from counts, and where each came
+    #: from (:func:`rietx.reduce_total_scattering`); ``None`` on a file that was
+    #: read.  The model of a fit goes through the same polynomial as the data.
+    reduction: ReductionModel | None = None
+    #: ``"arbitrary"`` where the route cannot give S(Q) its true scale.
+    scale_is: Literal["arbitrary"] | None = None
 
     #: where the esds came from: the file's own column, or the S(Q)'s esds
     #: through the transform.  ``None`` with none.
@@ -175,6 +178,25 @@ class PDFData(Base):
         """The r ranges with no usable esd; empty when every point has one."""
         s = None if self.sigma is None else np.asarray(self.sigma, dtype=np.float64)
         return _sigma_gaps(self.r_values(), s)
+
+
+class QCounts(Base):
+    """Counts on a Q axis, before any reduction.
+
+    A constant-wavelength pattern against 2θ is a :class:`PatternData`; this is
+    for counts an integration program has already put on Q (Å⁻¹).  ``sigma`` is
+    ``None`` where the file has no esds, and none are guessed.
+    """
+
+    q: list[float]
+    intensity: list[float]
+    sigma: list[float] | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _columns(self) -> QCounts:
+        _check_columns(self.q, self.intensity, self.sigma, axis="Q")
+        return self
 
 
 class SQData(Base):

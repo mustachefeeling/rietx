@@ -1,6 +1,6 @@
 # Total scattering
 
-This page gives `read_pdf`, which reads a reduced total-scattering file, `transform_sq`, which makes a G(r) from an S(Q), `refine_pdf`, which refines a structure against a G(r), and the types they take and return.
+This page gives `read_pdf`, which reads a reduced total-scattering file, `reduce_total_scattering`, which makes an S(Q) from counts, `transform_sq`, which makes a G(r) from an S(Q), `refine_pdf`, which refines a structure against a G(r), and the types they take and return.
 A total-scattering measurement is reduced to a structure function on a Q axis and transformed into the pair distribution function (PDF), G(r), on a distance axis.
 Neither is a powder pattern, so `read_pattern` refuses these files ([Pattern files](pattern-files.md)).
 
@@ -36,6 +36,115 @@ A file with two blocks of numbers is refused, because each block is a function o
 
 The limits `qmin=` and `qmax=` of a G(r) are yours to declare, in Å⁻¹.
 The header's own limits are recorded and never used, because a header can name a limit past the last point measured.
+
+## Make S(Q) from counts
+
+`rx.reduce_total_scattering(sample, model, blanks=...)` returns the `SQData` for X-ray or constant-wavelength neutron counts, by the polynomial route {cite}`juhas2013`.
+[The theory page](../theory/pair-distribution.md#from-counts-to-s-q) has the equations.
+
+<!-- api-doc: no-exec — it needs measured patterns on disk -->
+```python
+model = rx.ReductionModel(
+    radiation="xray", composition={"Ce": 1, "O": 2},
+    wavelength=rx.ReductionNumber(value=0.1617, origin="measured"),
+    qmin=0.8, qmax=24.0,
+    polarization=rx.PolarizationCorrection(on=False),
+    polynomial=rx.PolynomialCorrection(r_poly=2.2),
+    blanks={"capillary": rx.BlankCorrection(scale=0.1)})
+counts = {"capillary": rx.read_pattern("capillary.xy")}
+sq = rx.reduce_total_scattering(rx.read_pattern("sample.xy"), model, blanks=counts)
+gr = rx.transform_sq(sq, qmax=24.0)
+print(sq.record.reduction)
+```
+
+To change one number and reduce again, pass the record back with `changes`:
+
+<!-- api-doc: no-exec — it needs measured patterns on disk -->
+```python
+sq2 = rx.reduce_total_scattering(
+    rx.read_pattern("sample.xy"), sq.record.reduction, blanks=counts,
+    changes={"blanks.capillary.scale": 0.12})
+```
+
+The sample and the blanks are `PatternData` against 2θ, or a `QCounts` where the integration program wrote Q.
+A blank has to be on the sample's points.
+Nothing is resampled onto an even grid of Q, because a value drawn between two points has a noise that its neighbours share, and peaks lose height.
+
+The route gives no absolute scale.
+A density, a packing fraction or a coordination number needs one, so none can be read from this S(Q) or its G(r), and `ReductionRecord.scale_is` is `"arbitrary"`.
+Time-of-flight counts are refused.
+
+### Choose r_poly
+
+`PolynomialCorrection.r_poly` says how fast the polynomial may vary: it takes off what a distance under `r_poly` would show in F(Q).
+
+- For a fit with `refine_pdf`, put it just under the shortest bond. The model goes through the same polynomial, so nothing of the crystal is lost.
+- For a G(r) that another program will fit, about 0.9 Å is a compromise. That program does not know what the polynomial took from the crystal, so more is lost the larger `r_poly` is, and more background is left the smaller it is. [The theory page](../theory/pair-distribution.md#from-counts-to-s-q) has a table.
+
+How large the polynomial is says nothing about whether the inputs are right.
+A blank left out can make it smaller.
+
+### The numbers and where they came from
+
+Every number is a `ReductionNumber`: a `Parameter` with an `origin`.
+A bare number is taken as `"stated"`.
+
+| `ReductionNumber.origin` | The number was |
+|---|---|
+| `"measured"` | found by a measurement of its own |
+| `"stated"` | given by you, and no more said |
+| `"tuned"` | adjusted by you to the result |
+| `"refined"` | found by a fit |
+| `"default"` | filled in by rietx |
+| `"computed"` | worked out by rietx from the counts |
+
+| `ReductionModel` field | Is |
+|---|---|
+| `ReductionModel.radiation` | `"xray"` or `"neutron"` |
+| `ReductionModel.composition` | the atoms of each element, in any amounts |
+| `ReductionModel.wavelength` | in Å; needed for counts against 2θ and for a polarisation correction |
+| `ReductionModel.zero_shift` | in degrees, taken off 2θ; 0 by default |
+| `ReductionModel.qmin`, `ReductionModel.qmax` | the limits in Å⁻¹, inside the data |
+| `ReductionModel.blanks` | a `BlankCorrection` for each blank, by name |
+| `ReductionModel.polarization` | a `PolarizationCorrection`; X-rays need one, on or off |
+| `ReductionModel.polynomial` | a `PolynomialCorrection` |
+| `ReductionModel.excluded_regions` | ranges to leave out, in the units of the counts' axis |
+| `ReductionModel.gaps` | `"refuse"`, or `"bridge"` to join the points on either side of a hole by a straight line |
+| `ReductionModel.outcome` | the `ReductionOutcome`, filled in by the reduction |
+
+What has no default and is missing is refused in one message.
+Two or more missing points in a row are refused unless `gaps="bridge"`, because a hole puts ripples in the whole of G(r).
+
+| Correction | Is |
+|---|---|
+| `BlankCorrection.scale` | the factor on the blank before it is subtracted, which rietx does not guess |
+| `PolarizationCorrection.fraction` | K in K + (1 − K)cos²2θ. A pattern averaged over whole rings of an area detector has 0.5 whatever the beam. Where the integration program has applied the correction, set `on=False` |
+| `PolynomialCorrection.r_poly` | in Å, as above |
+| `BlankCorrection.on`, `PolarizationCorrection.on`, `PolynomialCorrection.on` | whether it is applied |
+| `BlankCorrection.size`, `PolarizationCorrection.size`, `PolynomialCorrection.size` | the root mean square over Q of its term in S(Q), with the rest held |
+| `BlankCorrection.effect`, `PolarizationCorrection.effect`, `PolynomialCorrection.effect` | the root-mean-square change of S(Q) without it, with the rest worked out again |
+
+| Outcome | Is |
+|---|---|
+| `ReductionOutcome.level` | k, the factor on the counts |
+| `ReductionOutcome.terms`, `ReductionOutcome.coefficients` | how many terms the polynomial has, and their coefficients in S(Q) on Legendre polynomials over `qmin` to `qmax` |
+| `ReductionOutcome.n_points`, `ReductionOutcome.n_excluded` | the points used, and those that `excluded_regions` took out |
+| `ReductionOutcome.bridged` | the holes that `gaps="bridge"` joined, in Å⁻¹ |
+| `ReductionOutcome.sample`, `ReductionOutcome.blanks` | a `ReductionSource` for each set of counts |
+| `ReductionSource.file`, `ReductionSource.fingerprint`, `ReductionSource.n_points`, `ReductionSource.has_esds` | the file, a fingerprint of its columns, how many points it has, and whether every point used has an esd |
+| `ReductionSource.file_wavelength` | the wavelength the file states, recorded and never used |
+
+The model you pass is not altered, and can be edited like any other.
+The record of a reduction that was made cannot, so it always describes the S(Q) beside it.
+A new value for a number is `"stated"` and has no esd, unless you pass a `ReductionNumber` that says otherwise.
+
+The esds of S(Q) are those of the counts and the blanks, carried through.
+They hold counting noise only, not the uncertainty of the wavelength or of a blank's scale.
+They also leave out the noise that the points share through the polynomial.
+At the low end of an X-ray S(Q), where the counts are best, that can be many times the esd given.
+In G(r) that noise lies below `r_poly`, where the esds `transform_sq` gives are too large.
+`refine_pdf` works out the right ones from the polynomial.
+Where the sample or a blank has none, S(Q) has none, and the diagnostic names which.
 
 ## Make G(r) from S(Q)
 
@@ -90,6 +199,7 @@ The model ends in Q where the data do, so it takes `ReductionRecord.qmin`, `Redu
 `transform_sq` fills those in, with the number of points and whether their steps were even.
 For a G(r) from a file, state `qmin` and `qmax` to `read_pdf`, and the model takes the integral between them.
 A G(r) summed over uneven steps needs its S(Q) as well.
+So does one whose S(Q) `reduce_total_scattering` made.
 Where the header says F(Q) was damped before the transform, the file is refused, and `transform_sq` makes the G(r) from its S(Q).
 A neutron G(r) whose record and header state no cutoff is compared with the sum over pairs alone, and an X-ray one is refused, because its peak shapes depend on the cutoff.
 
@@ -145,7 +255,7 @@ print(fit.statistics.rw, fit.statistics.esd_basis)
 
 | Argument | Is |
 |---|---|
-| `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused |
+| `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused. It is needed where `reduce_total_scattering` made the S(Q), so that the model goes through the same polynomial |
 | `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free, and a row flagged `vary=True` that no stage names is refused. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and a pattern that frees nothing is a `STAGE_PATH_NOT_FREE` |
 | `rmin`, `rmax` | the distances to fit, in Å |
 | `extension` | how far past `rmax` the crystal is carried before the cut in Q, in Å. It has no default, and is needed where the data state a cutoff: [the table](../theory/pair-distribution.md#the-cutoff-and-the-form-factors) shows what each value leaves out, and 20 left 0.0012 of the curve or less at a `qdamp` of 0.05 Å⁻¹ |
@@ -210,6 +320,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 |---|---|
 | `PDFData.r`, `PDFData.g` | the distances in Å and G(r) in Å⁻² |
 | `PDFData.convention` | always `"G_pdf"` |
+| `QCounts.q`, `QCounts.intensity`, `QCounts.sigma`, `QCounts.metadata` | counts against Q in Å⁻¹ before any reduction, their esds or `None`, and the file's name |
 | `SQData.q`, `SQData.values` | Q in Å⁻¹, and the function as the file holds it |
 | `SQData.convention` | `"S_fz"` or `"F_reduced"`, which `values` is |
 | `PDFData.sigma`, `SQData.sigma` | the file's esds, a missing one as NaN, or `None` where the file has no usable one |
@@ -238,7 +349,9 @@ No Poisson value stands in for a missing esd, because G(r) is signed and is not 
 | `ReductionRecord.rpoly` | the distance under which PDFgetX3's polynomial correction can leave artefacts, in Å |
 | `ReductionRecord.header_rho0` | the header's number density, often a program default |
 | `ReductionRecord.corrections` | PDFgetX2's correction switches |
-| `ReductionRecord.sigma_source` | where the esds came from: `"file"`, `"propagated"` through the transform, or `None` |
+| `ReductionRecord.reduction` | the `ReductionModel` of an S(Q) that `reduce_total_scattering` made, with every number and its origin |
+| `ReductionRecord.scale_is` | `"arbitrary"` where the route cannot give S(Q) its true scale |
+| `ReductionRecord.sigma_source` | where the esds came from: `"file"`, `"propagated"` from the counts or through the transform, or `None` |
 | `ReductionRecord.qmin`, `ReductionRecord.qmax` | the limits G(r) was transformed between |
 | `ReductionRecord.rule`, `ReductionRecord.window`, `ReductionRecord.n_q`, `ReductionRecord.dq`, `ReductionRecord.q_even` | the rest of a transform rietx made: the rule, the window (`"none"` where none was applied), the number and mean spacing of the points, and whether their steps were even |
 | `ReductionRecord.quadrature_endpoint_rms` | what the choice of rule is worth, over the root mean square of G(r) |

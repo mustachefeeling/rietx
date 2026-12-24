@@ -3605,6 +3605,8 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_pdf_qspace.py::test_the_model_is_the_debye_sum_to_the_cutoff",
         "test_pdf_fit.py::test_a_structure_comes_back",
         "test_pdf_esds.py::test_the_esds_cover_the_scatter_of_refined_answers",
+        "test_pdf_reduction.py::test_the_steps_are_the_ones_in_the_paper",
+        "test_pdf_reduction.py::test_a_structure_comes_back_from_counts",
     ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",

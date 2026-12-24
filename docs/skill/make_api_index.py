@@ -292,6 +292,17 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 ("rx.read_pdf", "rx.PDFData", "rx.SQData", "rx.ReductionRecord"),
             ),
             (
+                "S(Q) from counts",
+                "`rx.reduce_total_scattering(sample, rx.ReductionModel(...), "
+                "blanks={...})` takes constant-wavelength counts to an S(Q) of "
+                "arbitrary scale. `print(sq.record.reduction)` shows every number "
+                "and its origin; `changes={\"polynomial.r_poly\": 1.8}` reduces "
+                "again with one changed.",
+                ("rx.reduce_total_scattering", "rx.ReductionModel", "rx.ReductionNumber",
+                 "rx.BlankCorrection", "rx.PolarizationCorrection", "rx.PolynomialCorrection",
+                 "rx.ReductionOutcome", "rx.ReductionSource", "rx.QCounts"),
+            ),
+            (
                 "G(r) from S(Q)",
                 "`rx.transform_sq` sums over the S(Q)'s own points up to the "
                 "`qmax=` you choose; `rx.compare_transform` measures how far a "

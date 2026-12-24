@@ -286,8 +286,8 @@ class _QStep:
     ``r`` is the inner grid, fine enough for a peak of σ = ``finest`` (Å).
     ``into`` holds sin(Qr) times the weights of the sum over it, one column per
     Q; ``back`` is (2/π)·ΔQ·M·sin(Qr), one row per Q and one column per point of
-    the data; ``f`` is each species' scattering at each Q, in the order of the
-    model's species.
+    the data, less the polynomial of a reduction where there was one; ``f`` is
+    each species' scattering at each Q, in the order of the model's species.
     """
 
     q: np.ndarray
@@ -336,9 +336,13 @@ def _q_points(record, reach: float, q: np.ndarray | None) -> tuple[np.ndarray, n
 
 
 def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
-                    narrowest: float) -> _QStep:
+                    narrowest: float, polynomial=None) -> _QStep:
     """The passage to Q for peaks whose narrowest σ is ``narrowest`` at the compile."""
     q, w = _q_points(record, model.end + model.r[-1], q)
+    if polynomial is not None:      # it acts on every point reduced, transformed or not
+        every = np.zeros(len(polynomial.q))
+        every[np.isin(polynomial.q, q)] = w
+        q, w = polynomial.q, every
     if model.b_coh is not None:
         b = dict(zip(model.species, model.b_coh, strict=True))
         f = np.array([np.full(len(q), b[s]) for s in model.names])
@@ -346,7 +350,10 @@ def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
         at = np.zeros(len(q)) if weighting == "f0" else q / (4 * math.pi)
         f = np.array([f0(s, at) for s in model.names])
     finest, r = _inner_grid(narrowest, model.end, q[-1])
-    return _QStep(q, f, (_sines(model.r, q) * w).T, finest, r,
+    back = (_sines(model.r, q) * w).T
+    if polynomial is not None:
+        back = polynomial.transposed(back)
+    return _QStep(q, f, back, finest, r,
                   np.sin(np.outer(r, q)) * (2 * r[0]))
 
 
@@ -776,7 +783,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
                       values: dict, weighting: PDFWeighting = "exact",
                       peak_shape: PDFPeakShape | None = None,
                       extension: float | None = None,
-                      q: np.ndarray | None = None) -> CompiledPDFModel:
+                      q: np.ndarray | None = None, polynomial=None) -> CompiledPDFModel:
     """Freeze the pairs of ``structure`` that reach ``data``'s grid.
 
     ``values`` is what a :class:`~rietx.params.pdf.PDFParameterTable` decodes
@@ -798,7 +805,9 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     cutoff in Q, because the ripples of a peak out there reach back.  A G(r)
     with a cutoff needs it stated; the manual has a table of what it is worth.
     ``q`` is the points of the S(Q) a G(r) was summed over, which one made from
-    uneven steps needs.
+    uneven steps needs.  ``polynomial`` is the
+    :class:`~rietx.model.pdf_reduction.PolynomialStep` its reduction took, and
+    the model takes the same; ``q`` has to be some of its points.
 
     ``rcut`` divides the pairs by their distance at ``values``, and a pair
     keeps its side until the next compile.
@@ -868,6 +877,6 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
         # an atom at an occupancy of 0 may be refined away from it, pairs and all
         every = model.variances(values, d, spread)
         narrowest = math.sqrt(every[every > NARROWEST**2].min(initial=1.0))
-        model.q_step = _compile_q_step(model, record, weighting, q, narrowest)
+        model.q_step = _compile_q_step(model, record, weighting, q, narrowest, polynomial)
         model.summed = record.rule is not None
     return model

@@ -154,7 +154,8 @@ def significant(value: float, digits: int = SIGNIFICANT) -> str:
 
 def parameter_text(p) -> str:
     """One ``Parameter`` on one line: ``value(esd) unit``, and ``(vary)`` when
-    it is set to refine.  Bounds stay in ``Refinement.parameters()``, where every row
+    it is set to refine.  A number of a reduction adds its origin and range,
+    having no other place to print them.  Other bounds stay in ``Refinement.parameters()``, where every row
     carries them."""
     from .help import UNIT_DISPLAY
     text = _number(p.value, p.stderr)
@@ -162,7 +163,18 @@ def parameter_text(p) -> str:
         text += " " + UNIT_DISPLAY.get(p.unit, p.unit)
     if p.vary:
         text += " (vary)"
+    if (origin := getattr(p, "origin", None)) is not None:
+        text += f" [{origin}{_range_text(p.min, p.max)}]"
     return text
+
+
+def _range_text(lo: float, hi: float) -> str:
+    """``; 0 to 1``, ``; 0 or more``, or nothing where a number has no range."""
+    if math.isinf(lo) and math.isinf(hi):
+        return ""
+    if math.isinf(hi):
+        return f"; {lo:g} or more"
+    return f"; {hi:g} or less" if math.isinf(lo) else f"; {lo:g} to {hi:g}"
 
 
 def _is_model(value) -> bool:

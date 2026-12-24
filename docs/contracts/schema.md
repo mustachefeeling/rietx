@@ -1353,3 +1353,8 @@ that no stored document holds yet.
 Also in 0.64 (#192): ``PDFResult`` with its ``PDFStatistics`` and ``PDFSupport``,
 what ``refine_pdf`` returns.  New classes only: no existing document gains a key,
 and a ``PDFResult`` holds the ``PDFInstrument`` it refined.
+
+Also in 0.64 (#192): ``ReductionRecord.reduction`` and
+``ReductionRecord.scale_is``, defaulted to ``None``, which is every record
+written before.  ``ReductionModel`` and its parts, ``ReductionNumber`` and
+``QCounts`` are new classes.

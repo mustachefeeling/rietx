@@ -147,6 +147,47 @@ B(r) = e^{-r^2 Q_{\mathrm{damp}}^2/2} , \qquad
 
 $B$ comes from a $Q$ resolution of constant width (equation 22 of doi:10.1107/S0108767391011327), and $\gamma_0$ from a spherical particle of diameter $D$ (doi:10.1107/S0108767309009714, § 4.2).
 
+## From counts to S(Q)
+
+`reduce_total_scattering` takes the polynomial route {cite}`juhas2013`.
+With $I$ the counts less the scaled blanks, divided by the polarisation factor,
+
+```{math}
+:label: pdf-reduction
+
+y = \frac{I}{\langle f\rangle^2}, \quad
+t = \frac{\langle f^2\rangle}{\langle f\rangle^2}, \quad
+k = \frac{\sum_i \Delta Q_i\, y_i t_i}{\sum_i \Delta Q_i\, y_i^2}, \qquad
+F(Q) = Q\,(k y - t) - Q\,P(Q) .
+```
+
+{source}`rietx.model.pdf_reduction.reduce_total_scattering`
+
+$k$ is the factor that brings $ky$ nearest to $t$, and is not an absolute scale.
+$Q\,P(Q)$ is the least-squares fit of a polynomial with $n = r_\mathrm{poly}(Q_\mathrm{max} - Q_\mathrm{min})/\pi$ terms, weighted by $\Delta Q$.
+Where $n$ lies between two whole numbers, the last term counts by its share.
+It takes off what no correction accounted for, such as Compton scattering and the rest of the background, as long as that varies slowly.
+
+The polynomial also takes off the slow part of the crystal's own $F(Q)$.
+That is a linear map, $F = \mathbf{M} F_\mathrm{m}$, and the points of the $S(Q)$ and $n$ give $\mathbf{M}$ exactly, so a model put through $\mathbf{M}$ is a model of the reduced data.
+`refine_pdf` does that where the S(Q) came from `reduce_total_scattering`.
+
+{source}`rietx.model.pdf_reduction.PolynomialStep`
+
+This is what the step is worth, for counts made without noise and refined from 1.5 to 20 Å.
+The X-ray counts hold Compton scattering that no correction takes off:
+
+| Crystal | $r_\mathrm{poly}$ (Å) | $R_w$, model not put through | $R_w$, put through | $B_\mathrm{iso}$ made with (Å²) | not put through | put through |
+|---|---|---|---|---|---|---|
+| Ni, neutrons | 0.5 | 0.001 | 0.000 | 0.40 | 0.400 | 0.400 |
+| | 0.9 | 0.008 | 0.000 | | 0.400 | 0.400 |
+| | 2.3 | 0.082 | 0.000 | | 0.396 | 0.400 |
+| O in Al₂O₃, X-rays | 0.5 | 0.116 | 0.119 | 0.35 | 0.340 | 0.342 |
+| | 0.9 | 0.013 | 0.027 | | 0.348 | 0.349 |
+| | 1.7 | 0.046 | 0.001 | | 0.351 | 0.350 |
+
+A small $r_\mathrm{poly}$ leaves background in the data, and a large one takes more of the crystal.
+
 ## Esds of a fit
 
 The fit minimises $\sum_i w_i [G_\mathrm{obs}(r_i) - G_\mathrm{calc}(r_i)]^2$ over every point.
@@ -164,6 +205,7 @@ With $\mathbf{J}$ the derivatives, $\mathbf{W}$ the weights, $\mathbf{A} = \math
 {source}`rietx.pdf_fit.PDFRefinement`
 
 $\mathbf{T}$ is the sum of [the first section](#the-function-and-its-transform) and $\sigma(F_k)$ the esds of the $S(Q)$.
+Where a polynomial was taken off, $\mathbf{T}\mathbf{M}$ takes the place of $\mathbf{T}$, because the noise went through it too.
 $\hat{s}^2$ is the weighted sum of squares over the value it would have if the noise were the esds alone, the role $\chi^2_\mathrm{red}$ has in a powder fit.
 Where a point of the $S(Q)$ has no esd, or the $S(Q)$ is not given, the same formula is taken over points a little under $\pi/Q_\mathrm{max}$ apart (doi:10.1103/PhysRevB.84.134105), for noise that is even in $F(Q)$: $\sigma^2(F_k)\,\Delta Q_k$ is one number.
 Then $\boldsymbol{\Sigma}$ holds what the cutoffs and the window do to such noise, scaled to the esds of the $G(r)$ where it has them.

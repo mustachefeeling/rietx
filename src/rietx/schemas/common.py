@@ -608,7 +608,9 @@ class _InheritsDeclaredDefaults(Base):
         range, or ``None`` where the field declares none.  One answer for
         construction and for the history reader's repair."""
         info = cls.model_fields[name]
-        if info.annotation is Parameter and info.default_factory is not None:
+        kind = info.annotation
+        if (isinstance(kind, type) and issubclass(kind, Parameter)
+                and info.default_factory is not None):
             return info.default_factory
         return cls._declared_optional.get(name)
 
@@ -656,14 +658,15 @@ class _InheritsDeclaredDefaults(Base):
         # write-back leaves the last site's value in all of them (PR #206's
         # behaviour, kept).  Sharing *on purpose* states every attribute —
         # ``Harmonic.weight``'s default does, being its line's by reference
-        fills = declared_fills(factory(), set(present))
+        declared = factory()
+        fills = declared_fills(declared, set(present))
         # ``model_validate``, not ``Parameter(**...)``: a dict with a non-string
         # key raises pydantic's error rather than a bare TypeError
         try:
-            return Parameter.model_validate({**base, **fills})
+            return type(declared).model_validate({**base, **fills})
         except ValidationError as exc:
             try:
-                Parameter.model_validate(base)
+                type(declared).model_validate(base)
             except ValidationError as own:
                 # broken without the fills too: not ours to name, and the
                 # caller's own error quotes the input they wrote, not ours

@@ -425,12 +425,14 @@ def _inheriting_classes():
 def _minimal_instance(cls):
     """One valid instance of an inheriting class, built with its defaults."""
     from rietx.schemas import instrument as ins
-    from rietx.schemas import pdf
+    from rietx.schemas import pdf, reduction
     from rietx.schemas import structure as st
 
     p = Parameter
     builds = {
         pdf.PDFInstrument: lambda: pdf.PDFInstrument(kind="pdf_neutron"),
+        pdf.ReductionModel: lambda: pdf.ReductionModel(radiation="neutron"),
+        reduction.BlankCorrection: lambda: reduction.BlankCorrection(scale=1.0),
         st.Phase: lambda: make_lab6().phases[0],
         st.Atom: _atom,
         st.Moment: lambda: st.Moment(ion="Fe3"),

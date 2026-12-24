@@ -6,6 +6,7 @@ Load it when the file is a `.gr`, `.sq` or `.fq`, or when a `PDF_` code came bac
 
 The calls are in `api-pdf.md`.
 
+- **Counts to S(Q)**: `rx.reduce_total_scattering(sample, model, blanks={...})`. For a fit in rietx put `polynomial.r_poly` just under the shortest bond and pass the S(Q) as `sq=`. For a G(r) another program will fit, use about 0.9 Å. The scale is arbitrary: read no density or coordination number from it. A small polynomial is no sign that the blank or a correction is right.
 - **An S(Q) and a G(r) from one reduction**: `rx.compare_transform(sq, gr, qmax=…)` reports how far the G(r) is from that S(Q)'s transform. Read `best_relative_rms`, `best_scale` and `best_qmax` beside it: another cutoff, rule, window or scale, and a G(r) changed after it was made, all look alike here. To know how a G(r) was made, make it with `rx.transform_sq(sq, qmax=…)`.
 - **Two G(r) to compare** (a standard and a sample, a series): make both with `transform_sq` at one `qmax`, `rule` and `window`, since each cutoff leaves its own ripples (Farrow et al. 2011, eq. 1).
 - **A structure against a G(r)**: `rx.refine_pdf(structure, instrument, data, extension=20)`, one phase. It is not `rx.refine`: no wavelength, background or reflection enters. Read `PDFStatistics.rw`, then `PDFStatistics.esd_basis`, both on `result.statistics`. `"covariance"` means the S(Q)'s own esds reached the parameters, which needs `sq=` and an esd at every point. `"nyquist"` counts points a little under π/Q_max apart. `None` means no esds, and `PDF_NO_ESDS` says why. With `stages=`, only what the stages name is free, and a row flagged `vary=True` that none names is refused.
@@ -16,7 +17,7 @@ The calls are in `api-pdf.md`.
 | Code | Do **not** |
 |---|---|
 | `PDF_QMAX_CLIPPED` | (info — from `rx.transform_sq`) Quote the Q_max you asked for. The data end sooner; `value`, and `record.qmax`, is the one used. |
-| `PDF_SIGMA_ABSENT` | (info — from `rx.read_pdf`, `rx.transform_sq`) Quote χ² or an esd from this file's own weights. It carries none, and none is invented. A fit to it weighs every point alike and reports `rw` and no χ². |
+| `PDF_SIGMA_ABSENT` | (info — from `rx.read_pdf`, `rx.transform_sq`, `rx.reduce_total_scattering`) Quote χ² or an esd from this file's own weights. It carries none, and none is invented. A fit to it weighs every point alike and reports `rw` and no χ². |
 | `PDF_NO_ESDS` | (warning — from `rx.refine_pdf`) Quote an esd, or a difference between two values as significant. The message names what the data lack. |
 | `PDF_PAIRS_UNSETTLED` | (warning — from `rx.refine_pdf`) Quote the refined values. The pairs of atoms they rest on are not the ones they imply; refit from them. |
 | `PDF_UNDERSAMPLED` | (warning — from `rx.refine_pdf`) Quote the refined values or their esds. The step in r is π/Q_max or more, so the curve holds less than was measured. |
