@@ -854,8 +854,8 @@ class MagneticSolution:
                 sizes = ", ".join("{} is {:.1f} esds from zero".format(
                     *m._tested_sigma()) for m in undecided)
                 gain = ("undefined" if trial.delta_bic is None else
-                        f"{trial.delta_bic:.1f}, not above "
-                        f"{SOLVE_TIE_DELTA_BIC:g}")
+                        f"{trial.delta_bic:.1f}, and only one above "
+                        f"{SOLVE_TIE_DELTA_BIC:g} calls a moment supported")
                 rows.append(f"  class {trial.class_index}: undecided. {sizes}, "
                             f"but the class's dBIC is {gain}. This pattern "
                             f"neither establishes the moment nor excludes it")
@@ -2511,13 +2511,16 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
                     f"floor or below MOMENT_SUPPORT_SIGMA of its own esd, "
                     f"which is what an unmagnetised pattern looks like under a "
                     f"magnetic model{stopped}")
+        from ..report.schemas import MOMENT_SUPPORT_SIGMA
+
         n_supported = sum(1 for t in refined if t.supported)
         return (tuple(ordered), (), "nothing to solve",
                 f"{n_supported} of {len(refined)} refined candidate(s) came back "
-                f"with a moment past the null test (more than "
-                f"MOMENT_SUPPORT_SIGMA of its own esd), but none improved on "
-                f"the nuclear model by more than its added parameters cost "
-                f"(every ΔBIC ≤ 0). No class is chosen, and those moments are "
+                f"with a moment more than {MOMENT_SUPPORT_SIGMA:g} of its own "
+                f"esds from zero, but none improved on the nuclear model by "
+                f"more than its added parameters cost (every ΔBIC ≤ 0, where a "
+                f"positive one favours the moment). No class is chosen, and "
+                f"those moments are "
                 f"undecided: this pattern neither establishes them nor "
                 f"excludes them{stopped}")
     best = eligible[0]

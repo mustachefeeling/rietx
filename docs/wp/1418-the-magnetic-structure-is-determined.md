@@ -1,6 +1,6 @@
 # WP-1418 — the magnetic structure is determined, not only stated
 
-Milestone: magnetic · Status: 🔄 2026-12-23 — M-6 and M-7 landed (PR #389), the #439 row (PR #449), M-7's frame fix (PR #536), #455's Gram path (PR #535) and basis fix (PR #532), #563's sign text (PR #564), M-9's verb `solve_magnetic` with its Part 1 section and skill rows (PR #592), #565's certificates part 1 (PR #582), #679's displacive group (PR #680), #607's operator-list check (PR #785), #608's domain count (PR #786), #565's certificates part 2 (PR #772), #724's `tie_to_parent` opt-in (PR #746), #565's certificates part 3 (PR #809), #820's first test made machine-independent (PR #829), #565's certificates part 4 (PR #853) and its follow-ups (PR #1228), #820's option (a) (PR #953), #565's certificates part 5 (PR #936), #458's recipe as a guide (PR #1074), the LaMnO₃ acceptance on real data (PR #1086), the `magnetic_structural` preset with `PLAN_FREES_NO_MOMENT` (PR #1204, `502316ac`, #1082), #1197's right-handed magnetic cell (PR #1296), M-8's K1a (PR #1549), its review follow-ups (PR #1703), its in-stratum budget cut (PR #1732), #835's analytic chance level `kgrid_bound` (PR #1734) with its in-stratum cut test (PR #1918) #1424's record of every distinct minimum (PR #1726), and #2510 and #1851 (PR #2543); M-8's K1b, M-9's `help.py` entries, Part 2 and the M-9 PNGs remain
+Milestone: magnetic · Status: 🔄 2026-12-24 — M-6 and M-7 landed (PR #389), the #439 row (PR #449), M-7's frame fix (PR #536), #455's Gram path (PR #535) and basis fix (PR #532), #563's sign text (PR #564), M-9's verb `solve_magnetic` with its Part 1 section and skill rows (PR #592), #565's certificates part 1 (PR #582), #679's displacive group (PR #680), #607's operator-list check (PR #785), #608's domain count (PR #786), #565's certificates part 2 (PR #772), #724's `tie_to_parent` opt-in (PR #746), #565's certificates part 3 (PR #809), #820's first test made machine-independent (PR #829), #565's certificates part 4 (PR #853) and its follow-ups (PR #1228), #820's option (a) (PR #953), #565's certificates part 5 (PR #936), #458's recipe as a guide (PR #1074), the LaMnO₃ acceptance on real data (PR #1086), the `magnetic_structural` preset with `PLAN_FREES_NO_MOMENT` (PR #1204, `502316ac`, #1082), #1197's right-handed magnetic cell (PR #1296), M-8's K1a (PR #1549), its review follow-ups (PR #1703), its in-stratum budget cut (PR #1732), #835's analytic chance level `kgrid_bound` (PR #1734) with its in-stratum cut test (PR #1918) #1424's record of every distinct minimum (PR #1726), and #2510 and #1851 (PR #2543); M-8's K1b, M-9's `help.py` entries, Part 2 and the M-9 PNGs remain
 Depends on: PR #290's `crystallography.magnetic` (landed 2026-09-10);
 1326 (the k candidates) for the k-search rung; 1327 (the moment, the hold)
 for the determination verb. The irrep and isotropy rungs depend on nothing
@@ -1267,6 +1267,35 @@ no magnetic model declared.
 - The full register with DOIs is issue #256's comment of 2026-09-06.
 
 ## Handover log
+
+### 2026-12-24 — a solver row reads supported, undecided or unsupported
+
+`solve_magnetic`'s table called a moment supported on the ratio alone, and a pattern with no
+moment could print that word. A row now needs its class's ΔBIC above 6 as well.
+
+*Why the ratio is not enough.* A magnetic intensity goes as m², so I/σ(I) is half of |m|/σ(|m|)
+and three esds on the modulus are 1.5 on the intensity. For one free amplitude
+ΔBIC = z²/4 − ln(N/f²) near the null. The identity is a test on synthetic patterns with 0 to
+1 μ_B planted: within 0.5 for z ≤ 10, with z² carried from the trial's error scale to the
+reference's. Without that step it is off by 1.05 at z = 9.96. On the pattern with nothing planted
+one modulus comes back 4.5 esds from zero, at ΔBIC −2.8.
+
+*Done.* `MomentRow.support` is the word: `"supported"` when the ratio passes, on the modulus or on
+the degenerate pair's sum, and the class's ΔBIC is above `SOLVE_TIE_DELTA_BIC`; `"undecided"` when
+only the ratio passes; `"unsupported"` when it fails. An undecided class prints both numbers and
+says that the pattern neither establishes the moment nor excludes it. `MomentRow.delta_bic` is
+written by `MagneticTrial` alone, so a row cannot carry another fit's. The gate, the pairing, the
+verdicts and their order still read the ratio, as do the FitReport, the hold and the series.
+`MOMENT_SUPPORT_SIGMA`'s comment no longer calls the test conservative.
+
+*Not settled.* Whether the stored `supported` should be renamed and a stored verdict sit beside it
+is the maintainer's; the pull request asks. A class with several magnetic sites has one ΔBIC, so
+its word does not say which site earned it. A lone class still wins on ΔBIC > 0, and its reason now
+says when the moment itself is undecided.
+
+*Audit.* `SOLVE_TIE_DELTA_BIC` gained this use in its evidence; its date is older than the use.
+
+*Next:* the stored field, then the per-site refit that would give each site its own ΔBIC.
 
 ### 2026-12-23 — a plan that frees a moment's variable is not told its moment is held, and a decimal k has one reading (PR #2543, issues #2510 and #1851)
 

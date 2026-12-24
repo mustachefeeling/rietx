@@ -323,9 +323,16 @@ Before 1.10 the count was N.
 On the Cr<sub>2</sub>WO<sub>6</sub> 4 K tutorial pattern f is 3.38, so ΔBIC charges 153 of the 1749 channels, and the winner's lead over the next class falls from 1682 to 143, still far past the tie width.
 `MagneticTrial.r_magnetic` is a profile R over the channels the nuclear model puts nothing on, where 1 means it explains none of the intensity there and 0 all of it.
 It is reported and ranks nothing.
-A supported moment is a condition for winning.
-A trial whose every moment fails the support test cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
+A moment above three of its own esds is a condition for winning.
+A trial whose every moment fails that test cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
 When no trial passes both, the verdict is `"nothing to solve"`, or `"abstained"` if no moment has an esd.
+
+The word beside a moment, `MomentRow.support`, asks for more than that test.
+A magnetic intensity goes as m², so three esds on the modulus are 1.5 on the intensity, and a pattern with no moment can pass.
+A moment is `"supported"` when it passes and its class's ΔBIC is above 6.
+It is `"undecided"` when it passes and the ΔBIC is not above 6: the pattern neither establishes the moment nor excludes it, and the table prints both numbers.
+A pattern measured further below the ordering temperature, or a better nuclear fit, may settle it.
+It is `"unsupported"` when it fails, whatever the ΔBIC.
 
 Classes whose ΔBIC lies within `MagneticSolution.tie_width` of the leader's are tied on ΔBIC.
 A tie is an abstention: `MagneticSolution.tied` names the classes, the verdict is `"abstained"`, and the reason gives each tied class's moment-parameter count and magnetic-only R.
@@ -370,7 +377,7 @@ The nuclear model it starts from is the one in the refinement you hand it, fitte
 
 | Field | Is | Reads as |
 |---|---|---|
-| `MagneticSolution.verdict` | `"solved"`, `"abstained"` or `"nothing to solve"` | the third is an answer about the specimen |
+| `MagneticSolution.verdict` | `"solved"`, `"abstained"` or `"nothing to solve"` | the third says no class passed both conditions, and `reason` says whether a moment was left undecided |
 | `MagneticSolution.reason` | why, in a sentence | never empty |
 | `MagneticSolution.criterion` | the ranking rule, stated | the same string every run |
 | `MagneticSolution.best` | the winning `MagneticTrial`, or `None` | `None` for every verdict but `"solved"` |
@@ -432,7 +439,7 @@ The nuclear model it starts from is the one in the refinement you hand it, fitte
 | `MagneticTrial.n_moment_parameters`, `MagneticTrial.n_free_parameters` | the moment parameters the ΔBIC charges, held rows included, and the whole free count | `None` on a refused trial |
 | `MagneticTrial.moments` | one `MomentRow` per site with a moment | |
 | `MagneticTrial.held` | the parameters the stage held | a direction here was not measured |
-| `MagneticTrial.supported` | whether any site's moment, or any degenerate pair's quadrature sum, passed the support test | false disqualifies the trial |
+| `MagneticTrial.supported` | whether any site's moment, or any degenerate pair's quadrature sum, is above three of its own esds | false disqualifies the trial; true alone does not make a moment supported, see `MomentRow.support` |
 | `MagneticTrial.anti_translation_drift` | how far a supercell refinement left its own group, μ<sub>B</sub> | zero is the pass; `None` for k = 0 |
 | `MagneticTrial.n_starts` | the starts the moment stage ran from | one per magnetic site plus the equal-magnitude one; 1 for a single site |
 | `MagneticTrial.n_minima` | how many places the starts stopped, two counted apart when some site's \|m\| differs by more than `SOLVE_MINIMUM_MODULUS_SIGMA` combined esds at the ranking's windows, a site without an esd counting apart unless both starts removed its moment | more than one means a single start could have reported another answer; one does not show a single minimum, only that `n_starts` starts agreed. Measured on synthetic k = 0 neutron P n m a sets only |
@@ -447,8 +454,10 @@ The nuclear model it starts from is the one in the refinement you hand it, fitte
 | `MomentRow.magnitude`, `MomentRow.esd` | \|m\| in μ<sub>B</sub> and the modulus's esd | the components carry none |
 | `MomentRow.sigma` | \|m\| over its own esd | `None` without an esd |
 | `MomentRow.crystalaxis` | the three components | |
-| `MomentRow.supported` | the support test for this site | `None` without an esd |
+| `MomentRow.support` | `"supported"`, `"undecided"` or `"unsupported"`, the word the table prints | read this one; `None` when nothing was tested |
+| `MomentRow.supported` | whether this site's modulus is above three of its own esds | the first half of `support`; `None` without an esd |
+| `MomentRow.delta_bic` | the ΔBIC of the row's class, the second half of `support` | one number for all the class's sites, so it does not say which site earned it |
 | `MomentRow.unmeasured_directions` | directions the powder average did not determine | a result about the measurement |
 | `MomentRow.paired_with` | the other site this modulus is powder-degenerate with | |
 | `MomentRow.paired_magnitude`, `MomentRow.paired_magnitude_esd` | the pair's quadrature sum and its esd | the number the powder measures for the pair; `None` without a pair |
-| `MomentRow.pair_supported` | the support test on the quadrature sum | each modulus of a degenerate pair fails alone, its esd being the length of the flat direction, so the gate reads this; false for an ordinary row, `None` with no esd |
+| `MomentRow.pair_supported` | the same three-esd test on the quadrature sum | each modulus of a degenerate pair fails alone, its esd being the length of the flat direction, so the gate reads this; false for an ordinary row, `None` with no esd |

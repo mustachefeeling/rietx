@@ -76,6 +76,7 @@ def test_the_4k_pattern_takes_the_k_zero_route_and_ranks_58_395_first(solved_4k)
     assert s.verdict == "solved", s.reason
     assert s.best.bns_number == "58.395"
     assert s.best.supported
+    assert [m.support for m in s.best.moments] == ["supported"]
     assert s.margin is not None and s.margin > s.tie_width
     # the class names what the powder cannot separate from the published group
     members = {m.split()[0] for m in s.best.members}
@@ -263,6 +264,7 @@ def test_lamno3_at_50k_ranks_a_type_first_of_four(solved_lamno3):
     assert s.margin is not None and s.margin > 10.0 * s.tie_width, (
         s.margin, s.tie_width)
     (m,) = s.best.moments
+    assert m.support == "supported"
     assert m.supported and 3.3 <= m.magnitude < SPIN_ONLY_MN3 - 3.0 * m.esd, (
         m.magnitude, m.esd)
     # the negative control: no supported moment, no gain over the nuclear fit

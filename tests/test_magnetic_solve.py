@@ -2887,7 +2887,7 @@ def test_an_undecided_row_prints_both_numbers_and_never_reads_as_no_moment():
     text = str(_solution(ordered, tied, verdict, why))
     assert "2.820 ± 0.600 (undecided)" in text
     line = next(ln for ln in text.splitlines() if "class 0: undecided" in ln)
-    assert "4.7 esds" in line and "-4.6" in line
+    assert "4.7 esds" in line and "-4.6" in line and "above 6" in line
     assert "neither establishes the moment nor excludes it" in line
     # the verdict beside it says the same, and nothing says the moment is absent
     assert "undecided" in why and "nor excludes" in why

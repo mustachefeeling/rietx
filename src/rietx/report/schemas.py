@@ -1740,10 +1740,13 @@ class StageReport(Base):
 #: (``tests/test_acceptance_magnetic.py``) gives |m|/σ = 0.07 at 150 K, above
 #: the ordering temperature, and 35 at 4 K (an earlier stage list: 0.17 and
 #: 44), so anything from about 1 to 10 separates them with room on both
-#: sides, and 3 sits inside that range.  rietx's esds
-#: are Bérar-Lelann-inflated, which makes this test *conservative* — the
-#: factor is reported as ``Statistics.esd_inflation`` for a reader who wants
-#: to divide it back out.
+#: sides, and 3 sits inside that range.  It is **not** a three-sigma
+#: detection.  The magnetic intensity goes as m², so I/σ(I) is half of
+#: |m|/σ(|m|) and three esds on the modulus are 1.5 on the intensity: a
+#: pattern with no moment can pass.  rietx's esds are Bérar-Lelann-inflated
+#: (``Statistics.esd_inflation``), which widens σ and does not change that
+#: factor of two.  ``solve_magnetic`` asks for its class's ΔBIC as well before
+#: it prints "supported" (``rietx.strategy.magnetic.MomentRow.support``).
 MOMENT_SUPPORT_SIGMA = 3.0
 
 #: |rho| above which two magnetic sites' modulus DOFs (``moment.dof0``) are
