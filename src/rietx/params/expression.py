@@ -976,7 +976,8 @@ class _Eval:
                 gb = b * xp.power(base, b - 1.0)
                 d = {k: gb * g for k, g in da.items()}
             if db:
-                lg = v * xp.log(_guard(xp, live, a, _SAFE["log"]))
+                # v·log(a) → 0 as a → 0⁺ where v = a^b does (b > 0); the product alone is 0·(−∞)
+                lg = xp.where(v == 0.0, 0.0, v * xp.log(_guard(xp, live, a, _SAFE["log"])))
                 d = self._add(d, {k: lg * g for k, g in db.items()})
             return v, d
         b, db = self(node.right, live)

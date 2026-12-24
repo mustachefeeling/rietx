@@ -626,6 +626,35 @@ def test_an_avrami_fraction_recovers_its_rate_and_exponent():
         assert abs(row.value - value) < 2 * row.stderr, (name, row.value, row.stderr)
 
 
+@pytest.mark.xdist_group("parametric-expression")
+def test_an_avrami_series_may_start_at_time_zero():
+    """The same equation on six patterns, t = 0-1000 s: the first holds none of
+    the phase, and its scale (k·0)^n has derivative 0 in n.  A NaN there reaches
+    every row of the joint Jacobian and the solver's SVD refuses it."""
+    from tests.test_sequential import A0, TRUE_SCALE, _simulate
+
+    times = [200.0 * i for i in range(6)]
+    truth = {"S": TRUE_SCALE, "kr": 1.0 / 600.0, "n": 2.0}
+    patterns = [_simulate(A0, scale=truth["S"] * (1 - np.exp(-(truth["kr"] * t) ** truth["n"])),
+                          seed=k) for k, t in enumerate(times)]
+    structure, ins = _exact_start()
+    for name in "abc":
+        getattr(structure.phases[0].cell, name).value = A0
+    result = refine_joint(
+        patterns, structure, [ins] * len(times), plan="mccusker_default",
+        declare=rx.Declaration(shared=["instrument.zero_shift", "instrument.profile.*"],
+                               parametric=[_expression(target="phases.0.scale", expression=AVRAMI)]),
+        coordinates=CoordinateTable(columns={"t": times}, units={"t": "s"}),
+        variables={"S": rx.Parameter(value=TRUE_SCALE * 1.2, vary=True, min=0.0),
+                   "kr": rx.Parameter(value=1.0 / 500.0, vary=True, min=1e-5, max=1.0),
+                   "n": rx.Parameter(value=1.6, vary=True, min=0.5, max=4.0)})
+    assert result.status == "converged"
+    rows = {p.path: p for p in result.parameters}
+    for name, value in truth.items():
+        row = rows[f"vars.{name}"]
+        assert abs(row.value - value) < 2 * row.stderr, (name, row.value, row.stderr)
+
+
 # -- an equation feeding an equation -----------------------------------------
 #
 # ZrP2O7's temperature calibration: the sample's true temperature is the

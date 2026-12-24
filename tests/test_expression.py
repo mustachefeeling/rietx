@@ -274,6 +274,12 @@ def test_debye_derivative_matches_complex_step(x):
     ("if(x >= 0, sqrt(x), -1)", {"x": -4.0}, "x", 0.0),
     ("if(x > 0, log(x), 0)", {"x": -4.0}, "x", 0.0),
     ("if(x > 1, x/(x - 1), 0)", {"x": 1.0}, "x", 0.0),
+    # 0^n is 0 for every n > 0, so its derivative in n is 0, not 0·log(0)
+    ("x^n", {"x": 0.0, "n": 0.5}, "n", 0.0),
+    ("x^n", {"x": 0.0, "n": 2.0}, "n", 0.0),
+    ("1 - exp(-(k*t)^n)", {"k": 0.01, "t": 0.0, "n": 2.0}, "n", 0.0),
+    ("a*max(0, 1 - T/Tc)^(2*beta)", {"a": 2.0, "T": 400.0, "Tc": 300.0, "beta": 0.3},
+     "beta", 0.0),
 ])
 def test_adversarial_points_have_the_stated_derivative(text, point, wrt, want):
     _, (g,) = Expression(text).gradient(point, [wrt])
