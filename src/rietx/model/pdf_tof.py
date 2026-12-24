@@ -157,10 +157,14 @@ def _smooth(x: np.ndarray, counts: np.ndarray, shape: np.ndarray, noise: np.ndar
     step = inner[1] - inner[0]
     grid = np.r_[inner[0] - step * np.arange(3, 0, -1), inner, inner[-1] + step * np.arange(1, 4)]
     design = BSpline.design_matrix(np.clip(x, inner[0], inner[-1]), grid, 3).toarray()
-    level = np.median(counts / shape)
-    if not level > 0:
-        raise ValueError("nothing is left of the vanadium after the empty instrument")
-    start = np.log(np.maximum(counts / shape, 0.05 * level))
+    where = np.clip(np.searchsorted(inner, x, side="right") - 1, 0, knots - 1)
+    left = np.bincount(where, counts, minlength=knots)
+    if (bare := np.flatnonzero((left <= 0) & (np.bincount(where, minlength=knots) > 0))).size:
+        raise ValueError(
+            "nothing is left of the vanadium after the empty instrument between "
+            f"{math.exp(inner[bare[0]]):.4g} and {math.exp(inner[bare[0] + 1]):.4g} Å. Is this the "
+            "vanadium, and are the runs' exposures and tof.background.scale right?")
+    start = np.log(np.maximum(counts / shape, 0.05 * counts.sum() / shape.sum()))
     keep = np.ones(len(x), dtype=bool)
     coefficients = np.linalg.lstsq(design, start, rcond=None)[0]
     for _ in range(20):

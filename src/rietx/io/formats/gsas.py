@@ -768,8 +768,7 @@ def _time_map_axis(lines: list[str], bank_line: str, n: int,
     return (start + 0.5 * step) * clock_ns / 1000.0
 
 
-def read_tof_counts(path: str | Path, *, exposure: float,
-                    intensity_basis: IntensityBasis | None = None) -> dict[int, TOFCounts]:
+def read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts]:
     """Every bank of a GSAS time-of-flight file, with the bin edges it states.
 
     Returns ``{bank number: TOFCounts}`` for :func:`rietx.reduce_total_scattering`.
@@ -781,8 +780,6 @@ def read_tof_counts(path: str | Path, *, exposure: float,
     ``exposure`` is what this run's counts are divided by before two runs are
     compared: its proton charge or monitor sum, in the unit used for every other
     run.  Give 1 where the program that wrote the file has already divided.
-    ``intensity_basis`` is for a file that does not say whether it holds counts
-    or counts per µs; one that does say is not overruled.
     """
     p = Path(path)
     lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -801,13 +798,6 @@ def read_tof_counts(path: str | Path, *, exposure: float,
         if number in out:
             raise ValueError(f"{p.name}: bank {number} is in the file twice")
         read = _read_bank(p, lines, records, which, None)
-        basis = read.intensity_basis or intensity_basis
-        if basis is None or intensity_basis not in (None, basis):
-            raise ValueError(
-                f"{p.name}: bank {number} " + (
-                    "does not say whether it holds counts or counts per µs. Say which with "
-                    "intensity_basis='counts' or 'density'" if basis is None else
-                    f"holds {basis} by its own record, not {intensity_basis}"))
         start, step, clock_ns = _time_map_steps(lines, bank_line, n, p)
         left, right = start * clock_ns / 1000.0, (start + step) * clock_ns / 1000.0
         centres = read.tof_us()
@@ -821,7 +811,7 @@ def read_tof_counts(path: str | Path, *, exposure: float,
         out[number] = TOFCounts(
             edges=[*left.tolist(), float(right[-1])], intensity=read.intensity,
             sigma=read.sig().tolist(), exposure=exposure,
-            intensity_basis=basis, metadata={"source_file": p.name})
+            intensity_basis=read.intensity_basis, metadata={"source_file": p.name})
     return out
 
 
