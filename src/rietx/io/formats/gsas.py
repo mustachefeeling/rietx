@@ -134,6 +134,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from pydantic import ValidationError
 
 from ...schemas.common import Diagnostic
 from ...schemas.pattern import AxisKind, IntensityBasis, PatternData
@@ -410,6 +411,20 @@ def _first_bank_number(path: str | Path) -> int | None:
     return int(records[0][2].group(1)) if records else None
 
 
+def _commented_bank(p: Path, lines: list[str], line_no: int) -> Diagnostic:
+    return Diagnostic(
+        level="info", code="GSAS_BANK_COMMENTED",
+        message=(
+            f"{p.name} has no live BANK record, so its commented one "
+            f"(line {line_no}: {lines[line_no - 1].strip()!r}) "
+            "was read as the bank record."),
+        where=[f"line {line_no}"],
+        suggestion=(
+            "Check that the bank was not commented out on purpose to "
+            "disable it."),
+    )
+
+
 def read_gsas(path: str | Path, *, bank: int | None = None,
               diagnostics: list[Diagnostic] | None = None) -> PatternData:
     """GSAS raw powder data — a 2θ or a time-of-flight bank, STD/ESD/FXYE.
@@ -453,18 +468,7 @@ def read_gsas(path: str | Path, *, bank: int | None = None,
     _one_axis_per_file(records, p)
     which = _select_bank(p, records, bank)
     if commented and diagnostics is not None:
-        line_no = records[which][0] + 1
-        diagnostics.append(Diagnostic(
-            level="info", code="GSAS_BANK_COMMENTED",
-            message=(
-                f"{p.name} has no live BANK record, so its commented one "
-                f"(line {line_no}: {lines[line_no - 1].strip()!r}) "
-                "was read as the bank record."),
-            where=[f"line {line_no}"],
-            suggestion=(
-                "Check that the bank was not commented out on purpose to "
-                "disable it."),
-        ))
+        diagnostics.append(_commented_bank(p, lines, records[which][0] + 1))
     return _read_bank(p, lines, records, which, diagnostics)
 
 
@@ -768,7 +772,8 @@ def _time_map_axis(lines: list[str], bank_line: str, n: int,
     return (start + 0.5 * step) * clock_ns / 1000.0
 
 
-def read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts]:
+def read_tof_counts(path: str | Path, *, exposure: float,
+                    diagnostics: list[Diagnostic] | None = None) -> dict[int, TOFCounts]:
     """Every bank of a GSAS time-of-flight file, with the bin edges it states.
 
     Returns ``{bank number: TOFCounts}`` for :func:`rietx.reduce_total_scattering`.
@@ -780,12 +785,17 @@ def read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts
     ``exposure`` is what this run's counts are divided by before two runs are
     compared: its proton charge or monitor sum, in the unit used for every other
     run.  Give 1 where the program that wrote the file has already divided.
+
+    An esd the file states is kept as it is.  One of 0 marks a channel that counted
+    nothing or was dead, and the reduction refuses it until the bank's limits leave it
+    out.  ``diagnostics`` collects what the reader has to say, as in ``read_pattern``.
     """
     p = Path(path)
     lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-    records, _ = _bank_records(lines)
+    records, commented = _bank_records(lines)
     if not records:
         raise ValueError(f"{p.name}: no BANK record, so this is not a GSAS histogram")
+    said = [] if diagnostics is None else diagnostics
     out: dict[int, TOFCounts] = {}
     for which, (_, bank_line, stated) in enumerate(records):
         number, n = int(stated.group(1)), int(stated.group(2))
@@ -797,7 +807,9 @@ def read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts
                 "them. If you know the edges, build a TOFCounts from them")
         if number in out:
             raise ValueError(f"{p.name}: bank {number} is in the file twice")
-        read = _read_bank(p, lines, records, which, None)
+        if commented:
+            said.append(_commented_bank(p, lines, records[which][0] + 1))
+        read = _read_bank(p, lines, records, which, said)
         start, step, clock_ns = _time_map_steps(lines, bank_line, n, p)
         left, right = start * clock_ns / 1000.0, (start + step) * clock_ns / 1000.0
         centres = read.tof_us()
@@ -808,10 +820,14 @@ def read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts
         if not np.allclose(left[1:], right[:-1], rtol=1e-12, atol=0.0):
             raise ValueError(f"{p.name}: bank {number}'s TIME_MAP leaves a gap or an overlap "
                              "between two channels, so its edges are not one list")
-        out[number] = TOFCounts(
-            edges=[*left.tolist(), float(right[-1])], intensity=read.intensity,
-            sigma=read.sig().tolist(), exposure=exposure,
-            intensity_basis=read.intensity_basis, metadata={"source_file": p.name})
+        try:
+            out[number] = TOFCounts(
+                edges=[*left.tolist(), float(right[-1])], intensity=read.intensity,
+                sigma=read.sig().tolist() if read.sigma is None else read.sigma,
+                exposure=exposure, intensity_basis=read.intensity_basis,
+                metadata={"source_file": p.name})
+        except ValidationError as exc:
+            raise ValueError(f"{p.name}: bank {number}: {exc.errors()[0]['msg']}") from None
     return out
 
 

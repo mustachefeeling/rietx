@@ -99,6 +99,18 @@ class _Part(_Closes, _InheritsDeclaredDefaults):
         return {name: cls._inherit_declared(name, raw) if name in cls.model_fields else raw
                 for name, raw in data.items()}
 
+    @model_validator(mode="after")
+    def _open_parts(self) -> "_Part":
+        """A part of a record, reused in a new part, is a copy that can be edited."""
+        for name in type(self).model_fields:
+            held = getattr(self, name)
+            if isinstance(held, _Part):
+                self.__dict__[name] = _open(held)
+            elif isinstance(held, dict):
+                self.__dict__[name] = {key: _open(one) if isinstance(one, _Part) else one
+                                       for key, one in held.items()}
+        return self
+
 
 #: What a :class:`VanadiumCorrection` assumes until told: the metal's density in g/cm³,
 #: the height in the beam in mm, the intervals of the smooth curve and its clip.
@@ -251,7 +263,8 @@ class VanadiumCorrection(_Part):
 class BankReduction(_Part):
     """How one detector bank enters the merged S(Q).
 
-    ``qmin`` and ``qmax`` (Å⁻¹) default to the ends of what the bank counted.
+    ``qmin`` and ``qmax`` (Å⁻¹) default to the ends of what the bank counted, and
+    one set beyond an end is that end.
     ``weight`` multiplies the weight the vanadium counts give it.  ``on=False``
     leaves the bank out, and a bank with no calibration has to be left out.
     """
@@ -322,7 +335,7 @@ class BankOutcome(_Closes):
 
 
 class BankOverlap(_Closes):
-    """Two banks where both count: the ratio of their levels, 1 where they agree.
+    """Two banks over ten or more bins they share: the ratio of their levels, 1 where they agree.
 
     ``chi2`` is that of their difference, bin by bin, after the ratio.  Two banks
     differ in resolution, so Bragg peaks raise it even when nothing is wrong.
@@ -454,10 +467,6 @@ class ReductionModel(_Part):
         self._usable_tof()
         if self.outcome is not None:
             _close(self)
-        else:       # a part of a record, reused here, is a copy that can be edited
-            for name in ("polarization", "polynomial", "tof"):
-                self.__dict__[name] = _open(getattr(self, name))
-            self.__dict__["blanks"] = {name: _open(blank) for name, blank in self.blanks.items()}
         return self
 
     def _usable_tof(self) -> None:
@@ -488,6 +497,9 @@ class ReductionModel(_Part):
             if _bad_composition(vanadium.composition):
                 wrong.append(f"tof.vanadium.composition={vanadium.composition}: give each element "
                              "an amount above 0, as {'V': 1}")
+            elif set(vanadium.composition) != {"V"} and vanadium.density.origin == "default":
+                wrong.append(f"tof.vanadium.density: {VANADIUM_DENSITY:g} g/cm³ is vanadium's, and "
+                             f"the rod is {vanadium.composition}. Give the alloy's own")
         if self.tof.q_step is not None and not self.tof.q_step.value > 0:
             wrong.append(f"tof.q_step={self.tof.q_step.value:g}: it is above 0, in Å⁻¹")
         for number, bank in self.tof.banks.items():
@@ -502,8 +514,8 @@ def _bad_composition(composition: dict[str, float]) -> bool:
     return not composition or any(not (math.isfinite(v) and v > 0) for v in composition.values())
 
 
-def _open(part: _Part | None) -> _Part | None:
-    return type(part).model_validate(part.model_dump()) if part is not None and part._made else part
+def _open(part: _Part) -> _Part:
+    return type(part).model_validate(part.model_dump()) if part._made else part
 
 
 def _close(part: Base) -> None:

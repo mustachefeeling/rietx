@@ -7197,8 +7197,9 @@ ROWS: tuple[Row, ...] = (
                   "tof.q_step. On made counts of one crystal (tests/tof_counts.py), refined, 4 to a "
                   "bin moved the cell by 4 ppm and B by 0.12 %, against esds of 25 ppm and 1.6 %; "
                   "fails: 1 to a bin moved the cell by 31 to 34 ppm, and 1 to two bins moved B by "
-                  "3.9 %. A silicon standard on one instrument gave the same order"),
-        grounds=("no source found states a number. The caller overrides it with tof.q_step, and the "
+                  "3.9 %. One made family; untested beyond it"),
+        grounds=("no source found states a number. Someone short of memory, or fitting to a small "
+                 "qmax alone, would take fewer. The caller overrides it with tof.q_step, and the "
                  "step used is on TOFOutcome.q_step")),
     Row("rietx.model.pdf_transform.DEFAULT_DR", "constant", tier=2, value=0.01,
         evidence=("the step a G(r) gets when the caller gives no grid, Angstrom; decides how the "
@@ -10119,27 +10120,31 @@ ROWS: tuple[Row, ...] = (
                   "aside; the count is on BankOutcome.n_clipped. On made counts with vanadium's "
                   "Bragg peaks in, 2.5 to 100 moved the refined cell by 0.6 ppm and B by 0.11 % or "
                   "less; fails: 2.5 set aside 293 of the bins, nearly all good, and 100 left the "
-                  "peaks in, at a reduced chi-squared of 1.24"),
-        grounds=("sigma clipping is common practice and its bar is each program's own. The caller "
+                  "peaks in, at a reduced chi-squared of 1.24. One made family; untested beyond it"),
+        grounds=("sigma clipping is common practice and its bar is each program's own. Someone with "
+                 "a null-scattering alloy, which has no peaks, would set none aside. The caller "
                  "overrides it with tof.vanadium.clip")),
     Row("rietx.schemas.reduction.VANADIUM_DENSITY", "constant", tier=1, value=6.11,
         evidence=("g/cm^3: two atoms of V in a cube of 3.024 to 3.03 A make 6.12 to 6.08. Recorded "
                   "with origin 'default'. On made counts 0.1 more or less moved the refined cell by "
-                  "0.2 ppm and B by 0.13 %")),
+                  "0.2 ppm and B by 0.13 %. For vanadium alone: an alloy without its own density "
+                  "is refused")),
     Row("rietx.schemas.reduction.VANADIUM_HEIGHT_MM", "constant", tier=3, value=40.0,
         evidence=("the height of rod in the beam, for multiple scattering alone; recorded with "
                   "origin 'default'. On made counts of a rod 6 mm across, 20 and 80 moved the "
-                  "refined cell by 0.1 ppm and B by 0.06 %; fails: where the rod is about as short "
-                  "as it is wide, its ends let out more than this says"),
-        grounds=("beam heights differ between instruments and no file states one. The caller "
+                  "refined cell by 0.1 ppm and B by 0.06 %; fails: not found on that rod. A rod about "
+                  "as short as it is wide was not tried. One made family; untested beyond it"),
+        grounds=("beam heights differ between instruments and no file states one. Whoever knows the "
+                 "beam's height would give it. The caller "
                  "overrides it with tof.vanadium.height_mm")),
     Row("rietx.schemas.reduction.VANADIUM_KNOTS", "constant", tier=3, value=24,
         evidence=("intervals of the smooth curve in ln(lambda) through the vanadium. On made counts "
                   "8 to 48 moved the refined cell by 1.8 ppm and B by 0.30 % or less, against esds "
                   "of 25 ppm and 1.6 %; fails: 96 are refused on the same counts, since nothing "
-                  "holds the curve where the vanadium is weakest, and a beam with sharper features "
-                  "than the made one needs more than 8"),
-        grounds=("no source found states a number. BankOutcome.vanadium_chi2 says how well the curve "
+                  "holds the curve where the vanadium is weakest. A beam with sharper features was "
+                  "not tried. One made family; untested beyond it"),
+        grounds=("no source found states a number. Someone whose beam has a sharp feature, as a "
+                 "moderator's absorption edge, would take more. BankOutcome.vanadium_chi2 says how well the curve "
                  "follows, and the caller overrides it with tof.vanadium.knots")),
     Row("rietx.schemas.results.HIGH_CORRELATION_MAX", "constant", tier=1, value=10,
         evidence=("report scope (tier 1's cap clause, ruled 2026-10-21): it bounds only the "

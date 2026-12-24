@@ -24,7 +24,7 @@ Neighbours on the grid share noise.  var_j is not the variance of y_j: it is the
 one that gives a sum over many grid points, taken as independent, the variance it
 has.  G(r) is such a sum while r is small against π over the bin's width.
 
-w_i is the vanadium's smooth counts per unit of Q, times the caller's weight and
+w_i is φ's smooth curve in counts per unit of Q, times the caller's weight and
 4(Q − q0)(q1 − Q)/(q1 − q0)², which is 0 at both of the bank's limits.  A bank so
 begins and ends without a step.
 """
@@ -121,6 +121,9 @@ def _rod(composition: tuple, density: float, packing: float, radius_mm: float,
     M = Ā·δ/(1 − δ), δ the chance of one more scattering and Ā the mean of A over
     the angles a neutron can leave at: the second and later orders leave the rod
     much as the first does, averaged over direction, for they come from all of it.
+
+    Reference: Blech, I. A. & Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, for
+    the geometric series in δ.
     """
     import gemmi
 
@@ -257,11 +260,14 @@ class _Bank:
                 scale = scale / dt
             self.counts[name] = np.asarray(run.intensity, dtype=np.float64)[::-1] * scale
             self.var[name] = (np.asarray(run.sigma, dtype=np.float64)[::-1] * scale)**2
-        self.low = float(self.edges[0]) if asked.qmin is None else asked.qmin.value
-        self.high = float(self.edges[-1]) if asked.qmax is None else asked.qmax.value
+        # a limit past the counts is their end: a bank is not used where it did not count
+        first, last = float(self.edges[0]), float(self.edges[-1])
+        self.low = first if asked.qmin is None else max(first, asked.qmin.value)
+        self.high = last if asked.qmax is None else min(last, asked.qmax.value)
         if not self.low < self.high:
             raise ValueError(f"tof.banks.{number} runs from qmin={self.low:g} to qmax="
-                             f"{self.high:g} Å⁻¹")
+                             f"{self.high:g} Å⁻¹, and the bank counted from {first:.4g} to "
+                             f"{last:.4g}")
         self.used = (self.q > self.low) & (self.q < self.high)
         if self.used.sum() < 4 * (model.tof.vanadium.knots + 3):
             raise ValueError(f"bank {number} has {int(self.used.sum())} bins between {self.low:.4g} "
@@ -392,7 +398,10 @@ class TOFRuns:
         used = [n for n in sorted(sample) if model.tof.banks.get(n, BankReduction()).on]
         if not used:
             raise ValueError("every bank is off, so there is nothing to reduce")
-        for name, held in {**runs, "calibration=": calibration}.items():
+        off = {f"blanks[{name!r}]" for name, blank in model.blanks.items() if not blank.on}
+        off |= set() if model.tof.background.on else {"the background"}
+        self.on = on = {name: run for name, run in runs.items() if name not in off}
+        for name, held in {**on, "calibration=": calibration}.items():
             if lack := [n for n in used if n not in held]:
                 raise ValueError(f"{name} has nothing for bank{'s' * (len(lack) > 1)} "
                                  f"{', '.join(map(str, lack))}. Give it, or leave the bank out with "
@@ -401,7 +410,7 @@ class TOFRuns:
             source = getattr(calibration[n], "source", None)
             if not isinstance(source, TOFSource):
                 raise TypeError(f"calibration[{n}] is not a time-of-flight Instrument")
-        self.banks = [_Bank(n, {name: run[n] for name, run in runs.items()}, calibration[n],
+        self.banks = [_Bank(n, {name: run[n] for name, run in on.items()}, calibration[n],
                             model.tof.banks.get(n, BankReduction()), model) for n in used]
         lo, hi = model.qmin.value, model.qmax.value
         if not 0 < lo < hi:
@@ -426,34 +435,43 @@ class TOFRuns:
 
     @staticmethod
     def _refuse_resonant(model: ReductionModel) -> None:
-        from ..crystallography.neutron import is_resonant_absorber
+        from ..crystallography.neutron import is_resonant_absorber, total_cross_section_neutron
         for what, names in {"composition": model.composition,
                             "tof.vanadium.composition": model.tof.vanadium.composition}.items():
             if bad := [name for name in names if is_resonant_absorber(name)]:
                 raise ValueError(f"{what} has {', '.join(bad)}, whose scattering length changes "
                                  "with wavelength near a resonance. Flight times span many "
                                  "wavelengths, so there is no one value to divide by")
+        for name in model.tof.vanadium.composition:
+            try:
+                total_cross_section_neutron(name, 1.8)
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"tof.vanadium.composition={model.tof.vanadium.composition}: "
+                                 f"{exc.args[0]}") from None
 
     def _reach(self) -> str:
         return "; ".join(f"bank {b.number} is used from {b.low:.4g} to {b.high:.4g} Å⁻¹"
                          for b in self.banks)
 
-    def reduce(self, model: ReductionModel) -> dict:
+    def reduce(self, model: ReductionModel, everywhere: bool = True) -> dict:
+        """y, S(Q) and what they came from on ``self.q``; without ``everywhere``, on those of
+        its points a bank counts at, which ``has`` says."""
         from .pdf_reduction import level_and_polynomial
         made = {bank.number: bank.reduce(model) for bank in self.banks}
         parts = {bank.number: bank.on_grid(made[bank.number], self.grid) for bank in self.banks}
         top, weight, var = (sum(part[i] for part in parts.values()) for i in range(3))
-        if not (weight > 0).all():
-            bare = self.q[~(weight > 0)]
+        has = weight > 0
+        if everywhere and not has.all():
+            bare = self.q[~has]
             raise ValueError(f"no bank counts at Q = {bare[0]:.4g} Å⁻¹ and {len(bare) - 1} more of "
                              f"{len(self.q)} points: {self._reach()}. Narrow qmin and qmax, or "
                              "widen a bank")
-        norm = self.mean**2
-        y = top / weight / norm
-        out = level_and_polynomial(self.q, self.width, y, self.ratio, model,
+        norm = self.mean[has]**2
+        y = top[has] / weight[has] / norm
+        out = level_and_polynomial(self.q[has], self.width[has], y, self.ratio[has], model,
                                    [*model.blanks, "the background"])
-        return out | {"y": y, "variance": var / weight**2, "norm": norm, "banks": made,
-                      "parts": parts}
+        return out | {"y": y, "variance": var[has] / weight[has]**2, "norm": norm, "banks": made,
+                      "parts": parts, "has": has}
 
     def sigma(self, made: dict):
         return (made["level"] * np.sqrt(made["variance"]) / made["norm"]).tolist(), []
@@ -489,10 +507,12 @@ class TOFRuns:
                 update={"multiple_scattering": off(rod.multiple_scattering)})))})
         pulse = model.tof.pulse
         if pulse.on:
-            other = self._unshifted(model).reduce(model)
+            # a bank ends elsewhere without it, so the two are compared where both count
+            other = self._unshifted(model).reduce(model, everywhere=False)
+            has = other["has"]
             pulse = pulse.model_copy(update={
-                "size": _rms(made["level"] * (made["y"] - other["y"]), self.width),
-                "effect": _rms(made["s"] - other["s"], self.width)})
+                "size": _rms(made["level"] * (made["y"][has] - other["y"]), self.width[has]),
+                "effect": _rms(made["s"][has] - other["s"], self.width[has])})
         else:
             pulse = pulse.model_copy(update={"size": None, "effect": None})
         background = sized(model.tof.background, **in_tof(background=off(model.tof.background)))
@@ -506,7 +526,7 @@ class TOFRuns:
         quiet = model.model_copy(update={"tof": model.tof.model_copy(update={
             "pulse": model.tof.pulse.model_copy(update={"on": False})})})
         out = copy.copy(self)
-        out.banks = [_Bank(bank.number, {name: run[bank.number] for name, run in self.runs.items()},
+        out.banks = [_Bank(bank.number, {name: run[bank.number] for name, run in self.on.items()},
                            self.calibration[bank.number], BankReduction(
                                qmin=bank.low, qmax=bank.high, weight=quiet.tof.banks.get(
                                    bank.number, BankReduction()).weight), quiet)
@@ -560,10 +580,10 @@ class TOFRuns:
             for b in self.banks[i + 1:]:
                 lo = max(a.low, b.low, self.q[0])
                 hi = min(a.high, b.high, self.q[-1])
-                both = (a.width.max(), b.width.max())
-                if hi - lo < 10 * max(both):
+                near = [bank.width[(bank.q > lo) & (bank.q < hi)].max(initial=0)
+                        for bank in (a, b)]
+                if min(near) == 0 or hi - lo < 10 * max(near):
                     continue
-                near = [bank.width[(bank.q > lo) & (bank.q < hi)].max() for bank in (a, b)]
                 # wide enough that two of these share little noise
                 grid = np.linspace(lo, hi, max(int((hi - lo) / (5 * max(near))), 2) + 1)
                 (ya, va), (yb, vb) = (self._plain(bank, made, grid) for bank in (a, b))

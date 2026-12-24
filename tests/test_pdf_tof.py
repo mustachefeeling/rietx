@@ -300,12 +300,78 @@ def test_a_likely_mistake_moves_a_number_in_the_record():
         _reduce(_off(_runs(), "empty", exposure=1.0))
 
 
-# -- refusals ----------------------------------------------------------------------
-
 def _without(runs, name, bank):
-    return runs[name] | {bank: None} if bank is None else {
-        n: one for n, one in runs[name].items() if n != bank}
+    return {n: one for n, one in runs[name].items() if n != bank}
 
+
+# -- the ends of a bank, and runs that are off --------------------------------------
+
+def test_a_limit_past_what_a_bank_counted_is_its_own_end():
+    """Else its last bins would keep nearly full weight, and the record would name a range
+    nothing was counted in."""
+    plain = _reduce(_runs(1))
+    asked = _reduce(_runs(1), changes={"tof.banks": {
+        n: BankReduction(qmin=0.1, qmax=60.0) for n in made.ANGLES}})
+    np.testing.assert_array_equal(asked.values, plain.values)
+    was, now = (one.record.reduction.outcome.tof for one in (plain, asked))
+    assert (now.banks, now.overlaps) == (was.banks, was.overlaps)
+
+
+def test_every_two_banks_that_share_a_range_are_compared():
+    """However wide the bins a bank has where it is not used."""
+    changes = {"tof.banks": {n: BankReduction(qmax=q) for n, q in {1: 10, 2: 18, 3: 32}.items()}}
+    wide = [100.0, *made.edges()[1:].tolist()]
+    runs = {name: {n: one.model_copy(update={"edges": wide}) for n, one in run.items()}
+            for name, run in _runs(1).items()}
+    found = _reduce(runs, changes=changes).record.reduction.outcome.tof.overlaps
+    assert [(o.first, o.second) for o in found] == [(1, 2), (1, 3), (2, 3)]
+
+
+def test_the_pulse_is_sized_where_both_reductions_count():
+    """Without the pulse a bank ends elsewhere, by up to its lag."""
+    calibration = {3: _calibration()[3]}
+    pulse = calibration[3].source.profile_tof       # rises faster and dies away slower
+    pulse.alpha1.value, pulse.beta1.value = 4 * pulse.alpha1.value, 0.0
+    end = _reduce(_runs(), calibration=calibration, changes=(only := {
+        "tof.banks": {1: BankReduction(on=False), 2: BankReduction(on=False)},
+        "qmin": 3.0})).record.reduction.outcome.tof.banks[3].qmax
+    for qmax in (end - 0.02, end - 0.002):
+        found = _reduce(_runs(), calibration=calibration, changes=only | {"qmax": qmax})
+        assert found.record.reduction.tof.pulse.effect > 0
+
+
+def test_a_run_that_is_off_is_recorded_and_not_asked_for_anything():
+    runs, off = _runs(), {"tof.background.on": False}
+    without = _reduce(runs, changes=off)
+    lacking = _reduce(runs, background=_without(runs, "empty", 2), changes=off)
+    assert lacking.values == without.values
+    assert lacking.record.reduction.outcome.tof.background is not None
+    dark = _off(runs, "can", sigma=[0.0] * (len(made.edges()) - 1))
+    assert _reduce(dark, changes={"blanks.can.on": False}).values == _reduce(
+        runs, changes={"blanks.can.on": False}).values
+    with pytest.raises(ValueError, match="the background has nothing for bank 2"):
+        _reduce(runs, background=_without(runs, "empty", 2))
+
+
+def test_a_part_of_a_record_put_in_a_new_part_can_be_edited():
+    record = _reduce(_runs()).record.reduction
+    tof = TOFReduction(vanadium=record.tof.vanadium, background=record.tof.background,
+                       pulse=record.tof.pulse)
+    tof.vanadium.radius_mm = 5.0
+    assert (tof.vanadium.radius_mm.value, record.tof.vanadium.radius_mm.value) == (5, 3)
+    with pytest.raises(ValueError, match="record of a reduction"):
+        record.tof.vanadium.radius_mm = 5.0
+
+
+def test_an_alloy_needs_its_own_density():
+    alloy = dict(radius_mm=3.0, composition={"V": 0.95, "Nb": 0.05})
+    with pytest.raises(ValueError, match="tof.vanadium.density: 6.11 g/cm³ is vanadium's"):
+        _model(tof=TOFReduction(vanadium=VanadiumCorrection(**alloy)))
+    model = _model(tof=TOFReduction(vanadium=VanadiumCorrection(**alloy, density=6.2)))
+    assert model.tof.vanadium.density.origin == "stated"
+
+
+# -- refusals ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("kw, said", [
     (dict(vanadium=None), "vanadium=, the vanadium run"),
@@ -322,6 +388,8 @@ def _without(runs, name, bank):
     (dict(changes={"tof.banks": {n: BankReduction(on=False) for n in made.ANGLES}}), "every bank is off"),
     (dict(changes={"tof.banks": {1: BankReduction(qmin=1.0, qmax=1.02)}}), "too few for its vanadium"),
     (dict(changes={"composition": {"Gd": 1}}), "resonance"),
+    (dict(changes={"tof.vanadium.composition": {"Vv": 1}, "tof.vanadium.density": 6.0}),
+     "tof.vanadium.composition.*Vv"),
 ])
 def test_what_cannot_be_reduced_is_refused(kw, said):
     with pytest.raises(ValueError, match=said):
@@ -411,6 +479,23 @@ def test_the_reader_refuses_edges_it_would_have_to_guess(tmp_path):
     (tmp_path / "e.gsa").write_text("nothing here\n")
     with pytest.raises(ValueError, match="no BANK record"):
         rx.read_tof_counts(tmp_path / "e.gsa", exposure=1)
+
+
+def test_a_channel_the_file_gives_no_esd_is_not_a_good_zero(tmp_path):
+    """Its esd stays 0, which the reduction refuses by bank and number of bins."""
+    text = _gsas(tmp_path / "f.gsa").read_text().replace("    10.0     1.0", "     0.0     0.0")
+    (tmp_path / "f.gsa").write_text(text)
+    assert rx.read_tof_counts(tmp_path / "f.gsa", exposure=1)[1].sigma[:2] == [0.0, 2.0]
+
+
+def test_the_reader_says_what_it_did(tmp_path):
+    path = _gsas(tmp_path / "g.gsa")
+    path.write_text(path.read_text().replace("BANK 1", "#BANK 1"))
+    said = []
+    rx.read_tof_counts(path, exposure=1, diagnostics=said)
+    assert [d.code for d in said] == ["GSAS_BANK_COMMENTED"]
+    with pytest.raises(ValueError, match="h.gsa: bank 1: .*exposure=0"):
+        rx.read_tof_counts(_gsas(tmp_path / "h.gsa"), exposure=0)
 
 
 # -- the esds ------------------------------------------------------------------------

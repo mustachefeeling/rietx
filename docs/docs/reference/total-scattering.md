@@ -178,12 +178,13 @@ for number, bank in sq.banks.items():
 
 `rx.read_tof_counts(path, exposure=...)` reads every bank of a GSAS file whose banks are `TIME_MAP`, with the bin edges the file states.
 A count is divided by the width of its bin, and a width guessed from bin centres is wrong wherever the step changes, so a bank of another type is refused.
+Pass a list as `diagnostics=` to hear what the reader did, such as reading a bank whose header is commented out.
 Where you know the edges, build a `TOFCounts` for each bank yourself.
 
 | `TOFCounts` field | Is |
 |---|---|
 | `TOFCounts.edges` | the flight times in µs where the bins begin and the last one ends: one more than there are counts |
-| `TOFCounts.intensity`, `TOFCounts.sigma` | the counts and their esds |
+| `TOFCounts.intensity`, `TOFCounts.sigma` | the counts and their esds; a bin with an esd of 0 is refused inside the bank's limits |
 | `TOFCounts.intensity_basis` | `"counts"` for the counts in a bin, `"density"` for counts per µs |
 | `TOFCounts.exposure` | the run's proton charge or monitor sum, in one unit for every run, or 1 where the counts are already divided by it |
 | `TOFCounts.metadata` | what the file says of the run |
@@ -214,13 +215,13 @@ What multiplies it, such as absorption, goes into the displacement parameters of
 | `TOFReduction.banks` | a `BankReduction` by bank number, for the banks that differ from its defaults |
 | `TOFReduction.q_step` | the even step of the merged S(Q) in Å⁻¹; half the narrowest bin at `qmax` where left out |
 | `VanadiumCorrection.radius_mm`, `VanadiumCorrection.height_mm` | the rod, in mm; the height is the part of it in the beam, 40 unless you say |
-| `VanadiumCorrection.composition`, `VanadiumCorrection.density`, `VanadiumCorrection.packing` | the metal, its density in g/cm³, and the share of the rod's volume it fills: V, 6.11 and 1 unless you say |
+| `VanadiumCorrection.composition`, `VanadiumCorrection.density`, `VanadiumCorrection.packing` | the metal, its density in g/cm³, and the share of the rod's volume it fills: V, 6.11 and 1 unless you say. An alloy needs its own density |
 | `VanadiumCorrection.absorption` | a `VanadiumAbsorption`: what the rod keeps from the detector |
 | `VanadiumCorrection.multiple_scattering` | a `VanadiumMultiple`: neutrons scattered more than once |
 | `VanadiumMultiple.strength` | a factor on that calculated intensity |
 | `VanadiumCorrection.knots`, `VanadiumCorrection.clip` | the intervals of the smooth curve through the vanadium, and how many robust standard deviations off it a bin is set aside, as at a Bragg peak |
 | `BackgroundCorrection.scale` | the factor on the empty instrument, 1 by default |
-| `BankReduction.on`, `BankReduction.qmin`, `BankReduction.qmax` | whether the bank is used, and between which limits |
+| `BankReduction.on`, `BankReduction.qmin`, `BankReduction.qmax` | whether the bank is used, and between which limits; one set past what the bank counted is the end of its counts |
 | `BankReduction.weight` | a factor on the weight its vanadium counts give it in the merge |
 
 Each of the four corrections has the three fields of the blanks' and the polynomial's.
@@ -235,7 +236,7 @@ Each of the four corrections has the three fields of the blanks' and the polynom
 |---|---|
 | `SQData.banks` | a `BankSQ` for each bank: what it alone says S(Q) is |
 | `BankSQ.q`, `BankSQ.values`, `BankSQ.sigma` | that curve |
-| `TOFOutcome.banks`, `TOFOutcome.overlaps` | a `BankOutcome` for each bank, and a `BankOverlap` for each two that share a range |
+| `TOFOutcome.banks`, `TOFOutcome.overlaps` | a `BankOutcome` for each bank, and a `BankOverlap` for each two that share ten bins or more |
 | `TOFOutcome.exposures`, `TOFOutcome.q_step` | what each run was divided by, and the step used |
 | `TOFOutcome.vanadium`, `TOFOutcome.background` | the `ReductionSource` of each |
 | `BankOutcome.qmin`, `BankOutcome.qmax`, `BankOutcome.n_bins` | the range and the bins used |

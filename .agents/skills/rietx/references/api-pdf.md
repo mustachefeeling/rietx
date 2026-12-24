@@ -40,7 +40,7 @@ this; everything in `rx.` is `import rietx as rx`.*
   Fields: `file: str | None = None`, `fingerprint: str`, `n_points: int`, `has_esds: bool`, `file_wavelength: str | None = None`
 - `rx.QCounts` — Counts on a Q axis, before any reduction.
   Fields: `q: list[float]`, `intensity: list[float]`, `sigma: list[float] | None = None`, `metadata: dict[str, str] = {}`
-- `rx.read_tof_counts(path: str | Path, *, exposure: float) -> dict[int, TOFCounts]` — Every bank of a GSAS time-of-flight file, with the bin edges it states.
+- `rx.read_tof_counts(path: str | Path, *, exposure: float, diagnostics: list[Diagnostic] | None = None) -> dict[int, TOFCounts]` — Every bank of a GSAS time-of-flight file, with the bin edges it states.
 - `rx.TOFCounts` — The counts of one time-of-flight bank in one run, bin by bin.
   Fields: `edges: list[float]`, `intensity: list[float]`, `sigma: list[float]`, `exposure: float`, `intensity_basis: Literal['counts', 'density']`, `metadata: dict[str, str] = {}`
 - `rx.TOFReduction` — What a reduction of time-of-flight neutron counts needs beyond a `ReductionModel`.

@@ -257,7 +257,7 @@ y_j = \frac{1}{W_j}\sum_i w_i\,y_i\,o_{ij}, \qquad
 
 {source}`rietx.model.pdf_tof.TOFRuns`
 
-$w_i$ is the vanadium's smooth counts per unit of $Q$, times a parabola that is 0 at both limits of the bank, so a bank begins and ends without a step.
+$w_i$ is the smooth curve of $\phi$ in counts per unit of $Q$, times the bank's own weight and a parabola that is 0 at both limits of the bank, so a bank begins and ends without a step.
 Neighbours on the grid share the noise of one bin.
 $\operatorname{var}_j$ is the variance that gives a sum over many grid points, such as $G(r)$, its right variance when the points are taken as independent.
 It is not the variance of the one point.
