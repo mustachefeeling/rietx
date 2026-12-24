@@ -7808,6 +7808,8 @@ def _rename_body_atoms(body: dict, names: dict[str, str]) -> None:
         torsion["moves"] = new(torsion["moves"])
     for line in body["zmatrix"]:
         line["atom"] = names.get(line["atom"], line["atom"])
+    if body["bonds"] is not None:
+        body["bonds"] = [tuple(new(pair)) for pair in body["bonds"]]
 
 
 def _holding(verb, glob: str) -> list[str]:

@@ -17123,11 +17123,15 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
     internal moved, inside a body whose own contacts the anti-bump checks do
     not search (WP-2144, #1507; Z-matrix internals WP-1814).
 
-    The anti-bump builder skips two atoms of one rigid body in the body's own
+    For a body that declares no bonds, the anti-bump builder skips two atoms
+    of the body in its own
     molecule (:func:`rietx.model.restraints.body_molecules`) by default, and :func:`_restraint_pairs_stale_diagnostics` skips
     them always, so a torsion that folds the molecule onto itself is
     restrained only by a row the caller wrote for that pair, and is never
-    named.  A Z-matrix body's freed length, angle or dihedral moves its pairs
+    named.  Declared bonds (``RigidBody.bonds``, WP-1816) let both search the
+    body, so it is silent here, unless some moved pairs have no bond path
+    (:func:`rietx.model.restraints.unchecked_body_pairs`): those alone are
+    then named.  A Z-matrix body's freed length, angle or dihedral moves its pairs
     the same way.  One warning per body with a torsion whose ``angle`` moved,
     or a Z-matrix internal whose value moved, during the run, in a phase with
     an anti-bump row; the message counts the rows the list holds inside the
@@ -17137,7 +17141,7 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
     that did not move cannot have folded anything the caller did not start
     from.  Dihedrals are compared wrapped, as torsion angles are.
     """
-    from .model.restraints import body_own_rows
+    from .model.restraints import body_own_rows, unchecked_body_pairs
     from .params.bodies import wrap_degrees
 
     def internals(body) -> dict:
@@ -17197,14 +17201,36 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
                     f"the anti-bump list holds {rows} row(s) inside the body's "
                     "own molecule and the end-of-run search skips its other "
                     "pairs")
+            unchecked, named, fix = "contacts inside the molecule", body.atoms, ""
+            if body.bonds is not None:
+                # bonds declared: only the pairs they leave without a count
+                pairs, images = unchecked_body_pairs(phase, body)
+                gaps = []
+                if pairs:
+                    shown = ", ".join(f"{a}–{b}" for a, b in
+                                      pairs[:RESTRAINT_PAIRS_STALE_LISTED])
+                    more = len(pairs) - RESTRAINT_PAIRS_STALE_LISTED
+                    gaps.append(f"no path of declared bonds joins {len(pairs)} of its "
+                                f"pairs ({shown}" + (f", and {more} more)" if more > 0
+                                                     else ")"))
+                    fix = ("add the bond missing from RigidBody.bonds, if the "
+                           "groups are bonded, and rebuild the anti-bump list; "
+                           "otherwise ")
+                if images:
+                    gaps.append("its bonds to its images under the site symmetry of "
+                                "its origin cannot be stated")
+                held = " and ".join(gaps)
+                unchecked = "those contacts"
+                if pairs and not images:
+                    named = [a for a in body.atoms if any(a in p for p in pairs)]
             out.append(Diagnostic(
                 level="warning", code="RESTRAINT_BODY_CONTACTS_UNCHECKED",
-                where=[f"{phase.name} {label}" for label in body.atoms],
+                where=[f"{phase.name} {label}" for label in named],
                 value=float(len(moved) + len(moved_z)),
                 message=(f"phase {phase.name!r}, rigid body {name!r}: "
-                         f"{' and '.join(said)}, and {held}, so contacts inside the "
-                         "molecule are not checked."),
-                suggestion=("read the distances between the body's own atoms "
+                         f"{' and '.join(said)}, and {held}, so {unchecked} "
+                         "are not checked."),
+                suggestion=(fix + "read the distances between the body's own atoms "
                             "in result.geometry.distances, bonds included (a "
                             "folded pair can be short enough to be listed as a "
                             f"bond); where a {what} brought "

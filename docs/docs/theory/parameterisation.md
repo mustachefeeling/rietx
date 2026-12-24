@@ -755,19 +755,24 @@ coordinates and any such pair is named (`RESTRAINT_PAIRS_STALE`). A contact
 already inside $d_{\min}$ where the run started, such as a bonded pair the
 caller left out of the list, is not named: it did not drift in.
 
-By default the list has no row between two atoms of one molecule of a rigid
-body, and the search at plan end always skips those pairs. The molecule is the
-body's stored atoms. A body whose origin sits on a special position lists one
-atom per image under the origin's site group, and the space group places the
-rest, so its molecule also holds those images. For a body disordered across
-its site, the images are its other orientations, which are never present
-beside it. A rigid body keeps the distances of its template, so such a row
-could never change. A declared
-torsion breaks that. It turns part of the body about a bond, and two atoms on
-either side of the bond can come together. Contacts inside the molecule are
-then not checked, except by a row written for that pair. A freed internal of a
-Z-matrix body does the same. A run in which a torsion of such a body turned,
-or a Z-matrix internal moved, says so (`RESTRAINT_BODY_CONTACTS_UNCHECKED`).
+Inside one molecule of a rigid body the contacts depend on its bonds. The
+molecule is the body's stored atoms. A body whose origin sits on a special
+position lists one atom per image under the origin's site group, and the space
+group places the rest, so its molecule also holds those images. For a body
+disordered across its site, the images are its other orientations, never
+present beside it. A rigid body keeps its template's distances, so a row on
+such a pair could never change, unless a declared torsion or a freed Z-matrix
+internal moves one of its atoms against the other.
+
+A body can declare its bonds (`RigidBody.bonds`); they are never inferred. A
+pair that moves and is four or more bonds apart, by the shortest path, is then
+a contact like any other. A closer pair is a bond, or the ends of a bond angle
+or a torsion, and gets no row: a minimum distance on a torsion's two ends would
+push it towards *anti*. Rosetta's energy function and the contact program Probe
+leave out the same pairs. Without declared bonds, no pair inside the molecule
+is checked, except by a row written for it. Nor is a pair that no bond path
+joins, or one with a symmetry image. A run that moved a torsion or an internal
+of a body with such pairs says so (`RESTRAINT_BODY_CONTACTS_UNCHECKED`).
 
 A planarity restraint on $N \ge 4$ atoms contributes one row per atom, its
 signed distance to their least-squares plane {cite}`schomaker1959`. With

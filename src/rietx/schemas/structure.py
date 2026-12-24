@@ -1011,6 +1011,14 @@ class RigidBody(Base):
     #: declaration: ``template`` = Z(ζ) − c₀, so an internal moves only what
     #: it reaches and never shifts every atom by a recentring
     zmatrix_origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    #: the bonds the builder declared, as pairs of member labels (WP-1816):
+    #: ``None`` where none were declared, ``[]`` where the body has none.
+    #: Declared, never perceived from distances, and never read off the
+    #: Z-matrix, whose lines may run to a dummy or across a ring.  The
+    #: anti-bump checks count bonds along them
+    #: (``crystallography.bodies.bonds_apart``); a bond to an image the space
+    #: group places has no label and cannot be stated
+    bonds: list[tuple[str, str]] | None = None
 
     @model_validator(mode="after")
     def _zmatrix(self) -> "RigidBody":
@@ -1085,6 +1093,17 @@ class RigidBody(Base):
             raise ValueError(
                 f"rigid body {self.name!r}: riding atoms "
                 f"{sorted(set(self.riding) - members)} are not body atoms")
+        seen: set[frozenset[str]] = set()
+        for pair in self.bonds or ():
+            if pair[0] == pair[1] or not set(pair) <= members:
+                raise ValueError(
+                    f"rigid body {self.name!r}: bond {pair} must join two "
+                    "different atoms of the body")
+            if frozenset(pair) in seen:
+                raise ValueError(
+                    f"rigid body {self.name!r}: bond {pair} is listed twice "
+                    "(a bond has no direction)")
+            seen.add(frozenset(pair))
         for t in self.torsions:
             if t.axis[0] == t.axis[1] or not set(t.axis) <= members:
                 raise ValueError(

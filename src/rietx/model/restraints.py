@@ -389,16 +389,11 @@ def _fixed_body_findings(phase, k: int, kind: str, atoms: list,
     labels = [phase.atoms[j].label for j in atoms]
     named = set(labels)
     body = next((b for b in phase.rigid_bodies if named <= set(b.atoms)), None)
-    if body is None or body.zmatrix:
+    if body is None or _body_moves(body, named):
         return []
     if not one_image and (body.torsions
                           or not _one_molecule(phase, atoms, images)):
         return []
-    for t in body.torsions:
-        off_axis = named - set(t.axis)
-        turned = off_axis & set(t.moves)
-        if turned and turned != off_axis:
-            return []
     unique = list(dict.fromkeys(labels))
     torsions = (f"none of its {len(body.torsions)} declared torsions turns some "
                 "of them and not the others" if body.torsions
@@ -417,6 +412,27 @@ def _fixed_body_findings(phase, k: int, kind: str, atoms: list,
                     "them as free atoms, or keep the row as the template's "
                     "penalty."),
     )]
+
+
+def _body_moves(body, named: set) -> bool:
+    """Whether a declared parameter of ``body`` can change the geometry of its
+    atoms ``named`` (labels) relative to each other.
+
+    A torsion does when it turns some of them and not the others, its own two
+    axis atoms aside (:func:`_fixed_body_findings` says why, chains of torsions
+    included).  A Z-matrix always can: the later line of any two has its own
+    length, angle or dihedral, which places it and not the earlier one.  Read
+    off the declaration, never ``vary``.  Two readers ask it, that check and
+    the anti-bump builder's rule for the pairs inside a body (WP-1816).
+    """
+    if body.zmatrix:
+        return True
+    for t in body.torsions:
+        off_axis = named - set(t.axis)
+        turned = off_axis & set(t.moves)
+        if turned and turned != off_axis:
+            return True
+    return False
 
 
 def _one_molecule(phase, atoms: list, images: list) -> bool:
@@ -1204,6 +1220,53 @@ def _in_molecule(y, images, g) -> bool:
     return bool((np.einsum("ki,ij,kj->k", dx, g, dx) < _COINCIDENT_D2).any())
 
 
+#: the fewest declared bonds apart at which a pair inside a rigid body is a
+#: contact (WP-1816).  Closer pairs are a bond, a bond angle's ends or a
+#: torsion's ends, and a floor on those fights the geometry they belong to
+CONTACT_BONDS_APART = 4
+
+
+def _checked_inside(body, apart, a: str, b: str) -> bool:
+    """Whether the anti-bump checks look at atoms ``a`` and ``b`` of ``body``,
+    both at their stored positions (WP-1816, #1507).
+
+    They do when the declared bonds put the pair ``CONTACT_BONDS_APART`` or
+    more bonds apart and a declared parameter of the body moves it.  ``apart``
+    is ``crystallography.bodies.bonds_apart(body)``.  A pair no bond path
+    joins has no count: a bond left out of the list would look the same, so
+    it is skipped and :func:`unchecked_body_pairs` names it.
+    """
+    n = None if apart is None else apart.get((a, b))
+    return n is not None and n >= CONTACT_BONDS_APART and _body_moves(body, {a, b})
+
+
+def unchecked_body_pairs(phase, body) -> tuple[list[tuple[str, str]], bool]:
+    """What the anti-bump checks cannot decide inside a body with declared bonds.
+
+    Returns ``(pairs, images)``: the pairs of stored atoms that no declared
+    bond path joins and a declared parameter moves, by label; and whether the
+    body's molecule holds images under its origin's site group, whose bonds no
+    label can state, so every pair with an image is skipped (#1987).  Images of
+    a body in a minus-prefixed disorder group are its other orientations, never
+    beside it, and do not count (CIF core ``_atom_site_disorder_group``).  Both are
+    empty for a body with neither torsion nor Z-matrix, which keeps its
+    template distances.  Call it on a body whose ``bonds`` are not ``None``.
+    """
+    from ..crystallography.bodies import bonds_apart
+    from ..crystallography.symmetry import resolve_group
+
+    if not (body.torsions or body.zmatrix):
+        return [], False
+    apart = bonds_apart(body)
+    pairs = [(a, b) for k, a in enumerate(body.atoms) for b in body.atoms[k + 1:]
+             if (a, b) not in apart and _body_moves(body, {a, b})]
+    _, rots = _site_group(resolve_group(phase.space_group, phase.symmetry_operations),
+                          body)
+    group = {a.label: str(a.disorder_group or "") for a in phase.atoms}
+    present = any(not group.get(a, "").startswith("-") for a in body.atoms)
+    return pairs, len(rots) > 1 and present
+
+
 def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
                          weight: float = 1.0, margin: float = 0.5,
                          atoms=None, exclude_same_body: bool = True) -> list:
@@ -1224,23 +1287,27 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
     Å | None``; a pair with no minimum gets no row (never a default nobody
     stated — #677's rule).  ``atoms`` restricts the first atom of each pair
     to those indices; every atom is then a second atom, so a pair of two
-    listed atoms comes back once per order.  Two atoms of one rigid body are skipped by default **in
-    the body's own molecule**: the stored atoms and, for a body whose origin
-    sits on a special position, their images under the origin's site group
-    (:func:`body_molecules`, #1987).  Every other image is a neighbouring
-    molecule and keeps its row.  The skip assumes
-    the pair's distance is the template's, which holds for a pair no declared
-    torsion moves.  A torsion turns its ``moves`` about its axis, so two atoms
-    on opposite sides of it change distance, and such a pair is skipped too:
-    **contacts inside the molecule are not checked** (WP-2144, #1507); a
-    Z-matrix body's freed internals do the same (WP-1814).  A fit
-    that turns a torsion or moves a Z-matrix internal of such a body warns
-    ``RESTRAINT_BODY_CONTACTS_UNCHECKED``
-    (:func:`body_own_rows`).  ``exclude_same_body=False``
-    lists the body's own pairs like any other, the bonded ones included, each
-    held to the same intermolecular minimum; as for every pair, only those
-    inside the minimum plus ``margin`` at the present coordinates get a row,
-    and :func:`stale_anti_bump_pairs` still skips the body's own pairs.
+    listed atoms comes back once per order.
+
+    **Two atoms of one rigid body, in the body's own molecule**: the stored
+    atoms and, for a body whose origin sits on a special position, their
+    images under the origin's site group (:func:`body_molecules`, #1987).
+    Every other image is a neighbouring molecule and keeps its row.  Inside
+    the molecule, a body that declares its bonds (``RigidBody.bonds``,
+    WP-1816) lists each pair of stored atoms four or more bonds apart
+    (``CONTACT_BONDS_APART``) that a declared torsion or a Z-matrix internal
+    moves, at the same minimum and margin as any other pair.  A pair one to
+    three bonds apart gets no row, nor does one the body holds rigid, one no
+    bond path joins, or one with an image.  A body that declares no bonds has
+    every pair skipped, so **contacts inside its molecule are not checked**
+    (WP-2144, #1507).  A fit that turns a torsion or moves a Z-matrix internal
+    where pairs were skipped for want of bonds warns
+    ``RESTRAINT_BODY_CONTACTS_UNCHECKED`` (:func:`body_own_rows`).
+    ``exclude_same_body=False`` lists the body's own pairs like any other, the
+    bonded ones included, each held to the same intermolecular minimum; as for
+    every pair, only those inside the minimum plus ``margin`` at the present
+    coordinates get a row, and :func:`stale_anti_bump_pairs` still applies the
+    rule above.
 
     Images: every operation of the second atom's orbit, times a lattice shell
     centred on the image's nearest lattice vector to the first atom and
@@ -1252,6 +1319,7 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
     ``op_index``/``translation`` set, so the compiled image is the one
     measured here.
     """
+    from ..crystallography.bodies import bonds_apart
     from ..crystallography.structure_factor import compile_phase_sites
     from ..schemas.structure import AntiBumpRestraint
 
@@ -1267,8 +1335,9 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
             return table.get(tuple(sorted((a, b))))
     sites = compile_phase_sites(phase)
     g = _metric_g(phase.cell.lengths_angles())
-    body_of = {label: b.name for b in getattr(phase, "rigid_bodies", [])
-               for label in b.atoms}
+    bodies = getattr(phase, "rigid_bodies", []) if exclude_same_body else []
+    body_of = {label: b for b in bodies for label in b.atoms}
+    apart = {b.name: bonds_apart(b) for b in bodies}
     molecule = body_molecules(phase) if exclude_same_body else {}
     first = range(len(phase.atoms)) if atoms is None else atoms
     astar = np.sqrt(np.diag(np.linalg.inv(g)))      # reciprocal axis lengths, 1/Å
@@ -1279,11 +1348,17 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
         for j, aj in enumerate(phase.atoms):
             if atoms is None and j < i:
                 continue
-            same_body = (exclude_same_body and ai.label in body_of
-                         and body_of.get(aj.label) == body_of[ai.label])
+            body = body_of.get(ai.label)
+            same_body = body is not None and body_of.get(aj.label) is body
             r0 = rule(ai.species, aj.species)
             if r0 is None:
                 continue
+            # the images of j inside the body's molecule that get no row: all
+            # of them, or all but the stored atom where the pair is a contact
+            skipped = molecule[j] if same_body else None
+            if same_body and _checked_inside(body, apart[body.name], ai.label, aj.label):
+                skipped = np.array([y for y in molecule[j]
+                                    if not _in_molecule(y, molecule[j][:1], g)])
             ops_r, ops_t = sites.ops[j]
             x_j = _atom_xyz(phase, j)
             for mi in range(len(ops_r)):
@@ -1303,10 +1378,9 @@ def anti_bump_restraints(phase, min_distance, *, sigma: float = 0.05,
                 d2 = np.einsum("ki,ij,kj->k", dx, g, dx)
                 hit = (d2 >= _COINCIDENT_D2) & (np.sqrt(d2) < r0 + margin)
                 for n in shifts[hit]:
-                    if same_body and _in_molecule(img + n, molecule[j], g):
-                        # the body's own molecule: its geometry is the
-                        # template's; every other image is another
-                        # molecule and is kept
+                    if same_body and len(skipped) and _in_molecule(img + n, skipped, g):
+                        # inside the body's own molecule; every other image
+                        # is another molecule and is kept
                         continue
                     rows.append(AntiBumpRestraint(
                         atom_i=i, atom_j=j, min_distance=r0,
@@ -1320,13 +1394,16 @@ def body_own_rows(phase) -> dict[str, int]:
 
     A row is inside the body's own molecule when both atoms are the body's and
     the image is the stored atom or one of its images under the origin's site
-    group (:func:`body_molecules`, the builder's skip, #1987).  Under
-    ``exclude_same_body=True`` (the default) the count is 0.  Whatever the
-    count, :func:`stale_anti_bump_pairs` skips the body's own pairs, so a pair
+    group (:func:`body_molecules`, the builder's skip, #1987).  For a body
+    that declares no bonds the count is 0 under ``exclude_same_body=True``
+    (the default).  Whatever the count, :func:`stale_anti_bump_pairs` skips
+    that body's own pairs, so a pair
     a torsion folds and no row holds is never reported: that is why a body is
     listed with any count.  A Z-matrix body is listed for the same reason,
     since a freed internal moves most of its pairs (WP-1814).  A body with
-    neither keeps its template distances and is left out.  Empty when the
+    neither keeps its template distances and is left out.  So is one whose
+    declared bonds decide every pair that moves (:func:`unchecked_body_pairs`
+    finds none), since both checks then search it (WP-1816).  Empty when the
     phase has no anti-bump row.
     Keys come in ``Phase.rigid_bodies`` order.
     """
@@ -1334,7 +1411,11 @@ def body_own_rows(phase) -> dict[str, int]:
 
     listed = [r for r in phase.restraints if isinstance(r, AntiBumpRestraint)]
     bodies = [b for b in getattr(phase, "rigid_bodies", []) if b.torsions or b.zmatrix]
-    if not listed or not bodies:
+    if not listed:
+        return {}
+    bodies = [b for b in bodies
+              if b.bonds is None or any(unchecked_body_pairs(phase, b))]
+    if not bodies:
         return {}
     index = {a.label: k for k, a in enumerate(phase.atoms)}
     sites = compile_phase_sites(phase)
@@ -1427,9 +1508,10 @@ def stale_anti_bump_pairs(phase, *, since=None) -> list[tuple[int, int, float, f
     of the same two atoms whose image sits at the same distance (to
     ``_SAME_CONTACT_A``), so a symmetry copy of a listed contact is not
     named.  A body's own pairs inside its own molecule (:func:`body_molecules`)
-    are skipped, as the builder skips them, including a pair a declared
-    torsion has folded together
-    (WP-2144): those are never named here.  Empty when the phase has no
+    are held to the builder's rule: with declared bonds, a pair four or more
+    bonds apart that moved together is named (WP-1816); without them every
+    pair is skipped, including one a declared torsion has folded together
+    (WP-2144), and is never named here.  Empty when the phase has no
     anti-bump row.
     """
     from ..crystallography.structure_factor import compile_phase_sites

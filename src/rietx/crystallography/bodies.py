@@ -13,7 +13,8 @@ The schema is ``schemas.structure.RigidBody`` and the refinement map is
   dihedrals refine (WP-1814);
 * :func:`place_body_atoms` — rewrite every body atom from its body, after a
   caller moved a body's origin or orientation by hand;
-* :func:`body_fractional` — where a body puts its atoms, without a table.
+* :func:`body_fractional` — where a body puts its atoms, without a table;
+* :func:`bonds_apart` — how many declared bonds separate two of its atoms.
 
 All four use the one map the table uses, x_i = o + M⁻¹·R·T_i, with M the
 closed-form frame of ``params.derived``.
@@ -73,9 +74,37 @@ def body_fractional(body: RigidBody, cell) -> np.ndarray:
     return np.asarray(body.origin.values()) + _points(body) @ (minv @ r).T
 
 
+def bonds_apart(body: RigidBody) -> dict[tuple[str, str], int] | None:
+    """How many bonds separate each pair of ``body``'s atoms, by label (WP-1816).
+
+    The count is the shortest path along ``RigidBody.bonds``, found
+    breadth-first: 1 for a bonded pair, 2 for the ends of a bond angle, 3 for
+    the ends of a torsion.  Each pair is keyed in both orders.  A pair no path
+    joins has no key, so ``.get(pair)`` is ``None``: the count is unknown, not
+    large.  The whole answer is ``None`` for a body that declared no bonds.
+    """
+    if body.bonds is None:
+        return None
+    neigh: dict[str, list[str]] = {label: [] for label in body.atoms}
+    for a, b in body.bonds:
+        neigh[a].append(b)
+        neigh[b].append(a)
+    out: dict[tuple[str, str], int] = {}
+    for start in body.atoms:
+        steps, order = {start: 0}, [start]
+        for label in order:
+            for nb in neigh[label]:
+                if nb not in steps:
+                    steps[nb] = steps[label] + 1
+                    order.append(nb)
+        out.update({(start, label): n for label, n in steps.items() if n})
+    return out
+
+
 def body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
                     rotation_vary: bool | None = None, origin_vary: bool | None = None,
-                    origin: str | Sequence[float] | None = None) -> RigidBody:
+                    origin: str | Sequence[float] | None = None,
+                    bonds: Sequence[tuple[str, str]] | None = None) -> RigidBody:
     """A body over atoms ``phase`` already holds, placed where they are.
 
     The template is the atoms' Cartesian coordinates about the origin (Å), the
@@ -89,6 +118,10 @@ def body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
     they share (PbSO₄'s SO₄ on the Pnma mirror: S, O1, O2, O3 with
     ``origin="S"``), which the table refines with only the turns that site
     allows (WP-1807).
+
+    ``bonds`` declares the body's bonds as pairs of labels
+    (``RigidBody.bonds``, WP-1816), which lets the anti-bump checks look
+    inside the body.  They are never perceived: ``None`` declares none.
     """
     by_label = {a.label: a for a in phase.atoms}
     missing = [lab for lab in labels if lab not in by_label]
@@ -113,7 +146,7 @@ def body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
         template=[tuple(float(v) for v in t) for t in template],
         origin=BodyOrigin(**{c: Parameter(value=float(v), vary=origin_vary)
                              for c, v in zip("xyz", centre, strict=True)}),
-        rotation_vary=rotation_vary)
+        rotation_vary=rotation_vary, bonds=None if bonds is None else list(bonds))
 
 
 def _internals(a, b, c, d) -> tuple[float, float, float]:
@@ -160,7 +193,8 @@ def _internals(a, b, c, d) -> tuple[float, float, float]:
 
 def zmatrix_body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
                             tree: Sequence[tuple[str, str]],
-                            origin: str | None = None) -> RigidBody:
+                            origin: str | None = None,
+                            bonds: Sequence[tuple[str, str]] | None = None) -> RigidBody:
     """A Z-matrix body over atoms ``phase`` already holds, placed where they are (WP-1814).
 
     ``tree`` declares the spanning tree the Z-matrix follows, as bonds (pairs
@@ -182,6 +216,11 @@ def zmatrix_body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
     by the Z-matrix (place it from a dummy, by writing the lines by hand), and
     so is a b, c, d so nearly collinear that its line does not put the atom back
     (``fragments.check_placement``).
+
+    ``bonds`` declares the body's bonds (``RigidBody.bonds``, WP-1816), as in
+    :func:`body_from_atoms`.  ``tree`` is not read as bonds: it is the order of
+    construction, and it leaves out one bond of each ring.  Where every tree
+    entry is a bond, pass ``bonds=[*tree, *ring_closures]``.
     """
     by_label = {a.label: a for a in phase.atoms}
     labels = list(dict.fromkeys(labels))
@@ -259,7 +298,8 @@ def zmatrix_body_from_atoms(phase: Phase, labels: Sequence[str], name: str, *,
         origin=BodyOrigin(**{c: Parameter(value=float(v))
                              for c, v in zip("xyz", frac_centre, strict=True)}),
         orientation=tuple(float(v) for v in np.asarray(q)),
-        zmatrix=zm, zmatrix_origin=tuple(float(v) for v in c0))
+        zmatrix=zm, zmatrix_origin=tuple(float(v) for v in c0),
+        bonds=None if bonds is None else list(bonds))
 
 
 def add_body(phase: Phase, name: str, labels: Sequence[str],
@@ -267,7 +307,8 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
              orientation=(1.0, 0.0, 0.0, 0.0), biso: float = 1.0,
              occ: float = 1.0, centre: bool = True, rotation_vary: bool | None = None,
              origin_vary: bool | None = None, torsions: Sequence[BodyTorsion] = (),
-             zmatrix: Sequence[ZLine] | None = None) -> Phase:
+             zmatrix: Sequence[ZLine] | None = None,
+             bonds: Sequence[tuple[str, str]] | None = None) -> Phase:
     """A copy of ``phase`` with a body's atoms appended and the body declared.
 
     ``template`` is (n, 3) Cartesian Å, or a ``fragments.Fragment`` (its
@@ -286,12 +327,19 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
     declared on the body and applied before the pose.  The new atoms take
     ``biso`` and ``occ`` and are written at the positions the body gives them.
 
+    The body keeps the bonds a ``Fragment`` declares, renamed to ``labels``
+    (``RigidBody.bonds``, WP-1816).  ``bonds`` states them as pairs of labels
+    for a template that carries none: Cartesian points, or ``zmatrix``, whose
+    lines are never read as bonds.  Stating them in both places is refused.
+
     **With ``origin`` on a special position** (WP-1807) the whole template must
     map onto itself under the origin's site symmetry G_o: each point's image
     lands on a same-species point within ``RIGID_BODY_INVARIANCE_TOL``, or the
     call refuses ``RIGID_BODY_NOT_INVARIANT`` naming the first point that
     misses.  It then keeps the first listed point of each image set — the
-    space group places the others — and warns naming the labels it dropped.
+    space group places the others — and warns naming the labels it dropped,
+    and each declared bond that goes with them, since a bond to an image has
+    no label.
     A Z-matrix keeps a dropped atom's line as a dummy, placed where the image
     is at declaration and still a reference for later lines; a free internal
     that would part it from the image is refused at stage start
@@ -310,6 +358,14 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
         raise ValueError(
             f"add_body {name!r}: {len(labels)} labels, {len(species)} species "
             f"and a template of shape {pts.shape} do not agree")
+    carried = getattr(template, "bonds", None)
+    if carried is not None:
+        if bonds is not None:
+            raise ValueError(
+                f"add_body {name!r}: the fragment declares {len(carried)} bond(s) and "
+                f"bonds= states {len(bonds)}; state them in one place (build the "
+                "fragment with bonds=None to state them here)")
+        bonds = [(labels[i], labels[j]) for i, j in carried]
     if centre:
         c0 = _site_fixed_part(phase, origin, pts.mean(axis=0))
         pts = pts - c0
@@ -323,15 +379,22 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
         orientation=tuple(float(v) for v in np.asarray(q)),
         rotation_vary=rotation_vary, torsions=list(torsions),
         zmatrix=list(zmatrix or []),
-        zmatrix_origin=tuple(float(v) for v in c0) if zmatrix else (0.0, 0.0, 0.0))
+        zmatrix_origin=tuple(float(v) for v in c0) if zmatrix else (0.0, 0.0, 0.0),
+        bonds=None if bonds is None else list(bonds))
     frac = body_fractional(body, phase.cell.lengths_angles())
     keep = _site_representatives(phase, name, labels, species, body, frac)
     if len(keep) < len(labels):
         dropped = [lab for k, lab in enumerate(labels) if k not in keep]
+        kept_bonds, lost = body.bonds, []
+        if body.bonds is not None:
+            lost = [b for b in body.bonds if set(b) & set(dropped)]
+            kept_bonds = [b for b in body.bonds if b not in lost]
         warnings.warn(
             f"add_body {name!r}: its origin is on a special position, so the "
             f"space group places {dropped} as images of the atoms kept; the "
-            f"body lists {len(keep)} of the template's {len(labels)} points",
+            f"body lists {len(keep)} of the template's {len(labels)} points"
+            + (f", and keeps none of the declared bonds {lost}, which name an image"
+               if lost else ""),
             UserWarning, stacklevel=2)
         for t in torsions:
             named = {*t.axis, *t.moves} & set(dropped)
@@ -354,7 +417,7 @@ def add_body(phase: Phase, name: str, labels: Sequence[str],
         body = RigidBody.model_validate({
             **body.model_dump(), "atoms": list(labels),
             "template": [body.template[k] for k in keep],
-            "zmatrix": [z.model_dump() for z in lines]})
+            "zmatrix": [z.model_dump() for z in lines], "bonds": kept_bonds})
     atoms = list(phase.atoms) + [
         Atom(label=lab, species=sp, x=Parameter(value=float(f[0])),
              y=Parameter(value=float(f[1])), z=Parameter(value=float(f[2])),

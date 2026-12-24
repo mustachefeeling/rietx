@@ -1382,3 +1382,10 @@ pattern.
 Also in 0.64 (WP-2018): ``CandidateGroup.delta_bic`` may be ``None``, where the
 predicted χ² is not positive, and was 0 there.  ``ParameterCandidate.delta_bic``
 and ``CandidateGroup.delta_bic_raw_n``, already optional, are ``None`` there too.
+
+Also in 0.64 (WP-1816, #1507): ``RigidBody.bonds``, the bonds a body's builder
+declared, a list of pairs of member labels. Additive and defaulted to
+``None``, the 0.25 → 0.26 rule: ``None`` is "none declared", which is also what
+a document written before the field says, and ``[]`` is "declared, and there
+are none". Each end is an atom of the body, and a bond is listed once,
+whichever way round. An older build refuses a document carrying the key.

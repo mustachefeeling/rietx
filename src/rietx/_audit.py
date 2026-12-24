@@ -260,6 +260,7 @@ DEFAULT_SEATS: dict[str, int] = {
     "rietx.crystallography.representation.distortion.mode_amplitudes": 2006,
     "rietx.crystallography.representation.distortion.displacive_statement": 2006,
     "rietx.crystallography.setting.standard_setting": 2006,
+    "rietx.model.restraints.anti_bump_restraints": 2006,
 }
 
 #: The record schemas whose fields the guard holds.
@@ -3632,7 +3633,8 @@ ROWS: tuple[Row, ...] = (
         responds=("before quoting a coordinate of a body whose torsion or Z-matrix internal moved, read the "
                   "distances between its own atoms in result.geometry.distances (a folded "
                   "pair can be short enough to be listed as a bond): no check searched them"),
-        evidence=("arithmetic: a fact about the pair list, not a threshold.  The anti-bump "
+        evidence=("arithmetic: a fact about the pair list, not a threshold.  For a body that "
+                  "declares no bonds the anti-bump "
                   "builder skips two atoms of one rigid body in the body's own molecule by default "
                   "(its stored atoms and their images under the origin's site group, #1987) "
                   "(model.restraints.anti_bump_restraints, exclude_same_body=True), the "
@@ -3642,7 +3644,10 @@ ROWS: tuple[Row, ...] = (
                   "(#1507: a chain folded to 1.498 A under a 3.0 A minimum).  Fires where the "
                   "phase has an anti-bump row and a declared torsion's angle or a Z-matrix "
                   "internal moved during the run (a dihedral compared wrapped); the message counts the rows inside the body "
-                  "(model.restraints.body_own_rows); moves no value and gates nothing.  Scope "
+                  "(model.restraints.body_own_rows).  With RigidBody.bonds declared both searches read "
+                  "the bond count (WP-1816), so it fires only where a moved pair has no bond path or the "
+                  "molecule holds images under the site group, and names those pairs "
+                  "(model.restraints.unchecked_body_pairs); moves no value and gates nothing.  Scope "
                   "as RESTRAINT_PAIRS_STALE: the purposes whose numbers depend on atom "
                   "coordinates"),
         scope=("qpa", "structure", "magnetic")),
@@ -8858,6 +8863,15 @@ ROWS: tuple[Row, ...] = (
                   "small rationals and integers, so any value far above roundoff and far "
                   "below the smallest nonzero op translation (a fraction of a cell) "
                   "decides the same inputs")),
+    Row("rietx.model.restraints.CONTACT_BONDS_APART", "constant", tier=2, value=4,
+        evidence=("pairs one to three bonds apart are excluded and four or more are contacts: "
+                  "Rosetta gives weight 0 up to three bonds apart (Alford et al. 2017, J. Chem. "
+                  "Theory Comput. 13, 3031, eq. 5), Probe excludes up to three, and GROMACS's "
+                  "shipped force fields set nrexcl 3 (docs/practice.md, Which pairs inside a "
+                  "molecule a contact term checks).  A floor on a torsion's own two ends, three "
+                  "apart, biases the conformation.  Ruled by the maintainer 2026-11-13 on #1507.  "
+                  "Dissent on record: CHARMM, AMBER and OPLS-AA keep the three-apart pairs, "
+                  "scaled, and Probe also excludes four apart when one end is a hydrogen")),
     Row("rietx.model.restraints._SAME_CONTACT_A", "constant", tier=1, value=1e-06,
         evidence=("arithmetic: symmetry copies of one contact sit at exactly one distance, so "
                   "matching a contact to a listed row by distance is an identity test; 1e-6 A "
@@ -12957,6 +12971,24 @@ ROWS: tuple[Row, ...] = (
         evidence=("as rietx.crystallography.representation.distortion.mode_amplitudes:tolerance, on the child= route's pairing"),
         grounds=("As mode_amplitudes:tolerance, whose pairing the child= route uses.  Ruled by Mike on PR #2010."),
         approved="2026-12-15"),
+    Row("rietx.model.restraints.anti_bump_restraints:exclude_same_body", "default", tier=2,
+        ambiguity=1, value=True,
+        evidence=("inside a rigid body, no row on a bonded pair, a bond angle's ends, a torsion's "
+                  "ends or a pair the body holds rigid: the exclusion Rosetta, Probe and GROMACS's "
+                  "nrexcl 3 make by default (docs/practice.md, Which pairs inside a molecule a "
+                  "contact term checks); no refiner puts an intermolecular minimum on a bond.  "
+                  "Pairs four or more bonds apart that a declared parameter moves are contacts "
+                  "when RigidBody.bonds is declared (WP-1816); without it every inside pair is "
+                  "skipped and RESTRAINT_BODY_CONTACTS_UNCHECKED says so.  False lists every pair")),
+    Row("rietx.model.restraints.anti_bump_restraints:atoms", "default", tier=1, ambiguity=1,
+        value=None,
+        evidence="None means every atom of the phase, so the list is complete for it"),
+    Row("rietx.model.restraints.anti_bump_restraints:weight", "default", tier=1, ambiguity=1,
+        value=1.0,
+        evidence=("arithmetic: with weight 1 the row is deviation over sigma, the statistical "
+                  "weight of one observation; any other value rescales the caller's sigma")),
+    Row("rietx.model.restraints.anti_bump_restraints:sigma", "default", value=0.05),
+    Row("rietx.model.restraints.anti_bump_restraints:margin", "default", value=0.5),
     Row("rietx.crystallography.setting.standard_setting:origin_choice", "default", tier=2,
         ambiguity=1, value=2,
         evidence=("Parthé & Gelato (1984) Acta Cryst. A40, 169, p. 172 rule 2(c), page-verified: the "
@@ -13689,7 +13721,7 @@ ROWS: tuple[Row, ...] = (
     Row("RESTRAINT_BODY_CONTACTS_UNCHECKED.suggestion", "suggestion", tier=1, ambiguity=1,
         value=1,
         evidence=("arithmetic: points at the table that lists the body's own distances and names "
-                  "the remedies (a row for that pair with a minimum the caller states, or a "
+                  "the remedies (the missing bond, where declared bonds leave a gap; a row for that pair with a minimum the caller states, or a "
                   "torsion or Z-matrix internal restrained or held) and picks none; it cautions against a floor on a "
                   "torsion's own ends, which the WP-1816 ruling says biases the conformation; it states no minimum (#677's rule)")),
     Row("RESTRAINT_ON_FIXED_BODY_GEOMETRY.suggestion", "suggestion", tier=1, ambiguity=1,
@@ -14082,6 +14114,8 @@ UNAUDITED_BASELINE: tuple[str, ...] = (
     "rietx.io.projects.fullprof._MAGNETIC_MATCH_ATOL",
     "rietx.io.projects.fullprof._OCCUPANCY_RTOL",
     "rietx.io.projects.fullprof._USER_B_ATOL_FM",
+    "rietx.model.restraints.anti_bump_restraints:margin",
+    "rietx.model.restraints.anti_bump_restraints:sigma",
     "rietx.optimize.identifiability.EXCHANGE_MIN_LOADING",
     "rietx.optimize.identifiability.SOFT_MODE_MIN_LOADING",
     "rietx.optimize.identifiability.TOP_CORRELATIONS_K",

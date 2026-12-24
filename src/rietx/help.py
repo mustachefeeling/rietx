@@ -5487,7 +5487,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "A rigid body's torsion turned during the run, or a Z-matrix body's length, "
             "angle or dihedral moved, and the anti-bump checks do not "
             "search the pairs inside that body's own molecule (its atoms, plus their images "
-            "under the site's symmetry when its origin sits on a special position). The builder, "
+            "under the site's symmetry when its origin sits on a special position). "
+            "The usual reason is that the body declares no bonds. Then the builder, "
             "`anti_bump_restraints`, skips those pairs by default, and the end-of-run contact "
             "check always skips them, because a rigid body keeps its template distances. "
             "A torsion breaks that: it turns part of the molecule about a bond, and two atoms "
@@ -5501,7 +5502,14 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "they sit 2.5 to 3.9 Å apart in real molecules, and a floor there pushes the "
             "torsion towards anti. A Z-matrix body's internals do the same: a freed dihedral, "
             "angle or length moves its atoms relative to each other, and the message names "
-            "each internal that moved, with its line and atom."
+            "each internal that moved, with its line and atom. "
+            "To have the contacts checked, declare the body's bonds (`bonds=` on "
+            "`body_from_atoms`, `zmatrix_body_from_atoms` and `add_body`, or a fragment's own) "
+            "and rebuild the list. Both checks then treat two of its atoms as a contact when "
+            "they are four or more bonds apart and a torsion or an internal moves one against "
+            "the other. On such a body the message appears only for what the bonds leave open: "
+            "pairs that no path of declared bonds joins, which it names, or a body on a special "
+            "position, whose bonds to its own images cannot be stated."
         ),
     ),
     "RESTRAINT_ON_FIXED_BODY_GEOMETRY": HelpEntry(
