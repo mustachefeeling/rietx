@@ -1,6 +1,6 @@
 # WP-2318 — a time-of-flight bank refines its absorption factor
 
-Milestone: unscheduled · Status: 🔄 2026-12-22 — built by the reporter on his fork (`feat/tof-absorption-factor`); #2018, which his PR waited on, has merged, and his PR is not open yet; no runner builds it
+Milestone: unscheduled · Status: 🔄 2026-12-25 — built on the reporter's fork (`tof/absorption-factor-r2`, on today's `main`); no runner builds it
 Track: The specimen is not an angle, and the neutron follow-through
 Depends on: #1548 (merged 2026-12-01, `bf76c1009`)
 Priority: P2 2026-12-08 — a bank fit can bias Biso and occupancies with nothing to free (a P2 row, a path few fits run); the work is the reporter's PR to review once it opens, never a runner's build
@@ -103,26 +103,29 @@ ships **not yet validated**.
 
 ## Tasks
 
-- [ ] The field and its refusals, each raising before any work and naming the fix:
+- [x] The field and its refusals, each raising before any work and naming the fix:
       constant wavelength, the radius declared beside it, and a non-capillary
       specimen. #1548's refusal of `mu_r` on a bank names the new field.
-- [ ] `forward_tof`: the factor is read per evaluation, enters the parameter table
+- [x] `forward_tof`: the factor is read per evaluation, enters the parameter table
       and gets its Jacobian column, with a `tests/test_cross_backend.py` row for
-      each backend the bank then supports.
-- [ ] Report the value with its esd and µR at both ends of the window; word the
+      each backend the bank then supports. *(No row there: that harness compares
+      against an analytic Jacobian, and a bank's solver uses finite differences.
+      The column is checked in this WP's test file instead, against Rouse's own
+      derivative and jax's.)*
+- [x] Report the value with its esd and µR at both ends of the window; word the
       negative case.
-- [ ] Audit row, help entry, `capabilities()` feature, and the manual's
+- [x] Audit row, help entry, `capabilities()` feature, and the manual's
       absorption equation with its source.
-- [ ] Tests: off state bit-identical; with a = k the factor equals
+- [x] Tests: off state bit-identical; with a = k the factor equals
       `cylinder_absorption(2θ_bank, k·λ)`; analytic column against central
       differences; a synthetic Si bank recovers a known factor and Biso, and fails
       without the factor; the refusals.
-- [ ] Test: free the incident-spectrum coefficients (fixed by default) beside the
+- [x] Test: free the incident-spectrum coefficients (fixed by default) beside the
       factor and pin what the fit reports, since both are smooth in λ.
-- [ ] Cross-code record: the same synthetic bank in TOPAS as a black box, nothing
+- [x] Cross-code record: the same synthetic bank in TOPAS as a black box, nothing
       read.
-- [ ] obs/calc/diff PNGs to `tests/output/`.
-- [ ] Skill: update the two rows in `references/tof.md` that call the correction
+- [x] obs/calc/diff PNGs to `tests/output/`.
+- [x] Skill: update the two rows in `references/tof.md` that call the correction
       computed and not refinable, and add the field.
 
 ## Acceptance
@@ -131,7 +134,7 @@ A synthetic bank with a known factor recovers it and Biso within their esds, the
 same bank without the factor shows the long-d misfit, and both misuses raise.
 
 ```sh
-.venv/bin/python -m pytest tests/test_tof_absorption.py tests/test_cross_backend.py tests/test_help.py tests/test_audit_table.py
+.venv/bin/python -m pytest tests/test_tof_absorption_factor.py tests/test_cross_backend.py tests/test_help.py tests/test_audit_table.py
 .venv/bin/python -m ruff check src tests examples
 ```
 
@@ -139,11 +142,36 @@ same bank without the factor shows the long-d misfit, and both misuses raise.
 
 - Rouse, Cooper, York & Chakera (1970), *Acta Cryst.* A26, 682.
 - Larson & Von Dreele (2004), LAUR 86-748, GSAS Technical Manual, p. 134, as
-  quoted in #1867. The issue's two quotations were **not checked** on 2026-11-27:
-  the manual is not held and two online copies could not be read.
+  quoted in #1867. The issue's two quotations were checked word for word against
+  the manual by the reporter on 2026-12-25 and are correct. GSAS's own cylinder
+  function is Lobanov and alte da Veiga's, not Rouse's.
 
 ## Handover log
 
+- **2026-12-25** — built on `main` at `89a9936e1`, from the reporter's branch of 2026-11-29.
+  `instrument.geometry.mu_r_per_angstrom` is a refinable µR/λ on a bank, `None` by default, and
+  no preset frees it. On synthetic silicon banks at 30°, 90° and 150° with µR/λ of 0.05, 0.2 and
+  −0.05 Å⁻¹ the fit returns the factor within 1.5 esd and Biso within 0.5 esd; leaving the factor
+  out moves Biso by −1.2 to +0.7 Å². TOPAS v6 refines the same factor from the same pattern.
+  A fit that declares no factor is bit-identical to `main` on five banks, model and answer.
+  Added beyond the tasks: a bank's refinement CIF said `none` for the absorption correction
+  whatever ran, a declared radius included, and now says what was applied.
+  **The incident spectrum:** with one Chebyshev coefficient freed beside the factor,
+  `HIGH_CORRELATION` names the pair. With four freed the factor came back at 0.151(15) for 0.10
+  and no pair named it, so `SPECIMEN_ABSORPTION_TOF` names the spectrum coefficients that were
+  free beside it. That wording is a reader-output call and is open to review.
+  **A second minimum:** Rouse's exponent is quadratic in µR, so the expression turns back up
+  at µR = 3.0 on a 90° bank and 1.9 at 150°. At 150° with a true 0.05 Å⁻¹, a start of 0.15 or
+  less recovers it and a start of 0.2 converges at 0.33 with Rwp 3.6 % against 0.2 %. The
+  field keeps no bound, as decided; the range warning says to refit from 0 when a fit ends
+  past the turn, and the help and the manual say to start there.
+  **Real banks:** on the public POWGEN Mn3O4 tutorial pattern the factor is
+  0.021(36) Å⁻¹, so not measured. Held silicon standards from two other facilities gave values
+  that agree with zero or that change with the fitted range, and one coarse bank with a poor
+  line shape ran to µR above 1. The factor therefore takes up other errors that are smooth in
+  wavelength, the range warning now says so, and the topic stays **not yet validated**.
+  Next: review the PR. A bank Pawley fit (PR #2533) applies no absorption, so whichever of the
+  two lands second has to refuse a factor declared there.
 - **2026-12-22** — PR #2018, the joint fit over several banks, merged at 19:43 UTC as `6d442fb57`.
   The reporter's PR for this WP waited on it, and no such PR is open yet. Next: unchanged, review
   his PR when it opens. Recorded by a ghostshift runner in PR #2518.
