@@ -2045,7 +2045,7 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
                    else np.asarray(cov, dtype=np.float64).tobytes())
         red_cov = reduced_covariance(cov, t)
         prepared.append((cand, red, volume,
-                         (af_key, cov_key, cand.system, _family(cand)),
+                         (af_key, cov_key, cand.system, cand.centring),
                          red_cov,
                          _gate_inputs(red, red_cov) if fast and red_cov is not None
                          else None))
@@ -2056,6 +2056,8 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
     #: a stacked solve reads them rather than looking them up per pair
     kept_gates: list[np.ndarray | None] = []
     tested: dict[tuple[tuple, int], bool] = {}
+    #: the same for :func:`_same_face`, asked of the pairs ``tested`` joins
+    faces: dict[tuple[tuple, int], bool] = {}
     # per (system, centring): finite volumes sorted, their groups beside them,
     # and the groups whose volume is not finite
     by_volume: dict[tuple[str, str], tuple[list[float], list[int], list[int]]] = {}
@@ -2100,6 +2102,11 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
                 if fast:
                     tested[(key, g)] = same
             if same:
+                on_face = faces.get((key, g)) if fast else None
+                if on_face is None:
+                    on_face = faces[(key, g)] = _same_face(cand, group[0])
+                same = on_face
+            if same:
                 group.append(cand)
                 break
         else:
@@ -2117,8 +2124,6 @@ def _dedup_groups(cands: Sequence[EngineCandidate], *, fast: bool,
 
 def _dedup_admits(cand: EngineCandidate, volume: float, entry: tuple) -> bool:
     """Whether dedup's walk asks the χ² test of ``cand`` against a kept group."""
-    from .reduce import same_face_centred_lattice
-
     group, _red, other_volume, _cov = entry
     # volume gate first: two lattices whose reduced volumes differ by more
     # than a per-cent cannot pass a χ² test on their metrics, and this is
@@ -2126,18 +2131,23 @@ def _dedup_admits(cand: EngineCandidate, volume: float, entry: tuple) -> bool:
     if abs(volume - other_volume) > DEDUP_VOLUME_RTOL * max(volume, other_volume):
         return False
     other = group[0]
-    if other.system != cand.system:
-        return False
-    if other.centring == cand.centring:
+    return other.system == cand.system and _family(other) == _family(cand)
+
+
+def _same_face(cand: EngineCandidate, other: EngineCandidate) -> bool:
+    """Whether two cells of one metric centre the same face of it.
+
+    Asked of every pair the χ² test joins under a letter that names a face,
+    the same letter on both sides included: the reduced metrics it reads do
+    not show the face."""
+    from .reduce import same_centred_lattice
+
+    if _family(cand) != "C" or cand.system not in ("monoclinic", "orthorhombic"):
         return True
-    if _family(other) != _family(cand):
-        return False
-    # one letter only once both are re-set, and the metrics the χ² test reads
-    # do not show which face is centred: A and C on the same axes are two lattices
     try:
-        a, b = (conventional_fit(c.fit, c.system, c.centring, c_asked=True)[0]
-                for c in (other, cand))
-        return same_face_centred_lattice(a.af, b.af, cov_a=a.cov_af, cov_b=b.cov_af)
+        return same_centred_lattice(cand.fit.af, cand.centring,
+                                    other.fit.af, other.centring,
+                                    cov_a=cand.fit.cov_af, cov_b=other.fit.cov_af)
     except (ValueError, np.linalg.LinAlgError, RuntimeError):
         return False
 

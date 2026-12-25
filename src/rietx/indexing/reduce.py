@@ -782,24 +782,30 @@ def conventional_centring(system: str, centring: str = "P", *,
     return centring
 
 
-#: The reciprocal basis of a C cell's primitive cell, rows on a*, b*, c*:
-#: that of (a+b)/2, (b−a)/2, c
-_C_PRIMITIVE = np.array([[1, 1, 0], [-1, 1, 0], [0, 0, 1]])
+#: The reciprocal basis of a centred cell's primitive cell, rows on a*, b*,
+#: c*, by letter.  C's is that of (a+b)/2, (b−a)/2, c.
+_PRIMITIVE = {
+    "A": np.array([[1, 0, 0], [0, 1, 1], [0, -1, 1]]),
+    "B": np.array([[1, 0, 1], [0, 1, 0], [-1, 0, 1]]),
+    "C": np.array([[1, 1, 0], [-1, 1, 0], [0, 0, 1]]),
+    "I": np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0]]),
+}
 
 
-def same_face_centred_lattice(af_a: np.ndarray, af_b: np.ndarray, *,
-                              cov_a: np.ndarray | None = None,
-                              cov_b: np.ndarray | None = None) -> bool:
-    """Do two **C** cells centre the same face of one lattice (#2635)?
+def same_centred_lattice(af_a: np.ndarray, centring_a: str,
+                         af_b: np.ndarray, centring_b: str, *,
+                         cov_a: np.ndarray | None = None,
+                         cov_b: np.ndarray | None = None) -> bool:
+    """Do two cells with one centred face, or monoclinic I, name one lattice?
 
-    :func:`same_lattice` on the two metrics cannot say: a metric does not show
-    which face is centred, and C (5.1, 7.9, 11.3) is not C (7.9, 11.3, 5.1).
-    Asked of the primitive cells, the same test can.
+    :func:`same_lattice` on the two metrics cannot say, even under one letter:
+    a metric does not show which face is centred, and C (5.1, 7.9, 11.3) is
+    not C (7.9, 11.3, 5.1).  Asked of the primitive cells, the same test can.
     """
-    t = _af_map_of_inverse(_C_PRIMITIVE)
-    same, _chi2 = same_lattice(t @ np.asarray(af_a), t @ np.asarray(af_b),
-                               cov_a=None if cov_a is None else t @ cov_a @ t.T,
-                               cov_b=None if cov_b is None else t @ cov_b @ t.T)
+    t_a, t_b = (_af_map_of_inverse(_PRIMITIVE[c]) for c in (centring_a, centring_b))
+    same, _chi2 = same_lattice(t_a @ np.asarray(af_a), t_b @ np.asarray(af_b),
+                               cov_a=None if cov_a is None else t_a @ cov_a @ t_a.T,
+                               cov_b=None if cov_b is None else t_b @ cov_b @ t_b.T)
     return same
 
 
@@ -1326,4 +1332,4 @@ __all__ = ["BRAVAIS_OBLIQUITIES", "BRAVAIS_SYMPREC_SIGMAS",
            "cell_from_vectors", "conventional_cell", "conventional_centring",
            "conventional_setting", "equal_reduced", "lattice_vectors",
            "reduce_cell", "reduced_af", "reduced_covariance", "reduction",
-           "same_face_centred_lattice", "same_lattice"]
+           "same_centred_lattice", "same_lattice"]
