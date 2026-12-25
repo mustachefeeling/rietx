@@ -7224,7 +7224,7 @@ ROWS: tuple[Row, ...] = (
         evidence=("numerical floor: past it the powder is refused by name. The 32 by 96 points of "
                   "layer_transmission are good to 5e-4 up to a mu*radius of 12, 1.6e-3 to 20, 8e-3 to 40 "
                   "and 12 % beyond. The refusal says how to stay under it")),
-    Row("rietx.model.pdf_tof._LEAST_TUNED", "constant", tier=1, value=1 / 64,
+    Row("rietx.model.pdf_tof._LEAST_TUNED", "constant", tier=1, value=0.015625,
         evidence=("numerical floor: the least packing a tuning brackets, as a share of the most, in steps "
                   "of a factor of 2. No powder pours that thin (0.3 to 0.7 is usual), and a tuning that "
                   "would end under it is refused by name")),
