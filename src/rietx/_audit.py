@@ -2779,7 +2779,7 @@ ROWS: tuple[Row, ...] = (
                   "record is info and the advice to cut the data is dropped; past s = 1.5 "
                   "every 5d row has |<j0>| <= 0.005 and |<j2>| <= 0.016 "
                   "(tests/test_magnetic_form_factor_5d.py)")),
-    Row("MAGNETIC_CONFIGURATION_ASSUMED", "code", tier=1, ambiguity=3, response="warning",
+    Row("MAGNETIC_CONFIGURATION_ASSUMED", "code", tier=3, ambiguity=3, response="warning",
         responds=("check that the site's ion is the oxidation state meant; if it is, quote "
                   "the moment with a systematic, the stated change of the moment (served <j0> "
                   "over the other configuration's, less 1) at the s of the magnetic "
@@ -2804,7 +2804,15 @@ ROWS: tuple[Row, ...] = (
                   "replay returns it for a run_stage node, which stores its diagnostics, and "
                   "not for a fit's node, which stores none "
                   "(refine._configuration_assumed_row; "
-                  "tests/test_magnetic_form_factor_5d.py, tests/test_magnetic_solve.py)")),
+                  "tests/test_magnetic_form_factor_5d.py, tests/test_magnetic_solve.py)"),
+        grounds=("Serving the free atom's or ion's ground configuration is a choice, since the "
+                 "label does not state the configuration. It is not unanimous: someone refining a "
+                 "5d metal, whose 6s electrons are delocalised, could take 6s0. So a warning "
+                 "surfaces it with what each other configuration would change (DESIGN-RULES "
+                 "Rule 1). It is served and not refused because no argument states a "
+                 "configuration. The ground row always gives the smallest moment. No dataset "
+                 "tests the choice, and no program's default was checked. It rests on the "
+                 "magnetic-path owner's ruling on #1824, item 2 (2026-12-01).")),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED", "code", tier=1, ambiguity=1, response="info",
         responds=("note that the moment site's X-ray scattering factor is the neutral atom "
                   "its bare species names; nothing is owed"),
