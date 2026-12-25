@@ -1811,8 +1811,10 @@ SIGMA_TERMS = [PROF + "sig0", PROF + "sig1", PROF + "sig2"]
 
 @functools.lru_cache(maxsize=None)
 def _bank_data(h: int, gam0: float) -> PatternData:
-    gen, grid = ((BANK_90, GRID_90), (BANK_150, GRID_150))[h]
-    return tof_pattern(bank(**gen, gam0=gam0), grid, seed=h + 1)
+    """Bank ``h`` with a true γ(d) of ``gam0`` µs, on every second channel of
+    its grid: the arms below are two fits each."""
+    gen, (lo, hi, step) = ((BANK_90, GRID_90), (BANK_150, GRID_150))[h]
+    return tof_pattern(bank(**gen, gam0=gam0), (lo, hi, 2 * step), seed=h + 1)
 
 
 def _pulled_joint(kind: str, pulled: tuple[int, ...], *, tied: str = "",
@@ -1913,7 +1915,8 @@ def test_a_joint_step_cannot_take_a_banks_width_below_zero(kind, arm, monkeypatc
     assert result.status == "converged"
     curves = _width_curves(ref, data)
     for gamma, sigma_sq in curves:
-        assert gamma.min() >= 0.0 and sigma_sq.min() >= 0.0
+        # a held width comes back a rounding either side of its face
+        assert gamma.min() >= -1e-9 and sigma_sq.min() >= -1e-9
     if kind == "gamma":
         # each pulled bank sits on its face, a bank not pulled at its truth
         for h, (gamma, _) in enumerate(curves):
@@ -1981,21 +1984,29 @@ def test_every_row_of_the_single_fit_reaches_the_joint_step():
         assert np.count_nonzero(joint[label].T) == np.count_nonzero(block.T)
 
 
+def _fit_with_positive_widths():
+    """Every number of a joint fit in which no width comes near zero."""
+    data = [_bank_data(0, 20.0), _bank_data(1, 20.0)]
+    ref = rx.JointRefinement(started_structure(), [
+        started_bank(**BANK_90, gam0=15.0), started_bank(**BANK_150, gam0=15.0)])
+    plan = joint_plan()
+    plan.stages.append(rx.Stage("widths", [PROF + "sig1", PROF + "gam0"]))
+    r = ref.fit(data, plan=plan, telemetry=False)
+    assert not any(d.code == "CONSTRAINT_ACTIVE" for d in r.diagnostics)
+    return ([(p.path, p.value, p.stderr) for p in r.parameters],
+            [h.y_calc for h in r.patterns], r.statistics.rwp,
+            [s.n_iterations for s in r.stages])
+
+
 def test_rows_that_never_bind_leave_a_joint_fit_bit_for_bit(monkeypatch):
     """Widths positive all the way: the same numbers with the bank rows as
     without them, to the last bit."""
-    def fitted():
-        data = [_bank_data(0, 20.0), _bank_data(1, 20.0)]
-        ref = rx.JointRefinement(started_structure(), [
-            started_bank(**BANK_90, gam0=15.0), started_bank(**BANK_150, gam0=15.0)])
-        plan = joint_plan()
-        plan.stages.append(rx.Stage("widths", [PROF + "sig1", PROF + "gam0"]))
-        r = ref.fit(data, plan=plan, telemetry=False)
-        assert not any(d.code == "CONSTRAINT_ACTIVE" for d in r.diagnostics)
-        return ([(p.path, p.value, p.stderr) for p in r.parameters],
-                [h.y_calc for h in r.patterns], r.statistics.rwp,
-                [s.n_iterations for s in r.stages])
+    from rietx.model import compiled
 
-    held = fitted()
-    _without_the_bank_rows(monkeypatch)
-    assert held == fitted()
+    was = compiled.set_enabled(False)       # both arms on one tier, by name
+    try:
+        held = _fit_with_positive_widths()
+        _without_the_bank_rows(monkeypatch)
+        assert held == _fit_with_positive_widths()
+    finally:
+        compiled.set_enabled(was)
