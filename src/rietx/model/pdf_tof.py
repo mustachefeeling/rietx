@@ -12,6 +12,16 @@ the mean of exp(−μL) over the vanadium rod and M the neutrons it scattered mo
 than once, per σ_s; m is the caller's ``strength``.  y is the sample's scattering
 on an arbitrary scale, so :mod:`rietx.model.pdf_reduction` takes it from there.
 
+**The powder in its can**, where the model has a ``tof.sample``.  With f the share of
+the beam's height the powder fills, G = A_c,sc/A_c,c and N·σ_s of the vanadium below,
+
+    y = {net/φ − m·f·(M_sc − G·M_c)/(N·σ_s)} / A_s,sc,   k_can → k_can·(1 − f + f·G)
+
+A_s,sc is what gets out of the powder's own scattering, A_c,sc of the can's with the
+powder in it and A_c,c of the empty can's.  M_sc and M_c are the multiple scattering of
+the two.  How much powder there is follows from its mass, or is tuned: S(Q) then has
+the integral its density calls for.
+
 **Edges.**  A bin's edges go to Q through the bank's calibration, less the lag
 1/β(d) − 1/α(d) of a pulse's mean behind its nominal time where that is on.
 

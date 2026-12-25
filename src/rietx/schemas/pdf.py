@@ -83,7 +83,8 @@ class ReductionRecord(Base):
     #: from (:func:`rietx.reduce_total_scattering`); ``None`` on a file that was
     #: read.  The model of a fit goes through the same polynomial as the data.
     reduction: ReductionModel | None = None
-    #: ``"arbitrary"`` where the route cannot give S(Q) its true scale.
+    #: ``"arbitrary"`` where the route cannot give S(Q) its true scale, ``"absolute"`` where
+    #: the counts, the vanadium and the weighed powder give it.
     scale_is: Literal["arbitrary", "absolute"] | None = None
 
     #: where the esds came from: the file's own column, or the S(Q)'s esds

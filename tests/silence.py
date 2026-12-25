@@ -2064,6 +2064,16 @@ def _pdf_cutoff(stated: bool) -> list:
     return rx.PDFRefinement(*_start(phase, "neutron"), extension=20.0).fit(data).diagnostics
 
 
+def _pdf_can(blank: str | None) -> list:
+    """What the reduction of a powder in a can says with a run of the can empty, or none."""
+    from tests import test_pdf_tof_sample as powder
+
+    runs = powder._runs()
+    model = powder._model(powder.UNKNOWN | {"packing": powder.made.PACKING}, can={"blank": blank},
+                          **({} if blank else {"blanks": {}}))
+    return powder._reduce(runs, model, blanks={"can": runs["can"]} if blank else None).diagnostics
+
+
 SILENCE: dict[str, Pair] = {
     "BACKGROUND_POINT_ABOVE_DATA": Pair(
         _point_above_fires, _point_above_silent, "tests/test_background_manual.py"),
@@ -2160,6 +2170,9 @@ SILENCE: dict[str, Pair] = {
         _total_scattering_fires, _total_scattering_silent, "tests/test_readers.py"),
     "PATTERN_UNDERSAMPLED": Pair(
         _undersampled_fires, _undersampled_silent, "tests/test_data_support.py"),
+    "PDF_CAN_NOT_SUBTRACTED": Pair(
+        functools.partial(_pdf_can, None), functools.partial(_pdf_can, "can"),
+        "tests/test_pdf_tof_sample.py::test_no_run_of_the_empty_can_is_warned_of"),
     "PDF_NO_ESDS": Pair(
         functools.partial(_pdf_cutoff, False), functools.partial(_pdf_cutoff, True),
         "tests/test_pdf_fit.py::test_a_g_with_no_cutoff_gets_no_esds"),

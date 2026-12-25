@@ -219,7 +219,7 @@ def stretches(x, u, inner=INNER, outer=OUTER, top=FILLED - HEIGHT / 2):
 @lru_cache
 def powder_in_can(bank: int, powder: bool = True, packing: float = PACKING, n: int = 100000):
     """What reaches the detector, in units of N·σ_s of the beam's height (atoms/Å³·cm²·barn):
-    cubics in λ of what the powder scattered once, the can once, and either more than once."""
+    quartics in λ of what the powder scattered once, the can once, and either more than once."""
     rng = np.random.default_rng(200 + bank + 10 * powder)
     angle = np.radians(ANGLES[bank])
     lam = np.linspace(0.2, 5.8, 13)

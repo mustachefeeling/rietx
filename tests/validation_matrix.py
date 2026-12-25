@@ -3610,6 +3610,8 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_pdf_tof.py::test_a_structure_comes_back_from_counts",
         "test_pdf_tof.py::test_a_peak_lies_at_its_d_once_the_pulse_is_taken_out",
         "test_pdf_tof.py::test_the_vanadium_is_what_neutrons_followed_one_by_one_make_of_it",
+        "test_pdf_tof_sample.py::test_a_structure_comes_back_from_an_absorbing_powder_of_unknown_amount",
+        "test_pdf_tof_sample.py::test_a_weighed_powder_has_a_scale_and_a_coordination_number",
     ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",

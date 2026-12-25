@@ -73,8 +73,9 @@ Where few counts were made, a good point can hold 0 counts with an esd of 0: set
 A blank has to be on the sample's points.
 Nothing but time-of-flight banks, which have to be merged, is resampled onto an even grid of Q, because a value drawn between two points has a noise that its neighbours share, and peaks lose height.
 
-The route gives no absolute scale.
-A density, a packing fraction or a coordination number needs one, so none can be read from this S(Q) or its G(r), and `ReductionRecord.scale_is` is `"arbitrary"`.
+The scale of the S(Q) is arbitrary, and `ReductionRecord.scale_is` says so.
+A density, a packing fraction or a coordination number needs an absolute one, so none can be read from this S(Q) or its G(r).
+The exception is a powder that was weighed and measured by [time of flight](#correct-for-the-powder-and-its-can), where `ReductionRecord.scale_is` can be `"absolute"`.
 The X-ray form factors carry no resonant terms, so near an absorption edge of the sample the normalisation is off.
 
 ### Choose the reach of the polynomial
@@ -131,7 +132,7 @@ A hole at `qmin` or `qmax` is always refused: move the limit to where the counts
 
 | Outcome | Is |
 |---|---|
-| `ReductionOutcome.level` | k, the factor on the counts |
+| `ReductionOutcome.level` | k, the factor on the counts: fitted, or with `TOFReduction.sample` what the amount of powder gives |
 | `ReductionOutcome.terms`, `ReductionOutcome.coefficients` | how many terms the polynomial has, and their coefficients in S(Q) on Legendre polynomials over `qmin` to `qmax` |
 | `ReductionOutcome.n_points`, `ReductionOutcome.n_excluded` | the points used, and those between the limits that were left out |
 | `ReductionOutcome.bridged` | the holes joined by a straight line, in Å⁻¹: single missing points, and with `gaps="bridge"` longer ones |
@@ -199,9 +200,54 @@ It is right only where the calibration's DIFC was refined together with that ris
 So you have to state `on`.
 With `on=True`, a bank whose calibration has no rise or decay is refused.
 
+#### Correct for the powder and its can
+
+`TOFReduction.sample` takes a `SampleCorrection`, with three parts:
+
+- `SampleAbsorption`: the powder and its can keep part of the powder's scattering.
+- `CanShading`: with the powder in it, the can scatters less into the detector than it did empty.
+- `SampleMultiple`: some neutrons scatter more than once.
+
+Say what the can is, and how much is known of the powder:
+
+<!-- api-doc: no-exec — it needs the model and the runs above -->
+```python
+can = rx.SampleCan(blank="can", inner_radius_mm=4.0, outer_radius_mm=4.2, composition={"V": 1})
+sample = rx.SampleCorrection(amount="unknown", can=can, density=2.329, fill_height_mm=40)
+sq = rx.reduce_total_scattering(
+    run["sample"], model, blanks={"can": run["can"]}, vanadium=run["vanadium"],
+    background=run["empty"], calibration=rx.read_gsas_tof_iparm("banks.iparm"),
+    changes={"tof.sample": sample})
+found = sq.record.reduction.outcome.tof.sample
+print(found.packing, found.normalisation, found.not_absolute)
+```
+
+| `SampleCorrection.amount` | Needs | Gives |
+|---|---|---|
+| `"weighed"` | `mass_g`, `density`, `fill_height_mm` | an absolute scale, where nothing in `SampleOutcome.not_absolute` is against it |
+| `"unknown"` | `density` | an arbitrary scale. The packing is what you state, or it is tuned until S(Q) lies about 1 at high Q |
+
+A tuned packing takes up any error in the radii, the density, the fill height or the amount of vanadium, so it is no measurement of the powder.
+
+With a weighed powder, `SampleOutcome.normalisation` is the integral of S(Q) over the one the density calls for.
+It is 1 where every input and correction is right.
+In a made pattern of palladium powder, a mass 20 % too high gave 0.84, and leaving out the multiple scattering gave 1.10.
+Leaving out the absorption gave 0.83, and also lowered B by 4 %.
+The other two moved neither the cell nor B, so a good fit does not show that they are right.
+
+Refused: a packing above 1, a can wider than the beam you state, and a model with no can radii, can composition or density.
+Without a run of the empty can, `PDF_CAN_NOT_SUBTRACTED` says that the can is still in S(Q), and the packing has to be stated.
+
+`transform_sq` adds nothing below the first point of the S(Q).
+A crystal's S(Q) is near 0 there and not near 1, so G(r) comes out too high by $(2/\pi)\int_0^{Q_\mathrm{min}} Q \sin(Qr)\,dQ$.
+Take that off before you read a coordination number: from 1 Å⁻¹ up, it added 0.66 to palladium's 12.
+
 #### What is left in
 
-The sample's own absorption and multiple scattering, and recoil, are not corrected, and `TOFOutcome.not_corrected` names them.
+Recoil is not corrected, and neither are the parts of `TOFReduction.sample` that are off.
+`TOFOutcome.not_corrected` names them all.
+The formulas take the multiple scattering as the same in every direction, the beam as even, and the powder as level.
+They leave out the steps that Bragg edges put into the absorption.
 The polynomial takes off the slow part of what adds to S(Q).
 What multiplies it, such as absorption, goes into the displacement parameters of a fit.
 
@@ -212,6 +258,18 @@ What multiplies it, such as absorption, goes into the displacement parameters of
 | `TOFReduction.vanadium` | the `VanadiumCorrection` |
 | `TOFReduction.background` | the `BackgroundCorrection`: the empty instrument, taken off the sample, each blank and the vanadium |
 | `TOFReduction.pulse` | the `PulseCorrection` |
+| `TOFReduction.sample` | the `SampleCorrection`, or `None` to correct for neither the powder nor its can |
+| `SampleCorrection.amount` | `"weighed"` or `"unknown"`, as above |
+| `SampleCorrection.can` | the `SampleCan` |
+| `SampleCorrection.mass_g`, `SampleCorrection.density` | the powder's mass in g, and the density of its crystal in g/cm³, not of the powder |
+| `SampleCorrection.fill_height_mm` | how much of the beam's height the powder fills, in mm; all of it where left out |
+| `SampleCorrection.packing` | the share of the can's inside that is solid; tuned where left out |
+| `SampleCorrection.beam_width_mm` | the beam's width in mm. It is only checked against the can and the rod |
+| `SampleCorrection.absorption`, `SampleCorrection.can_shading`, `SampleCorrection.multiple_scattering` | the three parts, all on unless you say |
+| `SampleMultiple.strength` | a factor on that calculated intensity |
+| `SampleCan.blank` | the name in `ReductionModel.blanks` of the run of this can empty, or `None` |
+| `SampleCan.inner_radius_mm`, `SampleCan.outer_radius_mm` | the can's radii in mm |
+| `SampleCan.composition`, `SampleCan.density` | its metal, and that metal's density in g/cm³, 6.11 for vanadium. Another metal needs its own |
 | `TOFReduction.banks` | a `BankReduction` by bank number, for the banks that differ from its defaults |
 | `TOFReduction.q_step` | the even step of the merged S(Q) in Å⁻¹; half the narrowest bin at `qmax` where left out |
 | `VanadiumCorrection.radius_mm`, `VanadiumCorrection.height_mm` | the rod, in mm; the height is the part of it in the beam, 40 unless you say |
@@ -224,13 +282,13 @@ What multiplies it, such as absorption, goes into the displacement parameters of
 | `BankReduction.on`, `BankReduction.qmin`, `BankReduction.qmax` | whether the bank is used, and between which limits; one set past what the bank counted is the end of its counts |
 | `BankReduction.weight` | a factor on the weight its vanadium counts give it in the merge |
 
-Each of the four corrections has the three fields of the blanks' and the polynomial's.
+Each correction has the three fields of the blanks' and the polynomial's.
 
 | Field | Is |
 |---|---|
-| `BackgroundCorrection.on`, `PulseCorrection.on`, `VanadiumAbsorption.on`, `VanadiumMultiple.on` | whether it is applied |
-| `BackgroundCorrection.size`, `PulseCorrection.size`, `VanadiumAbsorption.size`, `VanadiumMultiple.size` | the root mean square over Q of its term in S(Q), with the rest held |
-| `BackgroundCorrection.effect`, `PulseCorrection.effect`, `VanadiumAbsorption.effect`, `VanadiumMultiple.effect` | the root-mean-square change of S(Q) without it, with the rest worked out again |
+| `BackgroundCorrection.on`, `PulseCorrection.on`, `VanadiumAbsorption.on`, `VanadiumMultiple.on`, `SampleAbsorption.on`, `CanShading.on`, `SampleMultiple.on` | whether it is applied |
+| `BackgroundCorrection.size`, `PulseCorrection.size`, `VanadiumAbsorption.size`, `VanadiumMultiple.size`, `SampleAbsorption.size`, `CanShading.size`, `SampleMultiple.size` | the root mean square over Q of its term in S(Q), with the rest held, a tuned packing included |
+| `BackgroundCorrection.effect`, `PulseCorrection.effect`, `VanadiumAbsorption.effect`, `VanadiumMultiple.effect`, `SampleAbsorption.effect`, `CanShading.effect`, `SampleMultiple.effect` | the root-mean-square change of S(Q) without it, with the rest worked out again. `None` where no packing can then be tuned |
 
 | Outcome | Is |
 |---|---|
@@ -244,6 +302,12 @@ Each of the four corrections has the three fields of the blanks' and the polynom
 | `BankOutcome.n_clipped`, `BankOutcome.vanadium_chi2` | the vanadium bins set aside, and the reduced χ² of the smooth curve |
 | `BankOutcome.difc_ratio` | the calibration's DIFC over the one the flight paths and the angle give; far from 1, the calibration is another bank's |
 | `BankOutcome.pulse_known`, `BankOutcome.pulse_shift` | whether the calibration has a rise and a decay, and the largest shift taken off, in µs |
+| `BankOutcome.sample_mu_r`, `BankOutcome.sample_transmission` | the powder's μ·radius, and the share of its scattering that gets out, at the same two wavelengths |
+| `BankOutcome.can_shading`, `BankOutcome.sample_multiple_ratio` | the share of the empty can's scattering that still arrives, and the powder's multiple over single scattering |
+| `TOFOutcome.sample` | a `SampleOutcome` |
+| `SampleOutcome.packing` | the share of the can's inside that is solid, and as its `origin` whether it was stated, computed from the mass or tuned |
+| `SampleOutcome.normalisation` | the integral of S(Q) over the one the density calls for; `None` where the packing was tuned, since tuning makes it 1 |
+| `SampleOutcome.not_absolute`, `SampleOutcome.assumed` | what keeps the scale from being absolute, and what was taken for granted because you did not say |
 | `BankOverlap.first`, `BankOverlap.second`, `BankOverlap.qmin`, `BankOverlap.qmax` | the two banks and the range they share |
 | `BankOverlap.ratio`, `BankOverlap.chi2` | the ratio of their levels, 1 where they agree, and the reduced χ² of what is left. Bragg peaks raise the second, since the banks differ in resolution |
 

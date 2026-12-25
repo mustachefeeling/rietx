@@ -234,6 +234,56 @@ M(\lambda) = \bar A\,\frac{\delta}{1 - \delta}, \qquad \delta = \frac{n\sigma_s}
 
 {source}`rietx.model.pdf_tof.rod_collision`
 
+A powder in its can absorbs and scatters twice as the rod does.
+With $A_{i,j}$ the share of the scattering of $i$, the powder $s$ or the can $c$, that gets out through $j$ (doi:10.1063/1.1729034),
+
+```{math}
+:label: pdf-tof-can
+
+A_{i,j}(\lambda) = \left\langle \exp\Big(-\sum_{l \in j} \mu_l(\lambda)\, L_l\Big)\right\rangle_i ,
+\qquad G = \frac{A_{c,sc}}{A_{c,c}} .
+```
+
+{source}`rietx.model.pdf_tof.layer_transmission`
+
+$L_l$ is the path in and out through the powder or the can.
+Neutrons scattered more than once follow the rod's series, with a matrix for its ratio.
+$P_{ij}$ is the chance that a neutron set off in $i$ scatters next in $j$, and $F_i$ holds $N\sigma_s$ of each, $N$ the atoms in the beam:
+
+```{math}
+:label: pdf-tof-can-multiple
+
+M(\lambda) = \mathbf{F}\,\mathbf{P}\,(\mathbf{1} - \mathbf{P})^{-1}\,\bar{\mathbf{A}} .
+```
+
+{source}`rietx.model.pdf_tof.layer_collision`
+
+With $f$ the share of the beam's height that the powder fills and $N_v\sigma_v$ the vanadium's $N\sigma_s$, the scattering of the powder is
+
+```{math}
+:label: pdf-tof-powder
+
+y_s = \frac{1}{A_{s,sc}} \left[\, y - \frac{m f}{N_v \sigma_v}\,(M_{sc} - G\,M_c) \right] ,
+\qquad c_\mathrm{can} \to c_\mathrm{can}\,(1 - f + f G) .
+```
+
+{source}`rietx.model.pdf_tof.TOFRuns`
+
+The second relation is the can's factor in equation {eq}`pdf-tof-normalisation`: above the powder, the can stands as it did empty.
+$y_s$ over the number of atoms is the scattering per atom, $I(Q)$, taken over $\langle b\rangle^2$.
+Its integral is fixed by the density $\rho_0$ of the crystal, since no two atoms are at the same place (doi:10.1107/S0365110X56002655, doi:10.1107/S0365110X57001085):
+
+```{math}
+:label: pdf-tof-integral
+
+\int Q^2 \left[I(Q) - \frac{\sigma_s}{4\pi\langle b\rangle^2}\right] dQ = -2\pi^2 \rho_0 .
+```
+
+{source}`rietx.model.pdf_tof.TOFRuns`
+
+Where the powder was weighed, the ratio of the two sides over the measured range tests the inputs.
+Where it was not, the packing is the one that satisfies the equation.
+
 The edges of a bin go to $Q = 2\pi/d$ through the bank's calibration.
 The pulse is two exponentials, rising with $\alpha$ and decaying with $\beta$ {cite}`vondreele1982`.
 Its mean lies off the time $t(d)$ of the peak's $d$-spacing by

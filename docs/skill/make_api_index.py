@@ -298,13 +298,15 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "arbitrary scale. `print(sq.record.reduction)` shows every number "
                 "and its origin; `changes={\"polynomial.r_poly\": 1.8}` reduces "
                 "again with one changed. Time-of-flight counts come from `rx.read_tof_counts` and need "
-                "`tof=rx.TOFReduction(...)`, a vanadium run and a calibration for each bank.",
+                "`tof=rx.TOFReduction(...)`, a vanadium run and a calibration for each bank; "
+                "`rx.SampleCorrection` in it corrects for the powder and its can.",
                 ("rx.reduce_total_scattering", "rx.ReductionModel", "rx.ReductionNumber",
                  "rx.BlankCorrection", "rx.PolarizationCorrection", "rx.PolynomialCorrection",
                  "rx.ReductionOutcome", "rx.ReductionSource", "rx.QCounts",
                  "rx.read_tof_counts", "rx.TOFCounts", "rx.TOFReduction", "rx.VanadiumCorrection",
                  "rx.BackgroundCorrection", "rx.PulseCorrection", "rx.BankReduction",
-                 "rx.TOFOutcome", "rx.BankOutcome"),
+                 "rx.TOFOutcome", "rx.BankOutcome", "rx.SampleCorrection", "rx.SampleCan",
+                 "rx.SampleOutcome"),
             ),
             (
                 "G(r) from S(Q)",

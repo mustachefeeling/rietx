@@ -2777,6 +2777,16 @@ ROWS: tuple[Row, ...] = (
         responds=("read a G(r), S(Q) or F(Q) with rietx.read_pdf, open the diffraction pattern the reduction "
                   "started from, or rename a 2θ scan that only carries a .gr, .sq or .fq suffix"),
         scope=("all",)),
+    Row("PDF_CAN_NOT_SUBTRACTED", "code", tier=1, ambiguity=1,
+        evidence=("no threshold: tof.sample describes a can and no run of it empty is subtracted, "
+                  "because can.blank is None or that blank is off. The can's Bragg peaks are then in "
+                  "the S(Q), which no calculation of its absorption takes out. The caller has said so, "
+                  "so it is a warning and not a refusal, and the scale is recorded as arbitrary. "
+                  "tests/test_pdf_tof_sample.py::test_no_run_of_the_empty_can_is_warned_of"),
+        response="warning",
+        scope=("all",),
+        responds=("hold back the cell, the B values and any coordination number from this S(Q), and reduce "
+                  "again with a run of the empty can in blanks")),
     Row("PDF_QMAX_CLIPPED", "code", tier=1, ambiguity=1,
         evidence=("info; the Q_max asked for lies more than one step past the last point of the "
                   "S(Q). A statement about the caller's number and the data, no threshold beyond "
@@ -7192,6 +7202,13 @@ ROWS: tuple[Row, ...] = (
         evidence=("2 m_n/h in us/A per metre of flight path at sin(theta) = 1, from the CODATA constants "
                   "(Larson & Von Dreele 2004 GSAS manual p. 141 has the form, with 505.632). Feeds "
                   "BankOutcome.difc_ratio alone, which moves no S(Q)")),
+    Row("rietx.model.pdf_tof._POINTS", "constant", tier=1, value=12,
+        evidence=("numerical floor: the Chebyshev points in wavelength and in packing at which absorption "
+                  "and multiple scattering are worked out and between which they are interpolated. "
+                  "Against 28 points, palladium and silicon powder in cans of 2.9 and 4.5 mm radius, 0.2 to "
+                  "4 A, packed 0.03 to 0.97, agree to 1e-9 relative; 8 points give 2e-5. fails: boron "
+                  "carbide of natural boron, which lets out 0.1 % of its scattering at 4 A, is 5 % off "
+                  "in absorption and 8 % in multiple scattering")),
     Row("rietx.model.pdf_tof.POINTS_PER_BIN", "constant", tier=3, value=2,
         evidence=("points of the merged S(Q) to the narrowest bin at qmax, where the caller gives no "
                   "tof.q_step. On made counts of one crystal (tests/tof_counts.py), refined, 4 to a "

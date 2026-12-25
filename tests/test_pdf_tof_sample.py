@@ -152,6 +152,34 @@ def test_two_layers_of_one_metal_are_one_rod():
                        rtol=2e-5)
 
 
+@pytest.mark.parametrize("angle", made.ANGLES.values())
+def test_a_can_that_takes_nothing_leaves_a_rod_of_powder(angle):
+    """A_s,s of Paalman & Pings, and no powder leaves the empty can: G is 1."""
+    mu, none = np.array([0.3, 1.0, 3.0]), np.zeros(3)
+    assert np.allclose(layer_transmission([mu, none], [0.45, 0.475], 0, angle),
+                       rod_transmission(mu, 0.45, angle), rtol=1e-12)
+    what = pdf_tof._specimen(_model())
+    _, log_shading, both, own, _ = pdf_tof._at(
+        pdf_tof._in_can(what, angle, 0.2, 5.8), 0.0, np.array([0.4, 2.0]), 0.2, 5.8)
+    assert np.allclose(log_shading, 0, atol=1e-9)
+    assert (0 < both).all() and (own > 0).all()
+
+
+def test_a_mixed_powder_counts_all_that_it_scatters():
+    """V2O5 by hand: σ_s holds the incoherent part, ⟨b⟩² the mean length, and ∫Q²I the density."""
+    runs = _runs()
+    model = _model(UNKNOWN | {"density": 3.36, "packing": 0.4}, composition={"V": 2, "O": 5})
+    held = pdf_tof.TOFRuns(runs["sample"], model, {"can": runs["can"]}, runs["vanadium"],
+                           runs["empty"], _calibration(False))
+    scatter = (2 * (0.0184 + 5.08) + 5 * (4.232 + 0.0008)) / 7      # barn, Sears (1992)
+    length = (2 * -0.3824 + 5 * 5.803) / 7                          # fm
+    level, whole = held.expected
+    assert level[0] == pytest.approx(100 * scatter / (4 * np.pi * length**2), rel=2e-3)
+    atoms = 3.36 / ((2 * 50.9415 + 5 * 15.999) / 7) * 0.602214
+    assert whole == pytest.approx(level[0] * (30**3 - 1) / 3 - 2 * np.pi**2 * atoms, rel=1e-3)
+    assert whole < level[0] * (30**3 - 1) / 3
+
+
 def test_a_neutron_goes_from_powder_to_can_as_often_as_back():
     """Σ_i V_i P_ij = Σ_j V_j P_ji: a path is the same length both ways."""
     mus, radii = [[0.8], [0.5]], [0.45, 0.475]

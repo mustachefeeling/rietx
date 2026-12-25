@@ -4815,6 +4815,15 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "those suffixes opens under any other name."
         ),
     ),
+    "PDF_CAN_NOT_SUBTRACTED": HelpEntry(
+        title="The can is still in the S(Q)",
+        description=(
+            "The powder was measured in a can, and no run of that can empty was subtracted. "
+            "rietx works out what the can absorbs, but not where its Bragg peaks are, so they "
+            "stay in the S(Q) and in the G(r). Give the empty can's run in `blanks` and name it "
+            "in `tof.sample.can.blank`. Without one, the scale is arbitrary."
+        ),
+    ),
     "PDF_QMAX_CLIPPED": HelpEntry(
         title="The upper cutoff asked for is past the data",
         description=(

@@ -1363,3 +1363,9 @@ Also in 0.64 (#192): ``ReductionModel.tof``, ``ReductionOutcome.tof`` and
 ``SQData.banks``, defaulted to ``None``, which is every record written before.
 ``TOFCounts``, ``BankSQ``, ``TOFReduction`` and its parts, and ``TOFOutcome`` and
 its parts are new classes.
+
+Also in 0.64 (#192): ``TOFReduction.sample``, ``TOFOutcome.sample`` and
+``BankOutcome.sample_mu_r``, ``.sample_transmission``, ``.can_shading`` and
+``.sample_multiple_ratio``, defaulted to ``None``. ``ReductionRecord.scale_is`` may
+now be ``"absolute"``. ``SampleCorrection`` and its parts and ``SampleOutcome`` are new
+classes.

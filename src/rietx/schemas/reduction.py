@@ -493,7 +493,8 @@ class TOFOutcome(_Closes):
 class ReductionOutcome(_Closes):
     """What the reduction worked out, all of it anew on every call."""
 
-    #: the factor on the counts that brings S(Q) nearest to 1, by least squares
+    #: the factor on the counts: the one that brings S(Q) nearest to 1 by least squares, or
+    #: with a part of ``tof.sample`` on, the one the amount of powder gives
     level: ReductionNumber
     #: how many terms the polynomial has, between two whole numbers where it is
     #: a share of the higher one; 0 with none

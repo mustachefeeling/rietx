@@ -133,8 +133,9 @@ def reduce_total_scattering(sample: PatternData | QCounts | Mapping[int, TOFCoun
 
     The scale of S(Q) is arbitrary, so no density and no coordination number come
     from it, unless ``record.scale_is`` says ``"absolute"``: that takes ``tof.sample``
-    with a weighed powder and every correction on.  How large the polynomial is does not say whether the inputs are
-    right: a wrong blank or a missing correction can make it smaller.
+    with a weighed powder and every correction on.  How large the polynomial is does
+    not say whether the inputs are right: a wrong blank or a missing correction can
+    make it smaller.
     """
     if not isinstance(model, ReductionModel):
         raise TypeError(f"reduce_total_scattering takes a ReductionModel, not "
