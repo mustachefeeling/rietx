@@ -273,6 +273,7 @@ RECORD_SCHEMAS: tuple[str, ...] = (
     "rietx.schemas.results.RefinementResult",
     "rietx.schemas.results.Statistics",
     "rietx.report.schemas.DistortionBlockTests",
+    "rietx.report.schemas.DistortionMinima",
     "rietx.report.schemas.StrainAnalysis",
     "rietx.schemas.indexing.IndexingResult",
     "rietx.schemas.indexing.PeakList",
@@ -500,6 +501,26 @@ OTHER_RECORD_FIELDS: frozenset[str] = frozenset({
     "rietx.report.schemas.DistortionBlockTests.restarted_result",
     "rietx.report.schemas.DistortionBlockTests.tests",
     "rietx.report.schemas.DistortionBlockTests.untested",
+    "rietx.report.schemas.DistortionMinima.cancelled",
+    "rietx.report.schemas.DistortionMinima.class_blocks",
+    "rietx.report.schemas.DistortionMinima.class_free",
+    "rietx.report.schemas.DistortionMinima.class_modes",
+    "rietx.report.schemas.DistortionMinima.class_reason",
+    "rietx.report.schemas.DistortionMinima.held",
+    "rietx.report.schemas.DistortionMinima.max_class_starts",
+    "rietx.report.schemas.DistortionMinima.merge_sigma",
+    "rietx.report.schemas.DistortionMinima.minima",
+    "rietx.report.schemas.DistortionMinima.n_classes",
+    "rietx.report.schemas.DistortionMinima.n_effective",
+    "rietx.report.schemas.DistortionMinima.n_uniform",
+    "rietx.report.schemas.DistortionMinima.not_run",
+    "rietx.report.schemas.DistortionMinima.phase",
+    "rietx.report.schemas.DistortionMinima.plan",
+    "rietx.report.schemas.DistortionMinima.release",
+    "rietx.report.schemas.DistortionMinima.seed",
+    "rietx.report.schemas.DistortionMinima.starts",
+    "rietx.report.schemas.DistortionMinima.two_theta_limits",
+    "rietx.report.schemas.DistortionMinima.uniform_width",
     "rietx.report.schemas.StrainAnalysis.anisotropy",
     "rietx.report.schemas.StrainAnalysis.broadest_hkl",
     "rietx.report.schemas.StrainAnalysis.detected",
@@ -11205,7 +11226,7 @@ ROWS: tuple[Row, ...] = (
         evidence=("the half-width, A per amplitude, the uniform starts were measured at: 640 "
                   "synthetic Cu Ka patterns (15-90 deg, 1 000 and 3 000 counts at the top) of LaMnO3 "
                   "in Pnma, restated in P 2_1/m, SrZrO3 in Pnma and a one-minimum child of "
-                  "LaMnO3's Pnma; one such start reached the best landing in 58 to 66 % of runs on "
+                  "LaMnO3's Pnma; one such start reached the lowest landing in 58 to 73 % of runs on "
                   "the three tilted children, and sixteen, alone, in 479 of 480 of their patterns. "
                   "No other width was tried. Kerman et al. (2012), Acta Cryst. A68, 222, section "
                   "3.8, drew the same amplitudes uniformly on simulated LaMnO3 X-ray data: 0.1 A "
@@ -11213,18 +11234,22 @@ ROWS: tuple[Row, ...] = (
                   "perovskites; untested beyond "
                   "them, on a real pattern, and on a child whose largest amplitude is well above "
                   "0.3 A per mode"),
-        grounds=("Places starts and touches no answer: every landing is a converged fit, and the "
-                 "width is on the record as uniform_width. A width too small finds fewer landings, "
-                 "one too large wastes fits on atoms that overlap. Multistart from uniform random "
+        grounds=("Search heuristic. Places starts and touches no answer: each landing is a fit's end, "
+                 "and the width is on the record as uniform_width, with how many starts reached each. "
+                 "No held-out case, and no argument sets it: class_start() or set_values starts a "
+                 "fit elsewhere. Too small finds fewer landings, too large wastes fits on atoms that "
+                 "overlap. Multistart from uniform random "
                  "points is Rinnooy Kan & Timmer (1987) Math. Program. 39, 27; the number is "
                  "ours.")),
     Row("rietx.report.distortion_minima.DISTORTION_MERGE_SIGMA", "constant", tier=3, value=3.0,
         evidence=("two fits are one landing where every amplitude and cell parameter agrees within 3 "
                   "combined esds, modulo the parent operations and an atom's lattice translations; "
                   "equal to strategy.magnetic.SOLVE_MINIMUM_MODULUS_SIGMA, the moment search's rule "
-                  "for the same question, and not a value placed on these fits. At it the starts of "
-                  "LaMnO3 in Pnma fall into two landings on 20 of 20 synthetic Cu Ka patterns, the "
-                  "two assignments of the tilt pair. No other value was tried. Development data, two "
+                  "for the same question, and not a value placed on these fits. At it the starts on "
+                  "DISTORTION_UNIFORM_WIDTH's 640 patterns fall into 1 landing on the one-minimum "
+                  "child in 159 of 160, and into 1 to 7 on the tilted ones. In 78 of the 640 the "
+                  "lowest landing holds starts whose chi2 differ by more than 2. No other value was "
+                  "tried. Development data, two "
                   "perovskites; untested beyond them"),
         grounds=("Decides how many landings are listed, never which is right; every start's own chi2 "
                  "and landing stay on the record, so another bar can be read off it. An esd multiple "
@@ -14473,9 +14498,10 @@ ROWS: tuple[Row, ...] = (
                   "8 reached it in 640 and missed a rival in 15, 13 at 1 000 counts. A landing none of "
                   "those starts found is not counted. Development data, two perovskites; untested "
                   "beyond them, on a real pattern, and on a child with more than 14 free amplitudes"),
-        grounds=("A count of starts for a search that lists every landing and picks none: more starts "
-                 "cost a fit each and can only add landings. The named dissenter is cost, and passes "
-                 "n_uniform=. The count is on the record.")),
+        grounds=("Search heuristic: a count of starts for a search that lists every landing and picks "
+                 "none. More starts cost a fit each. No held-out case. The named dissenter is cost, "
+                 "and passes n_uniform=. The count is on the record, and each landing says how many "
+                 "starts reached it.")),
     Row("rietx.refine.Refinement.distortion_minima:max_class_starts", "default", tier=3, ambiguity=2, value=8,
         evidence=("the same 640 patterns: with 16 uniform starts, no class start missed the lowest "
                   "landing in 1 and a rival within DeltaBIC 6 in 5; at most 8 in 0 and 4; all of them "
@@ -14483,17 +14509,19 @@ ROWS: tuple[Row, ...] = (
                   "110 core-seconds a pattern at 1 000 counts). The cap was read off an earlier run on "
                   "these patterns. Without the uniform starts, only a class start reached the lowest "
                   "landing in 7 of the 640. Development data; untested beyond them"),
-        grounds=("The classes double with every independent block sign, so an uncapped list has no "
-                 "bound on a low-symmetry child. The classes above the cap are named in not_run, and "
-                 "class_start(number) gives any one's amplitudes. The named dissenter wants every "
+        grounds=("Search heuristic. The classes double with every independent block sign, so an "
+                 "uncapped list has no bound on a low-symmetry child. The classes above the cap are named in not_run, and "
+                 "class_start(number) gives any one's amplitudes. No held-out case. The named "
+                 "dissenter wants every "
                  "class, and passes a larger cap.")),
     Row("rietx.refine.Refinement.distortion_minima:release", "default", tier=3, ambiguity=2, value=True,
         evidence=("a block held at 0, refitted, then seeded and freed is distortion_block_tests' own "
                   "restart; on the same 640 patterns the release starts alone reached the best landing "
                   "in 632, where the stated start alone did in 496, for two one-stage refits a block. "
                   "Development data; untested beyond them"),
-        grounds=("Cheaper than a whole fit and drawn from the stated landing, so it finds places near "
-                 "the answer the caller already has. False skips them and names each in not_run.")),
+        grounds=("Search heuristic. Cheaper than a whole fit and drawn from the stated landing, so it "
+                 "finds places near the answer the caller already has. No held-out case. False skips "
+                 "them and names each in not_run.")),
     Row("rietx.refine.Refinement.distortion_minima:seed", "default", tier="caller", ambiguity=1, value=0,
         evidence=("the seed of the uniform draws and of the classes drawn above the cap, recorded as "
                   "DistortionMinima.seed; a fixed default makes one call give one record "

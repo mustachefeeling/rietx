@@ -258,13 +258,14 @@ def test_each_row_copies_compare_freeds_statuses_and_each_results_last_shift(
 
     original = RD._fit_one_stage
 
-    def capped(ref_, data_, free, *, mode, limits, name):
+    def capped(ref_, data_, free, *, mode, limits, name, **stream):
         if name != "restricted":
-            return original(ref_, data_, free, mode=mode, limits=limits, name=name)
+            return original(ref_, data_, free, mode=mode, limits=limits, name=name, **stream)
         # from a start one iteration cannot repair: the zero 0.05° off
         ref_.instrument.zero_shift.value += 0.05
         plan = rx.RefinementPlan(stages=[rx.Stage(name=name, turn_on=list(free), max_iter=1)])
-        return ref_.fit(data_, mode=mode, plan=plan, two_theta_limits=limits, telemetry=False)
+        return ref_.fit(data_, mode=mode, plan=plan, two_theta_limits=limits, telemetry=False,
+                        **stream)
 
     monkeypatch.setattr(RD, "_fit_one_stage", capped)
     short = ref.distortion_block_tests(data, hold=[key], reduced_retest=False).tests[0]
