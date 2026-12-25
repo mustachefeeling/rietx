@@ -588,7 +588,8 @@ def _free_paths(result) -> list[str]:
     return [p.path for p in result.parameters if p.vary]
 
 
-def _fit_one_stage(ref, data, free: Iterable[str], *, mode, limits, name: str):
+def _fit_one_stage(ref, data, free: Iterable[str], *, mode, limits, name: str,
+                   events=None, cancel=None):
     """Refit the trial ``ref`` in one stage freeing ``free``, measured as its fit was.
 
     Each χ² here is read against that fit's, so the refit takes the fit's
@@ -612,7 +613,8 @@ def _fit_one_stage(ref, data, free: Iterable[str], *, mode, limits, name: str):
         correlation_guard=settings["correlation_guard"],
         phase_support_sigma=settings["phase_support_sigma"],
         shift_over_esd_tol=settings["shift_over_esd_tol"])
-    return ref.fit(data, mode=mode, plan=plan, two_theta_limits=limits, telemetry=False)
+    return ref.fit(data, mode=mode, plan=plan, two_theta_limits=limits, events=events,
+                   cancel=cancel, telemetry=False)
 
 
 def _amplitudes(phase) -> np.ndarray:
@@ -646,7 +648,7 @@ def _a_det(restricted, phase: int, modes: list[int], target: float,
 
 
 def _test_one(full, data, phase: int, keys: list[BlockKey], bar: float | None,
-              probe: float | None = None, covariance=False):
+              probe: float | None = None, covariance=False, events=None, cancel=None):
     """One held set's row, and the restricted refinement it came from.
 
     ``covariance`` is :func:`_free_covariance` of ``full``, passed in by a
@@ -674,7 +676,8 @@ def _test_one(full, data, phase: int, keys: list[BlockKey], bar: float | None,
     restricted.set_values({p: 0.0 for p in paths})
     t0 = time.perf_counter()
     _fit_one_stage(restricted, data, [p for p in free if p not in set(paths)],
-                   mode=result.mode, limits=full._two_theta_limits, name="restricted")
+                   mode=result.mode, limits=full._two_theta_limits, name="restricted",
+                   events=events, cancel=cancel)
     wall = time.perf_counter() - t0
     cmp = compare_freed(restricted, full)
     fs = result.statistics
@@ -704,7 +707,8 @@ def _test_one(full, data, phase: int, keys: list[BlockKey], bar: float | None,
     return row, restricted
 
 
-def _restart(full, restricted, data, phase: int, keys: list[BlockKey]):
+def _restart(full, restricted, data, phase: int, keys: list[BlockKey], *,
+             events=None, cancel=None):
     """The full model refitted from ``restricted``'s optimum, the held blocks re-seeded."""
     blocks = distortion_blocks(restricted.structure.phases[phase])
     seed = {}
@@ -715,7 +719,7 @@ def _restart(full, restricted, data, phase: int, keys: list[BlockKey]):
     new = restricted._trial(record=False)
     new.set_values(seed)
     _fit_one_stage(new, data, _free_paths(full.result_), mode=full.result_.mode,
-                   limits=full._two_theta_limits, name="restart")
+                   limits=full._two_theta_limits, name="restart", events=events, cancel=cancel)
     return new
 
 

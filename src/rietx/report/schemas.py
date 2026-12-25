@@ -1348,8 +1348,10 @@ class DistortionStart(Base):
     of the phase in the record's order; ``None`` for a release start, which
     begins at the stated start's landing with its ``block`` held at 0.
     ``landing`` is the index into :attr:`DistortionMinima.minima` of the place
-    it ended, with ``chi2`` its own unreduced Σw·Δ² there and ``status`` its
-    fit's.  A start with no landing has ``landing=None`` and says why in
+    it ended, with ``chi2`` its own unreduced Σw·Δ² there, ``status`` its fit's
+    and ``end_amplitudes`` its fit's own amplitudes, Å, as it left them: two
+    starts of one landing agree within its merge width, up to a parent
+    operation, and on weak data that width is wide.  A start with no landing has ``landing=None`` and says why in
     ``reason``: its fit raised, or it diverged.
     """
 
@@ -1365,6 +1367,7 @@ class DistortionStart(Base):
     signs: list[int] | None = None
     chi2: float | None = None
     status: Literal["converged", "max_iter", "diverged"] | None = None
+    end_amplitudes: list[float] | None = None
     landing: int | None = None
     reason: str | None = None
 
@@ -1484,7 +1487,7 @@ class DistortionMinima(Base):
     class_modes: list[list[int]] = Field(default_factory=list)
     class_free: list[int] = Field(default_factory=list)
     class_reason: str | None = None
-    #: amplitudes no start moved, because the plan leaves them where they are
+    #: amplitudes no start sets: the plan leaves them where they are, or a tie moves them
     held: list[str] = Field(default_factory=list)
     n_effective: float
     seed: int

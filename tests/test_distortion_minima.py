@@ -27,10 +27,18 @@ import pytest
 
 import rietx as rx
 from rietx.crystallography.representation import distortion as D
+from rietx.model import compiled
 from rietx.optimize.cancel import CancelToken, RefinementCancelled
 from rietx.report import DistortionMinima
 from rietx.report import distortion_minima as M
-from rietx.schemas.structure import Structure
+from rietx.schemas.instrument import Dispersion
+from rietx.schemas.structure import (
+    LinearRestraint,
+    PreferredOrientation,
+    Structure,
+    ValueRestraint,
+)
+from rietx.strategy.staged import resolve_plan
 from tests.test_displacive_statement import (
     AMPS,
     LAMNO3_T,
@@ -113,7 +121,18 @@ def refinement(phase, instrument=None, history=False):
 
 
 def cu():
-    return rx.Instrument.bragg_brentano(radiation="CuKa")
+    """Cu Kα with anomalous scattering declared: the pinned χ² were measured with it on."""
+    instrument = rx.Instrument.bragg_brentano(radiation="CuKa")
+    instrument.source.dispersion = Dispersion()
+    return instrument
+
+
+@pytest.fixture
+def kernels():
+    """The compiled tier, declared for the tests that pin a χ²."""
+    was = compiled.set_enabled(True)
+    yield
+    compiled.set_enabled(was)
 
 
 @functools.cache
@@ -154,16 +173,16 @@ def variances(minimum):
 # --------------------------------------------------------------------------
 # the class starts
 # --------------------------------------------------------------------------
-@pytest.mark.parametrize("name, n", [("j2", 4), ("lamno3-p21m", 32), ("lamno3-pnma", 8),
+@pytest.mark.parametrize("name, n", [("j2", 2), ("lamno3-p21m", 32), ("lamno3-pnma", 8),
                                      ("srzro3-pnma", 8)])
 def test_the_classes_are_those_of_the_cell_as_it_stands(name, n):
     phase = stated(name, seeded=True)
     held = M.held_cell_map(phase).representatives
     carried = D.amplitude_action(phase).domain_map().representatives
     assert held is not None and 2 ** len(held.free) == n
-    # with the cell carried, J2 has 2 and P2₁/m none at all: the difference this cut makes
+    # with the cell carried P2₁/m has none at all: the difference this cut makes
     assert (None if carried is None else 2 ** len(carried.free)) == {
-        "j2": 2, "lamno3-p21m": None}.get(name, n)
+        "lamno3-p21m": None}.get(name, n)
 
 
 def test_a_kept_operation_leaves_the_pattern_and_a_dropped_one_does_not():
@@ -286,7 +305,8 @@ def no_fit(monkeypatch):
 @pytest.mark.parametrize("kw, says", [
     ({"n_uniform": -1}, "n_uniform"), ({"n_uniform": 2.5}, "n_uniform"),
     ({"max_class_starts": True}, "max_class_starts"), ({"seed": -1}, "seed"),
-    ({"phase": 1}, "phase=1"),
+    ({"phase": 1}, "phase=1"), ({"phase": 0.0}, "phase=0.0"), ({"release": "no"}, "release"),
+    ({"two_theta_limits": (90.0, 20.0)}, "two_theta_limits must run low to high"),
     ({"plan": rx.RefinementPlan(stages=[rx.Stage("scale", ["phases.*.scale"])])},
      "frees no mode amplitude"),
 ])
@@ -294,6 +314,12 @@ def test_a_bad_argument_is_refused_before_any_fit(no_fit, kw, says):
     ref = refinement(stated("lamno3-pnma", seeded=True))
     with pytest.raises(ValueError, match=says):
         ref.distortion_minima(neutron_pattern(), **{"plan": PLAN, **kw})
+
+
+def test_a_phase_whose_atoms_its_own_intensities_fix_is_refused(no_fit):
+    phase = stated("lamno3-pnma", seeded=True).model_copy(update={"intensities": "pawley"})
+    with pytest.raises(ValueError, match="intensities='pawley'"):
+        refinement(phase).distortion_minima(neutron_pattern(), plan=PLAN)
 
 
 def test_a_phase_with_no_modes_is_refused_and_told_how_to_state_one(no_fit):
@@ -342,6 +368,7 @@ def test_every_start_is_on_the_record_once(few):
         assert sorted(m.starts) == sorted(s.name for s in mine)
         assert m.start_chi2 == [s.chi2 for s in mine]
         assert m.reached == len(mine) and m.chi2 == m.start_chi2[0]
+        assert mine[0].end_amplitudes == list(m.amplitudes.values())
     assert found.minima[0].delta_bic == 0.0
 
 
@@ -349,8 +376,9 @@ def test_every_start_is_on_the_record_once(few):
 def test_the_events_say_which_start_they_belong_to(few):
     *_, events, found = few
     fits = [e["data"] for e in events if e["kind"] == "fit_start"]
+    # a release start is two refits: its block held, then freed
     assert [d["start_name"] for d in fits] == [
-        s.name for s in found.starts if s.kind != "release"]
+        s.name for s in found.starts for _ in range(2 if s.kind == "release" else 1)]
     assert all(d["start_n"] == len(found.starts) for d in fits)
 
 
@@ -449,6 +477,164 @@ def test_a_cancelled_search_returns_what_finished():
         ref.distortion_minima(neutron_pattern(), plan=PLAN, cancel=token)
 
 
+@GROUP
+def test_a_search_cancelled_inside_a_release_keeps_what_finished():
+    token = CancelToken()
+
+    def watch(event):
+        if event["data"].get("start_name", "").endswith("then released"):
+            token.cancel()
+
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    found = ref.distortion_minima(neutron_pattern(), plan=PLAN, n_uniform=0,
+                                  max_class_starts=0, events=watch, cancel=token)
+    assert found.cancelled and [s.name for s in found.starts] == ["as stated"]
+    assert [n.reason for n in found.not_run if n.kind == "release"] == ["cancelled"] * 5
+
+
+# --------------------------------------------------------------------------
+# what the amplitudes do not hold: a parent operation has to carry it too
+# --------------------------------------------------------------------------
+def abo3(ti2_occ=1.0, dz=0.0, do=0.0):
+    """Cubic ABO₃ with c doubled: Ba and the axial O move along z between two Ti sites."""
+    parent = rx.Phase(name="ABO3", space_group="P m -3 m", cell=rx.Cell.cubic(4.0),
+                      atoms=[_atom("Ti", "Ti", 0, 0, 0), _atom("Ba", "Ba", 0.5, 0.5, 0.5),
+                             _atom("O", "O", 0.5, 0, 0)])
+    child = rx.Phase(name="ABO3-2c", space_group="P 4/m m m", cell=_cell(4.0, 4.0, 8.05),
+                     atoms=[_atom("Ti1", "Ti", 0, 0, 0), _atom("Ti2", "Ti", 0, 0, 0.5),
+                            _atom("Ba", "Ba", 0.5, 0.5, 0.25 + dz), _atom("Oa", "O", 0, 0, 0.25 + do),
+                            _atom("Oe1", "O", 0.5, 0, 0), _atom("Oe2", "O", 0.5, 0, 0.5)])
+    child.atoms[1].occ.value = ti2_occ
+    return D.displacive_statement(parent, child, ([[1, 0, 0], [0, 1, 0], [0, 0, 2]],
+                                                  [0.0, 0.0, 0.0])).phase
+
+
+def n_kept(ref, plan=PLAN):
+    """(operations that carry the whole model, all the parent's) under ``plan``."""
+    plan = resolve_plan(plan, "rietveld", ref.instrument.geometry.kind)
+    table = ref._table_for(ref.structure)
+    table.set_vary(["*"], False)
+    table.set_vary(sorted(ref._plan_frees(plan)), True)
+    kept = M.carried_operations(ref.structure, 0, table)
+    return sum(kept), len(kept)
+
+
+def test_sites_that_differ_in_occupancy_or_species_are_not_exchanged():
+    whole = n_kept(refinement(abo3()))
+    assert whole[0] == whole[1]
+    half = (whole[1] // 2, whole[1])            # c → −c about z = ¼ swaps Ti1 with Ti2
+    assert n_kept(refinement(abo3(ti2_occ=0.6))) == half
+    ions = abo3()
+    ions.atoms[1].species = "Ti4+"
+    assert n_kept(refinement(ions)) == half
+    # two refined Biso exchange whatever they start from; held at two values they do not
+    warm = abo3()
+    warm.atoms[1].biso.value = 0.9
+    free = refinement(warm)
+    assert n_kept(free) == whole
+    free.set_vary(["phases.0.atoms.0.biso", "phases.0.atoms.1.biso"], False)
+    assert n_kept(free) == half
+    # one occupancy refined and the other held is no exchange either
+    one = refinement(abo3())
+    one.set_vary("phases.0.atoms.1.occ", True)
+    assert n_kept(one) == half
+
+
+def test_a_direction_or_a_restraint_keeps_only_the_operations_that_move_nothing():
+    plain = n_kept(refinement(abo3()))
+    textured = abo3()
+    textured.preferred_orientation = PreferredOrientation(axis=(0, 0, 1))
+    own = abo3()
+    own.restraints = [ValueRestraint(path="phases.0.atoms.2.z", target=0.26, sigma=0.01)]
+    across = Structure(phases=[abo3()], restraints=[LinearRestraint(
+        terms=[("phases.0.atoms.0.occ", 1.0), ("phases.0.atoms.1.occ", 1.0)],
+        target=2.0, sigma=0.01)])
+    for ref in (refinement(textured), refinement(own),
+                rx.Refinement(across, neutron(), history=False)):
+        kept, every = n_kept(ref)
+        assert every == plain[1] and 0 < kept < plain[0]
+
+
+@GROUP
+def test_two_structures_an_occupancy_tells_apart_are_two_landings():
+    """With Ti2 at 0.6, Ba nearer Ti1 is not Ba nearer Ti2; with both full it is."""
+    tt = np.arange(12.0, 110.0, 0.1)
+    for occ, n_classes, n_landings in ((0.6, 2, 2), (1.0, 1, 1)):
+        y = np.asarray(refinement(abo3(occ, 0.01, -0.012), cu()).predict(tt))
+        counts = np.random.default_rng(1).poisson(y / y.max() * 2e4 + 200.0).astype(float)
+        data = rx.PatternData(two_theta=tt.tolist(), intensity=counts.tolist(),
+                              sigma=np.sqrt(np.maximum(counts, 1.0)).tolist())
+        found = refinement(abo3(occ), cu()).distortion_minima(
+            data, plan=PLAN, n_uniform=4, release=False)
+        assert (found.n_classes, len(found.minima)) == (n_classes, n_landings)
+        if n_landings == 2:
+            assert found.minima[1].delta_bic > 50.0
+
+
+# --------------------------------------------------------------------------
+# ties, bounds and modes the parent leaves alone
+# --------------------------------------------------------------------------
+def begun(monkeypatch):
+    """The amplitudes each fit began with, as the fits run."""
+    real, began = rx.Refinement.fit, []
+
+    def fit(self, *a, **k):
+        began.append(M._amplitudes(self.structure.phases[0]).tolist())
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(rx.Refinement, "fit", fit)
+    return began
+
+
+@GROUP
+def test_a_tied_amplitude_follows_in_the_record_as_it_does_in_the_fit(monkeypatch):
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    path = "phases.0.distortion_modes.modes.{}.amplitude".format
+    ref.tie(path(1), path(0))
+    began = begun(monkeypatch)
+    found = ref.distortion_minima(neutron_pattern(), plan=PLAN, n_uniform=1,
+                                  max_class_starts=2, release=False)
+    assert found.n_classes == 8 and found.held == [path(1)]
+    assert len(began) == len(found.starts) == 4
+    for start, first in zip(found.starts, began, strict=True):
+        assert start.amplitudes[0] == start.amplitudes[1]
+        assert start.amplitudes == pytest.approx(first, abs=1e-12)
+
+
+@GROUP
+def test_a_uniform_start_stays_inside_the_amplitudes_own_bounds():
+    phase = stated("lamno3-pnma", seeded=True).model_copy(deep=True)
+    narrow = phase.distortion_modes.modes[0].amplitude
+    narrow.min, narrow.max = -0.05, 0.02
+    found = refinement(phase).distortion_minima(neutron_pattern(), plan=PLAN, n_uniform=4,
+                                                max_class_starts=0, release=False)
+    drawn = [s for s in found.starts if s.kind == "uniform"]
+    assert len(drawn) == 4 and all(s.reason is None for s in drawn)
+    assert all(-0.05 <= s.amplitudes[0] <= 0.02 for s in drawn)
+    assert max(abs(a) for s in drawn for a in s.amplitudes[1:]) > 0.05
+
+
+@GROUP
+def test_a_mode_the_parent_leaves_alone_makes_no_class_and_keeps_its_value():
+    """Rutile to Pnnm: the oxygen's move along the parent's own free coordinate has one sign."""
+    def child(x, y):
+        return rx.Phase(name="CaCl2-type", space_group="P n n m", cell=_cell(4.65, 4.54, 2.959),
+                        atoms=[_atom("Ti", "Ti", 0, 0, 0), _atom("O", "O", x, y, 0)])
+
+    parent = rx.Phase(name="rutile", space_group="P 42/m n m", cell=_cell(4.594, 4.594, 2.959),
+                      atoms=[_atom("Ti", "Ti", 0, 0, 0), _atom("O", "O", 0.305, 0.305, 0)])
+    phase = D.displacive_statement(parent, child(0.33, 0.27), IDENTITY).phase
+    (own,) = [i for i, m in enumerate(phase.distortion_modes.modes) if m.parent_invariant]
+    stays = phase.distortion_modes.modes[own].amplitude.value
+    data = simulate(phase, seed=1, tt=np.arange(20.0, 120.0, 0.2))
+    found = refinement(phase).distortion_minima(data, plan=PLAN, n_uniform=0)
+    assert found.n_classes == 2 and stays != 0.0
+    assert [s.amplitudes[own] for s in found.starts if s.amplitudes] == [stays] * 3
+    (left,) = [n for n in found.not_run if n.kind == "release"]
+    assert "leaves this block alone" in left.reason
+    assert [s.kind for s in found.starts].count("release") == 1
+
+
 # --------------------------------------------------------------------------
 # the note at fit close
 # --------------------------------------------------------------------------
@@ -476,7 +662,8 @@ def test_the_seed_is_told_from_a_distorted_child_and_a_signed_start():
 def test_a_fit_from_the_seed_says_it_is_one_start_and_no_other_fit_does(few):
     ref, result, *_, found = few
     (note,) = [d for d in result.diagnostics if d.code == CODE]
-    assert note.level == "info" and "ref.distortion_minima(data)" in note.suggestion
+    # with the phase named, so the call runs where two phases are stated on modes
+    assert note.level == "info" and "ref.distortion_minima(data, phase=0)" in note.suggestion
     assert note.value == 7.0 and len(note.where) == 7
     # the search's own fits are its business
     assert all(CODE not in m.codes for m in found.minima)
@@ -526,7 +713,7 @@ def test_neutrons_give_lamno3_one_landing_from_every_physical_start():
 
 @pytest.mark.slow
 @pytest.mark.xdist_group("distortion-minima-pnma")
-def test_lamno3_pnma_lists_both_landings():
+def test_lamno3_pnma_lists_both_landings(kernels):
     ref = refinement(stated("lamno3-pnma", seeded=True), cu())
     found = ref.distortion_minima(cu_pattern("lamno3-pnma", 3, 3000), plan=PLAN)
     best, other = found.minima
@@ -553,7 +740,7 @@ def test_lamno3_p21m_lists_both_landings_and_names_the_classes_not_run():
 @pytest.mark.parametrize("noise", [
     pytest.param(n, marks=pytest.mark.xdist_group(f"distortion-minima-srzro3-{n}"))
     for n in (1, 2, 3)])
-def test_srzro3_lists_the_landing_one_start_can_miss(noise):
+def test_srzro3_lists_the_landing_one_start_can_miss(kernels, noise):
     """At 1 000 counts the seed's own fit misses the lowest landing on noise 2 and 3."""
     data = cu_pattern("srzro3-pnma", noise, 1000)
     found = refinement(stated("srzro3-pnma", seeded=True), cu()).distortion_minima(data, plan=PLAN)
@@ -565,7 +752,7 @@ def test_srzro3_lists_the_landing_one_start_can_miss(noise):
 
 @pytest.mark.slow
 @pytest.mark.xdist_group("distortion-minima-srzro3-3")
-def test_without_uniform_and_release_starts_the_landing_is_missed_again():
+def test_without_uniform_and_release_starts_the_landing_is_missed_again(kernels):
     data = cu_pattern("srzro3-pnma", 3, 1000)
     found = refinement(stated("srzro3-pnma", seeded=True), cu()).distortion_minima(
         data, plan=PLAN, n_uniform=0, release=False)

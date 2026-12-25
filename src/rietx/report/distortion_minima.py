@@ -99,7 +99,46 @@ def _keeps_every_metric(rotations, child_rotations) -> list[bool]:
     return out
 
 
-def held_cell_map(phase, started=None) -> _dist.DomainMap:
+@dataclass(frozen=True)
+class _Reach:
+    """What one plan moves of a phase's amplitudes, read off the parameter table.
+
+    The amplitudes are A = ``matrix``·a + ``const``, a the free columns that
+    reach them: the ``started`` amplitudes first, in order, then any other
+    column (a named variable an amplitude is tied to) at its value ``extra``.
+    """
+
+    started: list[int]
+    matrix: np.ndarray
+    const: np.ndarray
+    extra: np.ndarray
+
+    def whole(self, start) -> np.ndarray:
+        """Every amplitude, Å, with the started ones put at ``start``: ties followed."""
+        return self.matrix @ np.concatenate([np.asarray(start, dtype=np.float64), self.extra]) \
+            + self.const
+
+
+def _held_reach(phase, started) -> _Reach:
+    """:class:`_Reach` with no tie: the amplitudes not in ``started`` stay where they are."""
+    const = _amplitudes(phase)
+    const[started] = 0.0
+    return _Reach(list(started), np.eye(len(const))[:, started], const, np.zeros(0))
+
+
+def _table_reach(table, phase, ip: int, started: list[int]) -> _Reach:
+    """:class:`_Reach` of ``table``, whose free rows are the plan's."""
+    rows = [table._paths[_AMP.format(ip, i)] for i in range(len(phase.distortion_modes.modes))]
+    block, const = table.constraint_block()
+    dense = np.asarray(block[rows].todense(), dtype=np.float64)
+    free = table.free_paths
+    own = [free.index(_AMP.format(ip, i)) for i in started]
+    other = [c for c in range(len(free)) if c not in set(own) and np.any(dense[:, c])]
+    extra = np.array([table.entries[table._paths[free[c]]].value for c in other], dtype=np.float64)
+    return _Reach(list(started), dense[:, own + other], np.array(const)[rows], extra)
+
+
+def held_cell_map(phase, started=None, carried=None, reach=None) -> _dist.DomainMap:
     """The parent group's action on the started amplitudes, in the cell as it stands.
 
     :meth:`~rietx.crystallography.representation.distortion.AmplitudeAction.domain_map`
@@ -111,35 +150,135 @@ def held_cell_map(phase, started=None) -> _dist.DomainMap:
     way, where the whole map leaves them undefined.
 
     ``started`` is the amplitudes the starts set, by mode index (``None``:
-    all).  The others stay at their values, so an operation is kept only where
-    it leaves those alone, and the map is over the started modes, numbered as
-    in the record.  A block with no started mode is not in it.
+    all).  The others stay at their values, or follow by the ties in ``reach``
+    (:class:`_Reach`), so an operation is kept only where it maps every such
+    amplitude vector onto another.  The map is over the started modes that
+    lower the parent's symmetry, numbered as in the record: every operation
+    leaves an invariant mode alone, so its sign makes no class.  A block with
+    no such mode is not in it.  ``carried`` cuts the operations further, to
+    those :func:`carried_operations` keeps.
     """
-    action = _dist.amplitude_action(phase)
-    dm = action.domain_map()
-    n = len(action.fields)
+    dm = _dist.amplitude_action(phase).domain_map()
+    n = sum(len(idx) for idx in dm.modes)
     started = list(range(n)) if started is None else sorted(started)
-    held = [i for i in range(n) if i not in set(started)]
+    reach = _held_reach(phase, started) if reach is None else reach
     child_rot, _ = _dist._operations(_dist._group(phase))
     keeps = _keeps_every_metric([r for r, _ in dm.operations], child_rot)
-    values = _amplitudes(phase)[held]
-    scale = max(float(np.abs(values).max(initial=0.0)), 1.0)
+    if carried is not None:
+        keeps = [a and b for a, b in zip(keeps, carried, strict=True)]
+    m = len(started)
+    back = np.linalg.pinv(reach.matrix) if reach.matrix.size else reach.matrix.T
+    scale = max(float(np.abs(reach.const).max(initial=0.0)),
+                float(np.abs(reach.extra).max(initial=0.0)), 1.0)
+    tol = _dist._RANK_TOL
     chosen = []
     for g, ok in enumerate(keeps):
         if not ok:
             continue
         full = _whole(dm, g)
-        if held and (np.abs(full[np.ix_(held, started)]).max(initial=0.0) > _dist._RANK_TOL
-                     or np.abs(full[np.ix_(held, held)] @ values - values).max(initial=0.0)
-                     > _dist._RANK_TOL * scale):
+        on = back @ full @ reach.matrix  # the action on the free columns
+        if (np.abs(full @ reach.matrix - reach.matrix @ on).max(initial=0.0) > tol
+                or np.abs(full @ reach.const - reach.const).max(initial=0.0) > tol * scale
+                or np.abs(on[m:, :m]).max(initial=0.0) > tol
+                or np.abs(on[:, m:] @ reach.extra
+                          - np.concatenate([np.zeros(m), reach.extra])).max(initial=0.0)
+                > tol * scale):
             continue
-        chosen.append((g, full))
-    live = [b for b, idx in enumerate(dm.modes) if any(i in set(started) for i in idx)]
-    modes = tuple(tuple(i for i in dm.modes[b] if i in set(started)) for b in live)
-    actions = tuple(tuple(full[np.ix_(idx, idx)] for idx in modes) for _, full in chosen)
+        chosen.append((g, on))
+    at = {i: k for k, i in enumerate(started)
+          if not phase.distortion_modes.modes[i].parent_invariant}
+    live = [b for b, idx in enumerate(dm.modes) if any(i in at for i in idx)]
+    modes = tuple(tuple(i for i in dm.modes[b] if i in at) for b in live)
+    actions = tuple(tuple(on[np.ix_([at[i] for i in idx], [at[i] for i in idx])] for idx in modes)
+                    for _, on in chosen)
     return _dist._domain_map(
         tuple(dm.blocks[b] for b in live), modes, tuple(dm.operations[g] for g, _ in chosen),
         actions, tuple(tuple(_dist._block_sign(p) for p in parts) for parts in actions))
+
+
+#: phase fields that take a direction or name an atom, so that a parent
+#: operation can change them though it maps the atoms onto each other
+_DIRECTED = ("preferred_orientation", "texture", "microstrain", "magnetic_symmetry",
+             "restraints", "rigid_bodies", "peak_equations")
+
+
+def carried_operations(structure, ip: int, table) -> list[bool]:
+    """Per operation of the phase's domain map: whether it carries the **whole** model.
+
+    A parent operation maps the atoms onto each other and the amplitudes with
+    them.  The image is the same structure only where what the amplitudes do
+    not hold goes along: the species as written (Mn3+ is not Mn4+), and each
+    site's occupancy and Biso.  Held values must be equal on
+    the two sites.  Refined ones must exchange, their free columns (read off
+    ``table``, whose free rows are the plan's) mapped one to one and reaching
+    nothing else; anything less regular is not kept.
+
+    Where the phase has a field of :data:`_DIRECTED`, a moment or a tensor, or a
+    structure-level restraint names it, only the operations that leave the
+    amplitudes alone are kept.  A dropped operation can list one structure
+    twice, at one χ²; keeping a wrong one would hide a structure.
+    """
+    phase = structure.phases[ip]
+    dm = _dist.amplitude_action(phase).domain_map()
+    n = len(phase.distortion_modes.modes)
+    named = any(p.startswith(f"phases.{ip}.") for r in structure.restraints
+                for p in _restraint_paths(r))
+    if named or any(getattr(phase, f, None) for f in _DIRECTED) \
+            or any(a.moment is not None or a.aniso is not None for a in phase.atoms):
+        return [bool(np.abs(_whole(dm, g) - np.eye(n)).max(initial=0.0) <= _dist._RANK_TOL)
+                for g in range(len(dm.operations))]
+    owner = _dist._record_cell(phase).owner
+    block, const = table.constraint_block()
+    block = block.tocsr()
+    reaches = list(table.column_reach().values())
+    mine = tuple(f"phases.{ip}.atoms.{j}.{f}" for j in range(len(phase.atoms))
+                 for f in ("occ", "biso"))
+
+    def row(path):
+        i = table._paths[path]
+        line = block[i]
+        return dict(zip(line.indices.tolist(), line.data.tolist(), strict=True)), float(const[i])
+
+    rows = [[row(f"phases.{ip}.atoms.{j}.{f}") for f in ("occ", "biso")]
+            for j in range(len(phase.atoms))]
+
+    def carries(perm) -> bool:
+        pairs = sorted(set(zip(owner.tolist(), owner[perm].tolist(), strict=True)))
+        columns: dict[int, int] = {}
+        for single in (True, False):  # a one-column row fixes the exchange, a sum is checked by it
+            for j, k in pairs:
+                if j == k:
+                    continue
+                for (a, da), (b, db) in zip(rows[j], rows[k], strict=True):
+                    if (len(a) == 1) != single:
+                        continue
+                    if len(a) != len(b) or abs(da - db) > _EQUAL:
+                        return False
+                    if single:
+                        (ca, va), (cb, vb) = next(iter(a.items())), next(iter(b.items()))
+                        if va != vb or columns.setdefault(ca, cb) != cb:
+                            return False
+                    elif any(b.get(columns.get(c, c)) != v for c, v in a.items()):
+                        return False
+        if len(set(columns.values())) != len(columns):
+            return False
+        if any(a != b and not all(p.startswith(mine) for c in (a, b) for p in reaches[c])
+               for a, b in columns.items()):
+            return False
+        return all(phase.atoms[j].species == phase.atoms[k].species for j, k in pairs)
+
+    out = []
+    for g, (_, perm) in enumerate(dm.operations):
+        same = np.abs(_whole(dm, g) - np.eye(n)).max(initial=0.0) <= _dist._RANK_TOL
+        out.append(bool(same or carries(perm)))
+    return out
+
+
+def _restraint_paths(restraint) -> list[str]:
+    """The parameter paths a structure-level restraint names."""
+    if hasattr(restraint, "terms"):
+        return [p for p, _ in restraint.terms]
+    return list(restraint._name_paths().values())
 
 
 def _whole(dm, g: int) -> np.ndarray:
@@ -160,6 +299,8 @@ def class_seed(modes, signs) -> dict[int, float]:
     starts at 0 and every class is a start of its own.
     """
     order = sorted(i for idx in modes for i in idx)
+    if not order:
+        return {}
     value = dict(zip(order, _dist._generic_seed(len(order))[0] * _dist.DISTORTION_SEED,
                      strict=True))
     return {i: float(s * value[i]) for idx, s in zip(modes, signs, strict=True) for i in idx}
@@ -250,13 +391,14 @@ def _esds(matrix: np.ndarray, cov: np.ndarray) -> np.ndarray:
 class _Equivalents:
     """The parent group acting on a fit of this phase, the cell carried."""
 
-    def __init__(self, phase, ip: int):
+    def __init__(self, phase, ip: int, carried: list[bool]):
         self.phase = phase
         self.paths = [_AMP.format(ip, i) for i in range(len(phase.distortion_modes.modes))]
         self.cell_paths = [f"phases.{ip}.cell.{n}" for n in _CELL]
         dm = _dist.amplitude_action(phase).domain_map()
-        self.full = [_whole(dm, g) for g in range(len(dm.operations))]
-        self.inverse = [np.linalg.inv(r) for r, _ in dm.operations]
+        self.full = [_whole(dm, g) for g, ok in enumerate(carried) if ok]
+        self.inverse = [np.linalg.inv(r) for (r, _), ok in zip(dm.operations, carried, strict=True)
+                        if ok]
         self.child = _dist._operations(_dist._group(phase))[0].astype(np.float64)
 
     def _allowed(self, g: np.ndarray) -> bool:
@@ -529,9 +671,9 @@ def one_start_diagnostics(seeded, structure) -> list[Diagnostic]:
                      "reported any of them: on 640 synthetic X-ray patterns of children of two "
                      "perovskites one start missed the lowest in 144. Untested beyond them."),
             where=list(start), value=float(len(start)),
-            suggestion=("ref.distortion_minima(data) fits this phase from several starts and "
-                        "lists every place they end; it changes nothing here. After a single "
-                        "run_stage, pass it plan=.")))
+            suggestion=(f"ref.distortion_minima(data, phase={ip}) fits this phase from several "
+                        "starts and lists every place they end; it changes nothing here. After "
+                        "a single run_stage, pass it plan=.")))
     return out
 
 
@@ -552,6 +694,8 @@ def _count(name: str, value) -> int:
 
 def _which_phase(refinement, phase, frees) -> tuple[int, list[int]]:
     """The phase to search and its amplitudes the plan frees, by mode index."""
+    from ..schemas.common import phase_modes
+
     phases = refinement.structure.phases
     stated = [ip for ip, ph in enumerate(phases)
               if getattr(ph, "distortion_modes", None) is not None]
@@ -560,7 +704,8 @@ def _which_phase(refinement, phase, frees) -> tuple[int, list[int]]:
             "no phase is stated on distortion modes, so there are no amplitudes to start "
             "from; state the child with displacive_statement(parent, child, transform) and "
             "build the refinement on its phase")
-    if phase is not None and (isinstance(phase, bool) or phase not in stated):
+    if phase is not None and (isinstance(phase, bool) or not isinstance(phase, numbers.Integral)
+                              or phase not in stated):
         raise ValueError(f"phase={phase!r} is not a phase stated on distortion modes; "
                          f"those are {stated}")
     free = {ip: [i for i in range(len(phases[ip].distortion_modes.modes))
@@ -571,6 +716,12 @@ def _which_phase(refinement, phase, frees) -> tuple[int, list[int]]:
             raise ValueError(f"phases {moving} are all stated on distortion modes with free "
                              "amplitudes; pass phase= to say which one the starts move")
         phase = moving[0] if moving else stated[0]
+    kind = phase_modes(refinement.structure, "rietveld")[phase]
+    if kind != "rietveld":
+        raise ValueError(
+            f"phase {phase} is fitted with intensities={phases[phase].intensities!r}, which "
+            "fixes its atoms, so every start would stay where it is put; set the phase's "
+            "intensities to 'structure'")
     if not free[phase]:
         raise ValueError(
             f"the plan frees no mode amplitude of phase {phase}, so every start would stay "
@@ -602,6 +753,7 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
     from ..history.events import as_event_stream
     from ..optimize.cancel import RefinementCancelled
     from ..optimize.statistics import _chi2_absolute, effective_sample_size
+    from ..schemas.project import check_interval
     from ..sequential import _SeriesStream
     from ..strategy.staged import resolve_plan
     from .layer2 import delta_bic
@@ -609,6 +761,10 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
     n_uniform = _count("n_uniform", n_uniform)
     max_class_starts = _count("max_class_starts", max_class_starts)
     seed = _count("seed", seed)
+    if not isinstance(release, (bool, np.bool_)):
+        raise ValueError(f"release must be True or False, got {release!r}")
+    if two_theta_limits is not None:
+        check_interval("two_theta_limits", *two_theta_limits)
     mode = refinement._mode
     if mode != "rietveld":
         raise ValueError(f"this refinement last ran mode={mode!r}, which fixes the atoms, so "
@@ -617,18 +773,25 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
         plan = refinement._refit_plan or refinement._last_plan or refinement._plan_from_flags(mode)
     plan = resolve_plan(plan, mode, refinement.instrument.geometry.kind)
     refinement._refuse_unhonoured_settings(plan, mode)
-    ip, started = _which_phase(refinement, phase, refinement._plan_frees(plan))
+    frees = refinement._plan_frees(plan)
+    ip, started = _which_phase(refinement, phase, frees)
     if two_theta_limits is None:
         two_theta_limits = refinement._two_theta_limits
     stated_phase = refinement.structure.phases[ip]
     n_modes = len(stated_phase.distortion_modes.modes)
     current = _amplitudes(stated_phase)
+    record = stated_phase.distortion_modes.modes
+    table = refinement._table_for(refinement.structure)
+    table.set_vary(["*"], False)
+    table.set_vary(sorted(frees), True)
+    reach = _table_reach(table, stated_phase, ip, started)
+    carried = carried_operations(refinement.structure, ip, table)
 
     # --- the starts, all drawn before any fit
     starts: list[DistortionStart] = [
         DistortionStart(name="as stated", kind="stated", amplitudes=current.tolist())]
     not_run: list[DistortionNotRun] = []
-    held_map = held_cell_map(stated_phase, started)
+    held_map = held_cell_map(stated_phase, started, carried, reach)
     classes = held_map.representatives
     n_classes = None if classes is None else 2 ** len(classes.free)
     if classes is not None:
@@ -638,6 +801,7 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
             values = current.copy()
             for i, v in class_seed(held_map.modes, signs).items():
                 values[i] = v
+            values = reach.whole(values[started])
             if np.array_equal(values, current):
                 # the stated start is this class's own: one fit, counted as the class's
                 starts[0] = starts[0].model_copy(update={"class_number": number, "signs": signs})
@@ -658,17 +822,22 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
         elif not set(modes) <= set(started):
             not_run.append(DistortionNotRun(
                 kind="release", what=name, n=1,
-                reason="the plan does not free every amplitude of this block"))
+                reason="the plan does not free every amplitude of this block, or one is tied"))
+        elif all(record[i].parent_invariant for i in modes):
+            not_run.append(DistortionNotRun(
+                kind="release", what=name, n=1,
+                reason="the parent group leaves this block alone, so its sign is no choice "
+                       "the parent makes and holding it at 0 starts nothing new"))
         else:
             releases.append(DistortionStart(name=name, kind="release", block=key))
     uniform = []
-    draws = np.random.default_rng([seed, 1]).uniform(
-        -DISTORTION_UNIFORM_WIDTH, DISTORTION_UNIFORM_WIDTH, size=(n_uniform, len(started)))
+    low, high = (np.clip(sign * DISTORTION_UNIFORM_WIDTH,
+                         [record[i].amplitude.min for i in started],
+                         [record[i].amplitude.max for i in started]) for sign in (-1.0, 1.0))
+    draws = np.random.default_rng([seed, 1]).uniform(low, high, size=(n_uniform, len(started)))
     for number, draw in enumerate(draws):
-        values = current.copy()
-        values[started] = draw
         uniform.append(DistortionStart(name=f"uniform {number}", kind="uniform",
-                                       amplitudes=values.tolist()))
+                                       amplitudes=reach.whole(draw).tolist()))
     queue = [*starts, *releases, *uniform]
 
     # --- the fits
@@ -680,15 +849,16 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
     cancelled = False
 
     def fit_from(start: DistortionStart, index: int):
+        stamped = None if stream is None else _SeriesStream(
+            stream, start_index=index, start_name=start.name, start_n=len(queue))
         if start.kind == "release":
             # held at 0 and refitted, then seeded and freed: the block test's own restart
             _, restricted = _test_one(stated_end.ref, data, ip, [start.block], None,
-                                      covariance=None)
-            return _restart(stated_end.ref, restricted, data, ip, [start.block])
+                                      covariance=None, events=stamped, cancel=cancel)
+            return _restart(stated_end.ref, restricted, data, ip, [start.block],
+                            events=stamped, cancel=cancel)
         ref = refinement._trial(record=False)
         ref.set_values({_AMP.format(ip, i): start.amplitudes[i] for i in started})
-        stamped = None if stream is None else _SeriesStream(
-            stream, start_index=index, start_name=start.name, start_n=len(queue))
         ref.fit(data, mode=mode, plan=plan, two_theta_limits=two_theta_limits, staged=True,
                 events=stamped, cancel=cancel, telemetry=False)
         return ref
@@ -723,7 +893,9 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
                     "status": status, "chi2": chi2 if math.isfinite(chi2) else None,
                     "reason": why}))
                 continue
-            end = _End(start.model_copy(update={"status": status, "chi2": chi2}), ref, chi2)
+            end = _End(start.model_copy(update={
+                "status": status, "chi2": chi2,
+                "end_amplitudes": _amplitudes(ref.structure.phases[ip]).tolist()}), ref, chi2)
             ends.append(end)
             ran.append(end.start)
             if start.kind == "stated":
@@ -736,7 +908,7 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
                            + "; ".join(errors[:3]))
 
     # --- where they ended
-    group = _Equivalents(stated_phase, ip)
+    group = _Equivalents(stated_phase, ip, carried)
     for end in ends:
         group.fill(end, ip)
     landings = _landings(ends)
