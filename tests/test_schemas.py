@@ -422,6 +422,13 @@ def _inheriting_classes():
     return seen
 
 
+def _can(reduction):
+    """A vanadium can with no empty-can run."""
+    return reduction.SampleCan(inner_radius_mm=Parameter(value=4.5),
+                               outer_radius_mm=Parameter(value=4.75),
+                               composition={"V": 1.0}, blank=None)
+
+
 def _minimal_instance(cls):
     """One valid instance of an inheriting class, built with its defaults."""
     from rietx.schemas import instrument as ins
@@ -433,6 +440,9 @@ def _minimal_instance(cls):
         pdf.PDFInstrument: lambda: pdf.PDFInstrument(kind="pdf_neutron"),
         pdf.ReductionModel: lambda: pdf.ReductionModel(radiation="neutron"),
         reduction.BlankCorrection: lambda: reduction.BlankCorrection(scale=1.0),
+        reduction.SampleCan: lambda: _can(reduction),
+        reduction.SampleCorrection: lambda: reduction.SampleCorrection(
+            amount="unknown", density=p(value=12.0), can=_can(reduction)),
         st.Phase: lambda: make_lab6().phases[0],
         st.Atom: _atom,
         st.Moment: lambda: st.Moment(ion="Fe3"),

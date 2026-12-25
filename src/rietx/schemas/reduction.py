@@ -159,9 +159,10 @@ class BlankCorrection(_Correction):
     @classmethod
     def _inherit_declared(cls, name: str, raw: object) -> object:
         if raw.get("vary") if isinstance(raw, dict) else getattr(raw, "vary", False):
-            raise ValueError("vary=True on a blank's scale: it cannot be freed beside the polynomial, "
-                             "because both take off what varies slowly with Q and nothing tells them "
-                             "apart. Give it, and change it with changes=")
+            raise ValueError("vary=True on a blank's scale: no fit refines one yet, and it could not "
+                             "be freed beside the polynomial, because both take off what varies "
+                             "slowly with Q and nothing tells them apart. Leave vary out, and change "
+                             "the number with changes=")
         return super()._inherit_declared(name, raw)
 
 

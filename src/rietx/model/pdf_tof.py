@@ -19,8 +19,9 @@ the beam's height the powder fills, G = A_c,sc/A_c,c and N·σ_s of the vanadium
 
 A_s,sc is what gets out of the powder's own scattering, A_c,sc of the can's with the
 powder in it and A_c,c of the empty can's.  M_sc and M_c are the multiple scattering of
-the two.  How much powder there is follows from its mass, or is tuned: S(Q) then has
-the integral its density calls for.
+the two; with the shading off, G is 1 for the can's counts and k_can for M_c.  How much
+powder there is follows from its mass, or is tuned: S(Q) then has the integral its density
+calls for.
 
 **Edges.**  A bin's edges go to Q through the bank's calibration, less the lag
 1/β(d) − 1/α(d) of a pulse's mean behind its nominal time where that is on.
@@ -549,8 +550,10 @@ class _Bank:
         out[self.used], shading[self.used] = np.exp(log_out), np.exp(log_shading)
         # in φ's units, which are the vanadium's N·σ_s
         strength = sample.multiple_scattering.strength.value * filled / _of_vanadium(model)
-        if _can_goes(model):        # its own went with it
-            both = both - own * (np.exp(log_shading) if sample.can_shading.on else 1.0)
+        if _can_goes(model):
+            # its own went with it: all that arrives, or the share the caller's scale took off
+            both = both - own * (np.exp(log_shading) if sample.can_shading.on
+                                 else model.blanks[sample.can.blank].scale.value)
         more[self.used] = strength * both
         log_out, log_shading, both, _, mu_r = _at(series, share, np.array(ends), *ends)
         said = {"sample_mu_r": mu_r, "sample_transmission": np.exp(log_out),
@@ -636,6 +639,9 @@ def _nothing_to_tune_with(model: ReductionModel) -> str:
         return "no run of the empty can is subtracted"
     if (empty := model.tof.background) is not None and not (empty.on and empty.scale.value):
         return "the empty instrument is not subtracted"
+    for name, blank in model.blanks.items():
+        if not (blank.on and blank.scale.value):
+            return f"blanks.{name} is not subtracted"
     return ""
 
 
@@ -778,22 +784,38 @@ class TOFRuns:
         atoms = _scatterers(what, packing) / _matter(what.powder)[1] * what.filled / what.height
         return 100 * _of_vanadium(model) / (4 * np.pi * atoms)
 
-    def _tuned(self, model: ReductionModel, beams: dict) -> float:
+    def _covered(self, has: np.ndarray) -> None:
+        """Refuse a grid with points at which no bank counts."""
+        if not has.all():
+            bare = self.q[~has]
+            raise ValueError(f"no bank counts at Q = {bare[0]:.4g} Å⁻¹ and {len(bare) - 1} more of "
+                             f"{len(self.q)} points: {self._reach()}. Narrow qmin and qmax, or "
+                             "widen a bank")
+
+    def _tuned(self, model: ReductionModel, beams: dict, everywhere: bool) -> float:
         """The packing with which the powder's scattering has the integral its density calls for."""
-        from scipy.optimize import brentq
+        from scipy.optimize import brentq, minimize_scalar
 
         def over(packing):
             y, has = (self._merged(model, beams, packing)[name] for name in ("y", "has"))
-            found = self._per_atom(model, packing) * float((self.width * self.q**2)[has] @ y)
-            return found / self.expected[1] - 1
+            if everywhere:
+                self._covered(has)
+            weight, expected = self.width * self.q**2, self.expected[1]
+            if not has.all():       # nor is what scatters evenly expected where no bank counts
+                expected = expected - float(weight[~has] @ self.expected[0][~has])
+            return self._per_atom(model, packing) * float(weight[has] @ y) / expected - 1
 
         top = self._top(model)
         tried = top * 2.0**np.arange(round(math.log2(_LEAST_TUNED)), 1)
         found = np.array([over(packing) for packing in tried])
-        turns = np.flatnonzero((found[:-1] > 0) != (found[1:] > 0))
-        if len(turns) != 1:
-            if len(turns):
-                why = (f"{len(turns)} packings between {tried[0]:.2g} and {top:.2g} give the integral "
+        turns = len(where := np.flatnonzero((found[:-1] > 0) != (found[1:] > 0)))
+        if (found > 0).all() and 0 < (low := int(found.argmin())) < len(tried) - 1:
+            # it falls and then rises, and may go below between two of those tried
+            lowest = minimize_scalar(over, bounds=(tried[low - 1], tried[low + 1]), method="bounded")
+            turns = 2 if lowest.fun < 0 else 0
+        if turns != 1:
+            if turns:
+                why = (f"{turns} packings between {tried[0]:.2g} and {top:.2g} give the integral "
                        "its density calls for, because this powder absorbs so much that more of it "
                        "scatters less. Give the packing")
             elif found[-1] > 0:
@@ -806,7 +828,7 @@ class TOFRuns:
                        "blank is too large, or the exposures are wrong. If neither is, give the "
                        "packing")
             raise ValueError(f"tof.sample.packing cannot be tuned: {why}")
-        return float(brentq(over, tried[turns[0]], tried[turns[0] + 1], rtol=1e-10, xtol=1e-12))
+        return float(brentq(over, tried[where[0]], tried[where[0] + 1], rtol=1e-10, xtol=1e-12))
 
     def _top(self, model: ReductionModel) -> float:
         """The largest packing at which the powder's μ·radius is one that is worked out."""
@@ -869,16 +891,13 @@ class TOFRuns:
         if own_level and packing is None:
             packing = sample._solid_share()
             if packing is None:
-                packing = self._tuned(model, beams)
+                packing = self._tuned(model, beams, everywhere)
         if packing is not None:
             self._refuse_black(model, packing)
         out = self._merged(model, beams, packing)
         has = out["has"]
-        if everywhere and not has.all():
-            bare = self.q[~has]
-            raise ValueError(f"no bank counts at Q = {bare[0]:.4g} Å⁻¹ and {len(bare) - 1} more of "
-                             f"{len(self.q)} points: {self._reach()}. Narrow qmin and qmax, or "
-                             "widen a bank")
+        if everywhere:
+            self._covered(has)
         level, ratio = None, self.ratio
         if own_level:
             level, ratio = self._per_atom(model, packing), self.expected[0]

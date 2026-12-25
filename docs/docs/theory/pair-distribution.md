@@ -272,6 +272,7 @@ y_s = \frac{1}{A_{s,sc}} \left[\, y - \frac{m_s f}{N_v \sigma_v}\,(M_{sc} - G\,M
 The second relation is the can's factor in equation {eq}`pdf-tof-normalisation`: above the powder, the can stands as it did empty.
 $m_s$ is `SampleMultiple.strength`.
 Without a run of the empty can $M_c$ is not taken off, since nothing has removed it.
+With `CanShading` off, $G$ is 1 in the second relation, and in the first it is the can's own `BlankCorrection.scale`.
 $y_s$ over the number of atoms is the scattering per atom, $I(Q)$, taken over $\langle b\rangle^2$.
 Its integral is fixed by the density $\rho_0$ of the crystal, since no two atoms are at the same place (doi:10.1107/S0365110X56002655, doi:10.1107/S0365110X57001085):
 

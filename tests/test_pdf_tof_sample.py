@@ -432,8 +432,10 @@ def test_a_tuning_finds_the_packing_of_a_powder_that_absorbs_so_much_that_more_s
     assert shading.size > 0 and shading.effect is None
 
 
-def test_two_packings_that_do_are_refused_as_two():
-    runs, model = _strong({"B": 1, "N": 1}, 2.1, 0.1)
+@pytest.mark.parametrize("packing", [0.1, 0.15])
+def test_two_packings_that_do_are_refused_as_two(packing):
+    """At 0.15 both lie between two of the packings that are tried."""
+    runs, model = _strong({"B": 1, "N": 1}, 2.1, packing)
     with pytest.raises(ValueError, match="2 packings between"):
         _reduce(runs, model)
 
@@ -497,6 +499,56 @@ def test_tuning_needs_the_empty_instrument_off_the_counts():
         _reduce(_runs(), changes={"tof.background.on": False})
 
 
+def test_tuning_needs_every_blank_off_the_counts():
+    runs, two = _runs(1), {name: BlankCorrection(scale=1.0) for name in ("can", "shield")}
+    blanks = {"can": runs["can"], "shield": runs["empty"]}
+    given = _reduce(runs, _model(blanks=two), blanks=blanks)
+    assert given.record.reduction.blanks["shield"].effect is None
+    for change in ({"blanks.shield.on": False}, {"blanks.shield.scale": 0.0}):
+        with pytest.raises(ValueError, match="tof.sample.packing, because blanks.shield is not"):
+            _reduce(runs, _model(blanks=two), blanks=blanks, changes=change)
+
+
+def test_a_gap_between_the_banks_is_named_before_any_packing_is_tuned():
+    runs = _runs()
+    runs = _off(runs, "sample", 3.0)        # which no packing can make up for
+    with pytest.raises(ValueError, match="no bank counts at Q"):
+        _reduce(runs, changes={"qmax": 60.0, "tof.q_step": 0.02})
+
+
+def test_a_tuning_over_part_of_the_range_finds_the_same_packing():
+    """What the density calls for is counted only where a bank counts."""
+    runs, model = _runs(), _model()
+    held = pdf_tof.TOFRuns(runs["sample"], model, {"can": runs["can"]}, runs["vanadium"],
+                           runs["empty"], _calibration(False))
+    whole = held.reduce(model)["packing"]
+    for bank in held.banks:
+        bank.weight = np.where(bank.q < 24, bank.weight, 0.0)
+    part = held.reduce(model, everywhere=False)
+    assert not part["has"].all()
+    assert part["packing"] == pytest.approx(whole, rel=0.01)
+
+
+def test_the_multiple_scattering_of_a_can_taken_off_in_part_goes_in_part():
+    """With the shading off the can's scale is what the powder lets through of it."""
+    runs, model = _runs(), _model(WEIGHED)
+    held = pdf_tof.TOFRuns(runs["sample"], model, {"can": runs["can"]}, runs["vanadium"],
+                           runs["empty"], _calibration(False))
+    bank = held.banks[0]
+    ends = bank.beam(model)["ends"]
+
+    def more(scale, shading):
+        tof = model.tof.model_copy(update={"sample": model.tof.sample.model_copy(update={
+            "can_shading": rx.CanShading(on=shading)})})
+        one = model.model_copy(update={"tof": tof, "blanks": {"can": BlankCorrection(scale=scale)}})
+        return bank._powder(one, made.PACKING, *ends)["more"][bank.used]
+
+    none, half, whole = (more(scale, False) for scale in (0.0, 0.5, 1.0))
+    assert np.allclose(none - half, half - whole, rtol=1e-9) and (none > whole).all()
+    # with it on the scale only puts an exposure right, and all of the can has gone
+    assert np.array_equal(more(0.9, True), more(1.0, True))
+
+
 def test_a_can_whose_blank_is_not_said_is_refused():
     with pytest.raises(ValueError, match="blank"):
         SampleCan(inner_radius_mm=4.5, outer_radius_mm=4.75, composition={"V": 1})
@@ -511,7 +563,7 @@ def test_a_level_no_packing_reaches_is_refused():
 
 
 def test_the_cans_scale_cannot_be_freed_beside_the_polynomial():
-    with pytest.raises(ValueError, match="cannot be freed beside the polynomial"):
+    with pytest.raises(ValueError, match="no fit refines one yet, and it could not be freed beside the polynomial"):
         BlankCorrection(scale=P(value=1.0, vary=True))
     with pytest.raises(ValueError, match="no fit refines one yet") as other:
         VanadiumCorrection(radius_mm=P(value=3.0, vary=True))

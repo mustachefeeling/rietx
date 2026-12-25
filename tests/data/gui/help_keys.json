@@ -242,6 +242,7 @@
   "diagnostics:PATTERN_ZERO_WEIGHT_EXCLUDED",
   "diagnostics:PAWLEY_OFF_DATA_RIDGED",
   "diagnostics:PAWLEY_OVERLAP_UNRESOLVED",
+  "diagnostics:PDF_CAN_NOT_SUBTRACTED",
   "diagnostics:PDF_NO_ESDS",
   "diagnostics:PDF_PAIRS_UNSETTLED",
   "diagnostics:PDF_QMAX_CLIPPED",

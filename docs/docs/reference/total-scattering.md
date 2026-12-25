@@ -246,6 +246,7 @@ The cell was the same in all of them, so a good fit does not show that the corre
 Refused: a packing above 1, a can wider than the beam you state, and a model with no can radii, can composition or density.
 So is a powder whose μ times radius passes 20 at the longest wavelength used, since next to nothing gets out of it.
 Without a run of the empty can, `PDF_CAN_NOT_SUBTRACTED` says that the can is still in S(Q), and the packing has to be stated.
+It also has to be stated where the empty instrument or any other blank is not subtracted.
 
 `SampleOutcome.not_absolute` also names each blank that is off, a blank or background scale other than 1, and each input with the origin `"tuned"` or `"refined"`.
 
