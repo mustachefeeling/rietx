@@ -3107,14 +3107,18 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "The file for FullProf or GSAS leaves out part of this model. The "
             "message names what is missing and says what the file holds in its "
-            "place, if anything. The other program computes a different pattern from "
-            "the file, and the suggestion says what to do there. FullProf has "
+            "place, if anything. The suggestion says what to do in the other "
+            "program. Restraints, rigid bodies and refine flags do not move the "
+            "calculated pattern, but the other program refines without them. For "
+            "anything else named, it computes a different pattern from the file. "
+            "FullProf has "
             "backgrounds of its own, but rietx does not translate a fitted "
             "background into one. It writes only a background of points you placed, "
             "and any other kind becomes two held points at height 10. GSAS keeps a phase's sample "
             "broadening, preferred orientation and extinction with its data, and the "
             "experiment file is written before any data are added. GSAS keeps a "
-            "texture with the phase, in records rietx does not write. A phase whose "
+            "texture with the phase, in records rietx does not write. A peak equation "
+            "is rietx's own, and is not translated. A phase whose "
             "peak intensities are refined one by one, or held at extracted values, "
             "is written with the atoms the model holds and without those intensities."
         ),
@@ -3281,8 +3285,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         title="A phase CIF cannot state the whole model",
         description=(
             "A phase CIF has no tags for several optional phase corrections that this "
-            "model carries: Stephens strain, preferred orientation, texture, extinction "
-            "or restraints. The message names those present. GSAS-II builds its project "
+            "model carries: Stephens strain, preferred orientation, texture, extinction, "
+            "restraints, a rigid body or a peak equation. Nor can it state peak intensities that "
+            "rietx refined or held without the atoms. The message names those present. GSAS-II builds its project "
             "without them, so the refinement you start there is not the protocol this "
             "model carries. Set them in GSAS-II before you compare results. No phase "
             "CIF states refine flags, the phase scale or sample broadening, so those "
@@ -3463,7 +3468,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "This instrument carries something a GSAS-II instrument-parameter file "
             "cannot state: a geometry value away from what reading the file back gives "
             "(specimen absorption, displacement, transparency), a Voigt peak shape, an "
-            "extra component or a refine flag. The message names each. Reading the file "
+            "extra component, a peak equation or a refine flag. The message names each. Reading the file "
             "back gives a frozen instrument without them, so keep your own copy of the "
             "full one. No such file holds the background, so that is never named."
         ),
@@ -3680,7 +3685,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "This instrument carries something a GSAS .prm file cannot state: a geometry "
             "value away from what reading the file back gives (the kind, the specimen "
             "displacement, transparency or absorption), a Voigt peak shape, an extra "
-            "component or a refine flag. The message names each. It names the geometry "
+            "component, a peak equation or a refine flag. The message names each. It names the geometry "
             "only where GSAS-II, which picks one from the number of wavelengths, would "
             "pick the wrong one. Reading any such file back into rietx gives an "
             "instrument that states no geometry, with every refine flag off. "
@@ -4402,7 +4407,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         description=(
             "Each of Brown's magnetic form-factor rows is a fit over a stated "
             "range of s = sinθ/λ: 0–1.5 Å⁻¹ for his 3d, 4d and actinide rows, "
-            "0–1.2 Å⁻¹ for his rare-earth rows. Past it a row is blended over "
+            "0–1.2 Å⁻¹ for his rare-earth rows; the 5d rows (Kobayashi, Nagao & "
+            "Ito 2011) are fits over 0–1.5 Å⁻¹. Past it a row is blended over "
             "0.2 Å⁻¹ onto a free-ion curve computed for rietx on the row's own "
             "footing (labelled computed, not peer-reviewed), which runs to "
             "s = 6 Å⁻¹. The fit's reflection list reaches past the range for "
@@ -4412,6 +4418,26 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "Little rests on it: past Brown's ranges f² is 6 × 10⁻⁵ (Mn²⁺) "
             "to 7 × 10⁻³ (Nd³⁺) of its low-angle value, so this is a record "
             "and nothing is owed."
+        ),
+    ),
+    "MAGNETIC_CONFIGURATION_ASSUMED": HelpEntry(
+        title="5d configuration chosen by the package",
+        description=(
+            "A moment's ion is a neutral or singly charged W, Re, Os or Ir ('Re0', "
+            "'Ir1+'), which Kobayashi, Nagao & Ito (2011) tabulate in two or three "
+            "electron configurations (W0 as 5d4 6s2, 5d5 6s and 5d6). A label names "
+            "only the atom and its charge, so the package serves the free atom's or "
+            "ion's ground configuration (Cowan 1981, Table 4-3; the NIST Atomic "
+            "Spectra Database for Ir+). The message names each other configuration "
+            "and its largest ⟨j0⟩ difference from the served row on s = 0–1.5 Å⁻¹, "
+            "0.02 to 0.07 at s = 0.14 to 0.19 Å⁻¹, and what percentage of the served "
+            "⟨j0⟩ that is, 5 to 14 %. Which configuration a site holds depends on "
+            "its chemistry, and no other can be chosen. Check that the label is the "
+            "oxidation state meant. If it is, a moment goes as 1/⟨j0⟩, so the "
+            "percentage is the size of the systematic to quote with it where the "
+            "magnetic reflections lie near that s. The percentage grows to 10 to "
+            "39 % at s = 0.3 Å⁻¹. Past that ⟨j0⟩ nears zero (it crosses it at 0.33 to "
+            "0.38) and the percentage sizes nothing."
         ),
     ),
     "MAGNETIC_SITE_CHARGE_NOT_STATED": HelpEntry(
@@ -6291,13 +6317,15 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         ),
     ),
     "TOPAS_FIELD_NOT_WRITTEN": HelpEntry(
-        title="A phase term was left out of TOPAS",
+        title="Part of the model was left out of the TOPAS file",
         description=(
-            "Some phase terms away from their neutral values have no statement in the "
-            "TOPAS file. Examples are extinction, magnetic-only widths, texture and a "
-            "preferred orientation. TOPAS computes those phases without them, so its "
-            "pattern and its fit differ from rietx's. State the terms in TOPAS before "
-            "you compare."
+            "The TOPAS file does not state part of this model, and the message names "
+            "it. A phase term, such as extinction, texture or a preferred orientation, "
+            "changes the pattern TOPAS computes, so state it in TOPAS before you "
+            "compare. So do peak intensities that rietx refined or held without the atoms, and so does an instrument term, such as the zero shift, which is "
+            "named when the file was written without the measured pattern. Restraints, "
+            "rigid bodies and refine flags do not move the calculated pattern, but "
+            "TOPAS refines without them."
         ),
     ),
     "TOPAS_FIRST_RUN_READ": HelpEntry(
@@ -7444,7 +7472,9 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "The weight fraction of each modelled phase from the refined scales (Hill "
             "and Howard, 1987), with esds from the correlated scale block. The "
             "fractions are of the crystalline phases in the model, so they sum to one "
-            "whatever else the specimen holds. `None` in Le Bail and Pawley fits, and "
+            "whatever else the specimen holds. Where the answer did not refine a phase's "
+            "scale, its row names that scale in `conditional_on`. "
+            "`None` in Le Bail and Pawley fits, and "
             "where the fractions could not be formed, which `QPA_UNAVAILABLE` reports. "
             "A phase fitted by Pawley inside a Rietveld fit has no structure to give "
             "its Z·M·V. Its fraction is `None`, `structure_free_phases` lists it, and "

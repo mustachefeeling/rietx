@@ -139,6 +139,8 @@ from .refine import (
     _check_declaration,
     _column_separation,
     _compile_for,
+    _composed_phases,
+    _configuration_assumed_diagnostics,
     _constraint_diagnostics,
     _covariance_diagnostics,
     _data_d_min,
@@ -425,6 +427,9 @@ DIAGNOSTIC_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
                      "check below 1 A reaches the lowest d over every pattern, "
                      "so it is asked once at the fit, before the pattern loop "
                      "(WP-1918, Mike 2026-12-10)"),
+    "_configuration_assumed_diagnostics": (
+        (SPECIMEN,), "a 5d moment's configuration is the one structure's, so "
+                     "it is told once, where any pattern is a neutron's"),
     "_symmetry_silence_diagnostics": (
         (SPECIMEN,), "a snapped site or an assumed setting is a fact about the "
                      "one structure, asked of it as declared, before any stage"),
@@ -3175,6 +3180,8 @@ class JointRefinement:
         opening_diags = (
             self._drain_twin_findings()
             + _symmetry_silence_diagnostics(self.mtable.structures[0], mode)
+            + _configuration_assumed_diagnostics(
+                self.mtable.structures[0], self.mtable.instruments, mode)
             + _joint_fixed_literals(plan.stages, self.mtable)
             + _joint_site_globs(plan.stages, self.mtable))
         # the anti-bump phases as the run starts, which the stale-pair search
@@ -3904,7 +3911,8 @@ class JointRefinement:
             # What each fraction rests on in this pattern (WP-2073): the
             # support of the phase's scale **in pattern h**, the reading a
             # per-pattern hold of h's copy is decided on (``_unseen``), and
-            # the answer stage's holds and the bound test's paths, scoped to h.
+            # the answer stage's holds, the bound test's paths and a scale no
+            # column moves, scoped to h.
             # It is not the number PHASE_UNCONSTRAINED's joint statement
             # decides on, which is the largest reading over the patterns
             # (``per_support.max(axis=0)`` below): a row quotes the scale its
@@ -3924,7 +3932,10 @@ class JointRefinement:
                 conditional_on=_phase_conditions(
                     stage_results, [q for f in at_bounds if f.code == "BOUND_HIT"
                                     for q in f.paths],
-                    len(struct.phases), hist=h,
+                    len(struct.phases),
+                    composed=_composed_phases(len(struct.phases), joint_unmeasured[h]),
+                    moving=set(table.moving_paths),
+                    reach=_joint_column_reach(mt), hist=h,
                     where_of=lambda p, h=h: mt._canonical(h, p)))
                 if model.mode == "rietveld" else (None, []))
 
