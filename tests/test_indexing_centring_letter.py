@@ -19,6 +19,7 @@ import pytest
 
 from rietx.crystallography.lattice import cell_volume
 from rietx.indexing.engines import (
+    ASKABLE_CENTRINGS,
     SYSTEM_ORDER,
     EngineCandidate,
     SearchSpec,
@@ -347,3 +348,144 @@ def test_a_prior_in_an_i_setting_is_the_c_lattice_where_c_is_asked_too(
     assert alone.engine_cell == pytest.approx(cell, abs=1e-3)
     _assert_one_lattice(alone.cell, "monoclinic", "C", q,
                         cell_volume(*cell) / 2.0, 1e-5)
+
+
+#: One metric with C on each of its faces in turn, by system
+FACES = [("orthorhombic", [(5.1, 7.9, 11.3, 90.0, 90.0, 90.0),
+                           (7.9, 11.3, 5.1, 90.0, 90.0, 90.0),
+                           (11.3, 5.1, 7.9, 90.0, 90.0, 90.0)]),
+         ("monoclinic", [(9.0, 5.7, 10.4, 90.0, 95.0, 90.0),
+                         (10.4, 5.7, 9.0, 90.0, 95.0, 90.0)])]
+
+
+@pytest.mark.parametrize(("system", "cells"), FACES)
+def test_one_letter_on_two_faces_of_a_metric_is_two_lattices(system, cells):
+    """C (5.1, 7.9, 11.3) and C (7.9, 11.3, 5.1) have one reduced metric and one
+    letter, and different lines.  Merged, two engines read as agreeing on a
+    lattice only one of them found."""
+    from rietx.indexing.engines import dedup_groups
+
+    cands = [_engine_candidate(system, "C", cell)[0] for cell in cells]
+    for pair in permutations(cands, 2):
+        assert len(dedup_groups(pair)) == 2
+    # the same face with its two axes traded is the same lattice
+    a, b, c, al, be, ga = cells[0]
+    again = (b, a, c, al, be, ga) if system == "orthorhombic" else (
+        a, b, c, al, 180.0 - be, ga)
+    twin, _peaks_c, _q = _engine_candidate(system, "C", again)
+    assert sorted(map(len, dedup_groups([*cands, twin]))) == (
+        [1] * (len(cells) - 1) + [2])
+    # with no covariance the relative test asks the same question
+    for cand in (*cands, twin):
+        cand.fit.cov_af = None
+    assert len(dedup_groups([*cands, twin])) == len(cells)
+
+
+def test_a_row_two_engines_found_is_a_lattice_each_of_them_found():
+    """Lines of an F lattice obey C on every face, so a search lists C cells on
+    all three.  A row names an engine only where that engine's own list holds
+    a cell with the row's lines."""
+    from rietx.indexing.consensus import consensus
+
+    _hkl, q = _lines("orthorhombic", "F", (6.7, 8.1, 9.8, 90.0, 90.0, 90.0))
+    peaks = _peaks(q[:30])
+    spec = SearchSpec(systems=("orthorhombic",), centrings={"orthorhombic": ("C",)},
+                      min_d_axis=6.0, max_d_axis=11.0, max_volume=600.0,
+                      shift_allowance_deg=1e-9, budget_seconds=60.0)
+    found = [get_engine(name)(peaks, spec=spec) for name in ("dichotomy", "svd")]
+    assert found[0].search_complete["orthorhombic"]
+
+    def lines(cand):
+        return _lines("orthorhombic", cand.centring, tuple(cand.cell))[1][:40]
+
+    own = {r.engine: [lines(c) for c in r.candidates] for r in found}
+    rows = consensus(found, peaks, spec=spec, ambiguity=False).candidates
+    faces = {round(float(row.cell[2]), 1) for row in rows
+             if abs(row.volume / (6.7 * 8.1 * 9.8) - 1.0) < 2e-3}
+    assert faces == {6.7, 8.1, 9.8}
+    assert any(len(row.found_by) == 2 for row in rows)
+    for row in rows:
+        for engine in row.found_by:
+            assert any(np.allclose(lines(row), theirs, atol=1e-4)
+                       for theirs in own[engine]), (engine, row.cell)
+
+
+@pytest.mark.parametrize(("system", "letter", "cell"), [
+    case for case in CASES if case[1] in ASKABLE_CENTRINGS[case[0]]])
+def test_a_prior_under_the_default_letters_is_the_lattice_it_states(system, letter,
+                                                                    cell):
+    """A cell is stated without its letter.  A P cell on the same axes indexes
+    every line a centred one does, so taking the first letter that indexed
+    them listed every centred prior at 2 to 4 times its primitive volume.  A
+    and B, and monoclinic I, were not tried at all."""
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    _hkl, q = _lines(system, letter, cell)
+    peaks = _peaks(q[:30])
+    spec = SearchSpec(prior_cells=(cell,))
+    (prior,), _reports = build_prior_candidates(peaks, spec,
+                                                assess_peak_list(peaks))
+    assert prior.fit.cell == pytest.approx(cell, abs=5e-3)
+    out = to_cell_candidate(prior, peaks, c_asked=spec.asks_c(prior.system))
+    _assert_one_lattice(out.cell, out.system, out.centring, q[:30],
+                        cell_volume(*cell) / POINTS[letter], 1e-5)
+    assert out.centring in spec.centrings_for(out.system)
+
+
+@pytest.mark.parametrize("letter", ["A", "B", "C", "I", "F"])
+def test_a_prior_keeps_the_letter_that_indexes_most_lines(letter):
+    """Fewer reflections decide a tie only: one line the centring forbids, and
+    the stated cell is P (or, for F, the face that allows the line).  A letter
+    the search leaves out is not tried either."""
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    cell = METRICS["orthorhombic"]
+    centred = _lines("orthorhombic", letter, cell)[1][:30]
+    every = _lines("orthorhombic", "P", cell)[1]
+    apart = np.array([np.abs(centred - v).min() for v in every])
+    odd = every[:40][int(np.argmax(apart[:40]))]
+
+    def stated(q, **kw):
+        peaks = _peaks(np.sort(q))
+        return build_prior_candidates(
+            peaks, SearchSpec(prior_cells=(cell,), shift_allowance_deg=1e-9, **kw),
+            assess_peak_list(peaks))[0][0].centring
+
+    broken = stated(np.append(centred, odd))
+    assert broken in "ABC" if letter == "F" else broken == "P"
+    assert stated(centred) == letter
+    assert stated(centred, centrings={"orthorhombic": ("P",)}) == "P"
+
+
+def test_an_analogue_space_group_in_an_a_setting_supplies_its_letter():
+    """``A m m 2`` beside a cell: the letter was not among the default ones, so
+    every letter was tried and P was taken."""
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    cell = METRICS["orthorhombic"]
+    peaks = _peaks(_lines("orthorhombic", "A", cell)[1][:30])
+    (prior,), _reports = build_prior_candidates(
+        peaks, SearchSpec(prior_cells=(cell,), prior_spacegroups=("A m m 2",)),
+        assess_peak_list(peaks))
+    assert prior.centring == "A"
+
+
+@pytest.mark.parametrize(("system", "letter"), [
+    ("orthorhombic", "A"), ("orthorhombic", "B"), ("monoclinic", "A"),
+    ("monoclinic", "I")])
+def test_a_default_search_starts_from_a_prior_in_any_setting(system, letter,
+                                                             monkeypatch):
+    """The ladder is switched off, so only the seeded starts run."""
+    from rietx.indexing import svd
+
+    monkeypatch.setattr(svd, "volume_window", lambda *a, **k: (1.0, 0.0))
+    cell = METRICS[system]
+    _hkl, q = _lines(system, letter, cell)
+    result = get_engine("svd")(_peaks(q[:30]), spec=SearchSpec(
+        systems=(system,), prior_cells=(cell,), max_volume=2000.0))
+    assert any(c.centring == "C"
+               and abs(c.volume / cell_volume(*cell) - 1.0) < 2e-3
+               for c in result.candidates)

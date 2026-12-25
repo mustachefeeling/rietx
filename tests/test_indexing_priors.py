@@ -107,8 +107,8 @@ def test_a_wrong_prior_changes_no_rank_and_no_grade():
 def test_a_stated_lattice_one_engine_found_does_not_outgrade_the_truth():
     """#1308 (WP-2082): a prior merged into one engine's candidate is still
     one engine.  The planted lattice is F cubic; the stated prior is the
-    primitive cell at the same metric, which predicts mixed-parity lines the
-    data lack.  Under ``svd`` alone, counting the prior lifted the P lattice
+    primitive cell at the same metric, named primitive by its space group,
+    which predicts mixed-parity lines the data lack.  Under ``svd`` alone, counting the prior lifted the P lattice
     to ``medium`` while the planted F stayed ``low``.  Stating the prior must
     change no grade, and the truth is never graded below the prior's
     lattice."""
@@ -130,7 +130,8 @@ def test_a_stated_lattice_one_engine_found_does_not_outgrade_the_truth():
         return out
 
     plain = grades(SearchSpec(**base))
-    steered = grades(SearchSpec(**base, prior_cells=(prior,)))
+    steered = grades(SearchSpec(**base, prior_cells=(prior,),
+                                prior_spacegroups=("P m -3 m",)))
     truth, stated = ("F", "cubic", prior), ("P", "cubic", prior)
     assert truth in steered and stated in steered
     assert PRIOR_FINDER in steered[stated][1], (
@@ -296,9 +297,10 @@ def test_the_prior_seeds_svds_starting_basin(monkeypatch):
                       shift_allowance_deg=1e-9,
                       prior_cells=(true_cell,), budget_seconds=30.0)
     res = search_svd(peaks, spec=spec)
-    # the ladder made no calls, so every call was a prior's: one per centring
+    # the ladder made no calls, so every call was a prior's: one per letter the
+    # stated cell may carry
     assert res.stats["monoclinic.calls"] == float(
-        len(spec.centrings_for("monoclinic"))), (
+        len(spec.prior_centrings("monoclinic"))), (
         "the ladder was not starved — this test would then be measuring the "
         "random search rather than the seed")
     # same_lattice, never cell tuples: a monoclinic answer legitimately comes

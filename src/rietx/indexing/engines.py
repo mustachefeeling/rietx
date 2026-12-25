@@ -584,6 +584,18 @@ class SearchSpec:
         from .reduce import conventional_centring
         return conventional_centring(system, letter, c_asked=self.asks_c(system))
 
+    def prior_centrings(self, system: str) -> tuple[str, ...]:
+        """The letters a stated prior cell of ``system`` may carry.
+
+        :meth:`centrings_for`'s first, then every other letter that names a
+        lattice they search for.  A cell is stated without its letter, on its
+        own axes, and a C lattice is as often written in an A setting.
+        """
+        searched = self.search_centrings(system)
+        others = (letter for letter in ASKABLE_CENTRINGS.get(system, ())
+                  if self.searched_as(system, letter) in searched)
+        return tuple(dict.fromkeys((*self.centrings_for(system), *others)))
+
     def asks_c(self, system: str) -> bool:
         """Is C among the letters searched, under any letter reported as C?"""
         from .reduce import conventional_centring

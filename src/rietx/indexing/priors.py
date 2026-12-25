@@ -166,16 +166,16 @@ def prior_seed_afs(spec: SearchSpec, system: str, centring: str
     """The A..F metrics to seed a stochastic search of ``system`` with, in the
     axes ``centring`` is searched in.
 
-    A prior is stated in the axes of a letter the caller asked for.  Where that
-    letter is searched as another (``SearchSpec.search_centrings``: A as C) the
-    metric is re-set with it, or the start pairs one setting's axes with the
-    other's reflections (#2635).
+    A prior is stated in the axes of one of ``SearchSpec.prior_centrings``.
+    Where that letter is searched as another (``SearchSpec.searched_as``: A as
+    C) the metric is re-set with it, or the start pairs one setting's axes with
+    the other's reflections (#2635).
     """
     out = []
     for cell in spec.prior_cells:
         if system not in cell_systems(cell):
             continue
-        for letter in spec.centrings_for(system):
+        for letter in spec.prior_centrings(system):
             if spec.searched_as(system, letter) != centring:
                 continue
             af = af_from_cell(tuple(cell))
@@ -201,13 +201,11 @@ class PriorReport:
 def _centring_choices(spec: SearchSpec, system: str,
                       sg_centrings: dict[str, str]) -> tuple[str, ...]:
     """Centrings to try for a prior cell in ``system`` — the space-group
-    prior's, when one names this system, else every one the caller allows."""
-    if system in sg_centrings:
-        allowed = spec.centrings_for(system)
-        c = sg_centrings[system]
-        if c in allowed:
-            return (c,)
-    return spec.centrings_for(system)
+    prior's, when one names this system, else every one naming a lattice the
+    caller's search looks for (``SearchSpec.prior_centrings``)."""
+    allowed = spec.prior_centrings(system)
+    c = sg_centrings.get(system)
+    return (c,) if c in allowed else allowed
 
 
 def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
@@ -278,7 +276,12 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
                              f"searchable {MAX_PRIOR_INDEX}")
             continue
 
+        # most lines first, then the letter that allows fewest reflections: a
+        # P cell indexes whatever a centred cell on its axes does, so a tie
+        # says every line it indexed obeys the centring.  Taking the first
+        # letter listed every centred prior as P, at 2 to 4 times its volume
         best: EngineCandidate | None = None
+        best_key: tuple[int, int] | None = None
         for system in searchable:
             vol_max = search_volume_ceiling(spec, quality, system)
             for centring in _centring_choices(spec, system, sg_centrings):
@@ -286,8 +289,9 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
                                   sigma, tt_all, search, n_max, vol_max)
                 if cand is None:
                     continue
-                if best is None or cand.n_indexed > best.n_indexed:
-                    best = cand
+                key = (-cand.n_indexed, len(trial_hkl(n_max, centring)))
+                if best_key is None or key < best_key:
+                    best, best_key = cand, key
         if best is None:
             report.reason = (
                 "does not index the search lines at the stated metric, so the "
