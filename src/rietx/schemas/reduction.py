@@ -26,8 +26,9 @@ PDFRadiation = Literal["xray", "neutron"]
 
 #: Where a number of a reduction came from.  ``"measured"``: by an experiment of
 #: its own.  ``"stated"``: the caller gave it and said no more.  ``"tuned"``: the
-#: caller adjusted it to the result, or rietx did where the caller asked for that.  ``"refined"``: by a fit.  ``"default"``: rietx
-#: filled it in.  ``"computed"``: rietx worked it out from the counts.
+#: caller adjusted it to the result, or rietx did where the caller asked for that.
+#: ``"refined"``: by a fit.  ``"default"``: rietx filled it in.  ``"computed"``: rietx
+#: worked it out from the counts or from other numbers.
 NumberOrigin = Literal["measured", "stated", "tuned", "refined", "default", "computed"]
 
 #: What to do about two or more missing points in a row.
@@ -64,9 +65,7 @@ class ReductionNumber(_Closes, Parameter):
     def _held(self) -> "ReductionNumber":
         if self.vary:
             raise ValueError("vary=True on a number of a reduction: no fit refines one yet. "
-                             "Leave vary out, and change the number with changes=. A blank's scale "
-                             "cannot be freed beside the polynomial in any case: both take off what "
-                             "varies slowly with Q, and nothing tells them apart")
+                             "Leave vary out, and change the number with changes=")
         if not math.isfinite(self.value):
             raise ValueError(f"value={self.value}: a reduction needs a finite number")
         return self
@@ -133,8 +132,9 @@ class _Correction(_Part):
     rest held.  ``effect`` is that of the change in S(Q) when it is left out and
     the rest is worked out again.  Both are filled in by the reduction, ``None``
     where ``on`` is False, and neither says whether the correction is right.
-    Where the packing of a powder was tuned, ``size`` holds it and ``effect``
-    tunes it again, ``None`` where nothing could be tuned without the correction.
+    A tuned packing is held for ``size`` and tuned again for ``effect``, which is
+    ``None`` where without the correction nothing could be tuned, or nothing is
+    left of the counts.
     """
 
     on: bool = True
@@ -146,14 +146,23 @@ class BlankCorrection(_Correction):
     """``scale`` times a second measurement, subtracted from the counts.
 
     ``scale`` has no default: it is the ratio of the two exposures times what
-    the sample lets through, and no curve shows which it is.  For the can of a
-    :class:`SampleCorrection` whose ``can_shading`` is on it is the ratio of the
-    exposures alone, because what the sample lets through is then calculated.
+    the sample lets through, and no curve shows which it is.  Time-of-flight runs
+    are divided by their exposures before, so there it is what the sample lets
+    through alone.  Where a :class:`SampleCorrection` calculates that, with
+    ``can_shading``, the can's is 1.
     """
 
     _declared_optional: ClassVar[dict] = {"scale": _number(min=0.0)}
 
     scale: ReductionNumber
+
+    @classmethod
+    def _inherit_declared(cls, name: str, raw: object) -> object:
+        if raw.get("vary") if isinstance(raw, dict) else getattr(raw, "vary", False):
+            raise ValueError("vary=True on a blank's scale: it cannot be freed beside the polynomial, "
+                             "because both take off what varies slowly with Q and nothing tells them "
+                             "apart. Give it, and change it with changes=")
+        return super()._inherit_declared(name, raw)
 
 
 class PolarizationCorrection(_Correction):
@@ -274,8 +283,8 @@ class SampleCan(_Part):
 
     ``blank`` is the name in ``ReductionModel.blanks`` of the run of this can
     empty, or ``None`` where there is none; it has to be said.  The radii and
-    ``composition`` have no default.  ``density`` (g/cm³) has vanadium's, which
-    another metal's can refuses.
+    ``composition`` have no default.  ``density`` (g/cm³) is vanadium's unless
+    given, and a can of another metal has to give it.
     """
 
     _declared_optional: ClassVar[dict] = {
@@ -315,15 +324,18 @@ class SampleCorrection(_Part):
 
     ``amount`` says what is known of the powder.  ``"weighed"``: ``mass_g`` in the
     can, filling it to ``fill_height_mm``.  S(Q) then has a scale of its own, which
-    ``ReductionRecord.scale_is`` calls ``"absolute"`` where every correction is on.
+    ``ReductionRecord.scale_is`` calls ``"absolute"`` where every correction is on
+    and none of the numbers behind it was adjusted to the result.
     ``"unknown"``: ``packing``, the share of the can's inside that is solid, is
-    what the caller gives, or left out it is tuned until S(Q) lies about 1 at high Q.
+    what the caller gives.  Left out, it is tuned until the integral of Q²·I(Q) is
+    the one the density calls for, which brings S(Q) to 1 at high Q.
     The scale is then arbitrary, because tuning takes up any error in the radii,
     the density, the fill or the vanadium.
 
     ``density`` (g/cm³) is the crystal's, never the powder's.  ``fill_height_mm``
-    is measured inside the beam; left out with ``"unknown"``, the powder is taken to fill
-    the beam's height, ``tof.vanadium.height_mm``.  ``beam_width_mm`` is there to be checked:
+    is the height of the whole column of powder, the one ``mass_g`` fills, standing from the
+    bottom edge of the beam up.  What rises above the beam, ``tof.vanadium.height_mm`` high,
+    scatters nothing.  Left out with ``"unknown"``, the powder fills the beam.  ``beam_width_mm`` is there to be checked:
     the formulas need a beam wider than the can.
     """
 
@@ -432,7 +444,7 @@ class BankOutcome(_Closes):
     sample_transmission: tuple[float, float] | None = None
     #: the share of the empty can's that does with the powder in it,
     can_shading: tuple[float, float] | None = None
-    #: and the multiple over the single scattering of the powder
+    #: and the multiple scattering of powder and can over the single of the powder
     sample_multiple_ratio: tuple[float, float] | None = None
 
 
@@ -458,11 +470,12 @@ class SampleOutcome(_Closes):
     density call for (Krogh-Moe, Acta Cryst. 9, 951-953, 1956; Norman, Acta Cryst. 10, 370-373,
     1957), with I on the scale the amount of powder gives.  It is 1 where the amount, the
     radii, the vanadium and every correction are right, and no limit is held to it.  ``None``
-    where the packing was tuned, since tuning makes it 1.
+    where the packing was tuned, since tuning makes it 1, and where there is none.
     """
 
-    #: the share of the can's inside that is solid: stated, computed from the mass, or tuned
-    packing: ReductionNumber
+    #: the share of the can's inside that is solid: stated, computed from the mass, or tuned;
+    #: ``None`` where the amount is unknown and every part of ``tof.sample`` is off
+    packing: ReductionNumber | None = None
     normalisation: float | None = None
     #: what keeps the scale from being absolute; empty where it is
     not_absolute: list[str] = Field(default_factory=list)
@@ -494,7 +507,8 @@ class ReductionOutcome(_Closes):
     """What the reduction worked out, all of it anew on every call."""
 
     #: the factor on the counts: the one that brings S(Q) nearest to 1 by least squares, or
-    #: with a part of ``tof.sample`` on, the one the amount of powder gives
+    #: the one the amount of powder gives, where that was weighed or a part of
+    #: ``tof.sample`` is on
     level: ReductionNumber
     #: how many terms the polynomial has, between two whole numbers where it is
     #: a share of the higher one; 0 with none

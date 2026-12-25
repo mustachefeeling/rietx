@@ -20,6 +20,7 @@ from rietx.schemas.reduction import (
     PolynomialCorrection,
     PulseCorrection,
     ReductionModel,
+    ReductionNumber,
     SampleCan,
     SampleCorrection,
     TOFReduction,
@@ -289,6 +290,43 @@ def test_each_switches_off_and_had_said_how_much_it_did(sample, part):
     assert (done.size, done.effect) == (None, None)
 
 
+def test_the_last_part_that_is_on_had_said_what_leaving_it_out_does():
+    """Without it the level is fitted again, and that is most of the change."""
+    others = {f"tof.sample.{part}.on": False for part in ("can_shading", "multiple_scattering")}
+    for sample in (UNKNOWN, UNKNOWN | {"packing": made.PACKING}):
+        on = _reduce(_runs(1), _model(sample), changes=others)
+        off = _reduce(_runs(1), _model(sample), changes=others | {"tof.sample.absorption.on": False})
+        said = on.record.reduction.tof.sample.absorption
+        change = np.subtract(on.values, off.values)
+        assert said.effect == pytest.approx(np.sqrt(np.mean(change**2)), rel=1e-6)
+        assert said.effect > 2 * said.size
+
+
+@pytest.mark.parametrize("changes, said", [
+    ({"blanks.can.scale": 0.9}, "blanks.can.scale is 0.9, not 1"),
+    ({"tof.background.scale": 0.9}, "tof.background.scale is 0.9, not 1"),
+    ({"blanks.can.scale": 0.0}, "no run of the empty can is subtracted"),
+    ({"tof.sample.mass_g": ReductionNumber(value=made.MASS, origin="tuned")}, "tof.sample.mass_g is tuned"),
+    ({"tof.sample.can.outer_radius_mm": ReductionNumber(value=10 * made.OUTER, origin="refined")},
+     "tof.sample.can.outer_radius_mm is refined"),
+    ({"tof.vanadium.radius_mm": ReductionNumber(value=3.0, origin="tuned")}, "tof.vanadium.radius_mm is tuned"),
+])
+def test_a_scale_that_was_adjusted_is_not_called_absolute(changes, said):
+    assert _reduce(_runs(1), _model(WEIGHED)).record.scale_is == "absolute"
+    sq = _reduce(_runs(1), _model(WEIGHED), changes=changes)
+    assert sq.record.scale_is == "arbitrary"
+    assert said in _found(sq).sample.not_absolute
+
+
+def test_a_second_blank_that_is_off_is_named():
+    runs, two = _runs(1), {name: BlankCorrection(scale=1.0) for name in ("can", "shield")}
+    two["shield"].on = False
+    sq = _reduce(runs, _model(WEIGHED, blanks=two),
+                 blanks={"can": runs["can"], "shield": runs["empty"]})
+    assert _found(sq).sample.not_absolute == ["blanks.shield is off"]
+    assert sq.record.scale_is == "arbitrary"
+
+
 def test_what_could_not_have_been_tuned_without_it_has_no_effect_on_record():
     part = _reduce(_runs(1)).record.reduction
     assert part.blanks["can"].effect is None and part.blanks["can"].size > 0
@@ -314,6 +352,17 @@ def test_with_all_three_off_nothing_but_the_record_differs():
     off = _reduce(_runs(1), changes={f"tof.sample.{part}.on": False for part in parts})
     without = _reduce(_runs(1), changes={"tof.sample": None})
     assert (off.values, off.sigma) == (without.values, without.sigma)
+    assert (_found(off).sample.packing, _found(off).sample.normalisation) == (None, None)
+    effects = [sq.record.reduction.blanks["can"].effect for sq in (off, without)]
+    assert effects[0] == effects[1] > 0
+
+
+def test_nothing_is_tuned_where_no_part_needs_it():
+    """With all three off no packing is used, so none has to be found."""
+    parts = ("absorption", "can_shading", "multiple_scattering")
+    off = {f"tof.sample.{part}.on": False for part in parts}
+    sq = _reduce(_runs(1), changes=off | {"tof.background.on": False})
+    assert _found(sq).sample.packing is None
 
 
 def test_a_stated_packing_is_kept_and_its_level_reported():
@@ -329,7 +378,11 @@ def test_a_powder_higher_than_the_beam_fills_it():
     over = _reduce(_runs(1), _model(UNKNOWN | {"fill_height_mm": 70.0}))
     unsaid = _reduce(_runs(1), _model({k: v for k, v in UNKNOWN.items() if k != "fill_height_mm"}))
     assert full.values == over.values == unsaid.values
+    assert any("the rest of its 70 mm is outside it" in one for one in _found(over).sample.assumed)
     assert any("fill_height_mm was not given" in one for one in _found(unsaid).sample.assumed)
+    beam = _reduce(_runs(1), _model(height=None))
+    assert any("tof.vanadium.height_mm was not given" in one
+               for one in _found(beam).sample.assumed)
 
 
 def test_no_run_of_the_empty_can_is_warned_of():
@@ -341,6 +394,68 @@ def test_no_run_of_the_empty_can_is_warned_of():
                                               "no run of the empty can is subtracted"]
     sq = _reduce(_runs(), _model(sample), changes={"blanks.can.on": False})
     assert [d.code for d in sq.diagnostics] == ["PDF_CAN_NOT_SUBTRACTED"]
+    with pytest.raises(ValueError, match="no run of the empty can"):
+        _reduce(_runs(), changes={"blanks.can.scale": 0.0})
+
+
+# -- powders that absorb -----------------------------------------------------------
+
+def _strong(composition, density, packing):
+    """The runs and model of a powder that scatters evenly and fills the can to ``packing``:
+    what rietx's own forward terms make of it, so it tests the tuning and not the terms."""
+    runs = _runs()
+    model = _model(UNKNOWN | {"density": density}, composition=composition)
+    held = pdf_tof.TOFRuns(runs["sample"], model, {"can": runs["can"]}, runs["vanadium"],
+                           runs["empty"], _calibration(False))
+    even = held.expected[1] / float(held.width @ held.q**2) / held._per_atom(model, packing)
+    sample = {}
+    for bank in held.banks:
+        beam = bank.beam(model)
+        kept = bank._powder(model, packing, *beam["ends"])
+        empty, can = bank.counts["the background"], bank.counts["blanks['can']"]
+        rate = (even * held.mean[0]**2 * kept["out"] + kept["more"]) * beam["flux"]
+        rate = np.where(bank.used, rate, 0) + empty + (
+            1 - kept["filled"] + kept["filled"] * kept["shading"]) * (can - empty)
+        run = runs["sample"][bank.number]
+        counts = rate[::-1] * np.diff(run.edges) * run.exposure
+        sample[bank.number] = run.model_copy(update={
+            "intensity": counts.tolist(), "sigma": np.sqrt(np.maximum(counts, 1)).tolist()})
+    return {**runs, "sample": sample}, model
+
+
+def test_a_tuning_finds_the_packing_of_a_powder_that_absorbs_so_much_that_more_scatters_less():
+    runs, model = _strong({"6Li": 1, "F": 1}, 2.6, 0.1)
+    sq = _reduce(runs, model)
+    assert _found(sq).sample.packing.value == pytest.approx(0.1, rel=1e-3)
+    # without the can's shading more is subtracted than was counted, so there is no S(Q) to compare
+    shading = sq.record.reduction.tof.sample.can_shading
+    assert shading.size > 0 and shading.effect is None
+
+
+def test_two_packings_that_do_are_refused_as_two():
+    runs, model = _strong({"B": 1, "N": 1}, 2.1, 0.1)
+    with pytest.raises(ValueError, match="2 packings between"):
+        _reduce(runs, model)
+
+
+@pytest.mark.parametrize("composition, density", [({"6Li": 1, "F": 1}, 2.6), ({"Au": 1}, 19.3)])
+def test_what_is_interpolated_for_a_strong_absorber_is_what_is_worked_out(composition, density):
+    model = _model(UNKNOWN | {"density": density}, composition=composition)
+    what = pdf_tof._specimen(model, 5.8)
+    lam = np.array([0.3, 1.7, 4.4])
+    for share in (0.1, 0.55, 0.95):
+        mu = pdf_tof._attenuation(what.powder, what.solid * what.top * share, lam)
+        assert what.inner * mu.max() < pdf_tof.MOST_ABSORBING
+        metal = pdf_tof._attenuation(what.can, what.metal, lam)
+        found = pdf_tof._at(pdf_tof._in_can(what, 90.0, 0.2, 5.8), share, lam, 0.2, 5.8)[0]
+        worked_out = layer_transmission([mu, metal], [what.inner, what.outer], 0, 90.0)
+        assert np.allclose(np.exp(found), worked_out, rtol=1e-3)
+
+
+def test_a_powder_nothing_gets_out_of_is_refused():
+    sample = UNKNOWN | {"density": 2.6, "packing": 0.6}
+    with pytest.raises(ValueError, match="next to nothing gets out of it. Absorption is worked out up to 20"):
+        _reduce(_runs(1), _model(sample, composition={"6Li": 1, "F": 1}))
 
 
 # -- refusals ----------------------------------------------------------------------
@@ -391,13 +506,16 @@ def test_a_can_whose_blank_is_not_said_is_refused():
 
 def test_a_level_no_packing_reaches_is_refused():
     runs = _runs()
-    with pytest.raises(ValueError, match="lies above 1 at high Q even with the can packed solid"):
+    with pytest.raises(ValueError, match="with the can packed solid, the powder still has"):
         _reduce(_off(runs, "sample", 3.0))
 
 
 def test_the_cans_scale_cannot_be_freed_beside_the_polynomial():
     with pytest.raises(ValueError, match="cannot be freed beside the polynomial"):
         BlankCorrection(scale=P(value=1.0, vary=True))
+    with pytest.raises(ValueError, match="no fit refines one yet") as other:
+        VanadiumCorrection(radius_mm=P(value=3.0, vary=True))
+    assert "polynomial" not in str(other.value)
 
 
 def test_a_can_of_a_metal_with_resonances_is_refused():

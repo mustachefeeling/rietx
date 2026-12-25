@@ -61,6 +61,7 @@ from ..schemas.reduction import (
     ReductionSource,
     SampleOutcome,
     TOFOutcome,
+    _Part,
 )
 from .profiles.tof import tof_alpha, tof_beta
 
@@ -175,15 +176,23 @@ def _attenuation(composition: tuple, atoms: float, lam) -> np.ndarray:
                                  for name, amount in composition) / total for one in lam])
 
 
-#: Angles a neutron can leave at, for the mean over direction of how much gets out.
+#: Angles a neutron can leave at, for the mean over direction of how much gets out.  Against
+#: 90 of them the mean is within 6e-5 up to a μ·radius of 10 and 2e-4 at 20.
 _AROUND = range(15, 180, 30)
 #: Chebyshev points in λ, and in the packing: what is interpolated is smooth in both.
 _POINTS = 12
+#: The same for a powder whose μ·radius can pass ``_STRONG``.
+_POINTS_STRONG = 28
+_STRONG = 5.0
+#: The largest μ·radius of a powder that is worked out.  Next to nothing gets out of more.
+MOST_ABSORBING = 20.0
+#: The least packing a tuning looks for, as a share of the most.
+_LEAST_TUNED = 1 / 64
 
 
-def _chebyshev(low: float, high: float) -> np.ndarray:
+def _chebyshev(low: float, high: float, points: int = _POINTS) -> np.ndarray:
     return 0.5 * (low + high) + 0.5 * (high - low) * np.cos(
-        np.pi * (np.arange(_POINTS) + 0.5) / _POINTS)
+        np.pi * (np.arange(points) + 0.5) / points)
 
 
 @lru_cache(maxsize=64)
@@ -226,12 +235,13 @@ class _Specimen(NamedTuple):
     outer: float
     filled: float       # how much of the beam's height the powder fills
     height: float       # the beam's
+    top: float = 1.0    # the packing at which its μ·radius is all that is worked out, up to 1
 
 
 @lru_cache(maxsize=64)
 def _in_can(what: _Specimen, two_theta: float, shortest: float, longest: float) -> np.ndarray:
     """``ln A_s,sc, ln G, M_sc, M_c, μr`` of a powder in its can, each as a Chebyshev series in
-    the packing up to 1 and in λ between two wavelengths.
+    the packing up to ``what.top`` and in λ between two wavelengths.
 
     G = A_c,sc/A_c,c is the share of the empty can's scattering that still arrives with the
     powder in it.  M = F·P(1 − P)⁻¹·Ā is the multiple scattering, in the units of N·σ_s
@@ -243,7 +253,10 @@ def _in_can(what: _Specimen, two_theta: float, shortest: float, longest: float) 
     factors; Blech, I. A. & Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, for the
     series, here with a matrix for its ratio.
     """
-    lam, radii = _chebyshev(shortest, longest), [what.inner, what.outer]
+    radii = [what.inner, what.outer]
+    strongest = what.inner * _attenuation(what.powder, what.solid * what.top, [longest])[0]
+    points = _POINTS if strongest <= _STRONG else _POINTS_STRONG
+    lam = _chebyshev(shortest, longest, points)
     can = _attenuation(what.can, what.metal, lam)
     scatter = _matter(what.powder)[1], _matter(what.can)[1]
 
@@ -255,7 +268,7 @@ def _in_can(what: _Specimen, two_theta: float, shortest: float, longest: float) 
     again = scatter[1] * what.metal / can * layer_collision(bare, radii, what.height, 1)[:, 1]
     own = _scatterers(what) * around(bare, 1) * again / (1 - again)
     table = []
-    for packing in (packings := _chebyshev(0.0, 1.0)):
+    for packing in _chebyshev(0.0, what.top, points):
         powder = _attenuation(what.powder, what.solid * packing, lam)
         full = [powder, can]
         ours, shaded = (layer_transmission(full, radii, layer, two_theta) for layer in (0, 1))
@@ -269,16 +282,17 @@ def _in_can(what: _Specimen, two_theta: float, shortest: float, longest: float) 
                 for p, a in zip(chance, out, strict=True)]
         table.append([np.log(ours), np.log(shaded / alone), both, own, powder * what.inner])
     chebyshev = np.polynomial.chebyshev
-    unit = _chebyshev(-1.0, 1.0)
-    rows = chebyshev.chebfit(unit, np.array(table).reshape(len(packings), -1), _POINTS - 1)
-    rows = rows.reshape(_POINTS, 5, _POINTS)
-    return np.array([chebyshev.chebfit(unit, rows[:, k].T, _POINTS - 1) for k in range(5)])
+    unit = _chebyshev(-1.0, 1.0, points)
+    rows = chebyshev.chebfit(unit, np.reshape(table, (points, -1)), points - 1)
+    rows = rows.reshape(points, 5, points)
+    return np.array([chebyshev.chebfit(unit, rows[:, k].T, points - 1) for k in range(5)])
 
 
-def _at(series: np.ndarray, packing: float, lam, shortest: float, longest: float) -> np.ndarray:
-    """What :func:`_in_can` tabulates, at one packing and any wavelengths: a row for each."""
+def _at(series: np.ndarray, share: float, lam, shortest: float, longest: float) -> np.ndarray:
+    """What :func:`_in_can` tabulates, at one packing as a share of ``what.top`` and any
+    wavelengths: a row for each."""
     chebyshev = np.polynomial.chebyshev
-    in_lam = np.array([chebyshev.chebval(2 * packing - 1, one.T) for one in series])
+    in_lam = np.array([chebyshev.chebval(2 * share - 1, one.T) for one in series])
     return chebyshev.chebval((2 * np.asarray(lam) - shortest - longest) / (longest - shortest),
                              in_lam.T)
 
@@ -337,17 +351,20 @@ def _smooth(x: np.ndarray, counts: np.ndarray, shape: np.ndarray, noise: np.ndar
     return curve / shape, keep, chi2
 
 
-def _specimen(model: ReductionModel) -> _Specimen:
-    """The powder and the can of a model that has a ``tof.sample`` with nothing missing."""
+def _specimen(model: ReductionModel, longest: float | None = None) -> _Specimen:
+    """The powder and the can of a model that has a ``tof.sample`` with nothing missing, for
+    wavelengths up to ``longest``."""
     sample, can = model.tof.sample, model.tof.sample.can
     powder, metal = (tuple(sorted(one.items())) for one in (model.composition, can.composition))
     height = model.tof.vanadium.height_mm.value / 10
-    filled = sample.fill_height_mm
+    filled, solid = sample.fill_height_mm, sample.density.value / _matter(powder)[0] * _ATOMS
+    inner, top = can.inner_radius_mm.value / 10, 1.0
+    if longest is not None:
+        top = min(1.0, MOST_ABSORBING / (inner * float(_attenuation(powder, solid, [longest])[0])))
     return _Specimen(
-        powder, metal, sample.density.value / _matter(powder)[0] * _ATOMS,
-        can.density.value / _matter(metal)[0] * _ATOMS, can.inner_radius_mm.value / 10,
+        powder, metal, solid, can.density.value / _matter(metal)[0] * _ATOMS, inner,
         can.outer_radius_mm.value / 10, height if filled is None else min(filled.value / 10, height),
-        height)
+        height, top)
 
 
 def _of_vanadium(model: ReductionModel) -> float:
@@ -444,6 +461,7 @@ class _Bank:
                     f"{self.high:.4g} Å⁻¹ whose esd is 0, less or not a number. Narrow "
                     f"tof.banks.{number}.qmin and .qmax to leave them out, or give them esds")
         span = self.high - self.low
+        self.longest = float(self.lam[self.used].max())
         self.weight = np.where(self.used, asked.weight.value * 4 * (self.q - self.low)
                                * (self.high - self.q) / span**2, 0.0)
 
@@ -499,7 +517,7 @@ class _Bank:
         blanks = {f"blanks[{name!r}]": blank.scale.value
                   for name, blank in model.blanks.items() if blank.on}
         kept, more = {}, 0.0
-        if tof.sample is not None:
+        if packing is not None:
             kept = self._powder(model, packing, *beam["ends"])
             if (can := f"blanks[{tof.sample.can.blank!r}]") in blanks and tof.sample.can_shading.on:
                 # above the powder the can stands as it does empty
@@ -513,9 +531,9 @@ class _Bank:
             scale**2 * self.var[name] for name, scale in blanks.items())
         y, var = net / flux, var / flux**2
         weight = self.weight * flux * self.per_q / beam["noise"]
-        if tof.sample is not None and tof.sample.multiple_scattering.on:
+        if packing is not None and tof.sample.multiple_scattering.on:
             y = y - more
-        if tof.sample is not None and tof.sample.absorption.on:
+        if packing is not None and tof.sample.absorption.on:
             y, var = y / kept["out"], var / kept["out"]**2
             weight = weight * kept["out"]
         return beam | {"y": np.where(used, y, 0.0), "var": np.where(used, var, 0.0),
@@ -523,19 +541,18 @@ class _Bank:
 
     def _powder(self, model: ReductionModel, packing: float, *ends) -> dict:
         """What the powder and its can do in this bank, on its bins; 1 and 0 where it is not used."""
-        sample, what = model.tof.sample, _specimen(model)
-        series = _in_can(what, self.source.two_theta_bank_deg, *ends)
+        sample, what = model.tof.sample, _specimen(model, self.longest)
+        series, share = _in_can(what, self.source.two_theta_bank_deg, *ends), packing / what.top
         out, shading = np.ones(len(self.q)), np.ones(len(self.q))
         more, filled = np.zeros(len(self.q)), what.filled / what.height
-        log_out, log_shading, both, own, _ = _at(series, packing, self.lam[self.used], *ends)
+        log_out, log_shading, both, own, _ = _at(series, share, self.lam[self.used], *ends)
         out[self.used], shading[self.used] = np.exp(log_out), np.exp(log_shading)
         # in φ's units, which are the vanadium's N·σ_s
-        blank = model.blanks.get(sample.can.blank)
         strength = sample.multiple_scattering.strength.value * filled / _of_vanadium(model)
-        if blank is not None and blank.on:      # its own went with it
+        if _can_goes(model):        # its own went with it
             both = both - own * (np.exp(log_shading) if sample.can_shading.on else 1.0)
         more[self.used] = strength * both
-        log_out, log_shading, both, _, mu_r = _at(series, packing, np.array(ends), *ends)
+        log_out, log_shading, both, _, mu_r = _at(series, share, np.array(ends), *ends)
         said = {"sample_mu_r": mu_r, "sample_transmission": np.exp(log_out),
                 "can_shading": np.exp(log_shading),
                 "sample_multiple_ratio": both / (_scatterers(what, packing) * np.exp(log_out))}
@@ -606,7 +623,7 @@ def _missing_sample(model: ReductionModel) -> list[str]:
         if rod is not None and rod.height_mm.origin == "default":
             wants.append("tof.vanadium.height_mm, the beam's height in mm: how much powder the beam "
                          "meets beside the vanadium depends on it")
-    elif sample.packing is None and (lack := _nothing_to_tune_with(model)):
+    elif sample.packing is None and _by_amount(model) and (lack := _nothing_to_tune_with(model)):
         wants.append(f"tof.sample.packing, because {lack} and tuning it to the level at high Q "
                      "would count what that left behind as powder")
     return wants
@@ -617,14 +634,33 @@ def _nothing_to_tune_with(model: ReductionModel) -> str:
     can = model.tof.sample.can
     if can is not None and not _can_goes(model):
         return "no run of the empty can is subtracted"
-    if model.tof.background is not None and not model.tof.background.on:
+    if (empty := model.tof.background) is not None and not (empty.on and empty.scale.value):
         return "the empty instrument is not subtracted"
     return ""
 
 
 def _can_goes(model: ReductionModel) -> bool:
     blank = model.blanks.get(model.tof.sample.can.blank)
-    return blank is not None and blank.on
+    return blank is not None and blank.on and blank.scale.value > 0
+
+
+def _by_amount(model: ReductionModel) -> bool:
+    """Whether S(Q) stands over what the amount of powder scatters, and not over a fitted level:
+    where that was weighed, or a part of ``tof.sample`` is on."""
+    sample = model.tof.sample
+    return sample is not None and (sample.amount == "weighed" or any(
+        part.on for part in (sample.absorption, sample.can_shading, sample.multiple_scattering)))
+
+
+def _adjusted(part, at: str) -> list[str]:
+    """The numbers of a part that were adjusted to a result, by their names."""
+    out = []
+    for name, value in part:
+        if isinstance(value, ReductionNumber):
+            out += [f"{at}.{name} is {value.origin}"] if value.origin in ("tuned", "refined") else []
+        elif isinstance(value, _Part):
+            out += _adjusted(value, f"{at}.{name}")
+    return out
 
 
 def _not_absolute(model: ReductionModel) -> list[str]:
@@ -632,14 +668,25 @@ def _not_absolute(model: ReductionModel) -> list[str]:
     tof, sample, rod = model.tof, model.tof.sample, model.tof.vanadium
     out = [] if sample.amount == "weighed" else ["the amount of powder is not known"]
     out += [] if _can_goes(model) else ["no run of the empty can is subtracted"]
+    out += [f"blanks.{name} is off" for name, blank in model.blanks.items()
+            if not blank.on and name != sample.can.blank]
+    # the runs are over their exposures, so a scale that is not 1 says that one of those is wrong
+    scales = {f"blanks.{name}": blank for name, blank in model.blanks.items()}
+    out += [f"{name}.scale is {part.scale.value:g}, not 1" for name, part in {
+        **scales, "tof.background": tof.background}.items() if part.on and part.scale.value != 1]
     parts = {"tof.background": tof.background, "tof.sample.absorption": sample.absorption,
              "tof.sample.can_shading": sample.can_shading,
              "tof.sample.multiple_scattering": sample.multiple_scattering,
              "tof.vanadium.absorption": rod.absorption,
              "tof.vanadium.multiple_scattering": rod.multiple_scattering}
     out += [f"{name} is off" for name, part in parts.items() if not part.on]
-    return out + [f"{name}.strength is {part.strength.value:g}, not 1" for name, part in parts.items()
-                  if part.on and getattr(part, "strength", None) and part.strength.value != 1]
+    out += [f"{name}.strength is {part.strength.value:g}, not 1" for name, part in parts.items()
+            if part.on and getattr(part, "strength", None) and part.strength.value != 1]
+    if sample.amount != "weighed":
+        return out
+    return out + [one for name, part in {**scales, "tof.background": tof.background,
+                                         "tof.vanadium": rod, "tof.sample": sample}.items()
+                  for one in _adjusted(part, name)]
 
 
 def _not_corrected(model: ReductionModel) -> list[str]:
@@ -740,22 +787,39 @@ class TOFRuns:
             found = self._per_atom(model, packing) * float((self.width * self.q**2)[has] @ y)
             return found / self.expected[1] - 1
 
-        tried = 2.0**np.arange(-6, 1)
+        top = self._top(model)
+        tried = top * 2.0**np.arange(round(math.log2(_LEAST_TUNED)), 1)
         found = np.array([over(packing) for packing in tried])
-        if found[-1] > 0:
-            raise ValueError(
-                "tof.sample.packing: S(Q) lies above 1 at high Q even with the can packed solid, "
-                f"by {found[-1]:.2g}. The radii, the density, the fill height, the vanadium or an "
-                "exposure is wrong, or a blank's scale is too small")
         turns = np.flatnonzero((found[:-1] > 0) != (found[1:] > 0))
         if len(turns) != 1:
-            raise ValueError(
-                "tof.sample.packing cannot be tuned: " + (
-                    f"S(Q) lies about 1 at high Q for {len(turns)} packings, because this powder "
-                    "absorbs so much that more of it scatters less" if len(turns) else
-                    f"even a packing of {tried[0]:.2g} is too much for these counts. The scale of a "
-                    "blank is too large, or the exposures are wrong") + ". Give the packing")
+            if len(turns):
+                why = (f"{len(turns)} packings between {tried[0]:.2g} and {top:.2g} give the integral "
+                       "its density calls for, because this powder absorbs so much that more of it "
+                       "scatters less. Give the packing")
+            elif found[-1] > 0:
+                why = (f"with the can packed {'solid' if top == 1 else f'to {top:.2g}'}, the powder "
+                       f"still has {1 + found[-1]:.3g} times the scattering its density allows. The "
+                       "radii, the density, the fill height, the vanadium or an exposure is wrong, or "
+                       "a blank's scale is too small")
+            else:
+                why = (f"even a packing of {tried[0]:.2g} is too much for these counts. The scale of a "
+                       "blank is too large, or the exposures are wrong. If neither is, give the "
+                       "packing")
+            raise ValueError(f"tof.sample.packing cannot be tuned: {why}")
         return float(brentq(over, tried[turns[0]], tried[turns[0] + 1], rtol=1e-10, xtol=1e-12))
+
+    def _top(self, model: ReductionModel) -> float:
+        """The largest packing at which the powder's μ·radius is one that is worked out."""
+        return min(_specimen(model, bank.longest).top for bank in self.banks)
+
+    def _refuse_black(self, model: ReductionModel, packing: float) -> None:
+        if packing > (top := self._top(model)):
+            longest = max(bank.longest for bank in self.banks)
+            raise ValueError(
+                f"tof.sample: at a packing of {packing:.3g} the powder's μ·radius is "
+                f"{MOST_ABSORBING * packing / top:.3g} at {longest:.3g} Å, and next to nothing gets out "
+                f"of it. Absorption is worked out up to {MOST_ABSORBING:g}. Leave the long wavelengths "
+                "out with a larger tof.banks[n].qmin, or measure less powder in a thinner can")
 
     def _merged(self, model: ReductionModel, beams: dict, packing: float | None) -> dict:
         """y on ``self.q``, over ⟨b⟩²."""
@@ -795,15 +859,19 @@ class TOFRuns:
         its points a bank counts at, which ``has`` says.  ``packing`` holds a powder's there.
 
         ``own_level``: S(Q) is y over what the packing says scatters, and not over the level
-        fitted to y.  Left out, it is so where the amount is weighed or a part of ``tof.sample``
-        is on.  The fitted level is <y>/<y²>, which the Bragg peaks of a crystal pull down.
-        A polynomial takes that up, and without one S(Q) would end below 1."""
+        fitted to y.  Left out, :func:`_by_amount` says.  The fitted level is
+        <y>/<y²>, which the Bragg peaks of a crystal pull down.  A polynomial takes that up, and
+        without one S(Q) would end below 1."""
         from .pdf_reduction import level_and_polynomial
         beams, sample = {bank.number: bank.beam(model) for bank in self.banks}, model.tof.sample
-        if sample is not None and packing is None:
+        if own_level is None:
+            own_level = _by_amount(model)
+        if own_level and packing is None:
             packing = sample._solid_share()
             if packing is None:
                 packing = self._tuned(model, beams)
+        if packing is not None:
+            self._refuse_black(model, packing)
         out = self._merged(model, beams, packing)
         has = out["has"]
         if everywhere and not has.all():
@@ -812,10 +880,6 @@ class TOFRuns:
                              f"{len(self.q)} points: {self._reach()}. Narrow qmin and qmax, or "
                              "widen a bank")
         level, ratio = None, self.ratio
-        if own_level is None:
-            own_level = sample is not None and (sample.amount == "weighed" or any(
-                part.on for part in (sample.absorption, sample.can_shading,
-                                     sample.multiple_scattering)))
         if own_level:
             level, ratio = self._per_atom(model, packing), self.expected[0]
         return out | level_and_polynomial(
@@ -834,9 +898,10 @@ class TOFRuns:
         found = [] if made["can_goes"] else [Diagnostic(
             level="warning", code="PDF_CAN_NOT_SUBTRACTED", where=["tof.sample.can.blank"],
             message="No run of the empty can is subtracted, so what the can scatters is still in "
-                    "this S(Q). Only its absorption and multiple scattering are worked out. The "
-                    "polynomial takes off the part that varies slowly with Q and leaves the can's "
-                    "Bragg peaks.")]
+                    "this S(Q), its Bragg peaks with it. A polynomial takes off only what varies "
+                    "slowly with Q.",
+            suggestion="Give the run of the empty can in blanks, name it in tof.sample.can.blank, "
+                       "and reduce again")]
         return (made["level"] * np.sqrt(made["variance"]) / made["norm"]).tolist(), found
 
     def sizes(self, model: ReductionModel, made: dict) -> ReductionModel:
@@ -844,15 +909,21 @@ class TOFRuns:
         from .pdf_reduction import _rms
 
         sample = model.tof.sample
-        tuned = sample is not None and sample._solid_share() is None
+        tuned = made["packing"] is not None and sample._solid_share() is None
 
         def compared(part, runs, changed, everywhere=True):
             """``part`` with what it did, given these runs and this model without it."""
-            held = again = runs.reduce(changed, everywhere, made["packing"], made["own_level"])
-            if tuned and changed.polynomial.on == model.polynomial.on:
-                try:        # a tuned packing would have come out otherwise
-                    again = None if _nothing_to_tune_with(changed) else runs.reduce(
-                        changed, everywhere, own_level=made["own_level"])
+            try:
+                held = again = runs.reduce(changed, everywhere, made["packing"], made["own_level"])
+            except ValueError:      # nothing is left of the counts
+                held, again = runs._merged(changed, {bank.number: bank.beam(changed) for bank in
+                                                     runs.banks}, made["packing"]), None
+            if ((tuned or _by_amount(changed) != made["own_level"])
+                    and changed.polynomial.on == model.polynomial.on):
+                tunes = tuned and _by_amount(changed)
+                try:        # a tuned packing would have come out otherwise, and so would the level
+                    again = None if tunes and _nothing_to_tune_with(changed) else runs.reduce(
+                        changed, everywhere)
                 except ValueError:      # or no packing would have done
                     again = None
             has = held["has"]
@@ -960,17 +1031,24 @@ class TOFRuns:
             return None
         origin = "computed" if sample.amount == "weighed" else (
             "tuned" if sample.packing is None else sample.packing.origin)
-        scale = self._per_atom(model, made["packing"])
+        packing = made["packing"]
+        whole = None if packing is None or origin == "tuned" else float(
+            self._per_atom(model, packing) * ((self.width * self.q**2) @ made["y"]) / self.expected[1])
         assumed = [] if sample.beam_width_mm is not None else [
             "the beam is wider than the can and the vanadium rod: tof.sample.beam_width_mm was not "
             "given"]
         if sample.fill_height_mm is None:
             assumed.append(f"the powder fills the beam's {model.tof.vanadium.height_mm.value:g} mm: "
                            "tof.sample.fill_height_mm was not given")
+        elif sample.fill_height_mm.value > model.tof.vanadium.height_mm.value:
+            assumed.append(f"the powder fills the beam's {model.tof.vanadium.height_mm.value:g} mm, "
+                           f"and the rest of its {sample.fill_height_mm.value:g} mm is outside it")
+        if model.tof.vanadium.height_mm.origin == "default":
+            assumed.append(f"the beam is {model.tof.vanadium.height_mm.value:g} mm high: "
+                           "tof.vanadium.height_mm was not given")
         return SampleOutcome(
-            packing=ReductionNumber(value=made["packing"], origin=origin),
-            normalisation=None if origin == "tuned" and sample.packing is None else float(
-                scale * ((self.width * self.q**2) @ made["y"]) / self.expected[1]),
+            packing=None if packing is None else ReductionNumber(value=packing, origin=origin),
+            normalisation=whole,
             not_absolute=_not_absolute(model), assumed=assumed)
 
     def _overlaps(self, model: ReductionModel, made: dict) -> list[BankOverlap]:

@@ -263,13 +263,15 @@ With $f$ the share of the beam's height that the powder fills and $N_v\sigma_v$ 
 ```{math}
 :label: pdf-tof-powder
 
-y_s = \frac{1}{A_{s,sc}} \left[\, y - \frac{m f}{N_v \sigma_v}\,(M_{sc} - G\,M_c) \right] ,
+y_s = \frac{1}{A_{s,sc}} \left[\, y - \frac{m_s f}{N_v \sigma_v}\,(M_{sc} - G\,M_c) \right] ,
 \qquad c_\mathrm{can} \to c_\mathrm{can}\,(1 - f + f G) .
 ```
 
 {source}`rietx.model.pdf_tof.TOFRuns`
 
 The second relation is the can's factor in equation {eq}`pdf-tof-normalisation`: above the powder, the can stands as it did empty.
+$m_s$ is `SampleMultiple.strength`.
+Without a run of the empty can $M_c$ is not taken off, since nothing has removed it.
 $y_s$ over the number of atoms is the scattering per atom, $I(Q)$, taken over $\langle b\rangle^2$.
 Its integral is fixed by the density $\rho_0$ of the crystal, since no two atoms are at the same place (doi:10.1107/S0365110X56002655, doi:10.1107/S0365110X57001085):
 

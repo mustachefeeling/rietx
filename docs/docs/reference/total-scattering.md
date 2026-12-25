@@ -132,7 +132,7 @@ A hole at `qmin` or `qmax` is always refused: move the limit to where the counts
 
 | Outcome | Is |
 |---|---|
-| `ReductionOutcome.level` | k, the factor on the counts: fitted, or with `TOFReduction.sample` what the amount of powder gives |
+| `ReductionOutcome.level` | k, the factor on the counts: fitted, or what the amount of powder gives, where that was weighed or a part of `TOFReduction.sample` is on |
 | `ReductionOutcome.terms`, `ReductionOutcome.coefficients` | how many terms the polynomial has, and their coefficients in S(Q) on Legendre polynomials over `qmin` to `qmax` |
 | `ReductionOutcome.n_points`, `ReductionOutcome.n_excluded` | the points used, and those between the limits that were left out |
 | `ReductionOutcome.bridged` | the holes joined by a straight line, in Å⁻¹: single missing points, and with `gaps="bridge"` longer ones |
@@ -224,22 +224,34 @@ print(found.packing, found.normalisation, found.not_absolute)
 
 | `SampleCorrection.amount` | Needs | Gives |
 |---|---|---|
-| `"weighed"` | `mass_g`, `density`, `fill_height_mm` | an absolute scale, where nothing in `SampleOutcome.not_absolute` is against it |
-| `"unknown"` | `density` | an arbitrary scale. The packing is what you state, or it is tuned until S(Q) lies about 1 at high Q |
+| `"weighed"` | `mass_g`, `density`, `fill_height_mm`, and `VanadiumCorrection.height_mm`, the height of the beam | an absolute scale, where nothing in `SampleOutcome.not_absolute` is against it |
+| `"unknown"` | `density` | an arbitrary scale. The packing is what you state, or it is tuned until the integral of $Q^2 I(Q)$ in {eq}`pdf-tof-integral` is the one the density calls for, which brings S(Q) to 1 at high Q |
 
 A tuned packing takes up any error in the radii, the density, the fill height or the amount of vanadium, so it is no measurement of the powder.
 
-With a weighed powder, `SampleOutcome.normalisation` is the integral of S(Q) over the one the density calls for.
+With a weighed powder, `SampleOutcome.normalisation` is the integral of $Q^2 I(Q)$ over the one the density calls for.
 It is 1 where every input and correction is right.
-In a made pattern of palladium powder, a mass 20 % too high gave 0.84, and leaving out the multiple scattering gave 1.10.
-Leaving out the absorption gave 0.83, and also lowered B by 4 %.
-The other two moved neither the cell nor B, so a good fit does not show that they are right.
+In a made pattern of palladium powder with a B of 0.50 Å², each error gave:
+
+| Error | `SampleOutcome.normalisation` | B in Å² |
+|---|---|---|
+| none | 1.00 | 0.50 |
+| `SampleAbsorption` off | 0.83 | 0.48 |
+| `CanShading` off | 0.97 | 0.50 |
+| `SampleMultiple` off | 1.10 | 0.50 |
+| a mass 20 % too high | 0.84 | 0.51 |
+
+The cell was the same in all of them, so a good fit does not show that the corrections are right.
 
 Refused: a packing above 1, a can wider than the beam you state, and a model with no can radii, can composition or density.
+So is a powder whose μ times radius passes 20 at the longest wavelength used, since next to nothing gets out of it.
 Without a run of the empty can, `PDF_CAN_NOT_SUBTRACTED` says that the can is still in S(Q), and the packing has to be stated.
 
+`SampleOutcome.not_absolute` also names each blank that is off, a blank or background scale other than 1, and each input with the origin `"tuned"` or `"refined"`.
+
 `transform_sq` adds nothing below the first point of the S(Q).
-A crystal's S(Q) is near 0 there and not near 1, so G(r) comes out too high by $(2/\pi)\int_0^{Q_\mathrm{min}} Q \sin(Qr)\,dQ$.
+A crystal scatters next to nothing coherently there, so G(r) comes out too high by $(\langle b^2\rangle/\langle b\rangle^2)\,(2/\pi)\int_0^{Q_\mathrm{min}} Q \sin(Qr)\,dQ$.
+The first factor is 1 for one element.
 Take that off before you read a coordination number: from 1 Å⁻¹ up, it added 0.66 to palladium's 12.
 
 #### What is left in
@@ -262,7 +274,7 @@ What multiplies it, such as absorption, goes into the displacement parameters of
 | `SampleCorrection.amount` | `"weighed"` or `"unknown"`, as above |
 | `SampleCorrection.can` | the `SampleCan` |
 | `SampleCorrection.mass_g`, `SampleCorrection.density` | the powder's mass in g, and the density of its crystal in g/cm³, not of the powder |
-| `SampleCorrection.fill_height_mm` | how much of the beam's height the powder fills, in mm; all of it where left out |
+| `SampleCorrection.fill_height_mm` | the height of the whole column of powder, in mm, from the bottom edge of the beam up; the beam's where left out |
 | `SampleCorrection.packing` | the share of the can's inside that is solid; tuned where left out |
 | `SampleCorrection.beam_width_mm` | the beam's width in mm. It is only checked against the can and the rod |
 | `SampleCorrection.absorption`, `SampleCorrection.can_shading`, `SampleCorrection.multiple_scattering` | the three parts, all on unless you say |
@@ -288,7 +300,7 @@ Each correction has the three fields of the blanks' and the polynomial's.
 |---|---|
 | `BackgroundCorrection.on`, `PulseCorrection.on`, `VanadiumAbsorption.on`, `VanadiumMultiple.on`, `SampleAbsorption.on`, `CanShading.on`, `SampleMultiple.on` | whether it is applied |
 | `BackgroundCorrection.size`, `PulseCorrection.size`, `VanadiumAbsorption.size`, `VanadiumMultiple.size`, `SampleAbsorption.size`, `CanShading.size`, `SampleMultiple.size` | the root mean square over Q of its term in S(Q), with the rest held, a tuned packing included |
-| `BackgroundCorrection.effect`, `PulseCorrection.effect`, `VanadiumAbsorption.effect`, `VanadiumMultiple.effect`, `SampleAbsorption.effect`, `CanShading.effect`, `SampleMultiple.effect` | the root-mean-square change of S(Q) without it, with the rest worked out again. `None` where no packing can then be tuned |
+| `BackgroundCorrection.effect`, `PulseCorrection.effect`, `VanadiumAbsorption.effect`, `VanadiumMultiple.effect`, `SampleAbsorption.effect`, `CanShading.effect`, `SampleMultiple.effect` | the root-mean-square change of S(Q) without it, with the rest worked out again. `None` where no packing can then be tuned, or nothing is left of the counts |
 
 | Outcome | Is |
 |---|---|
@@ -303,10 +315,10 @@ Each correction has the three fields of the blanks' and the polynomial's.
 | `BankOutcome.difc_ratio` | the calibration's DIFC over the one the flight paths and the angle give; far from 1, the calibration is another bank's |
 | `BankOutcome.pulse_known`, `BankOutcome.pulse_shift` | whether the calibration has a rise and a decay, and the largest shift taken off, in µs |
 | `BankOutcome.sample_mu_r`, `BankOutcome.sample_transmission` | the powder's μ·radius, and the share of its scattering that gets out, at the same two wavelengths |
-| `BankOutcome.can_shading`, `BankOutcome.sample_multiple_ratio` | the share of the empty can's scattering that still arrives, and the powder's multiple over single scattering |
+| `BankOutcome.can_shading`, `BankOutcome.sample_multiple_ratio` | the share of the empty can's scattering that still arrives, and the multiple scattering of powder and can over the single of the powder |
 | `TOFOutcome.sample` | a `SampleOutcome` |
-| `SampleOutcome.packing` | the share of the can's inside that is solid, and as its `origin` whether it was stated, computed from the mass or tuned |
-| `SampleOutcome.normalisation` | the integral of S(Q) over the one the density calls for; `None` where the packing was tuned, since tuning makes it 1 |
+| `SampleOutcome.packing` | the share of the can's inside that is solid, and as its `origin` whether it was stated, computed from the mass or tuned. `None` where the amount is unknown and every part is off |
+| `SampleOutcome.normalisation` | the integral of $Q^2 I(Q)$ over the one the density calls for. `None` where the packing was tuned, since tuning makes it 1 |
 | `SampleOutcome.not_absolute`, `SampleOutcome.assumed` | what keeps the scale from being absolute, and what was taken for granted because you did not say |
 | `BankOverlap.first`, `BankOverlap.second`, `BankOverlap.qmin`, `BankOverlap.qmax` | the two banks and the range they share |
 | `BankOverlap.ratio`, `BankOverlap.chi2` | the ratio of their levels, 1 where they agree, and the reduced χ² of what is left. Bragg peaks raise the second, since the banks differ in resolution |
@@ -518,7 +530,7 @@ No Poisson value stands in for a missing esd, because G(r) is signed and is not 
 | `ReductionRecord.header_rho0` | the header's number density, often a program default |
 | `ReductionRecord.corrections` | PDFgetX2's correction switches |
 | `ReductionRecord.reduction` | the `ReductionModel` of an S(Q) that `reduce_total_scattering` made, with every number and its origin |
-| `ReductionRecord.scale_is` | `"arbitrary"` where the route cannot give S(Q) its true scale |
+| `ReductionRecord.scale_is` | `"arbitrary"` where the route cannot give S(Q) its true scale; `"absolute"` where it can |
 | `ReductionRecord.sigma_source` | where the esds came from: `"file"`, `"propagated"` from the counts or through the transform, or `None` |
 | `ReductionRecord.qmin`, `ReductionRecord.qmax` | the limits G(r) was transformed between |
 | `ReductionRecord.rule`, `ReductionRecord.window`, `ReductionRecord.n_q`, `ReductionRecord.dq`, `ReductionRecord.q_even` | the rest of a transform rietx made: the rule, the window (`"none"` where none was applied), the number and mean spacing of the points, and whether their steps were even |

@@ -62,7 +62,7 @@ this; everything in `rx.` is `import rietx as rx`.*
 - `rx.SampleCan` — The can the powder is in: a tube upright in the beam.
   Fields: `blank: str | None`, `inner_radius_mm: ReductionNumber | None = None`, `outer_radius_mm: ReductionNumber | None = None`, `composition: dict[str, float] | None = None`, `density: ReductionNumber = ReductionNumber(…)`
 - `rx.SampleOutcome` — What the reduction worked out about the powder, or took for granted.
-  Fields: `packing: ReductionNumber`, `normalisation: float | None = None`, `not_absolute: list[str] = []`, `assumed: list[str] = []`
+  Fields: `packing: ReductionNumber | None = None`, `normalisation: float | None = None`, `not_absolute: list[str] = []`, `assumed: list[str] = []`
 
 ## G(r) from S(Q)
 

@@ -2779,7 +2779,7 @@ ROWS: tuple[Row, ...] = (
         scope=("all",)),
     Row("PDF_CAN_NOT_SUBTRACTED", "code", tier=1, ambiguity=1,
         evidence=("no threshold: tof.sample describes a can and no run of it empty is subtracted, "
-                  "because can.blank is None or that blank is off. The can's Bragg peaks are then in "
+                  "because can.blank is None, or that blank is off or has a scale of 0. The can's Bragg peaks are then in "
                   "the S(Q), which no calculation of its absorption takes out. The caller has said so, "
                   "so it is a warning and not a refusal, and the scale is recorded as arbitrary. "
                   "tests/test_pdf_tof_sample.py::test_no_run_of_the_empty_can_is_warned_of"),
@@ -7208,7 +7208,26 @@ ROWS: tuple[Row, ...] = (
                   "Against 28 points, palladium and silicon powder in cans of 2.9 and 4.5 mm radius, 0.2 to "
                   "4 A, packed 0.03 to 0.97, agree to 1e-9 relative; 8 points give 2e-5. fails: boron "
                   "carbide of natural boron, which lets out 0.1 % of its scattering at 4 A, is 5 % off "
-                  "in absorption and 8 % in multiple scattering")),
+                  "in absorption and 8 % in multiple scattering. So a powder past _STRONG takes "
+                  "_POINTS_STRONG")),
+    Row("rietx.model.pdf_tof._POINTS_STRONG", "constant", tier=1, value=28,
+        evidence=("numerical floor: _POINTS for a powder whose mu*radius, packed solid at the longest "
+                  "wavelength, passes _STRONG. "
+                  "Against 48 points, 0.2 to 5.8 A in a can of 4.5 mm radius, cobalt, lithium fluoride of "
+                  "natural lithium, gold, and iridium, boron nitride and 6LiF up to MOST_ABSORBING agree to "
+                  "3e-5 relative or better")),
+    Row("rietx.model.pdf_tof._STRONG", "constant", tier=1, value=5.0,
+        evidence=("numerical floor: the mu*radius up to which _POINTS do. Between 0.2 and 5.8 A in a can "
+                  "of 4.5 mm radius they give lithium carbonate (3.7) to 4e-5 relative, cobalt (5.2) to "
+                  "3e-4 and gold (8.7) to 3e-3")),
+    Row("rietx.model.pdf_tof.MOST_ABSORBING", "constant", tier=1, value=20.0,
+        evidence=("numerical floor: past it the powder is refused by name. The 32 by 96 points of "
+                  "layer_transmission are good to 5e-4 up to a mu*radius of 12, 1.6e-3 to 20, 8e-3 to 40 "
+                  "and 12 % beyond. The refusal says how to stay under it")),
+    Row("rietx.model.pdf_tof._LEAST_TUNED", "constant", tier=1, value=1 / 64,
+        evidence=("numerical floor: the least packing a tuning brackets, as a share of the most, in steps "
+                  "of a factor of 2. No powder pours that thin (0.3 to 0.7 is usual), and a tuning that "
+                  "would end under it is refused by name")),
     Row("rietx.model.pdf_tof.POINTS_PER_BIN", "constant", tier=3, value=2,
         evidence=("points of the merged S(Q) to the narrowest bin at qmax, where the caller gives no "
                   "tof.q_step. On made counts of one crystal (tests/tof_counts.py), refined, 4 to a "
@@ -10145,10 +10164,15 @@ ROWS: tuple[Row, ...] = (
         evidence=("g/cm^3: two atoms of V in a cube of 3.024 to 3.03 A make 6.12 to 6.08. Recorded "
                   "with origin 'default'. On made counts 0.1 more or less moved the refined cell by "
                   "0.2 ppm and B by 0.13 %. For vanadium alone: an alloy without its own density "
-                  "is refused")),
+                  "is refused. Also the default of SampleCan.density, where it sets what the can absorbs and "
+                  "scatters again; a can of another metal is refused without its own")),
     Row("rietx.schemas.reduction.VANADIUM_HEIGHT_MM", "constant", tier=3, value=40.0,
-        evidence=("the height of rod in the beam, for multiple scattering alone; recorded with "
-                  "origin 'default'. On made counts of a rod 6 mm across, 20 and 80 moved the "
+        evidence=("the height of rod in the beam; recorded with "
+                  "origin 'default'. With tof.sample it is the beam's height for the powder too: the "
+                  "height taken as filled where none is given, and what the amount of powder is counted "
+                  "against. SampleOutcome.assumed then says so, and a weighed powder is refused without "
+                  "a height of its own. Its effect there is untested. For the rod alone it sets the "
+                  "multiple scattering. On made counts of a rod 6 mm across, 20 and 80 moved the "
                   "refined cell by 0.1 ppm and B by 0.06 %; fails: not found on that rod. A rod about "
                   "as short as it is wide was not tried. One made family; untested beyond it"),
         grounds=("beam heights differ between instruments and no file states one. Whoever knows the "
@@ -12275,6 +12299,8 @@ ROWS: tuple[Row, ...] = (
     Row("PAWLEY_OFF_DATA_RIDGED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence="arithmetic: the one input that measures them, a wider fitted range"),
     Row("PAWLEY_OVERLAP_UNRESOLVED.suggestion", "suggestion", value=1),
+    Row("PDF_CAN_NOT_SUBTRACTED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+        evidence="arithmetic: names the one input that is missing, and takes no action"),
     Row("PDF_NO_ESDS.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence="arithmetic: one way out for each of the three things that can be missing"),
     Row("PDF_PAIRS_UNSETTLED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
