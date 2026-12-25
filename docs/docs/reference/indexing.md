@@ -200,13 +200,15 @@ Under every rule, what a cell leaves is reported: `CellCandidate.n_search_uninde
 
 A prior steers the search and never gates it.
 Each crystal system a prior names moves to the front of the queue, and a prior cell's metric seeds the `svd` engine's starting basin.
-The cell is then checked against the peak list the engines' own way, and if it indexes the driven lines it joins the answer as finder `"prior"`: added to `CellCandidate.found_by` when an engine also found the lattice, and otherwise appended after the ranked list, never ranked among the engines' candidates.
-`"prior"` is not an engine: it never appears in `IndexingResult.engines_run`, and the confidence gate counts only engines.
+The cell is then checked the engines' own way, and if it indexes the driven lines it joins the answer as finder `"prior"`: added to `CellCandidate.found_by` when an engine found the lattice too, and otherwise appended after the ranked list.
+`"prior"` is not an engine: `IndexingResult.engines_run` never holds it, and the confidence gate does not count it.
+A prior cell has no centring letter, so each letter of a lattice the search looks for is tried on its axes, A, B and monoclinic I too.
+The letter that indexes the most lines is kept, and on a tie the one that allows the fewest reflections.
 
 No system is dropped and no range changes, so a wrong prior costs time rather than truth.
-A prior cell outside the declared axis range is reported as unusable rather than widening the box, and the check refutes a cell it would have to move more than 10 % in volume to fit.
+A prior cell outside the declared axis range is reported as unusable, and the check refutes a cell it must move more than 10 % in volume to fit.
 [`INDEX_PRIOR_USED`](diagnostics-indexing.md#index_prior_used) records what was supplied and what it changed.
-Two settings of one lattice, such as an acute and an obtuse monoclinic angle, come back as one candidate, because the merge compares reduced cells.
+Two settings of one lattice, such as an acute and an obtuse monoclinic angle, come back as one candidate.
 
 ### A volume window from the formula
 
@@ -316,20 +318,21 @@ Printing a result gives the run line, one block per candidate with its grade and
 `CellCandidate.to_cell` returns `cell` as a `Cell` with every parameter fixed, and the esds stay on `cell_esd`, since a `Parameter` carries none.
 `CellCandidate.fom_value` reads one panel member by name and returns `None` rather than raising, because which members exist depends on what the list could support.
 
-A candidate is reported in its conventional setting, whatever setting the engine reached.
+A candidate is reported in its conventional setting.
 A monoclinic lattice has one to choose: b is the unique axis, a and c are the shortest translations normal to it that keep the centring, and β is obtuse.
-An engine may arrive at β = 81.78° for a lattice whose conventional β is 98.22°, or at any of a C cell's settings, and `af`, `cell` and `cell_esd` are re-set through one exact map.
+An engine may arrive at β = 81.78° where the conventional β is 98.22°, and `af`, `cell` and `cell_esd` are re-set through one exact map.
 The engine's own cell stays in `engine_cell`, and `change_of_basis` is M with (reported axes) = M · (engine axes), the identity where nothing moved.
 `centring` and `lattice_group` go with `cell`, not with `engine_cell`.
 Two cells are one lattice when `rietx.indexing.same_lattice` says so on their `af`, never when the six numbers match.
+It reads only the metric, so C cells that centre different faces pass it.
 
-`CellCandidate.lattice_group` is the absence-free group, never a plausible space group, and the distinction is load-bearing.
-A group carrying reflection conditions would hide exactly the reflections whose absence is not yet established, and hiding them is how an oversized cell passes.
+`CellCandidate.lattice_group` is the absence-free group, never a plausible space group.
+A group with reflection conditions would hide the reflections whose absence is not yet established, which is how an oversized cell passes.
 
 ### The figure-of-merit panel
 
 The panel ranks candidates and does not score them.
-A margin is comparable within one member and not across them, so the members vote by a Borda count instead of being summed, and each carries what it is blind to.
+A margin is comparable within one member and not across them, so the members vote by a Borda count, and each carries what it is blind to.
 
 | Field | Holds |
 |---|---|
@@ -476,7 +479,7 @@ The candidate is the hypothesis under test, and letting it walk would validate a
 It frees the background, then exactly one peak-position parameter chosen from the candidate's own shift template (the zero shift by default, and always on a geometry other than Bragg-Brentano), then `W`, then `U`, `V`, `X` and `Y` together.
 When the declared instrument's widths disagree with the picked lines', `W` starts from the lines' median FWHM.
 `freeze_profile=True` drops the two width stages and keeps the profile at the peak list's measured width, shared by every candidate, so a wrong cell cannot broaden a neighbour to cover a line it does not explain.
-The fit is single-phase, since a candidate is one lattice.
+The fit is single-phase, as a candidate is one lattice.
 The fit is Pawley unless `mode="lebail"` asks for Le Bail.
 One Le Bail pass re-extracts the intensities only between solves, and on the true cells of nine real patterns it left a width on its lower bound for corundum and zircon and up to four times as many observed lines unmatched.
 A Pawley fit refines the intensities in the same solve.

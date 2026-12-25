@@ -101,8 +101,8 @@ template. On real data with no measured shift, `high` is *unreachable* by design
   since the raw line excludes the truth on an incomplete list).
 - **A prior steers, never gates** (`priors.py`): its system jumps the queue,
   its metric seeds svd's basin (outside the N_c/N_o gate; the box still
-  binds), and the stated cell is checked the engines' own way, entering as
-  finder `"prior"` — merged when an engine found the lattice, else appended
+  binds), and the stated cell is checked the engines' own way, under every letter it may
+  carry (`SearchSpec.prior_centrings`), entering as finder `"prior"` — merged when an engine found the lattice, else appended
   **after** the ranked list, never in the Borda ranking (IIA — what makes "a
   wrong prior changes no rank" structural); absent from `engines_run`, so the
   agreement caveat grades it with no new vocabulary. **A prior corroborates
@@ -296,6 +296,9 @@ roughly the shift.
 - **A candidate is reported in its conventional setting, at `to_cell_candidate`**
   (WP-1923): `engines.conventional_candidate` re-sets fit, hkl and centring letter in one
   step (#2635). A new surface showing an engine's cell goes through it too.
+- **A metric does not show which face is centred**: C (5.1, 7.9, 11.3) and C (7.9, 11.3, 5.1)
+  reduce alike and are two lattices. The merge asks `reduce.same_centred_lattice` of every
+  pair the χ² joins, one letter on both sides too; `same_lattice` alone cannot answer it.
 - **A metric direction no line constrains is refused, never marked** (WP-1915): a dead
   cross term enters every length.
 - **Coarse or few lines cap; only under four is refused** (#1059; four: cubic, all
