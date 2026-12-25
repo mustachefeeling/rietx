@@ -290,6 +290,8 @@ the transposed rotation set is a group too and passes any dimension count.
   are in the issue. Yue's part is the stored format: the new call's record (schema) is
   reviewed in the PR that adds it. A LaMnO₃ census in ΔBIC at N/f², with the geometry column
   on its Jahn–Teller octahedra, is owed.
+  *Answered 2026-12-25:* `Refinement.distortion_minima` and `DISTORTION_ONE_START`, with the
+  LaMnO₃ census (handover log, that date). The tie row at ΔBIC 6 is not built.
 - **2026-12-05, from the issue triage (#2020, a naming proposal with Mike's ruling):
   `DistortionTotal.driving` and `primary` are one test under two words.**
   `IrrepModes.primary`, `ModeAmplitude.primary` and `DistortionTotal.driving` all say
@@ -864,6 +866,35 @@ every shipped fixture are bit-identical.
   `operator-list-basis`, as a reference implementation only.
 
 ## Handover log
+
+### 2026-12-25 — a search over starts for a fit on mode amplitudes (PR to be opened)
+
+A fit of a distorted child can stop in the wrong minimum with nothing in its result to say so.
+`Refinement.distortion_minima` now fits it from several starts and lists every place they end. It
+picks none. A fit that began at `displacive_statement`'s generic seed says that it is one start, with
+the note `DISTORTION_ONE_START`. Issue #2021 asked for both.
+
+- *Done.* The starts are the amplitudes as stated, at most 8 block-sign classes of the parent group,
+  one release per irrep block, and 16 uniform draws from ±0.3 Å. Fits that agree within 3 combined
+  esds, up to an operation of the parent group, are one landing. Each landing carries χ², ΔBIC
+  against the lowest, the starts that reached it, its amplitudes with esds, its codes and the bond
+  lengths and angle variance of each polyhedron. A start left out or failed is listed with its
+  reason. `distortion_block_tests` given a fit's result now raises a `TypeError` that asks for the
+  `Refinement` (#1075).
+- *Measured* (640 synthetic Cu Kα patterns, children of LaMnO₃ and SrZrO₃, macOS, Python 3.12, on
+  `main` `4b5beef1d`; "lowest" is the lowest of 29 to 55 starts on that pattern). The stated start
+  alone missed the lowest minimum in 144, the release starts alone in 8, and the default list in none.
+  One uniform start reached it 58 to 66 % of the time. The default list costs 45 to 117 core-seconds
+  a pattern.
+- *The geometry column on LaMnO₃.* On the Pnma child the true structure's Mn–O octahedron had an
+  angle variance of at most 12.9 deg² and the exchanged one at least 130, on all 20 patterns.
+  On the P 2₁/m child at 1 000 counts it put the two in the wrong order in 3 of 31. So it is
+  reported and gates nothing.
+- *Decided.* The defaults above are arguments. The names and the stored record are Yue's to review.
+- *Left.* No measured pattern and no structure outside LaMnO₃ and SrZrO₃ was tried. The new
+  `_audit.py` rows are tier 3 and wait for approval, so
+  `test_audit_table.py::test_an_audited_row_carries_its_evidence` fails until then. A tie row at
+  ΔBIC 6 is a later pull request.
 
 ### 2026-12-25 — a block test refits under the settings of the fit it is read against (PR #2647)
 

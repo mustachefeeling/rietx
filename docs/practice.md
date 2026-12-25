@@ -4034,3 +4034,30 @@ observed between determinations at room and reduced temperatures"
 § 12.2.1; checked (manual)). It gives a reason and no test, and a molecular crystal measured
 warm and cold can pass it. So rietx sets no number: it refuses another space group or another
 order of the axes, and reports the cell each pattern was fitted on.
+
+## Several starts for a fit on mode amplitudes
+
+Surveyed 2026-12-25 for WP-1419 (issue #2021), by one agent, from papers only. A fit of a distorted
+child on its mode amplitudes can stop in more than one minimum. The question: from how many starts
+does practice fit it, drawn how widely, and what does it report?
+
+| Source | Practice | Mark |
+|---|---|---|
+| Kerman et al. (2012), [doi:10.1107/S0108767311046241](https://doi.org/10.1107/S0108767311046241) | Repeated local minimisation from random starts, through TOPAS's `continue_after_convergence`. About ten convergences per free parameter. Only the scale and the mode amplitudes are free. The result is read as a histogram of each amplitude over all convergences, beside Rwp | checked (manual), § 2 |
+| the same, § 3.8 | The width of the starts, tried from 0.01 to 2 Å on simulated LaMnO₃. 0.75 Å is about the most the method tolerates, with one convergence in five a good fit. Too narrow a draw may never leave a common local minimum. The authors use 0.1 Å | checked (manual) |
+| Perez-Mato, Orobengoa & Aroyo (2010), § 7 | One fit from a known structure. False local minima are named as a possible source of the secondary modes some refinements report | checked (manual) |
+| McCusker et al. (1999) | A false minimum is a known risk of a Rietveld fit. No number of starts is given | checked (manual) |
+| Systems biology (§ A parameter set by an equation the user writes, Villaverde et al.) | Many starts, with the sorted objective plotted as routine | checked (manual), in that survey |
+| Structure solution (§ The tuned constants of a search) | Repeated runs stand in for a proof that the search is complete, and the share that reach the best answer is reported | that survey's marks |
+
+What it adds up to. Several starts and a report of where they all ended is the practice wherever
+the question was asked. No source gives a stopping rule that proves the lowest minimum was found.
+So `Refinement.distortion_minima` lists every landing with the number of starts that reached it, and
+it neither picks one nor calls the search complete. Its uniform starts are drawn from ±0.3 Å,
+between Kerman's 0.1 Å and the 0.75 Å they call the limit.
+
+Two things differ from Kerman's method. rietx frees what the caller's plan frees, where they hold
+all but the scale and the amplitudes. It also adds starts that random draws do not need: one per
+block-sign class of the parent group, and one per irrep block held at 0 and released. On 640
+synthetic patterns the release starts found the lowest minimum in 632, against 496 for one fit from
+the generic seed.

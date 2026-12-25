@@ -304,7 +304,7 @@ There are four kinds of start:
 Two sign patterns are one class where an operation of the parent group carries one into the other and keeps the cell the child has, so the two starts describe one structure.
 The classes are counted in `DistortionMinima.n_classes`.
 At most `max_class_starts` of them run (8 by default), and `n_uniform` uniform starts (16 by default); `release=False` skips the release starts, and `seed` draws the rest.
-Kerman et al. (2012, § 3.8) searched the same amplitudes from uniform starts; they tried widths up to 2 Å on simulated LaMnO₃ and called 0.75 Å about the widest that still worked.
+[Kerman et al. (2012, § 3.8)](https://doi.org/10.1107/S0108767311046241) searched the same amplitudes from uniform starts; they tried widths up to 2 Å on simulated LaMnO₃ and called 0.75 Å about the widest that still worked.
 
 Fits that agree on every amplitude and cell parameter within 3 combined esds are one landing.
 The comparison allows for the operations of the parent group and for a lattice translation of an atom.
