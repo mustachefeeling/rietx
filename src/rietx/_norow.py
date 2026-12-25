@@ -49,7 +49,7 @@ def no_row(path: str, result: RefinementResult) -> str:
     table = f"{ref}.parameters() lists every parameter with its value and why it is fixed."
     if (why := _recorded(path, result)) is not None:
         return f"{path!r} has no row in this result: {why} {table}"
-    known = [*rows, *(p for sr in result.stages
+    known = [*rows, *(p for sr in result.stages or ()
                       for p in (*sr.held, *sr.fixed, *sr.blocked_by_hold))]
     # `cell_volumes` has one entry per phase of the model, in every mode
     if (wrong := no_such_name(path, known, len(result.cell_volumes or ()))) is not None:
@@ -114,7 +114,7 @@ def _recorded(path: str, result: RefinementResult) -> str | None:
         # recorded under another name is quoted as recorded
         return "it" if recorded == path else repr(recorded)
 
-    for sr in reversed(result.stages):
+    for sr in reversed(result.stages or ()):
         if (held := source(sr)) is not None:
             stages = [s.name for s in result.stages if source(s) is not None]
             follows = "" if named(held) else ", which sets it"
@@ -133,6 +133,10 @@ def _recorded(path: str, result: RefinementResult) -> str | None:
         if (blocked := first(sr.blocked_by_hold)) is not None:
             return (f"{it(blocked)} was set to stay fixed (vary=False, or a hold), so "
                     f"stage {sr.name!r} did not refine it.")
+    # a step of the history keeps no stage record (``stages`` is ``None``), and
+    # the finding that explained a hold is still on it
+    if result.stages is None and (why := _quote(path, result)):
+        return f"the fit did not measure it.{why}"
     if result.mode != "rietveld":
         from .refine import mode_fixed_path
         if mode_fixed_path(bare, result.mode):

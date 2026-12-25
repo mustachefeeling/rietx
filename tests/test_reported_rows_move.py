@@ -331,6 +331,22 @@ def test_a_fixed_row_says_who_fixed_it(certified_fit, default_fit):
     assert "intensities setting keeps it fixed" in message and "mode=" not in message
 
 
+def test_a_step_drawn_from_the_history_still_says_why():
+    """#2643: a drawn step has no stage record (``stages`` is ``None``), and asking it for a
+    missing row raised ``TypeError`` instead of the ``KeyError`` a caller catches."""
+    structure, ins = _absent_phase_inputs()
+    ref = Refinement(structure, ins)
+    fitted = ref.fit(synthesize(), plan="mccusker_default")
+    ref.checkout(fitted.node_id)
+    ref.report()
+    drawn = ref.result_
+    assert drawn.stages is None and _paths(drawn) == _paths(fitted)
+    # the finding that named the hold is on the step, its stages are not
+    assert "PHASE_UNCONSTRAINED: Phase 1" in _why(drawn, "phases.1.cell.a")
+    for path in ("phases.0.atoms.1.x", "phases.0.cel.a", "phases.7.cell.a"):
+        assert _why(drawn, path) == _why(fitted, path)
+
+
 @pytest.mark.parametrize(("path", "said"), [
     ("phases.0.cel.a", "names no parameter; did you mean 'phases.0.cell.a'?"),
     ("phases.4.cell.a", "the model has 1 phase, counted from phases.0"),
