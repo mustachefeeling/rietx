@@ -124,7 +124,7 @@ The same model is the GUI's search form and the project document's `ProjectDoc.i
 | Field | Default | Does |
 |---|---|---|
 | `SearchSpecSpec.systems` | `None`, all seven | the crystal systems to search; they always run from cubic to triclinic |
-| `SearchSpecSpec.centrings` | `None`, every centring a system admits | Bravais centrings per system, as a dict from system to letters |
+| `SearchSpecSpec.centrings` | `None`, the default centrings below | Bravais centrings per system, as a dict from system to letters |
 | `SearchSpecSpec.min_d_axis`, `SearchSpecSpec.max_d_axis` | 2 Å, 25 Å | the range of principal d-spacings, a bound on d(100) rather than on a; raising the top costs search volume |
 | `SearchSpecSpec.min_volume` | 15 Å³ | the volume floor |
 | `SearchSpecSpec.max_volume` | `None` | the volume ceiling, taken verbatim; `None` takes 1.5 times Smith's envelope for each system from the quality report, or 8000 Å³ where the report has none |
@@ -141,7 +141,7 @@ The same model is the GUI's search form and the project document's `ProjectDoc.i
 | `SearchSpecSpec.prior_cells` | `None` | cells from a structural analogue, (a, b, c, α, β, γ) in Å and degrees |
 | `SearchSpecSpec.prior_spacegroups` | `None` | space-group symbols from that analogue |
 
-| System | Centrings it admits |
+| System | Centrings searched by default |
 |---|---|
 | cubic | P, I, F |
 | hexagonal | P |
@@ -150,6 +150,10 @@ The same model is the GUI's search form and the project document's `ProjectDoc.i
 | orthorhombic | P, C, I, F |
 | monoclinic | P, C |
 | triclinic | P |
+
+Monoclinic also takes A and I, and orthorhombic A and B, when you ask: `centrings={"monoclinic": ["I"]}`.
+Each is a C lattice on other axes, so the default search finds it as C.
+A and B are answered in C, on C's axes, and so is I when C or A is asked for too.
 
 `SearchSpecSpec.to_spec` builds the `SearchSpec` that `index_pattern` takes.
 The two carry the same search fields, held equal by a test.
@@ -167,9 +171,9 @@ assert spec.centrings == {"trigonal": ("R",)}
 assert spec.max_volume == 600.0
 ```
 
-The model refuses rather than narrowing in silence.
-It raises a `ValidationError` naming the live vocabulary for an unknown crystal system, centring, shift template, preset or space-group symbol, and for a centring the system does not admit.
-An empty centring list is refused rather than skipping the system, because leaving the key out is how a system keeps its full set and dropping a system is `systems`' job.
+The model refuses, as `SearchSpec` does, rather than narrowing in silence.
+It raises a `ValidationError` naming the live vocabulary for an unknown crystal system, centring, shift template, preset or space-group symbol, and for a centring its system does not take.
+An empty centring list is refused: leave the key out to keep the default set, and drop a system through `systems`.
 A prior cell with an axis at or below zero, or an angle outside (0, 180)°, is refused too, as are a zero or negative budget, d-spacing or volume floor, and `n_search_lines` below 2.
 
 `SearchSpecSpec.shift_allowance_deg` takes the shift's amplitude, `ShiftScreen.allowance_deg`, never the scatter `ShiftScreen.sigma_sys_deg`.
@@ -313,9 +317,10 @@ Printing a result gives the run line, one block per candidate with its grade and
 `CellCandidate.fom_value` reads one panel member by name and returns `None` rather than raising, because which members exist depends on what the list could support.
 
 A candidate is reported in its conventional setting, whatever setting the engine reached.
-Only a monoclinic lattice has one to choose: b is the unique axis, a and c are the shortest translations normal to it, and β is obtuse.
+A monoclinic lattice has one to choose: b is the unique axis, a and c are the shortest translations normal to it that keep the centring, and β is obtuse.
 An engine may arrive at β = 81.78° for a lattice whose conventional β is 98.22°, or at any of a C cell's settings, and `af`, `cell` and `cell_esd` are re-set through one exact map.
 The engine's own cell stays in `engine_cell`, and `change_of_basis` is M with (reported axes) = M · (engine axes), the identity where nothing moved.
+`centring` and `lattice_group` go with `cell`, not with `engine_cell`.
 Two cells are one lattice when `rietx.indexing.same_lattice` says so on their `af`, never when the six numbers match.
 
 `CellCandidate.lattice_group` is the absence-free group, never a plausible space group, and the distinction is load-bearing.
