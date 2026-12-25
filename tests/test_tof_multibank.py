@@ -1932,6 +1932,24 @@ def test_a_joint_step_cannot_take_a_banks_width_below_zero(kind, arm, monkeypatc
             assert ins.source.profile_tof.sig1.value == pytest.approx(true, rel=0.1)
 
 
+@pytest.mark.parametrize("h", [0, 1], ids=["first", "second"])
+def test_a_variance_started_too_wide_finds_its_way_back_from_the_face(h):
+    """One bank fitted alone from the ``sigma`` arms' start: five times the
+    true variance and a negative ``sig2``.  The first steps overshoot σ²(d) = 0
+    at the long-d end.  σ = √σ² has no slope at the face, so a step that landed
+    there stayed: the second bank came back ``converged`` at ``sig1`` = 0
+    (Rwp 0.61) where the truth is 180.  The rows are interior ones, and the
+    start's own distance to the face shrinks by at most half a step."""
+    ref, data, plan = _pulled_joint("sigma", (0, 1))
+    alone = rx.Refinement(ref.mtable.structures[h], ref.mtable.instruments[h])
+    result = alone.fit(data[h], plan=plan, telemetry=False)
+    assert result.stages[-1].n_constraint_truncations > 0, "no row shaped a step"
+    true = (BANK_90, BANK_150)[h].get("sig1", 300.0)
+    p = alone.fitted_instrument.source.profile_tof
+    assert p.sig1.value == pytest.approx(true, rel=0.02)
+    assert result.statistics.rwp < 0.05
+
+
 def test_two_banks_with_no_lorentzian_width_return_a_joint_fit():
     """A true ``gam1`` of 0 with counting noise: the least-squares optimum is
     at a negative ``gam1`` about half the time, and the joint fit then raised

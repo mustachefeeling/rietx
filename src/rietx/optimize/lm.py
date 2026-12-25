@@ -48,8 +48,9 @@ stalled.  Brucite + Stephens stopped ``exhausted_fp64`` with its S_HKL spread
 7e-5 relative over five starts.  Under D7's Γ_G² rows, two LaB₆ fits and
 BT-1's X-ray fit stopped short of the rows' face.
 
-One block is the exception, and it keeps its iterates off the face: the
-Stephens cone (WP-2317, :attr:`LinearInequality.interior`).  A reflection's
+Two blocks are the exception, and they keep their iterates off the face: the
+Stephens cone (WP-2317, :attr:`LinearInequality.interior`) and a
+time-of-flight bank's σ²(d).  A reflection's
 width there goes as √σ², whose slope is infinite on the face, so a column
 taken at an iterate the exact step put there sees no way back.  A step goes
 at most :data:`INTERIOR_FRACTION` of the way to the face, unless the step for
@@ -355,7 +356,8 @@ class LinearInequality:
     #: way to its face, unless the step for the box alone would go past the
     #: face by at least the row's slack (:meth:`floor`).  The
     #: Stephens cone is such a block: a reflection's width goes as √σ², whose
-    #: slope is infinite on the face (WP-2317).  The Γ_G² floor is a √ too,
+    #: slope is infinite on the face (WP-2317), and a time-of-flight bank's
+    #: σ²(d) is another.  The Γ_G² floor is a √ too,
     #: but its face is a clamp at 1e-8 deg², where the slope is finite, and
     #: landing on it exactly is what ended WP-1938's stalls; it stays exact
     #: and was not measured interior.

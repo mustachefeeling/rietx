@@ -10191,8 +10191,12 @@ ROWS: tuple[Row, ...] = (
                   "perturbed start 78 to 86; faster: the hexagon arm 180 to 96, the known "
                   "answer 103 to 86, brucite 327 to 295. A row the step for the box alone takes past "
                   "its face by at least its slack lands on it (the sqrt model's own minimum is "
-                  "there). Held-out family: none measured. Acts only on a LinearInequality declared "
-                  "interior, the Stephens cone"),
+                  "there). Held-out family: none measured. A time-of-flight bank's sigma^2(d) rows "
+                  "are declared interior too, for the same sqrt; on two synthetic silicon banks "
+                  "(44 single and 22 joint starts, each wide of a known answer), 0.5 reached the "
+                  "answer from all 66, and landing on the face from 54, the other 12 stopping "
+                  "converged at a zero variance. No other fraction was run on that block. Acts "
+                  "only on a LinearInequality declared interior, those two"),
         grounds=("A solver step rule no refiner has a view on, and no program holds the cone "
                  "(docs/practice.md); rietx's own value, since the practice it adapts sets one "
                  "for smooth residuals only."),

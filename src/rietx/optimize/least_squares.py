@@ -3853,17 +3853,26 @@ def tof_sigma_sq_inequalities(model, table: ParameterTable,
     The rows, their d points, their skip rules and the TRF arm are
     :func:`tof_gamma_inequalities`'; the sample's Gaussian terms are left out
     for the same reason, since the compile refuses the instrument's σ² alone.
+
+    The rows are ``interior`` ones, as the Stephens cone's are.  The peak
+    takes σ = √σ²(d), whose slope is infinite on the face, and the model's
+    derivative is 0 at and below it.  A step that landed on the face from a
+    start too wide therefore stayed there: a bank drawn at sig1 = 180 and
+    started at 900 ended ``converged`` at sig1 = 0.  γ enters the peak
+    linearly, so its rows stay exact.
     """
     return _tof_polynomial_inequalities(
         model, table, x0, TOF_SIGMA_SQ_PATHS, (0, 2, 4),
-        "instrument.source.profile_tof σ²(d)")
+        "instrument.source.profile_tof σ²(d)", interior=True)
 
 
 def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
                                  paths: tuple[str, ...], powers: tuple[int, ...],
-                                 label: str) -> list["lm_mod.LinearInequality"]:
+                                 label: str, *, interior: bool = False
+                                 ) -> list["lm_mod.LinearInequality"]:
     """Σₖ θₖ·d^powers[k] ≥ 0 over a bank's d points, for the three ``paths``
-    (:func:`tof_gamma_inequalities` documents the rows)."""
+    (:func:`tof_gamma_inequalities` documents the rows).  ``interior`` is
+    :attr:`.lm.LinearInequality.interior`."""
     from . import lm as lm_mod
 
     if not is_tof_model(model) or not table.free_paths:
@@ -3906,7 +3915,7 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
     slack = T @ x0 + c
     margin = TIED_BOUND_MARGIN * (np.abs(T) @ np.abs(x0) + np.abs(c))
     c = np.where(slack >= margin, c - margin, c)
-    return [lm_mod.LinearInequality(T=T, c=c, label=label)]
+    return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior)]
 
 
 def _equation_width_rows(model: CompiledModel, table: ParameterTable, C: np.ndarray,
