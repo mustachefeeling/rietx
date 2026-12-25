@@ -413,15 +413,17 @@ unit, and each other task is ticked or declined with its reason.
     after an equation, and a range a `for xdds` loop states for the datasets it reaches. No
     threshold is added. A value written inside a loop or a macro is not read, because it is one
     number for several datasets.
-  - *Measured.* SWEEP. For the range refusal, 400 random laws of rietx's own, written and read back
-    with both ends unreadable: none refused. The same 400 with an `Exp` term planted at 0.05 Å: all
-    refused.
+  - *Measured.* Over 4,973 different `.inp` and `.out` files (695 time-of-flight banks) no value
+    moved, no bank was newly refused, and none states an end that does not read. For the range
+    refusal, 400 random laws of rietx's own, written and read back with both ends unreadable: none
+    refused. The same 400 with an `Exp` term planted at 0.05 Å: all refused.
   - *Left as it was.* An `extra_X_left` or `extra_X_right` that does not read counts as TOPAS's
     0.5. A macro with arguments is not opened, even where it states the end as a plain number. A
     dataset whose own `local q = If(…);` does not evaluate still takes another dataset's `q`, with
     `TOPAS_VALUE_UNSETTLED`: refusing it is the question of draft PR #2631. A name a dataset states
     and its phase states again is read from the dataset, with the same warning. A `prm` that a
-    macro declares in one dataset is not known to another.
+    macro declares in one dataset is not known to another. A `prm` law that rests on a phase's
+    `local` takes the value of a `local` of that name in the dataset that uses it.
   - *Next:* the region floor Mike ruled, in its own PR.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the

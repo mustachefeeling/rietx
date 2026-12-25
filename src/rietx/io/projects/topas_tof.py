@@ -675,15 +675,23 @@ def _xdds_loops(text: str) -> list[tuple]:
     return out
 
 
-def _branches(text: str) -> tuple[str, str]:
-    """``text`` less what its ``if`` and ``else`` run, and that: this reader does
-    not settle which of them TOPAS runs."""
-    held = []
-    while m := re.search(r"(?<!#)\b(?:if|else)\b[^{}]*\{", text):
+def _conditions(text: str) -> list[tuple[int, int, str]]:
+    """Where each outermost ``if`` or ``else`` of ``text`` starts and ends, and
+    what it runs: this reader does not settle which of them TOPAS runs."""
+    out, at = [], 0
+    while m := re.compile(r"(?<!#)\b(?:if|else)\b[^{}]*\{").search(text, at):
         body = _topas._brace_body(text, m.end() - 1)
-        held.append(body)
-        text = text[:m.start()] + "\n" + text[m.end() + len(body) + 1:]
-    return text, "\n".join(held)
+        at = m.end() + len(body) + 1
+        out.append((m.start(), at, body))
+    return out
+
+
+def _branches(text: str) -> tuple[str, str]:
+    """``text`` less its conditions, and what they run."""
+    held = _conditions(text)
+    for start, end, _ in reversed(held):
+        text = text[:start] + "\n" + text[end:]
+    return text, "\n".join(body for _, _, body in held)
 
 
 def _without_loops(text: str) -> str:
@@ -728,9 +736,9 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
     loops = []
     for text, settled in [(below, True)] + [
             (bodies[name][0], name in plain) for name in _invoked(below, bodies)]:
-        certain, held = _branches(text)
-        loops += [(*loop[:2], settled) for loop in _xdds_loops(certain)]
-        loops += [(*loop[:2], False) for loop in _xdds_loops(held)]
+        held = _conditions(text)
+        loops += [(m, body, settled and not any(a < start < b for a, b, _ in held))
+                  for m, body, start, _ in _xdds_loops(text)]
     reach, may = [], {}
     for m, body, settled in loops:
         head = " ".join(m.group().rstrip("{").split())

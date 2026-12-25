@@ -619,7 +619,7 @@ def test_a_loop_counts_the_datasets_a_data_file_macro_opens(tmp_path, loop, reac
     ("", "for xdds { if 0 { start_X 9000 } }\n", ("?", "?")),
     ("", "if 0 {\nfor xdds { start_X 9000 }\n}\n", ("?", "?")),
     ("macro C { if 0 { start_X 9000 } }\n", "for xdds { C }\n", ("?", "?")),
-    ("", "for xdds { start_X 5000 if 0 { bkg @ 0 0 } }\n", (5000.0, 5000.0)),
+    ("", "for xdds { start_X 1000 if 0 { bkg @ 0 0 } }\n", (1000.0, 1000.0)),
     # a dataset opened where this reader does not count it
     ('macro Mon { xdd "mon.xye" }\nMon\n',
      "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
