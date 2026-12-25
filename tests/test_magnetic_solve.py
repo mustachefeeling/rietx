@@ -1609,6 +1609,39 @@ def test_an_unnamed_parent_also_threads_through_the_k_nonzero_supercell_route():
     assert solution.best.bns_number == truth.bns_number
 
 
+@pytest.mark.slow
+def test_a_parent_with_two_atoms_on_the_magnetic_site_is_solved():
+    """Mn 0.8 and Co 0.2 on one site, the moment on Mn, k = (0, 0, ½) (#1832).
+
+    Every class was refused before, with a message blaming the cell transform.
+    A moment asked of both atoms is refused in every class, by name.
+    """
+    from rietx.crystallography.magnetic.supercell import magnetic_supercell
+
+    instrument = neutron()
+    truth = candidates("P 4/m m m", (0, 0, 0), (0, 0, "1/2")).candidates[0]
+    parent = tetragonal()
+    mn = parent.atoms[0]
+    parent.atoms = [
+        mn.model_copy(update={"occ": rx.Parameter(value=0.8)}),
+        mn.model_copy(update={"label": "Co1", "species": "Co",
+                              "occ": rx.Parameter(value=0.2)}),
+        parent.atoms[1]]
+    data = simulate(magnetic_supercell(parent, truth, magnetic_species=["Mn1"],
+                                       ion="Mn3+", magnitude=3.0).phase, instrument)
+    ref = nuclear_fit(parent, data, instrument)
+
+    solution = rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+",
+                                 k=("0", "0", "1/2"))
+    assert solution.verdict == "solved", solution.reason
+    assert solution.best.bns_number == truth.bns_number
+
+    both = rx.solve_magnetic(ref, data, sites=["Mn1", "Co1"],
+                             ion={"Mn1": "Mn3+", "Co1": "Co2+"}, k=("0", "0", "1/2"))
+    assert both.verdict != "solved"
+    assert both.trials and all("holds Mn1 and Co1" in t.refusal for t in both.trials)
+
+
 # =========================================================================
 # Issue #390: the two negative-margin sweep entries (the margin); a kernel/
 # general-direction candidate's seed (the tilt); the descent audit after

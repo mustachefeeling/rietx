@@ -2181,6 +2181,34 @@ def test_two_moments_on_one_site_are_refused_naming_the_site_and_both_atoms(
     assert "transform" not in text
 
 
+def test_the_refusals_remedy_works_when_a_label_is_also_a_species():
+    """``Fe`` names the species first, so it selects ``Fe3`` as well.
+
+    Told to name one atom by its label, a caller who named ``Fe`` got the same
+    refusal back.  The message says to rename that atom, and renaming it works.
+    """
+    parent = mixed_pbcm_parent()
+    parent.atoms[1] = parent.atoms[1].model_copy(update={"label": "Fe3", "species": "Fe"})
+    cand = candidates(parent.space_group, (0.0, 0.0, 0.0), HALF_A).candidates[0]
+
+    def build(phase, species):
+        return magnetic_supercell(phase, cand, magnetic_species=[species], ion="Fe3+",
+                                  nuclear_group="magnetic").phase
+
+    with pytest.raises(ValueError, match="The label 'Fe' is also a species"):
+        build(parent, "Fe")
+    parent.atoms[0] = parent.atoms[0].model_copy(update={"label": "Fe1"})
+    child = build(parent, "Fe1")
+    assert {a.label[:3] for a in child.atoms if a.moment is not None} == {"Fe1"}
+
+    # the clashing label can sit on another site
+    parent.atoms[0] = parent.atoms[0].model_copy(update={"label": "Mn1", "species": "Mn"})
+    parent.atoms[2] = parent.atoms[2].model_copy(update={"label": "Fe", "species": "Fe"})
+    with pytest.raises(ValueError, match="The label 'Fe' is also a species"):
+        magnetic_supercell(parent, cand, magnetic_species=["Fe", "Mn1"],
+                           ion={"Fe": "Fe3+", "Mn1": "Mn2+"}, nuclear_group="magnetic")
+
+
 def test_two_atoms_a_group_gives_no_moment_are_not_refused():
     """The refusal is about moments carried, not atoms named (its control)."""
     parent = mixed_pbcm_parent()
@@ -2200,7 +2228,9 @@ def test_a_split_pair_of_two_atoms_in_a_long_child_cell_stays_two_sites():
 
     Fe at z = 0 and Co at z = 0.003 of a 40-cell child are 7.5e-5 apart on its
     axis, inside the site tolerance there and 30 times outside it in the parent.
-    They are two sites, so both may carry a moment.
+    They are two sites, so both may carry a moment.  Each atom's copies are
+    then its own: with Fe at twice Co's moment and every pair antiparallel, the
+    structure still has its group.
     """
     from rietx.crystallography.magnetic.operators import MagneticGroup
 
@@ -2209,12 +2239,18 @@ def test_a_split_pair_of_two_atoms_in_a_long_child_cell_stays_two_sites():
         atoms=[Atom(label=s, species=s, x=P(value=0.0), y=P(value=0.0), z=P(value=z),
                     occ=P(value=0.5)) for s, z in (("Fe", 0.0), ("Co", 0.003))])
     child = magnetic_supercell(
-        parent, group=MagneticGroup.from_xyz(["x,y,z,+1"], ["x,y,z,+1"]),
+        parent, group=MagneticGroup.from_xyz(
+            ["x,y,z,+1"], ["x,y,z,+1", "x,y,z+1/2,-1"]),
         transform="a,b,40c;0,0,0", nuclear_group="magnetic",
         magnetic_species=["Fe", "Co"], ion={"Fe": "Fe3+", "Co": "Co2+"}).phase
     assert [a.species for a in child.atoms].count("Fe") == 40
     assert [a.species for a in child.atoms].count("Co") == 40
     assert all(a.moment is not None for a in child.atoms)
+    for atom in child.atoms:
+        if atom.species == "Co":
+            for name in ("crystalaxis_x", "crystalaxis_y", "crystalaxis_z"):
+                getattr(atom.moment, name).value /= 2.0
+    assert anti_translation_residual(child) < 1e-12
 
 
 def test_a_group_that_maps_one_atom_onto_another_is_refused_naming_both():

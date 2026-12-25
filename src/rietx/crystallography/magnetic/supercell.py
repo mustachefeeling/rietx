@@ -1072,7 +1072,7 @@ def _partition_into_child_orbits(symbol, entries, labels):
                 if others:
                     raise ValueError(
                         f"magnetic_supercell(): the child's nuclear group "
-                        f"{sg.xhm()!r} sends {labels[j]} from "
+                        f"{sg.xhm()!r} sends {labels[j]}, in the child cell, from "
                         f"{np.array2string(position, precision=5)} to "
                         f"{np.array2string(np.asarray(image), precision=5)}, "
                         f"where the parent has {', '.join(others)} and no "
@@ -1119,15 +1119,24 @@ def _refuse_two_moments_on_one_site(parent: Phase, parent_group, carrying) -> No
         shared = [parent.atoms[other].label for other in carrying[n + 1:]
                   if any(_same_site(xyz[other], image) for image in images)]
         if shared:
-            names = f"{', '.join([parent.atoms[j].label, *shared[:-1]])} and {shared[-1]}"
+            atoms = [parent.atoms[j], *(a for a in parent.atoms if a.label in shared)]
+            names = f"{', '.join(a.label for a in atoms[:-1])} and {atoms[-1].label}"
+            # ``_species_map`` reads a name as a species before a label, so a
+            # label anywhere in the parent can select an atom of this site
+            clash = sorted({a.label for a in parent.atoms
+                            if any(a is not b and a.label == b.species for b in atoms)})
+            rename = "" if not clash else (
+                f" The label {clash[0]!r} is also a species, and naming it "
+                f"selects every atom of that species: give that atom another "
+                f"label first.")
             raise ValueError(
                 f"magnetic_supercell(): the parent site "
                 f"{np.array2string(xyz[j], precision=5)} holds {names}, and "
-                f"magnetic_species gives each of them a moment. A site where "
-                f"one atom carries a moment is carried into the child cell; "
-                f"one where two do is not yet. Name one of them in "
-                f"magnetic_species, by its atom label, and the model has no "
-                f"moment on the other; or state the child phase by hand.")
+                f"each of them is asked to carry a moment. A child cell can "
+                f"carry a moment on one atom of a shared site, not yet on two. "
+                f"Ask for one of them by its atom label (magnetic_species here, "
+                f"sites in solve_magnetic), and the model has no moment on the "
+                f"other; or state the child phase by hand.{rename}")
 
 
 def _seed_moments(group: MagneticGroup, positions, ions, magnitude: float,
@@ -1197,8 +1206,13 @@ def anti_translation_residual(phase) -> float:
         for op in group.all_operations():
             image = op.act_on_site(position)
             carried = op.act_on_moment(moment)
-            for q, m in sites:
-                if _same_site(q, image):
+            here = [(float(np.max(np.abs(q - image - np.round(q - image)))), m)
+                    for q, m in sites if _same_site(q, image)]
+            # the nearest (to rounding): two atoms of a split site can both
+            # match on a long child axis, and one of them is this atom's copy
+            nearest = min((d for d, _m in here), default=0.0)
+            for d, m in here:
+                if d <= nearest + 1e-12:
                     worst = max(worst, float(np.max(np.abs(m - carried))))
     return worst
 
