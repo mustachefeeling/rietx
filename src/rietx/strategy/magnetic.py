@@ -1208,8 +1208,8 @@ def _magnetic_sites(phase, sites, species, ion, g=None) -> tuple[
                 continue
         if key is None:
             if sites is not None or species is not None:
-                element = "".join(c for c in atom.species if c.isalpha())
-                offered = sorted(k for k in table if k.startswith(element))
+                element = _species_element(atom.species)
+                offered = sorted(k for k in table if _species_element(k) == element)
                 raise ValueError(
                     f"solve_magnetic(): {atom.label!r} was named as a magnetic "
                     f"site but its species {atom.species!r} is not a magnetic "
@@ -3005,6 +3005,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     check_choice("nuclear_group", nuclear_group, SUPERCELL_NUCLEAR_GROUPS)
     from ..crystallography.satellites import zone_boundary_candidates
     from ..params.vector import ParameterTable
+    from ..refine import _configuration_assumed_row
     from ..report.layer2 import delta_bic
     from ..schemas.pattern import require_two_theta
 
@@ -3060,7 +3061,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     magnetic, g_map, g_assumed = _magnetic_sites(
         parent, sites, species, ion, g)
     ion_g_diagnostics: list[Diagnostic] = []
-    for _j, label, _key in magnetic:
+    for _j, label, key in magnetic:
+        row = _configuration_assumed_row(label, key, f"phases.{phase}.atoms.{_j}.moment.ion")
+        if row is not None:
+            ion_g_diagnostics.append(row)
         if label in g_assumed:
             g_value = g_assumed[label]
             ion_g_diagnostics.append(Diagnostic(

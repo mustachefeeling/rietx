@@ -2781,27 +2781,29 @@ ROWS: tuple[Row, ...] = (
                   "(tests/test_magnetic_form_factor_5d.py)")),
     Row("MAGNETIC_CONFIGURATION_ASSUMED", "code", tier=1, ambiguity=3, response="warning",
         responds=("check that the site's ion is the oxidation state meant; if it is, quote "
-                  "the moment with a systematic of the stated percentage, the <j0> difference "
-                  "between configurations over the served <j0>, or more where the magnetic "
-                  "reflections lie between the s it is stated at and 0.3"),
+                  "the moment with a systematic, the stated change of the moment (served <j0> "
+                  "over the other configuration's, less 1) at the s of the magnetic "
+                  "reflections, which grows between the two s it is stated at"),
         evidence=("arithmetic: fires exactly when a moment's ion is an explicit neutral or "
                   "singly charged W, Re, Os or Ir, which Kobayashi, Nagao & Ito (2011, Acta "
                   "Cryst. A 67, 473, Tables 2-5) tabulate in two or three configurations; the "
                   "row served is the ground configuration (Cowan 1981 Table 4-3; NIST ASD for "
-                  "Ir+), and the message names each other configuration with its largest "
-                  "<j0> difference over s = 0-1.5 (0.021 to 0.071) and that difference over "
-                  "the served <j0> there (5 to 14 %; 10 to 39 % at s = 0.3, past which <j0> "
-                  "crosses zero, at 0.33 to 0.38, and the ratio sizes nothing), since a moment "
-                  "goes as 1/<j0>. It states no "
-                  "<j2> difference, which adds to it at g != 2. Which configuration a "
+                  "Ir+), and the message names each other configuration with the change of the "
+                  "moment on it at g = 2, served/other - 1 since a moment goes as 1/<j0>: +5 to "
+                  "+16 % where <j0> differs most over s = 0-1.5 (by 0.021 to 0.071), and +11 to "
+                  "+63 % at s = 0.3, past which <j0> crosses zero (0.33 to 0.38) and no ratio "
+                  "holds. All 12 changes are positive. At g < 2 the <j2> term makes each smaller "
+                  "(W0's +63 % is +24 % at g = 1.2, from the paper's <j2> rows). Which configuration a "
                   "site holds depends on its chemistry, a fact outside the pattern. Explicit "
                   "labels are served as stated, with a warning (the magnetic-path owner's "
                   "ruling on #1824, 2026-12-01; neutral Nb and Sc are the precedent for serving "
                   "and naming one configuration). Said by a fit, a single stage, a redrawn "
                   "history step, a joint fit and a series, for a phase fitted from its "
-                  "structure on a neutron pattern; solve_magnetic and replay do not say it "
-                  "(refine._configuration_assumed_diagnostics; "
-                  "tests/test_magnetic_form_factor_5d.py)")),
+                  "structure on a neutron pattern, and by solve_magnetic once per site. "
+                  "replay returns it for a run_stage node, which stores its diagnostics, and "
+                  "not for a fit's node, which stores none "
+                  "(refine._configuration_assumed_row; "
+                  "tests/test_magnetic_form_factor_5d.py, tests/test_magnetic_solve.py)")),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED", "code", tier=1, ambiguity=1, response="info",
         responds=("note that the moment site's X-ray scattering factor is the neutral atom "
                   "its bare species names; nothing is owed"),
@@ -14942,9 +14944,9 @@ ROWS: tuple[Row, ...] = (
                   "(tests/test_magnetic_form_factor_5d.py)")),
     Row("MAGNETIC_CONFIGURATION_ASSUMED.suggestion", "suggestion", tier=1, ambiguity=3,
         value=1,
-        evidence=("arithmetic: names the field that states the ion and the percentage that "
-                  "sizes the moment's systematic (m goes as 1/<j0>), leaving the configuration, a fact about the sample, to "
-                  "the caller")),
+        evidence=("arithmetic: asks for the ion to be checked and names the percentage that is "
+                  "the moment's systematic, its own change (m goes as 1/<j0>), leaving the "
+                  "configuration, a fact about the sample, to the caller")),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED.suggestion", "suggestion", tier=1, ambiguity=1,
         value=1,
         evidence="arithmetic: names the species spelling that states the charge"),

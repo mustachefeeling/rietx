@@ -15058,6 +15058,28 @@ def _form_factor_range_diagnostics(model: CompiledModel) -> list[Diagnostic]:
                     "intensity."))]
 
 
+def _configuration_assumed_row(label: str, ion: str, where: str
+                               ) -> Diagnostic | None:
+    """The ``MAGNETIC_CONFIGURATION_ASSUMED`` row of one site, or ``None``: the
+    words a fit and ``solve_magnetic`` share."""
+    from .crystallography.magnetic.form_factor import configuration_assumed
+
+    fact = configuration_assumed(ion)
+    if fact is None:
+        return None
+    return Diagnostic(
+        level="warning", code="MAGNETIC_CONFIGURATION_ASSUMED", where=[where],
+        message=(f"site {label!r}: {fact}. Each percentage is how much the "
+                 f"moment changes, at g = 2, if the site holds that "
+                 f"configuration."),
+        suggestion=("Check that the site's ion is the oxidation state meant. If "
+                    "it is, quote the moment with a systematic, since no other "
+                    "configuration can be chosen: the percentage at the s of "
+                    "the magnetic reflections. It grows with s between the two "
+                    "values given, and a g below 2 makes it smaller. Past "
+                    "s = 0.3 Å⁻¹ ⟨j0⟩ nears zero and no percentage holds."))
+
+
 def _configuration_assumed_diagnostics(structure: Structure,
                                        instruments: Sequence[Instrument],
                                        mode: Mode) -> list[Diagnostic]:
@@ -15067,12 +15089,11 @@ def _configuration_assumed_diagnostics(structure: Structure,
     ground configuration (the magnetic-path owner's ruling on #1824,
     :func:`~.crystallography.magnetic.form_factor.configuration_assumed`).
     A warning, one row per site: the moment depends on the configuration,
-    and the message carries how far the other rows lie.  Said only where the
-    form factor is evaluated: on a phase fitted from its structure
-    (``phase_modes``), with a neutron pattern among ``instruments`` (one, or a
-    joint fit's).
+    and the message says how much (:func:`_configuration_assumed_row`).  Said
+    only where the form factor is evaluated: on a phase fitted from its
+    structure (``phase_modes``), with a neutron pattern among ``instruments``
+    (one, or a joint fit's).
     """
-    from .crystallography.magnetic.form_factor import configuration_assumed
     from .crystallography.magnetic.scattering import MAGNETIC_SOURCE_KINDS
 
     if mode != "rietveld" or not any(i.source.kind in MAGNETIC_SOURCE_KINDS
@@ -15086,22 +15107,10 @@ def _configuration_assumed_diagnostics(structure: Structure,
         for j, atom in enumerate(phase.atoms):
             if atom.moment is None:
                 continue
-            fact = configuration_assumed(atom.moment.ion)
-            if fact is None:
-                continue
-            out.append(Diagnostic(
-                level="warning", code="MAGNETIC_CONFIGURATION_ASSUMED",
-                where=[f"phases.{ip}.atoms.{j}.moment.ion"],
-                message=(f"site {atom.label!r}: {fact}. The moment depends "
-                         f"on which configuration the site holds."),
-                suggestion=("Check that Atom.moment.ion is the oxidation state "
-                            "meant. If it is, quote the moment with a "
-                            "systematic, since no other configuration can be "
-                            "chosen: a moment goes as 1/⟨j0⟩, so the largest "
-                            "percentage above is its size if the magnetic "
-                            "reflections lie near that s. It grows to 10 to "
-                            "39 % at s = 0.3 Å⁻¹; past that ⟨j0⟩ nears zero "
-                            "and the percentage sizes nothing.")))
+            row = _configuration_assumed_row(
+                atom.label, atom.moment.ion, f"phases.{ip}.atoms.{j}.moment.ion")
+            if row is not None:
+                out.append(row)
     return out
 
 

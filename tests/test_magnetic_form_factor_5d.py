@@ -207,39 +207,74 @@ def test_an_explicit_5d_ion_builds_and_evaluates(ion):
     assert 0.0 < float(ff.j0(ion, 0.2)) < 1.0
 
 
-def test_an_explicit_multi_configuration_label_names_its_configuration_and_the_gap():
-    """``Re0``, ``W0`` and ``Ir1+`` say which configuration they are served on, its source, and each other
-    printed configuration with the largest ⟨j₀⟩ difference over 0-1.5 Å⁻¹ (0.071 for W's 6s⁰5d⁶, 0.021 for
-    Ir⁺'s 6s⁰5d⁸). A single-configuration ion, Au⁺ and a bare label say nothing."""
-    re0 = ff.configuration_assumed("Re0")
-    assert "Re0's ground configuration, 6s2 5d5 (Cowan 1981, Table 4-3)" in re0
-    assert "6s0 5d7 (⟨j0⟩ differs by up to 0.063" in re0 and "6s1 5d6 (⟨j0⟩ differs by up to 0.030" in re0
-    assert "6s0 5d6 (⟨j0⟩ differs by up to 0.071, 14 % of the served ⟨j0⟩, at s = 0.14 Å⁻¹)" in \
-        ff.configuration_assumed("W0")
-    ir1 = ff.configuration_assumed("Ir1+")
-    assert "6s1 5d7 (NIST ASD, Ir II ground level 5F5)" in ir1 and "up to 0.021, 5 % of the served ⟨j0⟩, at s = 0.19 Å⁻¹" in ir1
-    # the ends of the ranges the help entry and the manual state
-    said = [ff.configuration_assumed(ff._public(k)) for k in ff._KOBAYASHI_OTHER]
-    gaps = [float(g) for text in said for g in re.findall(r"up to ([\d.]+)", text)]
-    shares = [int(g) for text in said for g in re.findall(r"(\d+) % of the served", text)]
-    assert (min(gaps), max(gaps), min(shares), max(shares), len(gaps)) == (0.021, 0.071, 5, 14, 12)
-    # from there the relative difference grows to 10-39 % at s = 0.3, and ⟨j₀⟩ crosses zero at 0.33-0.38
+#: ``(ion, other configuration): (s of the largest ⟨j₀⟩ difference on a 0.01 Å⁻¹ grid, that difference, the moment's
+#: change there in %, its change at s = 0.3 Å⁻¹ in %)`` at g = 2, computed from the paper's printed Tables 2 and 3 by a script that does not
+#: import rietx. A fitted moment goes as 1/⟨j₀⟩, so its change is served/other − 1, not other/served − 1.
+MOMENT_CHANGE = {
+    ("W0", "6s0 5d6"): (0.14, -0.071, 16, 63), ("W0", "6s1 5d5"): (0.15, -0.034, 8, 27),
+    ("W1+", "6s0 5d5"): (0.16, -0.029, 7, 25),
+    ("Re0", "6s0 5d7"): (0.15, -0.063, 14, 41), ("Re0", "6s1 5d6"): (0.16, -0.030, 7, 18),
+    ("Re1+", "6s0 5d6"): (0.17, -0.026, 6, 18),
+    ("Os0", "6s0 5d8"): (0.16, -0.056, 12, 31), ("Os0", "6s1 5d7"): (0.17, -0.027, 6, 14),
+    ("Os1+", "6s0 5d7"): (0.18, -0.023, 6, 14),
+    ("Ir0", "6s0 5d9"): (0.17, -0.051, 11, 25), ("Ir0", "6s1 5d8"): (0.18, -0.024, 5, 12),
+    ("Ir1+", "6s0 5d8"): (0.19, -0.021, 5, 11),
+}
+
+
+@pytest.mark.parametrize("element", ["Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au"])
+def test_a_bare_5d_refusal_says_what_an_unlisted_ion_is(element):
+    """A bare ``Hf`` is offered Hf²⁺ and Hf³⁺ alone, and most sites are Hf⁴⁺. A 3d refusal's census sentence says the
+    rest carry no moment or have no row; an element with no census says it too, and quotes no share."""
+    text = ff.bare_label_error(element).args[0]
+    assert "An ion not listed carries no moment or has no row in this table." in text and "census" not in text
+    assert "An ion not listed" not in ff.bare_label_error("Ti").args[0]
+
+
+def test_an_explicit_multi_configuration_label_names_its_configuration_and_the_moments_change():
+    """``Re0``, ``W0`` and ``Ir1+`` say which configuration they are served on, its source, and for each other printed
+    configuration how much the moment would change, with its sign, where ⟨j₀⟩ differs most and at s = 0.3 Å⁻¹: the
+    site's own two figures and no range over the other labels. A single-configuration ion, Au⁺ and a bare label say
+    nothing."""
+    assert "Re0's ground configuration, 6s2 5d5 (Cowan 1981, Table 4-3)" in ff.configuration_assumed("Re0")
+    assert "6s1 5d7 (NIST ASD, Ir II ground level 5F5)" in ff.configuration_assumed("Ir1+")
+    said = {}
+    for key in ff._KOBAYASHI_OTHER:
+        ion = ff._public(key)
+        for cfg, m_at, s_at, gap, m_end in re.findall(
+                r"(6s\d 5d\d) \(moment ([+-]\d+) % at s = ([\d.]+) Å⁻¹, where ⟨j0⟩ differs most, by ([+-][\d.]+); "
+                r"([+-]\d+) % at s = 0\.3 Å⁻¹\)", ff.configuration_assumed(ion)):
+            said[ion, cfg] = (float(s_at), float(gap), int(m_at), int(m_end))
+    assert said == MOMENT_CHANGE
+    # the ends of the ranges the help entry, the audit row and the manual state
+    gaps, at, end = ([row[i] for row in said.values()] for i in (1, 2, 3))
+    assert (max(gaps), min(gaps), min(at), max(at), min(end), max(end)) == (-0.021, -0.071, 5, 16, 11, 63)
+    # between the two the change grows, as the suggestion says, and ⟨j₀⟩ crosses zero at 0.33-0.38
     s = np.arange(51) * 0.01
 
     def curve(c):
         return sum(c[2 * i] * np.exp(-c[2 * i + 1] * s * s) for i in range(4)) + c[8]
 
-    at = []
     for k, others in ff._KOBAYASHI_OTHER.items():
         served = curve(ff._J0_KOBAYASHI[k])
         assert 33 <= int(np.argmax(served < 0)) - 1 <= 38, k
         for _, _, c in others:
-            rel = 100 * np.abs(curve(c) / served - 1)
-            assert np.all(np.diff(rel[int(np.argmax(np.abs(curve(c) - served))):31]) > 0), k
-            at.append(rel[30])
-    assert (round(min(at)), round(max(at))) == (10, 39)
+            assert np.all(np.diff((served / curve(c) - 1)[1:31]) > 0), k
     for label in ("Ir", "Ir4+", "W2+", "Au1+", "Fe2+"):
         assert ff.configuration_assumed(label) is None, label
+
+
+def test_the_stated_change_corrects_a_moment_read_on_the_served_row():
+    """The percentage checked against what it claims: an amplitude made on the other row and read on the served one
+    returns a moment too small by the stated change, for a reflection at the s it is stated at."""
+    for (ion, cfg), (s_at, _gap, m_at, m_end) in MOMENT_CHANGE.items():
+        key = ff._key(ion)
+        other = next(c for name, _e, c in ff._KOBAYASHI_OTHER[key] if name == cfg)
+        for s, percent in ((s_at, m_at), (0.3, m_end)):
+            truth, s2 = 2.0, np.array([s * s])
+            amplitude = truth * ff._jn_kobayashi(other, s2, stol2_factor=False)
+            fitted = float((amplitude / ff.magnetic_form_factor(ion, np.array([s]), None))[0])
+            assert truth / fitted - 1 == pytest.approx(percent / 100, abs=0.0051), (ion, cfg, s)
 
 
 def test_the_approximation_names_kobayashi_the_configuration_and_the_tail():
@@ -269,8 +304,9 @@ def test_a_fit_with_an_explicit_multi_configuration_5d_moment_warns_once_per_sit
     assert hit.level == "warning" and hit.where == ["phases.0.atoms.0.moment.ion"]
     assert "site 'Ir'" in hit.message and "6s0 5d8" in hit.message and "oxidation state meant" in hit.suggestion
     assert hit.explanation is not None
-    # the difference is stated relative to the row served, the form a moment that goes as 1/⟨j₀⟩ takes it in
-    assert "0.021, 5 % of the served ⟨j0⟩" in hit.message and "1/⟨j0⟩" in hit.suggestion
+    # the site's own change of moment, with its sign, and no range over the other labels
+    assert "moment +5 % at s = 0.19" in hit.message and "+11 % at s = 0.3" in hit.message and "g = 2" in hit.message
+    assert "39 %" not in hit.message + hit.suggestion and "63 %" not in hit.message + hit.suggestion
     neutron, xray = rx.Instrument.constant_wavelength_neutron(2.4), rx.Instrument.bragg_brentano()
     assert _configuration_assumed_diagnostics(
         rx.Structure(phases=[_rutile("Ir", "Ir4+", FEF2_CELL)]), [neutron], "rietveld") == []
@@ -303,6 +339,9 @@ def test_every_route_that_computes_a_moment_warns_of_the_configuration_once(rout
     else:
         ref = rx.Refinement(structure, instrument)
         answers = [ref.run_stage(data, stage) if route == "run_stage" else ref.fit(data, plan=plan)]
+        # a single stage's node stores its diagnostics, so replaying it returns the warning; a fit's stores none
+        replayed = [d.code for d in rx.replay(ref.history, ref.history.head, data).diagnostics]
+        assert replayed.count("MAGNETIC_CONFIGURATION_ASSUMED") == (1 if route == "run_stage" else 0)
         if route == "redrawn":
             ref.checkout(ref.history.head)
             ref._recompute_answer(data, covariance=False)

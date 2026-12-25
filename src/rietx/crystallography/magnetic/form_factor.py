@@ -149,7 +149,7 @@ seven (:func:`coefficients` refuses it).  For the neutral and singly charged
 W, Re, Os and Ir they print two or three configurations.  An explicit label
 (``"Re0"``, ``"Re1+"``) is served on the ground configuration (Cowan 1981
 Table 4-3; NIST ASD for Ir⁺), and :func:`configuration_assumed` is the
-warning that says so and how far the other configurations lie (the
+warning that says so and how much the moment changes on the others (the
 magnetic-path owner's ruling on #1824, 2026-12-01).  Au⁺'s only row is the
 excited 5d⁹6s, since the 5d¹⁰ ¹S ground state has no open shell, as for
 ``Pd0``.  A bare 5d label (``"Ir"``) is refused as every bare label is,
@@ -649,8 +649,8 @@ _KOBAYASHI_GROUND_SOURCE: dict[str, str] = {
 
 #: The configurations the paper also prints for a multi-configuration label,
 #: not served: ``{ion: ((configuration, e of ⟨j₀⟩, ⟨j₀⟩ coefficients), ...)}``
-#: from Tables 2 and 3, kept so :func:`configuration_assumed` can say how far
-#: the served row is from each.
+#: from Tables 2 and 3, kept so :func:`configuration_assumed` can say how much
+#: the moment changes on each.
 _KOBAYASHI_OTHER: dict[str, tuple[tuple[str, float, KobayashiCoefficients], ...]] = {
     "W": (
         ("6s0 5d6", 0.0524,
@@ -918,7 +918,9 @@ def bare_label_error(label: str) -> KeyError | ValueError:
             if total and ranked and sum(share(i) for i in ranked) < 0.995 else "")
     census = (f" The shares are of {sym} cation reports in one ICSD census "
               f"({CENSUS}); they say how often each is reported, not which "
-              f"one this site is.{rest}" if total and ranked else "")
+              f"one this site is.{rest}" if total and ranked else
+              " An ion not listed carries no moment or has no row in this table."
+              if not total else "")
     return ValueError(
         f"{label!r} states no oxidation state, and a magnetic form factor "
         f"depends on it: the moment a fit returns moves with the ion chosen. "
@@ -1517,10 +1519,11 @@ def configuration_assumed(label: str) -> str | None:
     the atom and its charge.  An explicit label (``"Re0"``, ``"Ir1+"``) is
     served on the free atom's or ion's ground configuration (Cowan 1981
     Table 4-3; NIST ASD for Ir⁺), and this says so, naming each other
-    configuration with the largest ⟨j₀⟩ difference from the served row over
-    their fitted range, s = 0-1.5 Å⁻¹, where it falls, and what part of the
-    served ⟨j₀⟩ it is there, since a moment goes as 1/⟨j₀⟩ (the
-    magnetic-path owner's ruling on #1824, 2026-12-01).  ``None`` for every
+    configuration with how much the moment would change on it at g = 2.
+    A moment goes as 1/⟨j₀⟩, so the change is served/other − 1, signed.  It
+    is given where ⟨j₀⟩ differs most over their fitted range, s = 0-1.5 Å⁻¹,
+    and at s = 0.3, short of ⟨j₀⟩'s zero at 0.33-0.38 (the magnetic-path
+    owner's ruling on #1824, 2026-12-01).  ``None`` for every
     other label, including a bare one, which is refused
     (:func:`bare_label_error`).
     """
@@ -1535,11 +1538,12 @@ def configuration_assumed(label: str) -> str | None:
     served = np.asarray(_jn_kobayashi(_J0_KOBAYASHI[key], s2, stol2_factor=False))
     parts = []
     for cfg, _, coef in others:
-        gap = np.abs(np.asarray(_jn_kobayashi(coef, s2, stol2_factor=False)) - served)
-        i = int(np.argmax(gap))
-        parts.append(f"{cfg} (⟨j0⟩ differs by up to {gap[i]:.3f}, "
-                     f"{100 * gap[i] / served[i]:.0f} % of the served ⟨j0⟩, at "
-                     f"s = {stol[i]:.2f} Å⁻¹)")
+        other = np.asarray(_jn_kobayashi(coef, s2, stol2_factor=False))
+        i = int(np.argmax(np.abs(other - served)))
+        at, end = (100 * (served[n] / other[n] - 1) for n in (i, 30))
+        parts.append(f"{cfg} (moment {at:+.0f} % at s = {stol[i]:.2f} Å⁻¹, where "
+                     f"⟨j0⟩ differs most, by {other[i] - served[i]:+.3f}; "
+                     f"{end:+.0f} % at s = 0.3 Å⁻¹)")
     name = _public(key)
     return (f"{label!r} is served on {name}'s ground configuration, "
             f"{_KOBAYASHI_ROW[key][0]} ({_KOBAYASHI_GROUND_SOURCE[key]}); "
