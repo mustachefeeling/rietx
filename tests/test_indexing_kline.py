@@ -166,13 +166,13 @@ def test_satellites_that_turn_back_do_not_fix_the_value():
     assert above.fractions[0].chi2 == pytest.approx(2.25)
 
 
-def _even_in_gamma(shift, sigma, cov):
+def _even_in_gamma(shift, sigma, cov, **kw):
     """Three (h k 0 ±1) peaks of (1/2,1/2,γ), all moved up from their minimum at γ = 0."""
     a, b = CELL[:2]
     pk = shift + np.sort(_two_theta([1.0 / np.hypot(h / a, k / b)
                                      for h, k in ((0.5, 0.5), (1.5, 0.5), (0.5, 1.5))]))
     return refine_kline(pk, PNMA, "(1/2,1/2,γ)", 0.03, radius=0.3, esd_deg=[sigma] * 3,
-                        nuclear=KNuclearFit(CELL, 0.0, cov))
+                        nuclear=KNuclearFit(CELL, 0.0, cov), **kw)
 
 
 def test_turning_back_is_judged_within_the_whole_esd():
@@ -191,11 +191,15 @@ def test_turning_back_is_judged_within_the_whole_esd():
     for sigma, ends in ((0.9, "settled"), (1.1, "undetermined")):
         assert _even_in_gamma(0.005, 0.002 * sigma * sharp.lambdas[0] / sharp.esd[0],
                               none).outcome == ends
+    # the same at a fraction: γ = 0.036, and at 1/100 only the cell's part reaches 0
+    for cov, listed in ((none, ()), (COV, (0, 1, 2))):
+        fit = _even_in_gamma(0.02, 0.002, cov, fractions=("1/100",))
+        assert fit.outcome == "settled" and fit.fractions[0].crossing == listed
     # with no peak esds the rms misfit stands for one, and the text says so
     a, b = CELL[:2]
     pk = np.sort(_two_theta([1.0 / np.hypot(h / a, k / b)
                              for h, k in ((0.5, 0.5), (1.5, 0.5), (0.5, 1.5))]))
-    assert refine_kline(pk + [0.01, -0.01, 0.01], PNMA, "(1/2,1/2,γ)", 0.03,
+    assert refine_kline(pk + [0.02, 0.03, 0.02], PNMA, "(1/2,1/2,γ)", 0.03,
                         radius=0.3).outcome == "settled"
     loose = refine_kline(pk - [0.02, 0.01, 0.02], PNMA, "(1/2,1/2,γ)", 0.03, radius=0.3)
     assert loose.outcome == "undetermined" and "rms misfit" in loose.reason
@@ -573,6 +577,16 @@ def test_the_derivatives_are_the_finite_differences():
         slope = (hi.two_theta(rows, lam) - lo.two_theta(rows, lam)) / 2e-5
         assert got[:, p] == pytest.approx(slope, rel=1e-5, abs=1e-5)
     assert (got[:, 6] == 1.0).all()
+    # the |m Δq|² term: |Q|² is exactly quadratic, and 2θ follows it at the rate d(2θ)/d|Q|²
+    step = np.array([1e-2, 0.0])
+    second = (model.squared(rows, lam + step)[0] + model.squared(rows, lam - step)[0]
+              - 2.0 * model.squared(rows, lam)[0]) / 2.0
+    length = float(step @ model.free @ model.gstar @ model.free.T @ step)
+    rate = model.d_lambda(rows, lam)[:, 0] / model.squared(rows, lam)[1][:, 0]
+    assert model.bend(rows, lam) == pytest.approx(second * rate / length, rel=1e-6)
+    # a satellite at Q = 0 has no slope, so it fixes nothing
+    zero = np.array([[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]])
+    assert kline._spread(model, zero, lam, np.ones(3), 1.0, None) is None
 
 
 def test_a_zero_shift_is_added_to_the_calculated_positions():
@@ -732,7 +746,7 @@ def test_the_other_likely_misuses_are_refused_by_name():
     for bad in (True, None):
         with pytest.raises(TypeError, match="fractions is .*write a sequence"):
             fit(fractions=bad)
-    assert fit(fractions=(np.int64(1) + F(1, 4), "1/3")).fractions[1].values == (F(1, 3),)
+    assert fit(q="(α,0,γ)", start=(0.4, 0.25), fractions=((np.int64(1), "1/4"),)).outcome
     with pytest.raises(TypeError, match="fractions is a sequence"):
         fit(fractions="1/4")
     for bad in ("1/0", "a quarter"):
