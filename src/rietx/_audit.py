@@ -5203,6 +5203,23 @@ ROWS: tuple[Row, ...] = (
                  "interval is the caller's to ask for (Refinement.profile_interval; ruled by "
                  "Mike on #1075, 2026-12-10)."),
         approved="2026-10-19"),
+    Row("rietx.schemas.results.StageResult.widths_restored", "action", tier=3, ambiguity=1,
+        evidence=("physics for the limit: a Lorentzian FWHM and a Gaussian variance are "
+                  "non-negative, and compile_tof_model refuses a bank whose gamma(d) or "
+                  "sigma^2(d) is negative at a listed line. The move is rietx's own: the free "
+                  "width coefficients alone, by the least rise in the solve's own quadratic "
+                  "model, after a stage whose cell or calibration carried a line off the row "
+                  "that held it. On two synthetic silicon banks, single and joint, the cell "
+                  "started 0.3 % long: 12 fits of a law with a zero at a line (gamma or "
+                  "sigma^2) fired in 8, chi2 rose by at most 0.25, and every coefficient ended "
+                  "within 2 esd of its true value; without the move each of those 8 raised from the next "
+                  "compile with no result (tests/test_tof_multibank.py). Data of one structure; "
+                  "a second family is not in the tests"),
+        grounds=("The answer without the move is no answer: the next compile refuses it and the "
+                 "fit is lost after its work (docs/DESIGN.md, protect work already done). The "
+                 "stage does not solve again, since the next stage's rows start at the new "
+                 "lines. No refiner reports a negative width at a line. The act is recorded with "
+                 "its depth and its cost.")),
     Row("rietx.schemas.results.StageResult.n_constraint_truncations", "action", tier=1, ambiguity=1,
         evidence=("physics: a strain variance and a pole density are non-negative (Stephens 1999; "
                   "WP-1960 D4); the Gamma_G^2 floor's value is tiered on "

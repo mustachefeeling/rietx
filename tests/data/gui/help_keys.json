@@ -665,6 +665,7 @@
   "result_fields:StageResult.unknown_paths",
   "result_fields:StageResult.unreached_patterns",
   "result_fields:StageResult.width_twins_held",
+  "result_fields:StageResult.widths_restored",
   "result_fields:StageResult.window_area_tol",
   "result_fields:StageResult.window_loss",
   "result_fields:StageResult.window_refit_loss",

@@ -117,7 +117,11 @@ from ..crystallography.structure_factor import (
     compile_phase_sites,
     structure_factors_squared,
 )
-from ..crystallography.symmetry import generate_reflections, resolve_group
+from ..crystallography.symmetry import (
+    ReflectionSet,
+    generate_reflections,
+    resolve_group,
+)
 from ..schemas.instrument import HUMP_FIELDS, Instrument, TOFSource
 from ..schemas.pattern import (
     IntensityBasis,
@@ -1066,6 +1070,37 @@ class CompiledTOFModel:
                                 + 1.0 / xp.maximum(beta, _MIN_RATE))
         return xp.sqrt(expo ** 2 + fwhm_pv ** 2)
 
+    def _source_at(self, values: dict[str, float]) -> TOFSource:
+        """The bank's calibration at ``values``, as the schema object that
+        inverts it (:meth:`~rietx.schemas.instrument.TOFSource.d_from_tof`)."""
+        difc, difa, tzero, difb = (float(v) for v in self.calibration(values))
+        return TOFSource(difc=difc, difa=difa, tzero=tzero, difb=difb,
+                         two_theta_bank_deg=self.two_theta_bank_deg)
+
+    def relisted_d(self, values: dict[str, float]) -> list[np.ndarray]:
+        """Per phase, the d-spacings of the lines a compile at ``values`` lists.
+
+        :func:`compile_tof_model`'s own list over the same data, so it holds a
+        line a refined cell or calibration brought into the range and drops
+        one it took out.  This model's frozen list does neither.  A
+        ``ValueError`` where that compile would have no list: a calibration
+        that maps the range to no positive d, or a cell past the enumerator's
+        grid.  Evaluate-only, like :meth:`instrument_fwhm_us`.
+        """
+        d_lo, d_hi = _margin_d_range(self._source_at(values), self.tof_min,
+                                     self.tof_max)
+        _require(d_hi > d_lo > 0.0,
+                 f"the fitted range maps to d = {d_lo:.4g}-{d_hi:.4g} Å")
+        out = []
+        for ip, cp in enumerate(self.phases):
+            cell = tuple(values[f"phases.{ip}.cell.{k}"]
+                         for k in ("a", "b", "c", "alpha", "beta", "gamma"))
+            refl = cp.reflections
+            listed = _generate_bank_reflections(
+                resolve_group(refl.spacegroup, refl.operations), cell, d_lo, d_hi)
+            out.append(np.asarray(d_spacings(listed.hkl, *cell), dtype=np.float64))
+        return out
+
     def instrument_fwhm_us(self, tof, values: dict[str, float]) -> np.ndarray:
         """The bank's instrumental FWHM in µs at flight times ``tof`` (µs).
 
@@ -1092,10 +1127,7 @@ class CompiledTOFModel:
 
         Evaluate-only and off the hot path: plain floats in, numpy out.
         """
-        difc, difa, tzero, difb = (float(v) for v in self.calibration(values))
-        d = TOFSource(difc=difc, difa=difa, tzero=tzero, difb=difb,
-                      two_theta_bank_deg=self.two_theta_bank_deg
-                      ).d_from_tof(np.asarray(tof, dtype=np.float64))
+        d = self._source_at(values).d_from_tof(np.asarray(tof, dtype=np.float64))
         alpha, beta, sigma, gamma = (np.asarray(v, dtype=np.float64) for v in
                                      self.shape_parameters(d, values))
         width = np.asarray(self.peak_fwhm(alpha, beta, sigma, gamma),
@@ -1166,6 +1198,30 @@ class CompiledTOFModel:
 # ----------------------------------------------------------------------
 # compilation
 # ----------------------------------------------------------------------
+def _margin_d_range(src: TOFSource, tof_min: float, tof_max: float
+                    ) -> tuple[float, float]:
+    """``(d_lo, d_hi)``: the fitted window and its fixed margin, in Å."""
+    edge = max(WINDOW_MIN_US, WINDOW_SLACK_FRAC * tof_max) * 4.0
+    return (float(src.d_from_tof(max(tof_min - edge, 1e-6))),
+            float(src.d_from_tof(tof_max + edge)))
+
+
+def _generate_bank_reflections(group, cell: tuple, d_lo: float, d_hi: float
+                               ) -> ReflectionSet:
+    """The list a bank's compile freezes for one phase: every reflection of
+    ``group`` between ``d_lo`` and ``d_hi``.
+
+    ``generate_reflections`` is radiation-free in everything but its
+    *arguments*: λ and 2θ enter only as d_min = λ/(2 sin θ_max) and
+    d_max = λ/(2 sin θ_min).  Handing it λ = 2·d_min with 2θ_max = 180°
+    reproduces exactly the d range wanted, with no second enumerator to keep
+    in step with this one.
+    """
+    return generate_reflections(
+        group, cell, 2.0 * d_lo, two_theta_max=180.0,
+        two_theta_min=2.0 * math.degrees(math.asin(min(d_lo / d_hi, 1.0))))
+
+
 def compile_tof_model(structure: Structure, instrument: Instrument,
                       pattern: PatternData, *, mode: Mode = "rietveld",
                       tof_limits: tuple[float, float] | None = None,
@@ -1482,22 +1538,12 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
     # calibration.  Widened by the window slack so a reflection just outside the
     # ends still gets a (possibly empty) window rather than being absent from
     # the list: a peak whose tail reaches into the data must be modelled.
-    edge = max(WINDOW_MIN_US, WINDOW_SLACK_FRAC * tof_max) * 4.0
-    d_hi = float(src.d_from_tof(tof_max + edge))
-    d_lo = float(src.d_from_tof(max(tof_min - edge, 1e-6)))
+    d_lo, d_hi = _margin_d_range(src, tof_min, tof_max)
     _require(d_hi > d_lo > 0.0,
              f"compile_tof_model(): the fitted window {tof_min:.1f}-"
              f"{tof_max:.1f} µs maps to d = {d_lo:.4g}-{d_hi:.4g} Å under this "
              f"bank's calibration, which is not an increasing positive range. "
              f"A DIFC/DIFA/TZERO sign or unit is wrong.")
-
-    # ``generate_reflections`` is radiation-free in everything but its
-    # *arguments*: λ and 2θ enter only as d_min = λ/(2 sin θ_max) and
-    # d_max = λ/(2 sin θ_min).  Handing it λ = 2·d_min with 2θ_max = 180°
-    # reproduces exactly the d range wanted, with no second enumerator to keep
-    # in step with this one.
-    lam_gen = 2.0 * d_lo
-    tt_gen_min = 2.0 * math.degrees(math.asin(min(d_lo / d_hi, 1.0)))
 
     lorentz_tol = None if lorentz_window_tol is None else float(lorentz_window_tol)
     _require(lorentz_tol is None or 0.0 < lorentz_tol < 0.5,
@@ -1513,9 +1559,9 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
         # multiplicities in the list, as ``compile_model`` and the site orbits
         # (``compile_phase_sites``) already read them.  ``None`` is the label's
         # group, the same object as before.
-        refl = generate_reflections(
+        refl = _generate_bank_reflections(
             resolve_group(phase.space_group, phase.symmetry_operations), cell,
-            lam_gen, two_theta_max=180.0, two_theta_min=tt_gen_min)
+            d_lo, d_hi)
         # A time-of-flight bank scatters off the same nuclei a constant-
         # wavelength neutron bank does, so the neutron scattering-length table
         # is the one that resolves — the branch T-1 already widened in

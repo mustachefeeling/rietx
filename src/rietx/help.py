@@ -8088,6 +8088,16 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "angle was free beside its modulus. It feeds `MOMENT_ANGLE_STATIONARY`."
         ),
     ),
+    "StageResult.widths_restored": HelpEntry(
+        title="Widths put back to zero",
+        description=(
+            "The width laws of a time-of-flight bank this stage put back after its "
+            "solve, because a line it moved had taken γ(d) or σ²(d) below zero. Each "
+            "entry gives the bank, the law, how far below zero it was, the d-spacing "
+            "of the worst line and what the move added to the cost. `None` means "
+            "nothing was put back, or the result was stored before the field."
+        ),
+    ),
     "StageResult.cell_reset": HelpEntry(
         title="Cells put back",
         description=(

@@ -409,10 +409,28 @@ for stage in result.stages:
 | `StageResult.collapsed` | the parameters in `held` put back at their starting values because the stage's first solve found them flat ([Held parameters](#held-parameters)) |
 | `StageResult.moment_flat_axes`, `StageResult.moment_turned` | magnetic sites whose moment direction the stage held about a flat axis ([Magnetic refinement](magnetic.md#directions-a-powder-cannot-see)) |
 | `StageResult.moment_angle_tests` | each round of the stationary-angle test, one `MomentAngleTest` per round; `None` when no test ran ([Magnetic refinement](magnetic.md#an-angle-at-a-symmetry-direction)) |
+| `StageResult.widths_restored` | time-of-flight banks: each width law the stage put back to zero after its solve, one `WidthRestore` per law and bank; `None` when nothing was put back ([below](#widths-put-back-on-a-time-of-flight-bank)) |
 
 `StageResult.scale_b_held`, `unknown_paths`, `unreached_patterns`, `seeded`, `tied`, `strain_start_moved`, `cell_reset`, `collapsed` and `width_twins_held` are `None` on a result stored before the field existed, meaning that nothing looked.
 The status type also admits `diverged`, which neither driver produces today.
-Both drivers accept a step only when it lowers the cost, so `cost_final` never exceeds `cost_initial`.
+Both drivers accept a step only when it lowers the cost, so `cost_final` never exceeds `cost_initial`, except by the `WidthRestore.cost_change` of a stage that put a width back.
+
+### Widths put back on a time-of-flight bank
+
+The default `lm` driver keeps a bank's γ(d) and σ²(d) at or above zero at each reflection, at the d-spacing the reflection has when the stage starts.
+A stage that also frees the cell or the calibration moves the reflections, and its answer can then have a negative width at a new d-spacing.
+The stage puts such a law back to zero there before it reports.
+It moves only the free coefficients of that law, by the change that raises the cost least, and each `WidthRestore` says what it did.
+
+| Field | Holds |
+|---|---|
+| `WidthRestore.pattern` | the bank's index in a joint fit, `None` in a fit of one pattern |
+| `WidthRestore.law` | `"gamma"` for γ(d), `"sigma_sq"` for σ²(d) |
+| `WidthRestore.depth` | how far below zero the law was at the worst reflection, in µs for γ(d) and µs² for σ²(d) |
+| `WidthRestore.d` | that reflection's d-spacing, in Å |
+| `WidthRestore.cost_change` | what the stage's whole move added to `StageResult.cost_final`; the same number on every entry of the stage |
+
+With `solver="trf"` nothing holds these widths, and a fit that ends on a negative one raises `ValueError`.
 
 ### Names that free nothing
 

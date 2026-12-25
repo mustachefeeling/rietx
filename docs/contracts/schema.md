@@ -1440,3 +1440,9 @@ Also in 0.64 (WP-1990): ``RefinementResult.stages`` is ``None`` on a history ste
 the GUI drew again.  It was ``[]``, which says no stage ran.  A fit writes the list
 as before, and ``refine.replay`` still returns ``[]``.  An older build refuses a
 result holding the ``None``.
+
+Also in 0.64: ``StageResult.widths_restored`` is new, a list of
+``WidthRestore`` (``pattern``, ``law``, ``depth``, ``d``, ``cost_change``): the
+width laws of a time-of-flight bank a stage put back to zero after its solve.
+Additive and defaulted to ``None``, which reads "nothing put back" or "stored
+before the field".  An older build refuses a result carrying the key.

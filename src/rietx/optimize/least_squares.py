@@ -74,7 +74,7 @@ from ..params.vector import (
     tof_strain_cap,
 )
 from ..schemas.pattern import is_tof_model
-from ..schemas.results import MomentAngleTest
+from ..schemas.results import MomentAngleTest, WidthRestore
 from . import blocked, lapack
 from .blocked import BlockJacobian
 from .cancel import RefinementCancelled
@@ -382,6 +382,9 @@ class LSQOutcome:
     #: :attr:`jac` keeps them.  ``None`` where no test ran: no free moment angle
     #: beside its free modulus, or no covariance computed.
     moment_angle_tests: list[MomentAngleTest] | None = None
+    #: the width laws :func:`_restore_tof_widths` put back at this answer, the
+    #: record ``StageResult`` copies; ``None`` where it moved nothing
+    widths_restored: list[WidthRestore] | None = None
     #: how the joint solve held its Jacobian (WP-1325): ``"dense"``, the
     #: stacked matrix every joint fit had before, or ``"blocked"``, one
     #: :class:`~.blocked.BlockJacobian` block per pattern, with its
@@ -3805,6 +3808,14 @@ TOF_GAMMA_PATHS = tuple(f"instrument.source.profile_tof.gam{k}" for k in range(3
 #: order :func:`tof_sigma_sq_inequalities` lays its basis ``(1, d², d⁴)``.
 TOF_SIGMA_SQ_PATHS = tuple(f"instrument.source.profile_tof.sig{k}" for k in range(3))
 
+#: A bank's two width laws: what :attr:`~rietx.schemas.results.WidthRestore.law`
+#: calls each, its coefficients, the powers of d they multiply, and the label of
+#: its rows.
+_TOF_WIDTH_LAWS = (
+    ("gamma", TOF_GAMMA_PATHS, (0, 1, 2), "instrument.source.profile_tof γ(d)"),
+    ("sigma_sq", TOF_SIGMA_SQ_PATHS, (0, 2, 4), "instrument.source.profile_tof σ²(d)"),
+)
+
 
 def tof_gamma_inequalities(model, table: ParameterTable,
                            x0: np.ndarray) -> list["lm_mod.LinearInequality"]:
@@ -3820,8 +3831,9 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     (root ``CLAUDE.md``: a bound on a combination is an LM row).
 
     One row per distinct d: every reflection of the frozen list, at the
-    starting cell (a stage that frees the cell beside the widths holds the rows
-    to first order only, :func:`texture_positivity_inequalities`' rule), and
+    starting cell (a stage that frees the cell beside the widths moves its
+    lines off the rows, and :func:`_restore_tof_widths` puts the widths back at
+    its answer), and
     the frozen fitted range's two ends (``CompiledTOFModel.d_range``), so the
     next stage's reflection list, drawn from a calibration that may have
     moved, starts inside too.  The sample's own Lorentzian terms
@@ -3832,9 +3844,7 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     column reaches; a derived γ.  A row the start violates is dropped.  The
     TRF driver has no rows, and the compile's refusal stays its guard.
     """
-    return _tof_polynomial_inequalities(
-        model, table, x0, TOF_GAMMA_PATHS, (0, 1, 2),
-        "instrument.source.profile_tof γ(d)")
+    return _tof_polynomial_inequalities(model, table, x0, *_TOF_WIDTH_LAWS[0][1:])
 
 
 def tof_sigma_sq_inequalities(model, table: ParameterTable,
@@ -3861,9 +3871,36 @@ def tof_sigma_sq_inequalities(model, table: ParameterTable,
     started at 900 ended ``converged`` at sig1 = 0.  γ enters the peak
     linearly, so its rows stay exact.
     """
-    return _tof_polynomial_inequalities(
-        model, table, x0, TOF_SIGMA_SQ_PATHS, (0, 2, 4),
-        "instrument.source.profile_tof σ²(d)", interior=True)
+    return _tof_polynomial_inequalities(model, table, x0, *_TOF_WIDTH_LAWS[1][1:],
+                                        interior=True)
+
+
+def _tof_polynomial_rows(table: ParameterTable, paths: tuple[str, ...],
+                         powers: tuple[int, ...], d: np.ndarray
+                         ) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(T, c)`` with T·θ + c = Σₖ θₖ·d^powers[k] at each of ``d``, over the
+    table's free columns; ``None`` where no free column reaches ``paths``, or
+    one of them is a derived row (an expression is not affine)."""
+    if not table.free_paths or any(q in table.derived_paths() for q in paths):
+        return None
+    try:
+        rows = [table._paths[q] for q in paths]
+    except KeyError:
+        return None
+    C, d0 = table.constraint_block()
+    C = C.toarray()[rows, :]
+    if not np.any(C):
+        return None
+    basis = np.stack([d ** k for k in powers], axis=1)
+    return basis @ C, basis @ d0[rows]
+
+
+def _faces_inside(T: np.ndarray, c: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """How far each row's face is put inside zero:
+    :func:`tied_bound_inequalities`' margin and for its reason, the polished
+    step holding a row only to its rounding while the closing compile reads
+    the polynomial itself."""
+    return TIED_BOUND_MARGIN * (np.abs(T) @ np.abs(x) + np.abs(c))
 
 
 def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
@@ -3875,17 +3912,7 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
     :attr:`.lm.LinearInequality.interior`."""
     from . import lm as lm_mod
 
-    if not is_tof_model(model) or not table.free_paths:
-        return []
-    if any(q in table.derived_paths() for q in paths):
-        return []
-    try:
-        rows = [table._paths[q] for q in paths]
-    except KeyError:
-        return []
-    C, d0 = table.constraint_block()
-    C = C.toarray()[rows, :]
-    if not np.any(C):
+    if not is_tof_model(model):
         return []
     values = table.decode(x0)
     ds: list[np.ndarray] = []
@@ -3900,22 +3927,139 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
     if not ds:
         return []
     d = np.unique(np.concatenate(ds))
-    basis = np.stack([d ** k for k in powers], axis=1)
-    T = basis @ C
-    c = basis @ d0[rows]
+    built = _tof_polynomial_rows(table, paths, powers, d)
+    if built is None:
+        return []
+    T, c = built
     keep = ~lm_mod.LinearInequality(T=T, c=c).violated(x0)
     if not keep.any():
         return []
     T, c = np.ascontiguousarray(T[keep]), c[keep].copy()
-    # each face a margin inside zero, :func:`tied_bound_inequalities`' rule
-    # and for its reason: the polished step holds a row only to its rounding,
-    # and the closing compile reads the polynomial itself.  A start inside the
-    # margin keeps its face on zero, where the compile's on-face reading
-    # covers it.
-    slack = T @ x0 + c
-    margin = TIED_BOUND_MARGIN * (np.abs(T) @ np.abs(x0) + np.abs(c))
-    c = np.where(slack >= margin, c - margin, c)
+    # a start inside the margin keeps its face on zero, where the compile's
+    # on-face reading covers it
+    margin = _faces_inside(T, c, x0)
+    c = np.where(T @ x0 + c >= margin, c - margin, c)
     return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior)]
+
+
+def _refused(law: np.ndarray) -> np.ndarray:
+    """Which of one phase's lines ``compile_tof_model`` refuses this width law
+    at: below zero by more than ``lm._ON_FACE`` of its largest value or of 1."""
+    from . import lm as lm_mod
+
+    return law < -lm_mod._ON_FACE * max(1.0, float(np.max(np.abs(law), initial=0.0)))
+
+
+def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
+                        lo: np.ndarray, hi: np.ndarray):
+    """``(res, restored)``: an LM answer whose moved lines left a bank's width
+    law negative at one of them, with the widths put back.
+
+    The rows of :func:`tof_gamma_inequalities` and
+    :func:`tof_sigma_sq_inequalities` sit at the lines' d at the stage's start.
+    A stage that frees the cell or the calibration beside the widths moves the
+    lines, so an answer on the old rows can have γ(d) < 0 at the new d.
+    ``compile_tof_model`` then refused the next stage, and the fit was lost
+    after its work.  So the laws are read here as that compile reads them, at
+    the lines it will list (:meth:`~rietx.model.forward_tof.CompiledTOFModel
+    .relisted_d`), a line the answer brought into the range included.
+
+    Where none is refused, ``res`` comes back untouched and ``restored`` is
+    ``None``.  Otherwise the free columns the refused laws' rows reach move,
+    and nothing else: by the step that raises the solve's own quadratic model
+    ``bᵀ·(−δ) + ½δᵀAδ`` least with every row at the new d on or inside its
+    face, inside the box and the stage's other rows.  The cell is held, so the
+    rows are exactly linear and one step (:func:`.lm._solve_constrained_step`)
+    is enough.  The residual and the Jacobian are then evaluated there, and
+    the stage reports that point.  ``restored`` is one
+    :class:`~rietx.schemas.results.WidthRestore` per law and bank refused.
+
+    The widths are not refitted: that is the next stage's, whose rows start
+    at the new lines.  A law the stage laid no row for (the start violated it,
+    or it is derived) keeps the compile's refusal, and so does an answer the
+    step cannot bring back.
+
+    ``histograms`` holds ``(label prefix, pattern, model, table, columns)`` per
+    pattern, ``columns`` its table's in the solver's vector.
+    """
+    from . import lm as lm_mod
+
+    held = {iq.label for iq in ineqs}
+    laws, x = [], res.x
+    for prefix, pattern, model, table, cols in histograms:
+        mine = [law for law in _TOF_WIDTH_LAWS if prefix + law[3] in held]
+        if not mine:
+            continue
+        try:
+            per_phase = model.relisted_d(table.decode(x[cols]))
+        except (ValueError, DegenerateCellError):
+            continue                    # that compile refuses for its own reason
+        for name, paths, powers, label in mine:
+            T, slack, bad = [], [], []
+            for d in per_phase:
+                rows, c = _tof_polynomial_rows(table, paths, powers, d)
+                T.append(rows)
+                slack.append(rows @ x[cols] + c)
+                bad.append(_refused(slack[-1]))
+            wide = np.zeros((sum(map(len, T)), len(x)))
+            wide[:, cols] = np.vstack(T)
+            laws.append((prefix + label, pattern, name, wide, np.concatenate(slack),
+                         np.concatenate(bad), np.concatenate(per_phase),
+                         [len(d) for d in per_phase]))
+    refused = [law for law in laws if law[5].any()]
+    if not refused:
+        return res, None
+    move = np.flatnonzero(np.any(np.vstack([law[3] for law in refused]) != 0.0, axis=0)
+                          & (hi > lo))
+    if not move.size:
+        return res, None
+
+    # the rows at the new lines in place of the stage's own, and beside them
+    # whatever else of the stage's reaches a moved column (a tied width's bounds)
+    fresh = {law[0] for law in laws}
+    blocks = [iq for iq in ineqs if iq.label not in fresh]
+    for label, _p, _n, T, slack, *_ in laws:
+        blocks.append(lm_mod.LinearInequality(
+            T=T, c=slack - T @ x - _faces_inside(T, slack - T @ x, x), label=label,
+            restore=True))
+    part = [replace(iq, T=iq.T[:, move], c=iq.slack(x) - iq.T[:, move] @ x[move])
+            for iq in blocks if np.any(iq.T[:, move] != 0.0)]
+    A, b = lm_mod._normal_equations(res.jac, res.fun)
+    if sparse.issparse(A):
+        A = A.toarray()
+    try:
+        step, side = lm_mod._solve_constrained_step(
+            A[np.ix_(move, move)], b[move], 0.0, x[move], lo[move], hi[move], part,
+            n_rows=len(res.fun))
+    except lm_mod._NoConstrainedStep:
+        return res, None
+    new = np.array(x, dtype=np.float64)
+    new[move] = lm_mod._landed(step, side, x[move], lo[move], hi[move])
+    for _l, _p, _n, T, slack, _b, _d, sizes in laws:
+        law = np.split(slack + T @ (new - x), np.cumsum(sizes)[:-1])
+        if any(_refused(v).any() for v in law):
+            return res, None
+    fun = residual(new)
+    if not np.all(np.isfinite(fun)):
+        return res, None
+    try:
+        jac = jacobian(new)
+    except _NonFiniteJacobian:
+        return res, None
+    cost = 0.5 * float(fun @ fun)
+    restored = []
+    for _l, pattern, name, _T, slack, bad, d, _s in refused:
+        worst = int(np.argmin(np.where(bad, slack, np.inf)))
+        restored.append(WidthRestore(pattern=pattern, law=name,
+                                     depth=float(-slack[worst]), d=float(d[worst]),
+                                     cost_change=cost - float(res.cost)))
+    active, rows = lm_mod._holding(blocks, new, fun, jac, lo, hi)
+    by = dict(res.truncated_by)
+    for law in refused:
+        by[law[0]] = by.get(law[0], 0) + 1
+    return replace(res, x=new, fun=fun, jac=jac, cost=cost, nfev=res.nfev + 1,
+                   njev=res.njev + 1, active_mask=active, active_rows=rows,
+                   n_truncated=res.n_truncated + 1, truncated_by=by), restored
 
 
 def _equation_width_rows(model: CompiledModel, table: ParameterTable, C: np.ndarray,
@@ -5072,9 +5216,9 @@ def _drive_single(model: CompiledModel, table: ParameterTable, residual, jacobia
                   n_aux: int, max_nfev: int, ftol: float, events, stage: str,
                   tracker, backend: str, solver: str, cancel=None, preview=None,
                   shift_tol: float | None = None):
-    """One driver run of :func:`run_least_squares`, either driver's result
-    shape; a function of its own so that one ``try`` covers both drivers
-    (WP-2048)."""
+    """One driver run of :func:`run_least_squares`: either driver's result
+    shape, and what :func:`_restore_tof_widths` put back at its answer.  A
+    function of its own so that one ``try`` covers both drivers (WP-2048)."""
     if solver == "lm":
         # the strain cone, the Γ_G² and Γ_L floors (WP-1938 D7, WP-2002) and
         # each tied entry's own bounds (WP-1325) are built against the
@@ -5099,11 +5243,13 @@ def _drive_single(model: CompiledModel, table: ParameterTable, residual, jacobia
                           track=tracker, table=table,
                           normal_equations=normal_equations, cancel=cancel,
                           preview=preview, shift_tol=shift_tol)
-    else:
-        with lapack.scipy_trf():
-            res = least_squares(residual, x0, jac=jacobian, bounds=(lo, hi), method="trf",
-                                ftol=ftol, xtol=XTOL, gtol=GTOL, max_nfev=max_nfev)
-    return res
+        return _restore_tof_widths(
+            res, [("", None, model, table, np.arange(n_table))], ineqs,
+            residual, jacobian, lo, hi)
+    with lapack.scipy_trf():
+        res = least_squares(residual, x0, jac=jacobian, bounds=(lo, hi), method="trf",
+                            ftol=ftol, xtol=XTOL, gtol=GTOL, max_nfev=max_nfev)
+    return res, None
 
 
 def run_least_squares(model: CompiledModel, table: ParameterTable,
@@ -5224,11 +5370,11 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
     # one budget, in residual evaluations, for both drivers (WP-1937)
     max_nfev = max_iter * NFEV_PER_ITERATION
     try:
-        res = _drive_single(model, table, residual, jacobian, x0, lo, hi,
-                            n_table=n_table, n_aux=n_aux, max_nfev=max_nfev,
-                            ftol=ftol, events=events, stage=stage,
-                            tracker=tracker, backend=backend, solver=solver,
-                            cancel=cancel, preview=preview, shift_tol=shift_tol)
+        res, restored = _drive_single(
+            model, table, residual, jacobian, x0, lo, hi, n_table=n_table,
+            n_aux=n_aux, max_nfev=max_nfev, ftol=ftol, events=events, stage=stage,
+            tracker=tracker, backend=backend, solver=solver, cancel=cancel,
+            preview=preview, shift_tol=shift_tol)
     except _NonFiniteJacobian as stop:
         return stopped("jacobian", stop.columns)
     if solver == "lm":
@@ -5274,6 +5420,7 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
                       discarded_subspace=unc.subspace,
                       esd_inflation=unc.esd_inflation,
                       moment_angle_tests=unc.moment_angle_tests,
+                      widths_restored=restored,
                       face_esd_ratios=unc.face_ratios,
                       background_esd=unc.background_esd,
                       bounds=(np.array(lo[:n_table]), np.array(hi[:n_table])),
@@ -5860,19 +6007,22 @@ def run_multi_least_squares(models: list[CompiledModel],
         return stopped("residual")
 
     max_nfev = max_iter * NFEV_PER_ITERATION
+    restored = None
     try:
         if solver == "lm":
+            ineqs = _pad_inequalities(
+                _joint_positivity_inequalities(models, mtable, x0[:n_table])
+                + _joint_width_inequalities(models, mtable, x0[:n_table])
+                + _joint_tied_bound_inequalities(mtable, x0[:n_table], lo[:n_table],
+                                                 hi[:n_table]), n_aux)
             res = _lm_outcome(residual, jacobian, x0, lo, hi, max_nfev=max_nfev,
-                              ftol=ftol,
-                              inequalities=_pad_inequalities(
-                                  _joint_positivity_inequalities(
-                                      models, mtable, x0[:n_table])
-                                  + _joint_width_inequalities(models, mtable, x0[:n_table])
-                                  + _joint_tied_bound_inequalities(
-                                      mtable, x0[:n_table], lo[:n_table],
-                                      hi[:n_table]), n_aux),
-                              events=events, stage=stage, track=tracker, table=mtable,
+                              ftol=ftol, inequalities=ineqs, events=events,
+                              stage=stage, track=tracker, table=mtable,
                               cancel=cancel, shift_tol=shift_tol)
+            res, restored = _restore_tof_widths(
+                res, [(f"pattern.{h} ", h, m, t, np.asarray(mtable.col_map(h)))
+                      for h, (m, t) in enumerate(zip(models, mtable.tables, strict=True))],
+                ineqs, residual, jacobian, lo, hi)
         else:
             with lapack.scipy_trf():
                 res = least_squares(residual, x0, jac=jacobian, bounds=(lo, hi),
@@ -5941,6 +6091,7 @@ def run_multi_least_squares(models: list[CompiledModel],
                       discarded_subspace=subspace,
                       esd_inflation=esd_inflation,
                       moment_angle_tests=moment_angle_tests,
+                      widths_restored=restored,
                       jacobian_layout=layout,
                       # the single fit's count (WP-1938 D8): without it a
                       # joint fit's held steps never reached CONSTRAINT_ACTIVE

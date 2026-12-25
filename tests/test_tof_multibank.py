@@ -2028,3 +2028,198 @@ def test_rows_that_never_bind_leave_a_joint_fit_bit_for_bit(monkeypatch):
         assert held == _fit_with_positive_widths()
     finally:
         compiled.set_enabled(was)
+
+
+# ----------------------------------------------------------------------
+# a line the stage moved takes the width law with it
+# ----------------------------------------------------------------------
+GAMMA3 = [PROF + f"gam{k}" for k in range(3)]
+SIGMA3 = [PROF + f"sig{k}" for k in range(3)]
+D_220 = A_GEN / np.sqrt(8.0)
+
+
+def _law_bank(h: int, **laws) -> rx.Instrument:
+    """Bank ``h`` with ``gam`` and ``sig`` as three unbounded coefficients."""
+    ins = bank(**(BANK_90, BANK_150)[h])
+    for name, values in laws.items():
+        for k, v in enumerate(values):
+            setattr(ins.source.profile_tof, f"{name}{k}",
+                    P(value=v, min=-np.inf, unit=None))
+    ins.background.coefficients[0].value = 40.0
+    ins.background.coefficients[1].value = -8.0
+    return ins
+
+
+def _moved_line_fit(banks: tuple[int, ...], truth: dict, start: dict, free: list[str],
+                    *, off: float, widths_first: bool = False, seed: int = 1,
+                    lo: float | None = None, tzero: bool = True):
+    """``(refinement, result)`` of a fit whose cell starts ``off`` out and
+    whose last stage frees it beside ``free``: one bank alone, or both."""
+    data = []
+    for h in banks:
+        grid = (GRID_90, GRID_150)[h]
+        data.append(tof_pattern(_law_bank(h, **truth), (lo or grid[0], *grid[1:]),
+                                seed=seed + h))
+    structure = silicon(A_GEN * (1.0 + off))
+    structure.phases[0].scale.value = 12.0
+    base = ["phases.*.scale", "instrument.background.c*"]
+    cell = ["phases.*.cell.a"] + ["instrument.source.tzero"] * tzero
+    stages = [rx.Stage("base", base), rx.Stage("cell", base + free + cell)]
+    if widths_first:
+        stages.insert(1, rx.Stage("widths", base + free))
+    instruments = [_law_bank(h, **start) for h in banks]
+    if len(banks) > 1:
+        ref, data = rx.JointRefinement(structure, instruments), data
+    else:
+        ref, data = rx.Refinement(structure, instruments[0]), data[0]
+    return ref, ref.fit(data, plan=rx.RefinementPlan(stages=stages), telemetry=False)
+
+
+def _spied(monkeypatch) -> list[tuple]:
+    """``(solve's answer, reported answer, what was put back, free paths)`` of
+    each solve."""
+    from rietx.optimize import least_squares as ls
+
+    seen, real = [], ls._restore_tof_widths
+
+    def spy(res, histograms, *a):
+        out = real(res, histograms, *a)
+        paths = [""] * len(res.x)
+        for prefix, _h, _m, table, cols in histograms:
+            for c, p in zip(cols, table.free_paths, strict=True):
+                paths[c] = p
+        seen.append((res, out[0], out[1], paths))
+        return out
+
+    monkeypatch.setattr(ls, "_restore_tof_widths", spy)
+    return seen
+
+
+def _touching(k: float, d0: float, power: int) -> tuple[float, float, float]:
+    """k·(d^power − d0^power)²: a law that is zero at ``d0`` and nowhere else."""
+    x = d0 ** power
+    return k * x * x, -2.0 * k * x, k
+
+
+@pytest.mark.parametrize("banks", [(0,), (1,), (0, 1)], ids=["first", "second", "joint"])
+def test_a_line_the_cell_moves_takes_gamma_with_it(banks, monkeypatch):
+    """γ(d) = 6(d − d₂₂₀)² is zero at one line.  The rows of the stage that
+    frees the cell sit at that line's d before it moved, so the answer had
+    γ < 0 at the new d and the closing compile refused it, with no result: the
+    first half.  Put back at the new lines, the fit returns the law, and the
+    stage says what it did."""
+    from rietx.optimize import least_squares as ls
+
+    truth = _touching(6.0, D_220, 1)
+    fit = functools.partial(_moved_line_fit, banks, dict(gam=truth),
+                            dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
+                            widths_first=True)
+    with monkeypatch.context() as m:
+        m.setattr(ls, "_restore_tof_widths", lambda res, *a: (res, None))
+        with pytest.raises(ValueError, match=r"γ\(d\).*is negative somewhere"):
+            fit()
+
+    seen = _spied(monkeypatch)
+    _ref, result = fit()
+    assert result.status == "converged"
+    for h in banks:
+        prefix = f"pattern.{h}." if len(banks) > 1 else ""
+        for path, true in zip(GAMMA3, truth, strict=True):
+            p = result.parameter(prefix + path)
+            assert abs(p.value - true) < 4.0 * p.stderr
+    (stage,) = [s for s in result.stages if s.widths_restored]
+    assert stage.name == "cell"
+    assert [(w.pattern, w.law) for w in stage.widths_restored] == [
+        (h if len(banks) > 1 else None, "gamma") for h in banks]
+    for w in stage.widths_restored:
+        assert w.d == pytest.approx(D_220, rel=1e-4) and 0.0 < w.depth < 1e-2
+    # only γ moved, by the rise the entry quotes, and the report is that point
+    (solve, answer, put_back, paths), = [s for s in seen if s[2]]
+    moved = {paths[i] for i in np.flatnonzero(solve.x != answer.x)}
+    assert moved == set(GAMMA3)
+    assert answer.cost - solve.cost == put_back[0].cost_change < 0.5
+    assert stage.cost_final == answer.cost
+    assert stage.n_constraint_truncations == solve.n_truncated + 1
+
+
+def test_a_stage_that_starts_on_the_face_ends_near_the_solves_answer(monkeypatch):
+    """The law is already zero at the line when the stage that moves the line
+    starts, so a step held to the start's rows alone could go nowhere.  The
+    answer is the solve's, its cost up by less than 1 in χ²."""
+    seen = _spied(monkeypatch)
+    start = _touching(6.0, D_220 * 1.003, 1)
+    _ref, result = _moved_line_fit((1,), dict(gam=_touching(6.0, D_220, 1)),
+                                   dict(gam=start), GAMMA3, off=0.003)
+    (w,) = result.stages[-1].widths_restored
+    solve, answer = seen[-1][:2]
+    assert 0.0 <= 2.0 * (answer.cost - solve.cost) < 1.0
+    assert result.statistics.chi2 < 1.1
+
+
+def test_a_line_the_cell_moves_takes_the_variance_with_it(monkeypatch):
+    """The σ²(d) twin: a true σ²(d) = 60(d² − d₂₂₀²)², zero at one line."""
+    seen = _spied(monkeypatch)
+    truth = _touching(60.0, D_220, 2)
+    _ref, result = _moved_line_fit((0,), dict(sig=truth), dict(sig=(200.0, 100.0, 20.0)),
+                                   SIGMA3, off=0.003, widths_first=True, seed=3)
+    (w,) = result.stages[-1].widths_restored
+    assert w.law == "sigma_sq" and w.d == pytest.approx(D_220, rel=1e-4)
+    for path, true in zip(SIGMA3, truth, strict=True):
+        p = result.parameter(path)
+        assert abs(p.value - true) < 4.0 * p.stderr
+    solve, answer, _w, paths = [s for s in seen if s[2]][0]
+    assert {paths[i] for i in np.flatnonzero(solve.x != answer.x)} == set(SIGMA3)
+
+
+def test_a_fixed_width_coefficient_is_not_moved_to_put_a_law_back():
+    """gam2 held at its true value: the other two carry the restore."""
+    truth = _touching(6.0, D_220, 1)
+    ref, result = _moved_line_fit((1,), dict(gam=truth), dict(gam=(8.0, -1.0, truth[2])),
+                                  GAMMA3[:2], off=0.003, widths_first=True)
+    assert result.stages[-1].widths_restored
+    assert ref.fitted_instrument.source.profile_tof.gam2.value == truth[2]
+
+
+@pytest.mark.parametrize("cell_free", [False, True], ids=["cell-held", "cell-free"])
+def test_a_law_no_line_took_below_zero_is_not_touched(cell_free, monkeypatch):
+    """Held at zero by its rows with the cell fixed, or well above zero with it
+    free: the field stays ``None`` and every number is the solve's own."""
+    from rietx.optimize import least_squares as ls
+
+    def fit():
+        if cell_free:
+            law = dict(gam=(20.0, 0.0, 0.0))
+            return _moved_line_fit((0, 1), law, law, GAMMA3[:2], off=0.003)[1]
+        ref, data, plan = _pulled_joint("gamma", (0, 1))
+        return ref.fit(data, plan=plan, telemetry=False)
+
+    result = fit()
+    assert [s.widths_restored for s in result.stages] == [None] * len(result.stages)
+    monkeypatch.setattr(ls, "_restore_tof_widths", lambda res, *a: (res, None))
+    plain = fit()
+    assert [p.model_dump() for p in result.parameters] == [
+        p.model_dump() for p in plain.parameters]
+    assert result.statistics.chi2 == plain.statistics.chi2
+
+
+def test_a_law_no_step_can_put_back_is_still_refused(monkeypatch):
+    """Where the constrained step has no solution the answer is left as the
+    solve made it, and the compile refuses it by name as before."""
+    from rietx.optimize import lm
+
+    def none(*a, **k):
+        raise lm._NoConstrainedStep("no step")
+
+    from rietx.optimize import least_squares as ls
+    real = ls._restore_tof_widths
+
+    def restore(*a):
+        with monkeypatch.context() as m:
+            m.setattr(lm, "_solve_constrained_step", none)
+            return real(*a)
+
+    monkeypatch.setattr(ls, "_restore_tof_widths", restore)
+    with pytest.raises(ValueError, match=r"γ\(d\).*is negative somewhere"):
+        _moved_line_fit((0,), dict(gam=_touching(6.0, D_220, 1)),
+                        dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
+                        widths_first=True)

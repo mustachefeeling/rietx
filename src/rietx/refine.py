@@ -9582,6 +9582,7 @@ class Refinement:
                 # checked, trivially: one pattern has no elsewhere
                 unreached_patterns={},
                 moment_angle_tests=outcome.moment_angle_tests,
+                widths_restored=outcome.widths_restored,
                 # read off the model the stage ran on, never off the schedule
                 lorentz_window_tol=getattr(model, "lorentz_window_tol", None),
             ))
@@ -9996,6 +9997,7 @@ class Refinement:
                 strain_start_moved=hold.strain_start_moved,
                 collapsed=hold.collapsed,
                 moment_angle_tests=outcome.moment_angle_tests,
+                widths_restored=outcome.widths_restored,
                 # read off the model the stage ran on, never off the stage
                 lorentz_window_tol=getattr(model, "lorentz_window_tol", None))
             # after the StageResult rather than beside the other two extends

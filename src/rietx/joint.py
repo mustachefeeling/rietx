@@ -3679,6 +3679,7 @@ class JointRefinement:
                     blocked_by_hold=blocked_by_hold, fixed=fixed,
                     kept_by_setting=kept_by_setting,
                     moment_angle_tests=outcome.moment_angle_tests,
+                    widths_restored=outcome.widths_restored,
                     cell_reset=cell_reset, collapsed=restored,
                     window_loss=max(losses) if losses else None, rwp=rwp,
                     termination=outcome.termination or None))

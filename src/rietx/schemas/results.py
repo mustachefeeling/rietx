@@ -1628,6 +1628,33 @@ def _rescope_legacy_paths(value: dict) -> dict:
     return json.loads(_LEGACY_SCOPE.sub("pattern.", text))
 
 
+class WidthRestore(Base):
+    """One width law of a time-of-flight bank put back to zero at a line, after
+    the stage that moved the line there.
+
+    A stage holds γ(d) ≥ 0 and σ²(d) ≥ 0 at the d its lines start at.  Where it
+    also frees the cell or the calibration, the lines move, and the answer can
+    have a negative width at the new d.  That is not a peak shape, and the next
+    compile refuses it.  So the stage moves the law's free coefficients, by the
+    least rise in cost, until no line has a negative width, and reports that
+    point.  A stage that never let the law below zero has no such entry.
+    """
+
+    #: the bank's index in a joint fit, ``None`` in a fit of one pattern
+    pattern: int | None = None
+    #: the law put back: ``"gamma"`` for γ(d), ``"sigma_sq"`` for σ²(d)
+    law: Literal["gamma", "sigma_sq"]
+    #: how far below zero the law was at its worst line before the move: µs for
+    #: γ(d), µs² for σ²(d)
+    depth: float
+    #: that line's d-spacing at the stage's answer, in Å
+    d: float
+    #: what the stage's restore as a whole added to ``cost_final``, in its unit.
+    #: Every entry of one stage carries the same number, its laws having moved
+    #: together.
+    cost_change: float
+
+
 class StageResult(Base):
     """One stage's outcome.
 
@@ -2094,6 +2121,17 @@ class StageResult(Base):
     #: beside its free modulus, the stage computed no covariance, or the result
     #: was stored before the field.  It feeds ``MOMENT_ANGLE_STATIONARY``.
     moment_angle_tests: list[MomentAngleTest] | None = None
+    #: the width laws of a time-of-flight bank the stage put back to zero after
+    #: its solve, because a line it moved had taken γ(d) or σ²(d) below zero
+    #: (:class:`WidthRestore`, one per law and bank).  :attr:`cost_final`, the
+    #: values and the esds are those of the point put back, where the solve
+    #: ended lower by ``cost_change``.  Only free width coefficients move.  A
+    #: stage that solved twice names what its second solve needed.  Its writer
+    #: is the solve (``LSQOutcome.widths_restored``), copied here unchanged by
+    #: all three runners.  ``None`` means nothing was put back, or the result
+    #: was stored before the field; ``solver="trf"`` holds no such row and puts
+    #: nothing back.
+    widths_restored: list[WidthRestore] | None = None
     #: the free cell parameters this stage **put back** at the values it
     #: started from, because a cell parameter of their phase left the safety
     #: window while the stage solved (±15 % on a length, ±6° on an angle:

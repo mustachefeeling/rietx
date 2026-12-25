@@ -362,6 +362,11 @@ class LinearInequality:
     #: landing on it exactly is what ended WP-1938's stalls; it stays exact
     #: and was not measured interior.
     interior: bool = False
+    #: the start may lie below these rows' faces and the step must bring it
+    #: back: :meth:`floor` is then the face itself, and Δ = 0 is no solution.
+    #: Set on no row of a solve, whose iterates keep feasibility; it is for the
+    #: one step ``least_squares._restore_tof_widths`` takes after it.
+    restore: bool = False
 
     def floor(self, slack: np.ndarray, after: np.ndarray | None = None) -> np.ndarray:
         """The lowest slack a step may leave each row at, from ``slack``.
@@ -372,8 +377,11 @@ class LinearInequality:
         the slack the step for the box alone leaves, is at or below −slack.
         For a width going as √x the Gauss-Newton step from x reaches −x
         exactly when the data asks for no width there, so such a step says
-        the row's minimum lies on its face, and the row may land on it.
+        the row's minimum lies on its face, and the row may land on it.  A
+        :attr:`restore` row's floor is its face.
         """
+        if self.restore:
+            return np.zeros_like(slack)
         floor = np.minimum(slack, 0.0)
         if self.interior:
             keep = (1.0 - INTERIOR_FRACTION) * np.maximum(slack, 0.0)
@@ -902,12 +910,7 @@ def minimize(residual: Callable[[np.ndarray], np.ndarray],
         n_jev += 1
     at_bounds = (np.isclose(x, lo) & np.isfinite(lo)) | (np.isclose(x, hi) & np.isfinite(hi))
     n_bound_hits = int(np.count_nonzero(at_bounds))
-    # ½∇S = Jᵀr: positive means S falls as the variable decreases
-    half_grad = J.rmatvec(r) if isinstance(J, BlockJacobian) else to_host_fp64(J).T @ r
-    active = np.zeros(len(x), dtype=np.int8)
-    active[(x == lo) & (half_grad > 0.0)] = -1
-    active[(x == hi) & (half_grad < 0.0)] = 1
-    rows_holding = _active_rows(ineqs, x, half_grad, active)
+    active, rows_holding = _holding(ineqs, x, r, J, lo, hi)
     return LMOutcome(x=x, fun=r, jac=J, cost=0.5 * s, nfev=n_fev, njev=n_jev,
                      n_outer=n_outer, status=status, lambda_final=lam,
                      n_bound_hits=n_bound_hits, n_truncated=n_truncated,
@@ -916,6 +919,19 @@ def minimize(residual: Callable[[np.ndarray], np.ndarray],
                      active_mask=active, gauss_newton_shift=gauss_newton_shift,
                      gauss_newton_step=gauss_newton_step,
                      active_rows=rows_holding)
+
+
+def _holding(ineqs: list[LinearInequality], x: np.ndarray, r: np.ndarray, J,
+             lo: np.ndarray, hi: np.ndarray
+             ) -> tuple[np.ndarray, dict[str, np.ndarray] | None]:
+    """:attr:`LMOutcome.active_mask` and :attr:`LMOutcome.active_rows` at ``x``,
+    from the residual and Jacobian there."""
+    # ½∇S = Jᵀr: positive means S falls as the variable decreases
+    half_grad = J.rmatvec(r) if isinstance(J, BlockJacobian) else to_host_fp64(J).T @ r
+    active = np.zeros(len(x), dtype=np.int8)
+    active[(x == lo) & (half_grad > 0.0)] = -1
+    active[(x == hi) & (half_grad < 0.0)] = 1
+    return active, _active_rows(ineqs, x, half_grad, active)
 
 
 def _active_rows(ineqs: list[LinearInequality], x: np.ndarray,
@@ -1424,7 +1440,9 @@ def _solve_constrained_step(A: np.ndarray, b: np.ndarray, lam: float, x: np.ndar
     ``min(T·x + c, 0)`` for a row that is not interior.  ``box_step``, the
     step for the box alone, decides where an interior row may land on its
     face.  Δ = 0 satisfies all of them, so the problem always
-    has a solution.  It is a least-squares problem with linear inequality
+    has a solution, except with a :attr:`~LinearInequality.restore` block,
+    whose rows can contradict the box: that raises
+    :class:`_NoConstrainedStep`.  It is a least-squares problem with linear inequality
     constraints (LSI), solved exactly by the route of Lawson, C. L. & Hanson,
     R. J. (1974). *Solving Least Squares Problems*, ch. 23. Englewood Cliffs:
     Prentice-Hall:
