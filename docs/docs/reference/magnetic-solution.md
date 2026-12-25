@@ -2,6 +2,7 @@
 # Magnetic solution
 
 [`solve_magnetic`](magnetic.md#solve_magnetic) returns a `MagneticSolution`.
+Like the verb, it is {ref}`provisional by declaration <provisional-by-declaration>`: the ranking criterion is expected to change.
 Its fields come first, then those of a `MagneticTrial`, one per class of models the powder cannot separate, and of a `MomentRow`, one per magnetic site.
 
 ## The solution
@@ -62,8 +63,8 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticTrial.free_amplitudes` | the representative site's amplitudes before any data | per site; `n_moment_parameters` is the whole model's count |
 | `MagneticTrial.determinable_amplitudes` | how many of them a powder to `d_min` can determine | the deficit is the flat directions; `None` on a refused trial |
 | `MagneticTrial.status`, `MagneticTrial.refusal` | `"refined"` or `"refused"`, and why | a refusal such as a magnetic orbit that cannot cover the nuclear one |
-| `MagneticTrial.fit_status`, `MagneticTrial.reference_status` | the trial fit's status and its nuclear reference's, after the continuations | anything but `"converged"` lists the trial and leaves it out of the ranking |
-| `MagneticTrial.stopped_short` | which of the two stopped short, in words | `None` when both converged |
+| `MagneticTrial.fit_status`, `MagneticTrial.reference_status` | the trial fit's status and its nuclear reference's, after the continuations | anything but `"converged"` lists the trial and leaves it out of the ranking, except on the class that ran the closing stage, where `fit_status` is that stage's and came after the ranking |
+| `MagneticTrial.stopped_short` | which of the ranked fit and its reference stopped short, in words | `None` when both converged; a closing stage that stops short is in `fit_status` and a caveat |
 | `MagneticTrial.rwp`, `MagneticTrial.gof` | the trial's own agreement | context, never the ranking key |
 | `MagneticTrial.delta_bic` | the ranking quantity | positive favours the magnetic model; `None` on a refused class, and where either χ² is not positive |
 | `MagneticTrial.r_magnetic` | the magnetic-only R | read against `MagneticSolution.nuclear_r_magnetic` |

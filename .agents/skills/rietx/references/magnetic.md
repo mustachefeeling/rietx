@@ -44,7 +44,7 @@ The magnetic diagnostic family lives in this file and `magnetic-interchange.md`,
 | `MomentRow.paired_with` non-empty | Quote `MomentRow.magnitude` or judge the row by `MomentRow.supported`; `MomentRow.support` already reads the pair, except on a k ≠ 0 translation copy, which carries none. The two moduli ride a flat direction and each fails the null test alone; the powder measures `paired_magnitude`, and the gate reads `MomentRow.pair_supported` for it |
 | `SOLVE_B_TIED_PER_PARENT_SITE` | (info; a class the parent's group cannot state, or `tie_to_parent=True`) Coordinates move only if `plan=` frees them; the tie covers cell and Biso only. |
 | `K_VECTOR_UNSEPARATED` | (info) Treat the winning propagation vector as settled. `k_trials` holds one row per k actually refined. The code tests the gap of the top two entries against `k_tie_width` ΔBIC (default 10.0) and nothing else, whatever the message says about the satellite step. |
-| `MAGNETIC_SUBGROUP_PREFERRED` | (**warning**) Trust the ranked list's top row without reading `MagneticSolution.subgroup_note`. `value` is the margin and the message names both groups. The code reports; it does not change `MagneticSolution.best`. Only a k = 0 winner is audited, and a k ≠ 0 winner's note says the audit was not attempted |
+| `MAGNETIC_SUBGROUP_PREFERRED` | (**warning**) Trust the ranked list's top row without reading `MagneticSolution.subgroup_note`. `value` is the margin and the message names both groups. The code reports; it does not change `MagneticSolution.best`. Only a class that leads alone at k = 0 is audited; at k ≠ 0 the note says the audit was not attempted |
 | `MOMENT_MINIMA_TIED` | (**warning**) Quote one place's moduli alone. Give every place the message lists |
 
 ## Mode-amplitude blocks

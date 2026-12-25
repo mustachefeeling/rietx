@@ -330,8 +330,8 @@ It is reported and ranks nothing.
 A moment above three of its own esds is a condition for winning.
 A trial whose every moment fails that test cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
 When no trial passes both, the verdict is `"nothing to solve"`, or `"abstained"` if no moment has an esd.
-When the best class's ΔBIC is not above 6, the verdict is `"abstained"` too, whatever `tie_width` you pass, and the reason gives the ΔBIC.
-`MagneticSolution.best` is then empty, and that class, `trials[0]`, still gets the closing stage and the subgroup audit of a winner.
+When the best class's ΔBIC is above 0 and not above 6, the verdict is `"abstained"` too, whatever `tie_width` you pass, and the reason gives the ΔBIC.
+`MagneticSolution.best` is then empty. A best class that leads alone is `trials[0]`, and still gets the closing stage and the subgroup audit of a winner.
 
 The word beside a moment, `MomentRow.support`, asks for more than that test.
 A magnetic intensity goes as m², so three esds on the modulus are 1.5 on the intensity, and a pattern with no moment can pass.
@@ -384,7 +384,7 @@ A stage pattern that frees nothing makes the compared models differ from the one
 A trial fit or nuclear reference that stops on its iteration budget is continued up to ten times, and one still short is listed and not ranked.
 
 Without a `plan`, the trials and the nuclear reference run no closing stage, so the ranking compares every χ² at the declared stages' windows.
-The winner then runs one closing stage from its own fit.
+The class that leads alone, the winner or not, then runs one closing stage from its own fit.
 Its moments and their esds, Rwp, GoF and magnetic-only R come from that stage, and a caveat says so.
 Its ΔBIC stays the ranking's.
 On a synthetic two-site orthorhombic pattern the larger modulus's esd falls from 0.00242 to 0.00151 μ<sub>B</sub>, because the declared windows drop the peak tails.

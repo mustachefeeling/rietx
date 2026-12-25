@@ -12873,11 +12873,13 @@ ROWS: tuple[Row, ...] = (
                   "at equal Biso stay under 3.3, B(Mn2) 0.45 against 0.40 gives 1.5 to 5.8, "
                   "0.50 and above fire none; "
                   "also the bar a class's ΔBIC must "
-                  "pass before MomentRow.support reads 'supported', and before a lone best "
-                  "class is 'solved' and not 'abstained' (WP-1418): the winners at "
+                  "pass before MomentRow.support reads 'supported', and before a best "
+                  "class that leads alone is 'solved' and not 'abstained' (WP-1418): the winners at "
                   "Cr2WO6 4 K and LaMnO3 50 K stay supported at 167 and 424, and on a synthetic "
                   "pattern with no moment a modulus 4.5 esds from zero has ΔBIC -2.8 "
-                  "(tests/test_magnetic_solve.py, one noise draw); that use is newer than this row's date"),
+                  "(tests/test_magnetic_solve.py, one noise draw); its cost: 0.07 mu_B planted, 7 esds, "
+                  "dBIC 5.2, is an abstention there; both uses are newer than this row's date and "
+                  "not yet ruled on"),
         grounds=("Rare feature inside solve_magnetic, a pick verb whose whole ranking travels "
                  "with the pick; the Kass-Raftery band is cited, the N/f² count it is applied "
                  "to is rietx's own, so the row stays tier 3 (B12, ruled 2026-10-19)."),

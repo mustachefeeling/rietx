@@ -627,8 +627,10 @@ class MagneticTrial:
     #: stops on its iteration budget is continued from where it stopped, up to
     #: :data:`SOLVE_MAX_CONTINUATIONS` times (:func:`_fit`); one still not
     #: converged after that is listed with its numbers but is **not eligible** (:func:`_eligible_trials`), because its
-    #: ΔBIC is the budget's and not the data's.  ``None`` only on a trial this
-    #: module did not fit.
+    #: ΔBIC is the budget's and not the data's.  On the class that ran a
+    #: closing stage it is that stage's, which came after the ranking and
+    #: excludes nothing: :attr:`stopped_short` reads the ranked fit.  ``None``
+    #: only on a trial this module did not fit.
     fit_status: str | None = None
     #: the ``status`` of the nuclear reference this trial's ΔBIC was measured
     #: against, after the same continuations.  A reference stopped short has a
@@ -943,14 +945,18 @@ class MagneticSolution:
                 rows.append(f"  class {trial.class_index}: "
                             f"{trial.stopped_short}, not 'converged', so it is "
                             f"listed and not ranked")
-        leader = max(_eligible_trials(self.trials),
-                     key=lambda t: t.delta_bic, default=None)
+        # the class the ranking put ahead leads whatever its closing stage did
+        # to its rows since
+        leader = max((t for t in self.trials if (t.class_index,) == self.tied),
+                     key=lambda t: t.delta_bic, default=None) or max(
+                         _eligible_trials(self.trials),
+                         key=lambda t: t.delta_bic, default=None)
         for trial in self.trials:
             undecided = [m for m in trial.moments if m.support == "undecided"]
             if undecided:
                 rows.append(f"  class {trial.class_index}: undecided. "
                             f"{', '.join(m._tested() for m in undecided)}, but "
-                            f"{_undecided_because(trial, leader, self.tie_width)}")
+                            f"{_undecided_because(trial, leader, self.tie_width, self.tied)}")
         for trial in self.trials:
             if len(trial.members) > 1:
                 rows.append(f"  class {trial.class_index}: the powder cannot "
@@ -2410,7 +2416,7 @@ def _minima_tie(cls: _ClassStops, tie_width: float) -> Diagnostic | None:
                     f"this class's own fit, not the {cls.reference_count:.0f} "
                     f"of the dBIC column, which are the nuclear reference's. ")
     message += ("These places are the refit MAGNETIC_SUBGROUP_PREFERRED "
-                "compares with the winner, not the fit in this class's own "
+                "compares with its supergroup, not the fit in this class's own "
                 "row." if cls.refit else
                 "Any moments the solution reports for this class continue from "
                 "the lowest place, picked by χ² alone.")
@@ -2660,10 +2666,12 @@ def _support_mark(row: MomentRow) -> str:
     return "" if word == "supported" else f" ({word})"
 
 
-def _undecided_because(trial, leader, tie_width: float) -> str:
+def _undecided_because(trial, leader, tie_width: float, tied=()) -> str:
     """Why a class whose moment passed the null test is not supported, and what
     that leaves open.  ``leader`` is the best eligible class, if there is one:
-    a class it beats is out on that comparison, so nothing is left open."""
+    a class it beats is out on that comparison, so nothing is left open.
+    ``tied`` is :attr:`MagneticSolution.tied`: a small gap alone is not a tie,
+    since a class at ΔBIC ≤ 0 is in none and a stopped rival voids the ranking."""
     if trial.stopped_short is not None:
         return (f"{trial.stopped_short}, so its dBIC is where the solver "
                 f"stopped and says nothing about the moment")
@@ -2671,12 +2679,19 @@ def _undecided_because(trial, leader, tie_width: float) -> str:
         return "the class has no dBIC, so its gain in fit was not judged"
     gain = (f"the class's dBIC is {trial.delta_bic:.1f}, and only one above "
             f"{SOLVE_TIE_DELTA_BIC:g} calls a moment supported")
-    if leader is not None and leader.delta_bic - trial.delta_bic > tie_width:
-        return (f"{gain}. Class {leader.class_index} describes the pattern "
-                f"better, by {leader.delta_bic - trial.delta_bic:.1f} in dBIC")
-    if leader is not None and leader.delta_bic > SOLVE_TIE_DELTA_BIC:
-        return (f"{gain}. It is tied with class {leader.class_index}, whose "
-                f"dBIC of {leader.delta_bic:.1f} is above that")
+    if leader is not None and leader is not trial:
+        lead = leader.delta_bic - trial.delta_bic
+        strong = leader.delta_bic > SOLVE_TIE_DELTA_BIC
+        if lead > tie_width or (strong and trial.delta_bic <= 0):
+            return (f"{gain}. Class {leader.class_index} describes the pattern "
+                    f"better, by {lead:.1f} in dBIC")
+        if strong and trial.class_index in tied and leader.class_index in tied:
+            return (f"{gain}. It is tied with class {leader.class_index}, whose "
+                    f"dBIC of {leader.delta_bic:.1f} is above that")
+        if strong:
+            return (f"{gain}. Class {leader.class_index}'s dBIC of "
+                    f"{leader.delta_bic:.1f} is above that, and the ranking "
+                    f"between the two is not stated")
     return (f"{gain}. This pattern neither establishes the moment nor "
             f"excludes it")
 
@@ -3004,7 +3019,8 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
     tie = [t for t in eligible if best.delta_bic - t.delta_bic <= tie_width]
     if len(tie) == 1:
         # leading the other classes is not enough: a gain over the nuclear
-        # model no larger than the tie width leaves that model in the tie
+        # model at or below the fixed bar, whatever tie_width is, leaves that
+        # model in play
         weak = best.delta_bic <= SOLVE_TIE_DELTA_BIC
         return (tuple(ordered), (best.class_index,),
                 "abstained" if weak else "solved", (

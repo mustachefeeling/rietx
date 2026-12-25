@@ -3144,6 +3144,23 @@ def test_an_undecided_class_tied_with_a_supported_one_says_so():
     assert "neither establishes" not in text
 
 
+@pytest.mark.parametrize("second, tie_width, budget, says", [
+    (5.0, 6.0, True, "Class 0's dBIC of 8.0 is above that, and the ranking between "
+                     "the two is not stated"),
+    (-3.0, 20.0, False, "Class 0 describes the pattern better, by 11.0 in dBIC")])
+def test_an_undecided_class_is_called_tied_only_in_a_tie(second, tie_width, budget, says):
+    """A stopped rival voids the ranking, and a class at ΔBIC ≤ 0 is in no tie."""
+    trials = [_trial(0, delta_bic=8.0, r_mag=0.1, free=1),
+              _trial(1, delta_bic=second, r_mag=0.1, free=1)]
+    if budget:
+        trials.append(replace(_trial(2, delta_bic=90.0, r_mag=0.1, free=1),
+                              fit_status="max_iter"))
+    ordered, tied, verdict, why = _rank(trials, tie_width)
+    assert tied == (() if budget else (0,))
+    text = str(_solution(ordered, tied, verdict, why, tie_width))
+    assert says in text and "tied with class" not in text
+
+
 #: z up to which the one-amplitude identity is claimed; past it the gain is no
 #: longer quadratic in the step.
 IDENTITY_MAX_Z = 10.0

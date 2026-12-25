@@ -1285,7 +1285,7 @@ no magnetic model declared.
 
 ## Handover log
 
-### 2026-12-25 — a best class no better than the tie width over the nuclear model is an abstention
+### 2026-12-25 — a best class at most 6 in ΔBIC over the nuclear model is an abstention
 
 `solve_magnetic` said "solved" of a lone class whatever its gain over the nuclear model, as long as
 it was positive, beside a table that called the moment undecided. The verdict now asks what the
@@ -1301,6 +1301,11 @@ the word moves none of its numbers.
 
 *Merged.* Main's mixed-occupancy positions (#1692): a position's row takes its word from the
 position's own test and the class's ΔBIC, and an undecided one prints the χ² rise it was tested on.
+
+*Audit.* No row added. `SOLVE_TIE_DELTA_BIC`'s evidence names both new uses and one case the bar
+withholds: 0.07 μ_B planted on a synthetic pattern, ΔBIC 5.2, abstained.
+
+*Next.* The maintainer's reading of the two uses, neither of which the row's date covers.
 
 ### 2026-12-24 — a solver row reads supported, undecided or unsupported
 
