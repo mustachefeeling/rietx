@@ -393,6 +393,7 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "instrument.geometry.axial_sl": 5,
   "instrument.geometry.capillary_offset_across_beam": 5,
   "instrument.geometry.capillary_offset_along_beam": 5,
+  "instrument.geometry.mu_r_per_angstrom": 5,
   "instrument.geometry.sample_displacement": 5,
   "instrument.geometry.sample_transparency": 5,
   "instrument.geometry.surface_roughness.a": 4,
