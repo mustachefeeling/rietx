@@ -144,8 +144,7 @@ the sum in which an unassigned peak counts as one match radius, so the matching 
 
 The answer is local. Satellites repeat along the line, so a start one spacing away settles on
 a wrong assignment. That shows as unmatched peaks or as a large $\chi^2$ per degree of freedom,
-and the result carries both. Where $\mathbf{q}$ and $-\mathbf{q}$ meet, as at $\lambda = \tfrac12$ on
-$(0, 0, \gamma)$ of a primitive lattice, two values of $\lambda$ give the same positions.
+and the result carries both. As many matched peaks as free parameters leave nothing to show it.
 
 ## The esd of a refined vector
 
@@ -167,8 +166,27 @@ The first term alone is a lower limit. Without the nuclear fit the result says "
 only". Peaks without an esd give a $\boldsymbol\lambda$ without one. An error in the wavelength or
 from a displaced sample is in neither term.
 
-The result prints the nearest fraction with a denominator up to
-{{ KLINE_PARTNER_MAX_DENOMINATOR }} beside each $\lambda_j$. With the full covariance it also gives the
-distance to that fraction in esd. With more than one free direction the joint distance is
-$\sqrt{\boldsymbol\Delta^\top \operatorname{cov}(\boldsymbol\lambda)^{-1} \boldsymbol\Delta}$. The distance is a
-measurement and not a verdict: rietx does not call a vector commensurate.
+`refine_kline` measures $\boldsymbol\lambda$ against each fraction the caller names, and against the
+nearest one up to a denominator the caller gives. With the full covariance it gives the distance in
+esd. With more than one free direction the joint distance is
+$\sqrt{\boldsymbol\Delta^\top \operatorname{cov}(\boldsymbol\lambda)^{-1} \boldsymbol\Delta}$. It then also
+gives the $\chi^2$ of the same peaks at the fraction itself, with no parameter fitted,
+
+```{math}
+:label: k-line-fraction
+
+\chi^2_f \;=\; \mathbf{r}_f^\top \bigl(W^{-1} + K\,C\,K^\top\bigr)^{-1} \mathbf{r}_f ,
+```
+
+{source}`rietx.indexing.kline.KFraction`
+
+where $\mathbf{r}_f$ holds each peak minus its nearest satellite at the fraction. Peaks that belong to
+the fraction give about their number. These are measurements and not a verdict: rietx does not call
+a vector commensurate.
+
+At some fractions two satellites meet. Those of $\mathbf{q}$ and $-\mathbf{q}$ do at $\lambda = \tfrac12$ on
+$(0, 0, \gamma)$ of a primitive lattice. A peak near the meeting point is assigned to the satellite on its
+own side, so its error is fitted as a shift, and $\boldsymbol\lambda$ comes out away from the fraction even
+when the fraction is true. The bias grows against the esd with the number of peaks. The result
+therefore gives no distance to such a fraction. It lists the peaks concerned and gives $\chi^2_f$, which
+has no such bias.

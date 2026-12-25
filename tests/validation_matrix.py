@@ -3746,6 +3746,7 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
     "propagation_vector_refinement": (
         "test_indexing_kline.py::test_a_planted_026_comes_back_and_a_quarter_is_far",
         "test_indexing_kline.py::test_a_planted_quarter_has_unit_pulls",
+        "test_indexing_kline.py::test_a_true_half_is_kept_by_its_chi2_and_given_no_distance",
         "test_indexing_kline.py::test_pulls_over_drawn_cells_need_the_covariance",
         "test_indexing_kline.py::test_the_derivatives_are_the_finite_differences",
     ),

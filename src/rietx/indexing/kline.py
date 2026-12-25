@@ -12,8 +12,8 @@ finding its λ as a public call:
   the list moves a satellite;
 * :func:`kline_null` gives the best score of that same list on shuffled peaks;
 * :func:`refine_kline` refines λ from a start by least squares on the peak
-  positions, with its esd, and puts the nearest simple fraction beside it at a
-  distance counted in esd.
+  positions, with its esd, and measures it against the fractions the caller
+  asks for.
 
 **Nothing here ranks, picks or judges.**  No call returns a best row, chooses a
 start, or says whether a λ is commensurate.  The line, the list, the start and
@@ -36,7 +36,7 @@ from __future__ import annotations
 import itertools
 import math
 import operator
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Literal
@@ -47,7 +47,6 @@ from scipy.optimize import least_squares
 from ..crystallography.lattice import reciprocal_metric_tensor
 from ..crystallography.representation.irreps import equivalent_kvectors
 from ..crystallography.satellites import (
-    _declared_line,
     satellite_positions,
     satellite_rows,
 )
@@ -60,7 +59,6 @@ from .kvector import (
     _draw,
     _exclude_windows,
     _harmonics,
-    _peak_array,
     _positive,
     _score_rows,
     _scoring_exclusions,
@@ -70,7 +68,6 @@ from .kvector import (
 )
 
 __all__ = [
-    "KLINE_PARTNER_MAX_DENOMINATOR",
     "KLineScores",
     "KLineNull",
     "KNuclearFit",
@@ -82,10 +79,6 @@ __all__ = [
     "refine_kline",
 ]
 
-#: The largest denominator of the fraction :func:`refine_kline` prints beside a
-#: refined λ.  It bounds a display and is read by no rule.
-KLINE_PARTNER_MAX_DENOMINATOR = 12
-
 Outcome = Literal["settled", "cycle", "undetermined"]
 EsdBasis = Literal["positions only", "positions, cell and zero"]
 
@@ -93,6 +86,50 @@ EsdBasis = Literal["positions only", "positions, cell and zero"]
 # --------------------------------------------------------------------------
 # reading the arguments
 # --------------------------------------------------------------------------
+
+def _line(q, where: str, name: str) -> ModulationVector:
+    """``q`` as a line; ``name`` is the argument of ``where`` that takes its values."""
+    said = (f"declare the line with a parameter letter, for example '(1/2,1/2,γ)', and pass "
+            f"its value in {name}; a commensurate k on its own is scored by "
+            "kvector.score_kvector")
+    if isinstance(q, ModulationVector):
+        return q
+    if isinstance(q, str):
+        try:
+            return ModulationVector.parse(q)
+        except ValueError as exc:
+            raise ValueError(f"{where}: q={q!r} is not a modulation vector with a free "
+                             f"direction ({exc}); {said}") from exc
+    raise TypeError(f"{where}: q is {q!r} (type {type(q).__name__}), and a vector of numbers "
+                    f"does not say which components are exact and which are free; {said}")
+
+
+def _read_peaks(peaks, parent: KParent, where: str) -> tuple[KPeaks, np.ndarray]:
+    """The positions, refused when they contradict the parent they are read with."""
+    said = getattr(peaks, "wavelength", None)
+    if said is not None and not math.isclose(float(said), parent.wavelength, rel_tol=1e-9):
+        raise ValueError(
+            f"{where}: the peak list was made at a wavelength of {float(said)} Å and the parent "
+            f"has {parent.wavelength} Å. A 2θ means a different d at each, so give both the "
+            "wavelength the pattern was measured at")
+    kp = as_kpeaks(peaks)
+    tt = np.asarray(kp.two_theta, dtype=np.float64)
+    out = ~((tt >= parent.two_theta_min) & (tt <= parent.two_theta_max))
+    if out.any():
+        raise ValueError(
+            f"{where}: {int(out.sum())} peak(s) lie outside the parent's 2θ range "
+            f"[{parent.two_theta_min}, {parent.two_theta_max}] (first: {float(tt[out][0])}). "
+            "Satellites are computed inside that range only: drop the peak, or give the parent "
+            "the measured range")
+    return kp, tt
+
+
+def _refuse_set(values, q: ModulationVector, where: str, name: str) -> None:
+    if isinstance(values, Set):
+        raise ValueError(f"{where}: {name}={values!r} is a set, which has no order to pair its "
+                         f"values with the free directions of q={q.label()} or to step along; "
+                         "pass a tuple, in the order of q.free")
+
 
 def _is_real(x) -> bool:
     return (isinstance(x, (int, Fraction, float, np.integer, np.floating))
@@ -118,6 +155,7 @@ def _value(x, where: str, name: str):
 def _grid(q: ModulationVector, lambdas, where: str) -> tuple[tuple, ...]:
     """The listed λ, one tuple per free direction."""
     n = q.dimension
+    _refuse_set(lambdas, q, where, "lambdas")
     try:
         items = list(lambdas)
     except TypeError:
@@ -130,6 +168,7 @@ def _grid(q: ModulationVector, lambdas, where: str) -> tuple[tuple, ...]:
             f"one sequence of values for each, in the order of q.free; got {lambdas!r}")
     out = []
     for values in items:
+        _refuse_set(values, q, where, "lambdas")
         row = tuple(_value(x, where, "lambdas") for x in values)
         if not row:
             raise ValueError(f"{where}: lambdas gives a free direction no value")
@@ -140,6 +179,7 @@ def _grid(q: ModulationVector, lambdas, where: str) -> tuple[tuple, ...]:
 
 
 def _start(q: ModulationVector, start) -> np.ndarray:
+    _refuse_set(start, q, "refine_kline", "start")
     try:
         values = [start] if _is_real(start) else list(start)
     except TypeError:
@@ -261,12 +301,11 @@ def score_kline(peaks, parent: KParent, q, lambdas, *, radius: float, band_deg: 
     measures by how much for this list.
     """
     where = "score_kline"
-    kp = as_kpeaks(peaks)
-    tt = _peak_array(kp, parent)
+    kp, tt = _read_peaks(peaks, parent, where)
     r = _positive(radius, "radius")
     band = _positive(band_deg, "band_deg")
     orders = _harmonics(harmonics)
-    line = _declared_line(q, where)
+    line = _line(q, where, "lambdas")
     grid = _grid(line, lambdas, where)
     lo, hi = parent.two_theta_min, parent.two_theta_max
     pairs, allowed = _scoring_exclusions(exclude, tt, lo, hi)
@@ -395,15 +434,19 @@ class KNuclearFit:
             raise ValueError(
                 "KNuclearFit: covariance must be a finite 7 x 7 matrix over (a, b, c, alpha, "
                 f"beta, gamma, zero), got shape {c.shape}")
-        sd = np.sqrt(np.clip(np.diag(c), 0.0, None))
-        scale = np.where(sd > 0.0, sd, 1.0)
+        var = np.diag(c)
+        fixed = var == 0.0
+        scale = np.sqrt(np.where(var > 0.0, var, 1.0))
+        # in units of the esds, so that small esds hide no contradiction
         corr = c / np.outer(scale, scale)
-        if (np.abs(corr - corr.T).max() > 1e-6
+        if ((var < 0.0).any() or c[fixed].any() or c[:, fixed].any()
+                or np.abs(corr - corr.T).max() > 1e-6
                 or np.linalg.eigvalsh((corr + corr.T) / 2.0).min() < -1e-6):
             raise ValueError(
                 "KNuclearFit: covariance is not a covariance matrix (it must be symmetric, "
-                "with no negative eigenvalue); check the order (a, b, c, alpha, beta, gamma, "
-                "zero) and that esds were squared")
+                "with no negative eigenvalue, and a constant without a variance has no "
+                "covariance either); check the order (a, b, c, alpha, beta, gamma, zero) and "
+                "that esds were squared")
         object.__setattr__(self, "cell", cell)
         object.__setattr__(self, "zero_deg", zero)
         object.__setattr__(self, "covariance", tuple(tuple(float(x) for x in row) for row in c))
@@ -466,20 +509,36 @@ class KLineMatch:
 
 @dataclass(frozen=True)
 class KFraction:
-    """A rational value beside a refined λ, and how far off it is.
+    """A rational value beside a refined λ, measured against the same peaks.
 
-    ``values`` is one ``Fraction`` per free direction.  ``n_esd`` is
-    |λ − value| / esd in each direction and ``n_esd_joint`` the same distance
-    taken with the correlation, √(Δᵀ C⁻¹ Δ); with one direction they agree.
-    Both are ``None`` when the esd is missing or rests on the positions only.
-    ``named`` is true for a value the caller asked about, false for the nearest
-    one with a denominator up to :data:`KLINE_PARTNER_MAX_DENOMINATOR`.
+    ``values`` is one ``Fraction`` per free direction.  ``named`` is true for a
+    value the caller gave, false for the nearest one up to the caller's
+    ``partner_max_denominator``.
+
+    ``chi2`` is χ² of the matched peaks at ``values`` instead of at λ, each
+    peak on its nearest satellite there.  Its weights hold the peak esds and
+    the nuclear covariance, and no parameter is fitted, so peaks that belong to
+    the fraction give about their number.
+
+    ``n_esd`` is |λ − value| / esd in each direction and ``n_esd_joint`` the
+    same distance taken with the correlation, √(Δᵀ C⁻¹ Δ); with one direction
+    they agree.  ``crossing`` lists the matched peaks (their indices) whose
+    satellite meets another at ``values`` and leaves it at another rate, as
+    those of q and −q do at ½.  When it is not empty both distances are
+    ``None``: such a peak is matched to whichever satellite its error favours,
+    so near the crossing λ is pushed away from it and the distance would call
+    a true fraction several esd wrong.  Read ``chi2`` there.
+
+    ``chi2`` and the distances are ``None`` as well when the peaks have no esd
+    or the fit had no :class:`KNuclearFit`.
     """
 
     values: tuple[Fraction, ...]
     named: bool
+    chi2: float | None
     n_esd: tuple[float, ...] | None
     n_esd_joint: float | None
+    crossing: tuple[int, ...]
 
 
 @dataclass(frozen=True, repr=False)
@@ -497,6 +556,7 @@ class KLineFit:
     down is ``None``.  A settled fit is a **local** answer: it is the λ nearest
     the start in the sense of the matching, and a start in the wrong place
     settles too, with peaks left in ``unmatched`` or a large ``chi2_reduced``.
+    With no more matched peaks than free λ (``dof`` 0) nothing can show it.
 
     ``esd`` is one per free direction, ``covariance`` their matrix, the sum of
     ``covariance_peaks`` (the peak esds) and ``covariance_nuclear`` (the cell
@@ -511,8 +571,9 @@ class KLineFit:
     them, so read ``unmatched`` beside them.  ``shared`` lists the satellites
     more than one peak was assigned to, as groups of peak indices.
 
-    ``partner`` is the nearest simple fraction and ``fractions`` the ones the
-    caller named.  ``passes`` is each round of matching: the λ it was made at
+    ``partner`` is the nearest fraction up to the caller's
+    ``partner_max_denominator`` (``None`` when none was given) and
+    ``fractions`` the ones the caller named.  ``passes`` is each round of matching: the λ it was made at
     and how many peaks it matched.
     """
 
@@ -613,6 +674,13 @@ class _Line:
         slope = np.degrees(self.wavelength / (2.0 * s * np.sqrt(1.0 - sin_theta ** 2)))
         return gq, np.degrees(2.0 * np.arcsin(sin_theta)) + self.zero, slope
 
+    def squared(self, hklm, lam):
+        """|Q|² in Å⁻² and its derivative by λ, finite at Q = 0 too."""
+        idx = hklm[:, :3] + hklm[:, 3:4] * (self.rational + lam @ self.free)
+        gq = idx @ self.gstar
+        return (np.einsum("ij,ij->i", gq, idx),
+                2.0 * hklm[:, 3][:, None] * (gq @ self.free.T))
+
     def two_theta(self, hklm, lam) -> np.ndarray:
         return self._geometry(hklm, lam)[1]
 
@@ -631,19 +699,25 @@ def _tuples(m: np.ndarray) -> tuple[tuple[float, ...], ...]:
     return tuple(tuple(float(x) for x in row) for row in m)
 
 
-def _fraction(values: tuple[Fraction, ...], lam: np.ndarray, cov: np.ndarray | None,
-              named: bool) -> KFraction:
-    if cov is None:
-        return KFraction(values, named, None, None)
-    delta = lam - np.array([float(v) for v in values])
-    return KFraction(values, named,
-                     tuple(float(x) for x in np.abs(delta) / np.sqrt(np.diag(cov))),
-                     float(math.sqrt(delta @ np.linalg.solve(cov, delta))))
+def _crossing(model: _Line, held: np.ndarray, rows: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """Which ``held`` satellites meet another of ``rows`` at λ = ``at``.
+
+    Two meet when |Q|² agrees there and its slope along the line does not; rows
+    that agree in both are one line of the powder pattern at every λ.
+    """
+    s2, slope = model.squared(rows, at)
+    own, own_slope = model.squared(held, at)
+    top = max(float(s2.max(initial=0.0)), float(own.max()))
+    steep = max(float(np.abs(slope).max(initial=0.0)), float(np.abs(own_slope).max()))
+    same = np.abs(own[:, None] - s2[None, :]) <= 1e-9 * top
+    apart = (np.abs(own_slope[:, None, :] - slope[None, :, :]) > 1e-7 * steep).any(axis=2)
+    return (same & apart).any(axis=1)
 
 
 def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
                  harmonics: Sequence[int] = (1,), esd_deg=None,
-                 nuclear: KNuclearFit | None = None, fractions=()) -> KLineFit:
+                 nuclear: KNuclearFit | None = None, fractions=(),
+                 partner_max_denominator: int | None = None) -> KLineFit:
     """Refine the free parameters of ``q`` on the positions of ``peaks``.
 
     Each peak is assigned to the nearest satellite within ``radius`` (° 2θ); λ
@@ -676,24 +750,43 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     C being the nuclear covariance.  The wavelength and a sample displacement
     are held exact; an error in either is not in the esd.
 
-    ``fractions`` are rational values to measure λ against besides the nearest
-    one, such as ``("1/4",)``.
+    ``fractions`` are rational values to measure λ against, such as
+    ``("1/4",)``, and ``partner_max_denominator`` adds the nearest one with a
+    denominator up to that number.  Each comes back as a :class:`KFraction`.
 
     What this does **not** do: it does not choose a start, compare two, or call
-    a λ commensurate.  λ is refined as a real number throughout.  Where q and
-    −q meet (λ = ½ on (0, 0, γ) of a primitive lattice), λ and its mirror value
-    give the same positions, and near that point the esd is no guide to which
-    side λ lies on.
+    a λ commensurate.  λ is refined as a real number throughout.
+
+    **Where two satellites meet** (those of q and −q at λ = ½ on (0, 0, γ) of a
+    primitive lattice) λ and its mirror value give the same positions, and the
+    refined λ is biased away from the meeting point: each peak takes the
+    satellite on its own side, so its error is fitted as a shift.  The bias
+    grows against the esd with the number of peaks.  ``rows_within_radius``
+    above one marks the peaks concerned and ``reason`` counts them; name the
+    fraction and read its ``chi2``, not a distance in esd.
+
+    References: the satellites Q = H + m·q are eq. (1.1) of de Wolff, Janssen &
+    Janner (1981), *Acta Cryst.* A**37**, 625.  An esd of a derived quantity
+    takes the full covariance matrix of what it is derived from: Schwarzenbach
+    et al. (1989), *Acta Cryst.* A**45**, 63.  The two-term covariance above is
+    first-order propagation, derived here.
     """
-    kp = as_kpeaks(peaks)
-    obs = _peak_array(kp, parent)
+    kp, obs = _read_peaks(peaks, parent, "refine_kline")
     r = _positive(radius, "radius")
     orders = _harmonics(harmonics)
-    line = _declared_line(q, "refine_kline")
+    line = _line(q, "refine_kline", "start")
     lam = _start(line, start)
     _refuse_lattice_point(parent, line, [float(x) for x in lam], "refine_kline", "start")
     sigma = _peak_esds(peaks, kp, esd_deg)
     named = _named_fractions(line, fractions)
+    if partner_max_denominator is not None:
+        try:
+            top = operator.index(partner_max_denominator)
+        except TypeError:
+            top = 0
+        if top < 1 or isinstance(partner_max_denominator, bool):
+            raise ValueError("refine_kline: partner_max_denominator must be a positive integer "
+                             f"or None, got {partner_max_denominator!r}")
     if nuclear is not None:
         _check_nuclear(nuclear, parent)
     zero = 0.0 if nuclear is None else nuclear.zero_deg
@@ -772,7 +865,9 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     cov_peaks = cov_nuclear = cov = None
     basis: EsdBasis | None = None
     if sigma is not None:
-        cov = cov_peaks = np.linalg.inv(jw.T @ jw)
+        size = np.linalg.norm(jw, axis=0)
+        unit = jw / size
+        cov = cov_peaks = np.linalg.inv(unit.T @ unit) / np.outer(size, size)
         basis = "positions only"
         if nuclear is not None:
             lever = -cov_peaks @ jw.T @ (model.d_nuclear(held, lam) * weight[:, None])
@@ -780,12 +875,41 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
             cov = cov_peaks + cov_nuclear
             basis = "positions, cell and zero"
     sd = None if cov is None else np.sqrt(np.diag(cov))
-    measured = cov if basis == "positions, cell and zero" else None
-    near = tuple(Fraction(float(x)).limit_denominator(KLINE_PARTNER_MAX_DENOMINATOR)
-                 for x in lam)
+    every = satellite_rows(parent.group, parent.cell, parent.wavelength, (0.0, 180.0), line,
+                           tuple(float(x) for x in lam), orders).hklm.astype(np.float64)
+
+    def against(values: tuple[Fraction, ...], by_caller: bool) -> KFraction:
+        at = np.array([float(v) for v in values])
+        meets = tuple(int(i) for i in hit[_crossing(model, held, every, at)])
+        if cov_nuclear is None:
+            return KFraction(values, by_caller, None, None, None, meets)
+        s2, _slope = model.squared(every, at)
+        there = every[(s2 > 0.0) & (np.sqrt(s2) * parent.wavelength < 2.0)]
+        calc_there = model.two_theta(there, at)
+        rows_there = there[np.argmin(np.abs(obs[hit][:, None] - calc_there[None, :]), axis=1)]
+        k = model.d_nuclear(rows_there, at)
+        res = obs[hit] - model.two_theta(rows_there, at)
+        spread = np.diag(sigma[hit] ** 2) + k @ np.asarray(nuclear.covariance) @ k.T
+        chi2_there = float(res @ np.linalg.solve(spread, res))
+        if meets:
+            return KFraction(values, by_caller, chi2_there, None, None, meets)
+        delta = lam - at
+        return KFraction(values, by_caller, chi2_there,
+                         tuple(float(x) for x in np.abs(delta) / sd),
+                         float(math.sqrt(delta @ np.linalg.solve(cov, delta))), meets)
+
+    beside = tuple(against(v, True) for v in named)
+    partner = None if partner_max_denominator is None else against(
+        tuple(Fraction(float(x)).limit_denominator(top) for x in lam), False)
     said = "no peak esds, so λ has none" if basis is None else f"esd from {basis}"
     if nuclear is None:
         said += "; zero shift taken as 0"
+    if dof == 0:
+        said += "; as many λ as peaks, so nothing tests the assignment"
+    double = int(np.sum(count[hit] > 1))
+    if double:
+        said += (f"; {double} matched peak(s) had another satellite within the radius, and "
+                 "there the esd does not allow for the choice")
     return ended(
         "settled", f"{len(hit)} of {len(obs)} peaks matched; {said}",
         lambdas=tuple(float(x) for x in lam),
@@ -799,5 +923,4 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
         chi2=chi2, dof=dof,
         chi2_reduced=None if chi2 is None or dof == 0 else chi2 / dof,
         rms_deg=float(np.sqrt(np.mean(off ** 2))),
-        partner=_fraction(near, lam, measured, False),
-        fractions=tuple(_fraction(v, lam, measured, True) for v in named))
+        partner=partner, fractions=beside)

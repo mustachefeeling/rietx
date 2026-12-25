@@ -452,7 +452,7 @@ Propagation vectors ranked against satellite positions (search_kvector).
 
 A real propagation vector refined on peak positions (refine_kline).
 
-**Verified by:** unit tests `tests/test_indexing_kline.py::test_a_planted_026_comes_back_and_a_quarter_is_far`, `tests/test_indexing_kline.py::test_a_planted_quarter_has_unit_pulls`, `tests/test_indexing_kline.py::test_pulls_over_drawn_cells_need_the_covariance`, `tests/test_indexing_kline.py::test_the_derivatives_are_the_finite_differences`
+**Verified by:** unit tests `tests/test_indexing_kline.py::test_a_planted_026_comes_back_and_a_quarter_is_far`, `tests/test_indexing_kline.py::test_a_planted_quarter_has_unit_pulls`, `tests/test_indexing_kline.py::test_a_true_half_is_kept_by_its_chi2_and_given_no_distance`, `tests/test_indexing_kline.py::test_pulls_over_drawn_cells_need_the_covariance`, `tests/test_indexing_kline.py::test_the_derivatives_are_the_finite_differences`
 
 **State:** not yet validated.
 

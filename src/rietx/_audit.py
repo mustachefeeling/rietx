@@ -7796,20 +7796,6 @@ ROWS: tuple[Row, ...] = (
                  "tests/test_indexing_ksearch.py holds it equal to the largest "
                  "standard-setting grid. Ruled by Mike on PR #1912."),
         approved="2026-12-17"),
-    Row("rietx.indexing.kline.KLINE_PARTNER_MAX_DENOMINATOR", "constant", tier=3, value=12,
-        evidence=("Report only (KLineFit.partner). On ten synthetic peaks at 0.02 deg a refined "
-                  "lambda has an esd of 5e-4 (tests/test_indexing_kline.py), and fractions "
-                  "with denominators up to 12 lie at least 1/132 = 0.0076 apart, so the one "
-                  "printed is well separated from its neighbours. Development data, one "
-                  "synthetic Pnma cell. Failing case: a lock-in at 1/13 or 5/14 is not the "
-                  "fraction printed"),
-        grounds=("Reported, never acted on: the fraction and its distance in esd are printed "
-                 "beside the refined lambda, nothing branches on either, and no lambda is "
-                 "called commensurate. A caller who asks about another value names it in "
-                 "refine_kline(fractions=...), with any denominator, and gets the same "
-                 "distance. No competent refiner refuses the number, since the refined value "
-                 "and its esd are beside it."),
-        approved="2026-12-25", approved_by="checked"),
     Row("rietx.indexing.ksearch.K_SEARCH_GRID_DENOMINATOR", "constant", tier=1, value=64,
         evidence=("definition: the commensurate bound K_MAX_DENOMINATOR of "
                   "crystallography.representation.irreps, with no factor of its own; its use as "
@@ -14104,7 +14090,8 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.indexing.kline.refine_kline:esd_deg", "default", tier="caller", ambiguity=1,
         value=None,
         evidence=("opt-in: None reads the esds a fitted PeakList carries, and positions with "
-                  "none give a lambda with none (KLineFit.esd is None); no esd is assumed "
+                  "none are fitted with equal weights and give a lambda without one "
+                  "(KLineFit.esd is None); no esd is assumed "
                   "(tests/test_indexing_kline.py)")),
     Row("rietx.indexing.kline.refine_kline:fractions", "default", tier="caller", ambiguity=1,
         value=(),
@@ -14119,6 +14106,11 @@ ROWS: tuple[Row, ...] = (
         evidence=("opt-in: None holds the parent's cell exact and the zero shift at 0, says "
                   "\"positions only\" on the result, and gives no distance to a fraction; the "
                   "nuclear fit and its covariance are the caller's to pass")),
+    Row("rietx.indexing.kline.refine_kline:partner_max_denominator", "default", tier="caller",
+        ambiguity=1, value=None,
+        evidence=("opt-in: None looks for no fraction; a number adds the nearest one up to that "
+                  "denominator as KLineFit.partner, measured like a named one, and changes "
+                  "nothing else")),
     Row("rietx.indexing.kline.score_kline:exclude", "default", tier="caller", ambiguity=1,
         value=(),
         evidence=("opt-in: () takes each pᵢ over the whole band, as score_kvector does; the "

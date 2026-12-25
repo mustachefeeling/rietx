@@ -14,6 +14,8 @@ Interpretation, written before the runs:
   one with the cell's covariance covers it.  Over 200 drawn cells the pulls
   have width 1 with the covariance and several without it.
 * Two free directions: both λ and their correlation come back.
+* Planted ½, where satellites meet: no distance is given, and χ² at ½ is about
+  one per peak; on a planted 0.48 it is far above.
 * A start one satellite spacing away: peaks stay unmatched or χ² is large.
 """
 
@@ -29,7 +31,6 @@ from rietx.crystallography.satellites import satellite_positions, satellite_rows
 from rietx.crystallography.superspace import ModulationVector
 from rietx.indexing import kline
 from rietx.indexing.kline import (
-    KLINE_PARTNER_MAX_DENOMINATOR,
     KNuclearFit,
     kline_null,
     refine_kline,
@@ -77,13 +78,14 @@ def _esd(peaks):
 def test_a_planted_026_comes_back_and_a_quarter_is_far():
     pk = _planted(LINE, (0.26,), 10, 1)
     fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk),
-                       nuclear=KNuclearFit(CELL, 0.0, COV))
+                       nuclear=KNuclearFit(CELL, 0.0, COV), partner_max_denominator=12)
     assert fit.outcome == "settled"
     assert abs(fit.lambdas[0] - 0.26) < 6e-4
     assert fit.unmatched == ()
     assert fit.partner.values == (F(1, 4),) and not fit.partner.named
     assert fit.partner.n_esd[0] > 10.0
     assert fit.partner.n_esd_joint == pytest.approx(fit.partner.n_esd[0])
+    assert fit.partner.chi2 > 5.0 * len(pk) and fit.partner.crossing == ()
     assert fit.esd_basis == "positions, cell and zero"
 
 
@@ -105,6 +107,50 @@ def test_a_planted_quarter_has_unit_pulls():
     assert abs(np.std(pulls, ddof=1) - 1.0) < 0.1
 
 
+def _at_half(lam, draws, seed, cov):
+    """χ² per peak at ½, and |λ - ½| / esd, over noise draws of 20 peaks at ``lam``."""
+    clean = _satellites(PNMA, LINE, (lam,))
+    clean = clean[np.concatenate([[True], np.diff(clean) > 1e-6])][:20]
+    rng = np.random.default_rng(seed)
+    per_peak, away = [], []
+    for _ in range(draws):
+        shift = rng.multivariate_normal(np.zeros(7), cov)
+        cell = tuple(np.array(CELL) + shift[:6])
+        parent = KParent("P n m a", cell, WAVELENGTH, 10.0, 140.0)
+        pk = np.sort(clean + rng.normal(0.0, SIGMA, len(clean)))
+        fit = refine_kline(pk, parent, LINE, lam - 0.002, radius=0.3, esd_deg=_esd(pk),
+                           nuclear=KNuclearFit(cell, shift[6], cov), fractions=("1/2",))
+        (half,) = fit.fractions
+        assert half.crossing == tuple(m.peak for m in fit.matches)
+        assert half.n_esd is None and half.n_esd_joint is None
+        per_peak.append(half.chi2 / len(fit.matches))
+        away.append(abs(fit.lambdas[0] - 0.5) / fit.esd[0])
+    return np.array(per_peak), np.array(away), fit
+
+
+def test_a_true_half_is_kept_by_its_chi2_and_given_no_distance():
+    """At ½ the satellites of q and -q meet.  Each peak takes the one on its own
+    side, so λ is biased off ½: the distance in esd would exclude the truth and
+    is withheld, and χ² at ½ is what tells.  Interpretation, before the run: χ²
+    per peak has mean 1 ± 0.1 on a true ½ (100 draws of 20 peaks) and is far
+    above it on a planted 0.48."""
+    small = np.diag((CELL_ESD / 10.0) ** 2)
+    true, away, fit = _at_half(0.5, 100, 11, small)
+    print(f"true 1/2: chi2/N {true.mean():.3f}, withheld distance {np.median(away):.2f} esd")
+    assert np.median(away) > 2.0                       # what the withheld number would say
+    assert abs(true.mean() - 1.0) < 0.1
+    assert "another satellite within the radius" in fit.reason
+    false, _, _ = _at_half(0.48, 5, 12, small)
+    assert false.min() > 5.0
+
+
+def test_as_many_values_as_peaks_says_that_nothing_tests_them():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    fit = refine_kline(pk[:1], PNMA, LINE, 0.262, radius=RADIUS, esd_deg=[SIGMA])
+    assert fit.dof == 0 and fit.chi2_reduced is None
+    assert "nothing tests the assignment" in fit.reason
+
+
 def _sharp(cell, shifts=0.0):
     """Ten peaks of (0,0,0.26) at esd 0.005°, read against ``cell``."""
     parent = KParent("P n m a", cell, WAVELENGTH, 10.0, 140.0)
@@ -116,12 +162,13 @@ def test_the_cell_covariance_is_what_covers_a_wrong_cell():
     noise = np.random.default_rng(1).normal(0.0, 0.005, 10)
     wrong = (*CELL[:2], CELL[2] + 3.0 * CELL_ESD[2], *CELL[3:])
     parent, pk, esd = _sharp(wrong, noise)
-    bare = refine_kline(pk, parent, "(0,0,γ)", 0.261, radius=RADIUS, esd_deg=esd)
+    bare = refine_kline(pk, parent, "(0,0,γ)", 0.261, radius=RADIUS, esd_deg=esd,
+                        partner_max_denominator=12)
     full = refine_kline(pk, parent, "(0,0,γ)", 0.261, radius=RADIUS, esd_deg=esd,
                         nuclear=KNuclearFit(wrong, 0.0, COV))
     assert bare.lambdas == full.lambdas
     assert bare.esd_basis == "positions only"
-    assert bare.partner.values == (F(1, 4),)
+    assert bare.partner.values == (F(1, 4),) and bare.partner.chi2 is None
     assert bare.partner.n_esd is None and bare.partner.n_esd_joint is None
     miss = abs(full.lambdas[0] - 0.26)
     print(f"miss {miss:.2e}, esd {bare.esd[0]:.2e} -> {full.esd[0]:.2e}")
@@ -254,7 +301,7 @@ def test_a_zero_shift_is_added_to_the_calculated_positions():
 def test_no_esd_is_invented():
     pk = _planted(LINE, (0.26,), 10, 1)
     fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS,
-                       nuclear=KNuclearFit(CELL, 0.0, COV))
+                       nuclear=KNuclearFit(CELL, 0.0, COV), partner_max_denominator=12)
     assert fit.outcome == "settled" and abs(fit.lambdas[0] - 0.26) < 2e-3
     assert fit.esd is None and fit.esd_basis is None and fit.covariance is None
     assert fit.chi2 is None and fit.partner.n_esd is None
@@ -358,7 +405,7 @@ def test_nothing_is_ranked_and_no_extent_has_a_default():
                         (refine_kline, ("start", "radius"))):
         pars = inspect.signature(call).parameters
         assert all(pars[n].default is inspect.Parameter.empty for n in names)
-    assert KLINE_PARTNER_MAX_DENOMINATOR == 12
+    assert inspect.signature(refine_kline).parameters["partner_max_denominator"].default is None
 
 
 def test_a_vector_of_numbers_is_not_a_line():
@@ -397,6 +444,20 @@ def test_the_other_likely_misuses_are_refused_by_name():
         fit(nuclear=KNuclearFit((5.741, *CELL[1:]), 0.0, COV))
     with pytest.raises(TypeError, match="must be a KNuclearFit"):
         fit(nuclear=CELL)
+    for bad in (0, 2.5, True):
+        with pytest.raises(ValueError, match="partner_max_denominator must be"):
+            fit(partner_max_denominator=bad)
+    with pytest.raises(ValueError, match="start=.* is a set"):
+        fit(q="(α,0,γ)", start={0.17, 0.31})
+    with pytest.raises(ValueError, match="lambdas=.* is a set"):
+        score_kline(pk, PNMA, "(α,0,γ)", {(0.1, 0.2), (0.3, 0.4)}, radius=RADIUS, band_deg=5.0)
+    with pytest.raises(ValueError, match="value in start"):
+        fit(q="(0,1/4,0)")
+    with pytest.raises(ValueError, match=r"1 peak\(s\) lie outside"):
+        refine_kline([5.0], PNMA, LINE, 0.26, radius=RADIUS)
+    other = KParent("P n m a", CELL, 1.5406, 10.0, 140.0)
+    with pytest.raises(ValueError, match="2.41 Å and the parent has 1.5406 Å"):
+        refine_kline(_peak_list(pk, "fitted"), other, LINE, 0.26, radius=RADIUS)
     with pytest.raises(TypeError, match="KLineScores"):
         kline_null(pk, n_shuffles=10, seed=1)
 
@@ -406,6 +467,12 @@ def test_a_covariance_that_contradicts_itself_or_the_symmetry_is_refused():
         KNuclearFit(CELL, 0.0, COV[:6, :6])
     with pytest.raises(ValueError, match="not a covariance matrix"):
         KNuclearFit(CELL, 0.0, -COV)
+    with pytest.raises(ValueError, match="not a covariance matrix"):
+        KNuclearFit(CELL, 0.0, -COV * 1e-4)            # small esds hide nothing
+    loose = COV.copy()
+    loose[0, 3] = loose[3, 0] = 5e-7                   # α is fixed and still varies with a
+    with pytest.raises(ValueError, match="not a covariance matrix"):
+        KNuclearFit(CELL, 0.0, loose)
     tetragonal = (3.57, 3.57, 12.43, 90.0, 90.0, 90.0)
     parent = KParent("I 4/m m m", tetragonal, WAVELENGTH, 10.0, 140.0)
     tied = COV.copy()
