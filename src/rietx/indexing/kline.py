@@ -803,6 +803,8 @@ def _meeting(model: _Line, held: np.ndarray, rows: np.ndarray, at: np.ndarray,
     Two meet when |Q|² agrees there and its slope along the line does not; rows
     that agree in both are one line of the powder pattern at every λ.  Two are
     close when they do not meet and lie within the peak's own esd in 2θ.
+    *(Chosen: WP-1418, 2026-12-25 — one esd; it decides what is listed and
+    changes no number.)*
     """
     s2, slope = model.squared(rows, at)
     own, own_slope = model.squared(held, at)

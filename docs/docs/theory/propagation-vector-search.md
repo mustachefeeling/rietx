@@ -190,12 +190,13 @@ own side, so its error is fitted as a shift, and $\boldsymbol\lambda$ comes out 
 when the fraction is true. The bias grows against the esd with the number of peaks. The result
 therefore gives no distance to such a fraction. It lists the peaks concerned and gives $\chi^2_f$, which
 has no such bias. Satellites that pass within a peak esd of each other act the same way, as those of a
-cell with $a$ nearly equal to $b$ do. Their peaks are listed as close, and the distance beside them is too large.
+cell with $a$ nearly equal to $b$ do. Their peaks are listed as close, and the distance beside them
+is too large where most of the matched peaks are listed.
 
 A satellite can also turn back along the line. Those of $(\tfrac12, \tfrac12, \gamma)$ with $l = 0$ do at
-$\gamma = 0$, where the slope of 2θ is zero. With $\mathbf{v}$ a unit vector along the line, $e$ the esd of
-$\mathbf{q}$ along it from {eq}`k-line-cov`, and $\mathbf{b}$ the second-order change of the weighted
-positions per unit of squared length, the slope can vanish within one esd only if
+$\gamma = 0$ where $\mathbf{c}^*$ is perpendicular to $\mathbf{a}^*$ and $\mathbf{b}^*$: the slope of 2θ is zero there. With $\mathbf{v}$ a unit vector along the line, $e$ the esd of
+$\mathbf{q}$ along it from {eq}`k-line-cov`, and $\mathbf{b}$ the change of the weighted positions
+from the quadratic part of $|\mathbf{Q}|^2$, per unit of squared length, the slope can vanish within one esd only if
 
 ```{math}
 :label: k-line-turn
