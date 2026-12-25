@@ -18,11 +18,13 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from ..schemas.common import Base, Diagnostic
+from ..schemas.plan import PlanSpec
 from ..schemas.results import (
     CorrelationPair,
+    DistortionTotal,
     GeometryTable,
     PhaseMicrostructure,
     RefinementResult,
@@ -1335,6 +1337,199 @@ class DistortionBlockTests(Base):
     reduced_retests: list[DistortionReducedRetest] = Field(default_factory=list)
     reduced_to: list[tuple[str, tuple[str, str, str], str]] | None = None
     reduced_child: RefinementResult | None = None
+
+
+class DistortionStart(Base):
+    """One start of :meth:`~rietx.Refinement.distortion_minima`, and where it ended.
+
+    ``name`` is the start's own (``"as stated"``, ``"class 5"``, ``"<irrep>
+    (<k>, <group>) held, then released"``, ``"uniform 3"``) and ``kind`` its
+    sort.  ``amplitudes`` are the values the fit started from, Å, one per mode
+    of the phase in the record's order; ``None`` for a release start, which
+    begins at the stated start's landing with its ``block`` held at 0.
+    ``landing`` is the index into :attr:`DistortionMinima.minima` of the place
+    it ended, with ``chi2`` its own unreduced Σw·Δ² there and ``status`` its
+    fit's.  A start with no landing has ``landing=None`` and says why in
+    ``reason``: its fit raised, or it diverged.
+    """
+
+    name: str
+    kind: Literal["stated", "class", "release", "uniform"]
+    amplitudes: list[float] | None = None
+    #: a release start's block, ``(irrep, k, isotropy_group)``
+    block: tuple[str, tuple[str, str, str], str] | None = None
+    #: a class start's number among the block-sign classes
+    #: (:attr:`DistortionMinima.n_classes`)
+    class_number: int | None = None
+    #: a class start's sign per block of :attr:`DistortionMinima.class_blocks`
+    signs: list[int] | None = None
+    chi2: float | None = None
+    status: Literal["converged", "max_iter", "diverged"] | None = None
+    landing: int | None = None
+    reason: str | None = None
+
+
+class DistortionNotRun(Base):
+    """Starts :meth:`~rietx.Refinement.distortion_minima` did not run, and why.
+
+    ``what`` names them (a start's name, or ``"class 1-4, 9"`` for the classes
+    above the cap) and ``n`` counts them.
+    """
+
+    kind: Literal["class", "release", "uniform"]
+    what: str
+    n: int
+    reason: str
+
+
+class DistortionPolyhedron(Base):
+    """One coordination polyhedron of a landing: its bond lengths and angles.
+
+    ``centre`` is the listed atom at the centre and ``ligands`` the elements at
+    the corners.  ``n`` is the coordination number of that atom **in the
+    parent** (the record's reference structure, every amplitude 0), by the
+    radius rule the geometry table bonds with; the landing's ``n`` nearest
+    ligands are then read, so one row compares the same shell in every
+    landing.  ``d_min``, ``d_mean`` and ``d_max`` are Å.
+
+    ``angle_variance``, in deg², is Σ(θ_i − θ_0)²/(m − 1) over the m angles
+    between neighbouring ligands: 12 about 90° for an octahedron, 6 about
+    109.47° for a tetrahedron (Robinson, Gibbs & Ribbe 1971, *Science* **172**,
+    567).  ``None`` where the parent's shell is neither (``shape`` is ``None``
+    too).  A number, read against no bar: it carries no esd, and it says how
+    irregular the polyhedron is, never which landing is right.
+    """
+
+    centre: str
+    ligands: list[str]
+    n: int
+    shape: Literal["octahedron", "tetrahedron"] | None = None
+    d_min: float
+    d_mean: float
+    d_max: float
+    angle_variance: float | None = None
+
+
+class DistortionMinimum(Base):
+    """One place the starts of :meth:`~rietx.Refinement.distortion_minima` ended.
+
+    ``starts`` names the starts that ended here, best first, with their own
+    unreduced χ² in ``start_chi2``; ``chi2`` is the best's, and every other
+    field is that best fit's.  ``delta_bic`` is N_eff·ln(χ²/χ²_best) against the
+    call's lowest landing, at N_eff = N/f² of that lowest fit (Schwarz 1978;
+    every landing is one model, so no parameter is charged), 0 for the lowest.
+    ``reached`` is ``len(starts)`` and ``n_starts`` how many starts ended
+    anywhere: how often a place was reached is a property of the starts, never
+    a probability.
+
+    ``blocks`` are the irrep blocks' A_τ with their esds
+    (:class:`~rietx.schemas.results.DistortionTotal`), ``amplitudes`` and
+    ``esds`` the refined mode amplitudes by path, Å, so
+    ``ref.set_values(m.amplitudes)`` puts another refinement there.  ``codes``
+    are the fit's diagnostic codes: ``DISTORTION_LATTICE_SHIFTED`` says its
+    ``blocks`` were read a lattice translation from its ``amplitudes``, and
+    ``DISTORTION_READING_UNDECIDED`` that no smaller vector was settled.
+    ``geometry`` has one row per coordination polyhedron.
+    """
+
+    starts: list[str]
+    start_chi2: list[float]
+    chi2: float
+    delta_bic: float | None
+    reached: int
+    n_starts: int
+    status: Literal["converged", "max_iter"]
+    blocks: list[DistortionTotal]
+    amplitudes: dict[str, float]
+    esds: dict[str, float | None]
+    geometry: list[DistortionPolyhedron]
+    codes: list[str] = Field(default_factory=list)
+
+
+class DistortionMinima(Base):
+    """Every place a distortion fit ends from several starts (WP-1419).
+
+    Built by :meth:`~rietx.Refinement.distortion_minima`.  ``minima`` lists the
+    landings by χ², the lowest first.  **There is deliberately no pick and no
+    verdict**: the order is χ²'s, and two landings a few ΔBIC apart are both on
+    the record for the reader to weigh with ``geometry`` and what is known of
+    the specimen.  ``minima[0]`` is the lowest place *these* starts found; no
+    finite set of starts shows there is no lower one.
+
+    ``starts`` is every start that ran, in the order it ran, and ``not_run``
+    every one that did not, with the reason.  The class starts put the generic
+    seed in each block-sign class of the parent group **in the cell as it
+    stands**: ``n_classes`` counts the classes, numbered from 0, and
+    ``class_blocks`` names the blocks a class signs, ``class_modes`` their modes
+    and ``class_free`` which of them change sign from class to class (indices
+    into ``class_blocks``, the last fastest).  :meth:`class_start` gives any
+    class's amplitudes, so one not run can be.  ``n_classes`` is ``None`` where
+    classes are undefined, ``class_reason`` saying why; the other starts run
+    all the same.
+
+    The rest is what a repeat needs: ``phase``, the ``seed`` the class draw and
+    the uniform starts come from, ``n_uniform``, ``max_class_starts``,
+    ``release``, the uniform starts' half-width ``uniform_width`` (Å), the merge
+    width ``merge_sigma`` (combined esds), the ``plan`` each fit ran and its
+    ``two_theta_limits``, and the N_eff every ``delta_bic`` was taken at.
+    ``cancelled`` says a cancel token ended the call early.
+    """
+
+    minima: list[DistortionMinimum]
+    starts: list[DistortionStart]
+    not_run: list[DistortionNotRun] = Field(default_factory=list)
+    phase: int
+    n_classes: int | None = None
+    class_blocks: list[tuple[str, tuple[str, str, str], str]] = Field(default_factory=list)
+    class_modes: list[list[int]] = Field(default_factory=list)
+    class_free: list[int] = Field(default_factory=list)
+    class_reason: str | None = None
+    #: amplitudes no start moved, because the plan leaves them where they are
+    held: list[str] = Field(default_factory=list)
+    n_effective: float
+    seed: int
+    n_uniform: int
+    max_class_starts: int
+    release: bool
+    uniform_width: float
+    merge_sigma: float
+    plan: PlanSpec
+    two_theta_limits: tuple[float, float] | None = None
+    cancelled: bool = False
+    # the landings' own refinements, best fit of each: live objects, never written
+    _refinements: list = PrivateAttr(default_factory=list)
+
+    def refinement(self, index: int):
+        """Landing ``index``'s best fit, as its own :class:`~rietx.Refinement`.
+
+        It holds that fit's structure, instrument and result, and no history.
+        It is the fit the call made and not a copy, so asking twice returns one
+        object.  A record read back from JSON holds numbers only and raises
+        ``RuntimeError``.
+        """
+        if not self._refinements:
+            raise RuntimeError(
+                "this record was read back and holds no fits; put a refinement of the same "
+                "phase there with ref.set_values(found.minima[i].amplitudes) and fit")
+        return self._refinements[index]
+
+    def class_start(self, number: int) -> dict[str, float]:
+        """Class ``number``'s start, path → Å, for :meth:`~rietx.Refinement.set_values`.
+
+        Any class, run or not (``not_run`` names those that were not).
+        ``ValueError`` where classes are undefined or there is no such number.
+        """
+        from ..crystallography.representation.distortion import SignPatterns
+        from .distortion_minima import class_seed
+
+        if self.n_classes is None:
+            raise ValueError(f"there are no classes to start from: {self.class_reason}")
+        if not 0 <= number < self.n_classes:
+            raise ValueError(f"class {number} does not exist: the classes are numbered 0 to "
+                             f"{self.n_classes - 1}")
+        signs = SignPatterns(len(self.class_blocks), self.class_free)[number]
+        return {f"phases.{self.phase}.distortion_modes.modes.{i}.amplitude": v
+                for i, v in sorted(class_seed(self.class_modes, signs).items())}
 
 
 class SplitSiteTest(Base):

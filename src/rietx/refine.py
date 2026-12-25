@@ -6702,6 +6702,62 @@ class Refinement:
                                       detectability_probe=detectability_probe,
                                       reduced_to=reduced_to, reduced_retest=reduced_retest)
 
+    def distortion_minima(self, data: PatternData, *, phase: int | None = None,
+                          plan: RefinementPlan | PlanSpec | str | None = None,
+                          n_uniform: int = 16, max_class_starts: int = 8,
+                          release: bool = True, seed: int = 0,
+                          two_theta_limits: tuple[float, float] | None = None,
+                          events=None, cancel=None):
+        """Fit a distorted child from several starts and list every place they end (WP-1419).
+
+        For a child stated on mode amplitudes
+        (:func:`~rietx.crystallography.representation.distortion.displacive_statement`).
+        Its χ² has several minima, which differ in the blocks' relative signs
+        and in which tilt carries the intensity, and one fit reports the one it
+        falls into.  No fit is needed first.  Returns a
+        :class:`~rietx.report.DistortionMinima`::
+
+            found = ref.distortion_minima(data, plan="mccusker_structural")
+            for m in found.minima:
+                print(m.delta_bic, m.reached, m.blocks, m.geometry)
+            second = found.refinement(1)      # the second landing, a Refinement of its own
+
+        **It picks none.**  The landings are listed by χ², and two within a
+        few ΔBIC of each other are both candidates: ``geometry`` (bond
+        lengths, and an octahedron's or tetrahedron's angle variance) and what
+        is known of the specimen are what tell them apart.  **Misuse: reading
+        ``minima[0]`` as the answer.**  It is the lowest place these starts
+        found, by however little.  A bond length or angle you know can be
+        stated as a restraint on the phase and the search run again.
+
+        The starts: the amplitudes as they stand; the generic seed in each
+        block-sign class of the parent group in this cell, at most
+        ``max_class_starts`` (the rest are named in ``not_run``); per irrep
+        block, a refit with it held at 0 and then released (``release=False``
+        skips them); and ``n_uniform`` starts with every amplitude uniform in
+        ±0.3 Å.  ``seed`` draws the uniform starts and the classes above the
+        cap, so the same call gives the same record.
+
+        ``plan``: a preset name or a plan that frees the amplitudes; ``None``
+        is the last fit's plan, or before any fit the parameters set to refine.
+        ``phase`` is needed only where several phases are stated on modes.
+        ``two_theta_limits`` defaults to the last fit's.  ``events`` receives
+        every fit's events with ``start_index``, ``start_name`` and
+        ``start_n`` added.  ``cancel`` returns what finished, the rest in
+        ``not_run`` and ``cancelled`` set; before any fit has finished it
+        raises :class:`~rietx.optimize.cancel.RefinementCancelled`.
+
+        Runs on private copies: this refinement, its history and its result are
+        left as they are.  It costs a whole fit per start (two short refits for
+        a release).
+        """
+        from .report.distortion_minima import distortion_minima
+
+        return distortion_minima(self, data, phase=phase, plan=plan, n_uniform=n_uniform,
+                                 max_class_starts=max_class_starts, release=release, seed=seed,
+                                 two_theta_limits=two_theta_limits, events=events,
+                                 cancel=cancel)
+
     def suggest(self, data: PatternData, *, top_n: int = 5,
                 include: "str | list[str]" = "*",
                 exclude: "list[str] | tuple[str, ...]" = (),
