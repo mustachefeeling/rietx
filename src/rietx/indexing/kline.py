@@ -539,7 +539,8 @@ class KFraction:
     satellite meets another at ``values`` and leaves it at another rate, as
     those of q and −q do at ½.  Where the matched satellites together turn
     back within one esd of ``values``, as the (h k 0 ±1) of (1/2, 1/2, γ) do
-    at 0, it lists every matched peak.  When it is not empty both distances
+    at 0, it lists every matched peak.  A satellite that reaches Q = 0 there
+    turns back by itself, and its peak alone is listed.  When it is not empty both distances
     are ``None``: such a peak is matched to whichever satellite its error
     favours, so near the crossing λ is pushed away from it and the distance
     would call a true fraction several esd wrong.  Read ``chi2`` there.
@@ -666,17 +667,25 @@ def _named_fractions(q: ModulationVector, fractions) -> tuple[tuple[Fraction, ..
     if isinstance(fractions, str) or _is_real(fractions):
         raise TypeError("refine_kline: fractions is a sequence; for one value write "
                         f"fractions=({fractions!r},)")
+    try:
+        items = tuple(fractions)
+    except TypeError:
+        raise TypeError(f"refine_kline: fractions is {fractions!r}; write a sequence of exact "
+                        "values, such as (Fraction(1, 4),)") from None
     out = []
-    for item in fractions:
+    for item in items:
         _refuse_set(item, q, "refine_kline", "fractions")
-        parts = (item,) if isinstance(item, str) or _is_real(item) else tuple(item)
-        if len(parts) != q.dimension:
-            raise ValueError(f"refine_kline: fractions holds {item!r}; q={q.label()} has "
-                             f"{q.dimension} free direction(s), one value each")
+        try:
+            parts = (item,) if isinstance(item, str) or _is_real(item) else tuple(item)
+        except TypeError:
+            parts = (item,)
         if any(not isinstance(p, (str, Fraction, int, np.integer)) or isinstance(p, bool)
                for p in parts):
             raise TypeError(f"refine_kline: fractions holds {item!r}; write an exact value, "
                             "such as Fraction(1, 4) or '1/4'")
+        if len(parts) != q.dimension:
+            raise ValueError(f"refine_kline: fractions holds {item!r}; q={q.label()} has "
+                             f"{q.dimension} free direction(s), one value each")
         try:
             out.append(tuple(Fraction(p if isinstance(p, (str, Fraction)) else int(p))
                              for p in parts))
@@ -741,7 +750,7 @@ class _Line:
                                                   1.0 - 1e-12))) + self.zero
 
     def bend(self, hklm, lam) -> np.ndarray:
-        """The quadratic part of a move of 2θ, ° 2θ per (Å⁻¹ of q)²: d = bend·|Δq|²."""
+        """What the |m Δq|² term of |Q|² adds to 2θ, in ° per (Å⁻¹ of q)²."""
         return self._geometry(hklm, lam)[1] * hklm[:, 3] ** 2
 
     def d_lambda(self, hklm, lam) -> np.ndarray:
@@ -768,10 +777,11 @@ def _spread(model: _Line, held: np.ndarray, at: np.ndarray, weight: np.ndarray, 
     satellites and not on the letters the line is written with, and the normal
     matrix, which would square their range, is never formed.
 
-    Along a unit vector v of q the weighted positions change at the rate
-    J v + 2 t b, with b their bends and t the distance moved.  That can vanish
-    within the esd e of q along v only if 2 e |b| ≥ |J v|, and then the slope
-    at ``at`` says nothing about where the minimum lies.
+    2θ turns back where |Q|² does.  Along a unit vector v of q, |Q|² is
+    quadratic in the distance t, so in the units of J its rate is J v + 2 t b,
+    with b the bends.  That can vanish within the esd e of q along v only if
+    2 e |b| ≥ |J v|, and then the slope at ``at`` says nothing about where the
+    minimum lies.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         jac = model.d_lambda(held, at) * weight[:, None]
@@ -967,9 +977,11 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     unit = 1.0 if sigma is not None else float(np.sqrt(np.mean(off ** 2)))
     spread = _spread(model, held, lam, weight, unit, nuclear)
     if spread is None:
+        stands = ("" if sigma is not None else
+                  f" (the peaks have no esd, and their rms misfit {unit:.2g}° stands for it)")
         return ended("undetermined", f"the {len(hit)} matched satellites turn back along the "
-                                     "line within one esd of the fitted value, so their "
-                                     "positions do not fix it")
+                                     f"line within one esd of the fitted value{stands}, so "
+                                     "their positions do not fix it")
     matches = tuple(
         KLineMatch(peak=int(i), hklm=key[i], two_theta_calc=float(c), offset_deg=float(o),
                    rows_within_radius=int(count[i]))
@@ -993,18 +1005,26 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
 
     def against(values: tuple[Fraction, ...], by_caller: bool) -> KFraction:
         at = np.array([float(v) for v in values])
-        # a peak's own satellite bounds how far its nearest one can be; a float
-        # λ keeps two satellites that meet there as two rows
+        # a peak's own satellite bounds how far its nearest one can be, and one
+        # close to that satellite is an esd further; a float λ keeps two
+        # satellites that meet there as two rows
         own = model.two_theta(held, at)
-        far = np.abs(own - obs[hit]) + 1e-6
+        far = np.abs(own - obs[hit]) + 1e-6 + (0.0 if sigma is None else sigma[hit])
         there = satellite_rows(
             parent.group, parent.cell, parent.wavelength,
             (max(float(np.min(obs[hit] - far)) - zero, 0.0),
              min(float(np.max(obs[hit] + far)) - zero, 180.0)),
             line, tuple(float(x) for x in at), orders).hklm.astype(np.float64)
         meet, near = _meeting(model, held, there, at, None if sigma is None else sigma[hit])
-        if _spread(model, held, at, weight, unit, nuclear) is None:
-            meet, near = np.ones(len(hit), dtype=bool), np.zeros(len(hit), dtype=bool)
+        # a satellite that reaches Q = 0 turns back there by itself
+        s2 = model.squared(held, at)[0]
+        origin = s2 <= 1e-9 * float(s2.max())
+        rest = ~origin
+        if rest.sum() < n_free or _spread(model, held[rest], at, weight[rest], unit,
+                                          nuclear) is None:
+            meet = np.ones(len(hit), dtype=bool)
+        meet = meet | origin
+        near = near & ~meet
         meets = tuple(int(i) for i in hit[meet])
         close = None if sigma is None else tuple(int(i) for i in hit[near])
         if cov_nuclear is None:
@@ -1032,6 +1052,9 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     partner = None if near is None else against(near, False)
     said = ("no peak esds, so every peak weighs the same and λ has no esd" if basis is None
             else f"esd from {basis}")
+    if basis is None and getattr(peaks, "source", None) == "positions":
+        said += (" (the list's own are marked as assumed and are not read; give measured ones "
+                 "in esd_deg)")
     if nuclear is None:
         said += "; zero shift taken as 0"
     if dof == 0:

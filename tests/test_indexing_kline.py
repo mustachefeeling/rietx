@@ -187,6 +187,18 @@ def test_turning_back_is_judged_within_the_whole_esd():
     assert _even_in_gamma(0.005, 0.002, COV).outcome == "undetermined"
     sharp = _even_in_gamma(0.005, 0.002, none)
     assert sharp.outcome == "settled" and sharp.lambdas[0] > 5.0 * sharp.esd[0]
+    # on |Q|² = c + γ² the slope at γ vanishes a distance γ away: the limit is one esd
+    for sigma, ends in ((0.9, "settled"), (1.1, "undetermined")):
+        assert _even_in_gamma(0.005, 0.002 * sigma * sharp.lambdas[0] / sharp.esd[0],
+                              none).outcome == ends
+    # with no peak esds the rms misfit stands for one, and the text says so
+    a, b = CELL[:2]
+    pk = np.sort(_two_theta([1.0 / np.hypot(h / a, k / b)
+                             for h, k in ((0.5, 0.5), (1.5, 0.5), (0.5, 1.5))]))
+    assert refine_kline(pk + [0.01, -0.01, 0.01], PNMA, "(1/2,1/2,γ)", 0.03,
+                        radius=0.3).outcome == "settled"
+    loose = refine_kline(pk - [0.02, 0.01, 0.02], PNMA, "(1/2,1/2,γ)", 0.03, radius=0.3)
+    assert loose.outcome == "undetermined" and "rms misfit" in loose.reason
 
 
 @pytest.mark.parametrize(("group", "cell", "line"), [
@@ -246,6 +258,134 @@ def test_satellites_closer_than_the_peak_esd_are_listed():
     print("paired", paired, "apart", apart)
     assert paired[0] > 1.5 and paired[1] > 10 and paired[2] < 1.1
     assert apart[0] < 1.2 and apart[1] < 5
+
+
+def _own_two_theta(rows, q, lam, cell, zero=0.0):
+    """2θ of (h k l m) from the direct metric, independent of the module under test."""
+    a, b, c = cell[:3]
+    al, be, ga = np.cos(np.radians(cell[3:]))
+    direct = np.array([[a * a, a * b * ga, a * c * be], [a * b * ga, b * b, b * c * al],
+                       [a * c * be, b * c * al, c * c]])
+    k = np.array([float(x) for x in q.rational]) + np.asarray(lam) @ np.array(q.free, float)
+    idx = rows[:, :3] + rows[:, 3:4] * k
+    s = np.sqrt(np.einsum("ij,jk,ik->i", idx, np.linalg.inv(direct), idx))
+    return np.degrees(2.0 * np.arcsin(WAVELENGTH * s / 2.0)) + zero
+
+
+def test_the_covariances_are_those_of_finite_differences_with_unequal_esds():
+    """Both terms, on two directions of an oblique cell, with esds that differ by
+    ten, a full nuclear covariance, a shuffled list and two peaks unmatched."""
+    cell, q = (5.1, 6.2, 7.3, 81.0, 97.0, 104.0), ModulationVector.parse("(α,1/2,γ)")
+    parent = KParent("P -1", cell, WAVELENGTH, 5.0, 140.0)
+    lam = np.array([0.21, 0.37])
+    rng = np.random.default_rng(5)
+    x = _satellites(parent, q, tuple(lam))
+    x = x[np.concatenate([[True], np.diff(x) > 0.3])][:14]
+    sigma = np.concatenate([np.geomspace(0.004, 0.04, 14), [0.01, 0.01]])
+    pk = np.concatenate([x, [x[3] + 0.15, x[8] + 0.15]])
+    pk[:14] += rng.normal(0.0, sigma[:14])
+    order = rng.permutation(16)
+    half = rng.normal(size=(7, 7))
+    size = np.array([2e-4, 2e-4, 2e-4, 3e-3, 3e-3, 3e-3, 4e-3])
+    cov = np.outer(size, size) * (half @ half.T) / 7.0
+    fit = refine_kline(pk[order], parent, q, tuple(lam), radius=0.1, esd_deg=sigma[order],
+                       nuclear=KNuclearFit(cell, 0.0, cov))
+    assert fit.outcome == "settled" and len(fit.matches) == 14
+    rows = np.array([m.hklm for m in fit.matches], dtype=float)
+    weight = 1.0 / sigma[order][[m.peak for m in fit.matches]]
+    at = np.array(fit.lambdas)
+
+    def slopes(f, x0, h):
+        return np.stack([(f(x0 + d) - f(x0 - d)) / (2.0 * h) for d in np.eye(len(x0)) * h],
+                        axis=1)
+    jac = weight[:, None] * slopes(lambda v: _own_two_theta(rows, q, v, cell), at, 1e-6)
+    lever = weight[:, None] * slopes(
+        lambda v: _own_two_theta(rows, q, at, v[:6], v[6]), np.array([*cell, 0.0]), 1e-5)
+    normal = np.linalg.inv(jac.T @ jac)
+    moved = normal @ jac.T @ lever
+    assert np.array(fit.covariance_peaks) == pytest.approx(normal, rel=1e-4)
+    assert np.array(fit.covariance_nuclear) == pytest.approx(moved @ cov @ moved.T, rel=1e-4)
+    assert np.array(fit.covariance) == pytest.approx(normal + moved @ cov @ moved.T, rel=1e-4)
+
+
+def test_the_listed_peaks_are_those_of_a_count_over_every_satellite():
+    """``crossing`` and ``close`` hold the caller's own peak numbers.  Shuffled
+    lists with unequal esds and two unmatched peaks, against every satellite of
+    the whole range, the first and last of the list included.  At 1/6 the third
+    order meets its negative and the first order does not."""
+    listed = {"crossing": 0, "close": 0, "ends": 0, "neither": 0}
+    for line, value, orders, b, seed in [
+            (*arm, s) for s in range(12)
+            for arm in (("(α,1/4,0)", F(1, 4), (1,), 5.02), ("(α,1/4,0)", F(1, 4), (1,), 10.05),
+                        ("(0,0,γ)", F(1, 6), (1, 3), 5.02))]:
+        q, at = ModulationVector.parse(line), np.array([float(value)])
+        cell = (b - 0.02, b, 7.0, 90.0, 90.0, 90.0)
+        parent = KParent("P m m m", cell, WAVELENGTH, 5.0, 140.0)
+        rng = np.random.default_rng(seed)
+        every = satellite_rows(parent.group, cell, WAVELENGTH, (1.0, 175.0), q, tuple(at),
+                               orders).hklm.astype(float)
+        x = np.unique(np.round(_own_two_theta(every, q, at + 3e-4, cell), 5))
+        x = x[(x > 12.0) & (x < 100.0)]
+        x = x[np.concatenate([[True], np.diff(x) > 0.01])]
+        x = np.sort(rng.choice(x[:40], 9, replace=False))
+        sigma = rng.choice([0.005, 0.02, 0.05], 11)
+        pk = np.concatenate([x + rng.normal(0.0, 0.2, 9) * sigma[:9], [x[0] - 1.0, x[-1] + 1.0]])
+        order = rng.permutation(11)
+        fit = refine_kline(pk[order], parent, q, at[0] + 3e-4, radius=0.06,
+                           esd_deg=sigma[order], harmonics=orders,
+                           nuclear=KNuclearFit(cell, 0.0, np.zeros((7, 7))),
+                           fractions=(value,))
+        if fit.outcome != "settled":
+            continue
+        here = _own_two_theta(every, q, at, cell)
+        later = _own_two_theta(every, q, at + 1e-3, cell)
+        crossing, close = [], []
+        for m in fit.matches:
+            row = np.array([m.hklm], dtype=float)
+            gap = np.abs(here - _own_two_theta(row, q, at, cell))
+            parts = np.abs((later - here) - (_own_two_theta(row, q, at + 1e-3, cell)
+                                             - _own_two_theta(row, q, at, cell))) > 1e-7
+            if (parts & (gap < 1e-6)).any():
+                crossing.append(m.peak)
+            elif (parts & (gap <= sigma[order][m.peak])).any():
+                close.append(m.peak)
+        got = fit.fractions[0]
+        assert got.crossing == tuple(sorted(crossing)) and got.close == tuple(sorted(close))
+        listed["crossing"] += len(crossing)
+        listed["close"] += len(close)
+        listed["neither"] += len(fit.matches) - len(crossing) - len(close)
+        by_angle = sorted(fit.matches, key=lambda m: m.two_theta_calc)
+        listed["ends"] += len({by_angle[0].peak, by_angle[-1].peak} & set(close))
+    print("listed", listed)
+    assert min(listed["close"], listed["crossing"], listed["neither"]) > 20
+    assert listed["ends"] > 3
+
+
+def test_a_close_satellite_beyond_the_last_peak_is_seen():
+    """The satellites at ¼ are at 10.884° and 10.928°; the one peak is assigned to
+    the second and its esd of 0.05° reaches the first."""
+    cell = (10.0, 10.05, 7.0, 90.0, 90.0, 90.0)
+    fit = refine_kline([10.986], KParent("P m m m", cell, WAVELENGTH, 5.0, 140.0), "(α,1/4,0)",
+                       0.2503, radius=0.15, esd_deg=[0.05],
+                       nuclear=KNuclearFit(cell, 0.0, np.zeros((7, 7))), fractions=("1/4",))
+    assert fit.fractions[0].close == (0,)
+
+
+def test_a_satellite_that_reaches_the_origin_is_listed_alone():
+    """The third-order (0 -1 0 3) of (0,γ,0) is at Q = 0 for γ = ⅓; the other
+    peaks do not turn back there."""
+    parent = KParent("P n m a", CELL, WAVELENGTH, 1.5, 140.0)
+    q, lam = ModulationVector.parse(LINE), (0.28,)
+    x = _satellites(parent, LINE, lam)
+    x = x[np.concatenate([[True], np.diff(x) > 0.3])][:10]
+    low = _own_two_theta(np.array([[0.0, -1.0, 0.0, 3.0]]), q, lam, CELL)
+    pk = np.concatenate([x, low])
+    fit = refine_kline(pk, parent, LINE, 0.2805, radius=0.1, esd_deg=_esd(pk),
+                       nuclear=KNuclearFit(CELL, 0.0, np.zeros((7, 7))), fractions=("1/3",),
+                       harmonics=(1, 3))
+    assert fit.outcome == "settled" and fit.unmatched == ()
+    assert fit.fractions[0].crossing == (10,) and fit.fractions[0].n_esd is None
+    assert fit.fractions[0].chi2 > 100.0
 
 
 def test_a_far_fraction_is_compared_with_the_satellites_it_has_there():
@@ -473,8 +613,9 @@ def test_a_fitted_peak_list_brings_its_esds_and_a_typed_one_does_not():
     want = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk))
     fitted = refine_kline(_peak_list(pk, "fitted"), PNMA, LINE, 0.262, radius=RADIUS)
     assert fitted.esd == want.esd
-    assert refine_kline(_peak_list(pk, "positions"), PNMA, LINE, 0.262,
-                        radius=RADIUS).esd is None
+    typed = refine_kline(_peak_list(pk, "positions"), PNMA, LINE, 0.262, radius=RADIUS)
+    assert typed.esd is None and "marked as assumed and are not read" in typed.reason
+    assert "assumed" not in refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS).reason
 
 
 @pytest.mark.parametrize("bad", [0.0, -0.02, float("inf"), float("nan"), None])
@@ -585,8 +726,13 @@ def test_the_other_likely_misuses_are_refused_by_name():
         score_kline(pk, PNMA, LINE, [0.1, 0.1], radius=RADIUS, band_deg=5.0)
     with pytest.raises(ValueError, match="one esd per peak"):
         fit(esd_deg=0.02)
-    with pytest.raises(TypeError, match="exact value"):
-        fit(fractions=(0.25,))
+    for bad in (0.25, True, None):
+        with pytest.raises(TypeError, match="fractions holds .*exact value"):
+            fit(fractions=(bad,))
+    for bad in (True, None):
+        with pytest.raises(TypeError, match="fractions is .*write a sequence"):
+            fit(fractions=bad)
+    assert fit(fractions=(np.int64(1) + F(1, 4), "1/3")).fractions[1].values == (F(1, 3),)
     with pytest.raises(TypeError, match="fractions is a sequence"):
         fit(fractions="1/4")
     for bad in ("1/0", "a quarter"):

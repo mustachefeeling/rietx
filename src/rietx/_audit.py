@@ -14089,15 +14089,18 @@ ROWS: tuple[Row, ...] = (
                   "or 3k as its own hypothesis (issue #795, K1a)")),
     Row("rietx.indexing.kline.refine_kline:esd_deg", "default", tier=1, ambiguity=1,
         value=None,
-        evidence=("arithmetic: None reads the esds a fitted PeakList carries, whose "
+        evidence=("arithmetic: None reads the esds of a PeakList whose source is 'fitted'; its "
                   "two_theta_esd holds the group fit's sqrt(max(chi2_red, 1)) and any merge "
-                  "widening. Positions with no esd state no difference between the peaks, and "
-                  "least squares is the minimum-variance estimate when properly weighted "
-                  "(International Tables C (2006), ch. 8.2), so equal errors in the measured "
-                  "2theta give equal weights; equal weights in Q would claim an error that "
-                  "varies with angle, which the list does not say. Dissenter: none found. "
-                  "KLineFit.reason says every peak weighs the same, and esd is None "
-                  "(test_indexing_kline.py::test_no_esd_is_invented)")),
+                  "widening. Bare positions, a KPeaks and a list of source 'positions', whose "
+                  "esds are flagged sigma_assumed and not read, get equal weights in 2theta, "
+                  "and KLineFit.reason says so. Least squares is the minimum-variance estimate "
+                  "when properly weighted (International Tables C (2006), ch. 8.2). With no "
+                  "error stated for any peak, equal errors in the measured 2theta are taken, "
+                  "which gives equal weights; equal weights in Q would claim an error that "
+                  "varies with angle. Dissenter: none found for positions with no esd. esd is "
+                  "None; the turn-back test takes the rms misfit as one esd and says so "
+                  "(test_indexing_kline.py::test_no_esd_is_invented, "
+                  "::test_a_fitted_peak_list_brings_its_esds_and_a_typed_one_does_not)")),
     Row("rietx.indexing.kline.refine_kline:fractions", "default", tier="caller", ambiguity=1,
         value=(),
         evidence=("opt-in: () adds no value to measure lambda against; a named one adds a row "
@@ -14115,8 +14118,9 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.indexing.kline.refine_kline:partner_max_denominator", "default", tier="caller",
         ambiguity=1, value=None,
         evidence=("opt-in: None looks for no fraction; a number adds the nearest one up to that "
-                  "denominator, taken in each free direction by itself, as KLineFit.partner; it "
-                  "is measured like a named one and changes nothing else")),
+                  "denominator that is not k = 0, taken in each free direction by itself (where "
+                  "that point is k = 0, one direction moves to its next fraction), as "
+                  "KLineFit.partner; it is measured like a named one and changes nothing else")),
     Row("rietx.indexing.kline.score_kline:exclude", "default", tier="caller", ambiguity=1,
         value=(),
         evidence=("opt-in: () takes each pᵢ over the whole band, as score_kvector does; the "
