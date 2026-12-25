@@ -2081,7 +2081,7 @@ def test_a_site_two_atoms_share_is_carried_with_each_atoms_own_child_atoms(
             label: 4 * statement.index for label in ("Fe", "Co", "O")}
         assert _same_set(orbits["Fe"], orbits["Co"])
 
-        hkl = generate_reflections(parent.space_group, *PBCM_CELL, d_min=0.9).hkl
+        hkl = generate_reflections(parent.space_group, PBCM_CELL, 1.8, 170.0).hkl
         f_parent = _nuclear_f2(parent, hkl)
         child_hkl = np.rint(hkl @ _p_matrix(statement)).astype(np.int64)
         f_child = _nuclear_f2(child, child_hkl)
@@ -2113,7 +2113,7 @@ def test_the_issues_mn3reo6_call_builds_and_keeps_the_antisite():
     The parent is the deposit doi:10.7488/ds/1359 (CC BY 4.0) of Arévalo-López
     et al. (2016), Chem. Commun. 52, 5558, doi:10.1039/C6CC01290F.  The group
     and the transform are MAGNDATA 0.551's.  No form factor for Re is
-    tabulated, so Re1's moment is on Os5+ here; only the build is tested.
+    tabulated, so Re1's moment is on Ru5+ here; only the build is tested.
     """
     from rietx.crystallography.magnetic.operators import MagneticGroup
 
@@ -2141,7 +2141,7 @@ def test_the_issues_mn3reo6_call_builds_and_keeps_the_antisite():
             nuclear_group="magnetic")
 
     statement = build(["Mn1", "Mn2", "Re1"],
-                      {"Mn1": "Mn2+", "Mn2": "Mn2+", "Re1": "Os5+"})
+                      {"Mn1": "Mn2+", "Mn2": "Mn2+", "Re1": "Ru5+"})
     child = statement.phase
     shared = {}
     for atom, (j, _coset) in zip(child.atoms, statement.site_map, strict=True):
@@ -2153,7 +2153,7 @@ def test_the_issues_mn3reo6_call_builds_and_keeps_the_antisite():
                 (atom.x.value, atom.y.value, atom.z.value))
     assert len(shared["Re1"]) == 4 and shared["Re1"] == shared["Reb"]
 
-    hkl = generate_reflections(parent.space_group, *cell, d_min=1.0).hkl
+    hkl = generate_reflections(parent.space_group, cell, 1.8, 130.0).hkl
     f_parent = _nuclear_f2(parent, hkl)
     f_child = _nuclear_f2(
         child, np.rint(hkl @ _p_matrix(statement)).astype(np.int64))
@@ -2162,7 +2162,7 @@ def test_the_issues_mn3reo6_call_builds_and_keeps_the_antisite():
 
     # naming the element catches the antisite's Mn as well: two moments, one site
     with pytest.raises(ValueError, match="holds Re1 and Reb, and"):
-        build(["Mn", "Re"], {"Mn": "Mn2+", "Re": "Os5+"})
+        build(["Mn", "Re"], {"Mn": "Mn2+", "Re": "Ru5+"})
 
 
 @pytest.mark.parametrize("nuclear_group", ["parent", "magnetic"])
@@ -2220,17 +2220,17 @@ def test_a_split_pair_of_two_atoms_in_a_long_child_cell_stays_two_sites():
 def test_a_group_that_maps_one_atom_onto_another_is_refused_naming_both():
     """The positive arm of the check that used to refuse a mixed site.
 
-    Cs at 0 and Cl at (½, ½, ½), with a body centring that sends one to the other.
+    Cs at (¼, ¼, ¼) and Cl at (¾, ¾, ¾): an inversion sends each onto the other.
     """
     from rietx.crystallography.magnetic.operators import MagneticGroup
 
     parent = Phase(
         name="CsCl-type", space_group="P 1", cell=_cell(*[4.0] * 3, *[90.0] * 3),
         atoms=[Atom(label=s, species=s, x=P(value=v), y=P(value=v), z=P(value=v))
-               for s, v in (("Cs", 0.0), ("Cl", 0.5))])
+               for s, v in (("Cs", 0.25), ("Cl", 0.75))])
     with pytest.raises(ValueError, match="where the parent has Cl and no Cs"):
         magnetic_supercell(
             parent, group=MagneticGroup.from_xyz(
-                ["x,y,z,+1"], ["x,y,z,+1", "x+1/2,y+1/2,z+1/2,+1"]),
+                ["x,y,z,+1", "-x,-y,-z,+1"], ["x,y,z,+1"]),
             transform="a,b,c;0,0,0", nuclear_group="magnetic",
             magnetic_species="Cs", ion="Fe3+")
