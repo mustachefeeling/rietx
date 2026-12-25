@@ -533,16 +533,173 @@ def test_a_written_law_reads_back_whatever_its_size_or_sign(
         assert bank.profile[key].value == pytest.approx(v, rel=1e-6, abs=1e-9)
 
 
-def test_a_range_a_loop_states_for_every_dataset_is_unknown(tmp_path):
-    one = _HEAD.replace("start_X 5000 finish_X 30000", "") + _PHASE
-    good, bad = (_LAWS.format(**(dict.fromkeys("flab", "") | t))
-                 for t in ({}, {"f": _SHORT}))
+def _two_ranges(tmp_path, ends, between="", after="", term=_SHORT,
+               opener=None, head=""):
+    """Two datasets of one file, ``ends`` the range each states itself, with
+    text between them and after them; ``term`` is in the width of both."""
+    laws = _LAWS.format(**(dict.fromkeys("flab", "") | {"f": term}))
+    one, two = (_HEAD.replace("start_X 5000 finish_X 30000", e) + _PHASE + laws
+                for e in ends)
     path = tmp_path / "two.inp"
-    for loop in ("for xdds { start_X 1000 finish_X 30000 }\n",
-                 "macro Range { start_X 1000 finish_X 30000 }\nfor xdds { Range }\n"):
-        path.write_text(one + bad + one + good + loop, encoding="utf-8")
-        banks = read_topas_inp(path).tof_banks
-        assert [(b.start_x, b.refused) for b in banks.values()] == [(None, [])] * 2
+    text = head + one + between + two + after
+    if opener:
+        text = re.sub(r"\bxdd\s+\S+", opener, text)
+        assert text.count(opener) == 2
+    path.write_text(text, encoding="utf-8")
+    return list(read_topas_inp(path).tof_banks.values())
+
+
+@pytest.mark.parametrize("loop", [
+    "for xdds { start_X 1000 finish_X 30000 }\n",
+    "for xdds 1 to 2 { start_X 1000 finish_X 30000 }\n",
+    "macro Range { start_X 1000 finish_X 30000 }\nfor xdds { Range }\n"])
+def test_a_range_a_loop_states_is_read_for_the_banks_it_reaches(tmp_path, loop):
+    for term, refused in ((_SHORT, ["peak width"]), ("", [])):
+        banks = _two_ranges(tmp_path, ("", ""), after=loop, term=term)
+        assert [(b.start_x, b.finish_x) for b in banks] == [(1000.0, 30000.0)] * 2
+        assert [[c for c, _ in b.refused] for b in banks] == [refused] * 2
+
+
+@pytest.mark.parametrize("between, after, reached", [
+    # a loop reaches the datasets opened above it and none below
+    ("for xdds { start_X 1000 }\n", "", [1000.0, 5000.0]),
+    # `N to M` counts them from 1, wherever the loop is written
+    ("", "for xdds 1 to 1 { start_X 1000 }\n", [1000.0, 5000.0]),
+    ("", "for xdds 2 to 2 { start_X 1000 }\n", [None, None]),
+])
+def test_a_loop_says_nothing_of_a_bank_it_does_not_reach(
+        tmp_path, between, after, reached):
+    """A loop's range used to make the range of every bank in the file
+    unknown, and one written in a bank it does not reach to be read as its."""
+    banks = _two_ranges(tmp_path, ("finish_X 30000", "start_X 5000 finish_X 30000"),
+                       between, after)
+    assert [b.start_x for b in banks] == reached
+    if reached[1] is None:          # the second states 5000 and the loop 1000
+        assert not banks[0].refused
+        (why,) = [w for _, w in banks[1].refused]
+        assert "`start_X 5000` and `start_X 1000`, which differ" in why
+    else:
+        assert [[c for c, _ in b.refused] for b in banks] == [["peak width"], []]
+
+
+@pytest.mark.parametrize("macro, call, reads", [
+    ("macro R { for xdds { start_X 1000 } }\n", "R\n", (1000.0, 1000.0)),
+    ("macro R { for xdds 1 to 1 { start_X 1000 } }\n", "R\n", (1000.0, None)),
+    ("macro Q { R }\nmacro R { for xdds 2 to 2 { start_X 1000 } }\n", "Q\n", (None, 1000.0)),
+    ("macro R(a) { for xdds { start_X a } }\n", "R(1000)\n", ("?", "?")),
+])
+def test_a_loop_in_a_macro_reaches_the_banks_above_the_call(
+        tmp_path, macro, call, reads):
+    """It was read as the calling dataset's alone, whatever it reaches."""
+    banks = _two_ranges(tmp_path, ("finish_X 30000",) * 2, after=macro + call)
+    for bank, at in zip(banks, reads):
+        assert bank.start_x == (None if at == "?" else at)
+        assert [c for c, _ in bank.refused] == (["peak width"] if at else [])
+        assert ("does not read" in str(bank.refused)) is (at == "?")
+
+
+@pytest.mark.parametrize("loop, reached", [
+    ("for xdds 1 to 1 { start_X 1000 }\n", [1000.0, 5000.0]),
+    # a dataset made from an equation is not one this reader counts
+    ("yobs_eqn !lab = 1; min 1 max 2 del 1\nfor xdds 1 to 1 { start_X 1000 }\n",
+     [None, None])])
+def test_a_loop_counts_the_datasets_a_data_file_macro_opens(tmp_path, loop, reached):
+    banks = _two_ranges(tmp_path, ("finish_X 30000", "start_X 5000 finish_X 30000"),
+                       after=loop, opener='XYE("bank.xye")')
+    assert [b.start_x for b in banks] == reached
+
+
+@pytest.mark.parametrize("head, after, starts", [
+    # a name each loop declares for itself
+    ("", "for xdds 1 to 1 { local Lo 5000; start_X = Lo; }\n"
+     "for xdds 2 to 2 { local Lo 1000; start_X = Lo; }\n", ("?", "?")),
+    ("", "for xdds { local Lo 5000; start_X = Lo;: 1000 }\n", (1000.0, 1000.0)),
+    # a dataset opened where this reader does not count it
+    ('macro Mon { xdd "mon.xye" }\nMon\n',
+     "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
+    ('prm q 1 xdd "mon.xye"\n', "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
+    ('macro Mon { xdd "mon.xye" }\nMon\n',
+     "for xdds { start_X 1000 }\n", (1000.0, 1000.0)),
+    # a macro no call reaches, named in a string of one that is called
+    ('macro Range { for xdds { start_X 1000 } }\n'
+     'macro Save { out "Range.txt" }\n', "Save\n", (None, None)),
+])
+def test_a_loops_range_is_given_to_a_bank_only_where_that_is_certain(
+        tmp_path, head, after, starts):
+    banks = _two_ranges(tmp_path, ("finish_X 30000",) * 2, after=after, head=head)
+    assert [b.start_x for b in banks] == [None if x == "?" else x for x in starts]
+    for bank, at in zip(banks, starts):
+        assert ("does not read" in str(bank.refused)) is (at == "?")
+        assert bool(bank.refused) is (at is not None)
+
+
+@pytest.mark.parametrize("macro", [
+    "macro Bkg(c) { fit_obj = c Exp(-(X - Get(start_X)) / 100); }\n",
+    "macro Bkg(c) {\n#ifdef LONG\nprm q = Get( start_X );\n#endif\n}\n",
+    'macro Bkg(c) { out "a.txt" Out_String("start_X finish_X\\n") }\n',
+    'macro Bkg { out "a.txt" Out_String("start_X finish_X\\n") }\n'])
+def test_a_macro_that_only_names_an_end_states_none(tmp_path, macro):
+    call = "Bkg(3)" if "(c)" in macro else "Bkg"
+    _, bank = _judged(tmp_path, f"start_X 5000 finish_X 30000 {call}", macros=macro,
+                      f=_SHORT)
+    assert (bank.start_x, bank.finish_x, bank.refused) == (5000.0, 30000.0, [])
+
+
+def test_a_loop_whose_instances_do_not_read_leaves_the_banks_above_unknown(tmp_path):
+    banks = _two_ranges(tmp_path, ("finish_X 30000", "start_X 5000 finish_X 30000"),
+                       between="macro First { 1 to 1 }\nfor xdds First { start_X 1000 }\n")
+    assert [b.start_x for b in banks] == [None, 5000.0]
+    assert not banks[1].refused
+    (why,) = [w for _, w in banks[0].refused]
+    assert "`for xdds First`" in why
+
+
+@pytest.mark.parametrize("ends, read", [
+    ("start_X = Xm;: 1000 finish_X = Xn; : 3.e4", (1000.0, 30000.0)),
+    ("start_X @ = Xm;: 1000` finish_X 30000", (1000.0, 30000.0)),
+    # an equation that evaluates is the file's own, and what TOPAS would use
+    ("start_X = 2 500;: 5000 finish_X 30000", (1000.0, 30000.0))])
+def test_an_end_reads_as_the_value_topas_printed_after_its_equation(
+        tmp_path, ends, read):
+    for term, refused in ((_SHORT, ["peak width"]), ("", [])):
+        _, bank = _judged(tmp_path, ends, f=term)
+        assert (bank.start_x, bank.finish_x) == read
+        assert [c for c, _ in bank.refused] == refused
+        assert not any("does not read" in why for _, why in bank.refused)
+
+
+@pytest.mark.parametrize("law, construct", [
+    ("f", "peak width"), ("l", "peak width"), ("a", "early-side exponential"),
+    ("b", "late-side exponential"), ("t", "pk_xo")])
+@pytest.mark.parametrize("ends, keyword, words", [
+    ("start_X = If(1, 1000, 2); finish_X 30000", "start_X",
+     "`start_X = If(1, 1000, 2);`"),
+    ("start_X 5000 finish_X HI", "finish_X", "`finish_X HI`"),
+    ("start_X 5000 start_X 1000 finish_X 30000", "start_X",
+     "`start_X 5000` and `start_X 1000`"),
+    ("start_X @ LO finish_X 30000", "start_X", "`start_X @ LO`"),
+    ("start_X !Xs\n LO finish_X 30000", "start_X", "`start_X !Xs LO`"),
+    ("Window(1000) finish_X 30000", "start_X", "macro `Window`"),
+])
+def test_a_law_that_can_bend_is_refused_where_an_end_does_not_read(
+        tmp_path, law, construct, ends, keyword, words):
+    """Exp of d agrees with rietx's law over 0.25 to 8 Å and may leave it where
+    the bank reaches, and the file's word on how far that is does not read.
+    The same law with that end as a number is judged, and reads."""
+    macros = "macro Window(a) { start_X a }\nmacro HI { 30000 }\n"
+    cal = _CAL_EQ if law == "t" else _CAL
+    model, bank = _judged(tmp_path, ends, cal, macros, **{law: _SHORT})
+    assert [c for c, _ in bank.refused] == [construct]
+    (why,) = [w for _, w in bank.refused]
+    other = {"start_X": "finish_X", "finish_X": "start_X"}[keyword]
+    assert words in why and f"give {keyword} once" in why and other not in why
+    assert "Exp(-4000 (D_spacing - 0.11)^2)" in why
+    with pytest.raises(TopasInpError, match=f"give {keyword} once"):
+        TT.to_tof_refinement(model, dataset=0, two_theta_bank_deg=90.0)
+    model, bank = _judged(tmp_path, "start_X 5000 finish_X 30000", cal, macros,
+                          **{law: _SHORT})
+    assert not bank.refused
+    TT.to_tof_refinement(model, dataset=0, two_theta_bank_deg=90.0)
 
 
 def test_a_macros_law_is_not_judged_by_the_range(tmp_path):
@@ -618,11 +775,14 @@ def test_the_judged_grid_runs_out_to_the_stated_ends(tmp_path):
      "macro Window { start_X 1000 finish_X 30000 }\n#endif\n", (None, None)),
 ])
 def test_an_end_this_reader_cannot_read_is_not_guessed(tmp_path, ends, macros, read):
-    """A law that departs below 0.25 Å is refused where ``start_X`` reads.  One
-    that does not read counts as one not stated: 0.25 to 8 Å decides."""
+    """A law that departs below 0.25 Å is refused where ``start_X`` reads, for
+    departing there; where it does not, because it may.  A law of powers of d
+    reads either way."""
     _, bank = _judged(tmp_path, ends, macros=macros, f=_SHORT)
     assert (bank.start_x, bank.finish_x) == read
-    assert [c for c, _ in bank.refused] == (["peak width"] if read[0] else [])
+    assert [c for c, _ in bank.refused] == ["peak width"]
+    for end, at in zip(("start_X", "finish_X"), read):
+        assert (end in bank.refused[0][1].partition(" give ")[2]) is (at is None)
     assert not _judged(tmp_path, ends, macros=macros)[1].refused
 
 
