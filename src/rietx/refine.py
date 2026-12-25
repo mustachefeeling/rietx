@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .schemas.fraction import FractionProfile
     from .schemas.interval import ParameterInterval
     from .schemas.results import QuantitativePhaseAnalysis, Statistics
+    from .schemas.structure import Moment
     from .schemas.suggest import SuggestionResult
 
 from . import _writer, runs
@@ -14582,7 +14583,8 @@ def _model_diagnostics(structure: Structure, instrument: Instrument,
             + _dispersion_diagnostics(structure, instrument)
             + _resonant_absorber_diagnostics(structure, instrument)
             + _species_fallback_diagnostics(structure, instrument)
-            + _configuration_assumed_diagnostics(structure, [instrument], mode))
+            + _configuration_assumed_diagnostics(structure, [instrument], mode)
+            + _g_not_stated_diagnostics(structure, [instrument], mode))
 
 
 def _answer_diagnostics(model: CompiledModel, table: ParameterTable,
@@ -15092,28 +15094,59 @@ def _configuration_assumed_diagnostics(structure: Structure,
     :func:`~.crystallography.magnetic.form_factor.configuration_assumed`).
     A warning, one row per site: the moment depends on the configuration,
     and the message says how much (:func:`_configuration_assumed_row`).  Said
-    only where the form factor is evaluated: on a phase fitted from its
-    structure (``phase_modes``), with a neutron pattern among ``instruments``
-    (one, or a joint fit's).
+    only where the form factor is evaluated (:func:`_evaluated_moments`).
     """
+    rows = (_configuration_assumed_row(label, moment.ion, f"{path}.ion")
+            for label, moment, path in _evaluated_moments(structure, instruments, mode))
+    return [row for row in rows if row is not None]
+
+
+def _evaluated_moments(structure: Structure, instruments: Sequence[Instrument],
+                       mode: Mode) -> list[tuple[str, Moment, str]]:
+    """``(site label, moment, its path)`` of every moment whose form factor a
+    fit evaluates: on a phase fitted from its structure (``phase_modes``),
+    with a neutron pattern among ``instruments`` (one, or a joint fit's)."""
     from .crystallography.magnetic.scattering import MAGNETIC_SOURCE_KINDS
 
     if mode != "rietveld" or not any(i.source.kind in MAGNETIC_SOURCE_KINDS
                                      for i in instruments):
         return []
-    out: list[Diagnostic] = []
     modes = phase_modes(structure, mode)
-    for ip, phase in enumerate(structure.phases):
-        if modes[ip] != "rietveld":
-            continue
-        for j, atom in enumerate(phase.atoms):
-            if atom.moment is None:
-                continue
-            row = _configuration_assumed_row(
-                atom.label, atom.moment.ion, f"phases.{ip}.atoms.{j}.moment.ion")
-            if row is not None:
-                out.append(row)
-    return out
+    return [(atom.label, atom.moment, f"phases.{ip}.atoms.{j}.moment")
+            for ip, phase in enumerate(structure.phases) if modes[ip] == "rietveld"
+            for j, atom in enumerate(phase.atoms) if atom.moment is not None]
+
+
+def _g_not_stated_row(label: str, ion: str, g: float | None, where: str
+                      ) -> Diagnostic | None:
+    """The ``MAGNETIC_G_NOT_STATED`` row of one site, or ``None``: the words a
+    fit and ``solve_magnetic`` share."""
+    from .crystallography.magnetic.form_factor import g_not_stated
+
+    fact = g_not_stated(ion, g)
+    if fact is None:
+        return None
+    return Diagnostic(
+        level="warning", code="MAGNETIC_G_NOT_STATED", where=[where],
+        message=f"site {label!r} ({ion!r}) {fact}",
+        suggestion=("State g (`Moment.g`, or `g=` in `solve_magnetic`): your own "
+                    "value, or `g=2.0` if you mean spin only. Either ends this "
+                    "warning."))
+
+
+def _g_not_stated_diagnostics(structure: Structure,
+                              instruments: Sequence[Instrument],
+                              mode: Mode) -> list[Diagnostic]:
+    """``MAGNETIC_G_NOT_STATED``: a moment on a 5d ion whose g nobody stated,
+    fitted at g = 2 (:func:`~.crystallography.magnetic.form_factor.g_not_stated`).
+    A warning, one row per site: the orbital moment g = 2 leaves out changes
+    the moment, in either direction, and only the caller can state it.  Said
+    where :func:`_configuration_assumed_diagnostics` is, and beside it on a
+    site that leaves both open.
+    """
+    rows = (_g_not_stated_row(label, moment.ion, moment.g, f"{path}.g")
+            for label, moment, path in _evaluated_moments(structure, instruments, mode))
+    return [row for row in rows if row is not None]
 
 
 def _charge_not_stated_diagnostics(structure: Structure,

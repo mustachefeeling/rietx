@@ -2805,6 +2805,25 @@ ROWS: tuple[Row, ...] = (
                   "not for a fit's node, which stores none "
                   "(refine._configuration_assumed_row; "
                   "tests/test_magnetic_form_factor_5d.py, tests/test_magnetic_solve.py)")),
+    Row("MAGNETIC_G_NOT_STATED", "code", tier=3, ambiguity=3, response="warning",
+        responds=("state g on the moment (Moment.g, or g= in solve_magnetic): the value the "
+                  "orbital moment asks for, or 2.0 for spin only; until then read the moment "
+                  "as fitted with no orbital part"),
+        evidence=("arithmetic: fires exactly when a moment on a 5d ion (Kobayashi, Nagao & Ito "
+                  "2011) has no g. The fit then uses 2, which leaves <j2> out. The message "
+                  "sizes it for the site's ion at an orbital share of +-0.25; for Ir4+ the "
+                  "moment moves by -2 and -9 % (+0.25) and +2 and +11 % (-0.25) at s = 0.1 and "
+                  "0.2 A^-1, and over the 44 ions by 2 to 4 % at 0.1 and 7 to 34 % at 0.2. Said "
+                  "once per site by the routes MAGNETIC_CONFIGURATION_ASSUMED is said by, from "
+                  "one function (refine._g_not_stated_row; "
+                  "tests/test_magnetic_form_factor_5d.py, tests/test_magnetic_solve.py)"),
+        grounds=("g = 2 is rietx's pick, not a fact: the orbital moment of a 5d ion depends on "
+                 "its crystal field. Not unanimous: someone refining an iridate with a "
+                 "J_eff = 1/2 moment would take 1.2. Served and not refused, since no free-ion "
+                 "number exists to ask for and magCIFs carry none; a 4f or 5f ion, which has "
+                 "one, is refused. No program's default was checked. Settled 2026-12-25 by "
+                 "delegation of the magnetic-path owner."),
+        approved="2026-12-25"),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED", "code", tier=1, ambiguity=1, response="info",
         responds=("note that the moment site's X-ray scattering factor is the neutral atom "
                   "its bare species names; nothing is owed"),
@@ -14948,6 +14967,10 @@ ROWS: tuple[Row, ...] = (
         evidence=("arithmetic: asks for the ion to be checked and names the percentage that is "
                   "the moment's systematic, its own change (m goes as 1/<j0>), leaving the "
                   "configuration, a fact about the sample, to the caller")),
+    Row("MAGNETIC_G_NOT_STATED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
+        evidence=("arithmetic: names the two places a g is stated and that 2.0 states spin "
+                  "only; names no g as the right one, since the orbital moment is a fact "
+                  "about the sample")),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED.suggestion", "suggestion", tier=1, ambiguity=1,
         value=1,
         evidence="arithmetic: names the species spelling that states the charge"),

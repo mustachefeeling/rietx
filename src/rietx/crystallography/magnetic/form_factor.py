@@ -157,7 +157,8 @@ naming the ions to state (:func:`bare_label_error`); :data:`_ICSD_REPORTS`
 has no 5d row, so no share is quoted beside them.  g defaults to 2 for a 5d
 ion, as for 3d and 4d: no free-ion Hund's-rule g is offered, because
 spin-orbit coupling in a crystal field makes it wrong (Ir⁴⁺ is J_eff = ½),
-so a caller who knows g states it.
+so a caller who knows g states it, and :func:`g_not_stated` is the warning a
+5d ion without one carries.
 
 Computed curves
 ---------------
@@ -1109,7 +1110,8 @@ def needs_explicit_g(ion: str) -> bool:
     quenched: there g ≠ 2, the ⟨j₂⟩ term does not vanish, and a silent g = 2
     would drop it (issue #257 A5).  False for the 3d and 4d ions, where the
     spin-only g = 2 is the physical default and makes the ⟨j₂⟩ coefficient
-    exactly zero.
+    exactly zero, and for a 5d ion, which has no free-ion g to ask for and is
+    served at 2 with a warning (:func:`g_not_stated`).
     """
     import gemmi
 
@@ -1550,6 +1552,37 @@ def configuration_assumed(label: str) -> str | None:
             + "; ".join(parts))
 
 
+def g_not_stated(ion: str, g: float | None) -> str | None:
+    """The fact behind ``MAGNETIC_G_NOT_STATED``, or ``None``.
+
+    A 5d ion with no stated g is served at g = 2, f = ⟨j₀⟩ alone.  Its orbital
+    moment depends on the crystal field, so no free-ion g is offered in its
+    place, and this says what the choice leaves out.  2/g − 1 = L/(L + 2S) is
+    the orbital share of the moment, negative where the orbital moment opposes
+    the spin.  A moment goes as 1/f, so a share w changes it by
+    ⟨j₀⟩/(⟨j₀⟩ + w·⟨j₂⟩) − 1, given for this ion at w = ±0.25 and
+    s = 0.1 and 0.2 Å⁻¹.  The ±0.25 shows the size and both signs; it is not
+    an estimate for the ion.  ``None`` for a stated g, 2 included, and for
+    every ion that is not 5d.
+    """
+    if g is not None or is_bare(ion) or _ION.match(ion.strip()) is None \
+            or _key(ion) not in _J0_KOBAYASHI:
+        return None
+    stol = np.array([0.1, 0.2])
+    served = np.asarray(magnetic_form_factor(ion, stol))
+    along, against = (
+        [round(abs(100 * float(c))) for c in
+         served / np.asarray(magnetic_form_factor(ion, stol, 2 / (1 + share))) - 1]
+        for share in (0.25, -0.25))
+    return (f"states no Landé g, so the fit uses g = 2: a spin-only form factor, "
+            f"⟨j₀⟩ alone. In a 5d ion the orbital moment often survives. Then "
+            f"f = ⟨j₀⟩ + (2/g − 1)⟨j₂⟩, where 2/g − 1 is the orbital share of the "
+            f"moment. With a share of +0.25 (g = 1.6) the moment would be "
+            f"{along[0]} % smaller at s = sinθ/λ = 0.1 Å⁻¹ and {along[1]} % "
+            f"smaller at 0.2; with −0.25 (g = 2.67), {against[0]} % and "
+            f"{against[1]} % larger.")
+
+
 def approximation_name(ion: str, g: float | None, *,
                        stol_max: float | None = None) -> str:
     """The name of the approximation :func:`magnetic_form_factor` will use,
@@ -1572,7 +1605,8 @@ def approximation_name(ion: str, g: float | None, *,
 def resolve_g(ion: str, g: float | None) -> float:
     """``g`` with the 3d default applied, or a refusal naming the ion.
 
-    ``None`` on a 3d/4d ion is the spin-only g = 2.  ``None`` on a 4f or 5f
+    ``None`` on a 3d, 4d or 5d ion is the spin-only g = 2, which a 5d ion is
+    warned about (:func:`g_not_stated`).  ``None`` on a 4f or 5f
     ion raises: see :func:`needs_explicit_g`.
     """
     if g is not None:

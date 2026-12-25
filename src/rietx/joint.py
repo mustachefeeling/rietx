@@ -158,6 +158,7 @@ from .refine import (
     _flag_plan,
     _flat_moment_scan,
     _form_factor_range_diagnostics,
+    _g_not_stated_diagnostics,
     _geometry_unstated_diagnostics,
     _guard_diagnostics,
     _harmonic_diagnostics,
@@ -425,6 +426,12 @@ DIAGNOSTIC_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
     "_configuration_assumed_row": (
         (SPECIMEN,), "one site's row of _configuration_assumed_diagnostics, "
                      "which solve_magnetic also builds for its sites"),
+    "_g_not_stated_diagnostics": (
+        (SPECIMEN,), "a 5d moment's g is the one structure's, so its absence "
+                     "is told once, where any pattern is a neutron's"),
+    "_g_not_stated_row": (
+        (SPECIMEN,), "one site's row of _g_not_stated_diagnostics, which "
+                     "solve_magnetic also builds for its sites"),
     "_symmetry_silence_diagnostics": (
         (SPECIMEN,), "a snapped site or an assumed setting is a fact about the "
                      "one structure, asked of it as declared, before any stage"),
@@ -3178,6 +3185,8 @@ class JointRefinement:
             self._drain_twin_findings()
             + _symmetry_silence_diagnostics(self.mtable.structures[0], mode)
             + _configuration_assumed_diagnostics(
+                self.mtable.structures[0], self.mtable.instruments, mode)
+            + _g_not_stated_diagnostics(
                 self.mtable.structures[0], self.mtable.instruments, mode)
             + _joint_fixed_literals(plan.stages, self.mtable)
             + _joint_site_globs(plan.stages, self.mtable))

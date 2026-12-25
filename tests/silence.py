@@ -1519,6 +1519,30 @@ def _configuration_silent() -> list:
     return _configuration("Ir4+")
 
 
+def _g_not_stated(ion: str, g: float | None) -> list:
+    """``MAGNETIC_G_NOT_STATED`` from ``refine._g_not_stated_diagnostics`` on
+    the same cell, the moment's g as given."""
+    import rietx as rx
+    from rietx.refine import _g_not_stated_diagnostics
+    from tests.test_magnetic_form_factor_range import FEF2_CELL, _rutile
+
+    phase = _rutile("Ir", ion, FEF2_CELL)
+    phase.atoms[0].moment.g = g
+    return _g_not_stated_diagnostics(
+        rx.Structure(phases=[phase]),
+        [rx.Instrument.constant_wavelength_neutron(2.4)], "rietveld")
+
+
+def _g_not_stated_fires() -> list:
+    """``Ir4+`` with no g."""
+    return _g_not_stated("Ir4+", None)
+
+
+def _g_not_stated_silent() -> list:
+    """The same ion with g stated as 2, and a 3d ion with none."""
+    return _g_not_stated("Ir4+", 2.0) + _g_not_stated("Fe2+", None)
+
+
 # ------------------------------------------------------------ the restraint compile
 
 
@@ -2561,6 +2585,9 @@ SILENCE: dict[str, Pair] = {
         _ff_range_fires, _ff_range_silent, "tests/test_magnetic_form_factor_range.py"),
     "MAGNETIC_CONFIGURATION_ASSUMED": Pair(
         _configuration_fires, _configuration_silent,
+        "tests/test_magnetic_form_factor_5d.py"),
+    "MAGNETIC_G_NOT_STATED": Pair(
+        _g_not_stated_fires, _g_not_stated_silent,
         "tests/test_magnetic_form_factor_5d.py"),
     "MOMENT_ANGLE_FLAT_ROTATION": Pair(
         _flat_rotation_fires, _flat_rotation_silent, "tests/test_magnetic.py"),

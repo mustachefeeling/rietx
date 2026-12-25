@@ -530,7 +530,8 @@ class Moment(_InheritsDeclaredDefaults):
     atom.  ``g`` is
     the Landé factor; ``None`` means the spin-only 2 for a 3d/4d/5d ion and is
     **refused** for a 4f/5f one, where the ⟨j₂⟩ term does not vanish
-    (``crystallography.magnetic.form_factor``).
+    (``crystallography.magnetic.form_factor``).  A fit warns of a 5d ion with
+    ``None`` (``MAGNETIC_G_NOT_STATED``); ``g=2.0`` states spin only.
     """
 
     crystalaxis_x: Parameter = Field(

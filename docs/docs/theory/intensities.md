@@ -666,7 +666,11 @@ $s = 0.14$-$0.19$ Å$^{-1}$) and +11 to +63 % at $s = 0.3$ Å$^{-1}$, past which
 $\langle j_0\rangle$ crosses zero. Au$^+$ is printed only in the
 excited 5d$^9$6s, as for Pd. No 5d ion is given a free-ion $g$, since spin-orbit coupling in a
 crystal field makes it wrong (Ir$^{4+}$ is $J_\text{eff} = 1/2$): $g$ is 2
-unless stated.
+unless stated, with the warning
+[`MAGNETIC_G_NOT_STATED`](../reference/diagnostics-refinement.md#magnetic_g_not_stated).
+The orbital share $2/g - 1$ it leaves out has either sign. A share of $+0.25$
+would make the moment 2-4 % smaller at $s = 0.1$ Å$^{-1}$ and 7-20 % smaller at
+0.2, a share of $-0.25$ would make it 2-4 % and 8-34 % larger, over the 44 rows.
 
 A free-ion curve is not a crystal's form factor at high $s$. Beyond about
 $s = 1.2$ Å$^{-1}$ the two part company, for every row, published or computed:

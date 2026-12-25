@@ -1258,22 +1258,28 @@ def test_a_named_site_with_no_row_is_offered_the_ions_of_its_own_element_only():
     assert "the table has ['W0', 'W1+', 'W2+', 'W3+', 'W4+', 'W5+']" in refusal("W6+")
 
 
-@pytest.mark.parametrize("ion, count", [("Ir1+", 1), ("Ir4+", 0)])
-def test_a_solve_says_once_per_site_which_5d_configuration_it_used(ion, count):
+@pytest.mark.parametrize("ion, g, said", [
+    ("Ir1+", None, ["MAGNETIC_CONFIGURATION_ASSUMED", "MAGNETIC_G_NOT_STATED"]),
+    ("Ir4+", None, ["MAGNETIC_G_NOT_STATED"]),
+    ("Ir4+", 2.0, [])])
+def test_a_solve_says_once_per_site_what_a_5d_ion_leaves_open(ion, g, said):
     """The ruling on #1824 has the caller warned, so a solve on ``Ir1+`` carries ``MAGNETIC_CONFIGURATION_ASSUMED``
     beside ``LANDE_G_ASSUMED``: once per site, not once per trial, and in a fit's own words. ``Ir4+`` has one printed
-    configuration and says nothing."""
-    from rietx.refine import _configuration_assumed_row
+    configuration and does not. A 5d site with no g carries ``MAGNETIC_G_NOT_STATED`` the same way, and ``g=`` ends
+    it, 2 included."""
+    from rietx.refine import _configuration_assumed_row, _g_not_stated_row
 
     instrument = neutron()
     phase = perovskite_re(species=ion)
     data = simulate(phase, instrument)
-    solution = rx.solve_magnetic(nuclear_fit(phase, data, instrument), data, sites=["RE1"], k=(0, 0, 0))
+    solution = rx.solve_magnetic(nuclear_fit(phase, data, instrument), data, sites=["RE1"], k=(0, 0, 0), g=g)
     assert len(solution.trials) > 1
-    rows = [d for d in solution.diagnostics if d.code == "MAGNETIC_CONFIGURATION_ASSUMED"]
+    rows = [d for d in solution.diagnostics if d.code in ("MAGNETIC_CONFIGURATION_ASSUMED", "MAGNETIC_G_NOT_STATED")]
     j = next(j for j, a in enumerate(phase.atoms) if a.label == "RE1")
-    where = f"phases.0.atoms.{j}.moment.ion"
-    assert rows == ([_configuration_assumed_row("RE1", ion, where)] if count else [])
+    site = f"phases.0.atoms.{j}.moment"
+    assert [d.code for d in rows] == said
+    assert rows == [row for row in (_configuration_assumed_row("RE1", ion, f"{site}.ion"),
+                                    _g_not_stated_row("RE1", ion, g, f"{site}.g")) if row is not None]
 
 
 def test_one_ion_with_no_site_named_is_refused_as_that():

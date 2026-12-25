@@ -4445,6 +4445,28 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "neither figure is a guide."
         ),
     ),
+    "MAGNETIC_G_NOT_STATED": HelpEntry(
+        title="5d moment fitted at g = 2, no g stated",
+        description=(
+            "A moment sits on a 5d ion (Hf to Au) and nothing states its Landé g, so the "
+            "fit uses g = 2: spin only, with the form factor f = ⟨j0⟩. In a 5d ion the "
+            "orbital moment often survives, and then f = ⟨j0⟩ + (2/g − 1)⟨j2⟩. Here g only "
+            "sets how much ⟨j2⟩ enters: 2/g − 1 is the orbital share of the moment, "
+            "positive where the orbital moment lies along the spin and negative where it "
+            "opposes it, as it can in a shell less than half full. A positive share makes "
+            "the moment smaller than the one fitted at g = 2, a negative share larger. "
+            "The message gives both for the site's own ion at a share of 0.25 either way, "
+            "for a reflection at two values of s = sinθ/λ; that share shows the size and "
+            "is not an estimate for your ion. The effect is zero at s = 0 and grows with "
+            "s. The crystal field sets the orbital moment, so there is no free-ion value "
+            "to fall back on, as there is for a rare earth. State g (`Moment.g`, or `g=` in "
+            "`solve_magnetic`) and the warning ends; 2 states spin only. It is not always "
+            "the g of a magnetisation or resonance measurement: an ideal Jeff = 1/2 "
+            "doublet has 2 there and 1.2 here. A neutral or singly charged W, Re, Os or "
+            "Ir can carry MAGNETIC_CONFIGURATION_ASSUMED as well: that one is about which "
+            "electron configuration the form factor is for, this one about g."
+        ),
+    ),
     "MAGNETIC_SITE_CHARGE_NOT_STATED": HelpEntry(
         title="X-ray scattering factor of a moment site with no charge",
         description=(

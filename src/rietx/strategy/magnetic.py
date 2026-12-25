@@ -2932,7 +2932,8 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
 
     ``g`` is the Landé factor that ion needs — one float for every magnetic
     site, or a mapping from label or species to one, mirroring ``ion``.
-    ``None`` (the default) is the spin-only 2 for a 3d/4d ion and is
+    ``None`` (the default) is the spin-only 2 for a 3d, 4d or 5d ion (warned
+    of for a 5d one, ``MAGNETIC_G_NOT_STATED``) and is
     **refused** for a 4f/5f one (:func:`~.crystallography.magnetic.
     form_factor.needs_explicit_g`) *unless* that ion was itself not stated by
     the caller (the site's own species states it) — there its free-ion Hund's-rule
@@ -3005,7 +3006,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     check_choice("nuclear_group", nuclear_group, SUPERCELL_NUCLEAR_GROUPS)
     from ..crystallography.satellites import zone_boundary_candidates
     from ..params.vector import ParameterTable
-    from ..refine import _configuration_assumed_row
+    from ..refine import _configuration_assumed_row, _g_not_stated_row
     from ..report.layer2 import delta_bic
     from ..schemas.pattern import require_two_theta
 
@@ -3062,9 +3063,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         parent, sites, species, ion, g)
     ion_g_diagnostics: list[Diagnostic] = []
     for _j, label, key in magnetic:
-        row = _configuration_assumed_row(label, key, f"phases.{phase}.atoms.{_j}.moment.ion")
-        if row is not None:
-            ion_g_diagnostics.append(row)
+        moment = f"phases.{phase}.atoms.{_j}.moment"
+        ion_g_diagnostics += [row for row in (
+            _configuration_assumed_row(label, key, f"{moment}.ion"),
+            _g_not_stated_row(label, key, g_map[label], f"{moment}.g")) if row is not None]
         if label in g_assumed:
             g_value = g_assumed[label]
             ion_g_diagnostics.append(Diagnostic(

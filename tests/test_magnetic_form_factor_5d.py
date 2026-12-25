@@ -16,6 +16,7 @@ Gaussians and a constant, eqs (8) and (9), p. 475; Tables 2-5, pp. 477-478. What
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 
 import numpy as np
@@ -281,6 +282,38 @@ def test_the_stated_change_corrects_a_moment_read_on_the_served_row():
             assert truth / fitted - 1 == pytest.approx(percent / 100, abs=0.0051), (ion, cfg, stol)
 
 
+def test_a_5d_ion_with_no_g_is_told_what_g_2_leaves_out_with_both_signs():
+    """A 5d ion with no stated g is served at g = 2, ⟨j₀⟩ alone, and the text sizes the moment's change for that ion at
+    an orbital share 2/g − 1 of ±0.25: smaller where the orbital moment lies along the spin, larger where it opposes
+    it. Every figure is computed here from the printed form, never through the module. ``W5+`` (5d¹) stands for the
+    ions less than half full. A stated g, 2 included, and every ion that is not 5d say nothing."""
+    def printed(c, stol):
+        return sum(c[2 * i] * math.exp(-c[2 * i + 1] * stol * stol) for i in range(4)) + c[8]
+
+    pattern = re.compile(r"share of \+0\.25 \(g = 1\.6\) the moment would be (\d+) % smaller at s = sinθ/λ = 0\.1 Å⁻¹ and "
+                         r"(\d+) % smaller at 0\.2; with −0\.25 \(g = 2\.67\), (\d+) % and (\d+) % larger")
+    said = {}
+    for key, j0 in ff._J0_KOBAYASHI.items():
+        ion = ff._public(key)
+        text = ff.g_not_stated(ion, None)
+        assert "states no Landé g, so the fit uses g = 2" in text, ion
+        said[ion] = tuple(int(n) for n in pattern.search(text).groups())
+        # an amplitude made at that share, read at g = 2, is off by the stated change: smaller, smaller, larger, larger
+        true = []
+        for share in (0.25, -0.25):
+            for stol in (0.1, 0.2):
+                a, b = printed(j0, stol), stol * stol * printed(ff._J2_KOBAYASHI[key], stol)
+                true.append(100 * (a / (a + share * b) - 1))
+        assert true[0] < 0 and true[1] < 0 and true[2] > 0 and true[3] > 0, ion
+        assert said[ion] == tuple(round(abs(x)) for x in true), ion
+    assert len(said) == 44
+    assert (said["Ir4+"], said["W5+"]) == ((2, 9, 2, 11), (2, 11, 2, 14))
+    # the ends of the ranges the theory page and the audit row state
+    assert [(min(c), max(c)) for c in zip(*said.values())] == [(2, 4), (7, 20), (2, 4), (8, 34)]
+    for ion, g in (("Ir4+", 2.0), ("Ir4+", 1.2), ("Ir1+", 2.0), ("Fe3+", None), ("Ru3+", None), ("Dy3+", None), ("Ir", None)):
+        assert ff.g_not_stated(ion, g) is None, (ion, g)
+
+
 def test_the_approximation_names_kobayashi_the_configuration_and_the_tail():
     name = ff.approximation_name
     assert "Kobayashi, Nagao & Ito 2011 (6s0 5d5) to s = 1.5 Å⁻¹" in name("Ir4+", None, stol_max=1.2)
@@ -326,10 +359,47 @@ def test_a_fit_with_an_explicit_multi_configuration_5d_moment_warns_once_per_sit
         ["phases.1.atoms.0.moment.ion"]]
 
 
+def test_a_fit_at_an_unstated_5d_g_warns_and_says_a_different_thing_from_the_configuration():
+    """``Ir1+`` with no g leaves two things open, its configuration and its g, and carries one warning for each: each
+    names its own choice and its own ``where``. Stating g, 2 included, ends the second alone."""
+    from rietx.refine import _g_not_stated_diagnostics
+
+    def moment(ion, g):
+        phase = _rutile("Ir", ion, FEF2_CELL)
+        phase.atoms[0].moment.g = g
+        return phase
+
+    codes = ("MAGNETIC_CONFIGURATION_ASSUMED", "MAGNETIC_G_NOT_STATED")
+    data = _pattern(moment("Ir1+", 2.0), 2.4)
+    _ref, result = _fit(moment("Ir1+", None), 2.4, data)
+    configuration, unstated = ([d for d in result.diagnostics if d.code == code] for code in codes)
+    assert len(configuration) == len(unstated) == 1
+    (configuration,), (unstated,) = configuration, unstated
+    assert configuration.level == unstated.level == "warning"
+    assert configuration.where == ["phases.0.atoms.0.moment.ion"] and unstated.where == ["phases.0.atoms.0.moment.g"]
+    assert "ground configuration" in configuration.message and "Landé" not in configuration.message
+    assert "site 'Ir' ('Ir1+') states no Landé g" in unstated.message and "configuration" not in unstated.message
+    assert "g=2.0" in unstated.suggestion and "Moment.g" in unstated.suggestion and unstated.explanation is not None
+    for g in (2.0, 1.2):
+        _ref, result = _fit(moment("Ir1+", g), 2.4, data)
+        assert [d.code for d in result.diagnostics if d.code in codes] == ["MAGNETIC_CONFIGURATION_ASSUMED"], g
+    # said only where the form factor is evaluated, once per site
+    neutron, xray = rx.Instrument.constant_wavelength_neutron(2.4), rx.Instrument.bragg_brentano()
+    stated = rx.Structure(phases=[moment("Ir4+", None)])
+    assert len(_g_not_stated_diagnostics(stated, [xray, neutron], "rietveld")) == 1
+    assert _g_not_stated_diagnostics(stated, [xray], "rietveld") == []
+    assert _g_not_stated_diagnostics(stated, [neutron], "lebail") == []
+    two = rx.Structure(phases=[moment("Ir4+", None).model_copy(update={"intensities": "pawley"}),
+                               moment("Ir4+", None), moment("Ir4+", 2.0), moment("Fe2+", None)])
+    assert [d.where for d in _g_not_stated_diagnostics(two, [neutron], "rietveld")] == [["phases.1.atoms.0.moment.g"]]
+
+
 @pytest.mark.parametrize("route", ["fit", "run_stage", "redrawn", "joint", "series"])
 def test_every_route_that_computes_a_moment_warns_of_the_configuration_once(route):
     """The ruling on #1824 has the caller warned, whichever way the row is reached: a whole fit, one stage, a history
-    step drawn again after a checkout, a joint fit (once, not per pattern) and each entry of a series."""
+    step drawn again after a checkout, a joint fit (once, not per pattern) and each entry of a series. The unstated g
+    of the same site is said on every one of them too."""
+    codes = ("MAGNETIC_CONFIGURATION_ASSUMED", "MAGNETIC_G_NOT_STATED")
     phase = _rutile("Ir", "Ir1+", FEF2_CELL)
     data = _pattern(phase, 2.4)
     instrument = rx.Instrument.constant_wavelength_neutron(2.4)
@@ -347,13 +417,13 @@ def test_every_route_that_computes_a_moment_warns_of_the_configuration_once(rout
         answers = [ref.run_stage(data, stage) if route == "run_stage" else ref.fit(data, plan=plan)]
         # a single stage's node stores its diagnostics, so replaying it returns the warning; a fit's stores none
         replayed = [d.code for d in rx.replay(ref.history, ref.history.head, data).diagnostics]
-        assert replayed.count("MAGNETIC_CONFIGURATION_ASSUMED") == (1 if route == "run_stage" else 0)
+        assert [replayed.count(c) for c in codes] == ([1, 1] if route == "run_stage" else [0, 0])
         if route == "redrawn":
             ref.checkout(ref.history.head)
             ref._recompute_answer(data, covariance=False)
             answers = [ref.result_]
     for answer in answers:
-        assert [d.code for d in answer.diagnostics].count("MAGNETIC_CONFIGURATION_ASSUMED") == 1
+        assert [[d.code for d in answer.diagnostics].count(c) for c in codes] == [1, 1]
 
 
 def test_a_topas_refusal_of_a_bare_5d_site_picks_no_charge_for_its_example():
