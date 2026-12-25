@@ -17,6 +17,9 @@ second atom is tied to the first so that Σ occ·c = 0 exactly
 and everything else the fit freed is refitted from two starts, the first
 atom's fitted moment and half of it, each refitted until its χ² stops falling
 as a profile point is (:data:`~rietx.schemas.interval.PARAMETER_INTERVAL_SETTLE_RUNS`).
+A start still falling when those runs are spent can leave χ² too high, which
+makes the moment look better supported, so the record keeps how far its last run fell
+(``PositionNull.still_falling``) and the row's note says so.
 Δχ²(0) is the lowest data χ² reached less the fit's own, in units of the
 fit's χ²_red·f² (the scale every esd and profile cut is read in), and the
 verdict is :func:`~rietx.report.magnetic.position_supported`.  A refit that
@@ -140,8 +143,17 @@ def _not_pinnable(g: _Group, free: set[str], moving: set[str], values) -> str | 
 
 
 def _settle(trial, data, label: str, cancel, settled: float):
-    """Refit ``trial`` until its data χ² stops falling; (χ², result, runs, error)."""
+    """Refit ``trial`` until its data χ² stops falling.
+
+    Returns (χ², result, runs, error, falling).  ``falling`` is how far the
+    last run took χ² down where every one of the
+    :data:`~rietx.schemas.interval.PARAMETER_INTERVAL_SETTLE_RUNS` runs was
+    spent and that fall was still more than ``settled``, the loop's own test:
+    the χ² returned can then be above the refit's minimum.  ``None`` where χ²
+    settled, or a run raised.
+    """
     best, last, runs, error = None, None, 0, None
+    fell = falling = None
     while runs < PARAMETER_INTERVAL_SETTLE_RUNS:
         runs += 1
         try:
@@ -154,12 +166,16 @@ def _settle(trial, data, label: str, cancel, settled: float):
         chi2 = data_chi2(r.statistics)
         if best is None or chi2 < best[0]:
             best = (chi2, r)
-        if last is not None and last - chi2 <= settled:
-            break
+        if last is not None:
+            fell = last - chi2
+            if fell <= settled:
+                break
         last = chi2
+    else:
+        falling = fell
     if best is None:
-        return None, None, runs, error
-    return best[0], best[1], runs, error
+        return None, None, runs, error, None
+    return best[0], best[1], runs, error, falling
 
 
 def _zero_refit(refinement, data, g: _Group, values, frozen, chi2_fit, scale,
@@ -170,7 +186,7 @@ def _zero_refit(refinement, data, g: _Group, values, frozen, chi2_fit, scale,
     a0, a1 = _site(g, 0), _site(g, 1)
     o0, o1 = float(values[f"{a0}.occ"]), float(values[f"{a1}.occ"])
     mu = float(values[f"{a0}.moment.dof0"])
-    best, start, refits, errors = None, {}, 0, []
+    best, start, refits, errors, falling = None, {}, 0, [], None
     for fraction in (1.0, 0.5):
         try:
             trial = refinement._trial(record=False)
@@ -185,9 +201,14 @@ def _zero_refit(refinement, data, g: _Group, values, frozen, chi2_fit, scale,
         except (ValueError, KeyError) as exc:
             errors.append(f"the position could not be pinned at zero ({exc})")
             continue
-        chi2, r, runs, error = _settle(trial, data, f"cosited_zero:{a0}", cancel,
-                                       PARAMETER_INTERVAL_CHI2_TOL * cut * scale)
+        chi2, r, runs, error, fell = _settle(
+            trial, data, f"cosited_zero:{a0}", cancel,
+            PARAMETER_INTERVAL_CHI2_TOL * cut * scale)
         refits += runs
+        if fell is not None:
+            # either start: the one that ended higher could still have passed
+            # the one kept
+            falling = max(fell / scale, falling or 0.0)
         if error is not None and chi2 is None:
             errors.append(f"the zero-moment refit failed ({error})")
             continue
@@ -198,6 +219,7 @@ def _zero_refit(refinement, data, g: _Group, values, frozen, chi2_fit, scale,
                      for k in range(g.n) if f"{a0}.moment.dof{k}" in rows}
     return PositionNull(paths=g.dof0, chi2_fit=chi2_fit, scale=scale, cut=cut,
                         chi2_zero=best, start=start, n_refits=refits,
+                        still_falling=falling,
                         reason=None if best is not None else "; ".join(errors))
 
 
@@ -396,8 +418,8 @@ def _position_profile(refinement, data, c, *, cancel=None):
             trial = base._trial(record=False)
             trial._pin([f"vars.{_V}", *frozen])      # row by row, as above
             trial.set_values({f"vars.{_V}": v, **start})
-            chi2, r, n, _error = _settle(trial, data, f"cosited_interval:{a0}",
-                                         cancel, settled)
+            chi2, r, n, _error, _falling = _settle(
+                trial, data, f"cosited_interval:{a0}", cancel, settled)
             runs += n
             spent["n"] += n
             if chi2 is not None and (best is None or chi2 < best):

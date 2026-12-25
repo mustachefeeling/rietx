@@ -479,6 +479,7 @@ After the fit, rietx refits a copy with Σ occ·m held at 0 and reads
 (`COSITED_SUPPORT_DELTA_CHI2`; {cite}`hamilton1965`), with f the Bérar-Lelann factor.
 It is not an exact 3σ point: on |M| = 0 the null is a χ̄² mixture {cite}`self1987`. Calibrated on synthetic positions only; not yet validated.
 A refit a full profile cut below the fit withholds the verdict; the note says where to refit from.
+The refit runs again until χ² stops falling, four times at most. Where it was still falling at the fourth, the note says so: Δχ²(0) is then an upper limit, and the moment looks better supported than it may be.
 A flagged position's profile interval is on |Σ occ·m|, not on either modulus.
 
 ### The magnetic component's own width

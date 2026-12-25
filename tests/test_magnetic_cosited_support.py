@@ -25,6 +25,7 @@ the per-site test returning, or the quadrature sum replacing the linear one.
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -811,7 +812,7 @@ def test_the_profile_base_returns_to_the_fit_at_its_own_moment(axis_fe_cr):
     fit = data_chi2(ref.result_.statistics)
     start = data_chi2(trial._evaluated(data, None, None).result_.statistics)
     assert start == pytest.approx(fit, rel=1e-9)
-    chi2, _r, _n, error = _settle(trial, data, "t6", None, 0.0)
+    chi2, _r, _n, error, _falling = _settle(trial, data, "t6", None, 0.0)
     assert error is None
     assert fit - null.cut * null.scale < chi2 <= start + 1e-6 * fit
 
@@ -892,3 +893,105 @@ def test_the_profile_holds_the_directions_the_fit_held(weak_fe_cr, axis_fe_cr):
     g, vary, _ = refinable(axis_fe_cr)
     for name in (_T, _P, f"{_U}0", f"{_U}1", f"{_U}2"):
         assert vary[f"vars.{name}"] is True, name
+
+
+# ============================== a zero-moment refit that spent its runs falling
+
+class _Scripted:
+    """A trial whose refits end on the χ² of ``script``, in order; an
+    exception in it is raised."""
+
+    def __init__(self, script):
+        self.script = list(script)
+
+    def _run_refit(self, data, name, *, to_minimum, cancel):
+        chi2 = self.script.pop(0)
+        if isinstance(chi2, Exception):
+            raise chi2
+        return SimpleNamespace(statistics=SimpleNamespace(
+            chi2=chi2, n_points=2, n_free_parameters=1))
+
+
+@pytest.mark.parametrize("script, best, runs, falling", [
+    ([100.0, 90.0, 80.0, 70.0, 0.0], 70.0, 4, 10.0),   # every run spent, still falling
+    ([100.0, 100.0], 100.0, 2, None),                  # the control: settled at once
+    ([100.0, 90.0, 80.0, 79.5], 79.5, 4, None),        # settled on the last run
+    ([100.0, 90.0, 95.0], 90.0, 3, None),              # rose: no longer falling
+    ([100.0, 90.0, ValueError("no")], 90.0, 3, None),  # raised: not spent
+])
+def test_settle_says_when_its_runs_ran_out_on_a_falling_chi2(script, best, runs,
+                                                             falling):
+    """``_settle`` returned the χ² of its last run and nothing else, so a refit
+    stopped by the run count read like one that had settled.  The test is the
+    loop's own: the last fall was more than ``settled`` (1.0 here)."""
+    from rietx.strategy.cosited_support import _settle
+
+    chi2, _r, n, error, fell = _settle(_Scripted(script), None, "t", None, 1.0)
+    assert (chi2, n, fell) == (best, runs, falling)
+    assert (error is None) == (not isinstance(script[-1], Exception))
+
+
+@pytest.mark.parametrize("delta, verdict, said", [
+    (12.0, True, "so that rise may be too high and the moment less well supported "
+                 "than it looks."),
+    (4.0, False, "so that rise may be too high."),
+    (-25.0, None, "so the minimum may lie lower still. Refit from that point"),
+])
+def test_the_note_says_a_zero_moment_refit_was_still_falling(delta, verdict, said):
+    """The χ² of a refit still falling is too high, so the rise read on it is an
+    upper limit: said beside every verdict, and changing none.  The record of a
+    refit that settled is the control, whose note says nothing of it."""
+    from rietx.report.magnetic import CositedMoment, _position_note
+
+    settled = CositedMoment(PAIR, 0.5, 0.01, _null(delta))
+    falling = CositedMoment(PAIR, 0.5, 0.01, _null(delta, still_falling=0.34))
+    assert falling.supported is settled.supported is verdict
+    note = _position_note(falling)
+    clause = ("A refit at zero was still falling at its last run, number 4, by "
+              "0.34 x chi2_red x f^2, ")
+    assert clause + said in note
+    assert "still falling" not in _position_note(settled)
+
+
+@pytest.mark.parametrize("falls", [True, False])
+def test_a_fit_carries_what_its_zero_moment_refits_did(weak_fe_cr, monkeypatch,
+                                                       falls):
+    """Through the refits a fit runs, at the shipped run count: one start's χ²
+    is made to fall by 3 × χ²_red·f² a run and the other settles.  The row says
+    so although the settled start is the one kept, and the verdict stays."""
+    from rietx.strategy.cosited_support import attach_position_support
+
+    ref = weak_fe_cr
+    (before,) = ref._position_nulls[1].values()
+    kept, diagnostics = ref._position_nulls, list(ref.result_.diagnostics)
+    assert before.still_falling is None
+    assert "still falling" not in _rows(ref)[PAIR[0]].note
+    run, trials = rx.Refinement._run_refit, []
+
+    def slowed(self, data, name, *args, **kw):
+        result = run(self, data, name, *args, **kw)
+        if self not in trials:
+            trials.append(self)
+            self._test_runs = 0
+        self._test_runs += 1
+        if falls and self is trials[0]:
+            s = result.statistics
+            extra = 3.0 * (10 - self._test_runs) * before.scale
+            s.chi2 += extra / (s.n_points - s.n_free_parameters)
+        return result
+
+    monkeypatch.setattr(rx.Refinement, "_run_refit", slowed)
+    try:
+        attach_position_support(ref, simulate(mixed(1.2, 0.8)))
+        (null,) = ref._position_nulls[1].values()
+        row = _rows(ref)[PAIR[0]]
+        assert null.delta == pytest.approx(before.delta, rel=1e-6)
+        assert row.supported is True
+        assert (trials[0]._test_runs == 4) is falls
+        assert ("still falling" in row.note) is falls
+        if falls:
+            assert null.still_falling == pytest.approx(3.0, abs=0.05)
+        else:
+            assert null.still_falling is None
+    finally:
+        ref._position_nulls, ref.result_.diagnostics = kept, diagnostics

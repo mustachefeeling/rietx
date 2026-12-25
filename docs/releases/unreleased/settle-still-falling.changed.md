@@ -1,0 +1,1 @@
+- **A shared position's moment row says when its zero-moment refit had not settled.** That refit runs again until χ² stops falling, four times at most. One still falling at the fourth can leave the rise of χ² too high, so the moment looks better supported than it is. The row's `note` now says so and by how much the last run fell. No number and no verdict changes.

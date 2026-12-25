@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..schemas.common import Diagnostic
+from ..schemas.interval import PARAMETER_INTERVAL_SETTLE_RUNS
 from ..schemas.pattern import is_tof_model
 from ..schemas.structure import MOMENT_FLOOR_MU_B
 from .schemas import (
@@ -200,10 +201,16 @@ class PositionNull:
     says the fit did not reach its minimum (D2 condition 2), and the verdict is
     withheld (:attr:`withheld`).  ``start`` is the moment DOFs of the group's
     first atom where that refit ended (the second follows by the constraint),
-    which the pointer quotes.  ``reason`` says why nothing was measured, with
-    ``chi2_zero`` ``None``.  ``interval`` is the position's profile interval
-    on |M| where the fit computed one (card 2), and ``interval_withheld`` the
-    one D2 condition 2 held back.
+    which the pointer quotes.  ``still_falling`` is how far, in ``scale``, the
+    last run of a start took its χ² down where that start spent every run it
+    may take and had not settled
+    (:data:`~rietx.schemas.interval.PARAMETER_INTERVAL_SETTLE_RUNS`), the
+    larger of two: ``chi2_zero`` and ``delta`` are then upper limits, and the
+    note says so.  ``None`` where both starts settled.  It changes no verdict.
+    ``reason`` says why nothing was measured, with ``chi2_zero`` ``None``.
+    ``interval`` is the position's profile interval on |M| where the fit
+    computed one (card 2), and ``interval_withheld`` the one D2 condition 2
+    held back.
     """
 
     paths: tuple[str, ...]
@@ -213,6 +220,7 @@ class PositionNull:
     chi2_zero: float | None = None
     start: dict = field(default_factory=dict)
     n_refits: int = 0
+    still_falling: float | None = None
     reason: str | None = None
     interval: object = None
     interval_withheld: object = None
@@ -482,6 +490,13 @@ def _fold_cosited(rows: list[MomentEvidence],
     return updated
 
 
+def _still_falling(null: PositionNull) -> str:
+    """The clause for a zero-moment refit that spent its runs unsettled."""
+    return (f"A refit at zero was still falling at its last run, number "
+            f"{PARAMETER_INTERVAL_SETTLE_RUNS}, by {null.still_falling:.2g} x "
+            f"chi2_red x f^2")
+
+
 def _position_note(c: CositedMoment) -> str:
     """The sentences a co-sited row's note adds about its verdict."""
     null = c.null
@@ -495,17 +510,23 @@ def _position_note(c: CositedMoment) -> str:
         return f" Its support is not tested: {null.reason}."
     if null.withheld:
         start = ", ".join(f"{p} = {v:.4g}" for p, v in null.start.items())
+        lower = ("" if null.still_falling is None else
+                 f" {_still_falling(null)}, so the minimum may lie lower still.")
         return (f" Holding the position's moment at zero and refitting the rest "
                 f"found the data chi2 {-null.delta:.3g} x chi2_red x f^2 below "
                 f"the fit, a full cut of {null.cut:.3g} or more: the fit did not "
                 f"reach its minimum, so neither the moment nor its support is "
-                f"measured here (supported is None). Refit from that point"
+                f"measured here (supported is None).{lower} Refit from that point"
                 + (f" ({start})" if start else "") + " before reading either.")
     verdict = ("supported" if null.delta > COSITED_SUPPORT_DELTA_CHI2
                else "not supported")
     line = (f" Holding the position's moment at zero and refitting the rest "
             f"raises the data chi2 by {null.delta:.3g} x chi2_red x f^2 "
             f"(cut {COSITED_SUPPORT_DELTA_CHI2:g}), so the moment is {verdict}.")
+    if null.still_falling is not None:
+        line += (f" {_still_falling(null)}, so that rise may be too high"
+                 + (" and the moment less well supported than it looks"
+                    if c.supported else "") + ".")
     interval, withheld = null.interval, null.interval_withheld
     if withheld is not None:
         low = _lowest_point(withheld)
