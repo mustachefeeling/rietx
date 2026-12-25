@@ -3030,6 +3030,29 @@ def test_a_best_class_at_or_below_the_bar_is_an_abstention(best):
     # with a narrower tie width a class can lead a rival and still be weak
     rival = _trial(1, delta_bic=best - 2.0, r_mag=0.1, free=1)
     assert _rank([weak, rival], 1.0)[2] == "abstained"
+
+
+@pytest.mark.parametrize("width", [2.0, 20.0])
+def test_the_bar_of_the_verdict_and_the_word_does_not_follow_tie_width(width):
+    """``tie_width`` is the caller's; the bar over the nuclear model is not, so
+    the verdict and the row never disagree."""
+    for dbic, verdict, word in ((4.0, "abstained", "undecided"),
+                                (9.0, "solved", "supported")):
+        trial = replace(_trial(0, delta_bic=dbic, r_mag=0.1, free=1),
+                        moments=(_word_row(3.0, 0.1),))
+        assert _rank([trial], width)[2] == verdict
+        assert trial.moments[0].support == word
+
+
+def test_a_weak_tie_keeps_the_ruled_order_and_says_the_moment_is_undecided():
+    """Inside the tie width the fewest moment parameters come first, also when
+    the whole tie gains no more than the width over the nuclear model."""
+    many = _trial(0, delta_bic=5.0, r_mag=0.1, free=3)
+    few = _trial(1, delta_bic=3.0, r_mag=0.1, free=1)
+    ordered, tied, verdict, why = _rank([many, few], SOLVE_TIE_DELTA_BIC)
+    assert verdict == "abstained" and tied == (1, 0)
+    assert [t.class_index for t in ordered] == [1, 0]
+    assert "not above 6, so the moment is undecided too" in why
     strong = _trial(0, delta_bic=30.0, r_mag=0.1, free=1)
     _o, _t, verdict, why = _rank([strong], SOLVE_TIE_DELTA_BIC)
     assert verdict == "solved" and "undecided" not in why
@@ -3062,6 +3085,21 @@ def _one_amplitude_solve(moment):
     data = simulate(phase, instrument)
     ref = nuclear_fit(tetragonal(), data, instrument)
     return rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+", k=k)
+
+
+def test_a_weak_best_class_is_closed_as_a_winner_is():
+    """The word moves no number: at 0.07 μ_B the best class gains a ΔBIC of
+    about 5, and its moment still comes from the closing stage."""
+    solution = _one_amplitude_solve(0.07)
+    leader = solution.trials[0]
+    assert 0 < leader.delta_bic <= SOLVE_TIE_DELTA_BIC
+    assert solution.verdict == "abstained" and solution.best is None
+    assert solution.tied == (leader.class_index,)
+    assert {m.support for m in leader.moments} == {"undecided"}
+    assert any("the best class: its Rwp, GoF, R_mag and moments are from a "
+               "closing stage" in c for c in solution.caveats)
+    assert not any("the winner" in c for c in solution.caveats)
+    assert solution.subgroup_note
 
 
 #: z up to which the one-amplitude identity is claimed; past it the gain is no

@@ -1290,11 +1290,14 @@ no magnetic model declared.
 `solve_magnetic` said "solved" of a lone class whatever its gain over the nuclear model, as long as
 it was positive, beside a table that called the moment undecided. The verdict now asks what the
 word asks: the best class's ΔBIC over the nuclear model above `SOLVE_TIE_DELTA_BIC`. At or below it
-the verdict is "abstained", the reason prints that ΔBIC and the classes are listed best first.
+the verdict is "abstained" and the reason prints that ΔBIC. The bar is fixed, as the word's is, and
+does not follow the caller's `tie_width`.
 
 *Unchanged.* Which classes are eligible, their order, the ties, and "nothing to solve". No number
-is new. An abstention has no winner, so `best` and `margin` are `None` and no closing stage or
-descent audit runs.
+is new. Classes inside the tie width stay listed fewest moment parameters first (2026-10-20), and a
+best class at ΔBIC ≤ 0 still reads "nothing to solve". An abstention has no winner, so `best` and
+`margin` are `None`; the class that leads still runs its closing stage and its subgroup audit, so
+the word moves none of its numbers.
 
 *Merged.* Main's mixed-occupancy positions (#1692): a position's row takes its word from the
 position's own test and the class's ΔBIC, and an undecided one prints the χ² rise it was tested on.

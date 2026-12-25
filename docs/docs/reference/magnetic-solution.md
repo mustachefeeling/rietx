@@ -11,7 +11,7 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticSolution.verdict` | `"solved"`, `"abstained"` or `"nothing to solve"` | the third says no class passed both conditions, and `reason` says whether a moment was left undecided |
 | `MagneticSolution.reason` | why, in a sentence | never empty |
 | `MagneticSolution.criterion` | the ranking rule, stated | the same string every run |
-| `MagneticSolution.best` | the winning `MagneticTrial`, or `None` | `None` for every verdict but `"solved"` |
+| `MagneticSolution.best` | the winning `MagneticTrial`, or `None` | `None` for every verdict but `"solved"`, on purpose: read `trials[0]` for the leading class of an abstention |
 | `MagneticSolution.margin` | the winner's ΔBIC over the best other eligible class | `None` with no winner or no second eligible class; above the tie width otherwise |
 | `MagneticSolution.phase`, `MagneticSolution.space_group` | the phase solved | |
 | `MagneticSolution.sites` | the sites given a moment | |

@@ -85,7 +85,7 @@ supported when it passes that ratio *and* its class's ΔBIC is above
 :data:`SOLVE_TIE_DELTA_BIC`, and undecided when only the ratio passes
 (:attr:`MomentRow.support`).  The ratio alone is an intensity at half as many
 esds.  The verdict asks the same of the best class: at or below that ΔBIC it is
-an abstention, with the classes listed best first.  The gate and the pairing
+an abstention, whatever ``tie_width`` the caller passed.  The gate and the pairing
 still read the ratio.
 
 **What it refuses.**  A ``plan`` that leaves no moment free at its end in some
@@ -833,8 +833,8 @@ class MagneticSolution:
     subgroup_audit: tuple[SubgroupAudit, ...] = ()
     #: one sentence: "no subgroup supported at ΔBIC < *width*", the beaten
     #: subgroup's own name and margin, or why the audit was not attempted —
-    #: always set on a solved verdict, empty on an abstention (there is no
-    #: winner to descend from).
+    #: always set where one class is ahead (:attr:`tied` names it alone),
+    #: empty on any other abstention (no class to descend from).
     subgroup_note: str = ""
     #: the instrument the trials were refined with; the magCIF writer's only
     #: use for it, and never part of the answer
@@ -842,7 +842,12 @@ class MagneticSolution:
 
     @property
     def best(self) -> MagneticTrial | None:
-        """The winning class, or ``None`` — an abstention has no winner."""
+        """The winning class, or ``None`` — an abstention has no winner.
+
+        That includes a class ahead of the others whose ΔBIC over the nuclear
+        model is not above :data:`SOLVE_TIE_DELTA_BIC`: it is ``trials[0]``,
+        :attr:`tied` names it alone, and it was closed and audited as a winner
+        is."""
         return self.trials[0] if self.verdict == "solved" and self.trials else None
 
     @property
@@ -3003,8 +3008,7 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
                 + (f". Its ΔBIC over the nuclear model, {best.delta_bic:.1f}, "
                    f"is not above {SOLVE_TIE_DELTA_BIC:g}, so the moment is "
                    f"undecided: this pattern neither establishes it nor "
-                   f"excludes it, and no class is chosen. They are listed best "
-                   f"first" if weak else ""))
+                   f"excludes it, and no class is chosen" if weak else ""))
     spread = best.delta_bic - tie[-1].delta_bic
     # the convention's order, fewest moment parameters first, ΔBIC after
     tie = sorted(tie, key=lambda t: (parsimony(t), -t.delta_bic, t.bns_number))
@@ -3025,7 +3029,10 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
             f"them; a pattern to a smaller d, a single crystal, or a temperature "
             f"series (WP-1329) would. They are listed fewest moment parameters "
             f"first, the order of the convention that reports the highest "
-            f"symmetry the data allow")
+            f"symmetry the data allow"
+            + ("" if best.delta_bic > SOLVE_TIE_DELTA_BIC else
+               f". The largest of those ΔBIC over the nuclear model is not above "
+               f"{SOLVE_TIE_DELTA_BIC:g}, so the moment is undecided too"))
 
 
 # ---------------------------------------------------------------------------
@@ -3803,7 +3810,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     subgroup_audit: tuple[SubgroupAudit, ...] = ()
     subgroup_note = ""
     descent_diagnostics: tuple[Diagnostic, ...] = ()
-    if verdict == "solved" and ordered:
+    # one class ahead of the rest is audited and closed whichever word its gain
+    # over the nuclear model earns, so the word moves none of its numbers
+    ahead = len(tied) == 1 and bool(ordered)
+    if ahead:
         winner_trial = ordered[0]
         winner_classes = next(
             (classes_i for k_try, _sets_i, classes_i in enumerated
@@ -3833,25 +3843,26 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
         else:
             ordered = tuple(replace(t, from_leader=apart.get(t.class_index))
                             for t in ordered)
-    if package_plan and verdict == "solved" and ordered:
+    if package_plan and ahead:
+        named = "the winner" if verdict == "solved" else "the best class"
         try:
             closed = _close(ordered[0], data, limits, mask)
         except Exception as exc:      # noqa: BLE001 - reported, never swallowed
             caveats.append(
-                f"class {ordered[0].class_index}, the winner: its closing stage "
+                f"class {ordered[0].class_index}, {named}: its closing stage "
                 f"raised {type(exc).__name__}: {exc}, so its Rwp, GoF, R_mag and "
                 f"moments are the ranked fit's, at the declared stages' windows")
         else:
             ordered = (closed, *ordered[1:])
             caveats.append(
-                f"class {closed.class_index}, the winner: its Rwp, GoF, R_mag "
+                f"class {closed.class_index}, {named}: its Rwp, GoF, R_mag "
                 f"and moments are from a closing stage at windows dropping "
                 f"{CLOSING_WINDOW_TOL:g} of each peak, run after the ranking; its "
                 f"ΔBIC, the other rows and the nuclear reference are at the "
                 f"declared stages' windows, where every trial was ranked")
             if closed.fit_status != "converged":
                 caveats.append(
-                    f"class {closed.class_index}, the winner: its closing stage "
+                    f"class {closed.class_index}, {named}: its closing stage "
                     f"stopped at {closed.fit_status!r}, so its moments and their "
                     f"esds measure where the solver stopped rather than a "
                     f"minimum")

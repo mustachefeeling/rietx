@@ -330,7 +330,8 @@ It is reported and ranks nothing.
 A moment above three of its own esds is a condition for winning.
 A trial whose every moment fails that test cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
 When no trial passes both, the verdict is `"nothing to solve"`, or `"abstained"` if no moment has an esd.
-When the best class's ΔBIC is not above 6, the verdict is `"abstained"` too: the reason gives the ΔBIC, and the classes are listed best first.
+When the best class's ΔBIC is not above 6, the verdict is `"abstained"` too, whatever `tie_width` you pass, and the reason gives the ΔBIC.
+`MagneticSolution.best` is then empty, and that class, `trials[0]`, still gets the closing stage and the subgroup audit of a winner.
 
 The word beside a moment, `MomentRow.support`, asks for more than that test.
 A magnetic intensity goes as m², so three esds on the modulus are 1.5 on the intensity, and a pattern with no moment can pass.
