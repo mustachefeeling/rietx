@@ -369,13 +369,16 @@
     return text.trim() === "" || !Number.isFinite(v) ? null : v;
   }
 
-  /** Toggle one member of a list whose null means "all of them". */
-  function toggled(list: string[] | null, all: string[], name: string): string[] | null | "empty" {
-    const on = new Set(list ?? all);
+  /** Toggle one member of a list whose null means `defaults`, all of them
+   *  unless the caller says otherwise. */
+  function toggled(list: string[] | null, all: string[], name: string,
+                   defaults = all): string[] | null | "empty" {
+    const on = new Set(list ?? defaults);
     if (on.has(name)) on.delete(name);
     else on.add(name);
     if (!on.size) return "empty";
-    return on.size === all.length ? null : all.filter((s) => on.has(s));
+    return on.size === defaults.length && defaults.every((s) => on.has(s))
+      ? null : all.filter((s) => on.has(s));
   }
 
   function toggleSystem(s: string) {
@@ -391,9 +394,17 @@
     void commit();
   }
 
+  /** The letters the form shows for a system: the default ones, then any other
+   *  the project holds. A search accepts I, A and B where the default has
+   *  none, and a letter the form left out was lost on the next press. */
+  function centringLetters(system: string): string[] {
+    return [...new Set([...(centringsVocab[system] ?? []),
+      ...(draft?.search.centrings?.[system] ?? [])])];
+  }
+
   function toggleCentring(system: string, letter: string) {
-    const allowed = centringsVocab[system] ?? [];
-    const next = toggled(draft!.search.centrings?.[system] ?? null, allowed, letter);
+    const next = toggled(draft!.search.centrings?.[system] ?? null, centringLetters(system),
+      letter, centringsVocab[system] ?? []);
     if (next === "empty") return (formError = `Keep one centring for ${system}, or leave the system out.`);
     const all = { ...(draft!.search.centrings ?? {}) };
     if (next === null) delete all[system];
@@ -597,7 +608,7 @@
           {#each asked.filter((s) => (centringsVocab[s]?.length ?? 0) > 1) as s (s)}
             <div class="field">
               <span class="label"><Help for={searchHelp(field("centrings"))}>Centrings, {s}</Help></span>
-              {@render toggles(centringsVocab[s], (c) => !draft!.search.centrings?.[s]
+              {@render toggles(centringLetters(s), (c) => !draft!.search.centrings?.[s]
                 || draft!.search.centrings[s].includes(c), (c) => toggleCentring(s, c), `Centrings, ${s}`)}
             </div>
           {/each}

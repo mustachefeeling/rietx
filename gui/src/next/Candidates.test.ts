@@ -179,6 +179,36 @@ describe("the Index step", () => {
     expect(patchProject.mock.calls.at(-1)![0].indexing.engines).toEqual(["dichotomy"]);
   });
 
+  it("shows a stored centring the default search leaves out, and keeps it on a press", async () => {
+    const stored = { ...indexing(),
+      search: { ...indexing().search, centrings: { tetragonal: ["C", "I"], cubic: ["F"] } } };
+    doc = { indexing: stored };
+    await boot();
+    const row = () => [...document.querySelectorAll<HTMLButtonElement>(
+      "[aria-label='Centrings, tetragonal'] button")];
+    const sent = () => patchProject.mock.calls.at(-1)![0].indexing.search.centrings;
+    expect(row().map((b) => [text(b), b.getAttribute("aria-pressed")]))
+      .toEqual([["P", "false"], ["I", "true"], ["C", "true"]]);
+    row()[0].click();
+    await settle();
+    expect(sent()).toEqual({ tetragonal: ["P", "I", "C"], cubic: ["F"] });
+  });
+
+  it("stores no entry for the default letters only, and never for as many others", async () => {
+    doc = { indexing: { ...indexing(),
+      search: { ...indexing().search, centrings: { tetragonal: ["P", "I", "C"] } } } };
+    await boot();
+    // the document handed in stays as it was, so each press starts from it
+    const pressed = async (letter: string) => {
+      [...document.querySelectorAll<HTMLButtonElement>("[aria-label='Centrings, tetragonal'] button")]
+        .find((b) => text(b) === letter)!.click();
+      await settle();
+      return patchProject.mock.calls.at(-1)![0].indexing.search.centrings;
+    };
+    expect(await pressed("P")).toEqual({ tetragonal: ["I", "C"] });
+    expect(await pressed("C")).toBeNull();
+  });
+
   it("shows each system's state and the cells found so far while the search runs, with Stop", async () => {
     doc = { indexing: indexing() };
     await boot({ busy: true, run: { state: "running", run: { kind: "index", stage: "hexagonal",
