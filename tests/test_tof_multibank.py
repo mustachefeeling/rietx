@@ -1799,3 +1799,203 @@ def test_one_extinction_means_the_same_block_on_banks_at_any_angle():
     assert len(common) >= 3
     for hkl in common:
         assert per_bank[0][hkl] == pytest.approx(per_bank[1][hkl], rel=1e-12)
+
+
+# ----------------------------------------------------------------------
+# a bank's widths held inside the joint step
+# ----------------------------------------------------------------------
+PROF = "instrument.source.profile_tof."
+GAMMA_TERMS = [PROF + "gam0", PROF + "gam1"]
+SIGMA_TERMS = [PROF + "sig0", PROF + "sig1", PROF + "sig2"]
+
+
+@functools.lru_cache(maxsize=None)
+def _bank_data(h: int, gam0: float) -> PatternData:
+    gen, grid = ((BANK_90, GRID_90), (BANK_150, GRID_150))[h]
+    return tof_pattern(bank(**gen, gam0=gam0), grid, seed=h + 1)
+
+
+def _pulled_joint(kind: str, pulled: tuple[int, ...], *, tied: str = "",
+                  cw: bool = False):
+    """A joint fit in which the banks of ``pulled`` ask for a negative width.
+
+    ``gamma``: no true Lorentzian, and σ² held at twice the truth, so only a
+    negative γ(d) narrows the peaks; a bank not pulled has a true ``gam0`` of
+    20 µs.  ``sigma``: σ²(d) starts at five times the truth with a negative,
+    unbounded ``sig2`` (a facility file's, WP-2146), and the first steps
+    overshoot zero at the long-d end.  ``tied`` makes the terms one column for
+    both banks (``"shared"``) or a line in a coordinate (``"parametric"``);
+    ``cw`` puts a constant-wavelength pattern in the second bank's place, with
+    its own Lorentzian terms free.
+    """
+    from rietx.schemas.parametric import CoordinateTable, ParametricEquation
+
+    data, instruments = [], []
+    for h, gen in enumerate((BANK_90, BANK_150)):
+        true, start = gen.get("sig1", 300.0), dict(gen)
+        data.append(_bank_data(h, 20.0 if kind == "gamma" and h not in pulled else 0.0))
+        if kind == "gamma":
+            start["gam0"] = 2.0 if h in pulled else 15.0
+            start["sig1"] = 2.0 * true if h in pulled else true
+        elif h in pulled:
+            start["sig1"] = 1500.0 if tied else 5.0 * true
+        ins = bank(**start)
+        if kind == "sigma":
+            ins.source.profile_tof.sig2 = P(value=-10.0 if h in pulled else 0.0,
+                                            min=-np.inf, unit=None)
+        instruments.append(ins)
+    terms = GAMMA_TERMS if kind == "gamma" else SIGMA_TERMS
+    free = list(terms)
+    if cw:
+        data[1], instruments[1] = cw_pattern(cw_instrument(), seed=3), cw_instrument()
+        free += ["instrument.profile.x", "instrument.profile.y"]
+    for ins in instruments:
+        ins.background.coefficients[0].value = 40.0
+        ins.background.coefficients[1].value = -8.0
+    kw = {}
+    if tied == "shared":
+        kw["declare"] = rx.Declaration(shared=terms)
+    elif tied == "parametric":
+        kw["declare"] = rx.Declaration(parametric=[
+            ParametricEquation(name=f"line{k}", target=t, basis="polynomial",
+                               terms=[[], ["T"]])
+            for k, t in enumerate(terms[-2:])])
+        kw["coordinates"] = CoordinateTable(columns={"T": [100.0, 200.0]})
+    structure = silicon()
+    structure.phases[0].scale.value = 12.0
+    ref = rx.JointRefinement(structure, instruments, **kw)
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("widths", ["phases.*.scale", *free])])
+    return ref, data, plan
+
+
+def _width_curves(ref, data) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Each bank's fitted (γ(d), σ²(d)) over its own data."""
+    out = []
+    for ins, pattern in zip(ref.fitted_instruments, data, strict=True):
+        if pattern.tof is None:
+            continue
+        p, difc = ins.source.profile_tof, ins.source.difc.value
+        d = np.linspace(min(pattern.tof) / difc, max(pattern.tof) / difc, 400)
+        out.append((p.gam0.value + p.gam1.value * d + p.gam2.value * d ** 2,
+                    p.sig0.value + p.sig1.value * d ** 2 + p.sig2.value * d ** 4))
+    return out
+
+
+def _without_the_bank_rows(monkeypatch) -> None:
+    from rietx.optimize import least_squares as ls
+
+    monkeypatch.setattr(ls, "tof_gamma_inequalities", lambda m, t, x: [])
+    monkeypatch.setattr(ls, "tof_sigma_sq_inequalities", lambda m, t, x: [])
+
+
+@pytest.mark.parametrize("kind", ["gamma", "sigma"])
+@pytest.mark.parametrize("arm", [
+    dict(pulled=(0,)), dict(pulled=(1,)), dict(pulled=(0, 1)),
+    dict(pulled=(0, 1), tied="shared"), dict(pulled=(0, 1), tied="parametric"),
+    dict(pulled=(0,), cw=True),
+], ids=["first", "second", "both", "shared", "parametric", "with-cw"])
+def test_a_joint_step_cannot_take_a_banks_width_below_zero(kind, arm, monkeypatch):
+    """The joint runner holds each bank's γ(d) and σ²(d) at or above zero
+    inside the step, as the single runner does.  Without the rows the stage
+    ends on a negative width and the closing compile raises, with no result
+    after every stage's work: the first half proves the trap is reachable in
+    each arm, and the second that the fit comes back."""
+    ref, data, plan = _pulled_joint(kind, **arm)
+    with monkeypatch.context() as m:
+        _without_the_bank_rows(m)
+        with pytest.raises(ValueError, match=r"is negative somewhere"):
+            ref.fit(data, plan=plan, telemetry=False)
+
+    ref, data, plan = _pulled_joint(kind, **arm)
+    result = ref.fit(data, plan=plan, telemetry=False)
+    assert result.status == "converged"
+    curves = _width_curves(ref, data)
+    for gamma, sigma_sq in curves:
+        assert gamma.min() >= 0.0 and sigma_sq.min() >= 0.0
+    if kind == "gamma":
+        # each pulled bank sits on its face, a bank not pulled at its truth
+        for h, (gamma, _) in enumerate(curves):
+            if h in arm["pulled"]:
+                assert gamma.min() < 1e-3
+            else:
+                assert gamma.min() == pytest.approx(20.0, rel=0.05)
+        assert any(d.code == "CONSTRAINT_ACTIVE" for d in result.diagnostics)
+    elif arm.get("tied") != "shared":
+        # the rows let the variance through to the generating one
+        for h, ins in enumerate(ref.fitted_instruments[:len(curves)]):
+            true = (BANK_90, BANK_150)[h].get("sig1", 300.0)
+            assert ins.source.profile_tof.sig1.value == pytest.approx(true, rel=0.1)
+
+
+def test_two_banks_with_no_lorentzian_width_return_a_joint_fit():
+    """A true ``gam1`` of 0 with counting noise: the least-squares optimum is
+    at a negative ``gam1`` about half the time, and the joint fit then raised
+    from its closing compile where each bank fitted alone came back.  Here the
+    whole model is free, and the start is the truth's own width."""
+    data = [_bank_data(0, 0.0), _bank_data(1, 0.0)]
+    ref = rx.JointRefinement(started_structure(),
+                             [started_bank(**BANK_90), started_bank(**BANK_150)])
+    plan = joint_plan()
+    plan.stages.append(rx.Stage("widths", [PROF + "sig1", PROF + "gam1"]))
+    result = ref.fit(data, plan=plan, telemetry=False)
+    values = [result.parameter(f"pattern.{h}.{PROF}gam1").value for h in (0, 1)]
+    for gamma, _ in _width_curves(ref, data):
+        assert gamma.min() >= -1e-9
+    assert min(values) < 1e-9, "neither bank asked for a negative width"
+
+
+def test_every_row_of_the_single_fit_reaches_the_joint_step():
+    """``model_inequalities`` is the list a single fit steps under.  Asked of
+    each pattern of a mixed joint fit, it is what the joint runner lays on its
+    own columns, so a builder added for one runner cannot miss the other."""
+    from rietx.optimize import least_squares as ls
+    from rietx.refine import _compile_for
+
+    instruments = [bank(**BANK_90, gam0=2.0), bank(**BANK_150, gam0=2.0),
+                   cw_instrument()]
+    instruments[2].profile.x.value = 0.01
+    mt = MultiParameterTable(silicon(), instruments)
+    mt.set_vary([PROF + "gam*", PROF + "sig*", "instrument.profile.*"], True)
+    data = [_bank_data(0, 0.0), _bank_data(1, 0.0), cw_pattern(cw_instrument(), seed=3)]
+    models = [_compile_for(s, ins, d, mode="rietveld", limits=None,
+                           moving_paths=set(t.moving_paths))
+              for s, ins, d, t in zip(mt.structures, mt.instruments, data,
+                                      mt.tables, strict=True)]
+    x0 = mt.x0()
+    joint = {b.label: b for b in ls._joint_positivity_inequalities(models, mt, x0)
+             + ls._joint_width_inequalities(models, mt, x0)}
+    single = {f"pattern.{h} {b.label}": (h, b)
+              for h, (m, t, x) in enumerate(zip(models, mt.tables, mt.split(x0),
+                                                strict=True))
+              for b in ls.model_inequalities(m, t, x)}
+    assert joint.keys() == single.keys()
+    assert {label.split(" ", 1)[1] for label in joint} == {
+        "instrument.source.profile_tof γ(d)", "instrument.source.profile_tof σ²(d)",
+        "instrument.profile (phases.0)", "instrument.profile Lorentzian (phases.0)"}
+    for label, (h, block) in single.items():
+        cols = np.asarray(mt.col_map(h))
+        np.testing.assert_array_equal(joint[label].T[:, cols], block.T)
+        np.testing.assert_array_equal(joint[label].c, block.c)
+        assert np.count_nonzero(joint[label].T) == np.count_nonzero(block.T)
+
+
+def test_rows_that_never_bind_leave_a_joint_fit_bit_for_bit(monkeypatch):
+    """Widths positive all the way: the same numbers with the bank rows as
+    without them, to the last bit."""
+    def fitted():
+        data = [_bank_data(0, 20.0), _bank_data(1, 20.0)]
+        ref = rx.JointRefinement(started_structure(), [
+            started_bank(**BANK_90, gam0=15.0), started_bank(**BANK_150, gam0=15.0)])
+        plan = joint_plan()
+        plan.stages.append(rx.Stage("widths", [PROF + "sig1", PROF + "gam0"]))
+        r = ref.fit(data, plan=plan, telemetry=False)
+        assert not any(d.code == "CONSTRAINT_ACTIVE" for d in r.diagnostics)
+        return ([(p.path, p.value, p.stderr) for p in r.parameters],
+                [h.y_calc for h in r.patterns], r.statistics.rwp,
+                [s.n_iterations for s in r.stages])
+
+    held = fitted()
+    _without_the_bank_rows(monkeypatch)
+    assert held == fitted()

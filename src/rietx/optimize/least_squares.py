@@ -4218,10 +4218,28 @@ def model_inequalities(model: CompiledModel, table: ParameterTable,
                        x0: np.ndarray) -> list["lm_mod.LinearInequality"]:
     """The LM rows the model itself puts on a combination of columns: the strain
     cone, the texture's positivity and the width floors.  A tied entry's own
-    bounds are :func:`tied_bound_inequalities`'."""
+    bounds are :func:`tied_bound_inequalities`'.
+
+    The joint runner asks the same two halves of each pattern
+    (:func:`_joint_positivity_inequalities`, :func:`_joint_width_inequalities`),
+    so a builder added to either half reaches both runners."""
+    return (_positivity_inequalities(model, table, x0)
+            + _width_inequalities(model, table, x0))
+
+
+def _positivity_inequalities(model: CompiledModel, table: ParameterTable,
+                             x0: np.ndarray) -> list["lm_mod.LinearInequality"]:
+    """The strain cone and the texture's P ≥ 0, one half of
+    :func:`model_inequalities`."""
     return (strain_cone_inequalities(model, table, x0)
-            + texture_positivity_inequalities(model, table, x0)
-            + gaussian_width_inequalities(model, table, x0)
+            + texture_positivity_inequalities(model, table, x0))
+
+
+def _width_inequalities(model: CompiledModel, table: ParameterTable,
+                        x0: np.ndarray) -> list["lm_mod.LinearInequality"]:
+    """The width floors, the other half of :func:`model_inequalities`: Γ_G² and
+    Γ_L, and a time-of-flight bank's γ(d) and σ²(d)."""
+    return (gaussian_width_inequalities(model, table, x0)
             + lorentzian_width_inequalities(model, table, x0)
             + tof_gamma_inequalities(model, table, x0)
             + tof_sigma_sq_inequalities(model, table, x0))
@@ -4229,17 +4247,20 @@ def model_inequalities(model: CompiledModel, table: ParameterTable,
 
 def _joint_width_inequalities(models: list[CompiledModel], mtable, x0: np.ndarray
                               ) -> list["lm_mod.LinearInequality"]:
-    """The single fit's Γ_G² and Γ_L rows, asked of each pattern and laid on
-    the joint columns (``mtable.col_map``).
+    """The single fit's width rows (:func:`_width_inequalities`), asked of each
+    pattern and laid on the joint columns (``mtable.col_map``).
 
     Without them a joint fit kept a width non-negative only through the
     per-coefficient floors, and WP-2002 removed the U, V and Y floors: a free
     Y could step to a negative Γ_L and every residual to NaN.  Each builder
     reads its own pattern's table, whose C already carries the λ factor a
     shared size column takes (WP-1131), so a row needs only its columns moved.
+
+    A bank's γ(d) and σ²(d) rows were missing here at first: a joint fit of two
+    banks whose true ``gam1`` is 0 stepped γ(d) below zero, and the closing
+    compile raised with no result after every stage's work.
     """
-    return _on_joint_columns((gaussian_width_inequalities,
-                              lorentzian_width_inequalities), models, mtable, x0)
+    return _on_joint_columns((_width_inequalities,), models, mtable, x0)
 
 
 def _joint_positivity_inequalities(models: list[CompiledModel], mtable,
@@ -4252,8 +4273,7 @@ def _joint_positivity_inequalities(models: list[CompiledModel], mtable,
     no pattern's width reads as negative.  Each builder's skip rules hold
     per pattern: nothing free in the direction, or a start already outside.
     """
-    return _on_joint_columns((strain_cone_inequalities,
-                              texture_positivity_inequalities), models, mtable, x0)
+    return _on_joint_columns((_positivity_inequalities,), models, mtable, x0)
 
 
 def _on_joint_columns(builders, models: list[CompiledModel], mtable, x0: np.ndarray
