@@ -23,7 +23,10 @@ stdin files, 306 of 306 identical to the runs that produced the shipped data. So
 - **RCN**: R. D. Cowan's Hartree–Fock program, Mod 36.2.5 (2004-03-29), the Los Alamos source distributed with
   Cowan's permission from the Trinity College Dublin Cowan-code page. Its header says it "may be freely distributed
   gratis anywhere in the world, but may not be sold". Source SHA-256
-  `9f4bf68301d6d37efd4ab22dbdd3e7c8c17ab8da742ac84a17dd99f230a89296`. Cowan, *The Theory of Atomic Structure and
+  `9f4bf68301d6d37efd4ab22dbdd3e7c8c17ab8da742ac84a17dd99f230a89296`. The Dublin page is gone (404, 2026-12-25). Our
+  copy came from the Internet Archive's snapshot of 2019-11-10, which still serves this file with that SHA-256:
+  [rcn.36.2.5.f](https://web.archive.org/web/20191110160959id_/https://www.tcd.ie/Physics/people/Cormac.McGuinness/Cowan/Code/Versions/rcn.36.2.5.f).
+  Cowan, *The Theory of Atomic Structure and
   Spectra* (University of California Press, 1981), [doi:10.1525/9780520906150](https://doi.org/10.1525/9780520906150).
 - **GRASP2018**: tag `2018-12-03` of `compas/grasp`, commit `2f51bbd`, MIT licence. C. Froese Fischer, G. Gaigalas,
   P. Jönsson & J. Bieroń, *Comput. Phys. Commun.* **237**, 184–187 (2019),
