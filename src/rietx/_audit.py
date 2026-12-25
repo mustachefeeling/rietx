@@ -2783,7 +2783,8 @@ ROWS: tuple[Row, ...] = (
         responds=("check that the site's ion is the oxidation state meant; if it is, quote "
                   "the moment with a systematic, the stated change of the moment (served <j0> "
                   "over the other configuration's, less 1) at the s of the magnetic "
-                  "reflections, which grows between the two s it is stated at"),
+                  "reflections that fix the moment: it grows with s from 0, through the two s "
+                  "it is stated at"),
         evidence=("arithmetic: fires exactly when a moment's ion is an explicit neutral or "
                   "singly charged W, Re, Os or Ir, which Kobayashi, Nagao & Ito (2011, Acta "
                   "Cryst. A 67, 473, Tables 2-5) tabulate in two or three configurations; the "
@@ -2791,8 +2792,8 @@ ROWS: tuple[Row, ...] = (
                   "Ir+), and the message names each other configuration with the change of the "
                   "moment on it at g = 2, served/other - 1 since a moment goes as 1/<j0>: +5 to "
                   "+16 % where <j0> differs most over s = 0-1.5 (by 0.021 to 0.071), and +11 to "
-                  "+63 % at s = 0.3, past which <j0> crosses zero (0.33 to 0.38) and no ratio "
-                  "holds. All 12 changes are positive. At g < 2 the <j2> term makes each smaller "
+                  "+63 % at s = 0.3, past which <j0> crosses zero (0.34 to 0.39). All 12 changes "
+                  "are positive and grow from 0 at s = 0. At g < 2 the <j2> term makes each smaller "
                   "(W0's +63 % is +24 % at g = 1.2, from the paper's <j2> rows). Which configuration a "
                   "site holds depends on its chemistry, a fact outside the pattern. Explicit "
                   "labels are served as stated, with a warning (the magnetic-path owner's "

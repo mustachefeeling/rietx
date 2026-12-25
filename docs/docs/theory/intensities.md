@@ -660,9 +660,10 @@ NIST Atomic Spectra Database {cite}`kramida2024`). A fit using one carries the w
 [`MAGNETIC_CONFIGURATION_ASSUMED`](../reference/diagnostics-refinement.md#magnetic_configuration_assumed),
 and so does a `solve_magnetic` result. A fitted moment goes as
 $1/\langle j_0\rangle$, so the warning gives the change of the moment on each
-other configuration at $g = 2$: +5 to +16 % where $\langle j_0\rangle$ differs
-most (by 0.02-0.07, at $s = 0.14$-$0.19$ Å$^{-1}$) and +11 to +63 % at $s = 0.3$ Å$^{-1}$,
-past which $\langle j_0\rangle$ crosses zero. Au$^+$ is printed only in the
+other configuration at $g = 2$. It grows with $s$ from 0 at $s = 0$, to +5 to
++16 % where $\langle j_0\rangle$ differs most (by 0.02-0.07, at
+$s = 0.14$-$0.19$ Å$^{-1}$) and +11 to +63 % at $s = 0.3$ Å$^{-1}$, past which
+$\langle j_0\rangle$ crosses zero. Au$^+$ is printed only in the
 excited 5d$^9$6s, as for Pd. No 5d ion is given a free-ion $g$, since spin-orbit coupling in a
 crystal field makes it wrong (Ir$^{4+}$ is $J_\text{eff} = 1/2$): $g$ is 2
 unless stated.

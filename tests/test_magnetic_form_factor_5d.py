@@ -241,25 +241,29 @@ def test_an_explicit_multi_configuration_label_names_its_configuration_and_the_m
     said = {}
     for key in ff._KOBAYASHI_OTHER:
         ion = ff._public(key)
-        for cfg, m_at, s_at, gap, m_end in re.findall(
-                r"(6s\d 5d\d) \(moment ([+-]\d+) % at s = ([\d.]+) Å⁻¹, where ⟨j0⟩ differs most, by ([+-][\d.]+); "
-                r"([+-]\d+) % at s = 0\.3 Å⁻¹\)", ff.configuration_assumed(ion)):
-            said[ion, cfg] = (float(s_at), float(gap), int(m_at), int(m_end))
-    assert said == MOMENT_CHANGE
+        for cfg, m_at, s_at, m_end in re.findall(
+                r"(6s\d 5d\d) \(moment ([+-]\d+) % at s = ([\d.]+) Å⁻¹, ([+-]\d+) % at s = 0\.3 Å⁻¹\)",
+                ff.configuration_assumed(ion)):
+            said[ion, cfg] = (float(s_at), int(m_at), int(m_end))
+    assert said == {pair: (s, at, end) for pair, (s, _gap, at, end) in MOMENT_CHANGE.items()}
     # the ends of the ranges the help entry, the audit row and the manual state
-    gaps, at, end = ([row[i] for row in said.values()] for i in (1, 2, 3))
+    gaps, at, end = ([row[i] for row in MOMENT_CHANGE.values()] for i in (1, 2, 3))
     assert (max(gaps), min(gaps), min(at), max(at), min(end), max(end)) == (-0.021, -0.071, 5, 16, 11, 63)
-    # between the two the change grows, as the suggestion says, and ⟨j₀⟩ crosses zero at 0.33-0.38
-    s = np.arange(51) * 0.01
+    # the change grows from 0 at s = 0 to s = 0.3, as the suggestion says, and ⟨j₀⟩ crosses zero at 0.34-0.39
+    s = np.arange(501) * 0.001
+    crossings = []
 
     def curve(c):
         return sum(c[2 * i] * np.exp(-c[2 * i + 1] * s * s) for i in range(4)) + c[8]
 
     for k, others in ff._KOBAYASHI_OTHER.items():
         served = curve(ff._J0_KOBAYASHI[k])
-        assert 33 <= int(np.argmax(served < 0)) - 1 <= 38, k
-        for _, _, c in others:
-            assert np.all(np.diff((served / curve(c) - 1)[1:31]) > 0), k
+        crossings.append(s[int(np.argmax(served < 0))])
+        for cfg, _, c in others:
+            change, (s_at, gap, _at, _end) = served / curve(c) - 1, MOMENT_CHANGE[ff._public(k), cfg]
+            assert abs(change[0]) < 0.001 and np.all(np.diff(change[10:301]) > 0), k
+            assert (curve(c) - served)[round(1000 * s_at)] == pytest.approx(gap, abs=0.0005), k
+    assert (round(min(crossings), 2), round(max(crossings), 2)) == (0.34, 0.39)
     for label in ("Ir", "Ir4+", "W2+", "Au1+", "Fe2+"):
         assert ff.configuration_assumed(label) is None, label
 
@@ -307,6 +311,8 @@ def test_a_fit_with_an_explicit_multi_configuration_5d_moment_warns_once_per_sit
     # the site's own change of moment, with its sign, and no range over the other labels
     assert "moment +5 % at s = 0.19" in hit.message and "+11 % at s = 0.3" in hit.message and "g = 2" in hit.message
     assert "39 %" not in hit.message + hit.suggestion and "63 %" not in hit.message + hit.suggestion
+    # s is defined, and below the first s the figure is said to be a ceiling
+    assert "s = sinθ/λ = 1/2d" in hit.message and "less than the first percentage" in hit.suggestion
     neutron, xray = rx.Instrument.constant_wavelength_neutron(2.4), rx.Instrument.bragg_brentano()
     assert _configuration_assumed_diagnostics(
         rx.Structure(phases=[_rutile("Ir", "Ir4+", FEF2_CELL)]), [neutron], "rietveld") == []

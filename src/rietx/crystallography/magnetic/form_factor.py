@@ -1522,7 +1522,7 @@ def configuration_assumed(label: str) -> str | None:
     configuration with how much the moment would change on it at g = 2.
     A moment goes as 1/⟨j₀⟩, so the change is served/other − 1, signed.  It
     is given where ⟨j₀⟩ differs most over their fitted range, s = 0-1.5 Å⁻¹,
-    and at s = 0.3, short of ⟨j₀⟩'s zero at 0.33-0.38 (the magnetic-path
+    and at s = 0.3, short of ⟨j₀⟩'s zero at 0.34-0.39 (the magnetic-path
     owner's ruling on #1824, 2026-12-01).  ``None`` for every
     other label, including a bare one, which is refused
     (:func:`bare_label_error`).
@@ -1541,8 +1541,7 @@ def configuration_assumed(label: str) -> str | None:
         other = np.asarray(_jn_kobayashi(coef, s2, stol2_factor=False))
         i = int(np.argmax(np.abs(other - served)))
         at, end = (100 * (served[n] / other[n] - 1) for n in (i, 30))
-        parts.append(f"{cfg} (moment {at:+.0f} % at s = {stol[i]:.2f} Å⁻¹, where "
-                     f"⟨j0⟩ differs most, by {other[i] - served[i]:+.3f}; "
+        parts.append(f"{cfg} (moment {at:+.0f} % at s = {stol[i]:.2f} Å⁻¹, "
                      f"{end:+.0f} % at s = 0.3 Å⁻¹)")
     name = _public(key)
     return (f"{label!r} is served on {name}'s ground configuration, "

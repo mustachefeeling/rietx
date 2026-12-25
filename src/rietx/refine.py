@@ -15070,14 +15070,16 @@ def _configuration_assumed_row(label: str, ion: str, where: str
     return Diagnostic(
         level="warning", code="MAGNETIC_CONFIGURATION_ASSUMED", where=[where],
         message=(f"site {label!r}: {fact}. Each percentage is how much the "
-                 f"moment changes, at g = 2, if the site holds that "
-                 f"configuration."),
+                 f"moment changes if the site holds that configuration, at "
+                 f"g = 2 and for a reflection at that s = sinθ/λ = 1/2d."),
         suggestion=("Check that the site's ion is the oxidation state meant. If "
                     "it is, quote the moment with a systematic, since no other "
-                    "configuration can be chosen: the percentage at the s of "
-                    "the magnetic reflections. It grows with s between the two "
-                    "values given, and a g below 2 makes it smaller. Past "
-                    "s = 0.3 Å⁻¹ ⟨j0⟩ nears zero and no percentage holds."))
+                    "configuration can be chosen: the change at the s of the "
+                    "magnetic reflections that fix the moment. It grows with s "
+                    "from 0 at s = 0, so below the first s given it is less than "
+                    "the first percentage, and between the two s it lies between "
+                    "the two. A g below 2 makes it smaller. Past s = 0.3 Å⁻¹ "
+                    "⟨j0⟩ nears zero and neither figure is a guide."))
 
 
 def _configuration_assumed_diagnostics(structure: Structure,
