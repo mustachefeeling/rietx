@@ -422,6 +422,9 @@ DIAGNOSTIC_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
     "_configuration_assumed_diagnostics": (
         (SPECIMEN,), "a 5d moment's configuration is the one structure's, so "
                      "it is told once, where any pattern is a neutron's"),
+    "_configuration_assumed_row": (
+        (SPECIMEN,), "one site's row of _configuration_assumed_diagnostics, "
+                     "which solve_magnetic also builds for its sites"),
     "_symmetry_silence_diagnostics": (
         (SPECIMEN,), "a snapped site or an assumed setting is a fact about the "
                      "one structure, asked of it as declared, before any stage"),
