@@ -4723,7 +4723,7 @@ ROWS: tuple[Row, ...] = (
                   "refinement: the named coefficients were held; free them and refit first")),
     Row("TOPAS_VALUE_UNSETTLED", "code", tier=1, ambiguity=1, response="warning",
         evidence=('read the one site, topas.read_topas_inp, and the three causes it reports, '
-                  'each a sentence quoting the statement and the number used: an existing_prm '
+                  'each a sentence quoting the statement and the number or law used: an existing_prm '
                   'it does not apply (_unapplied_edits, and one whose equation does not '
                   'evaluate), a parameter with several values (_declarations), and a '
                   'weight_percent, which no conversion builds from, read as absent behind a '

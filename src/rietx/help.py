@@ -6378,7 +6378,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "TOPAS_VALUE_UNSETTLED": HelpEntry(
         title="A TOPAS value was read that may not be the one TOPAS uses",
         description=(
-            "The message quotes the statement in the file and the number the reader "
+            "The message quotes the statement in the file and the number or law the reader "
             "used. There are three causes. An `existing_prm` changes a parameter in a way "
             "the reader does not follow, such as inside a loop, so the change was left "
             "out. Or the file gives one parameter several values, as a `local` may have "

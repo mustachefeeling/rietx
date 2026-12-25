@@ -232,6 +232,10 @@ class _Eq:
                 if got is None:
                     raise _Unreadable(f"`{val}` has no value this reader can read")
                 return float(got)
+            if val in _topas._PER_REFLECTION:
+                raise _Unreadable(f"`{val}` changes from one reflection to the "
+                                  f"next, and `D_spacing` is the only such name "
+                                  f"a law is read in here")
             raise _Unreadable(f"`{val}` is not a name this reader can resolve")
         raise _Unreadable(f"`{self.text}` ends early")
 
@@ -308,7 +312,7 @@ def _law(text: str, names: dict):
     except (_Unreadable, ZeroDivisionError, OverflowError, ValueError) as exc:
         # a parameter with no value is the declaration's fault, and said there
         absent = getattr(names, "unresolved", {})
-        laws = _topas._over_d_spacing({n: r.expr for n, r in absent.items()})
+        laws = _topas._over_reflections({n: r.expr for n, r in absent.items()})
         for name in sorted(_topas._named(text) & (absent.keys() - laws)):
             return None, (f"`= {text.strip()};` does not read"
                           + _unread([_named_read(name)], names))
@@ -545,8 +549,16 @@ def _macro_calls(text: str, name: str) -> list[list[str]]:
 
 def _pair(c: str, v: str, symbols) -> "_topas._Read | None":
     """A TOPAS ``(c, v)`` macro argument pair — a parameter's name or flag,
-    then its value — read through the reader's one value grammar."""
-    return _topas._read_tail(f"{c} {v}", symbols)
+    then its value — read through the reader's one value grammar.  One that
+    changes from one reflection to the next has no one value, so the number
+    TOPAS wrote after it is not taken for one."""
+    tail = f"{c} {v}"
+    read = _topas._read_tail(tail, symbols)
+    if (eq := _topas._TAIL_EQUATION.match(tail)) and "" in _topas._over_reflections(
+            {**{n: r.expr for n, r in symbols.unresolved.items()}, "": eq["expr"]}):
+        read = replace(read, value=None, expr=eq["expr"].strip(),
+                       statement=f"= {eq['expr'].strip()};")
+    return read
 
 
 def _unread(reads, symbols) -> str:
@@ -927,25 +939,15 @@ def _with_macros(bank, text, bodies) -> str:
     return out
 
 
-def _read_bank(k, constructs, span, bodies, in_file,
-               unsettled=frozenset(), loops=("", {}, set()), unplaced=None,
-               said=None, edited=None) -> TopasTOFBank:
-    """One dataset, read **phase by phase**: a dataset-level card reaches every
-    phase and a phase-level one only its own, so each phase is read as the
-    dataset's head plus its own block, and the bank is what they agree on —
-    rietx's profile and calibration belong to the bank, so phases that state
-    different ones are refused rather than one picked."""
-    bank = TopasTOFBank(dataset=k, constructs=constructs)
-    blocks = [o for o in _topas._BLOCK.finditer(span)
-              if o["kw"] not in _topas._DATASET_OPENERS]
-    head = span[:blocks[0].start()] if blocks else span
-    chunks = [span[o.start():(blocks[i + 1].start() if i + 1 < len(blocks)
-                             else len(span))]
-              for i, o in enumerate(blocks) if o["kw"] == "str"] or [""]
-    whole = _with_macros(bank, span, bodies)
+def _tables(text, span, in_file, unplaced=None, said=None, edited=None) -> tuple:
+    """What the names of ``text``, one dataset or one of its phases with the
+    macros it uses, stand for: ``(names, symbols, reads, own reads)``.  ``names``
+    holds the equation of a name that changes by reflection, for a law;
+    ``symbols`` no value for one, for a macro's argument.  ``span`` is ``text``
+    before its macros, ``in_file`` the file's own declarations."""
     file_reads, file_laws, file_symbols = in_file
     span_reads, span_laws, span_symbols = _topas._declarations(
-        whole, unplaced, (file_reads, file_symbols))
+        text, unplaced, (file_reads, file_symbols))
     # An edit written in another dataset is not in this one's text. A parameter
     # with one value in the file is the same one there, so the file's read of
     # it stands, and of what is computed from it.
@@ -974,13 +976,17 @@ def _read_bank(k, constructs, span, bodies, in_file,
         return out
 
     names, symbols = table(), table()
-    # The number written after an equation in `D_spacing` is no reflection's
-    # value, so such a name keeps its equation here, as does every name computed
-    # from one, and only an edit left out or a second value leaves it in doubt.
+    # The number written after an equation that changes from one reflection to
+    # the next is no reflection's value, so such a name keeps its equation here,
+    # as does every name computed from one, and only an edit left out or a
+    # second value leaves it in doubt.
     exprs = {n: r.expr for n, r in {**file_laws, **file_reads, **span_laws,
                                     **span_reads}.items() if r.expr}
-    for n in _topas._over_d_spacing(exprs):
+    for n in _topas._over_reflections(exprs):
         names[n] = exprs[n]
+        if symbols.pop(n, None) is not None:    # a macro's argument is one number
+            symbols.unresolved[n] = replace(reads[n], value=None,
+                                            statement=f"= {exprs[n]};")
         own = span_symbols if n in span_reads or n in span_laws else file_symbols
         names.doubts.pop(n, None)
         if n in own.several | own.edited and n in own.doubts:
@@ -989,9 +995,30 @@ def _read_bank(k, constructs, span, bodies, in_file,
     # reflection gives it one, so the reader's symbol table leaves it out; the
     # equation itself is what a law here evaluates.
     for m in re.finditer(r"\b(?:prm|local)\s*[!@]?\s*([A-Za-z_]\w*)\s*=([^;]*);",
-                         whole):
+                         text):
         if names.get(m[1]) is None:
             names[m[1]] = m[2]
+    return names, symbols, reads, span_reads
+
+
+def _read_bank(k, constructs, span, bodies, in_file,
+               unsettled=frozenset(), loops=("", {}, set()), unplaced=None,
+               said=None, edited=None) -> TopasTOFBank:
+    """One dataset, read **phase by phase**: a dataset-level card reaches every
+    phase and a phase-level one only its own, so each phase is read as the
+    dataset's head plus its own block, and the bank is what they agree on —
+    rietx's profile and calibration belong to the bank, so phases that state
+    different ones are refused rather than one picked."""
+    bank = TopasTOFBank(dataset=k, constructs=constructs)
+    blocks = [o for o in _topas._BLOCK.finditer(span)
+              if o["kw"] not in _topas._DATASET_OPENERS]
+    head = span[:blocks[0].start()] if blocks else span
+    chunks = [span[o.start():(blocks[i + 1].start() if i + 1 < len(blocks)
+                             else len(span))]
+              for i, o in enumerate(blocks) if o["kw"] == "str"] or [""]
+    whole = _with_macros(bank, span, bodies)
+    names, symbols, reads, span_reads = _tables(whole, span, in_file, unplaced,
+                                                said, edited)
     for kw in _UNCARRIED_SHAPE + _UNCARRIED_MODEL:
         if re.search(rf"\b{kw}\b", whole):
             bank.refuse(kw, "rietx's time-of-flight bank has no counterpart")
@@ -1021,6 +1048,9 @@ def _read_bank(k, constructs, span, bodies, in_file,
         one = TopasTOFBank(dataset=k, ends=bank.ends, unread=bank.unread,
                            extra_x=bank.extra_x)
         text = _with_macros(one, head + "\n" + chunk, bodies)
+        if len(chunks) > 1:             # a `local` is its phase's own
+            names, symbols, reads, _ = _tables(text, head + "\n" + chunk, in_file,
+                                               unplaced, said, edited)
         _read_calibration(one, text, names, symbols, reads)
         _read_scale(one, text)
         _read_shape(one, text, names, symbols, reads)
@@ -1045,7 +1075,7 @@ def _read_bank(k, constructs, span, bodies, in_file,
     bank.flagged = first.flagged
     bank.held = list(first.held)
     bank.lorentz_d4 = all(one.lorentz_d4 for one in per_phase)
-    _profile_flags(bank, [span_reads, file_reads])
+    _profile_flags(bank, [span_reads, in_file[0]])
 
     if m := re.search(rf"\bTOF_LAM\s*\(\s*({_topas._NUM})", whole):
         bank.tof_lam = float(m[1])

@@ -1021,11 +1021,16 @@ _LAW_SHAPE = ('    peak_type pv pv_lor 0 pv_fwhm = {width};\n'
     ("prm w = 1.5 D_spacing;\nexisting_prm w *= 2;\n", "w"),
     ("local w = 1.5 D_spacing;: 0.00000\nlocal u = 2 w;\n", "u"),
     ("local w = 1.5 D_spacing;\nlocal u = 2 w;: 0\n", "u"),
+    ("local w = 3 D_spacing;: 4.5\n", "w"),
+    # a factor with no space after it
+    ("local w = 3D_spacing;: 4.5\n", "w"),
+    ("local w = 1.5 D_spacing;: 2.25\nlocal u = 2w;: 4.5\n", "u"),
 ])
 def test_a_law_reads_its_equation_and_its_edits(tmp_path, head, width):
-    """A `: 0` after an equation asks TOPAS for its value (Technical Reference
-    version 9, § 2.9), and `existing_prm` edits a parameter (§ 2.11). The law is
-    then read whole, so nothing is said of it."""
+    """The number after an equation is what TOPAS last wrote, and a `: 0` asks
+    for it (Technical Reference version 9, § 2.9), so neither is the law's value;
+    `existing_prm` edits a parameter (§ 2.11). The law is then read whole, so
+    nothing is said of it."""
     diags: list = []
     read_topas_inp(_inp(tmp_path, head + _HEAD + _PHASE + _LAW_SHAPE.format(width=width)),
                    diagnostics=diags)
@@ -1036,6 +1041,93 @@ def test_a_law_reads_its_equation_and_its_edits(tmp_path, head, width):
     assert {k: v.value for k, v in bank.profile.items()} == pytest.approx(
         {k: v.value for k, v in plain.profile.items()}, rel=1e-12)
     assert plain.profile["sig1"].value > 0 and bank.refused == plain.refused
+
+
+_WRITTEN = ["", ": 4.5", ": 0"]
+
+
+@pytest.mark.parametrize("written", _WRITTEN)
+@pytest.mark.parametrize("name", ["H", "K", "L", "M", "Th", "Xo"])
+def test_a_law_in_another_name_of_the_reflections_is_refused(tmp_path, name, written):
+    """TOPAS's own names that change by reflection (Technical Reference version
+    9, § 2.18). rietx's law is in d alone, and the number TOPAS wrote after the
+    equation is no reflection's width, fraction, rate or position."""
+    shape = _LAW_SHAPE.format(width="3 D_spacing")
+    pk = "  pk_xo = 10000 D_spacing;\n"
+    calibrated = _HEAD.replace(_CAL, pk) + "prm t1 10000\n"
+    assert pk in calibrated
+    for construct, head, laws in (
+            ("pv_fwhm / pv_lor", _HEAD, _LAW_SHAPE.format(width="q")),
+            ("pv_fwhm / pv_lor", _HEAD, shape.replace("pv_lor 0", "pv_lor = q;")),
+            ("exp_conv_const", _HEAD, shape + "    exp_conv_const = q;\n"),
+            ("pk_xo", calibrated.replace(pk, "  pk_xo = q;\n"), shape)):
+        _, bank = _bank(tmp_path, head=f"prm q = 0.1 {name};{written}\n" + head,
+                        phase=_PHASE + laws)
+        assert (f"`{name}` changes from one reflection to the next"
+                in dict(bank.refused)[construct])
+
+
+@pytest.mark.parametrize("written", _WRITTEN)
+@pytest.mark.parametrize("edit", [
+    lambda s, w: s.replace("@, 50", f"@, = 30 D_spacing;{w}"),
+    lambda s, w: s.replace("@, 50", f"@, = 30 M;{w}"),
+    lambda s, w: s.replace("@, 0.3", f"@, = q;{w}"),
+    lambda s, w: s.replace("0.3, t1", "0.3, q"),
+    lambda s, w: s.replace("!a1, 4", f"!a1, = 2q;{w}"),
+    lambda s, w: s.replace("1, t1, -", "q, t1, -"),
+])
+def test_a_macro_argument_that_is_a_law_is_refused(tmp_path, edit, written):
+    """A macro's argument is one number here, so one that changes by reflection
+    is refused, whatever number TOPAS wrote after it."""
+    prm = f"prm q = 0.1 D_spacing;{written}\n"
+    _, bank = _bank(tmp_path, head=prm + _HEAD, phase=_PHASE + edit(_SHAPE, written))
+    (why, *_) = [w for c, w in bank.refused if c in ("TOF_PV", "TOF_Exponential")]
+    assert "which changes from one reflection to the next" in why
+    assert "One number in its place is another model" in why
+    assert "The 0 after an equation" not in why or written == ": 0"
+
+
+def test_a_macro_argument_that_is_one_number_keeps_its_equation(tmp_path):
+    _, plain = _bank(tmp_path)
+    _, bank = _bank(tmp_path, head="prm !k 5\n" + _HEAD,
+                    phase=_PHASE + _SHAPE.replace("@, 50", "@, = 10k;: 49"))
+    assert bank.refused == [] and bank.profile["sig1"].value > 0
+    assert bank.profile["sig1"].value == plain.profile["sig1"].value
+
+
+@pytest.mark.parametrize("first, second, refused", [
+    ("w = 3 D_spacing;", "w = 6 D_spacing;", True),
+    ("w = 3 D_spacing;: 4.5", "w = 6 D_spacing;: 9", True),
+    ("w 4.5", "w = 3 D_spacing;: 4.5", True),
+    ("w = 3 D_spacing;: 4.5", "w 4.5", True),
+    ("k 3 local w = k D_spacing;", "k 6 local w = k D_spacing;", True),
+    ("w = 3 D_spacing;: 4.5", "w = 3D_spacing;", False),
+    ("k 3 local w = k D_spacing;", "k 1.5 local w = 2 k D_spacing;", False),
+])
+def test_a_phases_own_local_is_read_for_that_phase(tmp_path, first, second, refused):
+    """A `local` belongs to its phase (§ 2.7). Phases that state the same law
+    under one name read it; phases that differ are refused, and neither is in
+    doubt."""
+    diags: list = []
+    model = read_topas_inp(_inp(tmp_path, _HEAD + "".join(
+        _PHASE + f"    local {one}\n" + _LAW_SHAPE.format(width="w")
+        for one in (first, second))), diagnostics=diags)
+    bank = model.tof_banks[0]
+    assert [c for c, _ in bank.refused] == ["per-phase profile"] * refused
+    assert "TOPAS_VALUE_UNSETTLED" not in [d.code for d in diags]
+    if not refused:
+        _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width="3 D_spacing"))
+        assert bank.profile["sig1"].value == pytest.approx(
+            plain.profile["sig1"].value, rel=1e-12)
+
+
+def test_a_law_stated_by_the_dataset_and_again_by_its_phase_is_said(tmp_path):
+    diags: list = []
+    read_topas_inp(_inp(tmp_path, _HEAD + "  local w = 3 D_spacing;\n" + _PHASE
+                        + "    local w = 6 D_spacing;\n" + _LAW_SHAPE.format(width="w")),
+                   diagnostics=diags)
+    (one,) = [d for d in diags if d.code == "TOPAS_VALUE_UNSETTLED"]
+    assert "read with `= 3 D_spacing;`, a law no one number stands for" in one.message
 
 
 @pytest.mark.parametrize("prm, shape", [
