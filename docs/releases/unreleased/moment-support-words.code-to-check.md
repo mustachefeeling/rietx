@@ -8,6 +8,7 @@
   and the ranking are unchanged. Code that reads `MomentRow.supported` as
   "this moment is established" should read `support == "supported"`.
 - **`solve_magnetic` abstains when its best class gains little over the nuclear model.** A best
-  class whose ΔBIC over the nuclear model is 6 or less now gives `"abstained"`, where a lone one
-  gave `"solved"`. The 6 is fixed and does not follow `tie_width`. The reason prints the ΔBIC.
-  `MagneticSolution.best` is `None`; `trials[0]` is that class, with the same numbers as before.
+  class whose ΔBIC over the nuclear model is above 0 and at most 6 now gives
+  `"abstained"`, where a lone one gave `"solved"`. The 6 is fixed and does not follow
+  `tie_width`. The reason prints the ΔBIC. `MagneticSolution.best` is `None`; `trials[0]`
+  is that class, with the same numbers as before.

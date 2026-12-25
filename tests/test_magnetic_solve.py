@@ -3098,8 +3098,50 @@ def test_a_weak_best_class_is_closed_as_a_winner_is():
     assert {m.support for m in leader.moments} == {"undecided"}
     assert any("the best class: its Rwp, GoF, R_mag and moments are from a "
                "closing stage" in c for c in solution.caveats)
-    assert not any("the winner" in c for c in solution.caveats)
-    assert solution.subgroup_note
+    text = str(solution).split("verdict")[1]
+    assert "subgroup descent: " in text and "the winner" not in text
+
+
+def test_the_audit_of_a_weak_best_class_does_not_call_it_a_winner():
+    """At k = 0, where the descent audit runs."""
+    truth = candidate_named("P n m a", MN_SITE, (0, 0, 0), A_TYPE_BNS)
+    instrument = neutron()
+    data = simulate(stated(perovskite, truth, (0.038, 0.0, 0.0)), instrument)
+    solution = rx.solve_magnetic(nuclear_fit(perovskite(), data, instrument), data,
+                                 sites=["Mn1"], ion="Mn3+", k=(0, 0, 0),
+                                 tie_width=0.1)
+    assert solution.verdict == "abstained" and len(solution.tied) == 1
+    assert "of the best class" in solution.subgroup_note
+
+
+def test_a_closing_stage_that_stops_short_leaves_the_ranked_word(monkeypatch):
+    """The ΔBIC was taken before the closing stage, so it still judges the
+    moment, and the class still leads the ones it beat."""
+    real = _magnetic_module._close
+    monkeypatch.setattr(_magnetic_module, "_close",
+                        lambda *a: replace(real(*a), fit_status="max_iter"))
+    solution = _one_amplitude_solve(0.3)
+    best = solution.best
+    assert best is not None and best.fit_status == "max_iter"
+    assert best.stopped_short is None
+    assert {(m.support, m.delta_bic) for m in best.moments} == {
+        ("supported", best.delta_bic)}
+    text = str(solution)
+    assert f"class {best.class_index}: undecided" not in text
+    assert "listed and not ranked" not in text
+    assert any("its closing stage stopped at 'max_iter'" in c for c in solution.caveats)
+    # a trial that itself stopped short is still judged by nothing
+    short = replace(_trial(0, delta_bic=90.0, r_mag=0.1, free=1), fit_status="max_iter")
+    assert short.stopped_short and short.moments[0].delta_bic is None
+
+
+def test_an_undecided_class_tied_with_a_supported_one_says_so():
+    ordered, tied, verdict, why = _rank(
+        [_trial(0, delta_bic=8.0, r_mag=0.1, free=1),
+         _trial(1, delta_bic=5.0, r_mag=0.1, free=1)], SOLVE_TIE_DELTA_BIC)
+    text = str(_solution(ordered, tied, verdict, why))
+    assert "tied with class 0, whose dBIC of 8.0 is above that" in text
+    assert "neither establishes" not in text
 
 
 #: z up to which the one-amplitude identity is claimed; past it the gain is no

@@ -12873,7 +12873,8 @@ ROWS: tuple[Row, ...] = (
                   "at equal Biso stay under 3.3, B(Mn2) 0.45 against 0.40 gives 1.5 to 5.8, "
                   "0.50 and above fire none; "
                   "also the bar a class's ΔBIC must "
-                  "pass before MomentRow.support reads 'supported' (WP-1418): the winners at "
+                  "pass before MomentRow.support reads 'supported', and before a lone best "
+                  "class is 'solved' and not 'abstained' (WP-1418): the winners at "
                   "Cr2WO6 4 K and LaMnO3 50 K stay supported at 167 and 424, and on a synthetic "
                   "pattern with no moment a modulus 4.5 esds from zero has ΔBIC -2.8 "
                   "(tests/test_magnetic_solve.py, one noise draw); that use is newer than this row's date"),

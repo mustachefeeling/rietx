@@ -655,6 +655,9 @@ class MagneticTrial:
     #: parent's exactly, which is what tells one line position from another
     #: between classes in different cells (:mod:`rietx.strategy.left_out`)
     _stated: Structure | None = field(default=None, repr=False, compare=False)
+    #: the ``status`` of the fit the ΔBIC was taken from, where a closing stage
+    #: has since replaced :attr:`fit_status` (:func:`_close`)
+    _ranked_status: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         # the one writer of a row's ΔBIC, so a row never carries another
@@ -685,14 +688,18 @@ class MagneticTrial:
 
     @property
     def stopped_short(self) -> str | None:
-        """What stopped short of a minimum, in words, or ``None``.
+        """What stopped short of a minimum before the ranking, in words, or
+        ``None``.
 
-        Either this trial's own fit or the nuclear reference its ΔBIC is
+        Either this trial's own ranked fit or the nuclear reference its ΔBIC is
         measured against (:attr:`reference_status`): both are the budget's
-        answer and not the data's.
+        answer and not the data's.  A closing stage that stops short is not
+        one, since the ΔBIC was taken before it: :attr:`fit_status` and a
+        caveat say so.
         """
-        if self.fit_status not in (None, "converged"):
-            return f"the fit stopped at {self.fit_status!r}"
+        ranked = self._ranked_status or self.fit_status
+        if ranked not in (None, "converged"):
+            return f"the fit stopped at {ranked!r}"
         if self.reference_status not in (None, "converged"):
             return (f"its nuclear reference stopped at "
                     f"{self.reference_status!r}")
@@ -1561,7 +1568,7 @@ def _maximal_subgroups(winner_candidate: MagneticCandidate, classes):
 def _descend(parent, winner_trial: "MagneticTrial",
             winner_candidate: MagneticCandidate, classes, magnetic, g_map,
             plan, instrument, data, limits, tie_width: float, zero: bool,
-            *, reference_counts: Mapping[int, float]
+            *, reference_counts: Mapping[int, float], named: str = "the winner"
             ) -> tuple[tuple["SubgroupAudit", ...], str, tuple[Diagnostic, ...]]:
     """Issue #390's descent audit: one step down the winner's own group-subgroup
     lattice, refit from its solution, reported against it by ΔBIC.
@@ -1573,18 +1580,19 @@ def _descend(parent, winner_trial: "MagneticTrial",
     A subgroup it prefers is a class the solve leaves in play, so its refit's
     stops are read for ``MOMENT_MINIMA_TIED`` too, here because the refit is
     kept nowhere else.  ``reference_counts`` maps a class to the N/f² its
-    nuclear reference charges.
+    nuclear reference charges.  ``named`` is what the text calls the class: an
+    abstention audits its best class and has no winner.
     """
     from ..report.layer2 import delta_bic
 
     if not zero:
         return (), ("descent audit not attempted: only a k = 0 statement is "
-                    "warm-started from the winner today"), ()
+                    f"warm-started from {named} today"), ()
     maximal = _maximal_subgroups(winner_candidate, classes)
     if not maximal:
         return (), (f"no subgroup supported at ΔBIC < {tie_width:.1f} (none "
                     f"of the classes already enumerated at this k is a "
-                    f"genuine operator-list subgroup of the winner)"), ()
+                    f"genuine operator-list subgroup of {named})"), ()
     owners = [label for _j, label, _i in magnetic]
     chi2_winner = _chi2_absolute(winner_trial._result.statistics)
     n_points = int(winner_trial._result.statistics.n_points)
@@ -1649,15 +1657,15 @@ def _descend(parent, winner_trial: "MagneticTrial",
         diagnostics = (Diagnostic(
             level="warning", code="MAGNETIC_SUBGROUP_PREFERRED",
             message=(f"The descent audit found {candidate.label} "
-                     f"({candidate.bns_number}), a subgroup of the winner "
+                     f"({candidate.bns_number}), a subgroup of {named} "
                      f"{winner_trial.label} ({winner_trial.bns_number}), "
                      f"that beats it by {margin:.1f} BIC (tie width "
-                     f"{tie_width:.1f}) once refit from the winner's own "
+                     f"{tie_width:.1f}) once refit from {named}'s own "
                      f"converged solution."),
             suggestion="Choose between the two groups by hand.",
             value=margin),)
         note = (f"MAGNETIC_SUBGROUP_PREFERRED: {candidate.label} "
-                f"({candidate.bns_number}) beats the winner by {margin:.1f} BIC")
+                f"({candidate.bns_number}) beats {named} by {margin:.1f} BIC")
         tie = _minima_tie(class_stops, tie_width)
         if tie is not None:
             diagnostics += (tie,)
@@ -1666,7 +1674,7 @@ def _descend(parent, winner_trial: "MagneticTrial",
                        if a.delta_bic_over_winner is not None]
     best = max(refined_margins) if refined_margins else None
     note = (f"no subgroup supported at ΔBIC < {tie_width:.1f}" if best is None
-            else f"no subgroup beats the winner beyond the tie width of "
+            else f"no subgroup beats {named} beyond the tie width of "
                  f"{tie_width:.1f} (best {best:.1f})")
     if short:
         note += (f"; not settled for {', '.join(short)}, whose refit stopped "
@@ -1918,8 +1926,8 @@ def _close(trial: MagneticTrial, data, limits, mask) -> MagneticTrial:
                    r_magnetic=r_magnetic(result, mask), moments=moments,
                    held=tuple(result.stages[-1].held) if result.stages else (),
                    anti_translation_drift=drift,
-                   fit_status=result.status, _structure=ref.fitted_structure,
-                   _result=result)
+                   fit_status=result.status, _ranked_status=trial.fit_status,
+                   _structure=ref.fitted_structure, _result=result)
 
 
 def _moment_owner(label: str, owners: Sequence[str]) -> str | None:
@@ -2666,6 +2674,9 @@ def _undecided_because(trial, leader, tie_width: float) -> str:
     if leader is not None and leader.delta_bic - trial.delta_bic > tie_width:
         return (f"{gain}. Class {leader.class_index} describes the pattern "
                 f"better, by {leader.delta_bic - trial.delta_bic:.1f} in dBIC")
+    if leader is not None and leader.delta_bic > SOLVE_TIE_DELTA_BIC:
+        return (f"{gain}. It is tied with class {leader.class_index}, whose "
+                f"dBIC of {leader.delta_bic:.1f} is above that")
     return (f"{gain}. This pattern neither establishes the moment nor "
             f"excludes it")
 
@@ -3813,6 +3824,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     # one class ahead of the rest is audited and closed whichever word its gain
     # over the nuclear model earns, so the word moves none of its numbers
     ahead = len(tied) == 1 and bool(ordered)
+    named = "the winner" if verdict == "solved" else "the best class"
     if ahead:
         winner_trial = ordered[0]
         winner_classes = next(
@@ -3827,7 +3839,7 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
                 magnetic, g_map, plan, instrument, data, limits, tie_width,
                 zero, reference_counts={
                     i: ref_i[6] for (k_i, i), ref_i in reference_of.items()
-                    if k_i == kk})
+                    if k_i == kk}, named=named)
     # what the channels left out could have said, read before the winner's
     # closing stage so that every class is compared as it was ranked (#2542)
     eligible = _eligible_trials(ordered)
@@ -3844,7 +3856,6 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
             ordered = tuple(replace(t, from_leader=apart.get(t.class_index))
                             for t in ordered)
     if package_plan and ahead:
-        named = "the winner" if verdict == "solved" else "the best class"
         try:
             closed = _close(ordered[0], data, limits, mask)
         except Exception as exc:      # noqa: BLE001 - reported, never swallowed
@@ -3923,8 +3934,8 @@ _CRITERION = (
     "included), charged at the "
     "reference's N/f² observations; a moment past WP-1327's null test "
     "is a precondition, and classes inside the tie width, or a best class "
-    f"whose ΔBIC is not above {SOLVE_TIE_DELTA_BIC:g}, are an abstention, "
-    "never a winner, listed fewest moment parameters first. The "
+    f"whose ΔBIC is above 0 and not above {SOLVE_TIE_DELTA_BIC:g}, are an "
+    "abstention, never a winner, listed fewest moment parameters first. The "
     "magnetic-only R, over the channels the nuclear model puts nothing on, is "
     "reported and ranks nothing. Never Rwp alone")
 

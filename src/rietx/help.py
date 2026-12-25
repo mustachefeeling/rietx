@@ -4433,8 +4433,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "MAGNETIC_SUBGROUP_PREFERRED": HelpEntry(
         title="A subgroup fits better than the winner",
         description=(
-            "After the ranking chose a winner, a maximal magnetic subgroup of it was "
-            "refitted from the winner's solution. It fitted better by more than the tie "
+            "After the ranking put one class ahead of the rest (the winner, or the best "
+            "class of an abstention), a maximal magnetic subgroup of it was "
+            "refitted from its solution. It fitted better by more than the tie "
             "width, in ΔBIC counting N/f² observations (N fitted points, f the winner's "
             "Bérar-Lelann factor). The ranking had not treated the subgroup as a "
             "competitor, so the "

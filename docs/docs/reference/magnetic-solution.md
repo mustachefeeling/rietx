@@ -11,7 +11,7 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticSolution.verdict` | `"solved"`, `"abstained"` or `"nothing to solve"` | the third says no class passed both conditions, and `reason` says whether a moment was left undecided |
 | `MagneticSolution.reason` | why, in a sentence | never empty |
 | `MagneticSolution.criterion` | the ranking rule, stated | the same string every run |
-| `MagneticSolution.best` | the winning `MagneticTrial`, or `None` | `None` for every verdict but `"solved"`, on purpose: read `trials[0]` for the leading class of an abstention |
+| `MagneticSolution.best` | the winning `MagneticTrial`, or `None` | `None` for every verdict but `"solved"`, on purpose: where `tied` names one class, `trials[0]` is it; in a tie, read every class in `tied` |
 | `MagneticSolution.margin` | the winner's ΔBIC over the best other eligible class | `None` with no winner or no second eligible class; above the tie width otherwise |
 | `MagneticSolution.phase`, `MagneticSolution.space_group` | the phase solved | |
 | `MagneticSolution.sites` | the sites given a moment | |
@@ -25,7 +25,7 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticSolution.n_on_forbidden_lattice_points` | those at a systematic absence | the k = 0 signature |
 | `MagneticSolution.n_unexplained` | those at neither | the only ones a k is needed for |
 | `MagneticSolution.trials` | one `MagneticTrial` per class: the eligible ones best first, then the rest | refusals and unsupported models included |
-| `MagneticSolution.tied` | the class indices inside the tie width | one entry when the verdict is `"solved"`, and when it is `"abstained"` because the best class's ΔBIC is not above 6 |
+| `MagneticSolution.tied` | the class indices inside the tie width | one entry when the verdict is `"solved"`, and when it is `"abstained"` because the best class's ΔBIC is above 0 and not above 6 |
 | `MagneticSolution.tie_width` | the ΔBIC below which two classes are tied | |
 | `MagneticSolution.d_min` | the d limit the classes are a statement about | |
 | `MagneticSolution.nuclear_rwp`, `MagneticSolution.nuclear_gof` | the reference fit's agreement | |
@@ -33,8 +33,8 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticSolution.n_magnetic_channels` | channels in that region | zero makes `r_magnetic` `None` |
 | `MagneticSolution.caveats` | what the run wants you to know, as sentences | includes the N/f² count ΔBIC charged, with N and f |
 | `MagneticSolution.diagnostics` | structured diagnostics | [`K_VECTOR_UNSEPARATED`](diagnostics-structures.md#k_vector_unseparated), [`MAGNETIC_SUBGROUP_PREFERRED`](diagnostics-structures.md#magnetic_subgroup_preferred) and the assumed ion and g among them |
-| `MagneticSolution.subgroup_audit` | the winner's maximal magnetic subgroups at its k, each refitted from the winner's solution, one `SubgroupAudit` each | empty when k ≠ 0, or when no class already enumerated is a subgroup |
-| `MagneticSolution.subgroup_note` | which subgroup beat the winner and by how much, that none did, or why the audit was not run | set on every solved verdict |
+| `MagneticSolution.subgroup_audit` | the maximal magnetic subgroups, at its k, of the one class in `tied`, each refitted from that class's solution, one `SubgroupAudit` each | empty when k ≠ 0, or when no class already enumerated is a subgroup |
+| `MagneticSolution.subgroup_note` | which subgroup beat that class and by how much, that none did, or why the audit was not run | set whenever `tied` names one class |
 | `MagneticSolution.write_magcifs` | writes one magCIF per refined class and returns the paths | nothing is written unless you call it or pass `cif_dir=` |
 
 | Field | Is |
