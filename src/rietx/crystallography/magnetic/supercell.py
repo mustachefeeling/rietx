@@ -1023,12 +1023,18 @@ def _same_site(a, b, tol: float = CHILD_SITE_TOL) -> bool:
     return bool(np.all(np.minimum(d, 1.0 - d) <= tol))
 
 
-def _partition_into_child_orbits(symbol, entries):
+def _partition_into_child_orbits(symbol, entries, labels):
     """One representative per child orbit, with the entries it covers.
 
-    Every position of the child cell must land in exactly one orbit: a position
-    covered twice is a site counted twice in |F_N|², and one covered not at all
-    is an atom missing from it.  Both are checked, because both are silent.
+    Every entry must land in exactly one orbit: an entry covered twice is an
+    atom counted twice in |F_N|², and one covered not at all is an atom missing
+    from it.  Both are checked, because both are silent.
+
+    **Each parent atom's entries are partitioned on their own.**  Two parent
+    atoms may share a site (a solid solution, an antisite), and each keeps its
+    own child atoms at the shared positions, with its own occupancy (#1832).
+    Pooling them made one orbit of two atoms.  ``labels`` are the parent
+    atoms' labels, for the messages.
 
     ``symbol`` is a Hermann-Mauguin symbol or a group object — for an unnamed
     child (:class:`ChildGroup`) the partition has to run over the *operation
@@ -1042,12 +1048,12 @@ def _partition_into_child_orbits(symbol, entries):
     sg = as_group(symbol)
     assigned = [False] * len(entries)
     groups: list[tuple[int, list[int]]] = []
-    for i, (_j, _c, position) in enumerate(entries):
+    for i, (j, _c, position) in enumerate(entries):
         if assigned[i]:
             continue
         orbit = expand_positions(sg, position)
-        members = [n for n, (_pj, _pc, q) in enumerate(entries)
-                   if any(_same_site(q, p) for p in orbit)]
+        members = [n for n, (pj, _pc, q) in enumerate(entries)
+                   if pj == j and any(_same_site(q, p) for p in orbit)]
         for n in members:
             if assigned[n]:
                 raise ValueError(
@@ -1057,16 +1063,25 @@ def _partition_into_child_orbits(symbol, entries):
                     f"that site twice in |F_N|^2. This is a bug in the orbit "
                     f"partition, not a tolerance to widen")
             assigned[n] = True
-        if len({entries[n][0] for n in members}) != 1:
-            raise ValueError(
-                f"magnetic_supercell(): one orbit of {sg.xhm()!r} in the child "
-                f"cell joins atoms from more than one parent site "
-                f"({sorted({entries[n][0] for n in members})}); the parent "
-                f"structure's own symmetry is not a subgroup of the child's, "
-                f"which means the cell transform is wrong")
         if len(members) != len(orbit):
+            for image in orbit:
+                if any(_same_site(entries[n][2], image) for n in members):
+                    continue
+                others = sorted({labels[pj] for pj, _pc, q in entries
+                                 if pj != j and _same_site(q, image)})
+                if others:
+                    raise ValueError(
+                        f"magnetic_supercell(): the child's nuclear group "
+                        f"{sg.xhm()!r} sends {labels[j]} from "
+                        f"{np.array2string(position, precision=5)} to "
+                        f"{np.array2string(np.asarray(image), precision=5)}, "
+                        f"where the parent has {', '.join(others)} and no "
+                        f"{labels[j]}. That group is not a symmetry of the "
+                        f"parent structure: check the group, and that its "
+                        f"operations are written in the cell the transform "
+                        f"gives")
             raise ValueError(
-                f"magnetic_supercell(): the orbit of "
+                f"magnetic_supercell(): the orbit of {labels[j]} at "
                 f"{np.array2string(position, precision=5)} under {sg.xhm()!r} has "
                 f"{len(orbit)} members but only {len(members)} of them are in "
                 f"the child position list; the child cell does not hold a whole "
@@ -1082,6 +1097,39 @@ def _partition_into_child_orbits(symbol, entries):
 # ---------------------------------------------------------------------------
 # the moments
 # ---------------------------------------------------------------------------
+def _refuse_two_moments_on_one_site(parent: Phase, parent_group, carrying) -> None:
+    """Refuse a parent site where two atoms both carry a moment, naming both.
+
+    ``carrying`` is the parent atoms (by index) the child gives a moment.  Two
+    atoms share a site when an image of one falls on the other in the parent
+    cell, to ``CHILD_SITE_TOL`` of a parent axis; a fraction of a long child
+    axis would join a split site.
+
+    **A stop-gap** (#1832).  The child itself would be exact, but a fit of it
+    is not safe yet: the anti-translation copies' Biso are untied (#1081), and
+    with them tied each atom's Biso is still free on the one position, where a
+    minority moment ran to tens of μ_B.  Two pieces retire it: #1081's ties,
+    and a Biso step in the solve for two atoms on one site.
+    """
+    xyz = {j: np.array([parent.atoms[j].x.value, parent.atoms[j].y.value,
+                        parent.atoms[j].z.value], dtype=np.float64)
+           for j in carrying}
+    for n, j in enumerate(carrying):
+        images = expand_positions(parent_group, xyz[j])
+        shared = [parent.atoms[other].label for other in carrying[n + 1:]
+                  if any(_same_site(xyz[other], image) for image in images)]
+        if shared:
+            names = f"{', '.join([parent.atoms[j].label, *shared[:-1]])} and {shared[-1]}"
+            raise ValueError(
+                f"magnetic_supercell(): the parent site "
+                f"{np.array2string(xyz[j], precision=5)} holds {names}, and "
+                f"magnetic_species gives each of them a moment. A site where "
+                f"one atom carries a moment is carried into the child cell; "
+                f"one where two do is not yet. Name one of them in "
+                f"magnetic_species, by its atom label, and the model has no "
+                f"moment on the other; or state the child phase by hand.")
+
+
 def _seed_moments(group: MagneticGroup, positions, ions, magnitude: float,
                   cell):
     """A moment on every site the group allows one on, consistent by construction.
@@ -1364,6 +1412,11 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
     child's derived, a strain freed only where the data show one); ``False``
     never does, and refuses the children that need it, as before.
 
+    **A site two parent atoms share** (a solid solution, an antisite) gives each
+    atom its own child atoms at the shared positions, with its own occupancy.
+    At most one of them may carry a moment for now: with a moment on both, the
+    call raises ``ValueError`` naming the site and its atoms.
+
     Every number in the returned phase is derived; nothing is copied from a
     published structure.  The parent's cell, coordinates, occupancies and
     displacement parameters come through unchanged, and the cell parameters are
@@ -1613,13 +1666,18 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
         ),)
 
     entries = _child_positions(parent, basis, origin, cosets)
-    partition = _partition_into_child_orbits(child_group.group, entries)
+    partition = _partition_into_child_orbits(
+        child_group.group, entries, [atom.label for atom in parent.atoms])
 
     wanted = _species_map(parent, magnetic_species, ion)
     g_lookup = g if isinstance(g, dict) else None
     positions = [entries[rep][2] for rep, _members in partition]
     ions = [wanted.get(parent.atoms[entries[rep][0]].label) for rep, _ in partition]
     seeds = _seed_moments(group, positions, ions, magnitude, child_cell)
+    _refuse_two_moments_on_one_site(
+        parent, parent_group,
+        sorted({entries[partition[n][0]][0] for n, seed in seeds.items()
+                if float(np.abs(seed).max()) > 0}))
     _refuse_a_nuclear_orbit_the_magnetic_group_cannot_cover(
         child_group.group, group, positions, ions, nuclear_group)
 

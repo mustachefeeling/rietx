@@ -267,6 +267,8 @@ Two moment rows for one site label are refused too, since that is a supercell st
 
 Both refusals name what is needed.
 `rietx.crystallography.magnetic.supercell.magnetic_supercell` builds a supercell phase from its parent instead.
+Where two atoms of the parent share a site, as in a solid solution or an antisite, each keeps its own atoms in the supercell, with its own occupancy.
+Only one of them can carry a moment: a moment on both raises `ValueError`, naming the site and the atoms.
 
 Also refused: moments with no magnetic operator loop, a moment row whose label is not an `_atom_site_label`, and a moment row that states no form.
 
