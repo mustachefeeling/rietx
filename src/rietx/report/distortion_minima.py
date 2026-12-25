@@ -38,6 +38,7 @@ import gemmi
 import numpy as np
 
 from ..crystallography.representation import distortion as _dist
+from ..schemas.common import Diagnostic
 from ..schemas.plan import PlanSpec
 from .distortion import _AMP, _amplitudes, _restart, _test_one, distortion_blocks
 from .schemas import (
@@ -471,6 +472,63 @@ def polyhedra(shells, phase) -> list[DistortionPolyhedron]:
             ligands=sorted({element_symbol(phase.atoms[i].species) for i in own}),
             n=shell.n, shape=shell.shape, d_min=float(dist.min()), d_mean=float(dist.mean()),
             d_max=float(dist.max()), angle_variance=variance))
+    return out
+
+
+# --------------------------------------------------------------------------
+# the note on a fit that is one start
+# --------------------------------------------------------------------------
+def seeded_amplitudes(structure) -> dict[int, dict[str, float]]:
+    """Phase index → its non-zero symmetry-breaking amplitudes, where they are the generic seed.
+
+    The seed :func:`~rietx.crystallography.representation.distortion.displacive_statement`
+    gives a child stated with none is a fixed direction over them (the driving
+    irrep's, for a candidate), so its ratios name it, to 1e-9: amplitudes a fit
+    has moved, or read off a distorted child, never have them.  One amplitude
+    has no ratio, and is the seed where its size is ``DISTORTION_SEED`` too.
+    """
+    out = {}
+    for ip, phase in enumerate(structure.phases):
+        record = getattr(phase, "distortion_modes", None)
+        if record is None:
+            continue
+        found = {_AMP.format(ip, i): float(m.amplitude.value)
+                 for i, m in enumerate(record.modes)
+                 if not m.parent_invariant and m.amplitude.value != 0.0}
+        if not found:
+            continue
+        values = np.array(list(found.values()))
+        size = float(np.linalg.norm(values))
+        if len(values) == 1 and abs(size - _dist.DISTORTION_SEED) > 1e-9 * size:
+            continue
+        if any(np.abs(values / size - d).max() <= 1e-9 for d in _dist._generic_seed(len(values))):
+            out[ip] = found
+    return out
+
+
+def one_start_diagnostics(seeded, structure) -> list[Diagnostic]:
+    """``DISTORTION_ONE_START``: a fit that began at the seed and moved off it is one start of many.
+
+    ``seeded`` is :func:`seeded_amplitudes` read before the fit, ``structure``
+    the fitted one.  Nothing where the fit left them all where they were.
+    """
+    out = []
+    for ip, start in seeded.items():
+        modes = structure.phases[ip].distortion_modes.modes
+        if all(modes[int(p.split(".")[-2])].amplitude.value == v for p, v in start.items()):
+            continue
+        out.append(Diagnostic(
+            level="info", code="DISTORTION_ONE_START",
+            message=(f"phase {ip}'s {len(start)} symmetry-breaking mode amplitude"
+                     f"{'' if len(start) == 1 else 's'} began at the statement's generic seed, "
+                     "whose signs are a fixed choice, and this fit is one start from it. Chi2 "
+                     "can have several minima in the amplitudes, and a single start could have "
+                     "reported any of them: on 640 synthetic X-ray patterns of children of two "
+                     "perovskites one start missed the lowest in 144. Untested beyond them."),
+            where=list(start), value=float(len(start)),
+            suggestion=("ref.distortion_minima(data) fits this phase from several starts and "
+                        "lists every place they end; it changes nothing here. After a single "
+                        "run_stage, pass it plan=.")))
     return out
 
 

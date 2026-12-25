@@ -175,6 +175,7 @@ from .params.vector import (
     retired_spelling,
 )
 from .report.distortion import distortion_totals as _distortion_totals
+from .report.distortion_minima import one_start_diagnostics, seeded_amplitudes
 from .report.magnetic import (
     _magnetic_fraction,
     cosited_moments,
@@ -9231,6 +9232,8 @@ class Refinement:
             # Copied, never aliased: ``_build_result`` is only a reader today, but a
             # snapshot handed out by reference is a mutation waiting to happen.
             declared_wavelengths = list(self._declared_wavelengths)
+            # one start is worth saying on the caller's fit, never on a trial's
+            seeded = seeded_amplitudes(self.structure) if self._auto_intervals else {}
 
             diagnostics: list[Diagnostic] = (
                 self._drain_twin_findings()
@@ -9305,6 +9308,7 @@ class Refinement:
             diagnostics.extend(_answer_diagnostics(
                 model, table, self.structure, stage_results, origins=origins,
                 since=stale_since))
+            diagnostics.extend(one_start_diagnostics(seeded, self.structure))
 
             self.result_ = _build_result(
                 model, table, outcome.theta, mode=mode, status=outcome.status,
@@ -9969,6 +9973,7 @@ class Refinement:
                 _refuse_rows_on_held_values(self.structure, table,
                                             phase_modes(self.structure, mode), [stage])
             stale_since = _anti_bump_start_phases(self.structure, mode)
+            seeded = seeded_amplitudes(self.structure) if self._auto_intervals else {}
             # the constructed (or last-edited) λ, not the value the previous stage
             # left behind: a second λ-freeing stage reports cumulatively, matching
             # the joint path, rather than a delta from its own predecessor (WP-1134).
@@ -10068,6 +10073,7 @@ class Refinement:
                 model, table, self.structure, [stage_result],
                 origins=[(stage.name, o) for o in hold.origins],
                 since=stale_since))
+            diagnostics.extend(one_start_diagnostics(seeded, self.structure))
 
             # before the node is recorded, which is where `_run_plan` writes it
             # too; the two call sites must not disagree about when a stage's
