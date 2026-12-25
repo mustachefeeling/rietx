@@ -2481,10 +2481,11 @@ def _declarations(text: str, unplaced: dict[str, str] | None = None,
             several | left_out.keys() | (file_symbols.several & beyond.keys()),
             {n: r.value for n, r in beyond.items()})
         laws = _over_reflections({n: r.expr for n, r in
-                                  {**beyond, **out, **pending}.items() if r.expr})
+                                  {**beyond, **out, **pending}.items() if r.expr},
+                                 frozenset(("D_spacing",)))
         # An edited parameter whose equation does not evaluate goes back to
         # what was declared: refusing the file is not this function's choice.
-        # One over a reflection has no value to give, and its edit stands.
+        # One over `D_spacing` has no value to give, and its edit stands.
         failed = {name: f"`{statement}` holds an equation this reader does not "
                         f"evaluate"
                   for name, _, _, statement, _ in edits
@@ -2564,12 +2565,13 @@ _PER_REFLECTION = frozenset(("D_spacing", "H", "K", "L", "M", "Th", "Xo"))
 _REFLECTION_CALLS = frozenset(("Multiplicities_Sum",))
 
 
-def _over_reflections(exprs: dict[str, str]) -> set[str]:
-    """The names of ``exprs`` whose equations reach one of
-    :data:`_PER_REFLECTION` or :data:`_REFLECTION_CALLS`, themselves or through
-    each other: a function of the reflection, with no one value."""
+def _over_reflections(exprs: dict[str, str],
+                      moving: frozenset[str] = _PER_REFLECTION | _REFLECTION_CALLS
+                      ) -> set[str]:
+    """The names of ``exprs`` whose equations reach one of ``moving``,
+    themselves or through each other: a function of the reflection, with no one
+    value."""
     over: set[str] = set()
-    moving = _PER_REFLECTION | _REFLECTION_CALLS
     while grown := {n for n, e in exprs.items()
                     if n not in over and _named(e) & (over | moving)}:
         over |= grown

@@ -400,9 +400,9 @@ unit, and each other task is ticked or declined with its reason.
   - *What was left.* PR #2618 read every case in issue #2587 as its equation. Not reached were a
     name with no space before it (`3D_spacing`), a macro's argument, the names `Xo`, `Th`, `H`,
     `K`, `L` and `M`, a name from `str_hkl_angle` or `spherical_harmonics_hkl`, the macro
-    `Multiplicities_Sum`, a macro that stands for `D_spacing`, and a law named by its own keyword
+    `Multiplicities_Sum`, a macro of that one name `D_spacing`, and a law named by its own keyword
     (`pv_fwhm q = 3 D_spacing;`). The range refusal is the last task PR #2237's review left.
-  - *Phases.* Each phase now reads its own `local` before the dataset's, and shares every `prm` and `existing_prm` of
+  - *Phases.* Each phase now reads its own `local`, and shares every `prm` and `existing_prm` of
     the dataset. Two phases with different laws under one name are refused as `per-phase profile`.
     The first law was read for both, with no word.
   - *Which names.* Technical Reference version 9, § 2.18: Table 2-3 lists the keywords that may
@@ -419,8 +419,9 @@ unit, and each other task is ticked or declined with its reason.
   - *Left as it was.* An `extra_X_left` or `extra_X_right` that does not read counts as TOPAS's
     0.5. A macro with arguments is not opened, even where it states the end as a plain number. A
     dataset whose own `local q = If(…);` does not evaluate still takes another dataset's `q`, with
-    `TOPAS_VALUE_UNSETTLED`: refusing it is the question of draft PR #2631. A `prm` that a macro
-    declares in one dataset is not known to another.
+    `TOPAS_VALUE_UNSETTLED`: refusing it is the question of draft PR #2631. A name a dataset states
+    and its phase states again is read from the dataset, with the same warning. A `prm` that a
+    macro declares in one dataset is not known to another.
   - *Next:* the region floor Mike ruled, in its own PR.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the

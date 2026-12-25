@@ -616,6 +616,7 @@ def test_a_loop_counts_the_datasets_a_data_file_macro_opens(tmp_path, loop, reac
     # one number printed for two datasets is not known to be each one's
     ("", "for xdds { local Lo 5000; start_X = Lo;: 1000 }\n", ("?", "?")),
     ("macro R { start_X = If(1, 5000, 2);: 1000 }\n", "for xdds { R }\n", ("?", "?")),
+    ("", "for xdds { if 0 { start_X 9000 } }\n", ("?", "?")),
     # a dataset opened where this reader does not count it
     ('macro Mon { xdd "mon.xye" }\nMon\n',
      "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
@@ -1133,6 +1134,27 @@ def test_a_law_reached_through_a_macro_or_a_keywords_name_reads(tmp_path, macros
     assert bank.profile["sig1"].value == pytest.approx(plain.profile["sig1"].value, rel=1e-12)
 
 
+@pytest.mark.parametrize("macros, width", [
+    ("macro Q { 3 D_spacing }\n", "Q^2"),
+    ("macro Q { D_spacing }\nmacro Q { D_spacing }\n", "3 Q"),
+    ("#ifdef HR\nmacro Q { D_spacing }\n#else\nmacro Q { Xo }\n#endif\n", "3 Q"),
+])
+def test_no_law_is_read_through_a_macro_that_may_expand_otherwise(tmp_path, macros, width):
+    """TOPAS puts the text in place, so `Q^2` is `3 D_spacing^2` and not 9 d²."""
+    for law in (width, "w"):
+        _, bank = _bank(tmp_path, head=f"{macros}prm w = {width};: 4.5\n" + _HEAD,
+                        phase=_PHASE + _LAW_SHAPE.format(width=law))
+        assert "does not read" in dict(bank.refused)["pv_fwhm / pv_lor"]
+
+
+def test_the_rewrite_offered_keeps_the_fractions_flag(tmp_path):
+    for lor, kept in (("@, 0.3", "pv_lor @ 0.3`"), ("eta, 0.3", "pv_lor eta 0.3`"),
+                      ("!eta, 0.3", "pv_lor 0.3`"), (", 0.3", "pv_lor 0.3`")):
+        _, bank = _bank(tmp_path, phase=_PHASE + _SHAPE.replace(
+            "@, 50", ", = 30 D_spacing;: 45").replace("@, 0.3", lor))
+        assert kept in dict(bank.refused)["TOF_PV"]
+
+
 def test_a_macro_argument_that_is_one_number_keeps_its_equation(tmp_path):
     _, plain = _bank(tmp_path)
     _, bank = _bank(tmp_path, head="prm !k 5\n" + _HEAD,
@@ -1208,26 +1230,26 @@ def test_a_phases_edit_of_its_own_local_reaches_no_other_phase(tmp_path):
     assert bank.profile["sig1"].value == plain.profile["sig1"].value
 
 
-@pytest.mark.parametrize("again, refused", [(1, []), (2, ["per-phase profile"])])
-def test_a_phases_local_stands_before_its_datasets(tmp_path, again, refused):
-    """`local w` in the dataset and again in one phase: that phase reads its
-    own, and the next one the dataset's."""
-    diags: list = []
-    shape = _LAW_SHAPE.format(width="w")
-    bank = read_topas_inp(_inp(
-        tmp_path, _HEAD + "  local w = 3 D_spacing;\n" + _PHASE
-        + "    local w = 6 D_spacing;\n" + shape + (_PHASE + shape) * (again - 1)),
-        diagnostics=diags).tof_banks[0]
-    _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width="6 D_spacing"))
-    assert [c for c, _ in bank.refused] == refused
-    assert bank.profile["sig1"].value == plain.profile["sig1"].value
-    assert "TOPAS_VALUE_UNSETTLED" not in [d.code for d in diags]
+@pytest.mark.parametrize("text, width", [
+    # the dataset's own equations keep its own `local`, whatever a phase states
+    (_HEAD + "  local k 3 prm w = k D_spacing;\n" + _PHASE + "    local k 6\n"
+     + _LAW_SHAPE.format(width="w"), 3),
+    # and a phase's `prm` its phase's, in every phase that takes the `prm`
+    (_HEAD + _PHASE + "    local !k 3 prm !w = 2 k;: 6\n"
+     + _LAW_SHAPE.format(width="w D_spacing") + _PHASE + "    local !k 6\n"
+     + _LAW_SHAPE.format(width="w D_spacing"), 6),
+])
+def test_an_equation_keeps_the_local_of_its_own_level(tmp_path, text, width):
+    bank = read_topas_inp(_inp(tmp_path, text), diagnostics=[]).tof_banks[0]
+    _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width=f"{width} D_spacing"))
+    assert bank.refused == []
+    assert bank.profile["sig1"].value == pytest.approx(plain.profile["sig1"].value, rel=1e-12)
 
 
-def test_a_law_one_phase_states_twice_is_said(tmp_path):
+def test_a_law_stated_by_the_dataset_and_again_by_its_phase_is_said(tmp_path):
     diags: list = []
-    read_topas_inp(_inp(tmp_path, _HEAD + _PHASE + "    local w = 3 D_spacing;\n"
-                        "    local w = 6 D_spacing;\n" + _LAW_SHAPE.format(width="w")),
+    read_topas_inp(_inp(tmp_path, _HEAD + "  local w = 3 D_spacing;\n" + _PHASE
+                        + "    local w = 6 D_spacing;\n" + _LAW_SHAPE.format(width="w")),
                    diagnostics=diags)
     (one,) = [d for d in diags if d.code == "TOPAS_VALUE_UNSETTLED"]
     assert "read with `= 3 D_spacing;`, a law no one number stands for" in one.message
