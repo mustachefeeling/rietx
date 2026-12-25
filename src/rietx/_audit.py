@@ -2813,28 +2813,37 @@ ROWS: tuple[Row, ...] = (
                  "change (DESIGN-RULES Rule 1). It is served and not refused because no argument "
                  "states a configuration yet. At g = 2 and up to s = 0.3 the ground row gives the "
                  "smallest moment of the tabulated configurations. No dataset tests the choice, and "
-                 "no Rietveld program's default was checked. It rests on the magnetic-path owner's "
-                 "ruling on #1824, item 2 (2026-12-01); this text settled 2026-12-25 by their "
-                 "delegation."),
+                 "no Rietveld program's default was checked. The choice and its warning are "
+                 "the magnetic-path owner's ruling on #1824, item 2 (2026-12-01). The tier and "
+                 "this text were settled by Claude 2026-12-25 under the owner's general "
+                 "delegation of that day; the owner has not ruled on them."),
         approved="2026-12-25"),
     Row("MAGNETIC_G_NOT_STATED", "code", tier=3, ambiguity=3, response="warning",
-        responds=("state g on the moment (Moment.g, or g= in solve_magnetic): the value the "
-                  "orbital moment asks for, or 2.0 for spin only; until then read the moment "
-                  "as fitted with no orbital part"),
+        responds=("state g for the site (Moment.g, or g={label: value} in solve_magnetic): the "
+                  "value the orbital moment asks for, or 2.0 for spin only; until then read "
+                  "the moment as fitted with no orbital part"),
         evidence=("arithmetic: fires exactly when a moment on a 5d ion (Kobayashi, Nagao & Ito "
-                  "2011) has no g. The fit then uses 2, which leaves <j2> out. The message "
-                  "sizes it for the site's ion at an orbital share of +-0.25; for Ir4+ the "
+                  "2011) has no g, on a phase fitted from its structure on a neutron pattern. "
+                  "The fit then uses 2, which leaves <j2> out. The message sizes it for the "
+                  "site's ion at an orbital share of +-0.25 (an example of size with no source; "
+                  "it decides only what the message prints); for Ir4+ the "
                   "moment moves by -2 and -9 % (+0.25) and +2 and +11 % (-0.25) at s = 0.1 and "
                   "0.2 A^-1, and over the 44 ions by 2 to 4 % at 0.1 and 7 to 34 % at 0.2. Said "
                   "once per site by the routes MAGNETIC_CONFIGURATION_ASSUMED is said by, from "
                   "one function (refine._g_not_stated_row; "
                   "tests/test_magnetic_form_factor_5d.py, tests/test_magnetic_solve.py)"),
         grounds=("g = 2 is rietx's pick, not a fact: the orbital moment of a 5d ion depends on "
-                 "its crystal field. Not unanimous: someone refining an iridate with a "
-                 "J_eff = 1/2 moment would take 1.2. Served and not refused, since no free-ion "
-                 "number exists to ask for and magCIFs carry none; a 4f or 5f ion, which has "
-                 "one, is refused. No program's default was checked. Settled 2026-12-25 by "
-                 "delegation of the magnetic-path owner."),
+                 "its crystal field. Not unanimous: someone refining an iridate with an ideal "
+                 "J_eff = 1/2 moment would take 1.2, an orbital share of 0.67, which makes the "
+                 "Ir4+ moment 20 % smaller at s = 0.2. Served and not refused: a free-ion g is "
+                 "wrong for a 5d ion in a crystal field (the magnetic-path owner's ruling on "
+                 "#1824, item 3, 2026-12-01), so there is no number to send the caller to. A 4f "
+                 "or 5f ion has one: a phase with none stated is refused, and solve_magnetic uses "
+                 "it where the species states the ion (LANDE_G_ASSUMED). A 4d ion is served at 2 "
+                 "with no warning, though Ru3+ moves nearly as much; that is open. No dataset "
+                 "tests the choice, and no program's default was checked. Settled by Claude "
+                 "2026-12-25 under the magnetic-path owner's general delegation of that day; the "
+                 "owner has not ruled on this row itself."),
         approved="2026-12-25"),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED", "code", tier=1, ambiguity=1, response="info",
         responds=("note that the moment site's X-ray scattering factor is the neutral atom "
@@ -14980,9 +14989,10 @@ ROWS: tuple[Row, ...] = (
                   "the moment's systematic, its own change (m goes as 1/<j0>), leaving the "
                   "configuration, a fact about the sample, to the caller")),
     Row("MAGNETIC_G_NOT_STATED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
-        evidence=("arithmetic: names the two places a g is stated and that 2.0 states spin "
-                  "only; names no g as the right one, since the orbital moment is a fact "
-                  "about the sample")),
+        evidence=("arithmetic: names two places a g is stated, Moment.g and solve_magnetic's g= "
+                  "for that site (structure_from_cif's moment_g= is a third), how g follows from "
+                  "the orbital share, and that 2.0 states spin only; names no g as the right "
+                  "one, since the orbital moment is a fact about the sample")),
     Row("MAGNETIC_SITE_CHARGE_NOT_STATED.suggestion", "suggestion", tier=1, ambiguity=1,
         value=1,
         evidence="arithmetic: names the species spelling that states the charge"),

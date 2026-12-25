@@ -284,13 +284,12 @@ def test_the_stated_change_corrects_a_moment_read_on_the_served_row():
 
 def test_a_5d_ion_with_no_g_is_told_what_g_2_leaves_out_with_both_signs():
     """A 5d ion with no stated g is served at g = 2, ⟨j₀⟩ alone, and the text sizes the moment's change for that ion at
-    an orbital share 2/g − 1 of ±0.25: smaller where the orbital moment lies along the spin, larger where it opposes
-    it. Every figure is computed here from the printed form, never through the module. ``W5+`` (5d¹) stands for the
-    ions less than half full. A stated g, 2 included, and every ion that is not 5d say nothing."""
+    an orbital share 2/g − 1 = L/(L + 2S) of ±0.25, smaller and larger. Every figure is computed here from the printed
+    form, never through the module. A stated g, 2 included, and every ion that is not 5d say nothing."""
     def printed(c, stol):
         return sum(c[2 * i] * math.exp(-c[2 * i + 1] * stol * stol) for i in range(4)) + c[8]
 
-    pattern = re.compile(r"share of \+0\.25 \(g = 1\.6\) the moment would be (\d+) % smaller at s = sinθ/λ = 0\.1 Å⁻¹ and "
+    pattern = re.compile(r"for example, a share of \+0\.25 \(g = 1\.6\) the moment would be (\d+) % smaller at s = sinθ/λ = 0\.1 Å⁻¹ and "
                          r"(\d+) % smaller at 0\.2; with −0\.25 \(g = 2\.67\), (\d+) % and (\d+) % larger")
     said = {}
     for key, j0 in ff._J0_KOBAYASHI.items():
@@ -310,6 +309,13 @@ def test_a_5d_ion_with_no_g_is_told_what_g_2_leaves_out_with_both_signs():
     assert (said["Ir4+"], said["W5+"]) == ((2, 9, 2, 11), (2, 11, 2, 14))
     # the ends of the ranges the theory page and the audit row state
     assert [(min(c), max(c)) for c in zip(*said.values())] == [(2, 4), (7, 20), (2, 4), (8, 34)]
+    # the two directions hold until f crosses zero, at −0.25 or at g = 2: the 0.27 to 0.44 the help and manual state
+    grid = [n / 1000 for n in range(601)]
+    zeros = [next(s for s in grid if printed(j0, s) + w * s * s * printed(ff._J2_KOBAYASHI[key], s) < 0)
+             for key, j0 in ff._J0_KOBAYASHI.items() for w in (-0.25, 0.0)]
+    assert (round(min(zeros), 3), round(max(zeros), 3)) == (0.265, 0.438)
+    # an opposing orbital moment larger than 2S gives a share above +1: 5d¹ as a free ion, L = 1.8, 2S = −0.6
+    assert 2 / ff.lande_g(0.5, 2.0, 1.5) - 1 == pytest.approx(1.8 / (1.8 - 0.6)) == pytest.approx(1.5)
     for ion, g in (("Ir4+", 2.0), ("Ir4+", 1.2), ("Ir1+", 2.0), ("Fe3+", None), ("Ru3+", None), ("Dy3+", None), ("Ir", None)):
         assert ff.g_not_stated(ion, g) is None, (ion, g)
 
@@ -379,7 +385,8 @@ def test_a_fit_at_an_unstated_5d_g_warns_and_says_a_different_thing_from_the_con
     assert configuration.where == ["phases.0.atoms.0.moment.ion"] and unstated.where == ["phases.0.atoms.0.moment.g"]
     assert "ground configuration" in configuration.message and "Landé" not in configuration.message
     assert "site 'Ir' ('Ir1+') states no Landé g" in unstated.message and "configuration" not in unstated.message
-    assert "g=2.0" in unstated.suggestion and "Moment.g" in unstated.suggestion and unstated.explanation is not None
+    assert "`Moment.g`" in unstated.suggestion and "2.0 if you mean spin only" in unstated.suggestion
+    assert "can differ from a measured g" in unstated.suggestion and unstated.explanation is not None
     for g in (2.0, 1.2):
         _ref, result = _fit(moment("Ir1+", g), 2.4, data)
         assert [d.code for d in result.diagnostics if d.code in codes] == ["MAGNETIC_CONFIGURATION_ASSUMED"], g

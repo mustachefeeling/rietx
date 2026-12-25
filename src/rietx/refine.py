@@ -15129,9 +15129,11 @@ def _g_not_stated_row(label: str, ion: str, g: float | None, where: str
     return Diagnostic(
         level="warning", code="MAGNETIC_G_NOT_STATED", where=[where],
         message=f"site {label!r} ({ion!r}) {fact}",
-        suggestion=("State g (`Moment.g`, or `g=` in `solve_magnetic`): your own "
-                    "value, or `g=2.0` if you mean spin only. Either ends this "
-                    "warning."))
+        # the site is named: one float in solve_magnetic is every site's g
+        suggestion=(f"State g for this site, `Moment.g` in a fit or "
+                    f"`g={{{label!r}: …}}` in `solve_magnetic`: 2/(1 + the orbital "
+                    f"share), which can differ from a measured g, or 2.0 if you "
+                    f"mean spin only. Either ends this warning."))
 
 
 def _g_not_stated_diagnostics(structure: Structure,

@@ -1282,6 +1282,21 @@ def test_a_solve_says_once_per_site_what_a_5d_ion_leaves_open(ion, g, said):
                                     _g_not_stated_row("RE1", ion, g, f"{site}.g")) if row is not None]
 
 
+def test_the_g_a_5d_warning_asks_for_leaves_the_other_sites_theirs():
+    """The call the warning suggests names its site. One float is every site's g, so ``g=2.0`` for an Ir⁴⁺ site would
+    also put 2 on the Nd³⁺ beside it, whose free-ion g is 0.727, and end the row that says so."""
+    from rietx.refine import _g_not_stated_row
+    from rietx.strategy.magnetic import _magnetic_sites
+
+    phase = Phase(name="p", space_group="P 1", cell=_cell(7.0, 7.0, 7.0), atoms=[
+        _atom("Nd1", "Nd3+", (0.0, 0.0, 0.0)), _atom("Ir1", "Ir4+", (0.5, 0.5, 0.5))])
+    assert "`g={'Ir1': …}` in `solve_magnetic`" in _g_not_stated_row("Ir1", "Ir4+", None, "w").suggestion
+    _, g_map, assumed = _magnetic_sites(phase, None, None, None, {"Ir1": 2.0})
+    assert g_map == {"Nd1": pytest.approx(8 / 11), "Ir1": 2.0} and set(assumed) == {"Nd1"}
+    _, g_map, assumed = _magnetic_sites(phase, None, None, None, 2.0)
+    assert g_map == {"Nd1": 2.0, "Ir1": 2.0} and not assumed
+
+
 def test_one_ion_with_no_site_named_is_refused_as_that():
     """``ion="Dy3+"`` is read for the sites the caller names.  With none named the
     refusal says so; it said the site \"was not given one\", and before the

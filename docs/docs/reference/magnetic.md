@@ -164,10 +164,11 @@ A neutral or singly charged W, Re, Os or Ir (`"Ir1+"`) is served on its ground c
 Leave `Moment.g` as `None` for a 3d or 4d ion, where the spin-only g = 2 makes the ⟨j<sub>2</sub>⟩ term of the dipole approximation vanish.
 A 5d ion also defaults to 2, which leaves its orbital moment out, so state its g where you know it.
 A fit or a `solve_magnetic` result warns until you do, and sizes the effect for that ion ([`MAGNETIC_G_NOT_STATED`](diagnostics-refinement.md#magnetic_g_not_stated)); `g=2.0` states spin only.
-Here g only sets how much ⟨j<sub>2</sub>⟩ enters: 2/g − 1 is the orbital share of the moment, positive where the orbital moment lies along the spin and negative where it opposes it.
+In `solve_magnetic`, name the site (`g={"Ir1": 1.6}`), since one number is every site's g.
+Here g only sets how much ⟨j<sub>2</sub>⟩ enters: 2/g − 1 is the orbital share of the moment, positive where the orbital moment lies along the spin and negative where it opposes a larger spin moment.
 It is not always the g of a magnetisation or resonance measurement: an ideal J<sub>eff</sub> = ½ doublet has 2 there and 1.2 here.
-The effect is zero at s = 0 and grows with s.
-Set it for a 4f or 5f ion, where that term does not vanish: an absent g there is refused, because a default would drop a term worth tens of per cent at high angle.
+The effect is zero at s = 0 and grows with s, until the form factor crosses zero between 0.27 and 0.44 Å<sup>−1</sup>.
+Set `Moment.g` for a 4f or 5f ion, where the ⟨j<sub>2</sub>⟩ term does not vanish: an absent g there is refused, because a default would drop a term worth tens of per cent at high angle.
 
 ### Refused declarations
 

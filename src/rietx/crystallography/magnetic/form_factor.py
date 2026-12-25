@@ -1110,8 +1110,8 @@ def needs_explicit_g(ion: str) -> bool:
     quenched: there g ≠ 2, the ⟨j₂⟩ term does not vanish, and a silent g = 2
     would drop it (issue #257 A5).  False for the 3d and 4d ions, where the
     spin-only g = 2 is the physical default and makes the ⟨j₂⟩ coefficient
-    exactly zero, and for a 5d ion, which has no free-ion g to ask for and is
-    served at 2 with a warning (:func:`g_not_stated`).
+    exactly zero, and for a 5d ion, whose free-ion g does not hold in a crystal
+    field, so it is served at 2 with a warning (:func:`g_not_stated`).
     """
     import gemmi
 
@@ -1557,13 +1557,16 @@ def g_not_stated(ion: str, g: float | None) -> str | None:
 
     A 5d ion with no stated g is served at g = 2, f = ⟨j₀⟩ alone.  Its orbital
     moment depends on the crystal field, so no free-ion g is offered in its
-    place, and this says what the choice leaves out.  2/g − 1 = L/(L + 2S) is
-    the orbital share of the moment, negative where the orbital moment opposes
-    the spin.  A moment goes as 1/f, so a share w changes it by
-    ⟨j₀⟩/(⟨j₀⟩ + w·⟨j₂⟩) − 1, given for this ion at w = ±0.25 and
-    s = 0.1 and 0.2 Å⁻¹.  The ±0.25 shows the size and both signs; it is not
-    an estimate for the ion.  ``None`` for a stated g, 2 included, and for
-    every ion that is not 5d.
+    place, and this says what the choice leaves out, in the dipole
+    approximation (Brown, International Tables for Crystallography Vol. C
+    § 4.4.5, 2004) on the rows of Kobayashi, Nagao & Ito (2011, Acta Cryst. A
+    67, 473).  2/g − 1 = L/(L + 2S) is the orbital share of the moment,
+    negative where the orbital moment opposes a larger spin moment.  A moment
+    goes as 1/f, so a share w changes it by ⟨j₀⟩/(⟨j₀⟩ + w·⟨j₂⟩) − 1, given
+    for this ion at w = ±0.25 and s = 0.1 and 0.2 Å⁻¹.
+    *(Chosen: WP-1918, 2026-12-25 — an example of the size with both signs,
+    not an estimate for the ion; every row is far from f's zero there)*
+    ``None`` for a stated g, 2 included, and for every ion that is not 5d.
     """
     if g is not None or is_bare(ion) or _ION.match(ion.strip()) is None \
             or _key(ion) not in _J0_KOBAYASHI:
@@ -1577,7 +1580,7 @@ def g_not_stated(ion: str, g: float | None) -> str | None:
     return (f"states no Landé g, so the fit uses g = 2: a spin-only form factor, "
             f"⟨j₀⟩ alone. In a 5d ion the orbital moment often survives. Then "
             f"f = ⟨j₀⟩ + (2/g − 1)⟨j₂⟩, where 2/g − 1 is the orbital share of the "
-            f"moment. With a share of +0.25 (g = 1.6) the moment would be "
+            f"moment. With, for example, a share of +0.25 (g = 1.6) the moment would be "
             f"{along[0]} % smaller at s = sinθ/λ = 0.1 Å⁻¹ and {along[1]} % "
             f"smaller at 0.2; with −0.25 (g = 2.67), {against[0]} % and "
             f"{against[1]} % larger.")
