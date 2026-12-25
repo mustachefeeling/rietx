@@ -181,13 +181,30 @@ gives the $\chi^2$ of the same peaks at the fraction itself, with no parameter f
 {source}`rietx.indexing.kline.KFraction`
 
 where $\mathbf{r}_f$ holds each peak minus its nearest satellite at the fraction. Peaks that belong to
-the fraction give about their number. These are measurements and not a verdict: rietx does not call
+the fraction give about their number, and somewhat less where satellites lie close together. These are measurements and not a verdict: rietx does not call
 a vector commensurate.
 
 At some fractions two satellites meet. Those of $\mathbf{q}$ and $-\mathbf{q}$ do at $\lambda = \tfrac12$ on
 $(0, 0, \gamma)$ of a primitive lattice. A peak near the meeting point is assigned to the satellite on its
 own side, so its error is fitted as a shift, and $\boldsymbol\lambda$ comes out away from the fraction even
 when the fraction is true. The bias grows against the esd with the number of peaks. The result
-therefore gives no distance to such a fraction, or to one where a satellite turns back along the line, as
-those of $(\tfrac12, \tfrac12, \gamma)$ with $l = 0$ do at $\gamma = 0$. It lists the peaks concerned and gives $\chi^2_f$, which
-has no such bias.
+therefore gives no distance to such a fraction. It lists the peaks concerned and gives $\chi^2_f$, which
+has no such bias. Satellites that pass within a peak esd of each other act the same way, as those of a
+cell with $a$ nearly equal to $b$ do. Their peaks are listed as close, and the distance beside them is too large.
+
+A satellite can also turn back along the line. Those of $(\tfrac12, \tfrac12, \gamma)$ with $l = 0$ do at
+$\gamma = 0$, where the slope of 2θ is zero. With $\mathbf{v}$ a unit vector along the line, $e$ the esd of
+$\mathbf{q}$ along it from {eq}`k-line-cov`, and $\mathbf{b}$ the second-order change of the weighted
+positions per unit of squared length, the slope can vanish within one esd only if
+
+```{math}
+:label: k-line-turn
+
+2\,e\,\lVert \mathbf{b} \rVert \;\ge\; \lVert W^{1/2} J\,\mathbf{v} \rVert .
+```
+
+{source}`rietx.indexing.kline.refine_kline`
+
+Where that holds at the fitted value, in any of the directions the peaks measure independently, the
+fit is undetermined and gives no $\boldsymbol\lambda$. Where it holds at a fraction, the distance to that
+fraction is withheld.

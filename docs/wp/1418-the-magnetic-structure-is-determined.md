@@ -1303,6 +1303,10 @@ what χ² the peaks have there. Nothing chooses the start, and nothing calls a v
 - *Where satellites meet.* At a true ½ the satellites of q and −q coincide, each peak takes the one on its
   own side, and λ comes out about 3 esd away from ½. The distance in esd is therefore withheld at such a
   fraction. χ² at ½ has no such bias: 1.0 per peak on a true ½ over 100 draws, and above 5 on a planted 0.48.
+  Satellites that pass within a peak esd of each other without meeting act the same way: with b = a + 0.0005 Å
+  a true ¼ lies a median 2.6 esd away. Those peaks are listed as `close` and the distance is given.
+- *Where satellites turn back.* The slope of 2θ is zero there, so λ is not fixed if its whole esd, with the cell
+  and zero, reaches that point. The fit then ends `undetermined`, on a line with two free directions as well.
 - *What a wrong start does.* It settles on a wrong value and leaves peaks unmatched or χ² large. The esd
   does not show it, and with as many free parameters as matched peaks nothing does; the result says so. A repeating assignment ends as `cycle`; no start of 700 tried produced one, so its
   test plants it.

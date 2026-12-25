@@ -30,7 +30,8 @@ fit is gated on the picker's envelope (`REFERENCE_NET_RWP_MAX`).
 too** (WP-1418 M-8): `kvector.py` scores k against a parent, its null is per pattern, no call picks a k
 (`best_or_none` is `None`), a grid record claims nothing off it. `kline.py` refines a real λ on a declared line:
 no default start, step or radius, no verdict on commensurate; an esd without the nuclear covariance says "positions only";
-no distance to a fraction where satellites cross (½): λ is biased off it, so its `chi2` is given.
+no distance to a fraction where satellites cross (½): λ is biased off it, so its `chi2` is given. A turn-back is judged
+within the whole esd (cell and zero too), by singular values: forming JᵀWJ there gave NaN esds.
 
 ## The pipeline
 

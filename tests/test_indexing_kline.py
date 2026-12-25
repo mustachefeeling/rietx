@@ -16,6 +16,7 @@ Interpretation, written before the runs:
 * Two free directions: both λ and their correlation come back.
 * Planted ½, where satellites meet: no distance is given, and χ² at ½ is about
   one per peak; on a planted 0.48 it is far above.
+* Satellites that turn back within one esd of the answer: no value is given.
 * A start one satellite spacing away: peaks stay unmatched or χ² is large.
 """
 
@@ -163,6 +164,88 @@ def test_satellites_that_turn_back_do_not_fix_the_value():
     assert above.outcome == "settled"
     assert above.fractions[0].crossing == (0, 1, 2) and above.fractions[0].n_esd is None
     assert above.fractions[0].chi2 == pytest.approx(2.25)
+
+
+def _even_in_gamma(shift, sigma, cov):
+    """Three (h k 0 ±1) peaks of (1/2,1/2,γ), all moved up from their minimum at γ = 0."""
+    a, b = CELL[:2]
+    pk = shift + np.sort(_two_theta([1.0 / np.hypot(h / a, k / b)
+                                     for h, k in ((0.5, 0.5), (1.5, 0.5), (0.5, 1.5))]))
+    return refine_kline(pk, PNMA, "(1/2,1/2,γ)", 0.03, radius=0.3, esd_deg=[sigma] * 3,
+                        nuclear=KNuclearFit(CELL, 0.0, cov))
+
+
+def test_turning_back_is_judged_within_the_whole_esd():
+    """|Q|² = c + γ² turns back at 0, so a γ whose esd reaches 0 is not fixed.
+
+    Written before the run: at a shift of 0.005° the fit sits at γ = 0.018.  A peak
+    esd of 0.02° gives an esd of 0.022, which reaches 0; one of 0.002° gives
+    0.0022, which does not; and the same 0.002° with the cell's covariance gives
+    0.03, which does again."""
+    none = np.zeros((7, 7))
+    assert _even_in_gamma(0.005, 0.02, none).outcome == "undetermined"
+    assert _even_in_gamma(0.005, 0.002, COV).outcome == "undetermined"
+    sharp = _even_in_gamma(0.005, 0.002, none)
+    assert sharp.outcome == "settled" and sharp.lambdas[0] > 5.0 * sharp.esd[0]
+
+
+@pytest.mark.parametrize(("group", "cell", "line"), [
+    ("P 1 21/c 1", (5.1, 6.2, 7.3, 90.0, 103.0, 90.0), "(α,1/2,γ)"),
+    ("P n m a", CELL, "(α,1/2,γ)"),
+    ("P 6/m m m", (5.1, 5.1, 7.3, 90.0, 90.0, 120.0), "(α,β,1/2)"),
+])
+def test_one_blind_direction_of_two_ends_the_fit_or_withholds_the_distance(group, cell, line):
+    """Peaks (h 0 0 1) at (0.3, 0) fix one direction and turn back along the other.
+
+    Written before the run: every draw either ends undetermined or settles with
+    finite esds and no distance to (3/10, 0), whose satellites turn back there."""
+    parent = KParent(group, cell, WAVELENGTH, 5.0, 150.0)
+    model = kline._Line(parent, ModulationVector.parse(line), 0.0)
+    rows = np.array([[h, 0, 0, 1] for h in (0, 1, -1, -2)], dtype=float)
+    clean = np.sort(model.two_theta(rows, np.array([0.3, 0.0])))
+    rng = np.random.default_rng(1)
+    ends = []
+    for _ in range(60):
+        pk = clean + rng.normal(0.0, SIGMA, 4)
+        fit = refine_kline(pk, parent, line, (0.3, 0.02), radius=0.3, esd_deg=[SIGMA] * 4,
+                           nuclear=KNuclearFit(cell, 0.0, np.zeros((7, 7))),
+                           fractions=((F(3, 10), F(0)),))
+        ends.append(fit.outcome)
+        if fit.outcome == "settled":
+            assert np.isfinite(fit.esd).all() and min(fit.esd) > 0.0
+            assert min(np.linalg.eigvalsh(np.array(fit.covariance))) > 0.0
+            if group == "P n m a":
+                assert fit.fractions[0].crossing == tuple(m.peak for m in fit.matches)
+                assert fit.fractions[0].n_esd is None
+    assert "undetermined" in ends
+
+
+def test_satellites_closer_than_the_peak_esd_are_listed():
+    """With a nearly equal to b the satellites of (α,1/4,0) pair up at ¼ without
+    meeting, and λ is biased off a true ¼ as at a crossing.  Written before the
+    run: over 40 draws most peaks are listed as close, the median distance is above
+    1.5 esd, and χ² at ¼ stays below one per peak.  With b 2 % longer the pairs
+    are several esd apart, few peaks are listed and the median is under 1.2."""
+    def draws(b):
+        cell = (5.0, b, 7.0, 90.0, 90.0, 90.0)
+        parent = KParent("P m m m", cell, WAVELENGTH, 10.0, 140.0)
+        x = _satellites(parent, "(α,1/4,0)", (0.25,))
+        x = x[np.concatenate([[True], np.diff(x) > 0.05])][:20]
+        rng = np.random.default_rng(3)
+        out = []
+        for _ in range(40):
+            pk = x + rng.normal(0.0, SIGMA, len(x))
+            fit = refine_kline(pk, parent, "(α,1/4,0)", 0.2503, radius=0.1, esd_deg=_esd(pk),
+                               nuclear=KNuclearFit(cell, 0.0, np.zeros((7, 7))),
+                               fractions=("1/4",))
+            quarter = fit.fractions[0]
+            assert quarter.crossing == ()
+            out.append((quarter.n_esd[0], len(quarter.close), quarter.chi2 / len(fit.matches)))
+        return np.median(np.array(out), axis=0)
+    paired, apart = draws(5.0005), draws(5.1)
+    print("paired", paired, "apart", apart)
+    assert paired[0] > 1.5 and paired[1] > 10 and paired[2] < 1.1
+    assert apart[0] < 1.2 and apart[1] < 5
 
 
 def test_a_far_fraction_is_compared_with_the_satellites_it_has_there():
@@ -369,7 +452,8 @@ def test_no_esd_is_invented():
                        nuclear=KNuclearFit(CELL, 0.0, COV), partner_max_denominator=12)
     assert fit.outcome == "settled" and abs(fit.lambdas[0] - 0.26) < 2e-3
     assert fit.esd is None and fit.esd_basis is None and fit.covariance is None
-    assert fit.chi2 is None and fit.partner.n_esd is None
+    assert fit.chi2 is None and fit.partner.n_esd is None and fit.partner.close is None
+    assert "every peak weighs the same" in fit.reason
     assert fit.rms_deg == pytest.approx(SIGMA, rel=0.6)
 
 
@@ -505,6 +589,11 @@ def test_the_other_likely_misuses_are_refused_by_name():
         fit(fractions=(0.25,))
     with pytest.raises(TypeError, match="fractions is a sequence"):
         fit(fractions="1/4")
+    for bad in ("1/0", "a quarter"):
+        with pytest.raises(ValueError, match="fractions holds .* not a rational"):
+            fit(fractions=(bad,))
+    with pytest.raises(ValueError, match="fractions=.* is a set"):
+        fit(q="(α,0,γ)", start=(0.4, 0.25), fractions=({F(2, 5), F(1, 4)},))
     with pytest.raises(ValueError, match="nuclear.cell is"):
         fit(nuclear=KNuclearFit((5.741, *CELL[1:]), 0.0, COV))
     with pytest.raises(TypeError, match="must be a KNuclearFit"):

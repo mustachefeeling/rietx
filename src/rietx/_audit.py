@@ -14087,16 +14087,22 @@ ROWS: tuple[Row, ...] = (
         value=(1,),
         evidence=("definition: (1,) is the first-order hypothesis H ± k; (2,) or (3,) scores 2k "
                   "or 3k as its own hypothesis (issue #795, K1a)")),
-    Row("rietx.indexing.kline.refine_kline:esd_deg", "default", tier="caller", ambiguity=1,
+    Row("rietx.indexing.kline.refine_kline:esd_deg", "default", tier=1, ambiguity=1,
         value=None,
-        evidence=("opt-in: None reads the esds a fitted PeakList carries, and positions with "
-                  "none are fitted with equal weights and give a lambda without one "
-                  "(KLineFit.esd is None); no esd is assumed "
-                  "(tests/test_indexing_kline.py)")),
+        evidence=("arithmetic: None reads the esds a fitted PeakList carries, whose "
+                  "two_theta_esd holds the group fit's sqrt(max(chi2_red, 1)) and any merge "
+                  "widening. Positions with no esd state no difference between the peaks, and "
+                  "least squares is the minimum-variance estimate when properly weighted "
+                  "(International Tables C (2006), ch. 8.2), so equal errors in the measured "
+                  "2theta give equal weights; equal weights in Q would claim an error that "
+                  "varies with angle, which the list does not say. Dissenter: none found. "
+                  "KLineFit.reason says every peak weighs the same, and esd is None "
+                  "(test_indexing_kline.py::test_no_esd_is_invented)")),
     Row("rietx.indexing.kline.refine_kline:fractions", "default", tier="caller", ambiguity=1,
         value=(),
         evidence=("opt-in: () adds no value to measure lambda against; a named one adds a row "
-                  "to KLineFit.fractions and changes nothing else")),
+                  "to KLineFit.fractions and changes nothing else (test_indexing_kline.py::"
+                  "test_a_planted_quarter_has_unit_pulls)")),
     Row("rietx.indexing.kline.refine_kline:harmonics", "default", tier=1, ambiguity=1,
         value=(1,),
         evidence=("definition: (1,) is the first-order hypothesis H ± q; another order is "
@@ -14109,8 +14115,8 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.indexing.kline.refine_kline:partner_max_denominator", "default", tier="caller",
         ambiguity=1, value=None,
         evidence=("opt-in: None looks for no fraction; a number adds the nearest one up to that "
-                  "denominator as KLineFit.partner, measured like a named one, and changes "
-                  "nothing else")),
+                  "denominator, taken in each free direction by itself, as KLineFit.partner; it "
+                  "is measured like a named one and changes nothing else")),
     Row("rietx.indexing.kline.score_kline:exclude", "default", tier="caller", ambiguity=1,
         value=(),
         evidence=("opt-in: () takes each pᵢ over the whole band, as score_kvector does; the "
