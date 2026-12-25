@@ -144,6 +144,71 @@ def test_a_true_half_is_kept_by_its_chi2_and_given_no_distance():
     assert false.min() > 5.0
 
 
+def test_satellites_that_turn_back_do_not_fix_the_value():
+    """2θ of an (h k 0 ±1) of (1/2,1/2,γ) is even in γ.  Peaks shifted below its
+    minimum bring the fit to γ = 0, where the slope is zero; peaks shifted above
+    it give a γ away from a true 0, and the distance is withheld."""
+    a, b = CELL[:2]
+    clean = np.sort(_two_theta([1.0 / np.hypot(h / a, k / b)
+                                for h, k in ((0.5, 0.5), (1.5, 0.5), (0.5, 1.5))]))
+    exact = KNuclearFit(CELL, 0.0, np.zeros((7, 7)))
+
+    def fit(shift):
+        return refine_kline(clean + shift, PNMA, "(1/2,1/2,γ)", 0.03, radius=0.3,
+                            esd_deg=[0.02] * 3, nuclear=exact, fractions=("0",))
+    below = fit(np.array([-0.02, -0.01, -0.02]))
+    assert below.outcome == "undetermined" and "turn back" in below.reason
+    assert below.lambdas is None and below.esd is None
+    above = fit(np.array([0.02, 0.01, 0.02]))
+    assert above.outcome == "settled"
+    assert above.fractions[0].crossing == (0, 1, 2) and above.fractions[0].n_esd is None
+    assert above.fractions[0].chi2 == pytest.approx(2.25)
+
+
+def test_a_far_fraction_is_compared_with_the_satellites_it_has_there():
+    """χ² at a fraction pairs each peak with the nearest satellite *there*, also
+    one that is beyond 2θ = 180° at the refined λ."""
+    cell = (3.0, 3.2, 3.1, 90.0, 90.0, 90.0)
+    parent = KParent("P m m m", cell, WAVELENGTH, 5.0, 170.0)
+    pk = np.unique(np.round(_two_theta(satellite_positions(
+        parent.group, cell, WAVELENGTH, (5.0, 165.0), "(0,0,γ)", (0.3,))), 6))
+    fit = refine_kline(pk, parent, "(0,0,γ)", 0.3, radius=0.05, esd_deg=[0.02] * len(pk),
+                       nuclear=KNuclearFit(cell, 0.0, np.zeros((7, 7))),
+                       fractions=("1/10", "2/5"))
+    for got, value in zip(fit.fractions, (0.1, 0.4)):
+        at = _two_theta(satellite_positions(parent.group, cell, WAVELENGTH, (0.0, 180.0),
+                                            "(0,0,γ)", (value,)))
+        gap = np.abs(pk[:, None] - at[None, :]).min(axis=1)
+        assert got.chi2 == pytest.approx(np.sum((gap / 0.02) ** 2), rel=1e-6)
+
+
+def test_a_fit_reads_no_satellite_beyond_the_measured_range(monkeypatch):
+    """The cost follows the measured range: a large cell at a short wavelength
+    has millions of satellites up to 180°."""
+    parent = KParent("P m m m", (12.0, 12.5, 30.0, 90.0, 90.0, 90.0), 0.4, 1.0, 8.0)
+    d = np.asarray(satellite_positions(parent.group, parent.cell, 0.4, (1.0, 5.0), "(0,0,γ)",
+                                       (0.3,)))
+    pk = np.unique(np.round(np.degrees(2.0 * np.arcsin(0.4 / (2.0 * d))), 6))[:4]
+    asked = []
+
+    def counted(*args, **kwargs):
+        asked.append(args[3][1])
+        return satellite_rows(*args, **kwargs)
+    monkeypatch.setattr(kline, "satellite_rows", counted)
+    fit = refine_kline(pk, parent, "(0,0,γ)", 0.3, radius=0.01, esd_deg=[0.002] * 4,
+                       fractions=("1/3",))
+    assert fit.outcome == "settled" and max(asked) < 9.0
+
+
+def test_a_zero_vector_is_never_the_partner():
+    pk = _planted(LINE, (0.03,), 10, 1)
+    fit = refine_kline(pk, PNMA, LINE, 0.031, radius=RADIUS, esd_deg=_esd(pk),
+                       nuclear=KNuclearFit(CELL, 0.0, COV), partner_max_denominator=12)
+    assert fit.outcome == "settled" and fit.partner.values == (F(1, 12),)
+    with pytest.raises(ValueError, match="fractions = 0 .*reciprocal-lattice vector"):
+        refine_kline(pk, PNMA, LINE, 0.031, radius=RADIUS, fractions=("0",))
+
+
 def test_as_many_values_as_peaks_says_that_nothing_tests_them():
     pk = _planted(LINE, (0.26,), 10, 1)
     fit = refine_kline(pk[:1], PNMA, LINE, 0.262, radius=RADIUS, esd_deg=[SIGMA])
@@ -451,6 +516,10 @@ def test_the_other_likely_misuses_are_refused_by_name():
         fit(q="(α,0,γ)", start={0.17, 0.31})
     with pytest.raises(ValueError, match="lambdas=.* is a set"):
         score_kline(pk, PNMA, "(α,0,γ)", {(0.1, 0.2), (0.3, 0.4)}, radius=RADIUS, band_deg=5.0)
+    flagged = _peak_list(pk, "fitted")
+    flagged.peaks[1].flags.append("ghost_kbeta")
+    with pytest.raises(ValueError, match=r"1 peak\(s\) of the list are flagged .*ghost_kbeta"):
+        refine_kline(flagged, PNMA, LINE, 0.26, radius=RADIUS)
     with pytest.raises(ValueError, match="value in start"):
         fit(q="(0,1/4,0)")
     with pytest.raises(ValueError, match=r"1 peak\(s\) lie outside"):

@@ -112,6 +112,13 @@ def _read_peaks(peaks, parent: KParent, where: str) -> tuple[KPeaks, np.ndarray]
             f"{where}: the peak list was made at a wavelength of {float(said)} Å and the parent "
             f"has {parent.wavelength} Å. A 2θ means a different d at each, so give both the "
             "wavelength the pattern was measured at")
+    flagged = [p for p in getattr(peaks, "peaks", None) or () if not getattr(p, "usable", True)]
+    if flagged:
+        first = flagged[0]
+        raise ValueError(
+            f"{where}: {len(flagged)} peak(s) of the list are flagged as not usable (first: "
+            f"{first.two_theta}° 2θ, {', '.join(first.flags)}). Pass the list without them, "
+            "peaks.model_copy(update={'peaks': peaks.usable()})")
     kp = as_kpeaks(peaks)
     tt = np.asarray(kp.two_theta, dtype=np.float64)
     out = ~((tt >= parent.two_theta_min) & (tt <= parent.two_theta_max))
@@ -192,11 +199,16 @@ def _start(q: ModulationVector, start) -> np.ndarray:
     return np.array([float(_value(x, "refine_kline", "start")) for x in values])
 
 
+def _is_lattice_point(parent: KParent, q: ModulationVector, point) -> bool:
+    k = q.value(*(Fraction(x) for x in point))
+    return (all(c.denominator == 1 for c in k)
+            and equivalent_kvectors(parent.group, k, (0, 0, 0)))
+
+
 def _refuse_lattice_point(parent: KParent, q: ModulationVector, point, where: str,
                           name: str) -> None:
     """Refuse a λ whose q is a reciprocal-lattice vector, by the caller's name."""
-    k = q.value(*(Fraction(x) for x in point))
-    if all(c.denominator == 1 for c in k) and equivalent_kvectors(parent.group, k, (0, 0, 0)):
+    if _is_lattice_point(parent, q, point):
         shown = ", ".join(str(x) for x in point)
         raise ValueError(
             f"{where}: {name} = {shown} puts q={q.label()} on a reciprocal-lattice vector "
@@ -524,13 +536,14 @@ class KFraction:
     same distance taken with the correlation, √(Δᵀ C⁻¹ Δ); with one direction
     they agree.  ``crossing`` lists the matched peaks (their indices) whose
     satellite meets another at ``values`` and leaves it at another rate, as
-    those of q and −q do at ½.  When it is not empty both distances are
+    those of q and −q do at ½, or turns back there, as an (h k 0 ±1) of
+    (1/2, 1/2, γ) does at 0.  When it is not empty both distances are
     ``None``: such a peak is matched to whichever satellite its error favours,
     so near the crossing λ is pushed away from it and the distance would call
     a true fraction several esd wrong.  Read ``chi2`` there.
 
-    ``chi2`` and the distances are ``None`` as well when the peaks have no esd
-    or the fit had no :class:`KNuclearFit`.
+    ``chi2`` and the distances are ``None`` as well when the peaks have no esd,
+    the fit had no :class:`KNuclearFit`, or no satellite is in range there.
     """
 
     values: tuple[Fraction, ...]
@@ -550,7 +563,9 @@ class KLineFit:
     * ``"settled"``: the assignment of peaks to satellites stopped changing;
     * ``"cycle"``: it came back to an earlier assignment without settling, which
       only peaks exactly between two satellites, or at the radius, can cause;
-    * ``"undetermined"``: the matched peaks do not fix every λ.
+    * ``"undetermined"``: the matched peaks do not fix every λ, because they are
+      too few, or because their satellites turn back along the line within one
+      esd of the fitted value.
 
     Only a settled fit has a λ; on the other two every field from ``lambdas``
     down is ``None``.  A settled fit is a **local** answer: it is the λ nearest
@@ -572,9 +587,9 @@ class KLineFit:
     more than one peak was assigned to, as groups of peak indices.
 
     ``partner`` is the nearest fraction up to the caller's
-    ``partner_max_denominator`` (``None`` when none was given) and
-    ``fractions`` the ones the caller named.  ``passes`` is each round of matching: the λ it was made at
-    and how many peaks it matched.
+    ``partner_max_denominator`` that is not k = 0 (``None`` when no denominator
+    was given) and ``fractions`` the ones the caller named.  ``passes`` is each
+    round of matching: the λ it was made at and how many peaks it matched.
     """
 
     parent: KParent
@@ -654,6 +669,29 @@ def _named_fractions(q: ModulationVector, fractions) -> tuple[tuple[Fraction, ..
     return tuple(out)
 
 
+def _nearest_fraction(parent: KParent, q: ModulationVector, lam, top: int
+                      ) -> tuple[Fraction, ...] | None:
+    """The nearest fractions with denominators up to ``top`` that are not k = 0.
+
+    Each direction takes its own nearest.  Where that is a reciprocal-lattice
+    vector, one direction moves to its next fraction, the one that moves least.
+    """
+    exact = [Fraction(float(x)) for x in lam]
+    near = tuple(x.limit_denominator(top) for x in exact)
+    if not _is_lattice_point(parent, q, near):
+        return near
+    others = []
+    for j, x in enumerate(exact):
+        for den in range(1, top + 1):
+            low = math.floor(x * den)
+            for num in (low - 1, low, low + 1, low + 2):
+                value = Fraction(num, den)
+                point = (*near[:j], value, *near[j + 1:])
+                if value != near[j] and not _is_lattice_point(parent, q, point):
+                    others.append((abs(value - x), point))
+    return min(others)[1] if others else None
+
+
 class _Line:
     """2θ of (h k l m) rows on one line, and its derivatives."""
 
@@ -671,8 +709,7 @@ class _Line:
         s = np.sqrt(np.einsum("ij,ij->i", gq, idx))
         sin_theta = np.clip(s * self.wavelength / 2.0, 0.0, 1.0 - 1e-12)
         # d(2θ)/d(s²) in degrees
-        slope = np.degrees(self.wavelength / (2.0 * s * np.sqrt(1.0 - sin_theta ** 2)))
-        return gq, np.degrees(2.0 * np.arcsin(sin_theta)) + self.zero, slope
+        return gq, np.degrees(self.wavelength / (2.0 * s * np.sqrt(1.0 - sin_theta ** 2)))
 
     def squared(self, hklm, lam):
         """|Q|² in Å⁻² and its derivative by λ, finite at Q = 0 too."""
@@ -682,15 +719,22 @@ class _Line:
                 2.0 * hklm[:, 3][:, None] * (gq @ self.free.T))
 
     def two_theta(self, hklm, lam) -> np.ndarray:
-        return self._geometry(hklm, lam)[1]
+        s = np.sqrt(self.squared(hklm, lam)[0])
+        return np.degrees(2.0 * np.arcsin(np.clip(s * self.wavelength / 2.0, 0.0,
+                                                  1.0 - 1e-12))) + self.zero
+
+    def bend(self, hklm, lam, step) -> np.ndarray:
+        """The part of a move of 2θ over ``step`` in λ that is quadratic in it, ° 2θ."""
+        along = step @ self.free
+        return self._geometry(hklm, lam)[1] * hklm[:, 3] ** 2 * (along @ self.gstar @ along)
 
     def d_lambda(self, hklm, lam) -> np.ndarray:
-        gq, _tt, slope = self._geometry(hklm, lam)
+        gq, slope = self._geometry(hklm, lam)
         return 2.0 * (slope * hklm[:, 3])[:, None] * (gq @ self.free.T)
 
     def d_nuclear(self, hklm, lam) -> np.ndarray:
         """(N, 7): against a, b, c (Å), α, β, γ (°) and the zero (° 2θ)."""
-        gq, _tt, slope = self._geometry(hklm, lam)
+        gq, slope = self._geometry(hklm, lam)
         cols = [-slope * np.einsum("ij,jk,ik->i", gq, np.asarray(d), gq) for d in self.dg]
         return np.stack([*cols, np.ones(len(hklm))], axis=1)
 
@@ -700,18 +744,21 @@ def _tuples(m: np.ndarray) -> tuple[tuple[float, ...], ...]:
 
 
 def _crossing(model: _Line, held: np.ndarray, rows: np.ndarray, at: np.ndarray) -> np.ndarray:
-    """Which ``held`` satellites meet another of ``rows`` at λ = ``at``.
+    """Which ``held`` satellites meet another of ``rows``, or turn back, at λ = ``at``.
 
     Two meet when |Q|² agrees there and its slope along the line does not; rows
-    that agree in both are one line of the powder pattern at every λ.
+    that agree in both are one line of the powder pattern at every λ.  One
+    turns back when its slope is zero there.
     """
     s2, slope = model.squared(rows, at)
     own, own_slope = model.squared(held, at)
     top = max(float(s2.max(initial=0.0)), float(own.max()))
-    steep = max(float(np.abs(slope).max(initial=0.0)), float(np.abs(own_slope).max()))
+    # the largest slope |Q|² can have: Q along the free direction
+    along = float(np.sqrt(np.einsum("ij,jk,ik->i", model.free, model.gstar, model.free)).max())
+    steep = 2.0 * float(np.abs(held[:, 3]).max()) * math.sqrt(top) * along
     same = np.abs(own[:, None] - s2[None, :]) <= 1e-9 * top
     apart = (np.abs(own_slope[:, None, :] - slope[None, :, :]) > 1e-7 * steep).any(axis=2)
-    return (same & apart).any(axis=1)
+    return (same & apart).any(axis=1) | (np.abs(own_slope) <= 1e-7 * steep).all(axis=1)
 
 
 def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
@@ -779,6 +826,8 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     _refuse_lattice_point(parent, line, [float(x) for x in lam], "refine_kline", "start")
     sigma = _peak_esds(peaks, kp, esd_deg)
     named = _named_fractions(line, fractions)
+    for value in named:
+        _refuse_lattice_point(parent, line, value, "refine_kline", "fractions")
     if partner_max_denominator is not None:
         try:
             top = operator.index(partner_max_denominator)
@@ -852,6 +901,20 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     jw = model.d_lambda(held, lam) * weight[:, None]
     calc = model.two_theta(held, lam)
     off = obs[hit] - calc
+    size = np.linalg.norm(jw, axis=0)
+    straight = bool(np.all(size > 0.0)) and np.linalg.matrix_rank(jw / size) == n_free
+    if straight:
+        cov_peaks = np.linalg.inv((jw / size).T @ (jw / size)) / np.outer(size, size)
+        # one esd moves the weighted positions by one unit; without peak esds
+        # the unit is the misfit itself
+        unit = 1.0 if sigma is not None else float(np.sqrt(np.mean(off ** 2)))
+        for var, axis in zip(*(m.T for m in np.linalg.eigh(cov_peaks))):
+            step = unit * math.sqrt(max(float(var), 0.0)) * axis
+            straight &= bool(np.linalg.norm(model.bend(held, lam, step) * weight) <= unit)
+    if not straight:
+        return ended("undetermined", f"the {len(hit)} matched satellites turn back along the "
+                                     "line within one esd of the fitted value, so their "
+                                     "positions do not fix it")
     matches = tuple(
         KLineMatch(peak=int(i), hklm=key[i], two_theta_calc=float(c), offset_deg=float(o),
                    rows_within_radius=int(count[i]))
@@ -862,12 +925,12 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     unmatched = tuple(int(i) for i in np.flatnonzero(idx < 0))
     dof = len(hit) - n_free
     chi2 = None if sigma is None else float(np.sum((off / sigma[hit]) ** 2))
-    cov_peaks = cov_nuclear = cov = None
+    cov_nuclear = cov = None
     basis: EsdBasis | None = None
-    if sigma is not None:
-        size = np.linalg.norm(jw, axis=0)
-        unit = jw / size
-        cov = cov_peaks = np.linalg.inv(unit.T @ unit) / np.outer(size, size)
+    if sigma is None:
+        cov_peaks = None
+    else:
+        cov = cov_peaks
         basis = "positions only"
         if nuclear is not None:
             lever = -cov_peaks @ jw.T @ (model.d_nuclear(held, lam) * weight[:, None])
@@ -875,16 +938,25 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
             cov = cov_peaks + cov_nuclear
             basis = "positions, cell and zero"
     sd = None if cov is None else np.sqrt(np.diag(cov))
-    every = satellite_rows(parent.group, parent.cell, parent.wavelength, (0.0, 180.0), line,
-                           tuple(float(x) for x in lam), orders).hklm.astype(np.float64)
 
     def against(values: tuple[Fraction, ...], by_caller: bool) -> KFraction:
         at = np.array([float(v) for v in values])
-        meets = tuple(int(i) for i in hit[_crossing(model, held, every, at)])
+        # a peak's own satellite bounds how far its nearest one can be; a float
+        # λ keeps two satellites that meet there as two rows
+        own = model.two_theta(held, at)
+        far = np.abs(own - obs[hit]) + 1e-6
+        there = satellite_rows(
+            parent.group, parent.cell, parent.wavelength,
+            (max(float(np.min(obs[hit] - far)) - zero, 0.0),
+             min(float(np.max(obs[hit] + far)) - zero, 180.0)),
+            line, tuple(float(x) for x in at), orders).hklm.astype(np.float64)
+        meets = tuple(int(i) for i in hit[_crossing(model, held, there, at)])
         if cov_nuclear is None:
             return KFraction(values, by_caller, None, None, None, meets)
-        s2, _slope = model.squared(every, at)
-        there = every[(s2 > 0.0) & (np.sqrt(s2) * parent.wavelength < 2.0)]
+        s2, _slope = model.squared(there, at)
+        there = there[(s2 > 0.0) & (np.sqrt(s2) * parent.wavelength < 2.0)]
+        if not len(there):
+            return KFraction(values, by_caller, None, None, None, meets)
         calc_there = model.two_theta(there, at)
         rows_there = there[np.argmin(np.abs(obs[hit][:, None] - calc_there[None, :]), axis=1)]
         k = model.d_nuclear(rows_there, at)
@@ -899,8 +971,9 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
                          float(math.sqrt(delta @ np.linalg.solve(cov, delta))), meets)
 
     beside = tuple(against(v, True) for v in named)
-    partner = None if partner_max_denominator is None else against(
-        tuple(Fraction(float(x)).limit_denominator(top) for x in lam), False)
+    near = (None if partner_max_denominator is None
+            else _nearest_fraction(parent, line, lam, top))
+    partner = None if near is None else against(near, False)
     said = "no peak esds, so λ has none" if basis is None else f"esd from {basis}"
     if nuclear is None:
         said += "; zero shift taken as 0"

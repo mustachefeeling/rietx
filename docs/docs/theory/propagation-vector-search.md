@@ -188,5 +188,6 @@ At some fractions two satellites meet. Those of $\mathbf{q}$ and $-\mathbf{q}$ d
 $(0, 0, \gamma)$ of a primitive lattice. A peak near the meeting point is assigned to the satellite on its
 own side, so its error is fitted as a shift, and $\boldsymbol\lambda$ comes out away from the fraction even
 when the fraction is true. The bias grows against the esd with the number of peaks. The result
-therefore gives no distance to such a fraction. It lists the peaks concerned and gives $\chi^2_f$, which
+therefore gives no distance to such a fraction, or to one where a satellite turns back along the line, as
+those of $(\tfrac12, \tfrac12, \gamma)$ with $l = 0$ do at $\gamma = 0$. It lists the peaks concerned and gives $\chi^2_f$, which
 has no such bias.
