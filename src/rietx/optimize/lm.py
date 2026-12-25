@@ -362,6 +362,16 @@ class LinearInequality:
     #: landing on it exactly is what ended WP-1938's stalls; it stays exact
     #: and was not measured interior.
     interior: bool = False
+    #: an :attr:`interior` block whose rows a step never lands on their faces,
+    #: however far past one the step for the box alone goes: :meth:`floor`
+    #: then ignores ``after``.  Landing pays where the model still has a slope
+    #: across the face to leave it by.  A time-of-flight bank's σ(d) is
+    #: √max(σ²(d), 0), with derivative 0 at and below zero, so a line landed
+    #: there told the solve nothing about its width again: from 66 starts wide
+    #: of a known answer on two synthetic banks, 11 landed and ended
+    #: ``converged`` at a reduced χ² of 237 to 878, and none did without.  The
+    #: Stephens cone's tangent keeps a floor there, and its rows may land.
+    never_lands: bool = False
     #: the start may lie below these rows' faces and the step must bring it
     #: back: :meth:`floor` is then the face itself, and Δ = 0 is no solution.
     #: Set on no row of a solve, whose iterates keep feasibility; it is for the
@@ -377,7 +387,8 @@ class LinearInequality:
         the slack the step for the box alone leaves, is at or below −slack.
         For a width going as √x the Gauss-Newton step from x reaches −x
         exactly when the data asks for no width there, so such a step says
-        the row's minimum lies on its face, and the row may land on it.  A
+        the row's minimum lies on its face, and the row may land on it, but
+        for a :attr:`never_lands` block, which takes no notice of ``after``.  A
         :attr:`restore` row's floor is its face.
         """
         if self.restore:
@@ -385,7 +396,7 @@ class LinearInequality:
         floor = np.minimum(slack, 0.0)
         if self.interior:
             keep = (1.0 - INTERIOR_FRACTION) * np.maximum(slack, 0.0)
-            if after is not None:
+            if after is not None and not self.never_lands:
                 keep = np.where(after <= -slack, 0.0, keep)
             floor = floor + keep
         return floor

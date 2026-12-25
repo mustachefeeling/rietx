@@ -3831,12 +3831,17 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     (root ``CLAUDE.md``: a bound on a combination is an LM row).
 
     One row per distinct d: every reflection of the frozen list, at the
-    starting cell (a stage that frees the cell beside the widths moves its
-    lines off the rows, and :func:`_restore_tof_widths` puts the widths back at
-    its answer), and
-    the frozen fitted range's two ends (``CompiledTOFModel.d_range``), so the
-    next stage's reflection list, drawn from a calibration that may have
-    moved, starts inside too.  The sample's own Lorentzian terms
+    starting cell.  A stage that frees the cell or the calibration beside the
+    widths moves its lines off the rows, or lists a new one, and
+    :func:`_restore_tof_widths` puts the widths back at its answer.
+
+    No row sits off a reflection, the range's two ends included: the laws are
+    measured on the data at the lines, and a d where no line is must not bound
+    them.  A row at each end held a law up that is negative only past the last
+    line: from data drawn at γ(d) = 20 − 6d the fit returned gam0 = 16.6, many
+    esds low, converged and with no word.  The law may then end negative past
+    the last line, and a later pattern with a line there is refused at its
+    compile, by name.  The sample's own Lorentzian terms
     (``tof_sample_gamma``) have floors of 0 and are left out, so the row is
     the instrument's γ alone, which is what the compile refuses.
 
@@ -3864,15 +3869,17 @@ def tof_sigma_sq_inequalities(model, table: ParameterTable,
     :func:`tof_gamma_inequalities`'; the sample's Gaussian terms are left out
     for the same reason, since the compile refuses the instrument's σ² alone.
 
-    The rows are ``interior`` ones, as the Stephens cone's are.  The peak
+    The rows are ``interior`` ones, as the Stephens cone's are, and unlike
+    the cone's they never land on it (:attr:`.lm.LinearInequality.never_lands`).  The peak
     takes σ = √σ²(d), whose slope is infinite on the face, and the model's
     derivative is 0 at and below it.  A step that landed on the face from a
     start too wide therefore stayed there: a bank drawn at sig1 = 180 and
-    started at 900 ended ``converged`` at sig1 = 0.  γ enters the peak
-    linearly, so its rows stay exact.
+    started at 900 ended ``converged`` at sig1 = 0.  A variance that is zero
+    in truth is approached by halves instead.  γ enters the peak linearly, so
+    its rows stay exact.
     """
     return _tof_polynomial_inequalities(model, table, x0, *_TOF_WIDTH_LAWS[1][1:],
-                                        interior=True)
+                                        interior=True, never_lands=True)
 
 
 def _tof_polynomial_rows(table: ParameterTable, paths: tuple[str, ...],
@@ -3905,19 +3912,18 @@ def _faces_inside(T: np.ndarray, c: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
                                  paths: tuple[str, ...], powers: tuple[int, ...],
-                                 label: str, *, interior: bool = False
+                                 label: str, *, interior: bool = False,
+                                 never_lands: bool = False
                                  ) -> list["lm_mod.LinearInequality"]:
-    """Σₖ θₖ·d^powers[k] ≥ 0 over a bank's d points, for the three ``paths``
-    (:func:`tof_gamma_inequalities` documents the rows).  ``interior`` is
-    :attr:`.lm.LinearInequality.interior`."""
+    """Σₖ θₖ·d^powers[k] ≥ 0 at a bank's lines, for the three ``paths``
+    (:func:`tof_gamma_inequalities` documents the rows).  ``interior`` and
+    ``never_lands`` are :class:`.lm.LinearInequality`'s."""
     from . import lm as lm_mod
 
     if not is_tof_model(model):
         return []
     values = table.decode(x0)
     ds: list[np.ndarray] = []
-    if model.d_range is not None:
-        ds.append(np.asarray(model.d_range, dtype=np.float64))
     for ip, cp in enumerate(model.phases):
         if len(cp.reflections.hkl) == 0:
             continue
@@ -3939,7 +3945,8 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
     # on-face reading covers it
     margin = _faces_inside(T, c, x0)
     c = np.where(T @ x0 + c >= margin, c - margin, c)
-    return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior)]
+    return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior,
+                                    never_lands=never_lands)]
 
 
 def _refused(law: np.ndarray) -> np.ndarray:
@@ -4447,7 +4454,8 @@ def _on_joint_columns(builders, models: list[CompiledModel], mtable, x0: np.ndar
                 T[:, cols] = block.T
                 out.append(lm_mod.LinearInequality(T=T, c=block.c,
                                                    label=f"pattern.{h} {block.label}",
-                                                   interior=block.interior))
+                                                   interior=block.interior,
+                                                   never_lands=block.never_lands))
     return out
 
 

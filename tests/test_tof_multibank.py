@@ -17,6 +17,7 @@ The constant-wavelength joint path is pinned by ``tests/test_multi_pattern*``
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import re
 
@@ -2052,9 +2053,11 @@ def _law_bank(h: int, **laws) -> rx.Instrument:
 
 def _moved_line_fit(banks: tuple[int, ...], truth: dict, start: dict, free: list[str],
                     *, off: float, widths_first: bool = False, seed: int = 1,
-                    lo: float | None = None, tzero: bool = True):
+                    lo: float | None = None, tzero: bool = True,
+                    cell_free: bool = True):
     """``(refinement, result)`` of a fit whose cell starts ``off`` out and
-    whose last stage frees it beside ``free``: one bank alone, or both."""
+    whose last stage frees it beside ``free``, unless ``cell_free`` is off:
+    one bank alone, or both."""
     data = []
     for h in banks:
         grid = (GRID_90, GRID_150)[h]
@@ -2063,7 +2066,7 @@ def _moved_line_fit(banks: tuple[int, ...], truth: dict, start: dict, free: list
     structure = silicon(A_GEN * (1.0 + off))
     structure.phases[0].scale.value = 12.0
     base = ["phases.*.scale", "instrument.background.c*"]
-    cell = ["phases.*.cell.a"] + ["instrument.source.tzero"] * tzero
+    cell = (["phases.*.cell.a"] + ["instrument.source.tzero"] * tzero) * cell_free
     stages = [rx.Stage("base", base), rx.Stage("cell", base + free + cell)]
     if widths_first:
         stages.insert(1, rx.Stage("widths", base + free))
@@ -2223,3 +2226,119 @@ def test_a_law_no_step_can_put_back_is_still_refused(monkeypatch):
         _moved_line_fit((0,), dict(gam=_touching(6.0, D_220, 1)),
                         dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
                         widths_first=True)
+
+
+def test_a_true_zero_width_returns_with_the_cell_started_off(monkeypatch):
+    """True γ = 0 at every line, so half the rows' faces are pressed whatever
+    the noise, started at 3 + d µs with the cell 0.3 % long and all freed in one
+    stage.  The answer is the solve's with γ alone moved."""
+    law, start = dict(gam=(0.0, 0.0, 0.0)), dict(gam=(3.0, 1.0, 0.0))
+    for banks, chi2 in (((0,), 1.0307), ((0, 1), 1.0432)):
+        seen = _spied(monkeypatch)
+        _ref, result = _moved_line_fit(banks, law, start, GAMMA3, off=0.003)
+        assert result.statistics.chi2 == pytest.approx(chi2, abs=1e-3)
+        assert result.stages[-1].widths_restored
+        solve, answer, _w, paths = [s for s in seen if s[2]][0]
+        assert {paths[i] for i in np.flatnonzero(solve.x != answer.x)} <= set(GAMMA3)
+
+
+def test_a_line_the_refined_cell_brings_in_is_put_back_too():
+    """The cell starts 0.3 % short, which leaves the reflections at
+    h² + k² + l² = 72 just below the listed range, and γ(d) = 30(d − d₇₂) is
+    zero at them.  No row knew of the line, and the answer had γ < 0 at it."""
+    d_72 = A_GEN / np.sqrt(72.0)
+    ref, result = _moved_line_fit((0,), dict(gam=(-30.0 * d_72, 30.0, 0.0)),
+                                  dict(gam=(5.0, 20.0, 0.0)), GAMMA3[:2], off=-0.003,
+                                  lo=8023.0, tzero=False)
+    (w,) = result.stages[-1].widths_restored
+    assert w.d == pytest.approx(d_72, rel=1e-4)
+    p = ref.fitted_instrument.source.profile_tof
+    assert p.gam0.value + p.gam1.value * w.d == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("banks", [(0,), (0, 1)], ids=["single", "joint"])
+@pytest.mark.parametrize("name, truth, start", [
+    ("gam", (20.0, -6.0), (15.0, -3.0)), ("sig", (0.0, 400.0, -32.0), (0.0, 350.0, -15.0))])
+def test_a_width_law_negative_past_the_last_line_is_refined_unbiased(name, truth, start,
+                                                                     banks):
+    """Positive at silicon's last line (3.136 Å) and negative at the banks'
+    longest d.  A row at the end of the range held the law up where no line
+    reads it: gam0 came back at 16.6, many esds from 20."""
+    free = [PROF + f"{name}{k}" for k, v in enumerate(truth) if v]
+    _ref, result = _moved_line_fit(banks, {name: truth}, {name: start}, free, off=0.0,
+                                   cell_free=False)
+    assert result.status == "converged"
+    for h in banks:
+        prefix = f"pattern.{h}." if len(banks) > 1 else ""
+        for path in free:
+            p = result.parameter(prefix + path)
+            assert abs(p.value - truth[int(path[-1])]) < 4.0 * p.stderr
+
+
+@pytest.mark.parametrize("banks", [(0,), (0, 1)], ids=["single", "joint"])
+def test_a_variance_started_far_too_wide_never_lands_on_zero(banks):
+    """σ² started at 1500·d² − 2·d⁴ on data drawn at 300·d² (900 and 180·d² on
+    the second bank).  A step allowed onto the face landed there from this
+    start and stayed, ``converged`` at a reduced χ² of 461 alone and 237
+    joint."""
+    from rietx.optimize import least_squares as ls
+
+    data = [tof_pattern(bank(**(BANK_90, BANK_150)[h]), (GRID_90, GRID_150)[h],
+                        seed=1 + h) for h in banks]
+    true = (300.0, 180.0)
+    instruments = [_law_bank(h, sig=(0.0, 5.0 * true[h], -2.0)) for h in banks]
+    for ins in instruments:
+        ins.source.profile_tof.sig0 = P(value=0.0, min=0.0, unit=None)
+        ins.source.profile_tof.sig1 = P(value=ins.source.profile_tof.sig1.value,
+                                        min=0.0, unit=None)
+    structure = silicon()
+    structure.phases[0].scale.value = 12.0
+    base = ["phases.*.scale", "instrument.background.c*"]
+    plan = rx.RefinementPlan(stages=[rx.Stage("base", base),
+                                     rx.Stage("widths", base + SIGMA3)])
+    if len(banks) > 1:
+        ref = rx.JointRefinement(structure, instruments)
+        result = ref.fit(data, plan=plan, telemetry=False)
+        fitted = ref.fitted_instruments
+    else:
+        ref = rx.Refinement(structure, instruments[0])
+        result = ref.fit(data[0], plan=plan, telemetry=False)
+        fitted = [ref.fitted_instrument]
+    assert result.statistics.chi2 < 1.2
+    for h, ins in zip(banks, fitted, strict=True):
+        assert ins.source.profile_tof.sig1.value == pytest.approx(true[h], rel=0.1)
+
+
+def test_a_variance_that_is_zero_in_truth_is_still_reached(monkeypatch):
+    """The cost of never landing: σ²(d) is 0.01 µs² at the last line, and the
+    rows are approached by halves.  The answer is the landing one's."""
+    from rietx.optimize import lm
+
+    d_111 = A_GEN / np.sqrt(3.0)
+    gamma = (8.0, 0.0, 0.0)
+    fit = functools.partial(
+        _moved_line_fit, (0,),
+        dict(gam=gamma, sig=(0.0, 40.0, -40.0 / d_111 ** 2 + 0.01 / d_111 ** 4)),
+        dict(gam=gamma, sig=(0.0, 60.0, -5.0)), SIGMA3[1:], off=0.0, cell_free=False)
+    halves = fit()[1]
+    floor = lm.LinearInequality.floor
+
+    def landing(self, slack, after=None):
+        return floor(dataclasses.replace(self, never_lands=False), slack, after)
+
+    monkeypatch.setattr(lm.LinearInequality, "floor", landing)
+    lands = fit()[1]
+    assert halves.status == lands.status == "converged"
+    assert halves.statistics.chi2 == pytest.approx(lands.statistics.chi2, abs=3e-3)
+
+
+def test_a_block_that_never_lands_stops_at_half_its_slack():
+    """The box-only step may go past the face by any amount: an interior row
+    then lands on it, and one that never lands keeps half its slack."""
+    from rietx.optimize.lm import LinearInequality
+
+    slack, far = np.array([2.0, 0.0, -1.0]), np.array([-50.0, -50.0, -50.0])
+    kw = dict(T=np.eye(3), c=np.zeros(3), interior=True)
+    np.testing.assert_array_equal(LinearInequality(**kw).floor(slack, far), [0.0, 0.0, -1.0])
+    np.testing.assert_array_equal(
+        LinearInequality(**kw, never_lands=True).floor(slack, far), [1.0, 0.0, -1.0])

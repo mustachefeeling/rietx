@@ -10209,14 +10209,19 @@ ROWS: tuple[Row, ...] = (
                   "answer 103 to 86, brucite 327 to 295. A row the step for the box alone takes past "
                   "its face by at least its slack lands on it (the sqrt model's own minimum is "
                   "there). Held-out family: none measured. A time-of-flight bank's sigma^2(d) rows "
-                  "are declared interior too, for the same sqrt; on two synthetic silicon banks "
+                  "are declared interior too, for the same sqrt, and never land "
+                  "(LinearInequality.never_lands), since the derivative there is 0 and not "
+                  "floored; on two synthetic silicon banks "
                   "(44 single and 22 joint starts, each wide of a known answer), 0.5 reached the "
-                  "answer from all 66, and landing on the face from 54, the other 12 stopping "
-                  "converged at a zero variance. No other fraction was run on that block. Acts "
+                  "answer from all 66, and with landing 55, the other 11 stopping "
+                  "converged at a zero variance. A true variance of 0.01 us^2 at a line cost never "
+                  "landing at most 0.0026 in reduced chi2 and 0.05 esd (18 fits). "
+                  "No other fraction was run on that block. Acts "
                   "only on a LinearInequality declared interior, those two"),
         grounds=("A solver step rule no refiner has a view on, and no program holds the cone "
                  "(docs/practice.md); rietx's own value, since the practice it adapts sets one "
-                 "for smooth residuals only."),
+                 "for smooth residuals only. The approval below read the cone alone: the "
+                 "time-of-flight block came after it."),
         approved="2026-12-01", approved_by="checked"),
     Row("rietx.optimize.lm._CONVERGED_RUNS", "constant", tier=3, value=3,
         evidence=("Coelho (2018) J. Appl. Cryst. 51, 428 stops its NIST, Rosenbrock and AntiBump runs at an "

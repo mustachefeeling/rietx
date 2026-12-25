@@ -1815,8 +1815,8 @@ def test_a_stage_cannot_step_gamma_below_zero_and_lose_the_fit():
 
 def test_the_gamma_rows_exist_only_on_a_bank_with_a_free_gamma():
     """The builder's skip rules: no rows without a free γ coefficient, and no
-    rows on a constant-wavelength model; with γ free, one row per distinct d,
-    each satisfied at the start."""
+    rows on a constant-wavelength model; with γ free, one row per distinct d
+    of the listed reflections, each satisfied at the start."""
     from rietx.model.forward_tof import compile_tof_model
     from rietx.optimize.least_squares import tof_gamma_inequalities
 
@@ -1828,8 +1828,8 @@ def test_the_gamma_rows_exist_only_on_a_bank_with_a_free_gamma():
     model = compile_tof_model(structure, instrument, _blank_bank(),
                               moving_paths=set(table.moving_paths))
     (block,) = tof_gamma_inequalities(model, table, table.x0())
-    n_refl = len(model.phases[0].reflections.hkl)
-    assert 2 < block.T.shape[0] <= n_refl + 2
+    # no row where no line is, the range's ends included
+    assert block.T.shape[0] == len(np.unique(model.phases[0].reflections.d)) > 2
     assert not block.violated(table.x0()).any()
     # a model that is not a bank gets none, whatever the table frees
     assert tof_gamma_inequalities(object(), table, table.x0()) == []
@@ -1888,8 +1888,8 @@ def test_the_sigma_sq_rows_exist_only_on_a_bank_with_a_free_sig_term():
     model = compile_tof_model(structure, instrument, _blank_bank(),
                               moving_paths=set(table.moving_paths))
     (block,) = tof_sigma_sq_inequalities(model, table, table.x0())
-    n_refl = len(model.phases[0].reflections.hkl)
-    assert 2 < block.T.shape[0] <= n_refl + 2
+    # no row where no line is, the range's ends included
+    assert block.T.shape[0] == len(np.unique(model.phases[0].reflections.d)) > 2
     assert not block.violated(table.x0()).any()
     assert tof_sigma_sq_inequalities(object(), table, table.x0()) == []
 
