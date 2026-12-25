@@ -271,9 +271,9 @@ class PDFTerms(_InheritsDeclaredDefaults):
     the line between them (Proffen & Billinge, J. Appl. Cryst. 32, 572-575,
     1999, eq. 3, for δ₂; Jeong et al., Phys. Rev. B 67, 104301, 2003, for δ₁),
     and what ``PDFInstrument.broadening`` adds.  ``delta1`` (Å) and ``delta2``
-    (Å²) sharpen the near peaks, whose atoms move together.  ``sratio`` is the older way to say
-    it: it multiplies σ for pairs closer than ``rcut`` (Å).  One effect, so a
-    varying δ beside an ``sratio`` that is not 1 is refused.
+    (Å²) sharpen the near peaks, whose atoms move together.  ``sratio`` is the
+    older way to say it: it multiplies σ for pairs closer than ``rcut`` (Å).
+    One effect, so a varying δ beside an ``sratio`` that is not 1 is refused.
 
     ``rcut`` says which of the two a phase uses: with it, the deltas are held.
 
@@ -344,8 +344,9 @@ class AdditiveBroadening(_InheritsDeclaredDefaults):
 
     σ² = σ′²(1 − δ₁/r − δ₂/r²) + a²·r² (after Qiu et al., J. Appl. Cryst. 37,
     110-116, 2004, eq. 1).  ``dq_over_q`` is a = σ(ΔQ/Q), a pure number and a
-    standard deviation: a full width at half maximum is 2.355 times it.  The α of that paper's Table 2 was
-    fitted to the U of one atom, and √2 times it is this number.
+    standard deviation: a full width at half maximum is 2.355 times it.  The α
+    of that paper's Table 2 was fitted to the U of one atom, and √2 times it is
+    this number.
     """
 
     kind: Literal["additive"] = "additive"

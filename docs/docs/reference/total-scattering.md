@@ -116,11 +116,11 @@ A `PDFInstrument` holds what the measurement adds:
 | `PDFInstrument.envelope` | a `GaussianEnvelope`: `GaussianEnvelope.qdamp`, in Å⁻¹, damps G(r) by $\exp(-r^2 q^2/2)$ with $q$ its value. `GaussianEnvelope.kind` is `"gaussian"` |
 | `PDFInstrument.broadening` | the broadening that grows with distance: an `AdditiveBroadening`, a `MultiplicativeBroadening`, or `None` for none |
 | `AdditiveBroadening.dq_over_q` | the relative Q resolution σ(ΔQ/Q), a standard deviation with no unit. `AdditiveBroadening.kind` is `"additive"` |
-| `MultiplicativeBroadening.qbroad` | PDFgui's Q_broad, in Å⁻¹. `MultiplicativeBroadening.kind` is `"multiplicative"` |
+| `MultiplicativeBroadening.qbroad` | PDFgui's $Q_\mathrm{broad}$, in Å⁻¹. `MultiplicativeBroadening.kind` is `"multiplicative"` |
 
 Two different numbers are called Q broadening, and `PDFInstrument.broadening` says which one you have.
 `"additive"` takes the relative Q resolution σ(ΔQ/Q), which has no unit and adds its square times r² to the variance of every pair (doi:10.1107/S0021889803026670).
-`"multiplicative"` takes PDFgui's Q_broad in Å⁻¹, which multiplies the pair's own variance by 1 + Q_broad²r², so it also depends on how much the atoms move.
+`"multiplicative"` takes PDFgui's $Q_\mathrm{broad}$ in Å⁻¹, which multiplies the pair's own variance by $1 + Q_\mathrm{broad}^2 r^2$, so it also depends on how much the atoms move.
 The first describes the instrument where its resolution is close to proportional to Q.
 Calibrated on a standard, it can be held on a sample fitted over the same range; free it once to see whether it stays, since a pattern merged from detectors of different resolution gives another value for another range.
 The second can be held only if the sample's displacements are those of the standard; otherwise refine it on the sample.

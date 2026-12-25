@@ -578,11 +578,11 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
             "you will fit, hold it on the sample, and free it once to see whether it stays."
         ),
         unit=None, default="0.0",
-        typical="0.001 to 0.003 on six spallation neutron diffractometers",
+        typical="0.001 to 0.003 on six neutron instruments at spallation sources",
         anchor="theory/pair-distribution.html#peak-widths",
     ),
     "instrument.broadening.qbroad": HelpEntry(
-        title="PDFgui's Q_broad",
+        title="Broadening in proportion to the atoms' own",
         description=(
             "Widens the peaks of a G(r) with distance in proportion to the atoms' own "
             "displacements, as PDFgui does. A value from a standard holds only for a sample "

@@ -70,8 +70,8 @@ from .strategy.staged import (
     check_biso_plausible,
 )
 
-#: the rows that what the atoms make of a pair's width depends on: an additive
-#: broadening is the instrument's, and keeps no pair wide enough to draw
+#: the rows the atoms' part of a pair's width depends on, which decides whether the
+#: pair can be drawn; an additive broadening is no part of it
 _WIDTH = re.compile(r"\.(biso|adp\.\w+|pdf\.\w+|qbroad)$")
 
 ESD_CALIBRATION = ("tested on synthetic white and Q-weighted noise only; "

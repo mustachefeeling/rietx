@@ -798,8 +798,10 @@ def test_a_row_that_no_step_can_move_is_said(monkeypatch):
     assert "not at a minimum" not in said
 
 
-def test_a_relative_resolution_comes_back_with_the_displacements_of_two_sites():
-    """Planted in made neutron data with noise, and started at twice its value."""
+@pytest.mark.parametrize("start", [.004, 0.])
+def test_a_relative_resolution_comes_back_with_the_displacements_of_two_sites(start):
+    """Planted in made neutron data with noise, and started at twice its value and at its
+    default, where G(r) is even about it."""
     r = np.arange(150, 4001) * .01
     q = np.arange(40, 2401) * .0125
     salt = _phase("F m -3 m", (5.64,) * 3 + (90,) * 3, [
@@ -820,7 +822,7 @@ def test_a_relative_resolution_comes_back_with_the_displacements_of_two_sites():
     sq = SQData(q=q.tolist(), values=noisy.tolist(), sigma=esd.tolist(), convention="F_reduced")
     st, ins = _start(salt, "neutron", flagged=False, atoms__0__biso=.2, atoms__1__biso=-.2)
     ins.envelope.qdamp.value = .02
-    ins.broadening = _broad("additive", .004)
+    ins.broadening = _broad("additive", start)
     result = rx.refine_pdf(st, ins, transform_sq(sq, qmax=float(q[-1]), r=r), sq=sq,
                            extension=40.0, stages=[
         ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
@@ -833,8 +835,8 @@ def test_a_relative_resolution_comes_back_with_the_displacements_of_two_sites():
         assert abs(got[path].value - true) < 2 * got[path].stderr
 
 
-@pytest.mark.parametrize("kind, least, rw", [("multiplicative", .02, .06), ("additive", .02, .2)])
-def test_an_unseen_atom_with_a_free_broadening_is_named_with_it(kind, least, rw):
+@pytest.mark.parametrize("kind, least", [("multiplicative", .02), ("additive", .004)])
+def test_an_unseen_atom_with_a_free_broadening_is_named_with_it(kind, least):
     """The two together are too broad to list where neither is alone."""
     r = np.arange(150, 801, 2) * .01
 
@@ -853,7 +855,7 @@ def test_an_unseen_atom_with_a_free_broadening_is_named_with_it(kind, least, rw)
     assert BROADENING[kind] in said and "a B of" in said and "larger extension" in said
     assert all("largest B" not in d.message for d in result.diagnostics)
     # brought back under the largest B it ends at 0.10, with Qbroad in its place
-    assert result.statistics.rw < rw
+    assert result.statistics.rw < .06
 
 
 @pytest.mark.parametrize("kind, value", [
