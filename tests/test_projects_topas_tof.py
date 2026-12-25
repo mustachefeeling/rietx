@@ -617,6 +617,9 @@ def test_a_loop_counts_the_datasets_a_data_file_macro_opens(tmp_path, loop, reac
     ("", "for xdds { local Lo 5000; start_X = Lo;: 1000 }\n", ("?", "?")),
     ("macro R { start_X = If(1, 5000, 2);: 1000 }\n", "for xdds { R }\n", ("?", "?")),
     ("", "for xdds { if 0 { start_X 9000 } }\n", ("?", "?")),
+    ("", "if 0 {\nfor xdds { start_X 9000 }\n}\n", ("?", "?")),
+    ("macro C { if 0 { start_X 9000 } }\n", "for xdds { C }\n", ("?", "?")),
+    ("", "for xdds { start_X 5000 if 0 { bkg @ 0 0 } }\n", (5000.0, 5000.0)),
     # a dataset opened where this reader does not count it
     ('macro Mon { xdd "mon.xye" }\nMon\n',
      "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
@@ -1169,6 +1172,8 @@ def test_a_macro_argument_that_is_one_number_keeps_its_equation(tmp_path):
     ("w 4.5", "w = 3 D_spacing;: 4.5", True),
     ("w = 3 D_spacing;: 4.5", "w 4.5", True),
     ("k 3 local w = k D_spacing;", "k 6 local w = k D_spacing;", True),
+    ("k 3 local w = 3 D_spacing; prm u = 2 k;", "k 6 local w = 6 D_spacing;", True),
+    ("k 3 local w = k D_spacing;: 3 prm u = 2 k;", "k 6 local w = k D_spacing;: 6", True),
     ("w = 3 D_spacing;: 4.5", "w = 3D_spacing;", False),
     ("k 3 local w = k D_spacing;", "k 1.5 local w = 2 k D_spacing;", False),
 ])
@@ -1238,6 +1243,9 @@ def test_a_phases_edit_of_its_own_local_reaches_no_other_phase(tmp_path):
     (_HEAD + _PHASE + "    local !k 3 prm !w = 2 k;: 6\n"
      + _LAW_SHAPE.format(width="w D_spacing") + _PHASE + "    local !k 6\n"
      + _LAW_SHAPE.format(width="w D_spacing"), 6),
+    # a macro of a `prm` law is that law
+    ("macro W { w }\nprm w = 3 D_spacing;\nprm z = 2 W;: 4.5\n" + _HEAD + _PHASE
+     + _LAW_SHAPE.format(width="z"), 6),
 ])
 def test_an_equation_keeps_the_local_of_its_own_level(tmp_path, text, width):
     bank = read_topas_inp(_inp(tmp_path, text), diagnostics=[]).tof_banks[0]

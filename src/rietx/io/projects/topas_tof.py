@@ -650,9 +650,9 @@ def _invoked(text: str, bodies: dict) -> list[str]:
     out: list[str] = []
     texts = [text]
     while texts:
-        t = texts.pop()
+        words = set(re.findall(r"\w+", texts.pop()))
         for name, (body, _) in bodies.items():
-            if name not in out and re.search(rf"\b{re.escape(name)}\b", t):
+            if name in words and name not in out:
                 out.append(name)
                 texts.append(body)
     return out
@@ -673,6 +673,17 @@ def _xdds_loops(text: str) -> list[tuple]:
             body = _topas._brace_body(text, m.end() - 1)
             out.append((m, body, m.start(), m.end() + len(body) + 1))
     return out
+
+
+def _branches(text: str) -> tuple[str, str]:
+    """``text`` less what its ``if`` and ``else`` run, and that: this reader does
+    not settle which of them TOPAS runs."""
+    held = []
+    while m := re.search(r"(?<!#)\b(?:if|else)\b[^{}]*\{", text):
+        body = _topas._brace_body(text, m.end() - 1)
+        held.append(body)
+        text = text[:m.start()] + "\n" + text[m.end() + len(body) + 1:]
+    return text, "\n".join(held)
 
 
 def _without_loops(text: str) -> str:
@@ -702,7 +713,8 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
     stands where the macro is called.  So one may reach any dataset above it
     where its range does not read, where it counts datasets and this reader
     does not see them all (:data:`_OPENER`), or where its macro is not settled (:func:`_settled`)."""
-    if not _topas._FOR_HEAD.search("\n".join([quoted, *(b for b, _ in bodies.values())])):
+    if not any(m["kind"] == "xdds" for text in (quoted, *(b for b, _ in bodies.values()))
+               for m in _topas._FOR_HEAD.finditer(text)):
         return "", {}, set()
     bodies = {n: (_unquoted(body), args) for n, (body, args) in bodies.items()}
     called = [bodies[n][0] for n in _invoked(quoted, bodies)]
@@ -713,20 +725,25 @@ def _reaching(quoted: str, starts: list, k: int, bodies: dict,
                                      loop[1])}
     below = quoted[starts[k]:]
     plain = _invoked(below, _settled(bodies, unsettled))
-    loops = [(*loop[:2], True) for loop in _xdds_loops(below)]
-    for name in _invoked(below, bodies):
-        loops += [(*loop[:2], name in plain) for loop in _xdds_loops(bodies[name][0])]
+    loops = []
+    for text, settled in [(below, True)] + [
+            (bodies[name][0], name in plain) for name in _invoked(below, bodies)]:
+        certain, held = _branches(text)
+        loops += [(*loop[:2], settled) for loop in _xdds_loops(certain)]
+        loops += [(*loop[:2], False) for loop in _xdds_loops(held)]
     reach, may = [], {}
     for m, body, settled in loops:
-        # `if` runs what follows it or not, which this reader does not settle here
-        if (not settled or m["rest"].strip() or (m["lo"] and uncounted)
-                or re.search(r"\bif\b", body)):
-            head = " ".join(m.group().rstrip("{").split())
-            where = (f"the loop `{head}`, and this reader cannot tell which datasets it "
-                     f"reaches or what a condition in it runs")
+        head = " ".join(m.group().rstrip("{").split())
+        if not settled or m["rest"].strip() or (m["lo"] and uncounted):
+            where = f"the loop `{head}`, and this reader cannot tell which datasets it reaches"
             may[where] = "\n".join([may.get(where, ""), body])
         elif m["lo"] is None or int(m["lo"]) <= k + 1 <= int(m["hi"]):
-            reach.append(body)
+            certain, held = _branches(body)
+            reach.append(certain)
+            called = [_branches(bodies[n][0]) for n in _invoked(certain, bodies) if n in plain]
+            if held := "\n".join([held, *(b for _, b in called)]).strip():
+                where = f"a condition the loop `{head}` runs"
+                may[where] = "\n".join([may.get(where, ""), held])
     return "\n".join(reach), may, declared
 
 
@@ -753,7 +770,9 @@ def _stated_range(span: str, loops: tuple, bodies: dict, unsettled: set,
     span = "\n".join([own, reach])
     # a macro reached only through one of those is no better known than it is
     plain = _invoked(span, _settled(bodies, unsettled))
-    shared = "\n".join([reach, *(bodies[n][0] for n in plain)])
+    direct = _invoked(own, _settled(bodies, unsettled))
+    shared = "\n".join([reach, *(bodies[n][0] if n in direct else _branches(
+        bodies[n][0])[0] for n in plain)])
     unknown = {f"the macro `{n}`, whose text this reader does not settle (an "
                f"argument, a conditional or a second definition)": bodies[n][0]
                for n in _invoked(span, bodies) if n not in plain}
@@ -954,48 +973,39 @@ def _with_macros(bank, text, bodies) -> str:
     return out
 
 
-def _without_locals(text: str, beside: str = "") -> str:
-    """``text``, one phase's, less each ``local`` it declares and each
-    ``existing_prm`` of one: what it says to another phase.  All of it where a
-    ``prm`` or another edit of the phase, or of ``beside``, takes one of them:
-    that ``prm`` is every phase's, with this phase's value in it."""
-    cut, names = [], set()
-    for m in re.finditer(r"\blocal\b", text):
-        tail = text[m.end():]
-        eq = _topas._TAIL_EQUATION.match(tail)
-        read = None if eq else _topas._read_tail(tail, {})
-        if eq or read:
-            names.add(eq["name"] if eq else read.name)
-            cut.append((m.start(), m.end() + (eq.end() if eq else
-                                              len(tail) - len(read.rest))))
-    for m in _topas._EDIT.finditer(text):
-        if m["name"] in names and (body := _topas._EDIT_BODY.match(text, m.end())):
-            cut.append((m.start(), body.end()))
-    out = text
-    for start, end in sorted(cut, reverse=True):
-        out = out[:start] + " " + out[end:]
-    rest = out + "\n" + beside
-    shared = [*(_topas._TAIL_EQUATION.match(rest, m.end())
-                for m in re.finditer(r"\bprm\b", rest)),
-              *(_topas._EDIT_BODY.match(rest, m.end())
-                for m in _topas._EDIT.finditer(rest))]
-    return text if any(eq and names & _topas._named(eq["expr"]) for eq in shared) else out
+def _locals(text: str) -> set[str]:
+    """The names ``text`` declares with ``local``."""
+    tails = (text[m.end():] for m in re.finditer(r"\blocal\b", text))
+    found = (_topas._TAIL_EQUATION.match(t) or _topas._read_tail(t, {}) for t in tails)
+    return {f["name"] if isinstance(f, re.Match) else f.name for f in found if f}
 
 
 def _as_seen_by(own: int, parts: list, bodies: dict) -> tuple[str, dict]:
     """A dataset's text, and its macros', as its phase ``parts[own]`` sees them.
-    A ``local`` of another phase is not there, whether the phase states it or a
-    macro it calls does (reference § 2.7).  A ``prm`` is the file's and an
-    ``existing_prm`` of one acts wherever it stands, so both are.  ``parts[0]``
-    is the dataset's head, which every phase sees."""
+    A ``local`` of another phase, stated there or by a macro it calls, is that
+    phase's (reference § 2.7), so it has a name of its own here.  A ``prm`` is
+    the file's and an ``existing_prm`` of one acts wherever it stands, so both
+    are seen, with the values the phase that states them has.  ``parts[0]`` is
+    the dataset's head, which every phase sees."""
     seen = _invoked(parts[0] + "\n" + parts[own], bodies)
-    called = {i: _invoked(part, bodies) for i, part in enumerate(parts)
-              if i not in (0, own)}
-    text = "".join(part if i not in called else _without_locals(
-        part, "\n".join(bodies[n][0] for n in called[i])) for i, part in enumerate(parts))
-    return text, {n: (body if n in seen else _without_locals(body, "\n".join(
-        parts[i] for i in called if n in called[i])), args)
-        for n, (body, args) in bodies.items()}
+    parts, bodies = list(parts), dict(bodies)
+    for i in range(1, len(parts)):
+        if i == own:
+            continue
+        called = [n for n in _invoked(parts[i], bodies) if n not in seen]
+        theirs = _locals("\n".join([parts[i], *(bodies[n][0] for n in called)]))
+
+        def renamed(text, i=i, theirs=theirs):
+            return _topas._EQUATION_NAME.sub(
+                lambda m: f"{m['name']}_of_phase_{i}" if m["name"] in theirs
+                else m.group(), text)
+
+        if theirs:
+            parts[i] = renamed(parts[i])
+            for n in called:
+                bodies[n] = (renamed(bodies[n][0]), bodies[n][1])
+            seen += called
+    return "".join(parts), bodies
 
 
 #: The keywords read here that may name a law of the reflection, and those that
@@ -1010,10 +1020,10 @@ _NAMED_BY_HKL = re.compile(
 
 
 def _reflection_names(text: str, bodies: dict, unsettled: set) -> tuple[dict, set]:
-    """What ``text`` names beside its ``prm`` and ``local`` that changes from one
-    reflection to the next: a keyword's own law, an angle to the reflection's
-    plane, and a macro whose text is an expression.  And which of them no law is
-    read through: TOPAS puts a macro's text in its place, so ``Q^2`` over
+    """What ``text`` names beside its ``prm`` and ``local`` that may change from
+    one reflection to the next: a keyword's own law, an angle to the
+    reflection's plane, and a macro whose text is an expression.  And which of
+    them no law is read through: TOPAS puts a macro's text in its place, so ``Q^2`` over
     ``macro Q { 3 D_spacing }`` is ``3 D_spacing^2``, and only a macro of one
     name, whose text is certain, stands for the same thing here."""
     out = {m["name"]: _topas._Read(None, None, m["name"], expr=m["expr"].strip(),
@@ -1026,10 +1036,8 @@ def _reflection_names(text: str, bodies: dict, unsettled: set) -> tuple[dict, se
                             statement=f"macro {n} {{ {body.strip()} }}")
             for n, (body, args) in bodies.items()
             if not args and body.strip() and not re.search(r"[;{}]", body)}
-    over = _topas._over_reflections({n: r.expr for n, r in out.items()})
-    return ({n: r for n, r in out.items() if n in over},
-            {n for n in over & bodies.keys()
-             if n in unsettled or not bodies[n][0].strip().isidentifier()})
+    return out, {n for n in out.keys() & bodies.keys()
+                 if n in unsettled or not bodies[n][0].strip().isidentifier()}
 
 
 def _tables(text, span, in_file, unplaced=None, said=None, edited=None,
@@ -1060,6 +1068,10 @@ def _tables(text, span, in_file, unplaced=None, said=None, edited=None,
                 or not (n in span_laws and span_laws[n].asked)},
              **span_reads}
 
+    exprs = {n: r.expr for n, r in {**named, **file_laws, **file_reads,
+                                    **span_laws, **span_reads}.items() if r.expr}
+    over = _topas._over_reflections(exprs)
+
     def table():
         """Every parameter this dataset sees, its own declaration first."""
         both = [span_symbols, file_symbols]
@@ -1067,7 +1079,7 @@ def _tables(text, span, in_file, unplaced=None, said=None, edited=None,
             getattr(both[0], what) | (getattr(both[1], what) - span_reads.keys())
             for what in ("several", "edited")), unresolved={
                 n: r for n, r in {**named, **file_laws, **span_laws}.items()
-                if n not in reads})
+                if n not in reads and (n in over or n not in named)})
         out.said = said if said is not None else out.said
         return out
 
@@ -1076,9 +1088,7 @@ def _tables(text, span, in_file, unplaced=None, said=None, edited=None,
     # the next is no reflection's value, so such a name keeps its equation here,
     # as does every name computed from one, and only an edit left out or a
     # second value leaves it in doubt.
-    exprs = {n: r.expr for n, r in {**named, **file_laws, **file_reads,
-                                    **span_laws, **span_reads}.items() if r.expr}
-    for n in _topas._over_reflections(exprs):
+    for n in over:
         names[n] = exprs[n]
         if symbols.pop(n, None) is not None:    # a macro's argument is one number
             symbols.unresolved[n] = replace(reads[n], value=None,
@@ -1087,7 +1097,7 @@ def _tables(text, span, in_file, unplaced=None, said=None, edited=None,
         names.doubts.pop(n, None)
         if n in own.several | own.edited and n in own.doubts:
             names.doubts[n] = own.doubts[n]
-    names.update(dict.fromkeys(opaque - reads.keys()))
+    names.update(dict.fromkeys(opaque & over - reads.keys()))
     # A declaration whose equation reaches `D_spacing` has no value until a
     # reflection gives it one, so the reader's symbol table leaves it out; the
     # equation itself is what a law here evaluates.
