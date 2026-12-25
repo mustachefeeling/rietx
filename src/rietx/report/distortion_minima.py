@@ -23,7 +23,8 @@ starts, on private copies, and lists where they ended.  It picks none.
 
 **One landing** is the fits that agree within :data:`DISTORTION_MERGE_SIGMA`
 combined esds on every amplitude and every cell parameter, modulo the parent
-operations with the cell carried, and modulo a lattice translation of an atom
+operations that carry the whole model (:func:`carried_operations`) with the cell
+carried, and modulo a lattice translation of an atom
 (:func:`~rietx.crystallography.representation.distortion.fitted_reading`).
 """
 
@@ -597,7 +598,11 @@ def parent_shells(phase) -> list[_Shell]:
 
 
 def polyhedra(shells, phase) -> list[DistortionPolyhedron]:
-    """Each shell read in ``phase`` as it stands: the same number of nearest ligands."""
+    """Each shell read in ``phase`` as it stands: the same number of nearest ligands.
+
+    The angle variance is Σ(θ_i − θ_0)²/(m − 1), deg² (Robinson, Gibbs & Ribbe
+    1971, *Science* **172**, 567).
+    """
     from ..crystallography.species import element_symbol
 
     group = _dist._group(phase)

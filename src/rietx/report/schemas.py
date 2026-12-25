@@ -1349,10 +1349,11 @@ class DistortionStart(Base):
     begins at the stated start's landing with its ``block`` held at 0.
     ``landing`` is the index into :attr:`DistortionMinima.minima` of the place
     it ended, with ``chi2`` its own unreduced Σw·Δ² there, ``status`` its fit's
-    and ``end_amplitudes`` its fit's own amplitudes, Å, as it left them: two
-    starts of one landing agree within its merge width, up to a parent
-    operation, and on weak data that width is wide.  A start with no landing has ``landing=None`` and says why in
-    ``reason``: its fit raised, or it diverged.
+    and ``end_amplitudes`` its fit's own amplitudes, Å, as it left them.  Two
+    starts of one landing agree within the merge width, up to a parent
+    operation.  On weak data that width is wide, and ``end_amplitudes`` show
+    what was joined.  A start with no landing has ``landing=None`` and says why
+    in ``reason``: its fit raised, or it diverged.
     """
 
     name: str
@@ -1469,6 +1470,12 @@ class DistortionMinima(Base):
     class's amplitudes, so one not run can be.  ``n_classes`` is ``None`` where
     classes are undefined, ``class_reason`` saying why; the other starts run
     all the same.
+
+    Two starts are one landing where every amplitude and cell parameter agrees
+    within ``merge_sigma`` combined esds, up to an operation of the parent
+    group that also carries the species, occupancies and Biso.  A phase with a
+    preferred orientation, a tensor, a moment or a restraint may list
+    equivalent domains as separate landings at one χ².
 
     The rest is what a repeat needs: ``phase``, the ``seed`` the class draw and
     the uniform starts come from, ``n_uniform``, ``max_class_starts``,

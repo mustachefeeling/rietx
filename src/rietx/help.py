@@ -2865,7 +2865,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "with an Rwp close to another's. Nothing about this fit is known to be wrong. "
             "`ref.distortion_minima(data)` fits the phase from several starts on private "
             "copies and lists every place they end, each with its chi2, its amplitudes and "
-            "the bond lengths and angles it gives."
+            "the bond lengths and angles it gives. Where two phases are stated on "
+            "amplitudes, `phase=` says which one."
         ),
     ),
     "DISTORTION_READING_UNDECIDED": HelpEntry(
@@ -7568,8 +7569,8 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "which has no default. `None` when no phase carries `distortion_modes`, and on "
             "a joint fit's result, whose builder writes none of the per-phase technique "
             "fields (geometry, cell volumes and this one alike). These are the blocks of "
-            "one fit. `Refinement.distortion_minima` runs it from several starts and lists "
-            "every place they end."
+            "one fit. `Refinement.distortion_minima` runs the fit from several starts and "
+            "lists every place they end."
         ),
         anchor="reference/parameter-table.html#what-the-fit-reports-about-the-blocks",
     ),

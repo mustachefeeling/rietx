@@ -641,14 +641,16 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "Every place a fit on mode amplitudes can end",
                 "`ref.distortion_minima(data, plan=\"mccusker_structural\")` fits the "
                 "child from several starts on private copies: the amplitudes as "
-                "stated, the generic seed in each block-sign class of the parent "
-                "group, one release per irrep block, and uniform random ones. It "
+                "stated, the generic seed in up to 8 block-sign classes of the "
+                "parent group, one release per irrep block, and 16 uniform random "
+                "ones (all arguments). It "
                 "returns `DistortionMinima`: `minima` by χ², each a "
                 "`DistortionMinimum` with ΔBIC to the lowest, the starts that "
                 "ended there, the block amplitudes and a `DistortionPolyhedron` "
                 "per coordination shell; `starts` and `not_run` account for every "
                 "start. No pick. `found.refinement(i)` is landing i's own "
-                "`Refinement`. It costs a whole fit per start. Readings in "
+                "`Refinement`. It costs a staged fit per start, two short refits "
+                "for a release. Readings in "
                 "`references/magnetic.md`.",
                 ("rietx.report.DistortionMinima",
                  "rietx.report.DistortionMinimum",
