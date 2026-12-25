@@ -1301,6 +1301,21 @@ what χ² the peaks have there. Nothing chooses the start, and nothing calls a v
   should exist, and which, is not decided.
 - *Next.* K2 and K3b of #795. M-8 stays open.
 
+### 2026-12-25 — two k-search warnings say which cells their search was measured on
+
+A reader who meets `K_SEARCH_AT_CHANCE` or `K_SEARCH_UNCONFIRMED` can now see, in the code's own
+explanation, that the search's defaults were measured on three synthetic cells and are untested
+beyond them. Until now only the audit rows said so. No number, default or ranking changed.
+
+- *Done.* One sentence in each of the two `help.py` entries, as round 4 of the review of PR #1912
+  suggested. It closes the last of that PR's follow-ups; PR #2605 did the others.
+- *Why it was open.* PR #2605 read Design rule 2 as keeping the sentence out of help entries. That
+  rule keeps out a validation verdict. `docs/milestones/generality.md` § The rule asks for this
+  wording on a rare feature's code and says it is separate from *not yet validated*.
+- *Measured.* Nothing new. The cells and counts are those of the 2026-12-09 entry and of the audit
+  rows of `K_SEARCH_RADIUS_FWHM` and of the `band_deg` and `exclude` defaults.
+- *Next.* As the 2026-12-24 (2nd session) entry says: K2, then K3.
+
 ### 2026-12-25 (2nd session) — a declared hump or extra peak bears on a moment (#1075)
 
 On branch `magnetic-notes-1225`, with no PR yet. Agreed by Mike's session on #1075 (2026-12-25). Mike has not ruled
