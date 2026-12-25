@@ -1285,6 +1285,28 @@ no magnetic model declared.
 
 ## Handover log
 
+### 2026-12-25 — an incommensurate propagation vector is refined on the peak positions, with an esd (K3a, PR #N)
+
+A user who knows which line a propagation vector lies on, such as (0, 0, γ), can now refine its value
+from the positions of the unexplained peaks. The result gives the value, its esd, the satellite each
+peak was assigned to and the peaks left over. With the nuclear fit's cell and zero and their covariance,
+the esd includes them, and the result says how many esd the value lies from the nearest simple fraction.
+Nothing chooses the start, and nothing calls a vector commensurate. This is K3a of issue #795.
+
+- *Done.* `indexing/kline.py` holds `score_kline` (a score for each value the caller lists on the line),
+  `kline_null` (the best score of that list on shuffled peaks) and `refine_kline`. K1a's and K1b's
+  modules are read, not changed. The theory page has a section on each half.
+- *Measured, on synthetic peaks.* A planted 0.26 comes back as 0.2602(5) with ¼ printed as the nearest
+  fraction, more than 10 esd away. A planted ¼ comes back within 2 esd, and 200 draws give pulls of
+  mean 0 and width 1 within the test's limits. With a cell wrong by 3 of its esd, λ
+  misses by 9.2 of the positions-only esd and by 2.9 of the esd with the covariance.
+- *What a wrong start does.* It settles on a wrong value and leaves peaks unmatched or χ² large. The esd
+  does not show it. A repeating assignment ends as `cycle`; no start of 700 tried produced one, so its
+  test plants it.
+- *Not covered.* The wavelength and a sample displacement are held exact. A `Refinement` has no public
+  method that returns the cell and zero covariance in the form `KNuclearFit` takes.
+- *Next.* K2 and K3b of #795. M-8 stays open.
+
 ### 2026-12-24 (3rd session) — a mixed position's direction lines are tested, and the Status names #1692 again (PR #2638)
 
 Two small things left by PR #1725's merge (a ghostshift runner). Where two magnetic atoms share a

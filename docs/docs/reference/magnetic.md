@@ -72,6 +72,7 @@ On an X-ray pattern, intensity at G ± k is a superstructure reflection, at the 
 
 To test a candidate, declare it as `Phase.propagation_vector` and refine in Le Bail or Pawley mode, where the satellites become reflections that can take intensity, and whether they do is the measurement.
 To rank a grid of k first, call `rietx.indexing.ksearch.search_kvector`; {ref}`ch-k-search` gives its chance level.
+To refine a vector that lies between grid points, call `rietx.indexing.kline.refine_kline` with the line it lies on and a start.
 
 ### Forbidden lattice points
 

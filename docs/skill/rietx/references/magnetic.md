@@ -24,7 +24,7 @@ The magnetic diagnostic family lives in this file and `magnetic-interchange.md`,
 
 ## The k-grid machinery
 
-`rietx.indexing.kvector` (WP-1418 M-8, K1a) scores any k you name against the unexplained peaks and enumerates a rational grid by stratum. It ranks nothing; every setting is yours to pass. A grid record claims nothing about a k between its points. `ksearch.search_kvector` (K1b) ranks the grid: a `KSearchResult` with no `.k` (abstention.md).
+`rietx.indexing.kvector` (WP-1418 M-8, K1a) scores any k you name against the unexplained peaks and enumerates a rational grid by stratum. It ranks nothing; every setting is yours to pass. A grid record claims nothing about a k between its points; `kline.refine_kline` (K3a) refines one on a declared line from the start you give, and a start in the wrong basin settles there, so read `unmatched`. `ksearch.search_kvector` (K1b) ranks the grid: a `KSearchResult` with no `.k` (abstention.md).
 
 | reading or code | what you must not assume, and what to do |
 |---|---|
