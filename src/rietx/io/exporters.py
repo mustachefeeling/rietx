@@ -688,6 +688,28 @@ _ABSORPTION = {
 }
 
 
+def _bank_absorption(instrument: Instrument) -> str | None:
+    """The absorption a time-of-flight bank's pattern carries, in words, or None.
+
+    ``RefinementResult.absorption`` is ``None`` on a bank even when the
+    correction ran, because it holds one µR at one wavelength.  Read off the
+    fitted geometry instead: a declared radius, or the sample absorption factor
+    (issue #1867) unless it is held at 0, where it multiplies by exactly 1.
+    """
+    if instrument.source.kind != "neutron_tof":
+        return None
+    factor = instrument.geometry.mu_r_per_angstrom
+    where = f"{_ABSORPTION['rouse_cylinder'][1]} at each reflection's own wavelength"
+    if factor is not None and (factor.vary or factor.value != 0.0):
+        value = _value(factor, "_exptl_absorpt_process_details")
+        return (f"{where}, mu*R per Angstrom of wavelength = {value}; a net "
+                f"factor, specimen over vanadium, if the vanadium that "
+                f"normalised the data was not corrected for absorption")
+    if instrument.geometry.capillary_radius_mm is not None:
+        return f"{where}, mu computed from the composition and the capillary radius"
+    return None
+
+
 def _wavelengths(instrument: Instrument) -> list[tuple[str, str]]:
     """Each line's wavelength and relative weight, through the number rule.
 
@@ -822,6 +844,10 @@ def _write_refinement_metadata(block, result: RefinementResult,
                       "_exptl_absorpt_process_details",
                       f"{source}, mu*length = {absorption.mu_r:.4g} "
                       f"({absorption.mu_r_source})"))]
+    elif (bank := _bank_absorption(instrument)) is not None:
+        pairs += [("_exptl_absorpt_correction_type", _ABSORPTION["rouse_cylinder"][0]),
+                  ("_exptl_absorpt_process_details",
+                   text("_exptl_absorpt_process_details", _wrapped([bank + "."])))]
     else:
         pairs.append(("_exptl_absorpt_correction_type", "none"))
     details = _special_details(result, structure)
