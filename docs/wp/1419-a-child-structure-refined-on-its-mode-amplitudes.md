@@ -881,14 +881,15 @@ the note `DISTORTION_ONE_START`. Issue #2021 asked for both.
   lengths and angle variance of each polyhedron. A start left out or failed is listed with its
   reason. `distortion_block_tests` given a fit's result now raises a `TypeError` that asks for the
   `Refinement` (#1075).
-- *Measured* (640 synthetic Cu Kα patterns, children of LaMnO₃ and SrZrO₃, macOS, Python 3.12, on
-  `main` `4b5beef1d`; "lowest" is the lowest of 29 to 55 starts on that pattern). The stated start
+- *Measured* (640 synthetic Cu Kα patterns, children of LaMnO₃ and SrZrO₃, Linux, Python 3.12, the
+  call as merged here; "lowest" is the lowest of 51 to 87 starts on that pattern). The stated start
   alone missed the lowest minimum in 144, the release starts alone in 8, and the default list in none.
-  One uniform start reached it 58 to 66 % of the time. The default list costs 45 to 117 core-seconds
-  a pattern.
-- *The geometry column on LaMnO₃.* On the Pnma child the true structure's Mn–O octahedron had an
-  angle variance of at most 12.9 deg² and the exchanged one at least 130, on all 20 patterns.
-  On the P 2₁/m child at 1 000 counts it put the two in the wrong order in 3 of 31. So it is
+  The default list missed another landing within ΔBIC 6 of the lowest in 4. One uniform start reached
+  the lowest 58 to 73 % of the time on the tilted children. The default list costs 23 to 60
+  core-seconds a pattern, by child, and 87 at most.
+- *The geometry column on LaMnO₃.* Where a search listed both on the Pnma child (137 patterns), the
+  true structure's Mn–O octahedron had an angle variance of at most 24.6 deg² and the exchanged one
+  at least 118. On the P 2₁/m child it put the two in the wrong order in 2 of 99. So it is
   reported and gates nothing.
 - *Decided.* The defaults above are arguments. The names and the stored record are Yue's to review.
 - *Left.* No measured pattern and no structure outside LaMnO₃ and SrZrO₃ was tried. The new

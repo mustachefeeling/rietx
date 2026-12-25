@@ -492,6 +492,51 @@ def test_a_search_cancelled_inside_a_release_keeps_what_finished():
     assert [n.reason for n in found.not_run if n.kind == "release"] == ["cancelled"] * 5
 
 
+@GROUP
+def test_an_error_in_the_callers_own_callback_is_not_a_failed_start():
+    def watch(event):
+        raise ValueError("no such event")
+
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    with pytest.raises(ValueError, match="^no such event$"):
+        ref.distortion_minima(neutron_pattern(), plan=PLAN, n_uniform=0, max_class_starts=0,
+                              events=watch)
+
+
+def names(plan):
+    return [s.name for s in resolve_plan(plan, "rietveld", neutron().geometry.kind).stages]
+
+
+@GROUP
+def test_a_search_after_a_one_stage_fit_runs_that_fits_stages(monkeypatch):
+    """``staged=False`` frees all at once, which from the seed stops short of any minimum."""
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    ref.fit(neutron_pattern(), plan=PLAN, staged=False)
+    plans = []
+
+    def fit(self, *a, plan=None, **k):
+        plans.append(plan)
+        raise ValueError("seen")
+
+    monkeypatch.setattr(rx.Refinement, "fit", fit)
+    with pytest.raises(RuntimeError, match="seen"):
+        ref.distortion_minima(neutron_pattern(), n_uniform=0, max_class_starts=0)
+    assert [s.name for s in plans[0].stages] == names(PLAN)
+
+
+@GROUP
+def test_a_landing_reached_by_a_release_searches_again_with_the_searches_plan():
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    # cut at 90°, where a second landing is one release's alone
+    data = simulate(lamno3_child(), seed=1, tt=np.arange(10.0, 90.0, 0.1))
+    found = ref.distortion_minima(data, plan=PLAN, n_uniform=0, max_class_starts=0)
+    (only,) = [i for i, m in enumerate(found.minima)
+               if all(s.endswith("then released") for s in m.starts)]
+    again = found.refinement(only).distortion_minima(
+        data, n_uniform=0, max_class_starts=0, release=False)
+    assert [s.name for s in again.plan.stages] == names(PLAN)
+
+
 # --------------------------------------------------------------------------
 # what the amplitudes do not hold: a parent operation has to carry it too
 # --------------------------------------------------------------------------
@@ -538,6 +583,10 @@ def test_sites_that_differ_in_occupancy_or_species_are_not_exchanged():
     one = refinement(abo3())
     one.set_vary("phases.0.atoms.1.occ", True)
     assert n_kept(one) == half
+    # nor is an atom the operation leaves in place, its Biso tied to one of the two
+    tied = refinement(abo3())
+    tied.tie("phases.0.atoms.3.biso", "phases.0.atoms.0.biso")
+    assert n_kept(tied) == half
 
 
 def test_a_direction_or_a_restraint_keeps_only_the_operations_that_move_nothing():

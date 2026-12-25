@@ -54,8 +54,8 @@ from .schemas import (
 #: Cu Kα patterns of three tilted perovskite children (LaMnO₃ in Pnma and
 #: restated in P2₁/m, SrZrO₃ in Pnma) and one child with a single minimum, 640
 #: patterns: 16 such starts beside the stated, release and at most 8 class
-#: starts reached the lowest χ² any of 29 to 55 starts found in all 640, and
-#: missed one landing within ΔBIC 6 of it.  Untested beyond them.  Kerman et
+#: starts reached the lowest landing any of 51 to 87 starts found in all 640,
+#: and missed another within ΔBIC 6 of it in 4.  Untested beyond them.  Kerman et
 #: al. (2012), *Acta Cryst.* A**68**, 222, § 3.8, drew the same amplitudes
 #: uniformly on simulated LaMnO₃: 0.1 Å sufficed there, 0.75 Å was about the
 #: widest that did, and too narrow a draw may not leave a local minimum.
@@ -212,7 +212,8 @@ def carried_operations(structure, ip: int, table) -> list[bool]:
     site's occupancy and Biso.  Held values must be equal on
     the two sites.  Refined ones must exchange, their free columns (read off
     ``table``, whose free rows are the plan's) mapped one to one and reaching
-    nothing else; anything less regular is not kept.
+    nothing else; anything less regular is not kept.  An atom the operation
+    leaves in place is asked too, since a tie can make its value one of theirs.
 
     Where the phase has a field of :data:`_DIRECTED`, a moment or a tensor, or a
     structure-level restraint names it, only the operations that leave the
@@ -247,9 +248,7 @@ def carried_operations(structure, ip: int, table) -> list[bool]:
         pairs = sorted(set(zip(owner.tolist(), owner[perm].tolist(), strict=True)))
         columns: dict[int, int] = {}
         for single in (True, False):  # a one-column row fixes the exchange, a sum is checked by it
-            for j, k in pairs:
-                if j == k:
-                    continue
+            for j, k in pairs:  # an atom left in place too: its row may draw on an exchanged column
                 for (a, da), (b, db) in zip(rows[j], rows[k], strict=True):
                     if (len(a) == 1) != single:
                         continue
@@ -690,6 +689,28 @@ def one_start_diagnostics(seeded, structure) -> list[Diagnostic]:
 _FAILURES = (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError)
 
 
+class _CallersStream:
+    """The caller's event stream, keeping what it raised.
+
+    A start's fit runs inside the handler for a failed start, and an error in
+    the caller's own ``events=`` callback is not one: it is raised to them.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner  # the name ``runs.recorder_of`` follows
+        self.raised: Exception | None = None
+
+    def emit(self, kind: str, **data) -> None:
+        try:
+            self._inner.emit(kind, **data)
+        except Exception as exc:
+            self.raised = exc
+            raise
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
 def _count(name: str, value) -> int:
     """A count argument: an integer ≥ 0."""
     if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 0:
@@ -847,6 +868,7 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
 
     # --- the fits
     stream = as_event_stream(events)
+    caller = None if stream is None else _CallersStream(stream)
     ran: list[DistortionStart] = []
     ends: list[_End] = []
     errors: list[str] = []
@@ -854,8 +876,8 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
     cancelled = False
 
     def fit_from(start: DistortionStart, index: int):
-        stamped = None if stream is None else _SeriesStream(
-            stream, start_index=index, start_name=start.name, start_n=len(queue))
+        stamped = None if caller is None else _SeriesStream(
+            caller, start_index=index, start_name=start.name, start_n=len(queue))
         if start.kind == "release":
             # held at 0 and refitted, then seeded and freed: the block test's own restart
             _, restricted = _test_one(stated_end.ref, data, ip, [start.block], None,
@@ -887,6 +909,8 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
                             for s in queue[index:]]
                 break
             except _FAILURES as exc:
+                if caller is not None and caller.raised is not None:
+                    raise caller.raised
                 errors.append(f"{start.name}: {type(exc).__name__}: {exc}")
                 ran.append(start.model_copy(update={"reason": f"{type(exc).__name__}: {exc}"}))
                 continue
@@ -954,5 +978,6 @@ def distortion_minima(refinement, data, *, phase: int | None = None, plan=None,
         # a trial until here; the caller's own from here on
         ref._auto_intervals = ref._auto_support = True
         ref._answer_sigma = ref._orbit_split = None
+        ref._refit_plan = plan  # a release ended on one stage; a later search runs them all
         found._refinements.append(ref)
     return found

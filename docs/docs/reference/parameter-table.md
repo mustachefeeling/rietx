@@ -339,7 +339,7 @@ The record also keeps what a repeat needs: `DistortionMinima.phase`, `Distortion
 `DistortionMinima.cancelled` says a cancel token ended the search early.
 
 The search runs on private copies, so the refinement, its history and its result are unchanged, and it costs a whole fit per start.
-On 640 synthetic Cu Kα patterns of children of LaMnO₃ and SrZrO₃, one fit from the generic seed missed the lowest minimum any of 29 to 55 starts found in 144, and the default starts missed it in none.
+On 640 synthetic Cu Kα patterns of children of LaMnO₃ and SrZrO₃, one fit from the generic seed missed the lowest minimum any of 51 to 87 starts found in 144, and the default starts missed it in none.
 It is untested on other structures and on a measured pattern.
 
 ## Restraints

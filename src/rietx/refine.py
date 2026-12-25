@@ -4097,8 +4097,8 @@ class Refinement:
         #: what :meth:`fit` last ran, for :meth:`summary` alone — nothing
         #: computes from these, only prints them back (WP-1302)
         self._last_plan: RefinementPlan | None = None
-        #: the plan a re-fit collapsed into ``_last_plan``'s one stage, or
-        #: ``None`` when the last fit ran its plan as given (WP-2224)
+        #: the plan a re-fit or ``staged=False`` collapsed into ``_last_plan``'s
+        #: one stage, or ``None`` when the last fit ran its plan as given (WP-2224)
         self._refit_plan: RefinementPlan | None = None
         #: what the running ``fit`` says of a wavelength its calibration held
         self._wavelength_note: Diagnostic | None = None
@@ -6740,7 +6740,8 @@ class Refinement:
         cap, so the same call gives the same record.
 
         ``plan``: a preset name or a plan that frees the amplitudes; ``None``
-        is the last fit's plan, or before any fit the parameters set to refine.
+        is the last fit's plan, in its stages even where that fit ran them as
+        one, or before any fit the parameters set to refine.
         ``phase`` is needed only where several phases are stated on modes.
         ``two_theta_limits`` defaults to the last fit's.  ``events`` receives
         every fit's events with ``start_index``, ``start_name`` and
@@ -8671,7 +8672,7 @@ class Refinement:
                 result = self._fit_plan(data, mode=mode, plan=_all_at_once(plan), **kw)
             else:
                 result = self._fit_plan(data, mode=mode, plan=plan, **kw)
-            self._refit_plan = plan if is_refit else None
+            self._refit_plan = plan if is_refit or staged is False else None
             if is_refit:
                 self._refit_how = (
                     "fallback" if any(d.code == "WARM_REFIT_REJECTED"

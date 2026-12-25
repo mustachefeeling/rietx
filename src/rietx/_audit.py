@@ -14468,21 +14468,21 @@ ROWS: tuple[Row, ...] = (
                   "a plan that frees no amplitude of the phase is refused before any fit")),
     Row("rietx.refine.Refinement.distortion_minima:n_uniform", "default", tier=3, ambiguity=2, value=16,
         evidence=("640 synthetic Cu Ka patterns (DISTORTION_UNIFORM_WIDTH's row), beside the stated, "
-                  "release and at most 8 class starts, scored against the 29 to 55 starts run on "
-                  "each: 16 reached the lowest chi2 in 640 and missed a rival within DeltaBIC 6 in 1; 8 "
-                  "reached it in 640 and missed a rival in 10, all at 1 000 counts. A landing none of "
+                  "release and at most 8 class starts, scored against the 51 to 87 starts run on "
+                  "each: 16 reached the lowest landing in 640 and missed a rival within DeltaBIC 6 in 4; "
+                  "8 reached it in 640 and missed a rival in 15, 13 at 1 000 counts. A landing none of "
                   "those starts found is not counted. Development data, two perovskites; untested "
                   "beyond them, on a real pattern, and on a child with more than 14 free amplitudes"),
         grounds=("A count of starts for a search that lists every landing and picks none: more starts "
                  "cost a fit each and can only add landings. The named dissenter is cost, and passes "
                  "n_uniform=. The count is on the record.")),
     Row("rietx.refine.Refinement.distortion_minima:max_class_starts", "default", tier=3, ambiguity=2, value=8,
-        evidence=("the same 640 patterns: with 16 uniform starts, no class start missed a rival "
-                  "within DeltaBIC 6 in 2, at most 8 in 1, all of them in 0 by construction, at 24, "
-                  "31 and 55 fits on LaMnO3 in P 2_1/m (32 classes; 45 against 117 core-seconds a "
-                  "pattern at 1 000 counts). The cap was read off the data after the run. Without the "
-                  "uniform starts, only a class start reached the best landing in 4 of 160 of "
-                  "that child's patterns. Development data; untested beyond them"),
+        evidence=("the same 640 patterns: with 16 uniform starts, no class start missed the lowest "
+                  "landing in 1 and a rival within DeltaBIC 6 in 5; at most 8 in 0 and 4; all of them "
+                  "in 0 and 4, at 24, 31 and 55 starts on LaMnO3 in P 2_1/m (32 classes; 45, 60 and "
+                  "110 core-seconds a pattern at 1 000 counts). The cap was read off an earlier run on "
+                  "these patterns. Without the uniform starts, only a class start reached the lowest "
+                  "landing in 7 of the 640. Development data; untested beyond them"),
         grounds=("The classes double with every independent block sign, so an uncapped list has no "
                  "bound on a low-symmetry child. The classes above the cap are named in not_run, and "
                  "class_start(number) gives any one's amplitudes. The named dissenter wants every "
