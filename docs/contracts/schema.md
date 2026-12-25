@@ -1368,6 +1368,14 @@ Also in 0.64 (WP-2005, the generality audit's rulings of 2026-11-22):
 code's number.  Additive and defaulted to ``None``, the 0.25 → 0.26 rule.  An older build
 refuses a result carrying either key.
 
+Also in 0.64 (issue #1867, WP-2318): ``Geometry.mu_r_per_angstrom``, a
+``Parameter | None`` defaulting to ``None``: a time-of-flight bank's refinable
+sample absorption factor µR/λ, applied per reflection through the Rouse
+cylinder factor, with a table row at ``instrument.geometry.mu_r_per_angstrom``
+when declared.  Additive and defaulted, the 0.25 → 0.26 rule; an older build
+refuses a geometry carrying the key.  ``None`` registers no row and leaves
+every number unchanged.
+
 Also in 0.64 (#2315, the TOPAS and number route of ``MagneticSymmetry``): the
 field set does not change, and the number stays 0.64.  What changes is which
 input is accepted and what is stored.  ``MagneticSymmetry`` given a UNI, BNS

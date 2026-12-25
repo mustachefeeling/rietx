@@ -308,14 +308,10 @@ one.
 Three consequences worth stating, because none of them has a
 constant-wavelength counterpart:
 
-* It is computed from the composition and the declared radius, and is not a
-  refinable parameter in this build. The manual's warning that the correction
-  should not be refined is its constant-wavelength sentence; for a flight-time
-  histogram it expects the absorption factor to be refined, because that is
-  what compensates an incident spectrum measured on vanadium without an
-  absorption correction {cite}`larson2004`. A scalar `Geometry.mu_r` is
-  refused on a bank because it is a claim at one wavelength. Declare
-  `capillary_radius_mm` and let the composition supply $\mu$.
+* From a declared `capillary_radius_mm` it is computed from the composition and
+  is not refined. The refinable alternative is the sample absorption factor of
+  the next section, declared instead of the radius. A scalar `Geometry.mu_r` is
+  refused on a bank because it is a claim at one wavelength.
 * The correction does not disappear into the scale. On a
   constant-wavelength capillary {eq}`corr-rouse` factors exactly into a constant
   times $\exp(c\sin^2\theta)$, so omitting it moves $B_{\text{iso}}$ and
@@ -326,6 +322,61 @@ constant-wavelength counterpart:
   $B_{\text{iso}}$ from 0.498(1) to 0.058(11) Å² against a generating 0.5.
 * The Rouse domain has two ends. $\mu R \le 1$ can hold at the short-$\lambda$
   end of a bank and fail at the long one; the result reports the pair.
+
+### The sample absorption factor of a time-of-flight bank
+
+A bank may refine one absorption factor instead of computing $\mu R$ from a
+radius. The field is `Geometry.mu_r_per_angstrom`, a parameter at
+`instrument.geometry.mu_r_per_angstrom` in Å⁻¹, off by default. It is
+$k = \mu R/\lambda$, the histogram parameter the GSAS manual writes $A_B$
+{cite}`larson2004`, and it assumes that every component's absorption follows
+$1/v$, so that $\mu R$ is proportional to $\lambda$. Each reflection is
+multiplied by the cylinder factor {eq}`corr-rouse` at the bank's angle and its
+own wavelength,
+
+```{math}
+:label: corr-tof-factor
+
+A_{hkl} \;=\; A\bigl(\mu R = k\,\lambda_{hkl},\ \theta_{\text{bank}}\bigr),
+\qquad \lambda_{hkl} = 2 d_{hkl} \sin\theta_{\text{bank}},
+```
+
+{source}`rietx.model.forward_tof.CompiledTOFModel.absorption`
+
+which is the computed path of the previous section with its two constants set
+to $(k, 0)$. Declared at zero, it multiplies every reflection by exactly 1.
+GSAS evaluates $A$ with a different empirical fit to the cylinder integral.
+rietx keeps its one cylinder function, that of Rouse et al. {cite}`rouse1970`.
+
+At one wavelength {eq}`corr-rouse` is a constant times a Debye-Waller shape, so
+a free $\mu R$ is a combination of the scale and $B_{\text{iso}}$ columns, and
+rietx refuses the field on a constant-wavelength source. The manual says of
+that case that "the correction is indistinguishable from thermal motion effects
+and should not be refined" {cite}`larson2004`. On a bank $\theta$ is fixed and
+$\lambda$ runs with $d$. The factor then lowers the long-$d$ end, where
+$B_{\text{iso}}$ lowers the short-$d$ end, and the two separate.
+
+What the factor measures depends on the normalisation. Data divided by a
+vanadium spectrum that was not corrected for the vanadium's own absorption
+carry the net factor $A_{\text{specimen}}/A_{\text{V}}$, and the manual gives
+the refined factor that job: "The lack of an absorption correction is
+compensated largely by the refinement of the sample absorption factor"
+{cite}`larson2004`. Because $1/A_{\text{V}}$ rises with $\lambda$, a weakly
+absorbing specimen over an uncorrected vanadium can need a negative $k$. The
+field therefore has no lower bound, and the report calls a negative value a net
+factor, never a specimen's $\mu R/\lambda$. Rouse et al. state the error of
+their expression, at most 0.004, for $0 \le \mu R \le 1$ only. Outside that
+range no error is stated. Well past it the expression stops falling and rises
+again, from $\mu R = 3.0$ at a 90° bank and from 1.9 at 150°. A fit started
+above that can settle in a second minimum, so start the factor at 0.
+
+The incident-spectrum coefficients are a second smooth function of $\lambda$.
+Freed beside the factor they widen its esd, and the report names them. The
+factor also correlates with $B_{\text{iso}}$ and with site occupancies, so
+leaving a real one out biases both. The manual adds that on a bank it "is
+indistinguishable from multiple scattering effects within the sample"
+{cite}`larson2004`, so a refined value can hold some of those too. A radius and
+the factor together are refused, because they are two sources of one $\mu R$.
 
 ## Flat-plate absorption
 
