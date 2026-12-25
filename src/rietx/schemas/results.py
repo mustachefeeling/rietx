@@ -2126,10 +2126,11 @@ class StageResult(Base):
     #: (:class:`WidthRestore`, one per law and bank).  :attr:`cost_final`, the
     #: values and the esds are those of the point put back, where the solve
     #: ended lower by ``cost_change``.  Only free width coefficients move.  A
-    #: stage that solved twice names what its second solve needed.  Its writer
+    #: stage that solved twice names what its second solve needed, and nothing
+    #: of its first.  Its writer
     #: is the solve (``LSQOutcome.widths_restored``), copied here unchanged by
-    #: all three runners.  ``None`` means nothing was put back, or the result
-    #: was stored before the field; ``solver="trf"`` holds no such row and puts
+    #: all three runners.  ``None`` means the reported solve put nothing back, or
+    #: the result was stored before the field; ``solver="trf"`` holds no such row and puts
     #: nothing back.
     widths_restored: list[WidthRestore] | None = None
     #: the free cell parameters this stage **put back** at the values it

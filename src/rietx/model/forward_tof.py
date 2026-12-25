@@ -264,6 +264,17 @@ def _require(cond: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def _lowest_width(symbol: str, unit: str, d: np.ndarray, law: np.ndarray) -> str:
+    """Where a refused width law is lowest, and how a fit can come to it."""
+    if not len(d):
+        return ""
+    k = int(np.argmin(law))
+    return (f"The law is read at the reflections: at d = {d[k]:.5g} Å it gives "
+            f"{symbol}(d) = {law[k]:.4g} {unit}. A stage that refines the cell or the "
+            f"calibration moves the reflections, and one that holds these widths fixed "
+            f"cannot follow with them: refine them in that stage too.")
+
+
 def sample_broadening_terms(ip: int, values: dict[str, float]) -> tuple:
     """``(size_L, strain_L, size_var, strain_var)`` for one phase, on a bank.
 
@@ -1601,7 +1612,8 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
                  f"negative somewhere in {d_lo:.4g}-{d_hi:.4g} Å "
                  f"(sig0={prof.sig0.value:g}, sig1={prof.sig1.value:g}, "
                  f"sig2={prof.sig2.value:g}). These are **variances**, not "
-                 f"FWHMs and not quantities to be squared again.")
+                 f"FWHMs and not quantities to be squared again. "
+                 + _lowest_width("σ²", "µs²", d, var))
         # The Lorentzian twin of the check above, and it had no equivalent
         # until T-1d: ``sig2`` was caught because the variance polynomial is
         # checked, while ``gam0``/``gam1``/``gam2`` were not, and a real bank
@@ -1630,8 +1642,8 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
                  f"(gam0={prof.gam0.value:g}, gam1={prof.gam1.value:g}, "
                  f"gam2={prof.gam2.value:g}). These are Lorentzian **FWHMs** "
                  f"in µs, µs/Å and µs/Å², and a negative total width is not a "
-                 f"peak shape. A negative single coefficient is fine — it is "
-                 f"the sum over the fitted d range that must stay positive.")
+                 f"peak shape. A negative single coefficient is fine. "
+                 + _lowest_width("γ", "µs", d, gam))
 
         # The specimen's own width, at the values the stage starts from, so a
         # broadened peak gets a window that holds it.  Frozen here for the

@@ -409,7 +409,7 @@ for stage in result.stages:
 | `StageResult.collapsed` | the parameters in `held` put back at their starting values because the stage's first solve found them flat ([Held parameters](#held-parameters)) |
 | `StageResult.moment_flat_axes`, `StageResult.moment_turned` | magnetic sites whose moment direction the stage held about a flat axis ([Magnetic refinement](magnetic.md#directions-a-powder-cannot-see)) |
 | `StageResult.moment_angle_tests` | each round of the stationary-angle test, one `MomentAngleTest` per round; `None` when no test ran ([Magnetic refinement](magnetic.md#an-angle-at-a-symmetry-direction)) |
-| `StageResult.widths_restored` | time-of-flight banks: each width law the stage put back to zero after its solve, one `WidthRestore` per law and bank; `None` when nothing was put back ([below](#widths-put-back-on-a-time-of-flight-bank)) |
+| `StageResult.widths_restored` | time-of-flight banks: each width law the stage put back to zero after its solve, one `WidthRestore` per law and bank; `None` when the solve it reports put nothing back ([below](#widths-put-back-on-a-time-of-flight-bank)) |
 
 `StageResult.scale_b_held`, `unknown_paths`, `unreached_patterns`, `seeded`, `tied`, `strain_start_moved`, `cell_reset`, `collapsed` and `width_twins_held` are `None` on a result stored before the field existed, meaning that nothing looked.
 The status type also admits `diverged`, which neither driver produces today.
@@ -429,6 +429,12 @@ It moves only the free coefficients of that law, by the change that raises the c
 | `WidthRestore.depth` | how far below zero the law was at the worst reflection, in µs for γ(d) and µs² for σ²(d) |
 | `WidthRestore.d` | that reflection's d-spacing, in Å |
 | `WidthRestore.cost_change` | what the stage's whole move added to `StageResult.cost_final`; the same number on every entry of the stage |
+
+A stage that solves twice lists what its second solve put back.
+
+A fixed width is never moved.
+If one stage refines the widths and a later one fixes them while it refines the cell or the calibration, a width that ended at zero can turn negative as its reflection moves, and the fit raises `ValueError`.
+Refine the widths in the later stage too.
 
 With `solver="trf"` nothing holds these widths, and a fit that ends on a negative one raises `ValueError`.
 

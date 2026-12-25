@@ -8094,8 +8094,9 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "The width laws of a time-of-flight bank this stage put back after its "
             "solve, because a line it moved had taken γ(d) or σ²(d) below zero. Each "
             "entry gives the bank, the law, how far below zero it was, the d-spacing "
-            "of the worst line and what the move added to the cost. `None` means "
-            "nothing was put back, or the result was stored before the field."
+            "of the worst line and what the move added to the cost. A stage that "
+            "solved twice lists its second solve only. `None` means that solve put "
+            "nothing back, or the result was stored before the field."
         ),
     ),
     "StageResult.cell_reset": HelpEntry(

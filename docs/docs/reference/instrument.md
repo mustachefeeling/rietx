@@ -316,7 +316,7 @@ A stage frees them like any other parameter in a bank's table.
 The forward model evaluates them ([Time-of-flight: the back-to-back exponentials](../theory/profiles.md#time-of-flight-the-back-to-back-exponentials)).
 While every Lorentzian width is zero and held (the three `gam` terms and each phase's `lor_size` and `lor_strain`), a stage compiles the back-to-back pair convoluted with a Gaussian (GSAS type 1), and otherwise with a pseudo-Voigt (type 3).
 An all-zero profile, and a σ²(d) or γ(d) that is negative at a reflection of the fitted range, are refused by name.
-A fitted law may be negative past the longest d-spacing where a reflection lies, where no data measure it. A pattern with a reflection there is then refused.
+A fitted law may be negative past the longest d-spacing where a reflection lies, where no data measure it. A pattern with a reflection there is then refused, and so is a later stage that moves a reflection there with the widths fixed.
 
 ### Incident spectrum
 

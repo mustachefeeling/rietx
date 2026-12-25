@@ -3835,9 +3835,11 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     widths moves its lines off the rows, or lists a new one, and
     :func:`_restore_tof_widths` puts the widths back at its answer.
 
-    No row sits off a reflection, the range's two ends included: the laws are
-    measured on the data at the lines, and a d where no line is must not bound
-    them.  A row at each end held a law up that is negative only past the last
+    No row sits off a listed reflection, the range's two ends included: a d
+    where no line is must not bound the laws.  The list reaches a little past
+    the data (``forward_tof._margin_d_range``), and a line there still bounds
+    them, because the compile refuses a negative width at it.  A row at each
+    end held a law up that is negative only past the last
     line: from data drawn at γ(d) = 20 − 6d the fit returned gam0 = 16.6, many
     esds low, converged and with no word.  The law may then end negative past
     the last line, and a later pattern with a line there is refused at its
@@ -3982,9 +3984,12 @@ def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
     :class:`~rietx.schemas.results.WidthRestore` per law and bank refused.
 
     The widths are not refitted: that is the next stage's, whose rows start
-    at the new lines.  A law the stage laid no row for (the start violated it,
-    or it is derived) keeps the compile's refusal, and so does an answer the
-    step cannot bring back.
+    at the new lines.  A law the stage laid no row for (its coefficients are
+    fixed, the start violated it, or it is derived) keeps the compile's
+    refusal, and so does an answer the step cannot bring back.  A stage that
+    frees the cell after another refined the widths and fixed them is the
+    first of these: nothing the caller fixed moves, so a law on its limit at a
+    line is refused once that line moves out along it.
 
     ``histograms`` holds ``(label prefix, pattern, model, table, columns)`` per
     pattern, ``columns`` its table's in the solver's vector.

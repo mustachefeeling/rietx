@@ -2184,6 +2184,33 @@ def test_a_fixed_width_coefficient_is_not_moved_to_put_a_law_back():
     assert ref.fitted_instrument.source.profile_tof.gam2.value == truth[2]
 
 
+@pytest.mark.parametrize("hold", [False, True], ids=["free", "fixed"])
+def test_a_law_a_later_stage_fixes_is_refused_by_the_line_that_moved(hold):
+    """γ(d) = 20 − 6.38 d is zero at silicon's last line, and the cell starts
+    0.03 % short.  One stage refines the widths and the next the cell, which
+    takes that line out along the law.  Free, the widths follow.  Fixed, they
+    are not moved, and the message says which line and what to do."""
+    d_111 = A_GEN / np.sqrt(3.0)
+    data = tof_pattern(_law_bank(0, gam=(20.0, -20.0 / d_111, 0.0)), GRID_90, seed=1)
+    structure = silicon(A_GEN * (1.0 - 0.0003))
+    structure.phases[0].scale.value = 12.0
+    base, widths = ["phases.*.scale", "instrument.background.c*"], GAMMA3[:2]
+    ref = rx.Refinement(structure, _law_bank(0, gam=(20.0, -5.0, 0.0)))
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("base", base), rx.Stage("widths", base + widths),
+        rx.Stage("cell", ["phases.*.cell.a"], turn_off=widths * hold)])
+    if hold:
+        with pytest.raises(ValueError, match=r"at d = 3\.1357 Å it gives γ\(d\) = -0\.\d+ "
+                                             r"µs.*refine them in that stage too"):
+            ref.fit(data, plan=plan, telemetry=False)
+        return
+    result = ref.fit(data, plan=plan, telemetry=False)
+    assert result.status == "converged"
+    for path, true in zip(widths, (20.0, -20.0 / d_111), strict=True):
+        p = result.parameter(path)
+        assert abs(p.value - true) < 4.0 * p.stderr
+
+
 @pytest.mark.parametrize("cell_free", [False, True], ids=["cell-held", "cell-free"])
 def test_a_law_no_line_took_below_zero_is_not_touched(cell_free, monkeypatch):
     """Held at zero by its rows with the cell fixed, or well above zero with it
