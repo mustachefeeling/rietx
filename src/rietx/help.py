@@ -6387,7 +6387,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "value. Run the file in TOPAS with a `: 0` after the equation of each value the "
             "warning lists, and read the output file, where the value stands in place of the "
             "`0`. You can also write the value as a number in place of its equation or name, "
-            "which drops any tie it states."
+            "which drops any tie it states. A law of `D_spacing` has no one value, so keep it "
+            "as an equation and give it a name of its own."
         ),
     ),
     "VARIABLE_NOT_FREED": HelpEntry(

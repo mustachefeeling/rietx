@@ -2560,15 +2560,18 @@ def _name_matches(expr: str) -> list[re.Match]:
 #: which a profile law may take (Technical Reference version 9, § 2.18, Tables
 #: 2-2 and 2-3). TOPAS refuses a parameter declared under one of them.
 _PER_REFLECTION = frozenset(("D_spacing", "H", "K", "L", "M", "Th", "Xo"))
+#: And the macro that sums an equation over a reflection's equivalents (§ 17.17).
+_REFLECTION_CALLS = frozenset(("Multiplicities_Sum",))
 
 
 def _over_reflections(exprs: dict[str, str]) -> set[str]:
     """The names of ``exprs`` whose equations reach one of
-    :data:`_PER_REFLECTION`, themselves or through each other: a function of
-    the reflection, with no one value."""
+    :data:`_PER_REFLECTION` or :data:`_REFLECTION_CALLS`, themselves or through
+    each other: a function of the reflection, with no one value."""
     over: set[str] = set()
+    moving = _PER_REFLECTION | _REFLECTION_CALLS
     while grown := {n for n, e in exprs.items()
-                    if n not in over and _named(e) & (over | _PER_REFLECTION)}:
+                    if n not in over and _named(e) & (over | moving)}:
         over |= grown
     return over
 
@@ -2804,8 +2807,8 @@ def _why_unresolved(read: _Read | None, symbols: dict[str, float],
         parts.append(
             f"it takes Get({waiting[0]}), and {waiting[0]} has no value where "
             f"this is read" if waiting else stopper(without_get))
-    if moving := sorted(undeclared & _PER_REFLECTION):
-        parts.append(f"it takes {', '.join(moving)}, which changes from one "
+    if taken := sorted(undeclared & _PER_REFLECTION):
+        parts.append(f"it takes {', '.join(taken)}, which changes from one "
                      f"reflection to the next, so it has no one value")
     if undeclared := undeclared - _PER_REFLECTION:
         parts.append(f"it names {', '.join(sorted(undeclared))}, which the "
@@ -2817,6 +2820,8 @@ def _why_unresolved(read: _Read | None, symbols: dict[str, float],
         stated = unresolved[name].statement or f"= {unresolved[name].expr};"
         parts.append(f"{name} is declared as '{stated}', and "
                      f"{stopper(unresolved[name].expr)}")
+    moving = "" in _over_reflections(
+        {**{n: r.expr for n, r in unresolved.items() if r.expr}, "": read.expr})
     stated = read.statement or f"= {read.expr};"
     return ((f" Its equation '{stated}'" if ";" in stated else f" '{stated}'")
             + " does not resolve: " + "; ".join(parts) + "."
@@ -4493,7 +4498,9 @@ def read_topas_inp(path: str | Path, *,
                 suggestion="Run the file in TOPAS with `: 0` after the equation "
                            "of each value named in `where` and read the output "
                            "file, or write each value as a number in place of "
-                           "its equation or name, which drops any tie it states.",
+                           "its equation or name, which drops any tie it states. "
+                           "A law of D_spacing has no one value: keep it as an "
+                           "equation, under a name of its own.",
                 where=where))
         for raw, (canonical, where) in species_rewrites.items():
             diagnostics.append(Diagnostic(

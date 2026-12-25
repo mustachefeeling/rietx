@@ -3,7 +3,7 @@
 Milestone: unscheduled · Status: 🔄 2026-12-22 — a bank mixture's weight fractions are pinned (PR #2107); the post-fit verbs are PR #2135; the hump's stored unit waits on Yue; Layer 0 is Mike's PR #2253; the TOFSource refusals remain
 Track: The specimen is not an angle, and the neutron follow-through
 Depends on: — (#1548, merged 2026-12-01: the bank fit these come from)
-Priority: P2 2026-12-24 — was P3: two silent wrong numbers on a path few fits run, a curve beside an excluded region (#2594) and a TOPAS width law read as a constant (#2587)
+Priority: P2 2026-12-25 — a silent wrong number on a path few fits run: a curve beside an excluded region (#2594)
 
 ## Goal
 
@@ -391,33 +391,37 @@ unit, and each other task is ticked or declined with its reason.
 ## Handover log
 
 - **2026-12-25** — A TOPAS time-of-flight file no longer loses part of a peak-shape equation in
-  silence in two more cases. (1) A width, rate, fraction or position that TOPAS computes for each
-  reflection was still read as the one number TOPAS had written after it, where the equation took
-  `Xo`, `Th`, `H`, `K`, `L` or `M`, was written without a space (`3D_spacing`), or stood in a
-  macro's argument. The first and the last are now refused, and the second reads as its equation.
-  (2) Where the file gives `start_X` or `finish_X` in a form the reader cannot settle, a law that
-  holds an `Exp`, `Ln`, `Abs` or the like of `D_spacing` is refused, and the message asks for the
-  end as a number.
-  - *What was left.* PR #2618 read every case in issue #2587 as its equation. This change carries
-    what it did not reach, and the last task PR #2237's review left.
-  - *Phases.* Each phase now reads its own `local`, so two phases with different laws under one
-    name are refused as `per-phase profile`. The first law was read for both, with no word where
-    the laws carried no written number.
+  silence in two more cases. (1) TOPAS computes a width, a rate, a fraction or a position for each
+  reflection, and the reader still took some of those equations as the one number TOPAS had
+  written after them. Those in `D_spacing` alone now read as the equation, and those in another
+  name of the reflections are refused. (2) Where the file gives `start_X` or `finish_X` in a form
+  the reader cannot settle, a law that holds an `Exp`, `Ln`, `Abs` or the like of `D_spacing` is
+  refused, and the message asks for the end as a number.
+  - *What was left.* PR #2618 read every case in issue #2587 as its equation. Not reached were a
+    name with no space before it (`3D_spacing`), a macro's argument, the names `Xo`, `Th`, `H`,
+    `K`, `L` and `M`, a name from `str_hkl_angle` or `spherical_harmonics_hkl`, the macro
+    `Multiplicities_Sum`, a macro that stands for `D_spacing`, and a law named by its own keyword
+    (`pv_fwhm q = 3 D_spacing;`). The range refusal is the last task PR #2237's review left.
+  - *Phases.* Each phase now reads its own `local` before the dataset's, and shares every `prm` and `existing_prm` of
+    the dataset. Two phases with different laws under one name are refused as `per-phase profile`.
+    The first law was read for both, with no word.
   - *Which names.* Technical Reference version 9, § 2.18: Table 2-3 lists the keywords that may
     take H, K, L, M, Xo, Th and D_spacing (`pv_fwhm`, `pv_lor`, `pk_xo` and `exp_conv_const` among
     them), and TOPAS refuses a parameter declared under a reserved name.
   - *Ruled by Mike, 2026-12-23.* Refuse a law that can bend where the range does not read, and read
     in the same change the two forms of an end that good files may carry: the value TOPAS writes
     after an equation, and a range a `for xdds` loop states for the datasets it reaches. No
-    threshold is added.
-  - *Measured.* SWEEP. For the range refusal, 400
-    random laws of rietx's own, written and read back with both ends unreadable: none refused. The
-    same 400 with an `Exp` term planted at 0.05 Å: all refused.
+    threshold is added. A value written inside a loop or a macro is not read, because it is one
+    number for several datasets.
+  - *Measured.* SWEEP. For the range refusal, 400 random laws of rietx's own, written and read back
+    with both ends unreadable: none refused. The same 400 with an `Exp` term planted at 0.05 Å: all
+    refused.
   - *Left as it was.* An `extra_X_left` or `extra_X_right` that does not read counts as TOPAS's
     0.5. A macro with arguments is not opened, even where it states the end as a plain number. A
     dataset whose own `local q = If(…);` does not evaluate still takes another dataset's `q`, with
-    `TOPAS_VALUE_UNSETTLED`: refusing it is the question of draft PR #2631. A name a dataset states
-    and its phase states again is read from the dataset, with the same warning.
+    `TOPAS_VALUE_UNSETTLED`: refusing it is the question of draft PR #2631. A `prm` that a macro
+    declares in one dataset is not known to another.
+  - *Next:* the region floor Mike ruled, in its own PR.
 
 - **2026-12-23** — A time-of-flight bank's report now says where the fit is wrong. It lists the
   peaks no reflection explains and the regions that hold the misfit, in µs. Before, it declined

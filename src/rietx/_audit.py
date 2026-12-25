@@ -4723,13 +4723,13 @@ ROWS: tuple[Row, ...] = (
                   "refinement: the named coefficients were held; free them and refit first")),
     Row("TOPAS_VALUE_UNSETTLED", "code", tier=1, ambiguity=1, response="warning",
         evidence=('read the one site, topas.read_topas_inp, and the three causes it reports, '
-                  'each a sentence quoting the statement and the number or law used: an existing_prm '
+                  'each a sentence naming the parameter or statement and what was read: an existing_prm '
                   'it does not apply (_unapplied_edits, and one whose equation does not '
                   'evaluate), a parameter with several values (_declarations), and a '
                   'weight_percent, which no conversion builds from, read as absent behind a '
                   'bare `: 0` (_rests_on_request). Said only '
                   'where a slot rests on one (_Symbols.said). Every other equation is '
-                  'evaluated and every other edit applied, checked against the reference\'s own '
+                  'evaluated or its construct refused, and every other edit applied, checked against the reference\'s own '
                   'worked examples (tests/test_projects_topas.py, the section on what a number '
                   'after `;:` means). In a slot the model uses, an equation it cannot evaluate '
                   'behind a bare `: 0` is refused and never reported here (Yue, 2026-12-24)'),
@@ -4740,7 +4740,7 @@ ROWS: tuple[Row, ...] = (
                  "by the value at the next run (2.9). In each cause the value read may differ "
                  "from the one TOPAS uses, because this reader has no loop to run the edit in, "
                  "no evaluator for the equation, or one table where TOPAS keeps a scope per "
-                 "phase.")),
+                 "phase (a time-of-flight bank's laws are read with one per phase).")),
     Row("VARIABLE_NOT_FREED", "code", tier=1, ambiguity=1,
         response="warning",
         responds=("quote no value the named variable sets, nor the variable itself: it "
@@ -8457,14 +8457,17 @@ ROWS: tuple[Row, ...] = (
                   "something to it (topas_tof._judged_at): there 1/d^4 and the ratio of two "
                   "small widths magnify the fit's rounding past _EXACT, and some of rietx's "
                   "own laws would be refused.  So a root's kink or a steep negative power below 0.25 A, "
-                  "or a kink or a steep positive power towards an end that does not read, is "
+                  "or a kink or a steep positive power towards an end that does not read, or "
+                  "any departure past an extra_X_left or extra_X_right that does not read and "
+                  "counts as TOPAS's 0.5, is "
                   "read in silence.  Chosen on the "
                   "archive the reader was built on.  Of the 695 banks in the 303 TOPAS "
                   "time-of-flight files held (2026-12-22; GEM, NOMAD, POWGEN and WISH among "
                   "them) 29 state an end outside it, to 32 A, 43 more state an end and no "
                   "calibration that reads, and one, a POWGEN calibration, states a law "
                   "of the bending kind in a keyword the reader reads, in a bank refused "
-                  "for other constructs"),
+                  "for other constructs.  None of the 695 states an end that does not "
+                  "read (2026-12-25), so that refusal meets no held file"),
         grounds=("A domain bound of rietx's choosing: no physics fixes where a time-of-flight "
                  "reflection may fall.  Read-or-refuse on a law is an "
                  "action, and a refiner is named against the fixed range: one who judges over "

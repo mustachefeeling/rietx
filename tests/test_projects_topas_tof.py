@@ -613,7 +613,9 @@ def test_a_loop_counts_the_datasets_a_data_file_macro_opens(tmp_path, loop, reac
     # a name each loop declares for itself
     ("", "for xdds 1 to 1 { local Lo 5000; start_X = Lo; }\n"
      "for xdds 2 to 2 { local Lo 1000; start_X = Lo; }\n", ("?", "?")),
-    ("", "for xdds { local Lo 5000; start_X = Lo;: 1000 }\n", (1000.0, 1000.0)),
+    # one number printed for two datasets is not known to be each one's
+    ("", "for xdds { local Lo 5000; start_X = Lo;: 1000 }\n", ("?", "?")),
+    ("macro R { start_X = If(1, 5000, 2);: 1000 }\n", "for xdds { R }\n", ("?", "?")),
     # a dataset opened where this reader does not count it
     ('macro Mon { xdd "mon.xye" }\nMon\n',
      "for xdds 2 to 2 { start_X 1000 }\n", ("?", "?")),
@@ -1087,6 +1089,50 @@ def test_a_macro_argument_that_is_a_law_is_refused(tmp_path, edit, written):
     assert "The 0 after an equation" not in why or written == ": 0"
 
 
+def test_the_rewrite_a_refused_tof_pv_offers_reads_as_that_law(tmp_path):
+    _, bank = _bank(tmp_path, phase=_PHASE + _SHAPE.replace("@, 50", "@, = 30 D_spacing;: 45"))
+    offered = re.search(r"is read: `([^`]*)`", dict(bank.refused)["TOF_PV"])[1]
+    _, again = _bank(tmp_path, phase=_PHASE + offered + "\n"
+                     + _LAW_SHAPE.split("\n", 1)[1])
+    assert again.refused == [] or [c for c, _ in again.refused] == ["peak width"]
+    assert again.sources["widths"] == "pv_fwhm/pv_lor"
+    # and a fraction of zero, where the peak is rietx's own
+    _, bank = _bank(tmp_path, phase=_PHASE + _SHAPE.replace(
+        "@, 50", "@, = 30 D_spacing;: 45").replace("@, 0.3", "@, 0"))
+    offered = re.search(r"is read: `([^`]*)`", dict(bank.refused)["TOF_PV"])[1]
+    _, again = _bank(tmp_path, phase=_PHASE + offered + "\n"
+                     + _LAW_SHAPE.split("\n", 1)[1])
+    # σ = FWHM/2.3548 and FWHM = 1e-5 · 30 d · 10000 · d, so σ² = σ₂ d⁴
+    assert again.refused == []
+    assert again.profile["sig2"].value == pytest.approx(3.0 ** 2 / (8 * np.log(2)), rel=1e-6)
+
+
+@pytest.mark.parametrize("named, law, printed", [
+    ("str_hkl_angle ang 1 0 0", "3 + 2 Cos(ang)^2", "4.5"),
+    ("spherical_harmonics_hkl sh", "3 sh", "4.5"),
+    ("", "3 Multiplicities_Sum(If(L == 0, 1, 2))", "4.5"),
+])
+def test_a_law_of_a_name_the_file_gives_the_reflections_is_refused(
+        tmp_path, named, law, printed):
+    for shape in (_LAW_SHAPE.format(width="w"),
+                  _SHAPE.replace("@, 50", f"@, = {law};: {printed}")):
+        _, bank = _bank(tmp_path, phase=_PHASE + f"    {named}\n    local w = {law};"
+                                         f": {printed}\n" + shape)
+        (why, *_) = [w for c, w in bank.refused if c in ("TOF_PV", "pv_fwhm / pv_lor")]
+        assert "One number" in why and "is another model" in why
+
+
+@pytest.mark.parametrize("macros, shape", [
+    ("macro D { D_spacing }\nprm w = 3 D;: 4.5\n", _LAW_SHAPE.format(width="w")),
+    ("prm w = 1.5 q;: 4.5\n", _LAW_SHAPE.format(width="w").replace(
+        "pv_lor 0", "pv_lor 0 exp_conv_const q = 2 D_spacing;: 3")),
+])
+def test_a_law_reached_through_a_macro_or_a_keywords_name_reads(tmp_path, macros, shape):
+    _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width="3 D_spacing"))
+    _, bank = _bank(tmp_path, head=macros + _HEAD, phase=_PHASE + shape)
+    assert bank.profile["sig1"].value == pytest.approx(plain.profile["sig1"].value, rel=1e-12)
+
+
 def test_a_macro_argument_that_is_one_number_keeps_its_equation(tmp_path):
     _, plain = _bank(tmp_path)
     _, bank = _bank(tmp_path, head="prm !k 5\n" + _HEAD,
@@ -1121,10 +1167,67 @@ def test_a_phases_own_local_is_read_for_that_phase(tmp_path, first, second, refu
             plain.profile["sig1"].value, rel=1e-12)
 
 
-def test_a_law_stated_by_the_dataset_and_again_by_its_phase_is_said(tmp_path):
+_K_LAW = _PHASE + _LAW_SHAPE.format(width="k D_spacing")
+_BY_MACRO = "macro Init { prm !k 3 }\n"
+_HKL = '  hkl_Is\n    phase_name "Q"\n    a 3.0 b 3.0 c 3.0 al 90 be 90 ga 90\n'
+_TWICE = "    existing_prm k *= 2;\n"
+
+
+@pytest.mark.parametrize("text, width, refused", [
+    # an edit acts wherever it stands: after both phases, in one, in a third
+    (_HEAD + "  local k 3\n" + _K_LAW * 2 + _HKL + _TWICE, 6, False),
+    (_BY_MACRO + _HEAD + "  Init\n" + _K_LAW * 2 + _HKL + _TWICE, 6, False),
+    (_BY_MACRO + _HEAD + "  Init\n" + _K_LAW + _TWICE
+     + _PHASE + _LAW_SHAPE.format(width="0.5 k D_spacing"), 6, True),
+    # a `prm` of a macro is the file's, whichever block calls it
+    (_BY_MACRO + _HEAD + _PHASE + "    Init\n" + _LAW_SHAPE.format(width="k D_spacing")
+     + _K_LAW, 3, False),
+    (_BY_MACRO + _HEAD + _K_LAW * 2 + "    Init\n", 3, False),
+    (_BY_MACRO + _HEAD + _HKL + "    Init\n" + _K_LAW * 2, 3, False),
+    # and a `local` of one is its phase's
+    ("macro A { local k 3 }\nmacro B { local k 6 }\n" + _HEAD + "".join(
+        _PHASE + f"    {m}\n" + _LAW_SHAPE.format(width="k D_spacing") for m in "AB"),
+     3, True),
+])
+@pytest.mark.parametrize("another", ["", _HEAD + "  local k 5\n" + _K_LAW])
+def test_the_phases_of_a_dataset_share_all_but_their_locals(
+        tmp_path, text, width, refused, another):
     diags: list = []
-    read_topas_inp(_inp(tmp_path, _HEAD + "  local w = 3 D_spacing;\n" + _PHASE
-                        + "    local w = 6 D_spacing;\n" + _LAW_SHAPE.format(width="w")),
+    bank = read_topas_inp(_inp(tmp_path, text + another), diagnostics=diags).tof_banks[0]
+    _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width=f"{width} D_spacing"))
+    assert [c for c, _ in bank.refused] == ["per-phase profile"] * refused
+    assert bank.profile["sig1"].value == pytest.approx(plain.profile["sig1"].value, rel=1e-12)
+
+
+def test_a_phases_edit_of_its_own_local_reaches_no_other_phase(tmp_path):
+    _, plain = _bank(tmp_path, phase=_K_LAW.replace("k D_", "3 D_"))
+    _, bank = _bank(tmp_path, phase=_PHASE + "    local k 3\n" + _LAW_SHAPE.format(
+        width="k D_spacing") + _PHASE + "    local k 1.5\n" + _TWICE
+        + _LAW_SHAPE.format(width="k D_spacing"))
+    assert bank.refused == []
+    assert bank.profile["sig1"].value == plain.profile["sig1"].value
+
+
+@pytest.mark.parametrize("again, refused", [(1, []), (2, ["per-phase profile"])])
+def test_a_phases_local_stands_before_its_datasets(tmp_path, again, refused):
+    """`local w` in the dataset and again in one phase: that phase reads its
+    own, and the next one the dataset's."""
+    diags: list = []
+    shape = _LAW_SHAPE.format(width="w")
+    bank = read_topas_inp(_inp(
+        tmp_path, _HEAD + "  local w = 3 D_spacing;\n" + _PHASE
+        + "    local w = 6 D_spacing;\n" + shape + (_PHASE + shape) * (again - 1)),
+        diagnostics=diags).tof_banks[0]
+    _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width="6 D_spacing"))
+    assert [c for c, _ in bank.refused] == refused
+    assert bank.profile["sig1"].value == plain.profile["sig1"].value
+    assert "TOPAS_VALUE_UNSETTLED" not in [d.code for d in diags]
+
+
+def test_a_law_one_phase_states_twice_is_said(tmp_path):
+    diags: list = []
+    read_topas_inp(_inp(tmp_path, _HEAD + _PHASE + "    local w = 3 D_spacing;\n"
+                        "    local w = 6 D_spacing;\n" + _LAW_SHAPE.format(width="w")),
                    diagnostics=diags)
     (one,) = [d for d in diags if d.code == "TOPAS_VALUE_UNSETTLED"]
     assert "read with `= 3 D_spacing;`, a law no one number stands for" in one.message
@@ -1260,7 +1363,8 @@ def test_a_law_this_reader_does_not_evaluate_is_quoted(tmp_path):
         width="If(D_spacing > 1, 3, 2)"))
     why = dict(bank.refused)["pv_fwhm / pv_lor"]
     assert "`= If(D_spacing > 1, 3, 2);` does not read: " in why
-    assert why.endswith("Write a number, or an equation this reader evaluates, in its place")
+    assert why.endswith("Write an equation in `D_spacing` this reader evaluates in its place. "
+                        "One number there is another model, so write one only if that is meant")
 
 
 @pytest.mark.parametrize("written", ["", ": 0"])
