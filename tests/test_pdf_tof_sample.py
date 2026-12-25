@@ -266,6 +266,28 @@ def test_what_could_not_have_been_tuned_without_it_has_no_effect_on_record():
     assert part.blanks["can"].effect is None and part.blanks["can"].size > 0
 
 
+def test_a_tuned_powder_ends_at_one_without_a_polynomial():
+    """The level fitted to y is <y>/<y²>, which this crystal's Bragg peaks pull down."""
+    with_, without = (_reduce(_runs(), changes={"polynomial.on": on}) for on in (True, False))
+    for sq in (with_, without):
+        q, s = np.asarray(sq.q), np.asarray(sq.values)
+        assert s[q > 0.75 * q[-1]].mean() == pytest.approx(1, abs=0.01)
+    scale = next(p for p in _refine(without).parameters if p.path == "instrument.scale")
+    assert scale.value == pytest.approx(1, abs=0.03)
+    assert without.record.scale_is == with_.record.scale_is == "arbitrary"
+    # so what the polynomial takes there is what the corrections left (measured 0.004), where
+    # over the fitted level it takes 0.89 at every Q
+    taken = (np.subtract(without.values, with_.values))[np.asarray(with_.q) > 8]
+    assert np.sqrt(np.mean(taken**2)) < 0.02
+
+
+def test_with_all_three_off_nothing_but_the_record_differs():
+    parts = ("absorption", "can_shading", "multiple_scattering")
+    off = _reduce(_runs(1), changes={f"tof.sample.{part}.on": False for part in parts})
+    without = _reduce(_runs(1), changes={"tof.sample": None})
+    assert (off.values, off.sigma) == (without.values, without.sigma)
+
+
 def test_a_stated_packing_is_kept_and_its_level_reported():
     sq = _reduce(_runs(), _model(UNKNOWN | {"packing": made.PACKING}))
     found = _found(sq).sample

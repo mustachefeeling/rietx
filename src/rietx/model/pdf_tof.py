@@ -780,9 +780,14 @@ class TOFRuns:
                          for b in self.banks)
 
     def reduce(self, model: ReductionModel, everywhere: bool = True,
-               packing: float | None = None) -> dict:
+               packing: float | None = None, own_level: bool | None = None) -> dict:
         """y, S(Q) and what they came from on ``self.q``; without ``everywhere``, on those of
-        its points a bank counts at, which ``has`` says.  ``packing`` holds a powder's there."""
+        its points a bank counts at, which ``has`` says.  ``packing`` holds a powder's there.
+
+        ``own_level``: S(Q) is y over what the packing says scatters, and not over the level
+        fitted to y.  Left out, it is so where the amount is weighed or a part of ``tof.sample``
+        is on.  The fitted level is <y>/<y²>, which the Bragg peaks of a crystal pull down.
+        A polynomial takes that up, and without one S(Q) would end below 1."""
         from .pdf_reduction import level_and_polynomial
         beams, sample = {bank.number: bank.beam(model) for bank in self.banks}, model.tof.sample
         if sample is not None and packing is None:
@@ -797,12 +802,16 @@ class TOFRuns:
                              f"{len(self.q)} points: {self._reach()}. Narrow qmin and qmax, or "
                              "widen a bank")
         level, ratio = None, self.ratio
-        if sample is not None and sample.amount == "weighed":
+        if own_level is None:
+            own_level = sample is not None and (sample.amount == "weighed" or any(
+                part.on for part in (sample.absorption, sample.can_shading,
+                                     sample.multiple_scattering)))
+        if own_level:
             level, ratio = self._per_atom(model, packing), self.expected[0]
         return out | level_and_polynomial(
             self.q[has], self.width[has], out["y"], ratio[has], model,
             [*model.blanks, "the background"], level) | {
-                "packing": packing, "ratio": ratio,
+                "packing": packing, "ratio": ratio, "own_level": own_level,
                 "absolute": sample is not None and not _not_absolute(model),
                 "can_goes": sample is None or _can_goes(model)}
 
@@ -829,11 +838,11 @@ class TOFRuns:
 
         def compared(part, runs, changed, everywhere=True):
             """``part`` with what it did, given these runs and this model without it."""
-            held = again = runs.reduce(changed, everywhere, made["packing"])
+            held = again = runs.reduce(changed, everywhere, made["packing"], made["own_level"])
             if tuned and changed.polynomial.on == model.polynomial.on:
                 try:        # a tuned packing would have come out otherwise
                     again = None if _nothing_to_tune_with(changed) else runs.reduce(
-                        changed, everywhere)
+                        changed, everywhere, own_level=made["own_level"])
                 except ValueError:      # or no packing would have done
                     again = None
             has = held["has"]
