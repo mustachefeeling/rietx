@@ -4228,10 +4228,10 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "each row with its adjusted p, and each row is a hypothesis. More peaks, a "
             "second pattern of the same specimen, a temperature series, or a vector known "
             "from elsewhere can settle it. A moment or modulation model that also fits "
-            "intensities can test one row at a time. The default match radius, chance "
-            "band and nuclear windows affect whether a vector clears. They were measured on "
-            "synthetic constant-wavelength neutron patterns of three cells (`Pnma`, `R-3c` "
-            "and `P21/c`), and are untested beyond them."
+            "intensities can test one row at a time. The defaults of `radius`, "
+            "`band_deg` and `exclude` affect whether a vector clears. They were measured on "
+            "synthetic constant-wavelength neutron peak lists of three cells (`Pnma`, "
+            "`R-3c` and `P21/c`), and are untested beyond them."
         ),
     ),
     "K_SEARCH_CROWDED": HelpEntry(
@@ -4320,10 +4320,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "message names the vector and its adjusted p. Declare it as "
             "Phase.propagation_vector and refine a moment or modulation model against the "
             "whole profile; test every row that clears, and its partners, the same way. "
-            "The default match radius, chance band and nuclear windows affect whether a "
-            "vector clears. They were measured on synthetic constant-wavelength neutron "
-            "patterns of three cells (`Pnma`, `R-3c` and `P21/c`), and are untested beyond "
-            "them."
+            "The defaults of `radius`, `band_deg` and `exclude` affect whether a vector "
+            "clears. They were measured on synthetic constant-wavelength neutron peak lists "
+            "of three cells (`Pnma`, `R-3c` and `P21/c`), and are untested beyond them."
         ),
     ),
     "K_VECTOR_UNSEPARATED": HelpEntry(

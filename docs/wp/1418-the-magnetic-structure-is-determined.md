@@ -1288,11 +1288,12 @@ no magnetic model declared.
 ### 2026-12-25 — two k-search warnings say which cells their search was measured on
 
 A reader who meets `K_SEARCH_AT_CHANCE` or `K_SEARCH_UNCONFIRMED` can now see, in the code's own
-explanation, that the search's defaults were measured on three synthetic cells and are untested
-beyond them. Until now only the audit rows said so. No number, default or ranking changed.
+explanation, that three of the search's defaults were measured on three synthetic cells and are
+untested beyond them. Until now only the docstrings and the audit rows named the cells. No number,
+default or ranking changed.
 
 - *Done.* One sentence in each of the two `help.py` entries, as round 4 of the review of PR #1912
-  suggested. It closes the last of that PR's follow-ups; PR #2605 did the others.
+  suggested. PR #2605 did that review's other follow-ups, except the two that are Mike's to rule.
 - *Why it was open.* PR #2605 read Design rule 2 as keeping the sentence out of help entries. That
   rule keeps out a validation verdict. `docs/milestones/generality.md` § The rule asks for this
   wording on a rare feature's code and says it is separate from *not yet validated*.
