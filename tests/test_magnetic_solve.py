@@ -1242,6 +1242,22 @@ def test_a_stated_5d_ion_is_a_magnetic_site_and_a_bare_one_is_refused():
         _magnetic_sites(phase("Ir"), None, None, None)
 
 
+def test_a_named_site_with_no_row_is_offered_the_ions_of_its_own_element_only():
+    """The refusal of a named site whose species is no form-factor key lists the table's ions of that element. It
+    matched on the symbol's first letters, so once the 5d rows were in (#1824) an oxygen site was offered the Os ions
+    and an iodine one the Ir ions. O and I have no row; W6+ has none either, but W has others."""
+    from rietx.strategy.magnetic import _magnetic_sites
+
+    def refusal(species):
+        phase = Phase(name="p", space_group="P 1", cell=_cell(7.0, 7.0, 7.0), atoms=[_atom("X1", species, (0.0, 0.0, 0.0))])
+        with pytest.raises(ValueError, match="'X1' was named as a magnetic site") as err:
+            _magnetic_sites(phase, ["X1"], None, None)
+        return str(err.value)
+    for species in ("O2-", "O", "I1-", "F1-", "P5+"):
+        assert "the table has nothing for this element" in refusal(species), species
+    assert "the table has ['W0', 'W1+', 'W2+', 'W3+', 'W4+', 'W5+']" in refusal("W6+")
+
+
 def test_one_ion_with_no_site_named_is_refused_as_that():
     """``ion="Dy3+"`` is read for the sites the caller names.  With none named the
     refusal says so; it said the site \"was not given one\", and before the

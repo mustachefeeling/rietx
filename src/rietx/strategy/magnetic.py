@@ -1208,8 +1208,8 @@ def _magnetic_sites(phase, sites, species, ion, g=None) -> tuple[
                 continue
         if key is None:
             if sites is not None or species is not None:
-                element = "".join(c for c in atom.species if c.isalpha())
-                offered = sorted(k for k in table if k.startswith(element))
+                element = _species_element(atom.species)
+                offered = sorted(k for k in table if _species_element(k) == element)
                 raise ValueError(
                     f"solve_magnetic(): {atom.label!r} was named as a magnetic "
                     f"site but its species {atom.species!r} is not a magnetic "
