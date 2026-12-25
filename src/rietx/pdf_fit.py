@@ -70,7 +70,8 @@ from .strategy.staged import (
     check_biso_plausible,
 )
 
-#: the rows a pair's width depends on
+#: the rows that what the atoms make of a pair's width depends on: an additive
+#: broadening is the instrument's, and keeps no pair wide enough to draw
 _WIDTH = re.compile(r"\.(biso|adp\.\w+|pdf\.\w+|qbroad)$")
 
 ESD_CALIBRATION = ("tested on synthetic white and Q-weighted noise only; "
@@ -201,8 +202,6 @@ def _held_by(path: str, table: PDFParameterTable) -> str:
         return f"{path} is held by its own vary=False"
     if entry.tie is not None:
         return f"{path} follows another parameter"
-    if path == "instrument.qbroad":
-        return f"{path} needs a qbroad_form"
     return f"{path} is fixed by the symmetry or the model"
 
 
@@ -221,6 +220,10 @@ def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
         hint = "Leave it out of the stage, or change what holds it."
     elif ".pdf." in glob and not any(".pdf." in path for path in can):
         hint = "Give the phase pdf=PDFTerms(...) to refine its terms."
+    elif re.search(r"broadening|qbroad|dq_over_q", glob) and not any(
+            path.startswith("instrument.broadening.") for path in can):
+        hint = ("Give the instrument a broadening, AdditiveBroadening() or "
+                "MultiplicativeBroadening(), to refine its parameter.")
     elif ".dof." in glob and not dofs:
         hint = "No atom of this phase has a position that is free to move. Leave it out."
     else:
@@ -397,10 +400,10 @@ class _Fit:
         return self.residual(theta)
 
     def _variances(self, theta: np.ndarray) -> np.ndarray:
-        """σ² of every listed pair, over the least there is a curve for."""
+        """The atoms' σ² of every listed pair, over the least there is a curve for."""
         values, model = self.table.decode(theta), self.model
         least = NARROWEST if model.q_step is None else model.q_step.finest
-        return model.variances(values, *model.distances_and_spreads(values)) / least**2
+        return model.atoms_variances(values, *model.distances_and_spreads(values)) / least**2
 
     def _kinds(self) -> np.ndarray:
         """A number for each listed pair, the same for all of the same two atoms."""
@@ -474,15 +477,17 @@ class _Fit:
         """The table's bounds, with each free B ending where the model lists no
         pair of a broader one.
 
-        Qbroad and sratio lower that end.  Where one is free it counts as
+        A broadening and sratio lower that end.  Where one is free it counts as
         absent, for its start says nothing of where it goes, and a pair of the
         two that is too broad is refused when the pairs are listed again.  To
-        bring B down there and go on is worse: Qbroad then grows in its place.
+        bring B down there and go on is worse: the broadening then grows in its place.
         """
         lo, hi = (np.array(b, dtype=np.float64) for b in self.table.bounds())
         theta = self.table.x0()
         values = self.table.decode(theta)
-        for path, absent in (("instrument.qbroad", 0.0), ("phases.0.pdf.sratio", 1.0)):
+        for path, absent in (("instrument.broadening.qbroad", 0.0),
+                             ("instrument.broadening.dq_over_q", 0.0),
+                             ("phases.0.pdf.sratio", 1.0)):
             if path in self.table.free_paths:
                 values = {**values, path: absent}
         largest = 8 * math.pi**2 * self.model.largest_u(values) * (1 - 1e-9)
@@ -571,7 +576,7 @@ class _Fit:
             return untried
         *pair, name, _ = found
         return [path for path in self.table.free_paths
-                if re.search(r"\.(delta[12]|sratio|qbroad)$", path) or (
+                if re.search(r"\.(delta[12]|sratio|qbroad|dq_over_q)$", path) or (
                     path.startswith(tuple(f"phases.0.atoms.{j}." for j in pair))
                     and re.search(r"\.(biso|adp\.\w+)$", path))], (
                         f"The fit stopped at an edge and not at a minimum: its next step would "

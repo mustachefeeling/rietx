@@ -16,16 +16,17 @@ from .vector import ParameterTable
 
 #: The :class:`~rietx.schemas.pdf.PDFTerms` fields that are parameters.
 _TERMS = ("delta1", "delta2", "sratio", "spdiameter")
+#: The parameter of each kind of :attr:`~rietx.schemas.pdf.PDFInstrument.broadening`.
+_BROADENING = {"multiplicative": "qbroad", "additive": "dq_over_q"}
 
 
 def _instrument_rows(instrument):
-    """``(parameter, path, locked)`` for each parameter a PDF instrument declares.
-
-    A ``qbroad`` with no form stated has no meaning to refine, so it is locked.
-    """
-    yield instrument.scale, "instrument.scale", False
-    yield instrument.envelope.qdamp, "instrument.envelope.qdamp", False
-    yield instrument.qbroad, "instrument.qbroad", instrument.qbroad_form is None
+    """``(parameter, path)`` for each parameter a PDF instrument declares."""
+    yield instrument.scale, "instrument.scale"
+    yield instrument.envelope.qdamp, "instrument.envelope.qdamp"
+    if (how := instrument.broadening) is not None:
+        name = _BROADENING[how.kind]
+        yield getattr(how, name), f"instrument.broadening.{name}"
 
 
 def _term_rows(phase, base: str):
@@ -61,8 +62,8 @@ class PDFParameterTable(ParameterTable):
                 self._collect_atom_adps(f"{base}.atoms.{j}", sg, atom)
             if phase.floating_origin is not None:
                 self._declare_origin(ip, sg, phase)
-        for p, path, locked in _instrument_rows(instrument):
-            self._add(path, p, force_fixed=locked)
+        for p, path in _instrument_rows(instrument):
+            self._add(path, p)
 
     def _walk_model_parameters(self, structure, instrument, put, put_row, *,
                                create_absent: bool = True) -> None:
@@ -77,5 +78,5 @@ class PDFParameterTable(ParameterTable):
                     put(getattr(atom, name), f"{base}.atoms.{j}.{name}")
                 for name in U_NAMES if atom.aniso is not None else ():
                     put(getattr(atom.aniso, name), f"{base}.atoms.{j}.{name}")
-        for p, path, _ in _instrument_rows(instrument):
+        for p, path in _instrument_rows(instrument):
             put(p, path)

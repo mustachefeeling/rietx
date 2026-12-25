@@ -301,9 +301,10 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
             (
                 "What a structure needs for G(r)",
                 "`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an "
-                "`rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since "
-                "published values come in two.",
-                ("rx.PDFTerms", "rx.PDFInstrument", "rx.GaussianEnvelope"),
+                "`rx.PDFInstrument`. Two different numbers are called Q broadening, "
+                "and `broadening=` takes the class of the one you have.",
+                ("rx.PDFTerms", "rx.PDFInstrument", "rx.GaussianEnvelope",
+                 "rx.AdditiveBroadening", "rx.MultiplicativeBroadening"),
             ),
             (
                 "Refining against G(r)",

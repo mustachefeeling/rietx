@@ -534,7 +534,8 @@ NOT_OPT_IN: dict[str, str] = {
         "transform, never one assignment",
     **dict.fromkeys(
         [g for g in PARAMETER_HELP if g.startswith("phases.*.pdf.")
-         or g in {"instrument.scale", "instrument.envelope.qdamp", "instrument.qbroad"}],
+         or g.startswith("instrument.broadening.")
+         or g in {"instrument.scale", "instrument.envelope.qdamp"}],
         "a pair distribution function's own parameter: another kind of data, "
         "which no powder table holds"),
     "vars.*": "a named variable: Refinement.add_variable declares it, outside the model",

@@ -30,14 +30,18 @@ this; everything in `rx.` is `import rietx as rx`.*
 
 ## What a structure needs for G(r)
 
-`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an `rx.PDFInstrument`. A `qbroad` needs its `qbroad_form`, since published values come in two.
+`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an `rx.PDFInstrument`. Two different numbers are called Q broadening, and `broadening=` takes the class of the one you have.
 
 - `rx.PDFTerms` — What a phase needs for G(r) beyond its cell and atoms.
   Fields: `delta1: Parameter = Parameter(0.0, min=0.0)`, `delta2: Parameter = Parameter(0.0, min=0.0)`, `sratio: Parameter = Parameter(1.0, min=0.0)`, `rcut: float | None = None`, `spdiameter: Parameter | None = None`
 - `rx.PDFInstrument` — What the measurement does to G(r): a scale, an envelope, a broadening.
-  Fields: `kind: Literal['pdf_xray', 'pdf_neutron']`, `scale: Parameter = Parameter(1.0, min=0.0)`, `envelope: GaussianEnvelope = GaussianEnvelope(…)`, `qbroad: Parameter = Parameter(0.0, min=0.0)`, `qbroad_form: Literal['multiplicative', 'additive'] | None = None`
+  Fields: `kind: Literal['pdf_xray', 'pdf_neutron']`, `scale: Parameter = Parameter(1.0, min=0.0)`, `envelope: GaussianEnvelope = GaussianEnvelope(…)`, `broadening: MultiplicativeBroadening | AdditiveBroadening | None = None`
 - `rx.GaussianEnvelope` — G(r) damped by exp(−(r·Q_damp)²/2): a Q resolution that is a Gaussian of constant width (Toby & Egami, Acta Cryst.
   Fields: `kind: Literal['gaussian'] = 'gaussian'`, `qdamp: Parameter = Parameter(0.0, min=0.0)`
+- `rx.AdditiveBroadening` — Peaks widened by the instrument's relative Q resolution, whatever the atoms do.
+  Fields: `kind: Literal['additive'] = 'additive'`, `dq_over_q: Parameter = Parameter(0.0, min=0.0)`
+- `rx.MultiplicativeBroadening` — Peaks widened in proportion to the atoms' own displacements, by PDFgui's Q_broad.
+  Fields: `kind: Literal['multiplicative'] = 'multiplicative'`, `qbroad: Parameter = Parameter(0.0, min=0.0)`
 
 ## Refining against G(r)
 

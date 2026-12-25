@@ -569,12 +569,24 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
         unit="Å⁻¹", default="0.0", typical="0.05 halves G(r) at 24 Å",
         anchor="theory/pair-distribution.html#damping",
     ),
-    "instrument.qbroad": HelpEntry(
-        title="Broadening that grows with distance",
+    "instrument.broadening.dq_over_q": HelpEntry(
+        title="Relative Q resolution",
         description=(
-            "Widens the peaks of a G(r) with distance, from a Q resolution that grows with Q. "
-            "Refined only when `qbroad_form` says which of two published forms the number is "
-            "in. Refine it on a standard and hold it on the sample."
+            "Widens the peaks of a G(r) with distance by the instrument's relative Q "
+            "resolution, σ(ΔQ/Q), whatever the atoms do. It is a standard deviation: a full "
+            "width is 2.355 times it. Refine it on a well-crystallised standard over the range "
+            "you will fit, hold it on the sample, and free it once to see whether it stays."
+        ),
+        unit=None, default="0.0",
+        typical="0.001 to 0.003 on six spallation neutron diffractometers",
+        anchor="theory/pair-distribution.html#peak-widths",
+    ),
+    "instrument.broadening.qbroad": HelpEntry(
+        title="PDFgui's Q_broad",
+        description=(
+            "Widens the peaks of a G(r) with distance in proportion to the atoms' own "
+            "displacements, as PDFgui does. A value from a standard holds only for a sample "
+            "with the standard's displacements, so refine it on the sample."
         ),
         unit="Å⁻¹", default="0.0", typical="0.02 widens a peak at 20 Å by 8 %",
         anchor="theory/pair-distribution.html#peak-widths",

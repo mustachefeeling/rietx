@@ -12,12 +12,19 @@ import pytest
 
 from rietx.crystallography.neutron import b_coh
 from rietx.model import rows
-from rietx.model.forward_pdf import compile_pdf_model
+from rietx.model.forward_pdf import TAIL, compile_pdf_model
 from rietx.params.pdf import PDFParameterTable
 from rietx.params.vector import ParameterTable
 from rietx.schemas.common import Parameter
 from rietx.schemas.instrument import Instrument
-from rietx.schemas.pdf import GaussianEnvelope, PDFData, PDFInstrument, PDFTerms
+from rietx.schemas.pdf import (
+    AdditiveBroadening,
+    GaussianEnvelope,
+    MultiplicativeBroadening,
+    PDFData,
+    PDFInstrument,
+    PDFTerms,
+)
 from rietx.schemas.structure import (
     AnisoU,
     Atom,
@@ -30,6 +37,14 @@ from rietx.schemas.structure import (
 )
 
 P = Parameter
+#: The parameter of each kind of broadening.
+BROADENING = {"multiplicative": "qbroad", "additive": "dq_over_q"}
+
+
+def _broad(kind, value, **kw):
+    how = (MultiplicativeBroadening(qbroad=P(value=value, **kw)) if kind == "multiplicative"
+           else AdditiveBroadening(dq_over_q=P(value=value, **kw)))
+    return how
 
 
 def _phase(sg, cell, atoms, **kw):
@@ -169,9 +184,10 @@ def _g(phase, values, r, shape="debye", past=3.0):
     mean = (occ * b)[site].sum() / n
     get = lambda k, v: values.get(f"phases.0.pdf.{k}", v)  # noqa: E731
     var = s * (1 - get("delta1", 0) / d - get("delta2", 0) / d**2
-               + (values["instrument.qbroad"] * d) ** 2)
+               + (values.get("instrument.broadening.qbroad", 0) * d) ** 2)
     if phase.pdf is not None and phase.pdf.rcut is not None:
         var = np.where(d < phase.pdf.rcut, var * get("sratio", 1) ** 2, var)
+    var = var + (values.get("instrument.broadening.dq_over_q", 0) * d) ** 2
     w = (occ * b)[i] * (occ * b)[j] / (n * mean**2) / np.sqrt(2 * np.pi * var)
     g = np.zeros(len(r))
     for lo in range(0, len(d), 4000):
@@ -310,8 +326,9 @@ def test_a_broad_atom_lists_its_own_pairs_further_and_no_others():
     assert _relative(model.evaluate(values), _g(phase, values, model.r, past=14.0)) < 1e-10
 
 
-def test_the_radius_reaches_the_last_tail():
-    ins = PDFInstrument(kind="pdf_neutron", qbroad=P(value=.05), qbroad_form="multiplicative")
+@pytest.mark.parametrize("kind, value", [("multiplicative", .05), ("additive", .01)])
+def test_the_radius_reaches_the_last_tail(kind, value):
+    ins = PDFInstrument(kind="pdf_neutron", broadening=_broad(kind, value))
     model, values = _compile(_phase(*CRYSTALS["corundum"]), instrument=ins)
     d, s = model.distances_and_spreads(values)
     sigma = np.sqrt(model.variances(values, d, s))
@@ -319,20 +336,28 @@ def test_the_radius_reaches_the_last_tail():
     assert far.any()
     reach = model.radius(values)[model.pairs.i, model.sites.of[model.pairs.image]]
     assert (reach >= model.r[-1] + 8.4 * sigma)[far].all()
+    # each radius is where the tail of a pair that far ends on the last point
+    u = np.array([values[f"phases.0.atoms.{k}.biso"] for k in range(2)]) / (8 * np.pi**2)
+    both, out = u[:, None] + u, model.radius(values)
+    var = (both * (1 + (value * out) ** 2) if kind == "multiplicative"
+           else both + (value * out) ** 2)
+    np.testing.assert_allclose((out - model.r[-1]) ** 2, TAIL**2 * var, rtol=1e-9)
+    assert (out > model.r[-1]).all()
     wide = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(sratio=P(value=2.), rcut=40.))
     model, values = _compile(wide)
     assert _relative(model.evaluate(values), _g(wide, values, model.r)) < 1e-10
-    with pytest.raises(ValueError, match="every pair of the crystal reaches"):
+    with pytest.raises(ValueError, match=f"{BROADENING[kind]} = 5.* every pair of the crystal "
+                                         f"reaches.* smaller {BROADENING[kind]}"):
         _compile(_phase(*CRYSTALS["corundum"]), instrument=PDFInstrument(
-            kind="pdf_neutron", qbroad=P(value=5.), qbroad_form="multiplicative"))
+            kind="pdf_neutron", broadening=_broad(kind, 5.)))
 
 
 # --------------------------------------------------------------- the function
+@pytest.mark.parametrize("how", [("multiplicative", .02), ("additive", .01)])
 @pytest.mark.parametrize("shape", ["debye", "pdffit"])
 @pytest.mark.parametrize("name", CRYSTALS)
-def test_g_is_the_sum_over_every_pair(name, shape):
-    ins = PDFInstrument(kind="pdf_neutron", scale=P(value=1.7), qbroad=P(value=.02),
-                        qbroad_form="multiplicative",
+def test_g_is_the_sum_over_every_pair(name, shape, how):
+    ins = PDFInstrument(kind="pdf_neutron", scale=P(value=1.7), broadening=_broad(*how),
                         envelope=GaussianEnvelope(qdamp=P(value=.04)))
     phase = _phase(*CRYSTALS[name], pdf=PDFTerms(
         delta1=P(value=.3), delta2=P(value=.8), spdiameter=P(value=30.)))
@@ -351,6 +376,60 @@ def test_sratio_narrows_the_pairs_inside_rcut_only():
     plain, v = _compile(_phase(*CRYSTALS["corundum"]), r)
     changed = np.abs(plain.evaluate(v) - model.evaluate(values)) > 1e-8
     assert changed[r < 2.6].any() and not changed[r > 3.5].any()
+
+
+def test_the_instruments_width_is_not_scaled_by_sratio():
+    phase = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(sratio=P(value=.7), rcut=6.))
+    r, ins = _grid(), PDFInstrument(kind="pdf_neutron", broadening=_broad("additive", .02))
+    model, values = _compile(phase, r, ins)
+    assert _relative(model.evaluate(values), _g(phase, values, r)) < 1e-10
+
+
+def test_the_two_broadenings_agree_for_one_site_and_for_no_other_crystal():
+    """a = Q_broad·√(2U): 2U is the variance of a pair, and U the one of an atom."""
+    def curve(sites, how, r):
+        phase = _phase("F m -3 m" if len(sites) > 1 else "F d -3 m :1",
+                       (5.43,) * 3 + (90,) * 3, [
+                           (sp, xyz, 1, 8 * np.pi**2 * u, None) for sp, xyz, u in sites])
+        model, values = _compile(phase, r, PDFInstrument(kind="pdf_neutron",
+                                                         broadening=_broad(*how)))
+        return model.evaluate(values)
+    a = .0037
+    silicon, u = [("Si", (0, 0, 0), .0062)], .0062
+    r = np.arange(75, 3001) * .02
+    add = curve(silicon, ("additive", a), r)
+    assert _relative(curve(silicon, ("multiplicative", a / np.sqrt(2 * u)), r), add) < 1e-12
+    assert _relative(curve(silicon, ("multiplicative", a / np.sqrt(u)), r), add) > .1
+    salt, r = [("Na", (0, 0, 0), .004), ("Cl", (.5, .5, .5), .012)], np.arange(75, 2001) * .02
+    add = curve(salt, ("additive", a), r)
+    assert _relative(curve(salt, ("multiplicative", a / np.sqrt(2 * .008)), r), add) > .03
+
+
+def test_the_additive_width_is_a_sine_smeared_over_a_relative_q():
+    """sin(Qd) averaged over Q(1 + ε), ε Gaussian of standard deviation a."""
+    a = .004
+    phase = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(delta2=P(value=.8)))
+    model, values = _compile(phase, instrument=PDFInstrument(
+        kind="pdf_neutron", broadening=_broad("additive", a)))
+    plain, v = _compile(phase)
+    d, s = model.distances_and_spreads(values)
+    added = model.variances(values, d, s) - plain.variances(v, d, s)
+    x, w = np.polynomial.hermite_e.hermegauss(80)
+    for k in np.argsort(d)[::200]:
+        for q in (2., 11., 25.):
+            smeared = (w * np.sin(q * d[k] * (1 + a * x))).sum() / w.sum()
+            assert smeared == pytest.approx(
+                np.sin(q * d[k]) * np.exp(-added[k] * q**2 / 2), abs=1e-12)
+
+
+def test_no_broadening_and_the_multiplied_one_are_the_widths_they_were():
+    phase = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(delta1=P(value=.3), delta2=P(value=.8)))
+    for q, how in ((0., None), (.05, _broad("multiplicative", .05))):
+        model, values = _compile(phase, instrument=PDFInstrument(kind="pdf_neutron",
+                                                                 broadening=how))
+        d, s = model.distances_and_spreads(values)
+        np.testing.assert_array_equal(model.variances(values, d, s),
+                                      s * (1.0 + (q * d) ** 2 - .3 / d - .8 / d**2))
 
 
 def test_a_particle_has_no_pairs_past_its_diameter():
@@ -379,6 +458,22 @@ def test_a_pair_with_no_width_is_refused_and_named(terms, biso):
     atoms = [(sp, xyz, occ, biso, u) for sp, xyz, occ, _, u in atoms]
     with pytest.raises(ValueError, match="PDF_WIDTH_NONPOSITIVE.*pair .* at .* pairs are this narrow"):
         _compile(_phase(sg, cell, atoms, pdf=terms))
+
+
+def test_the_instruments_width_does_not_hide_a_delta_too_large_for_a_bond():
+    """The Al-O bond of 1.86 Å loses more than all its width to δ₂, and a = 0.05 gives back
+    enough for a peak that no atoms make."""
+    phase = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(delta2=P(value=3.6)))
+    for a in (.01, .05):
+        ins = PDFInstrument(kind="pdf_neutron", broadening=_broad("additive", a))
+        with pytest.raises(ValueError, match=r"PDF_WIDTH_NONPOSITIVE: the pair .*Al0.* at 1\.8.*"
+                                             "before the instrument's broadening"):
+            _compile(phase, instrument=ins)
+    fits = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(delta2=P(value=1.)))
+    model, values = _compile(fits, instrument=ins, change={"phases.0.pdf.delta2": 2.6})
+    d, spread = model.distances_and_spreads(values)
+    assert model.variances(values, d, spread).min() > .01**2
+    assert np.isnan(model.evaluate(values)).all()
 
 
 def test_a_width_lost_after_the_compile_gives_no_curve():
@@ -467,7 +562,7 @@ def test_no_glob_frees_a_row_the_model_cannot_read():
         table = PDFParameterTable(st, ins)
         table.set_vary(["phases.0.pdf.*", "instrument.*"], True)
         freed = {e.path.rsplit(".", 1)[1] for e in table.entries if e.vary}
-        assert free <= freed and not freed & (locked | {"qbroad"})
+        assert free <= freed and not freed & (locked | {"qbroad", "dq_over_q"})
         table.commit(table.x0() + .01)
         table.apply_to_models(st, ins)
         assert Structure.model_validate_json(st.model_dump_json()) == st
@@ -505,8 +600,9 @@ def test_the_table_has_the_rows_a_pdf_reads_and_writes_them_back():
     st, ins = Structure(phases=[phase]), PDFInstrument(kind="pdf_neutron")
     table = PDFParameterTable(st, ins)
     paths = {e.path for e in table.entries}
-    assert {"phases.0.pdf.delta2", "instrument.envelope.qdamp", "instrument.qbroad",
+    assert {"phases.0.pdf.delta2", "instrument.envelope.qdamp",
             "instrument.scale", "phases.0.cell.a"} <= paths
+    assert not any("broadening" in p for p in paths)
     assert not {p for p in paths if "lor_" in p or "gauss" in p or p == "phases.0.scale"}
     table.set_vary(["phases.0.pdf.delta2", "phases.0.cell.a", "instrument.envelope.qdamp"], True)
     table.commit(table.x0() + .01)
@@ -514,6 +610,19 @@ def test_the_table_has_the_rows_a_pdf_reads_and_writes_them_back():
     assert st.phases[0].pdf.delta2.value == pytest.approx(1.01)
     assert st.phases[0].cell.b.value == pytest.approx(3.26)
     assert ins.envelope.qdamp.value == pytest.approx(.01)
+
+
+@pytest.mark.parametrize("kind", BROADENING)
+def test_a_broadening_has_the_one_row_of_its_kind(kind):
+    st = Structure(phases=[_phase(*CRYSTALS["corundum"])])
+    ins = PDFInstrument(kind="pdf_neutron", broadening=_broad(kind, .001))
+    table = PDFParameterTable(st, ins)
+    path = f"instrument.broadening.{BROADENING[kind]}"
+    assert [e.path for e in table.entries if "broadening" in e.path] == [path]
+    table.set_vary(["instrument.broadening.*"], True)
+    table.commit(table.x0() + .01)
+    table.apply_to_models(st, ins)
+    assert getattr(ins.broadening, BROADENING[kind]).value == pytest.approx(.011)
 
 
 def test_a_powder_pattern_reads_nothing_from_the_block():
@@ -525,21 +634,25 @@ def test_a_powder_pattern_reads_nothing_from_the_block():
 
 
 # --------------------------------------------------------------- what is refused
-def test_a_broadening_set_after_the_check_is_refused_without_its_form():
+@pytest.mark.parametrize("given", [
+    {"qbroad": .02}, {"qbroad": P(value=0., vary=True)}, {"dq_over_q": P(value=.002)}])
+def test_a_broadening_of_no_kind_is_refused_with_both_named(given):
+    with pytest.raises(ValueError, match="'multiplicative', .*1/Å; kind 'additive', .*no unit"):
+        PDFInstrument(kind="pdf_neutron", **given)
+    with pytest.raises(ValueError, match="kind"):
+        PDFInstrument(kind="pdf_neutron", broadening=given)
     ins = PDFInstrument(kind="pdf_neutron")
-    ins.qbroad.value = .05
-    with pytest.raises(ValueError, match="qbroad_form=None"):
-        _compile(_phase(*CRYSTALS["corundum"]), instrument=ins)
+    with pytest.raises((AttributeError, ValueError)):
+        ins.qbroad = P(value=.02)
 
 
-def test_the_broadening_form_is_asked_for():
-    with pytest.raises(ValueError, match="qbroad needs qbroad_form"):
-        PDFInstrument(kind="pdf_neutron", qbroad=P(value=.01))
-    with pytest.raises(ValueError, match="qbroad needs qbroad_form"):
-        PDFInstrument(kind="pdf_neutron", qbroad=P(value=0., vary=True))
-    with pytest.raises(ValueError, match="'additive' is not computed yet"):
-        _compile(_phase(*CRYSTALS["corundum"]), instrument=PDFInstrument(
-            kind="pdf_neutron", qbroad=P(value=.01), qbroad_form="additive"))
+def test_one_kinds_number_does_not_pass_as_the_others():
+    with pytest.raises(ValueError):
+        AdditiveBroadening(qbroad=P(value=.02))
+    with pytest.raises(ValueError):
+        MultiplicativeBroadening(dq_over_q=P(value=.002))
+    assert (AdditiveBroadening(dq_over_q=P(value=.002)).dq_over_q.min,
+            MultiplicativeBroadening(qbroad=P(value=.02)).qbroad.unit) == (0.0, "A^-1")
 
 
 def test_two_ways_to_sharpen_are_refused():
@@ -594,5 +707,6 @@ def test_what_the_model_cannot_compute_is_refused_by_name():
 def test_the_new_blocks_survive_a_file():
     phase = _phase(*CRYSTALS["corundum"], pdf=PDFTerms(sratio=P(value=.8), rcut=3.))
     assert Phase.model_validate_json(phase.model_dump_json()) == phase
-    ins = PDFInstrument(kind="pdf_xray", qbroad=P(value=.01), qbroad_form="additive")
-    assert PDFInstrument.model_validate_json(ins.model_dump_json()) == ins
+    for how in (None, _broad("additive", .002), _broad("multiplicative", .01)):
+        ins = PDFInstrument(kind="pdf_xray", broadening=how)
+        assert PDFInstrument.model_validate_json(ins.model_dump_json()) == ins

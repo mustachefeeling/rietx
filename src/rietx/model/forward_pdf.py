@@ -506,17 +506,39 @@ class CompiledPDFModel:
         far = np.einsum("kab,ka->kb", rot, far)
         return d, near + np.einsum("ka,kab,kb->k", far, u[end], far)
 
+    @staticmethod
+    def _broadening(values: dict) -> tuple[float, float, str]:
+        """Q_broad (Å⁻¹) and σ(ΔQ/Q), each 0 where the instrument has not that
+        kind of broadening, and the one it has as a message states it."""
+        q, a = (values.get(f"instrument.broadening.{name}") for name in ("qbroad", "dq_over_q"))
+        said = (f"instrument.broadening.qbroad = {q:g} Å⁻¹" if q is not None else
+                f"instrument.broadening.dq_over_q = {a:g}" if a is not None else "")
+        return q or 0.0, a or 0.0, said
+
     def variances(self, values: dict, d: np.ndarray, spread: np.ndarray) -> np.ndarray:
-        """σ² of each row's peak (Å²): σ′²(1 − δ₁/d − δ₂/d² + Q_broad²d²).
+        """σ² of each row's peak (Å²): :meth:`atoms_variances`, and (ΔQ/Q)²d²
+        under an additive broadening.
+
+        A resolution ΔQ = aQ turns the sin(Qd) of a pair into
+        sin(Qd)·exp(−a²d²Q²/2), so a²d² adds to the variance of every pair
+        whatever its atoms do (Qiu et al., 2004, J. Appl. Cryst. 37, 110-116,
+        eq. 1).  They have no δ: leaving a²d² outside what δ₁, δ₂ and ``sratio``
+        multiply is rietx's own choice, since those describe the atoms.
+        """
+        return self.atoms_variances(values, d, spread) + (self._broadening(values)[1] * d) ** 2
+
+    def atoms_variances(self, values: dict, d: np.ndarray, spread: np.ndarray) -> np.ndarray:
+        """What the atoms make of σ² (Å²): σ′²(1 − δ₁/d − δ₂/d² + Q_broad²d²).
 
         The δ₂ term is Proffen & Billinge's (1999, J. Appl. Cryst. 32, 572-575,
         eq. 3), δ₁/d the form Jeong et al. (2003, Phys. Rev. B 67, 104301) find
-        at high temperature, and the last term the PDFgui manual's, § 5.4.
+        at high temperature, and the last term the PDFgui manual's, § 5.4, which
+        is a factor on the atoms' own spread.
         Zero or below means the parameters describe no peak; it is returned as
-        it is, never raised to a floor.
+        it is, never raised to a floor.  Whether a pair can be drawn is judged
+        here, for the instrument's width would hide a δ too large for a bond.
         """
-        q = values["instrument.qbroad"]
-        rule = 1.0 + (q * d) ** 2
+        rule = 1.0 + (self._broadening(values)[0] * d) ** 2
         if self.has_terms:
             rule = rule - values["phases.0.pdf.delta1"] / d - values["phases.0.pdf.delta2"] / d**2
         out = spread * rule
@@ -532,9 +554,10 @@ class CompiledPDFModel:
 
         With ``than``, only a pair that is narrower at ``values`` than there."""
         d, spread = self.distances_and_spreads(values)
-        variance = np.where(self._areas(values) != 0, self.variances(values, d, spread), np.inf)
+        variance = np.where(self._areas(values) != 0,
+                            self.atoms_variances(values, d, spread), np.inf)
         if than is not None:
-            was = self.variances(than, *self.distances_and_spreads(than))
+            was = self.atoms_variances(than, *self.distances_and_spreads(than))
             variance[variance >= was] = np.inf
         if (variance > least**2).all():
             return None
@@ -546,8 +569,9 @@ class CompiledPDFModel:
         if self.rcut is not None and values["phases.0.pdf.sratio"] < 1:
             cures.append("raise sratio")
         pair = f"the pair {labels[i]}-{labels[j]} at {d[k]:.4g} Å"
+        before = " before the instrument's broadening" if self._broadening(values)[1] else ""
         return i, j, pair, (
-            f"{pair} has a mean-square peak width of {variance[k]:.3g} Å², and a peak is drawn "
+            f"{pair} has a mean-square peak width of {variance[k]:.3g} Å²{before}, and a peak is drawn "
             f"from a σ of {least:.2g} Å up; {int((variance <= least**2).sum())} of {len(d)} pairs "
             f"are this narrow. To change that, {' or '.join(cures)}")
 
@@ -565,14 +589,14 @@ class CompiledPDFModel:
 
     def peaks(self, values: dict) -> tuple[np.ndarray, ...] | None:
         """``(pair of species, area, d, σ)`` of every peak there is to draw, or
-        ``None`` when some pair has no width (:data:`NARROWEST`)."""
+        ``None`` when the atoms of some pair give it no width (:data:`NARROWEST`)."""
         d, spread = self.distances_and_spreads(values)
-        variance = self.variances(values, d, spread)
         area = self._areas(values)
         there = area != 0      # an empty site has no pairs to draw
-        if not (variance[there] > NARROWEST**2).all():
+        if not (self.atoms_variances(values, d, spread)[there] > NARROWEST**2).all():
             return None
-        return self._pair_of_row[there], area[there], d[there], np.sqrt(variance[there])
+        return (self._pair_of_row[there], area[there], d[there],
+                np.sqrt(self.variances(values, d, spread)[there]))
 
     def partials(self, peaks: tuple[np.ndarray, ...], r: np.ndarray) -> np.ndarray:
         """(1/N) Σ P on ``r``, one row per pair of species and no scattering in it.
@@ -668,10 +692,12 @@ class CompiledPDFModel:
         two atoms of the asymmetric unit.
 
         No pair spreads by more than the largest displacement of the one atom and
-        of the other, U together, so its σ is at most √(U(1 + Q_broad²R²)) at a
-        distance R, times ``sratio`` where that widens, and R is where that peak's
-        tail ends on the last point.  One radius for all would list every pair of
-        the crystal as far out as those of the broadest atom.
+        of the other, U together, times ``sratio`` squared where that widens.  So its
+        σ² is at most U(1 + Q_broad²R²) or U + (ΔQ/Q)²R² at a distance R, and R is
+        where that peak's tail ends on the last point: the larger root of
+        (R − last)² = TAIL²σ²(R), since the smaller is a pair inside the range.
+        One radius for all would list every pair of the crystal as far out
+        as those of the broadest atom.
 
         A displacement that spreads the tail of a peak further than the data
         and their extension are long is refused: the pairs that reach the data
@@ -683,28 +709,32 @@ class CompiledPDFModel:
         reach = TAIL**2 * (each[:, None] + each)
         if self.rcut is not None:
             reach *= max(1.0, values["phases.0.pdf.sratio"]) ** 2
-        last, broad = self.end, reach * values["instrument.qbroad"] ** 2
+        qbroad, relative, said = self._broadening(values)
+        last, broad = self.end, reach * qbroad ** 2 + (TAIL * relative) ** 2
         if broad.max() >= 1:
+            atoms = f" with displacements up to U = {largest:.3g} Å²" if qbroad else ""
             raise ValueError(
-                f"instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ with displacements "
-                f"up to U = {largest:.3g} Å² widens a peak faster than its distance grows, so "
-                f"every pair of the crystal reaches the fitted range. Give a smaller qbroad")
+                f"{said}{atoms} widens a peak faster than its distance grows, so every pair of "
+                f"the crystal reaches the fitted range. Give a smaller "
+                f"{'qbroad' if qbroad else 'dq_over_q'}")
         out = (last + np.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
         if out.max() - last > self.longest:
             raise ValueError(
                 f"displacements up to U = {largest:.3g} Å² (a B of {8 * math.pi**2 * largest:.4g}) "
-                f"with instrument.qbroad = {values['instrument.qbroad']:g} Å⁻¹ spread the peak of a "
+                f"{f'with {said} ' * bool(said)}spread the peak of a "
                 f"pair {out.max() - last:.3g} Å past the range, further than the data and their "
                 f"extension are long ({self.longest:g} Å). Give smaller ones, or a larger extension")
         return out
 
     def largest_u(self, values: dict) -> float:
-        """The largest U (Å²) that :meth:`radius` allows."""
+        """The largest U (Å²) that :meth:`radius` allows, 0 where the
+        instrument's broadening alone takes up all of it."""
         far = self.end + self.longest
-        wide = 1 + (values["instrument.qbroad"] * far) ** 2
+        qbroad, relative, _ = self._broadening(values)
+        wide = 1 + (qbroad * far) ** 2
         if self.rcut is not None:
             wide *= max(1.0, values["phases.0.pdf.sratio"]) ** 2
-        return (self.longest / TAIL) ** 2 / (2 * wide)
+        return max(0.0, (self.longest / TAIL) ** 2 - (relative * far) ** 2) / (2 * wide)
 
     def missing_pairs(self, values: dict) -> int:
         """Orbits of pairs that reach the grid at ``values`` and have no row.
@@ -743,13 +773,6 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
         raise ValueError("an X-ray G(r) depends on the cutoff in Q its data were transformed "
                          "to, and record.qmax is None; state it with "
                          "read_pdf(path, qmin=..., qmax=...), qmin=0 if it had no lower limit")
-    if instrument.qbroad_form is None and instrument.qbroad.value != 0:
-        raise ValueError(f"instrument.qbroad = {instrument.qbroad.value:g} with qbroad_form=None: "
-                         f"the number has two published meanings; state qbroad_form")
-    if instrument.qbroad_form == "additive":
-        raise ValueError("qbroad_form='additive' is not computed yet. 'multiplicative' "
-                         "is, and the same number means another width there, so refine qbroad "
-                         "again on the standard")
     if len(structure.phases) != 1:
         raise ValueError(f"a PDF model takes one phase, and the structure has "
                          f"{len(structure.phases)}")
@@ -803,8 +826,8 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     ``rcut`` divides the pairs by their distance at ``values``, and a pair
     keeps its side until the next compile.
 
-    Raises ``ValueError`` prefixed ``PDF_WIDTH_NONPOSITIVE`` when some pair has
-    σ² ≤ 0 at ``values``.
+    Raises ``ValueError`` prefixed ``PDF_WIDTH_NONPOSITIVE`` when the atoms of
+    some pair give it no width at ``values``, whatever the instrument adds.
     """
     check_choice("weighting", weighting, get_args(PDFWeighting))
     if peak_shape is not None:
@@ -866,7 +889,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
         raise ValueError(f"PDF_WIDTH_NONPOSITIVE: {narrow[3]}")
     if cut:
         # an atom at an occupancy of 0 may be refined away from it, pairs and all
-        every = model.variances(values, d, spread)
+        every = model.atoms_variances(values, d, spread)
         narrowest = math.sqrt(every[every > NARROWEST**2].min(initial=1.0))
         model.q_step = _compile_q_step(model, record, weighting, q, narrowest)
         model.summed = record.rule is not None
