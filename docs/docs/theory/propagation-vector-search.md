@@ -107,3 +107,68 @@ and its probability is taken from the exact distribution for $N$ peaks
 {cite}`birnbaum1951`. A small value has two readings: a profile misfit, or a real $\mathbf{k}$
 whose satellites sit near nuclear lines. The search warns when it falls below $\alpha$, and
 keeps every row.
+
+## A vector between grid points
+
+The grid holds rational vectors only. An incommensurate vector is declared as a line,
+
+```{math}
+:label: k-line
+
+\mathbf{q}(\boldsymbol\lambda) \;=\; \mathbf{q}_r + \sum_j \lambda_j\,\mathbf{f}_j ,
+```
+
+with an exact rational part $\mathbf{q}_r$ and one integer direction $\mathbf{f}_j$ for each free
+parameter $\lambda_j$. Its satellites are those of {eq}`sat-position` at $\mathbf{q}$.
+`score_kline` gives the score of {eq}`k-chance` at each $\lambda$ the caller lists. It also
+states how far one step of the list can move a satellite in 2θ, to be held against the match
+radius. `kline_null` gives the highest score of the same list on shuffled peaks.
+
+{source}`rietx.indexing.kline.score_kline`
+
+`refine_kline` starts from one $\lambda$. It assigns each peak to the nearest satellite within the match
+radius, then minimises
+
+```{math}
+:label: k-line-chi2
+
+\chi^2(\boldsymbol\lambda) \;=\; \sum_i
+\frac{\bigl(2\theta_i - 2\theta_{\mathrm{calc}}(\mathbf{H}_i + m_i\,\mathbf{q}(\boldsymbol\lambda)) - z\bigr)^2}{\sigma_i^2}
+```
+
+over the assigned peaks, with each $(\mathbf{H}_i, m_i)$ held and $z$ the zero shift. It assigns the
+peaks again at the new $\lambda$ and stops when the assignment repeats itself. Neither step raises
+the sum in which an unassigned peak counts as one match radius, so the matching ends.
+
+{source}`rietx.indexing.kline.refine_kline`
+
+The answer is local. Satellites repeat along the line, so a start one spacing away settles on
+a wrong assignment. That shows as unmatched peaks or as a large $\chi^2$ per degree of freedom,
+and the result carries both. Where $\mathbf{q}$ and $-\mathbf{q}$ meet, as at $\lambda = \tfrac12$ on
+$(0, 0, \gamma)$ of a primitive lattice, two values of $\lambda$ give the same positions.
+
+## The esd of a refined vector
+
+Let $J$ hold the derivatives of the calculated 2θ by $\boldsymbol\lambda$, $K$ those by the cell and
+the zero shift, and $W$ the weights $1/\sigma_i^2$. The cell and zero come from the nuclear fit,
+with covariance $C$. An error in them moves every satellite, and $\boldsymbol\lambda$ shifts to
+compensate. To first order, with peak errors independent of the nuclear fit's,
+
+```{math}
+:label: k-line-cov
+
+\operatorname{cov}(\boldsymbol\lambda) \;=\; (J^\top W J)^{-1} + D\,C\,D^\top,
+\qquad D \;=\; -(J^\top W J)^{-1} J^\top W K .
+```
+
+{source}`rietx.indexing.kline.refine_kline`
+
+The first term alone is a lower limit. Without the nuclear fit the result says "positions
+only". Peaks without an esd give a $\boldsymbol\lambda$ without one. An error in the wavelength or
+from a displaced sample is in neither term.
+
+The result prints the nearest fraction with a denominator up to
+{{ KLINE_PARTNER_MAX_DENOMINATOR }} beside each $\lambda_j$. With the full covariance it also gives the
+distance to that fraction in esd. With more than one free direction the joint distance is
+$\sqrt{\boldsymbol\Delta^\top \operatorname{cov}(\boldsymbol\lambda)^{-1} \boldsymbol\Delta}$. The distance is a
+measurement and not a verdict: rietx does not call a vector commensurate.

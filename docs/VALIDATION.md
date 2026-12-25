@@ -448,6 +448,14 @@ Propagation vectors ranked against satellite positions (search_kvector).
 
 **State:** not yet validated.
 
+### `propagation_vector_refinement`
+
+A real propagation vector refined on peak positions (refine_kline).
+
+**Verified by:** unit tests `tests/test_indexing_kline.py::test_a_planted_026_comes_back_and_a_quarter_is_far`, `tests/test_indexing_kline.py::test_a_planted_quarter_has_unit_pulls`, `tests/test_indexing_kline.py::test_pulls_over_drawn_cells_need_the_covariance`, `tests/test_indexing_kline.py::test_the_derivatives_are_the_finite_differences`
+
+**State:** not yet validated.
+
 ### `background_curve`
 
 Chebyshev / P-spline background and air scatter.

@@ -1,0 +1,419 @@
+"""WP-1418 M-8, K3a: a real λ on a declared line, its score, its fit and its esd.
+
+Synthetic Pnma (5.74 × 7.70 × 5.54 Å), CW neutrons at λ 2.41 Å over 10-140°,
+peak esd 0.02°, match radius 0.12°: the caller's explicit arguments here, since
+the module has no defaults for them.
+
+Interpretation, written before the runs:
+
+* Planted 0.26, ten peaks: λ comes back within 6e-4 with ¼ printed beside it
+  more than 10 esd away.  Fails if λ is drawn to the grid or the esd is wide.
+* Planted ¼: ¼ lies within 2 esd, and over 200 noise draws the pulls have mean
+  0 ± 0.15 and width 1 ± 0.1.  Fails if the esd is not the scatter.
+* A cell off by 3 esd: the positions-only esd misses the truth by far and the
+  one with the cell's covariance covers it.  Over 200 drawn cells the pulls
+  have width 1 with the covariance and several without it.
+* Two free directions: both λ and their correlation come back.
+* A start one satellite spacing away: peaks stay unmatched or χ² is large.
+"""
+
+from __future__ import annotations
+
+import inspect
+from fractions import Fraction as F
+
+import numpy as np
+import pytest
+
+from rietx.crystallography.satellites import satellite_positions, satellite_rows
+from rietx.crystallography.superspace import ModulationVector
+from rietx.indexing import kline
+from rietx.indexing.kline import (
+    KLINE_PARTNER_MAX_DENOMINATOR,
+    KNuclearFit,
+    kline_null,
+    refine_kline,
+    score_kline,
+)
+from rietx.indexing.kvector import KParent, lattice_two_theta, score_kvector
+from rietx.schemas.indexing import ObservedPeak, PeakList, q_esd_of_two_theta
+
+CELL = (5.74, 7.70, 5.54, 90.0, 90.0, 90.0)
+WAVELENGTH = 2.41
+RADIUS = 0.12
+SIGMA = 0.02
+PNMA = KParent("P n m a", CELL, WAVELENGTH, 10.0, 140.0)
+LINE = "(0,γ,0)"
+#: esds of a, b, c (Å), the angles (fixed) and the zero (° 2θ)
+CELL_ESD = np.array([5e-3, 5e-3, 5e-3, 0.0, 0.0, 0.0, 0.01])
+COV = np.diag(CELL_ESD ** 2)
+
+
+def _two_theta(d):
+    return np.degrees(2.0 * np.arcsin(WAVELENGTH / (2.0 * np.asarray(d))))
+
+
+def _satellites(parent, q, lam):
+    """Satellite 2θ off the nuclear lines, well inside the range, ascending."""
+    nuc = lattice_two_theta(parent.group, parent.cell, parent.wavelength, 140.0, 10.0)
+    x = np.sort(_two_theta(satellite_positions(parent.group, parent.cell, WAVELENGTH,
+                                               (10.0, 140.0), q, lam)))
+    x = x[(x > 10.2) & (x < 139.8)]
+    return x[np.min(np.abs(x[:, None] - nuc[None, :]), axis=1) > RADIUS]
+
+
+def _planted(q, lam, n, seed, *, parent=PNMA, sigma=SIGMA):
+    x = _satellites(parent, q, lam)[:n]
+    assert len(x) == n
+    return np.sort(x + np.random.default_rng(seed).normal(0.0, sigma, n))
+
+
+def _esd(peaks):
+    return [SIGMA] * len(peaks)
+
+
+# ============================================================ the refinement
+
+def test_a_planted_026_comes_back_and_a_quarter_is_far():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk),
+                       nuclear=KNuclearFit(CELL, 0.0, COV))
+    assert fit.outcome == "settled"
+    assert abs(fit.lambdas[0] - 0.26) < 6e-4
+    assert fit.unmatched == ()
+    assert fit.partner.values == (F(1, 4),) and not fit.partner.named
+    assert fit.partner.n_esd[0] > 10.0
+    assert fit.partner.n_esd_joint == pytest.approx(fit.partner.n_esd[0])
+    assert fit.esd_basis == "positions, cell and zero"
+
+
+def test_a_planted_quarter_has_unit_pulls():
+    clean = _satellites(PNMA, LINE, (0.25,))
+    # satellites that coincide at ¼ carry one peak there
+    clean = clean[np.concatenate([[True], np.diff(clean) > 1e-6])][:10]
+    rng = np.random.default_rng(20261225)
+    exact = KNuclearFit(CELL, 0.0, np.zeros((7, 7)))
+    pulls = []
+    for _ in range(200):
+        pk = np.sort(clean + rng.normal(0.0, SIGMA, len(clean)))
+        fit = refine_kline(pk, PNMA, LINE, 0.252, radius=RADIUS, esd_deg=_esd(pk),
+                           nuclear=exact, fractions=("1/4",))
+        pulls.append((fit.lambdas[0] - 0.25) / fit.esd[0])
+        assert fit.fractions[0].n_esd[0] == pytest.approx(abs(pulls[-1]))
+    assert abs(pulls[0]) < 2.0
+    assert abs(np.mean(pulls)) < 0.15
+    assert abs(np.std(pulls, ddof=1) - 1.0) < 0.1
+
+
+def _sharp(cell, shifts=0.0):
+    """Ten peaks of (0,0,0.26) at esd 0.005°, read against ``cell``."""
+    parent = KParent("P n m a", cell, WAVELENGTH, 10.0, 140.0)
+    pk = _satellites(PNMA, "(0,0,γ)", (0.26,))[:10] + shifts
+    return parent, pk, [0.005] * len(pk)
+
+
+def test_the_cell_covariance_is_what_covers_a_wrong_cell():
+    noise = np.random.default_rng(1).normal(0.0, 0.005, 10)
+    wrong = (*CELL[:2], CELL[2] + 3.0 * CELL_ESD[2], *CELL[3:])
+    parent, pk, esd = _sharp(wrong, noise)
+    bare = refine_kline(pk, parent, "(0,0,γ)", 0.261, radius=RADIUS, esd_deg=esd)
+    full = refine_kline(pk, parent, "(0,0,γ)", 0.261, radius=RADIUS, esd_deg=esd,
+                        nuclear=KNuclearFit(wrong, 0.0, COV))
+    assert bare.lambdas == full.lambdas
+    assert bare.esd_basis == "positions only"
+    assert bare.partner.values == (F(1, 4),)
+    assert bare.partner.n_esd is None and bare.partner.n_esd_joint is None
+    miss = abs(full.lambdas[0] - 0.26)
+    print(f"miss {miss:.2e}, esd {bare.esd[0]:.2e} -> {full.esd[0]:.2e}")
+    assert bare.esd[0] == pytest.approx(0.9e-4, rel=0.1)
+    assert full.esd[0] == pytest.approx(2.8e-4, rel=0.1)
+    assert miss > 6.0 * bare.esd[0]                # the positions alone exclude the truth
+    assert miss < 3.0 * full.esd[0]                # the cell's esd covers it
+    assert np.array(full.covariance) == pytest.approx(
+        np.array(full.covariance_peaks) + np.array(full.covariance_nuclear))
+
+
+def test_pulls_over_drawn_cells_need_the_covariance():
+    rng = np.random.default_rng(7)
+    bare, full = [], []
+    for _ in range(200):
+        step = rng.normal(0.0, CELL_ESD)
+        cell = tuple(np.array(CELL) + step[:6])
+        parent, pk, esd = _sharp(cell, rng.normal(0.0, 0.005, 10))
+        fit = refine_kline(pk, parent, "(0,0,γ)", 0.26, radius=0.3, esd_deg=esd,
+                           nuclear=KNuclearFit(cell, step[6], COV))
+        miss = fit.lambdas[0] - 0.26
+        full.append(miss / fit.esd[0])
+        bare.append(miss / np.sqrt(fit.covariance_peaks[0][0]))
+    print(f"pull width {np.std(bare):.2f} -> {np.std(full):.2f}")
+    assert abs(np.mean(full)) < 0.15
+    assert abs(np.std(full, ddof=1) - 1.0) < 0.1
+    assert np.std(bare, ddof=1) > 2.0
+
+
+def test_two_free_directions_come_back_with_their_correlation():
+    truth = np.array([0.17, 0.31])
+    pk = _planted("(α,0,γ)", tuple(truth), 14, 3)
+    fit = refine_kline(pk, PNMA, "(α,0,γ)", (0.171, 0.309), radius=RADIUS, esd_deg=_esd(pk),
+                       nuclear=KNuclearFit(CELL, 0.0, COV), fractions=(("1/6", "1/3"),))
+    assert fit.outcome == "settled" and fit.unmatched == ()
+    cov = np.array(fit.covariance)
+    delta = np.array(fit.lambdas) - truth
+    assert delta @ np.linalg.solve(cov, delta) < 9.2          # 99 % for two parameters
+    assert fit.correlation[0][1] == pytest.approx(cov[0, 1] / np.sqrt(cov[0, 0] * cov[1, 1]))
+    assert 0.0 < abs(fit.correlation[0][1]) < 1.0
+    away = np.array(fit.lambdas) - np.array([1 / 6, 1 / 3])
+    assert fit.fractions[0].n_esd_joint == pytest.approx(
+        np.sqrt(away @ np.linalg.solve(cov, away)))
+
+
+def test_a_start_in_the_wrong_basin_shows_it():
+    """Every start off the planted λ (and its mirror, 1 − λ) must leave peaks
+    unmatched, fail to settle, or carry a χ² no one would take for a fit."""
+    pk = _planted(LINE, (0.26,), 10, 1)
+    here = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk))
+    assert here.unmatched == () and here.chi2_reduced < 3.0
+    wrong = 0
+    for radius in (RADIUS, 0.5):
+        for start in np.linspace(0.02, 0.98, 97):
+            fit = refine_kline(pk, PNMA, LINE, start, radius=radius, esd_deg=_esd(pk))
+            if fit.outcome != "settled":
+                assert fit.lambdas is None and fit.chi2 is None and fit.unmatched is None
+                continue
+            if min(abs(fit.lambdas[0] - 0.26), abs(fit.lambdas[0] - 0.74)) < 0.005:
+                continue
+            wrong += 1
+            assert fit.unmatched or fit.chi2_reduced > 5.0
+    assert wrong > 20
+
+
+def test_a_repeated_assignment_returns_no_value(monkeypatch):
+    """The matching cannot come back on its own (its truncated χ² never rises),
+    so the guard is driven by satellites that change under the fit."""
+    pk = _planted(LINE, (0.26,), 10, 1)
+    turn = iter(range(100))
+
+    def flipping(*args):
+        rows = satellite_rows(*args)
+        keep = next(turn) % 2
+        return type("Rows", (), {"hklm": rows.hklm[keep:]})
+
+    first = satellite_rows(PNMA.group, CELL, WAVELENGTH, (9.88, 140.12), LINE, (0.262,), (1,))
+    assert abs(_two_theta(first.d[0]) - pk[0]) < RADIUS       # the row that comes and goes
+    monkeypatch.setattr(kline, "satellite_rows", flipping)
+    fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk))
+    assert fit.outcome == "cycle" and "every 2 passes" in fit.reason
+    assert fit.lambdas is None and fit.esd is None and fit.partner is None
+
+
+def test_too_few_or_blind_peaks_are_undetermined():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    none = refine_kline(pk[:1] + 1.0, PNMA, LINE, 0.262, radius=0.01)
+    assert none.outcome == "undetermined" and none.passes[0][1] == 0
+    # two peaks of the same satellite fix one combination of (α, γ)
+    x = _satellites(PNMA, "(α,0,γ)", (0.17, 0.31))[0]
+    blind = refine_kline([x - 0.01, x + 0.01], PNMA, "(α,0,γ)", (0.17, 0.31), radius=RADIUS)
+    assert blind.outcome == "undetermined" and "combination" in blind.reason
+
+
+def test_the_derivatives_are_the_finite_differences():
+    q = ModulationVector.parse("(α,1/2,γ)")
+    cell = (5.1, 6.2, 7.3, 81.0, 97.0, 104.0)
+    parent = KParent("P -1", cell, WAVELENGTH, 5.0, 140.0)
+    lam = np.array([0.21, 0.37])
+    rows = satellite_rows("P -1", cell, WAVELENGTH, (5.0, 120.0), q, tuple(lam),
+                          (1, 2)).hklm.astype(float)
+    model = kline._Line(parent, q, 0.03)
+    for j in range(2):
+        h = np.eye(2)[j] * 1e-6
+        slope = (model.two_theta(rows, lam + h) - model.two_theta(rows, lam - h)) / 2e-6
+        assert model.d_lambda(rows, lam)[:, j] == pytest.approx(slope, rel=1e-5, abs=1e-5)
+    got = model.d_nuclear(rows, lam)
+    for p in range(6):
+        up, down = np.array(cell), np.array(cell)
+        up[p] += 1e-5
+        down[p] -= 1e-5
+        hi = kline._Line(KParent("P -1", tuple(up), WAVELENGTH, 5.0, 140.0), q, 0.03)
+        lo = kline._Line(KParent("P -1", tuple(down), WAVELENGTH, 5.0, 140.0), q, 0.03)
+        slope = (hi.two_theta(rows, lam) - lo.two_theta(rows, lam)) / 2e-5
+        assert got[:, p] == pytest.approx(slope, rel=1e-5, abs=1e-5)
+    assert (got[:, 6] == 1.0).all()
+
+
+def test_a_zero_shift_is_added_to_the_calculated_positions():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk),
+                       nuclear=KNuclearFit(CELL, 0.0, COV))
+    moved = refine_kline(pk + 0.05, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk),
+                         nuclear=KNuclearFit(CELL, 0.05, COV))
+    assert moved.lambdas[0] == pytest.approx(fit.lambdas[0], abs=1e-9)
+
+
+# ============================================================ the esd's source
+
+def test_no_esd_is_invented():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS,
+                       nuclear=KNuclearFit(CELL, 0.0, COV))
+    assert fit.outcome == "settled" and abs(fit.lambdas[0] - 0.26) < 2e-3
+    assert fit.esd is None and fit.esd_basis is None and fit.covariance is None
+    assert fit.chi2 is None and fit.partner.n_esd is None
+    assert fit.rms_deg == pytest.approx(SIGMA, rel=0.6)
+
+
+def _peak_list(pk, source):
+    q = (2.0 * np.sin(np.radians(pk / 2.0)) / WAVELENGTH) ** 2
+    esd = q_esd_of_two_theta(pk, np.full(len(pk), SIGMA), WAVELENGTH)
+    return PeakList(peaks=[ObservedPeak(two_theta=float(x), two_theta_esd=SIGMA, intensity=1.0,
+                                        intensity_esd=0.1, q=float(v), q_esd=float(e), fwhm=0.3,
+                                        eta=0.0, group=i, n_in_group=1, chi2_red=1.0)
+                           for i, (x, v, e) in enumerate(zip(pk, q, esd))],
+                    wavelength=WAVELENGTH, two_theta_min=10.0, two_theta_max=140.0,
+                    source=source)
+
+
+def test_a_fitted_peak_list_brings_its_esds_and_a_typed_one_does_not():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    want = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk))
+    fitted = refine_kline(_peak_list(pk, "fitted"), PNMA, LINE, 0.262, radius=RADIUS)
+    assert fitted.esd == want.esd
+    assert refine_kline(_peak_list(pk, "positions"), PNMA, LINE, 0.262,
+                        radius=RADIUS).esd is None
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.02, float("inf"), float("nan"), None])
+def test_an_esd_that_is_no_weight_is_refused_by_peak(bad):
+    pk = _planted(LINE, (0.26,), 10, 1)
+    esd = _esd(pk)
+    esd[3] = bad
+    with pytest.raises(ValueError, match="peak 3 at"):
+        refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=esd)
+
+
+# ============================================================ the scan
+
+def test_the_score_at_a_fraction_is_score_kvectors():
+    pk = _planted(LINE, (0.26,), 10, 1)
+    windows = [(x, 0.05) for x in
+               lattice_two_theta(PNMA.group, CELL, WAVELENGTH, 140.0, 10.0)]
+    for exclude in ((), windows):
+        scan = score_kline(pk, PNMA, LINE, [F(1, 4), F(18, 64), F(1, 2)], radius=RADIUS,
+                           band_deg=5.0, exclude=exclude, harmonics=(1, 2))
+        for i, lam in enumerate((F(1, 4), F(18, 64), F(1, 2))):
+            one = score_kvector(pk, PNMA, (0, lam, 0), radius=RADIUS, band_deg=5.0,
+                                exclude=exclude, harmonics=(1, 2))
+            assert scan.scores[i] == pytest.approx(one.score, abs=1e-9)
+            assert scan.n_matched[i] == one.n_matched
+
+
+def test_a_scan_finds_the_planted_value_above_its_null_and_noise_does_not():
+    grid = np.arange(0.002, 0.5, 0.002)
+    pk = _planted(LINE, (0.26,), 10, 1)
+    scan = score_kline(pk, PNMA, LINE, grid, radius=RADIUS, band_deg=5.0)
+    assert scan.n_matched[129] == 10 and scan.points[129][0] == pytest.approx(0.26)
+    # a 0.12° radius resolves λ to a few 1e-3 here, so the top is a plateau
+    assert scan.points[int(np.argmax(scan.scores))][0] == pytest.approx(0.26, abs=0.006)
+    assert scan.points == tuple((float(x),) for x in grid)          # never sorted
+    null = kline_null(scan, n_shuffles=100, seed=3)
+    assert null.n_at_or_above == 0
+    assert null.sample == kline_null(scan, n_shuffles=100, seed=3).sample
+    assert null.sample != kline_null(scan, n_shuffles=100, seed=4).sample
+    # the negative arm: a shuffle scored as if it were the peaks is one of the sample
+    noise = score_kline(null.shuffles[5], PNMA, LINE, grid, radius=RADIUS, band_deg=5.0)
+    assert noise.scores.max() == pytest.approx(null.sample[5])
+    assert kline_null(noise, n_shuffles=100, seed=11).n_at_or_above > 5
+
+
+def test_the_step_shift_bounds_every_satellite_and_is_nearly_met():
+    grid = [0.250, 0.262]
+    scan = score_kline([50.0], PNMA, LINE, grid, radius=RADIUS, band_deg=5.0)
+    (bound,) = scan.step_shift_deg
+    q = ModulationVector.parse(LINE)
+    rows = satellite_rows(PNMA.group, CELL, WAVELENGTH, (10.0, 140.0), q, (0.25,), (1,)).hklm
+    model = kline._Line(PNMA, q, 0.0)
+    at = [model.two_theta(rows.astype(float), np.array([x])) for x in grid]
+    inside = (at[0] <= 140.0) & (at[1] <= 140.0)
+    moved = np.abs(at[1] - at[0])[inside].max()
+    assert 0.6 * bound < moved <= bound
+    assert f"{bound:.3g}°" in scan.coverage and "0.12°" in scan.coverage
+    assert score_kline([50.0], PNMA, LINE, [0.25], radius=RADIUS,
+                       band_deg=5.0).step_shift_deg == (None,)
+
+
+def test_two_directions_are_scanned_as_a_product():
+    pk = _planted("(α,0,γ)", (0.17, 0.31), 14, 3)
+    scan = score_kline(pk, PNMA, "(α,0,γ)", ([0.15, 0.17], [0.29, 0.31, 0.33]),
+                       radius=RADIUS, band_deg=5.0)
+    assert len(scan.points) == 6 and len(scan.step_shift_deg) == 2
+    assert scan.points[int(np.argmax(scan.scores))] == (0.17, 0.31)
+
+
+# ============================================================ what is refused
+
+def test_nothing_is_ranked_and_no_extent_has_a_default():
+    for record in (kline.KLineScores, kline.KLineNull, kline.KLineFit):
+        assert not {"best", "top", "best_or_none"} & set(dir(record))
+    for call, names in ((score_kline, ("lambdas", "radius", "band_deg")),
+                        (kline_null, ("n_shuffles", "seed")),
+                        (refine_kline, ("start", "radius"))):
+        pars = inspect.signature(call).parameters
+        assert all(pars[n].default is inspect.Parameter.empty for n in names)
+    assert KLINE_PARTNER_MAX_DENOMINATOR == 12
+
+
+def test_a_vector_of_numbers_is_not_a_line():
+    for call in (lambda: refine_kline([50.0], PNMA, (0, 0.26, 0), 0.26, radius=RADIUS),
+                 lambda: score_kline([50.0], PNMA, (0, 0.26, 0), [0.26], radius=RADIUS,
+                                     band_deg=5.0)):
+        with pytest.raises(TypeError, match="declare the line"):
+            call()
+
+
+def test_the_other_likely_misuses_are_refused_by_name():
+    pk = _planted(LINE, (0.26,), 10, 1)
+
+    def fit(q=LINE, start=0.26, parent=PNMA, **kw):
+        return refine_kline(pk, parent, q, start, radius=RADIUS, **kw)
+
+    with pytest.raises(ValueError, match="start = 0.0 .*k = 0"):
+        fit(start=0)
+    with pytest.raises(TypeError, match="start is None"):
+        fit(start=None)
+    with pytest.raises(ValueError, match="start gives 1 value"):
+        fit(q="(α,0,γ)")
+    with pytest.raises(ValueError, match="lambdas = 0.*k = 0"):
+        score_kline(pk, PNMA, LINE, [0, 0.1], radius=RADIUS, band_deg=5.0)
+    with pytest.raises(ValueError, match="one sequence of values for each"):
+        score_kline(pk, PNMA, "(α,0,γ)", [0.1, 0.2], radius=RADIUS, band_deg=5.0)
+    with pytest.raises(ValueError, match="same value twice"):
+        score_kline(pk, PNMA, LINE, [0.1, 0.1], radius=RADIUS, band_deg=5.0)
+    with pytest.raises(ValueError, match="one esd per peak"):
+        fit(esd_deg=0.02)
+    with pytest.raises(TypeError, match="exact value"):
+        fit(fractions=(0.25,))
+    with pytest.raises(TypeError, match="fractions is a sequence"):
+        fit(fractions="1/4")
+    with pytest.raises(ValueError, match="nuclear.cell is"):
+        fit(nuclear=KNuclearFit((5.741, *CELL[1:]), 0.0, COV))
+    with pytest.raises(TypeError, match="must be a KNuclearFit"):
+        fit(nuclear=CELL)
+    with pytest.raises(TypeError, match="KLineScores"):
+        kline_null(pk, n_shuffles=10, seed=1)
+
+
+def test_a_covariance_that_contradicts_itself_or_the_symmetry_is_refused():
+    with pytest.raises(ValueError, match="7 x 7"):
+        KNuclearFit(CELL, 0.0, COV[:6, :6])
+    with pytest.raises(ValueError, match="not a covariance matrix"):
+        KNuclearFit(CELL, 0.0, -COV)
+    tetragonal = (3.57, 3.57, 12.43, 90.0, 90.0, 90.0)
+    parent = KParent("I 4/m m m", tetragonal, WAVELENGTH, 10.0, 140.0)
+    tied = COV.copy()
+    tied[0, 1] = tied[1, 0] = tied[0, 0]
+    x = _satellites(parent, "(α,0,0)", (0.57,))[:6]
+    ok = refine_kline(x, parent, "(α,0,0)", 0.571, radius=RADIUS, esd_deg=_esd(x),
+                      nuclear=KNuclearFit(tetragonal, 0.0, tied))
+    assert ok.lambdas[0] == pytest.approx(0.57, abs=1e-6)
+    with pytest.raises(ValueError, match="group I 4/m m m forbids"):
+        refine_kline(x, parent, "(α,0,0)", 0.571, radius=RADIUS, esd_deg=_esd(x),
+                     nuclear=KNuclearFit(tetragonal, 0.0, COV))

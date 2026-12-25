@@ -1,0 +1,803 @@
+"""A real propagation vector on a declared line: its score, its fit, its esd (WP-1418 M-8, K3a).
+
+:mod:`~rietx.indexing.kvector` scores rational k on a grid of step 1/n and
+claims nothing between the grid points.  An incommensurate vector sits between
+them.  This module takes the line it sits on, q = q_r + Σ_j λ_j f_j (a
+:class:`~rietx.crystallography.superspace.ModulationVector`: an exact rational
+part and one integer direction per free parameter), and gives each step of
+finding its λ as a public call:
+
+* :func:`score_kline` scores the λ the caller lists, with the statistic of
+  :func:`~rietx.indexing.kvector.score_kvector`, and states how far one step of
+  the list moves a satellite;
+* :func:`kline_null` gives the best score of that same list on shuffled peaks;
+* :func:`refine_kline` refines λ from a start by least squares on the peak
+  positions, with its esd, and puts the nearest simple fraction beside it at a
+  distance counted in esd.
+
+**Nothing here ranks, picks or judges.**  No call returns a best row, chooses a
+start, or says whether a λ is commensurate.  The line, the list, the start and
+the match radius are required arguments.
+
+**What an esd here covers.**  The peak esds, and, when the nuclear fit's cell
+and zero are given with their covariance (:class:`KNuclearFit`), those too.
+Every satellite position depends on the cell, so an esd from the peaks alone is
+a lower limit.  It is labelled "positions only", and no distance to a fraction
+is given on it.
+
+Clean room: the positions are the package's own
+(:func:`~rietx.crystallography.satellites.satellite_rows`), the rest is
+weighted least squares and first-order propagation of a covariance.  No
+other program's source was read.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import operator
+from collections.abc import Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Literal
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from ..crystallography.lattice import reciprocal_metric_tensor
+from ..crystallography.representation.irreps import equivalent_kvectors
+from ..crystallography.satellites import (
+    _declared_line,
+    satellite_positions,
+    satellite_rows,
+)
+from ..crystallography.superspace import ModulationVector
+from ..model.restraints import _metric_g_derivs
+from .kvector import (
+    _CHUNK,
+    KParent,
+    KPeaks,
+    _draw,
+    _exclude_windows,
+    _harmonics,
+    _peak_array,
+    _positive,
+    _score_rows,
+    _scoring_exclusions,
+    _two_theta,
+    _windows,
+    as_kpeaks,
+)
+
+__all__ = [
+    "KLINE_PARTNER_MAX_DENOMINATOR",
+    "KLineScores",
+    "KLineNull",
+    "KNuclearFit",
+    "KLineMatch",
+    "KFraction",
+    "KLineFit",
+    "score_kline",
+    "kline_null",
+    "refine_kline",
+]
+
+#: The largest denominator of the fraction :func:`refine_kline` prints beside a
+#: refined λ.  It bounds a display and is read by no rule.
+KLINE_PARTNER_MAX_DENOMINATOR = 12
+
+Outcome = Literal["settled", "cycle", "undetermined"]
+EsdBasis = Literal["positions only", "positions, cell and zero"]
+
+
+# --------------------------------------------------------------------------
+# reading the arguments
+# --------------------------------------------------------------------------
+
+def _is_real(x) -> bool:
+    return (isinstance(x, (int, Fraction, float, np.integer, np.floating))
+            and not isinstance(x, (bool, np.timedelta64)))
+
+
+def _value(x, where: str, name: str):
+    """One λ: an int or ``Fraction`` exact, a float real; else refused."""
+    if not _is_real(x):
+        raise TypeError(
+            f"{where}: {name} holds {x!r} (type {type(x).__name__}), which is not a "
+            "number; pass a float, or a Fraction for a commensurate value")
+    if isinstance(x, Fraction):
+        return x
+    if isinstance(x, (int, np.integer)):
+        return Fraction(int(x))
+    v = float(x)
+    if not math.isfinite(v):
+        raise ValueError(f"{where}: {name} holds {x!r}, which is not finite")
+    return v
+
+
+def _grid(q: ModulationVector, lambdas, where: str) -> tuple[tuple, ...]:
+    """The listed λ, one tuple per free direction."""
+    n = q.dimension
+    try:
+        items = list(lambdas)
+    except TypeError:
+        items = None
+    if items is not None and n == 1 and items and all(_is_real(x) for x in items):
+        items = [items]
+    if items is None or len(items) != n or any(_is_real(x) for x in items):
+        raise ValueError(
+            f"{where}: q={q.label()} has {n} free direction(s), and lambdas must give "
+            f"one sequence of values for each, in the order of q.free; got {lambdas!r}")
+    out = []
+    for values in items:
+        row = tuple(_value(x, where, "lambdas") for x in values)
+        if not row:
+            raise ValueError(f"{where}: lambdas gives a free direction no value")
+        if len({float(x) for x in row}) != len(row):
+            raise ValueError(f"{where}: lambdas gives the same value twice in one direction")
+        out.append(row)
+    return tuple(out)
+
+
+def _start(q: ModulationVector, start) -> np.ndarray:
+    try:
+        values = [start] if _is_real(start) else list(start)
+    except TypeError:
+        raise TypeError(f"refine_kline: start is {start!r}; pass one value per free direction "
+                        f"of q={q.label()}, since where to begin is never assumed") from None
+    if len(values) != q.dimension:
+        raise ValueError(
+            f"refine_kline: q={q.label()} has {q.dimension} free direction(s), and start "
+            f"gives {len(values)} value(s); pass one per free direction, in the order of q.free")
+    return np.array([float(_value(x, "refine_kline", "start")) for x in values])
+
+
+def _refuse_lattice_point(parent: KParent, q: ModulationVector, point, where: str,
+                          name: str) -> None:
+    """Refuse a λ whose q is a reciprocal-lattice vector, by the caller's name."""
+    k = q.value(*(Fraction(x) for x in point))
+    if all(c.denominator == 1 for c in k) and equivalent_kvectors(parent.group, k, (0, 0, 0)):
+        shown = ", ".join(str(x) for x in point)
+        raise ValueError(
+            f"{where}: {name} = {shown} puts q={q.label()} on a reciprocal-lattice vector "
+            "(k = 0), where every satellite is a nuclear line; leave that value out")
+
+
+# --------------------------------------------------------------------------
+# 1. the score along the line
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True, repr=False)
+class KLineScores:
+    """The score at each λ the caller listed (:func:`score_kline`).
+
+    ``points[i]`` is one λ per free direction, in the product order of
+    ``lambdas``, never sorted by score.  ``scores[i]``, ``n_matched[i]`` and
+    ``n_positions[i]`` are what
+    :func:`~rietx.indexing.kvector.score_kvector` gives there, and
+    ``positions[i]`` the satellites' 2θ.
+
+    ``step_shift_deg[j]`` is the most a satellite inside the range can move, in
+    ° 2θ, over the widest step of direction j: the step's change of |Q| at the
+    top of the range, for the highest harmonic with q's free part along Q.  It
+    is ``None`` for a direction with one value.  A list whose shift is larger
+    than ``radius`` can step over a λ that matches every peak; ``coverage``
+    states the two numbers side by side.
+    """
+
+    parent: KParent
+    peaks: KPeaks
+    q: ModulationVector
+    lambdas: tuple[tuple, ...]
+    harmonics: tuple[int, ...]
+    radius: float
+    band_deg: float
+    exclude: tuple[tuple[float, float], ...]
+    points: tuple[tuple, ...]
+    scores: np.ndarray
+    n_matched: np.ndarray
+    n_positions: np.ndarray
+    positions: tuple[np.ndarray, ...]
+    step_shift_deg: tuple[float | None, ...]
+    coverage: str
+
+    def __repr__(self) -> str:
+        return (f"KLineScores(q={self.q.label()}, {len(self.points)} values of λ, "
+                f"N={len(self.peaks)} peaks; {self.coverage})")
+
+
+def _step_shift(parent: KParent, q: ModulationVector, grid, harmonics) -> tuple:
+    """The largest 2θ shift one step makes inside the range, per direction.
+
+    |Q(λ + Δ)| − |Q(λ)| ≤ m |f*| Δ, and 2θ(|Q|) is convex, so the step that
+    ends at the top of the range is the largest.
+    """
+    gstar = np.asarray(reciprocal_metric_tensor(*parent.cell))
+    top = 2.0 * math.sin(math.radians(parent.two_theta_max / 2.0)) / parent.wavelength
+    out = []
+    for values, f in zip(grid, q.free):
+        x = np.sort([float(v) for v in values])
+        if len(x) < 2:
+            out.append(None)
+            continue
+        fv = np.asarray(f, dtype=np.float64)
+        ds = max(harmonics) * math.sqrt(float(fv @ gstar @ fv)) * float(np.diff(x).max())
+        below = max(top - ds, 0.0)
+        out.append(parent.two_theta_max
+                   - math.degrees(2.0 * math.asin(below * parent.wavelength / 2.0)))
+    return tuple(out)
+
+
+def _line_coverage(q: ModulationVector, shifts, radius: float) -> str:
+    parts = [f"one step moves a satellite by up to {s:.3g}° 2θ"
+             + (f" in direction {j + 1}" if len(shifts) > 1 else "")
+             for j, s in enumerate(shifts) if s is not None]
+    head = "; ".join(parts) if parts else "one value of λ"
+    return (f"{head}, against a match radius of {radius:g}°; nothing is claimed "
+            f"about a λ that is not listed, or about a q off {q.label()}")
+
+
+def score_kline(peaks, parent: KParent, q, lambdas, *, radius: float, band_deg: float,
+                harmonics: Sequence[int] = (1,), exclude=()) -> KLineScores:
+    """The score of every λ the caller lists on the line ``q``.
+
+    ``q`` is a :class:`~rietx.crystallography.superspace.ModulationVector` or
+    its text, ``"(1/2,1/2,γ)"``; a vector of numbers is refused, because it
+    does not say which part is free.  ``lambdas`` gives one sequence of values
+    per free direction (a plain sequence on a line with one), and every
+    combination is scored.  A ``Fraction`` is an exact commensurate value and
+    gives the score :func:`~rietx.indexing.kvector.score_kvector` gives that k.
+
+    ``radius``, ``band_deg``, ``harmonics`` and ``exclude`` are
+    :func:`~rietx.indexing.kvector.score_kvector`'s, with the same meaning, and
+    so are the peaks: ° 2θ with the zero shift already taken out.
+
+    The step is the caller's.  The result's ``step_shift_deg`` says how far one
+    step moves a satellite at the top of the range, which is the number to hold
+    against ``radius``.
+
+    What this does **not** do: it does not sort, and it returns no best value.
+    The highest of many scores is high by chance alone; :func:`kline_null`
+    measures by how much for this list.
+    """
+    where = "score_kline"
+    kp = as_kpeaks(peaks)
+    tt = _peak_array(kp, parent)
+    r = _positive(radius, "radius")
+    band = _positive(band_deg, "band_deg")
+    orders = _harmonics(harmonics)
+    line = _declared_line(q, where)
+    grid = _grid(line, lambdas, where)
+    lo, hi = parent.two_theta_min, parent.two_theta_max
+    pairs, allowed = _scoring_exclusions(exclude, tt, lo, hi)
+    points = tuple(itertools.product(*grid))
+    for point in points:
+        _refuse_lattice_point(parent, line, point, where, "lambdas")
+    positions = []
+    for point in points:
+        d = satellite_positions(parent.group, parent.cell, parent.wavelength, (lo, hi),
+                                line, point, orders)
+        x = np.unique(_two_theta(d, parent.wavelength))
+        positions.append(x[(x >= lo) & (x <= hi)])
+    scores = np.zeros(len(points))
+    matched = np.zeros(len(points), dtype=np.int64)
+    for c in range(0, len(points), _CHUNK):
+        _m, _p, n, _bp, score = _score_rows(_windows(positions[c:c + _CHUNK], r, lo, hi),
+                                            tt, lo, hi, band, allowed)
+        scores[c:c + _CHUNK], matched[c:c + _CHUNK] = score, n
+    shifts = _step_shift(parent, line, grid, orders)
+    return KLineScores(
+        parent=parent, peaks=kp, q=line, lambdas=grid, harmonics=orders, radius=r,
+        band_deg=band, exclude=pairs, points=points, scores=scores, n_matched=matched,
+        n_positions=np.array([len(x) for x in positions], dtype=np.int64),
+        positions=tuple(positions), step_shift_deg=shifts,
+        coverage=_line_coverage(line, shifts, r))
+
+
+# --------------------------------------------------------------------------
+# 2. the null of the scan
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True, repr=False)
+class KLineNull:
+    """The best score of a scan on shuffled peaks (:func:`kline_null`).
+
+    ``sample[s]`` is the highest score of shuffle s over the scan's own list,
+    and ``shuffles[s]`` its positions.  ``scan_maximum`` is the highest score
+    of the peaks themselves, and ``n_at_or_above`` how many shuffles reach it.
+    Both are read off, not judged: no level is set here.
+    """
+
+    scan: KLineScores
+    seed: int
+    n_shuffles: int
+    sample: tuple[float, ...]
+    shuffles: tuple[tuple[float, ...], ...]
+    scan_maximum: float
+    n_at_or_above: int
+
+    def __repr__(self) -> str:
+        return (f"KLineNull(highest score of the scan {self.scan_maximum:.3f}, reached by "
+                f"{self.n_at_or_above} of {self.n_shuffles} shuffles, seed={self.seed}; "
+                f"{self.scan.coverage})")
+
+
+def kline_null(scan: KLineScores, *, n_shuffles: int, seed: int) -> KLineNull:
+    """The highest score of ``scan``'s list on shuffled peaks.
+
+    Each shuffle draws as many positions as the scan has peaks, uniformly over
+    the parent's 2θ range outside the scan's ``exclude`` windows, as
+    :func:`~rietx.indexing.kvector.kgrid_null` draws them.  The list, the
+    radius, the band, the harmonics and the windows are the scan's own, so the
+    two cannot disagree.  The same seed gives the same sample.
+
+    The shuffled peaks are independent and uniform.  Peaks that crowd the
+    nuclear lines, as a misfitted profile leaves them, are neither, and this
+    sample does not cover them.
+    """
+    if not isinstance(scan, KLineScores):
+        raise TypeError(f"kline_null: scan must be the KLineScores of score_kline, "
+                        f"not {type(scan).__name__}")
+    n_sh = operator.index(n_shuffles)
+    if n_sh < 1:
+        raise ValueError(f"n_shuffles must be at least 1, got {n_shuffles!r}")
+    seed_ = operator.index(seed)
+    lo, hi = scan.parent.two_theta_min, scan.parent.two_theta_max
+    pairs, allowed = _exclude_windows(scan.exclude, lo, hi)
+    draws = _draw(allowed, np.random.default_rng(seed_), (n_sh, len(scan.peaks)))
+    best = np.full(n_sh, -np.inf)
+    for c in range(0, len(scan.points), _CHUNK):
+        win = _windows(scan.positions[c:c + _CHUNK], scan.radius, lo, hi)
+        for s in range(n_sh):
+            score = _score_rows(win, draws[s], lo, hi, scan.band_deg,
+                                allowed if pairs else None)[4]
+            best[s] = max(best[s], float(score.max()))
+    top = float(scan.scores.max())
+    return KLineNull(scan=scan, seed=seed_, n_shuffles=n_sh,
+                     sample=tuple(float(x) for x in best),
+                     shuffles=tuple(tuple(float(x) for x in row) for row in draws),
+                     scan_maximum=top, n_at_or_above=int((best >= top).sum()))
+
+
+# --------------------------------------------------------------------------
+# 3. the nuclear fit a λ leans on
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class KNuclearFit:
+    """The nuclear fit's cell and zero, with their covariance.
+
+    ``cell`` is the six constants in Å and degrees and must be the parent's.
+    ``zero_deg`` is the zero shift still in the peak positions, in ° 2θ
+    (observed = calculated + zero): 0 when it was taken out of them before.
+    ``covariance`` is 7 × 7 over (a, b, c, α, β, γ, zero), in those units.  Its
+    zero row is the fit's either way, because a shift that was subtracted is no
+    better known for it.  A constant tied to another carries the same variance
+    and their full covariance; a constant that was fixed has a zero row.
+
+    The covariance is that of a fit whose errors are independent of the
+    satellite peaks' errors.
+    """
+
+    cell: tuple[float, float, float, float, float, float]
+    zero_deg: float
+    covariance: tuple[tuple[float, ...], ...]
+
+    def __post_init__(self) -> None:
+        cell = tuple(float(c) for c in self.cell)
+        if len(cell) != 6:
+            raise ValueError(f"KNuclearFit: cell has six constants, got {len(cell)}")
+        zero = float(self.zero_deg)
+        if not math.isfinite(zero):
+            raise ValueError(f"KNuclearFit: zero_deg is {self.zero_deg!r}, not a finite number")
+        c = np.asarray(self.covariance, dtype=np.float64)
+        if c.shape != (7, 7) or not np.isfinite(c).all():
+            raise ValueError(
+                "KNuclearFit: covariance must be a finite 7 x 7 matrix over (a, b, c, alpha, "
+                f"beta, gamma, zero), got shape {c.shape}")
+        sd = np.sqrt(np.clip(np.diag(c), 0.0, None))
+        scale = np.where(sd > 0.0, sd, 1.0)
+        corr = c / np.outer(scale, scale)
+        if (np.abs(corr - corr.T).max() > 1e-6
+                or np.linalg.eigvalsh((corr + corr.T) / 2.0).min() < -1e-6):
+            raise ValueError(
+                "KNuclearFit: covariance is not a covariance matrix (it must be symmetric, "
+                "with no negative eigenvalue); check the order (a, b, c, alpha, beta, gamma, "
+                "zero) and that esds were squared")
+        object.__setattr__(self, "cell", cell)
+        object.__setattr__(self, "zero_deg", zero)
+        object.__setattr__(self, "covariance", tuple(tuple(float(x) for x in row) for row in c))
+
+
+_PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+
+
+def _check_nuclear(nuclear, parent: KParent) -> None:
+    if not isinstance(nuclear, KNuclearFit):
+        raise TypeError("refine_kline: nuclear must be a KNuclearFit (cell, zero_deg, "
+                        f"covariance), not {type(nuclear).__name__}")
+    if not np.allclose(nuclear.cell, parent.cell, rtol=1e-9, atol=0.0):
+        raise ValueError(
+            f"refine_kline: nuclear.cell is {nuclear.cell} and parent.cell is {parent.cell}. "
+            "The satellites are computed from the parent's cell, so the covariance must "
+            "belong to that cell: build the KParent from the nuclear fit's cell, unrounded")
+    # the cell may only vary in ways the parent's point group keeps
+    jac = np.array([[d[i, j] for i, j in _PAIRS]
+                    for d in _metric_g_derivs(parent.cell)]).T
+    ops = [np.array(op.rot, dtype=np.float64) / op.DEN
+           for op in parent.group.operations().sym_ops]
+    proj = np.zeros((6, 6))
+    for col, (i, j) in enumerate(_PAIRS):
+        g = np.zeros((3, 3))
+        g[i, j] = g[j, i] = 1.0
+        mean = sum(r.T @ g @ r for r in ops) / len(ops)
+        proj[:, col] = [mean[a, b] for a, b in _PAIRS]
+    cov = jac @ np.asarray(nuclear.covariance)[:6, :6] @ jac.T
+    out = (np.eye(6) - proj) @ cov @ (np.eye(6) - proj).T
+    if np.diag(out).max() > 1e-6 * max(np.diag(cov).max(), np.finfo(float).tiny):
+        raise ValueError(
+            "refine_kline: nuclear.covariance lets the cell vary in a way the parent's space "
+            f"group {parent.space_group} forbids. A constant tied to another carries the same "
+            "variance and their full covariance (a = b gives var a = var b = cov(a, b)), and an "
+            "angle the group fixes has a zero row and column")
+
+
+# --------------------------------------------------------------------------
+# 4. the refinement
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class KLineMatch:
+    """One peak and the satellite it was refined against.
+
+    ``peak`` indexes the peak list, ``hklm`` is the satellite's (h, k, l, m),
+    ``two_theta_calc`` its position at the refined λ (zero shift included) and
+    ``offset_deg`` the peak minus it.  ``rows_within_radius`` counts the
+    satellites inside the match radius of this peak: above one, the nearest was
+    taken and another was as admissible.
+    """
+
+    peak: int
+    hklm: tuple[int, int, int, int]
+    two_theta_calc: float
+    offset_deg: float
+    rows_within_radius: int
+
+
+@dataclass(frozen=True)
+class KFraction:
+    """A rational value beside a refined λ, and how far off it is.
+
+    ``values`` is one ``Fraction`` per free direction.  ``n_esd`` is
+    |λ − value| / esd in each direction and ``n_esd_joint`` the same distance
+    taken with the correlation, √(Δᵀ C⁻¹ Δ); with one direction they agree.
+    Both are ``None`` when the esd is missing or rests on the positions only.
+    ``named`` is true for a value the caller asked about, false for the nearest
+    one with a denominator up to :data:`KLINE_PARTNER_MAX_DENOMINATOR`.
+    """
+
+    values: tuple[Fraction, ...]
+    named: bool
+    n_esd: tuple[float, ...] | None
+    n_esd_joint: float | None
+
+
+@dataclass(frozen=True, repr=False)
+class KLineFit:
+    """λ refined on the peak positions (:func:`refine_kline`).
+
+    ``outcome`` says how it ended, and ``reason`` puts it in words:
+
+    * ``"settled"``: the assignment of peaks to satellites stopped changing;
+    * ``"cycle"``: it came back to an earlier assignment without settling, which
+      only peaks exactly between two satellites, or at the radius, can cause;
+    * ``"undetermined"``: the matched peaks do not fix every λ.
+
+    Only a settled fit has a λ; on the other two every field from ``lambdas``
+    down is ``None``.  A settled fit is a **local** answer: it is the λ nearest
+    the start in the sense of the matching, and a start in the wrong place
+    settles too, with peaks left in ``unmatched`` or a large ``chi2_reduced``.
+
+    ``esd`` is one per free direction, ``covariance`` their matrix, the sum of
+    ``covariance_peaks`` (the peak esds) and ``covariance_nuclear`` (the cell
+    and zero; ``None`` without a :class:`KNuclearFit`), and ``correlation`` the
+    matrix of its correlation coefficients.  ``esd_basis`` names what went in,
+    and is ``None`` when the peaks have no esd; λ then comes from an unweighted
+    fit and has none either.  The esd is **not** scaled by χ².
+
+    ``chi2`` is Σ((obs − calc)/σ)² over the matched peaks, ``dof`` their number
+    less the free λ, ``chi2_reduced`` the ratio (``None`` at zero dof), and
+    ``rms_deg`` the unweighted rms offset.  An unmatched peak enters none of
+    them, so read ``unmatched`` beside them.  ``shared`` lists the satellites
+    more than one peak was assigned to, as groups of peak indices.
+
+    ``partner`` is the nearest simple fraction and ``fractions`` the ones the
+    caller named.  ``passes`` is each round of matching: the λ it was made at
+    and how many peaks it matched.
+    """
+
+    parent: KParent
+    peaks: KPeaks
+    q: ModulationVector
+    start: tuple[float, ...]
+    harmonics: tuple[int, ...]
+    radius: float
+    nuclear: KNuclearFit | None
+    outcome: Outcome
+    reason: str
+    passes: tuple[tuple[tuple[float, ...], int], ...]
+    lambdas: tuple[float, ...] | None = None
+    esd: tuple[float, ...] | None = None
+    esd_basis: EsdBasis | None = None
+    covariance: tuple[tuple[float, ...], ...] | None = None
+    covariance_peaks: tuple[tuple[float, ...], ...] | None = None
+    covariance_nuclear: tuple[tuple[float, ...], ...] | None = None
+    correlation: tuple[tuple[float, ...], ...] | None = None
+    matches: tuple[KLineMatch, ...] | None = None
+    unmatched: tuple[int, ...] | None = None
+    shared: tuple[tuple[int, ...], ...] | None = None
+    chi2: float | None = None
+    dof: int | None = None
+    chi2_reduced: float | None = None
+    rms_deg: float | None = None
+    partner: KFraction | None = None
+    fractions: tuple[KFraction, ...] | None = None
+
+    def __repr__(self) -> str:
+        if self.lambdas is None:
+            return f"KLineFit(q={self.q.label()}, {self.outcome}: {self.reason})"
+        esd = self.esd or (None,) * len(self.lambdas)
+        shown = ", ".join(f"{x:.6g}" + ("" if e is None else f" ± {e:.2g}")
+                          for x, e in zip(self.lambdas, esd))
+        return f"KLineFit(q={self.q.label()}, λ = {shown}; {self.reason})"
+
+
+def _peak_esds(peaks, kp: KPeaks, esd_deg) -> np.ndarray | None:
+    """The peak esds in ° 2θ: the caller's, else a fitted list's own."""
+    if esd_deg is None:
+        rows = getattr(peaks, "peaks", None)
+        if rows is None or getattr(peaks, "source", None) != "fitted":
+            return None
+        esd_deg = [p.two_theta_esd for p in rows]
+        name = "the peak list's two_theta_esd"
+    else:
+        name = "esd_deg"
+    if np.ndim(esd_deg) != 1 or len(esd_deg) != len(kp):
+        raise ValueError(f"refine_kline: {name} must give one esd per peak ({len(kp)}), "
+                         f"got shape {np.shape(esd_deg)}")
+    e = np.array([math.nan if x is None else float(x) for x in esd_deg])
+    bad = np.flatnonzero(~(np.isfinite(e) & (e > 0.0)))
+    if len(bad):
+        i = int(bad[0])
+        raise ValueError(
+            f"refine_kline: {name} is {esd_deg[i]!r} for peak {i} at {kp.two_theta[i]}° 2θ "
+            f"({len(bad)} such peak(s)). A weight needs a positive esd: drop the peak, or give "
+            "its esd in esd_deg")
+    return e
+
+
+def _named_fractions(q: ModulationVector, fractions) -> tuple[tuple[Fraction, ...], ...]:
+    if isinstance(fractions, (str, Fraction, int)):
+        raise TypeError("refine_kline: fractions is a sequence; for one value write "
+                        f"fractions=({fractions!r},)")
+    out = []
+    for item in fractions:
+        parts = (item,) if isinstance(item, (str, Fraction, int, float)) else tuple(item)
+        if len(parts) != q.dimension:
+            raise ValueError(f"refine_kline: fractions holds {item!r}; q={q.label()} has "
+                             f"{q.dimension} free direction(s), one value each")
+        if any(not isinstance(p, (str, Fraction, int)) or isinstance(p, bool) for p in parts):
+            raise TypeError(f"refine_kline: fractions holds {item!r}; write an exact value, "
+                            "such as Fraction(1, 4) or '1/4'")
+        out.append(tuple(Fraction(p) for p in parts))
+    return tuple(out)
+
+
+class _Line:
+    """2θ of (h k l m) rows on one line, and its derivatives."""
+
+    def __init__(self, parent: KParent, q: ModulationVector, zero: float) -> None:
+        self.wavelength = parent.wavelength
+        self.zero = zero
+        self.gstar = np.asarray(reciprocal_metric_tensor(*parent.cell))
+        self.dg = _metric_g_derivs(parent.cell)
+        self.rational = np.array([float(c) for c in q.rational])
+        self.free = np.asarray(q.free, dtype=np.float64)
+
+    def _geometry(self, hklm: np.ndarray, lam: np.ndarray):
+        idx = hklm[:, :3] + hklm[:, 3:4] * (self.rational + lam @ self.free)
+        gq = idx @ self.gstar
+        s = np.sqrt(np.einsum("ij,ij->i", gq, idx))
+        sin_theta = np.clip(s * self.wavelength / 2.0, 0.0, 1.0 - 1e-12)
+        # d(2θ)/d(s²) in degrees
+        slope = np.degrees(self.wavelength / (2.0 * s * np.sqrt(1.0 - sin_theta ** 2)))
+        return gq, np.degrees(2.0 * np.arcsin(sin_theta)) + self.zero, slope
+
+    def two_theta(self, hklm, lam) -> np.ndarray:
+        return self._geometry(hklm, lam)[1]
+
+    def d_lambda(self, hklm, lam) -> np.ndarray:
+        gq, _tt, slope = self._geometry(hklm, lam)
+        return 2.0 * (slope * hklm[:, 3])[:, None] * (gq @ self.free.T)
+
+    def d_nuclear(self, hklm, lam) -> np.ndarray:
+        """(N, 7): against a, b, c (Å), α, β, γ (°) and the zero (° 2θ)."""
+        gq, _tt, slope = self._geometry(hklm, lam)
+        cols = [-slope * np.einsum("ij,jk,ik->i", gq, np.asarray(d), gq) for d in self.dg]
+        return np.stack([*cols, np.ones(len(hklm))], axis=1)
+
+
+def _tuples(m: np.ndarray) -> tuple[tuple[float, ...], ...]:
+    return tuple(tuple(float(x) for x in row) for row in m)
+
+
+def _fraction(values: tuple[Fraction, ...], lam: np.ndarray, cov: np.ndarray | None,
+              named: bool) -> KFraction:
+    if cov is None:
+        return KFraction(values, named, None, None)
+    delta = lam - np.array([float(v) for v in values])
+    return KFraction(values, named,
+                     tuple(float(x) for x in np.abs(delta) / np.sqrt(np.diag(cov))),
+                     float(math.sqrt(delta @ np.linalg.solve(cov, delta))))
+
+
+def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
+                 harmonics: Sequence[int] = (1,), esd_deg=None,
+                 nuclear: KNuclearFit | None = None, fractions=()) -> KLineFit:
+    """Refine the free parameters of ``q`` on the positions of ``peaks``.
+
+    Each peak is assigned to the nearest satellite within ``radius`` (° 2θ); λ
+    is refined by least squares on 2θ with the assigned (h k l m) held; the
+    peaks are assigned again at the new λ, until the assignment repeats itself.
+    The satellites are those of
+    :func:`~rietx.crystallography.satellites.satellite_rows` for the declared
+    ``harmonics``.
+
+    ``q`` is a :class:`~rietx.crystallography.superspace.ModulationVector` or
+    its text, ``"(1/2,1/2,γ)"``, and ``start`` one value per free direction (a
+    plain number on a line with one).  **The start decides which answer is
+    found.**  Satellites repeat along the line, and a start nearer to a
+    neighbouring assignment settles on that one.  Take it from
+    :func:`score_kline`, or from an independent measurement, and read
+    ``unmatched`` and ``chi2_reduced`` on the result.
+
+    ``esd_deg`` gives one esd per peak, in ° 2θ.  Without it a ``PeakList``
+    that was fitted supplies its own; positions without an esd give a λ
+    without one, and none is assumed.  ``nuclear`` is the nuclear fit
+    (:class:`KNuclearFit`).  Without it the zero is taken as 0, the esd is
+    labelled "positions only", and no distance to a fraction is given: a λ and
+    its esd shift with the cell, and the peaks alone cannot say by how much.
+
+    With σ_i the peak esds, W = diag(1/σ_i²), J = ∂2θ/∂λ and K = ∂2θ/∂(cell,
+    zero) at the solution, the covariance of λ is
+
+        (JᵀWJ)⁻¹ + D C Dᵀ,   D = −(JᵀWJ)⁻¹ JᵀW K,
+
+    C being the nuclear covariance.  The wavelength and a sample displacement
+    are held exact; an error in either is not in the esd.
+
+    ``fractions`` are rational values to measure λ against besides the nearest
+    one, such as ``("1/4",)``.
+
+    What this does **not** do: it does not choose a start, compare two, or call
+    a λ commensurate.  λ is refined as a real number throughout.  Where q and
+    −q meet (λ = ½ on (0, 0, γ) of a primitive lattice), λ and its mirror value
+    give the same positions, and near that point the esd is no guide to which
+    side λ lies on.
+    """
+    kp = as_kpeaks(peaks)
+    obs = _peak_array(kp, parent)
+    r = _positive(radius, "radius")
+    orders = _harmonics(harmonics)
+    line = _declared_line(q, "refine_kline")
+    lam = _start(line, start)
+    _refuse_lattice_point(parent, line, [float(x) for x in lam], "refine_kline", "start")
+    sigma = _peak_esds(peaks, kp, esd_deg)
+    named = _named_fractions(line, fractions)
+    if nuclear is not None:
+        _check_nuclear(nuclear, parent)
+    zero = 0.0 if nuclear is None else nuclear.zero_deg
+    model = _Line(parent, line, zero)
+    window = (max(parent.two_theta_min - zero - r, 0.0),
+              min(parent.two_theta_max - zero + r, 180.0))
+    n_free = line.dimension
+    began = tuple(float(x) for x in lam)
+
+    def assign(at: np.ndarray):
+        rows = satellite_rows(parent.group, parent.cell, parent.wavelength, window, line,
+                              tuple(float(x) for x in at), orders).hklm
+        if not len(rows) or not len(obs):
+            return rows, np.full(len(obs), -1), np.zeros(len(obs), dtype=np.int64)
+        gap = np.abs(obs[:, None] - model.two_theta(rows, at)[None, :])
+        near = np.argmin(gap, axis=1)
+        inside = gap <= r
+        return rows, np.where(inside.any(axis=1), near, -1), inside.sum(axis=1)
+
+    passes: list[tuple[tuple[float, ...], int]] = []
+    seen: dict[tuple, int] = {}
+
+    def ended(outcome: Outcome, reason: str, **found) -> KLineFit:
+        return KLineFit(parent=parent, peaks=kp, q=line, start=began, harmonics=orders,
+                        radius=r, nuclear=nuclear, outcome=outcome, reason=reason,
+                        passes=tuple(passes), **found)
+
+    last = None
+    while True:
+        rows, idx, count = assign(lam)
+        hit = np.flatnonzero(idx >= 0)
+        key = tuple(None if i < 0 else tuple(int(x) for x in rows[i]) for i in idx)
+        passes.append((tuple(float(x) for x in lam), len(hit)))
+        if key == last:
+            break
+        # Σ min(gap, radius)²/σ² never rises, in the matching or in the least
+        # squares, so only an exact tie can bring an assignment back
+        if key in seen:
+            loop = len(passes) - 1 - seen[key]
+            return ended("cycle", f"the assignment of peaks to satellites repeats every {loop} "
+                                  "passes and never settles, so there is no refined λ; a "
+                                  "smaller radius or another start may settle")
+        seen[key] = len(passes) - 1
+        held = rows[idx[hit]].astype(np.float64)
+        if len(hit) < n_free:
+            return ended("undetermined", f"{len(hit)} of {len(obs)} peaks lie within {r:g}° of "
+                                         f"a satellite, and {n_free} free parameter(s) need at "
+                                         "least as many")
+        weight = np.ones(len(hit)) if sigma is None else 1.0 / sigma[hit]
+        if np.linalg.matrix_rank(model.d_lambda(held, lam) * weight[:, None]) < n_free:
+            return ended("undetermined", f"the {len(hit)} matched peaks do not fix every free "
+                                         "parameter: their positions leave a combination of "
+                                         "them open")
+        fit = least_squares(
+            lambda x: (model.two_theta(held, x) - obs[hit]) * weight, lam,
+            jac=lambda x: model.d_lambda(held, x) * weight[:, None], method="lm",
+            xtol=1e-14, ftol=1e-14, gtol=1e-14)
+        if not fit.success:
+            raise RuntimeError("refine_kline: the least squares did not converge on "
+                               f"{len(hit)} matched peaks ({fit.message})")
+        lam, last = fit.x, key
+
+    jw = model.d_lambda(held, lam) * weight[:, None]
+    calc = model.two_theta(held, lam)
+    off = obs[hit] - calc
+    matches = tuple(
+        KLineMatch(peak=int(i), hklm=key[i], two_theta_calc=float(c), offset_deg=float(o),
+                   rows_within_radius=int(count[i]))
+        for i, c, o in zip(hit, calc, off))
+    groups: dict[tuple, list[int]] = {}
+    for m in matches:
+        groups.setdefault(m.hklm, []).append(m.peak)
+    unmatched = tuple(int(i) for i in np.flatnonzero(idx < 0))
+    dof = len(hit) - n_free
+    chi2 = None if sigma is None else float(np.sum((off / sigma[hit]) ** 2))
+    cov_peaks = cov_nuclear = cov = None
+    basis: EsdBasis | None = None
+    if sigma is not None:
+        cov = cov_peaks = np.linalg.inv(jw.T @ jw)
+        basis = "positions only"
+        if nuclear is not None:
+            lever = -cov_peaks @ jw.T @ (model.d_nuclear(held, lam) * weight[:, None])
+            cov_nuclear = lever @ np.asarray(nuclear.covariance) @ lever.T
+            cov = cov_peaks + cov_nuclear
+            basis = "positions, cell and zero"
+    sd = None if cov is None else np.sqrt(np.diag(cov))
+    measured = cov if basis == "positions, cell and zero" else None
+    near = tuple(Fraction(float(x)).limit_denominator(KLINE_PARTNER_MAX_DENOMINATOR)
+                 for x in lam)
+    said = "no peak esds, so λ has none" if basis is None else f"esd from {basis}"
+    if nuclear is None:
+        said += "; zero shift taken as 0"
+    return ended(
+        "settled", f"{len(hit)} of {len(obs)} peaks matched; {said}",
+        lambdas=tuple(float(x) for x in lam),
+        esd=None if sd is None else tuple(float(x) for x in sd), esd_basis=basis,
+        covariance=None if cov is None else _tuples(cov),
+        covariance_peaks=None if cov_peaks is None else _tuples(cov_peaks),
+        covariance_nuclear=None if cov_nuclear is None else _tuples(cov_nuclear),
+        correlation=None if cov is None else _tuples(cov / np.outer(sd, sd)),
+        matches=matches, unmatched=unmatched,
+        shared=tuple(tuple(v) for v in groups.values() if len(v) > 1),
+        chi2=chi2, dof=dof,
+        chi2_reduced=None if chi2 is None or dof == 0 else chi2 / dof,
+        rms_deg=float(np.sqrt(np.mean(off ** 2))),
+        partner=_fraction(near, lam, measured, False),
+        fractions=tuple(_fraction(v, lam, measured, True) for v in named))

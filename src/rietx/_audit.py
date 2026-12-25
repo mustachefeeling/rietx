@@ -257,6 +257,9 @@ DEFAULT_SEATS: dict[str, int] = {
     "rietx.indexing.kvector.kgrid_bound": 2007,
     "rietx.indexing.kvector.kvector_equivalents": 2007,
     "rietx.indexing.ksearch.search_kvector": 2007,
+    "rietx.indexing.kline.score_kline": 2007,
+    "rietx.indexing.kline.kline_null": 2007,
+    "rietx.indexing.kline.refine_kline": 2007,
     "rietx.crystallography.representation.subgroups.maximal": 2006,
     "rietx.crystallography.representation.distortion.distortion_basis": 2006,
     "rietx.crystallography.representation.distortion.mode_amplitudes": 2006,
@@ -7793,6 +7796,20 @@ ROWS: tuple[Row, ...] = (
                  "tests/test_indexing_ksearch.py holds it equal to the largest "
                  "standard-setting grid. Ruled by Mike on PR #1912."),
         approved="2026-12-17"),
+    Row("rietx.indexing.kline.KLINE_PARTNER_MAX_DENOMINATOR", "constant", tier=3, value=12,
+        evidence=("Report only (KLineFit.partner). On ten synthetic peaks at 0.02 deg a refined "
+                  "lambda has an esd of 5e-4 (tests/test_indexing_kline.py), and fractions "
+                  "with denominators up to 12 lie at least 1/132 = 0.0076 apart, so the one "
+                  "printed is well separated from its neighbours. Development data, one "
+                  "synthetic Pnma cell. Failing case: a lock-in at 1/13 or 5/14 is not the "
+                  "fraction printed"),
+        grounds=("Reported, never acted on: the fraction and its distance in esd are printed "
+                 "beside the refined lambda, nothing branches on either, and no lambda is "
+                 "called commensurate. A caller who asks about another value names it in "
+                 "refine_kline(fractions=...), with any denominator, and gets the same "
+                 "distance. No competent refiner refuses the number, since the refined value "
+                 "and its esd are beside it."),
+        approved="2026-12-25", approved_by="checked"),
     Row("rietx.indexing.ksearch.K_SEARCH_GRID_DENOMINATOR", "constant", tier=1, value=64,
         evidence=("definition: the commensurate bound K_MAX_DENOMINATOR of "
                   "crystallography.representation.irreps, with no factor of its own; its use as "
@@ -14084,6 +14101,32 @@ ROWS: tuple[Row, ...] = (
         value=(1,),
         evidence=("definition: (1,) is the first-order hypothesis H ± k; (2,) or (3,) scores 2k "
                   "or 3k as its own hypothesis (issue #795, K1a)")),
+    Row("rietx.indexing.kline.refine_kline:esd_deg", "default", tier="caller", ambiguity=1,
+        value=None,
+        evidence=("opt-in: None reads the esds a fitted PeakList carries, and positions with "
+                  "none give a lambda with none (KLineFit.esd is None); no esd is assumed "
+                  "(tests/test_indexing_kline.py)")),
+    Row("rietx.indexing.kline.refine_kline:fractions", "default", tier="caller", ambiguity=1,
+        value=(),
+        evidence=("opt-in: () adds no value to measure lambda against; a named one adds a row "
+                  "to KLineFit.fractions and changes nothing else")),
+    Row("rietx.indexing.kline.refine_kline:harmonics", "default", tier=1, ambiguity=1,
+        value=(1,),
+        evidence=("definition: (1,) is the first-order hypothesis H ± q; another order is "
+                  "another hypothesis the caller names, never added by the package")),
+    Row("rietx.indexing.kline.refine_kline:nuclear", "default", tier="caller", ambiguity=1,
+        value=None,
+        evidence=("opt-in: None holds the parent's cell exact and the zero shift at 0, says "
+                  "\"positions only\" on the result, and gives no distance to a fraction; the "
+                  "nuclear fit and its covariance are the caller's to pass")),
+    Row("rietx.indexing.kline.score_kline:exclude", "default", tier="caller", ambiguity=1,
+        value=(),
+        evidence=("opt-in: () takes each pᵢ over the whole band, as score_kvector does; the "
+                  "windows the peaks were sorted off are the caller's, passed by name")),
+    Row("rietx.indexing.kline.score_kline:harmonics", "default", tier=1, ambiguity=1,
+        value=(1,),
+        evidence=("definition: (1,) is the first-order hypothesis H ± q; another order is "
+                  "another hypothesis the caller names, never added by the package")),
     Row("rietx.indexing.ksearch.search_kvector:radius", "default", tier=3, ambiguity=2,
         value=None,
         evidence=("radius=None reads K_SEARCH_RADIUS_FWHM (0.25) x the median FWHM the peaks "

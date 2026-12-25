@@ -28,7 +28,8 @@ measures the *profile* (WP-1077; `_model_is_quiet` and the sham-probe measuremen
 fit is gated on the picker's envelope (`REFERENCE_NET_RWP_MAX`).
 **A raised fit is no evidence**: its class stays unscored (WP-2076). **A k is a position hypothesis
 too** (WP-1418 M-8): `kvector.py` scores k against a parent, its null is per pattern, no call picks a k
-(`best_or_none` is `None`), a grid record claims nothing off it.
+(`best_or_none` is `None`), a grid record claims nothing off it. `kline.py` refines a real λ on a declared line:
+no default start, step or radius, no verdict on commensurate; an esd without the nuclear covariance says "positions only".
 
 ## The pipeline
 

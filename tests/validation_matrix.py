@@ -3743,6 +3743,12 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_indexing_kvector.py::test_a_planted_line_k_scores_above_its_null",
         "test_indexing_ksearch.py::test_the_crowding_p_is_the_exact_form_of_the_sampled_one",
     ),
+    "propagation_vector_refinement": (
+        "test_indexing_kline.py::test_a_planted_026_comes_back_and_a_quarter_is_far",
+        "test_indexing_kline.py::test_a_planted_quarter_has_unit_pulls",
+        "test_indexing_kline.py::test_pulls_over_drawn_cells_need_the_covariance",
+        "test_indexing_kline.py::test_the_derivatives_are_the_finite_differences",
+    ),
     "background_estimation": (
         "test_profiles_background.py::test_the_whittaker_baseline_solves_its_defining_system",
         "test_profiles_background.py::test_arpls_recovers_baseline_under_peaks",

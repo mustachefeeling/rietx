@@ -436,6 +436,13 @@ FEATURES: dict[str, Feature] = {
             "propagation-vector-search § Peaks that crowd the nuclear lines",
         ),
     ),
+    "propagation_vector_refinement": Feature(
+        "A real propagation vector refined on peak positions (refine_kline)",
+        theory=(
+            "propagation-vector-search § A vector between grid points",
+            "propagation-vector-search § The esd of a refined vector",
+        ),
+    ),
     "background_curve": Feature(
         "Chebyshev / P-spline background and air scatter",
         parameters=(
