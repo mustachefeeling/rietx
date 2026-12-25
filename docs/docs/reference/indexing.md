@@ -204,8 +204,8 @@ The cell is then checked against the peak list the engines' own way, and if it i
 `"prior"` is not an engine: it never appears in `IndexingResult.engines_run`, and the confidence gate counts only engines.
 
 No system is dropped and no range changes, so a wrong prior costs time rather than truth.
-A prior cell has no centring letter, so its axes are tried under each letter the search looks for, and A, B and monoclinic I where it looks for C.
-The letter that indexes most lines is kept, on a tie the one allowing fewest reflections.
+A prior cell has no centring letter, so it is tried under each letter the search looks for, and A, B and monoclinic I where it looks for C.
+Each letter that passes joins the answer, unless a space group names one.
 A prior cell outside the declared axis range is reported as unusable, and the check refutes a cell it must move over 10 % in volume to fit.
 [`INDEX_PRIOR_USED`](diagnostics-indexing.md#index_prior_used) records what was supplied and what it changed.
 Two settings of one lattice, such as an acute and an obtuse monoclinic angle, are one candidate.
@@ -326,7 +326,7 @@ The engine's own cell stays in `engine_cell`, and `change_of_basis` is M with (r
 Two cells are one lattice when `rietx.indexing.same_lattice` says so on their `af`, never when the six numbers match.
 It reads only the metric, so C cells on different faces pass it.
 
-`CellCandidate.lattice_group` is never a plausible space group.
+`CellCandidate.lattice_group` is the absence-free group, never a plausible space group.
 A group carrying reflection conditions would hide exactly the reflections whose absence is not yet established, and hiding them is how an oversized cell passes.
 
 ### The figure-of-merit panel

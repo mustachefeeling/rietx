@@ -7127,7 +7127,8 @@ SEARCH_FIELD_HELP: dict[str, HelpEntry] = {
         description=(
             "Space-group symbols from a structural analogue, such as `R -3 c`. Each "
             "moves its crystal system to the front of the queue and, beside a matching "
-            "prior cell, supplies its centring."
+            "prior cell, supplies its centring. A prior cell with no such group is tried "
+            "under each centring."
         ),
         typical="empty",
         anchor="reference/indexing.html#priors-from-a-structural-analogue",

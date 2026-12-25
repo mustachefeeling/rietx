@@ -11,6 +11,7 @@ first alone passes for a cell twice too big.
 
 from __future__ import annotations
 
+import dataclasses
 from itertools import permutations
 
 import gemmi
@@ -22,6 +23,7 @@ from rietx.indexing.engines import (
     ASKABLE_CENTRINGS,
     SYSTEM_ORDER,
     EngineCandidate,
+    EngineResult,
     SearchSpec,
     get_engine,
     provisional_payload,
@@ -416,16 +418,18 @@ def test_a_prior_under_the_default_letters_is_the_lattice_it_states(system, lett
                                                                     cell):
     """A cell is stated without its letter.  A P cell on the same axes indexes
     every line a centred one does, so taking the first letter that indexed
-    them listed every centred prior at 2 to 4 times its primitive volume.  A
-    and B, and monoclinic I, were not tried at all."""
+    them listed every centred prior at 2 to 4 times its primitive volume, and
+    only there.  A and B, and monoclinic I, were not tried at all."""
     from rietx.indexing.priors import build_prior_candidates
     from rietx.indexing.quality import assess_peak_list
 
     _hkl, q = _lines(system, letter, cell)
     peaks = _peaks(q[:30])
     spec = SearchSpec(prior_cells=(cell,))
-    (prior,), _reports = build_prior_candidates(peaks, spec,
-                                                assess_peak_list(peaks))
+    priors, _reports = build_prior_candidates(peaks, spec,
+                                              assess_peak_list(peaks))
+    assert len({p.centring for p in priors}) == len(priors)
+    (prior,) = [p for p in priors if p.centring == letter]
     assert prior.fit.cell == pytest.approx(cell, abs=5e-3)
     out = to_cell_candidate(prior, peaks, c_asked=spec.asks_c(prior.system))
     _assert_one_lattice(out.cell, out.system, out.centring, q[:30],
@@ -434,10 +438,10 @@ def test_a_prior_under_the_default_letters_is_the_lattice_it_states(system, lett
 
 
 @pytest.mark.parametrize("letter", ["A", "B", "C", "I", "F"])
-def test_a_prior_keeps_the_letter_that_indexes_most_lines(letter):
-    """Fewer reflections decide a tie only: one line the centring forbids, and
-    the stated cell is P (or, for F, the face that allows the line).  A letter
-    the search leaves out is not tried either."""
+def test_a_prior_is_kept_under_every_letter_its_lines_allow(letter):
+    """The stated cell cannot say which letter it means, and P indexes whatever
+    a centred cell does.  A line the centring forbids is left unindexed under
+    it, and a letter the search leaves out is not tried."""
     from rietx.indexing.priors import build_prior_candidates
     from rietx.indexing.quality import assess_peak_list
 
@@ -449,14 +453,83 @@ def test_a_prior_keeps_the_letter_that_indexes_most_lines(letter):
 
     def stated(q, **kw):
         peaks = _peaks(np.sort(q))
-        return build_prior_candidates(
-            peaks, SearchSpec(prior_cells=(cell,), shift_allowance_deg=1e-9, **kw),
-            assess_peak_list(peaks))[0][0].centring
+        priors, _reports = build_prior_candidates(
+            peaks, SearchSpec(prior_cells=(cell,), shift_allowance_deg=1e-9,
+                              **kw), assess_peak_list(peaks))
+        return {p.centring: p.n_indexed for p in priors}
 
+    clean = stated(centred)
+    assert clean["P"] == clean[letter] == len(centred)
     broken = stated(np.append(centred, odd))
-    assert broken in "ABC" if letter == "F" else broken == "P"
-    assert stated(centred) == letter
-    assert stated(centred, centrings={"orthorhombic": ("P",)}) == "P"
+    assert broken["P"] == len(centred) + 1
+    assert broken.get(letter, 0) <= len(centred)
+    assert set(stated(centred, centrings={"orthorhombic": ("P",)})) == {"P"}
+
+
+def test_a_short_list_that_obeys_a_centring_by_chance_keeps_the_stated_p_cell():
+    """The first 8 lines of a P b c a cell all obey C.  Keeping the letter that
+    allows fewest reflections listed the true cell without its prior."""
+    from rietx.crystallography.symmetry import get_spacegroup
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    cell = (10.568, 17.594, 7.858, 90.0, 90.0, 90.0)
+    hkl = np.array([(h, k, m) for h in range(6) for k in range(9)
+                    for m in range(5) if h + k + m])
+    present = ~np.array(get_spacegroup("P b c a").operations()
+                        .systematic_absences(hkl))
+    q = np.sort((hkl[present] ** 2 / np.array(cell[:3]) ** 2).sum(axis=1))[:8]
+    peaks = _peaks(q)
+    priors, _reports = build_prior_candidates(
+        peaks, SearchSpec(prior_cells=(cell,)), assess_peak_list(peaks))
+    assert {"P", "C"} <= {p.centring for p in priors}
+
+
+@pytest.mark.parametrize(("groups", "letters"), [
+    ((), {("hexagonal", "P"), ("trigonal", "R")}),
+    (("P 63/m m c",), {("hexagonal", "P")}),
+    (("P -3 m 1",), {("hexagonal", "P")}),
+    (("R -3 m",), {("trigonal", "R")})])
+def test_a_named_group_gives_its_letter_to_every_system_of_the_shape(groups,
+                                                                     letters):
+    """A hexagonal shape is hexagonal and trigonal.  Asked per system, a
+    hexagonal P group left trigonal R to try, and R won the lines."""
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    cell = (4.76, 4.76, 12.99, 90.0, 90.0, 120.0)
+    peaks = _peaks(_lines("trigonal", "R", cell)[1][:20])
+    priors, _reports = build_prior_candidates(
+        peaks, SearchSpec(prior_cells=(cell,), prior_spacegroups=groups),
+        assess_peak_list(peaks))
+    assert {(p.system, p.centring) for p in priors} == letters
+
+
+def test_the_message_credits_an_engine_only_with_the_face_it_found():
+    """Two C cells on two faces of one metric are two rows.  Told apart by the
+    metric alone, both read as confirmed by the engine that found one."""
+    from rietx.indexing.consensus import consensus
+    from rietx.indexing.priors import build_prior_candidates, prior_used_diagnostic
+    from rietx.indexing.quality import assess_peak_list
+
+    a, b, c = METRICS["orthorhombic"][:3]
+    cells = ((a, b, c, 90.0, 90.0, 90.0), (b, c, a, 90.0, 90.0, 90.0))
+    peaks = _peaks(_lines("orthorhombic", "F", cells[0])[1][:30])
+    spec = SearchSpec(systems=("orthorhombic",), prior_cells=cells,
+                      centrings={"orthorhombic": ("C",)},
+                      prior_spacegroups=("C m c m",))
+    quality = assess_peak_list(peaks)
+    priors, reports = build_prior_candidates(peaks, spec, quality)
+    assert [len(r.candidates) for r in reports] == [0, 1, 1]
+    found = dataclasses.replace(priors[0], engine="svd")
+    outcome = consensus([EngineResult(engine="svd", candidates=[found])], peaks,
+                        spec=spec, quality=quality, priors=priors,
+                        ambiguity=False)
+    assert sorted(map(sorted, outcome.prior_rows.values())) == [
+        ["prior"], ["prior", "svd"]]
+    message = prior_used_diagnostic(reports, [], outcome.prior_rows).message
+    assert message.count("as C: confirmed by svd") == 1
+    assert message.count("as C: entered unconfirmed") == 1
 
 
 def test_an_analogue_space_group_in_an_a_setting_supplies_its_letter():

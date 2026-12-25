@@ -1264,7 +1264,7 @@ def index_pattern(peaks: PeakList | None = None, *,
         from .priors import prior_used_diagnostic
 
         outcome.diagnostics.append(prior_used_diagnostic(
-            prior_reports, jumped, outcome.candidates))
+            prior_reports, jumped, outcome.prior_rows))
     checked = checked_indices(outcome.candidates, outcome.engines_run, top=top)
     validated = False
     if validate and data is not None and instrument is not None:

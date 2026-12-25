@@ -101,8 +101,12 @@ template. On real data with no measured shift, `high` is *unreachable* by design
   since the raw line excludes the truth on an incomplete list).
 - **A prior steers, never gates** (`priors.py`): its system jumps the queue,
   its metric seeds svd's basin (outside the N_c/N_o gate; the box still
-  binds), and the stated cell is checked the engines' own way, under every letter it may
-  carry (`SearchSpec.prior_centrings`), entering as finder `"prior"` — merged when an engine found the lattice, else appended
+  binds), and the stated cell is checked the engines' own way under every
+  letter it may carry (`SearchSpec.prior_centrings`). **Every letter that
+  passes is a candidate**: a cell carries no letter, and every rule that kept
+  one lost stated lattices (the first letter: all centred ones; fewest
+  reflections on a tie: P cells on short lists). It enters as finder
+  `"prior"`, merged when an engine found the lattice, else appended
   **after** the ranked list, never in the Borda ranking (IIA — what makes "a
   wrong prior changes no rank" structural); absent from `engines_run`, so the
   agreement caveat grades it with no new vocabulary. **A prior corroborates

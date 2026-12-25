@@ -31,7 +31,8 @@ under three rules, each pinned by test:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -191,21 +192,32 @@ class PriorReport:
 
     label: str                      # "cell (a, b, c, …)" or "space group X"
     systems: tuple[str, ...]        # what it classified as
-    candidate: EngineCandidate | None   # survived the check, or None
-    reason: str = ""                # why not, when candidate is None
+    #: what survived the check, one per centring letter
+    candidates: list[EngineCandidate] = field(default_factory=list)
+    reason: str = ""                # why not, when candidates is empty
     #: the ``SearchSpec`` fields and values that would admit a prior refused at
     #: the axis box, or ``None``; written only by ``build_prior_candidates``
     box: dict[str, float] | None = None
 
 
-def _centring_choices(spec: SearchSpec, system: str,
-                      sg_centrings: dict[str, str]) -> tuple[str, ...]:
-    """Centrings to try for a prior cell in ``system`` — the space-group
-    prior's, when one names this system, else every one naming a lattice the
-    caller's search looks for (``SearchSpec.prior_centrings``)."""
-    allowed = spec.prior_centrings(system)
-    c = sg_centrings.get(system)
-    return (c,) if c in allowed else allowed
+def _centring_choices(spec: SearchSpec, systems: Sequence[str],
+                      sg_centrings: dict[str, str]) -> dict[str, list[str]]:
+    """Each letter to try for a prior cell, with its ``systems`` that take it.
+
+    The space-group prior's letter, when one names a system of the cell's
+    shape, else every letter naming a lattice the caller's search looks for
+    (``SearchSpec.prior_centrings``).  A named letter holds for the whole
+    shape: a hexagonal P group beside a cell leaves no trigonal R to try.
+    """
+    allowed = {s: spec.prior_centrings(s) for s in systems}
+    named = {sg_centrings[s] for s in systems
+             if sg_centrings.get(s) in allowed[s]}
+    out: dict[str, list[str]] = {}
+    for system in systems:
+        for letter in allowed[system]:
+            if not named or letter in named:
+                out.setdefault(letter, []).append(system)
+    return out
 
 
 def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
@@ -218,6 +230,13 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
     except for who found it (:data:`PRIOR_FINDER`).  A prior that fails is a
     :class:`PriorReport` with the reason, never an exception: a wrong prior
     costs time, not truth, and the record is the point.
+
+    A cell is stated without its centring letter, and **every letter that
+    passes the bar is a candidate**.  A P cell indexes whatever a centred one on
+    its axes does, and on a short list real absences can obey a centring, so
+    the lines cannot always say which was meant.  Keeping one, by any rule,
+    lost some stated lattices: the first letter tried listed every centred
+    prior as P.
     """
     reports: list[PriorReport] = []
     if not spec.prior_cells and not spec.prior_spacegroups:
@@ -228,7 +247,7 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
         system, centring = spacegroup_prior(symbol)
         sg_centrings.setdefault(system, centring)
         reports.append(PriorReport(
-            label=f"space group {symbol}", systems=(system,), candidate=None,
+            label=f"space group {symbol}", systems=(system,),
             reason=("queue jump" if system in spec.systems
                     else "its system is not in the requested search")))
 
@@ -243,7 +262,7 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
     for cell in spec.prior_cells:
         label = ("cell (" + ", ".join(f"{v:g}" for v in cell) + ")")
         systems = cell_systems(cell)
-        report = PriorReport(label=label, systems=systems, candidate=None)
+        report = PriorReport(label=label, systems=systems)
         reports.append(report)
 
         searchable = [s for s in systems if s in spec.systems]
@@ -276,31 +295,24 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
                              f"searchable {MAX_PRIOR_INDEX}")
             continue
 
-        # most lines first, then the letter that allows fewest reflections: a
-        # P cell indexes whatever a centred cell on its axes does, so a tie
-        # says every line it indexed obeys the centring.  Taking the first
-        # letter listed every centred prior as P, at 2 to 4 times its volume
-        best: EngineCandidate | None = None
-        best_key: tuple[int, int] | None = None
-        for system in searchable:
-            vol_max = search_volume_ceiling(spec, quality, system)
-            for centring in _centring_choices(spec, system, sg_centrings):
+        # a letter two systems share names one lattice on the stated metric, so
+        # the first system that passes stands for it
+        for centring, letter_systems in _centring_choices(
+                spec, searchable, sg_centrings).items():
+            for system in letter_systems:
                 cand = _check_one(cell, system, centring, spec, peaks, q_all,
-                                  sigma, tt_all, search, n_max, vol_max)
-                if cand is None:
-                    continue
-                key = (-cand.n_indexed, len(trial_hkl(n_max, centring)))
-                if best_key is None or key < best_key:
-                    best, best_key = cand, key
-        if best is None:
+                                  sigma, tt_all, search, n_max,
+                                  search_volume_ceiling(spec, quality, system))
+                if cand is not None:
+                    report.candidates.append(cand)
+                    break
+        if not report.candidates:
             report.reason = (
                 "does not index the search lines at the stated metric, so the "
                 "check refuted it (the check follows a stated cell only "
                 f"{PRIOR_DRIFT_MAX:.0%} in volume, and the engines find a "
                 "cell that drifts further)")
-        else:
-            report.candidate = best
-            out.append(best)
+        out += report.candidates
     return out, reports
 
 
@@ -348,36 +360,31 @@ def _check_one(cell, system: str, centring: str, spec: SearchSpec,
 
 
 def prior_used_diagnostic(reports: list[PriorReport], jumped: list[str],
-                          candidates) -> Diagnostic:
+                          rows: Mapping[int, list[str]]) -> Diagnostic:
     """``INDEX_PRIOR_USED`` — what was assumed, and what it changed.
 
     One diagnostic for the whole run rather than one per prior, because the
     reader's question is "was this answer steered, and how" — and the answer
     must never look like a measurement (the ``INDEX_SHIFT_ALLOWANCE``
-    precedent).  ``candidates`` is the final ranked list, which is what says
+    precedent).  ``rows`` is ``ConsensusOutcome.prior_rows``, which is what says
     whether a stated cell ended up *found* (engines agree), merely *entered*
-    (prior-only, after the ranked list), or neither.
+    (prior-only, after the ranked list), or left off the list.
     """
-    from .reduce import same_lattice
-
     lines: list[str] = []
     for report in reports:
-        if report.candidate is not None:
-            fate = "refuted in consensus"
-            own = af_from_cell(report.candidate.cell)
-            for cand in candidates:
-                if PRIOR_FINDER not in cand.found_by:
-                    continue
-                equal, _ = same_lattice(own, af_from_cell(cand.cell))
-                if not equal:
-                    continue
-                finders = [f for f in cand.found_by if f != PRIOR_FINDER]
-                fate = (f"confirmed by {', '.join(finders)}" if finders
-                        else "entered unconfirmed (prior-only, after the "
-                             "ranked candidates)")
-                break
-            lines.append(f"{report.label}: {fate}")
-        else:
+        fates: dict[str, list[str]] = {}
+        for cand in report.candidates:
+            found_by = rows.get(id(cand))
+            finders = [f for f in found_by or () if f != PRIOR_FINDER]
+            fate = ("indexes the search lines, and the reported list ended "
+                    "before it" if found_by is None
+                    else f"confirmed by {', '.join(finders)}" if finders
+                    else "entered unconfirmed (prior-only, after the "
+                         "ranked candidates)")
+            fates.setdefault(fate, []).append(cand.centring)
+        lines += [f"{report.label} as {', '.join(letters)}: {fate}"
+                  for fate, letters in fates.items()]
+        if not fates:
             lines.append(f"{report.label}: {report.reason}")
     message = (
         "The search was steered by "

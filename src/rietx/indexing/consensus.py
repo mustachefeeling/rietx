@@ -123,6 +123,9 @@ class ConsensusOutcome:
     #: the engines' own ``INDEX_SHIFT_ALLOWANCE`` diagnostic rather than
     #: re-derived, so the gate and the message can never disagree
     shift_allowance_assumed: bool = False
+    #: ``found_by`` of the reported row each checked prior is in, by the
+    #: prior's ``id``; one whose row the list left out is absent
+    prior_rows: dict[int, list[str]] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
 
 
@@ -628,6 +631,7 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
                      k_sigma=spec.k_sigma, screen=screen)
     out.candidates = above_supported_parents(
         below_refuting_parents(out.candidates))
+    listed = {id(c) for c in ranked}
     if prior_only:
         # ranked among their own kind only, appended after every engine
         # candidate: a prior may not displace what the engines found
@@ -641,6 +645,11 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
                               n_unindexed=trim, q_match=q_match,
                               search=driven, c_asked=spec.asks_c(c.system))
             for c in tail]
+        listed |= {id(c) for c in tail}
+    given = {id(p) for p in priors}
+    out.prior_rows = {id(c): list(group[0].found_by) for group in groups
+                      for c in group
+                      if id(c) in given and id(group[0]) in listed}
     finished = {r.engine: r.search_complete for r in results}
     for cand in out.candidates:
         cand.engines_unfinished = [
