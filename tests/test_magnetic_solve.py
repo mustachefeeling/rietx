@@ -594,19 +594,56 @@ def test_an_empty_region_reports_none_rather_than_a_zero():
 
 # ============================== the multi-site sweep, and dead free-list entries
 
-def two_site(m1=None, m2=None, magnetic=None) -> Phase:
-    """The same parent with a moment on **two** sites, which is where the sweep bites."""
+def two_site(m1=None, m2=None, magnetic=None, b_mn2=0.4) -> Phase:
+    """The same parent with a moment on **two** sites, which is where the sweep bites.
+
+    Mn1 and Mn2 are related by c/2, so at equal Biso swapping their moduli
+    leaves the magnetic intensity unchanged; ``b_mn2`` sets them apart (#1424)."""
     return Phase(
         name="two-site", space_group="P n m a", cell=_cell(5.74, 7.70, 5.54),
         atoms=[_atom("Mn1", "Mn", (0.0, 0.0, 0.5), moment=m1),
-               _atom("Mn2", "Mn", (0.0, 0.0, 0.0), moment=m2),
+               _atom("Mn2", "Mn", (0.0, 0.0, 0.0), biso=b_mn2, moment=m2),
                _atom("O1", "O", (0.48, 0.25, 0.07)),
                _atom("O2", "O", (0.31, 0.04, 0.72))],
         magnetic_symmetry=magnetic)
 
 
+@pytest.fixture(scope="module")
+def two_site_solution():
+    """The two-site A-type solve, with every class's start Rwps recorded.
+
+    The spy wraps `_best_start` and changes nothing it returns, so the solve is
+    the one `solve_magnetic` runs by default.  **Consumers carry**
+    ``@pytest.mark.xdist_group("magnetic-solve-two-site")``, or each xdist
+    worker runs the solve again (about 8 s on macOS arm64).
+    """
+    instrument = neutron()
+    truth = candidate_named("P n m a", MN_SITE, (0, 0, 0), A_TYPE_BNS)
+    ops, cent = truth.group.xyz_strings()
+    data = simulate(two_site(
+        m1=Moment.from_values((3.5, 0.0, 0.0), "Mn3+"),
+        m2=Moment.from_values((0.7, 0.0, 0.0), "Mn3+"),
+        magnetic=MagneticSymmetry(operations=list(ops),
+                                  centerings=list(cent))), instrument)
+    ref = nuclear_fit(two_site(), data, instrument)
+    starts = []
+    real = _magnetic_module._best_start
+
+    def spy(found):
+        found = list(found)
+        starts.append(found)
+        return real(found)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_magnetic_module, "_best_start", spy)
+        solution = rx.solve_magnetic(ref, data, sites=["Mn1", "Mn2"], ion="Mn3+")
+    return solution, starts
+
+
 @pytest.mark.slow
-def test_a_class_with_two_magnetic_sites_is_started_from_every_one_of_them():
+@pytest.mark.xdist_group("magnetic-solve-two-site")
+def test_a_class_with_two_magnetic_sites_is_started_from_every_one_of_them(
+        two_site_solution):
     """The flat seed is not enough, and the answer records how many were tried.
 
     A moment stage over several sites is not convex.  Measured on Ba₆Co₆ with a
@@ -623,16 +660,7 @@ def test_a_class_with_two_magnetic_sites_is_started_from_every_one_of_them():
     visible; more than one minimum is a fact about the candidate, and it is a
     caveat on the answer rather than something the run hides.
     """
-    instrument = neutron()
-    truth = candidate_named("P n m a", MN_SITE, (0, 0, 0), A_TYPE_BNS)
-    ops, cent = truth.group.xyz_strings()
-    data = simulate(two_site(
-        m1=Moment.from_values((3.5, 0.0, 0.0), "Mn3+"),
-        m2=Moment.from_values((0.7, 0.0, 0.0), "Mn3+"),
-        magnetic=MagneticSymmetry(operations=list(ops),
-                                  centerings=list(cent))), instrument)
-    ref = nuclear_fit(two_site(), data, instrument)
-    solution = rx.solve_magnetic(ref, data, sites=["Mn1", "Mn2"], ion="Mn3+")
+    solution, _starts = two_site_solution
 
     winner = solution.trials[0]
     # flat + one per site
@@ -2064,7 +2092,8 @@ def test_descend_reports_a_subgroup_and_does_not_let_it_win_on_noise():
 
     audits, note, diagnostics = _descend(
         cubic(), winner_trial, winner_candidate, classes, magnetic, {},
-        plan, instrument, data, None, SOLVE_TIE_DELTA_BIC, True)
+        plan, instrument, data, None, SOLVE_TIE_DELTA_BIC, True,
+        reference_counts={0: 1000.0})
 
     assert len(audits) == 1, audits
     assert audits[0].bns_number == "12.62"
@@ -2079,7 +2108,7 @@ def test_descend_reports_a_subgroup_and_does_not_let_it_win_on_noise():
 def test_descend_is_not_attempted_off_k_equals_zero():
     audits, note, diagnostics = _descend(
         None, None, None, [], [], {}, None, None, None, None,
-        SOLVE_TIE_DELTA_BIC, False)
+        SOLVE_TIE_DELTA_BIC, False, reference_counts={})
     assert audits == ()
     assert "only a k = 0 statement is warm-started" in note
     assert diagnostics == ()
@@ -2358,6 +2387,16 @@ def test_nothing_to_solve_is_said_only_of_moments_that_were_tested():
     verdict, reason = rank_of(untested, failed)
     assert verdict == "nothing to solve"
     assert "1 of the 2 moments had no esd" in reason, reason
+    assert "unmagnetised" not in reason, reason
+
+    # a lone modulus that failed beside a mixed position with no verdict: the
+    # position may carry 3 μ_B, so the pattern is not said to look unmagnetised
+    mixed = MomentRow(label="Fe1", ion="Fe3+", magnitude=3.0, esd=None,
+                      crystalaxis=(3.0, 0.0, 0.0), supported=None,
+                      cosited_with=("Cr1",), cosited_magnitude=3.0)
+    verdict, reason = rank_of(failed, mixed)
+    assert verdict == "nothing to solve"
+    assert "position of Fe1 was not tested" in reason, reason
     assert "unmagnetised" not in reason, reason
 
     # each modulus of a pair has an esd, the sum the powder measures has none
@@ -2974,12 +3013,23 @@ def test_a_two_site_class_with_one_weak_site_keeps_its_verdict():
     assert [r.support for r in trial.moments] == ["supported", "unsupported"]
 
 
-def test_a_lone_winner_at_or_below_the_bar_says_its_moment_is_undecided():
-    """A lone class wins on ΔBIC > 0, a lower bar than the word's, so the
-    reason has to say which of the two was met."""
-    weak = _trial(0, delta_bic=3.0, r_mag=0.1, free=1)
-    _o, _t, verdict, why = _rank([weak], SOLVE_TIE_DELTA_BIC)
-    assert verdict == "solved" and "the moment itself is undecided" in why
+@pytest.mark.parametrize("best", [3.0, SOLVE_TIE_DELTA_BIC])
+def test_a_best_class_at_or_below_the_bar_is_an_abstention(best):
+    """The nuclear model is then inside the tie, whether or not the class
+    leads the others.  All stay listed, best first, and the reason prints the
+    ΔBIC."""
+    weak = _trial(0, delta_bic=best, r_mag=0.1, free=1)
+    worse = _trial(1, delta_bic=-8.0, r_mag=0.1, free=1)
+    for trials in ([weak], [worse, weak]):
+        ordered, tied, verdict, why = _rank(trials, SOLVE_TIE_DELTA_BIC)
+        assert verdict == "abstained" and tied == (0,)
+        assert [t.class_index for t in ordered] == [0, 1][:len(trials)]
+        assert f"{best:.1f}, is not above 6" in why and "undecided" in why
+        solution = _solution(ordered, tied, verdict, why)
+        assert solution.best is None and solution.margin is None
+    # with a narrower tie width a class can lead a rival and still be weak
+    rival = _trial(1, delta_bic=best - 2.0, r_mag=0.1, free=1)
+    assert _rank([weak, rival], 1.0)[2] == "abstained"
     strong = _trial(0, delta_bic=30.0, r_mag=0.1, free=1)
     _o, _t, verdict, why = _rank([strong], SOLVE_TIE_DELTA_BIC)
     assert verdict == "solved" and "undecided" not in why
