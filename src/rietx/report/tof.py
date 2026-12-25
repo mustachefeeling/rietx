@@ -24,11 +24,14 @@ Called from ``refine._build_result``.
 
 from __future__ import annotations
 
-from ..model.absorption import CYLINDER_MU_R_MAX
+from collections.abc import Iterable
+
+from ..model.absorption import CYLINDER_MU_R_MAX, cylinder_mu_r_turning_point
 from ..schemas.common import Diagnostic
 
 
-def _tof_absorption_diagnostics(model) -> list[Diagnostic]:
+def _tof_absorption_diagnostics(model, values: dict[str, float] | None = None,
+                                moving: Iterable[str] = ()) -> list[Diagnostic]:
     """What the flight-time specimen absorption did, and over what µR range.
 
     ``refine._absorption_record`` returns ``None`` on this arm and always will:
@@ -45,39 +48,120 @@ def _tof_absorption_diagnostics(model) -> list[Diagnostic]:
     knows the other.  What is new is the *pair*: µ rises with λ, so a specimen
     can sit inside the domain at the short-wavelength end of a bank and outside
     it at the long one, and only two numbers can say so.
+
+    With a sample absorption factor declared (``Geometry.mu_r_per_angstrom``,
+    issue #1867) the pair is µR at the two ends of the window for the value in
+    ``values``, the refined one at the answer, and the info line names that
+    parameter instead of the radius.  ``moving`` is the paths the fit's last
+    stage moved: when the factor is among them, the info line also names every
+    incident-spectrum coefficient that is, because both are smooth functions of
+    the wavelength.  It states that and decides nothing.
     """
-    span = getattr(model, "mu_r_range", None)
+    path = getattr(model, "absorption_factor_path", None)
+    if path is None:
+        span = getattr(model, "mu_r_range", None)
+    else:
+        span = model.mu_r_span(values)
     if span is None:
         return []
+    # µR runs linearly with λ, so the ends of the window are its extremes; a
+    # negative factor puts the larger one at the short-wavelength end.
     lo, hi = span
-    where = ["instrument.geometry.capillary_radius_mm"]
-    out = [Diagnostic(
-        level="info", code="SPECIMEN_ABSORPTION_TOF", where=where,
-        message=(f"specimen absorption was applied per reflection at its own "
-                 f"wavelength: µR runs {lo:.3f} to {hi:.3f} across the fitted "
-                 f"window, computed from the refined composition and the "
-                 f"declared capillary radius (mu = sum n_i [sigma_abs_i "
-                 f"lambda/1.798 + sigma_coh_i + sigma_inc_i]/V, Sears 1992). "
-                 f"It is not a refinable parameter in this build"),
-        suggestion=("quote a displacement parameter from this fit knowing the "
-                    "correction was in the model, and check "
-                    "geometry.capillary_radius_mm and packing_fraction against "
-                    "the specimen if it matters at this size"))]
+    if path is None:
+        where = ["instrument.geometry.capillary_radius_mm"]
+        out = [Diagnostic(
+            level="info", code="SPECIMEN_ABSORPTION_TOF", where=where,
+            message=(f"specimen absorption was applied per reflection at its own "
+                     f"wavelength: µR runs {lo:.3f} to {hi:.3f} across the fitted "
+                     f"window, computed from the refined composition and the "
+                     f"declared capillary radius (mu = sum n_i [sigma_abs_i "
+                     f"lambda/1.798 + sigma_coh_i + sigma_inc_i]/V, Sears 1992). "
+                     f"It is computed, not refined: a bank refines it as "
+                     f"instrument.geometry.mu_r_per_angstrom, declared instead "
+                     f"of the radius"),
+            suggestion=("quote a displacement parameter from this fit knowing the "
+                        "correction was in the model, and check "
+                        "geometry.capillary_radius_mm and packing_fraction against "
+                        "the specimen if it matters at this size"))]
+    else:
+        where = [path]
+        moving = set(moving)
+        spectrum = ([p for p in getattr(model, "spectrum_paths", ()) if p in moving]
+                    if path in moving else [])
+        out = [_absorption_factor_line(path, values[path], lo, hi, spectrum)]
     if hi > CYLINDER_MU_R_MAX:
+        advice = ""
+        if path is not None:
+            turn = cylinder_mu_r_turning_point(model.two_theta_bank_deg)
+            if hi > turn:
+                advice = (f"refit with the factor started at 0: the Rouse "
+                          f"expression stops falling at µR = {turn:.2f} at this "
+                          f"bank's angle and rises beyond it, so a fit started "
+                          f"high can settle in a second minimum there. If it "
+                          f"comes back to this value, ")
+            advice += ("compare the refined value with the µR that "
+                       "geometry.capillary_radius_mm computes from the "
+                       "composition, fitted instead of the factor: a value far "
+                       "above it is taking up something else smooth in "
+                       "wavelength, such as the background, the peak shape or "
+                       "the spectrum. If the specimen does absorb this much, ")
         out.append(Diagnostic(
             level="warning", code="ABSORPTION_MU_R_OUT_OF_RANGE", where=where,
             message=(f"µR reaches {hi:.2f} at the long-wavelength end of this "
                      f"bank, outside the Rouse et al. (1970) fit's range "
                      f"(µR <= {CYLINDER_MU_R_MAX:g}); the transmission factor "
-                     f"is an extrapolation there. On a flight-time bank this "
-                     f"can be true at one end and false at the other — µ "
-                     f"follows the 1/v law, and here it is {lo:.2f} at the "
-                     f"short-wavelength end"),
-            suggestion=("dilute the specimen or use a narrower capillary; "
+                     f"is an extrapolation there, with no stated error. On a "
+                     f"flight-time bank this can be true at one end and false "
+                     f"at the other — µ follows the 1/v law, and here it is "
+                     f"{lo:.2f} at the short-wavelength end"),
+            suggestion=(advice
+                        + "dilute the specimen or use a narrower capillary; "
                         "shortening the fitted window at the long-flight-time "
                         "end also brings the correction back inside its "
                         "domain, at the cost of the reflections there")))
     return out
+
+
+def _absorption_factor_line(path: str, value: float, lo: float, hi: float,
+                            spectrum: list[str]) -> Diagnostic:
+    """The info line of a bank whose sample absorption factor is declared.
+
+    One line for either sign.  A negative factor cannot be a specimen's µR/λ:
+    data divided by a vanadium spectrum that was not corrected for its own
+    absorption carry A_specimen/A_vanadium, which can rise with λ (issue
+    #1867).  The line says so, and that the Rouse expression states no error
+    below µR = 0.
+    """
+    message = (f"specimen absorption was applied per reflection at its own "
+               f"wavelength through the sample absorption factor {path} = "
+               f"{value:.4g} Å⁻¹ (µR/λ): µR runs {lo:.3f} to {hi:.3f} across the "
+               f"fitted window, through the Rouse et al. (1970) cylinder factor")
+    if value < 0.0:
+        message += (f". A specimen's own µR/λ cannot be negative. If the value "
+                    f"is beyond its esd it is a net factor, specimen over "
+                    f"vanadium: it raises the intensity with λ, as an incident "
+                    f"spectrum measured on vanadium and not corrected for the "
+                    f"vanadium's absorption does. Rouse et al. state an error only for 0 <= µR <= "
+                    f"{CYLINDER_MU_R_MAX:g}, so none is stated here")
+        suggestion = ("compare it with its esd: within it, the bank shows no "
+                      "absorption, and beyond it, quote it as a net factor of "
+                      "the normalisation. To measure the specimen's own, correct the vanadium "
+                      "spectrum for its absorption in the reduction and refit")
+    else:
+        suggestion = ("quote it as the specimen's µR/λ only if the vanadium "
+                      "spectrum that normalised the data was corrected for its "
+                      "own absorption; otherwise it is a net factor of the "
+                      "histogram")
+    if spectrum:
+        message += (f". Refined beside it: {', '.join(spectrum)}. The incident "
+                    f"spectrum is a smooth function of the wavelength too, so "
+                    f"part of either can stand for the other")
+    return Diagnostic(
+        level="info", code="SPECIMEN_ABSORPTION_TOF", where=[path],
+        message=message,
+        suggestion=(suggestion + ". It correlates with Biso and with "
+                    "occupancies: read those correlations before quoting any "
+                    "of them"))
 
 
 def _tof_intensity_basis_diagnostics(model) -> list[Diagnostic]:

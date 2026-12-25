@@ -61,7 +61,8 @@ PURPOSES: dict[str, Purpose] = {
                  "phases.*.atoms.*.adp.*", *_ATOM_DRIVERS,
                  "phases.*.extinction", "phases.*.preferred_orientation.*",
                  "phases.*.texture.*", "instrument.background.*", "instrument.polarization",
-                 "instrument.geometry.surface_roughness.*"),
+                 "instrument.geometry.surface_roughness.*",
+                 "instrument.geometry.mu_r_per_angstrom"),
         why=("A weight fraction is W = S·ZMV over the phases (Hill & Howard 1987, J. Appl. "
              "Cryst. 20, 467), so it moves with the scale and with the cell volume V; "
              "the coordinates and occupancies set |F|² and the cell's content, "
@@ -78,7 +79,8 @@ PURPOSES: dict[str, Purpose] = {
                  "phases.*.cell.*",
                  "phases.*.extinction", "phases.*.preferred_orientation.*",
                  "phases.*.texture.*", "instrument.background.*", "instrument.polarization",
-                 "instrument.geometry.surface_roughness.*"),
+                 "instrument.geometry.surface_roughness.*",
+                 "instrument.geometry.mu_r_per_angstrom"),
         why=("Coordinates, occupancies and displacement parameters are read off the "
              "integrated intensities through |F|² (Rietveld 1969, J. Appl. Cryst. 2, 65), "
              "which the phase scale, extinction, texture, the angle-dependent intensity "
@@ -135,7 +137,8 @@ PURPOSES: dict[str, Purpose] = {
                  "phases.*.atoms.*.adp.*", *_ATOM_DRIVERS,
                  "phases.*.extinction", "phases.*.preferred_orientation.*",
                  "phases.*.texture.*", "instrument.background.*", "instrument.polarization",
-                 "instrument.geometry.surface_roughness.*"),
+                 "instrument.geometry.surface_roughness.*",
+                 "instrument.geometry.mu_r_per_angstrom"),
         why=("A moment is measured against the nuclear intensity through the phase scale "
              "the two share (Halpern & Johnson 1939, Phys. Rev. 55, 898), so every term "
              "that sets the nuclear intensity the scale is read from moves it, as under "

@@ -669,8 +669,8 @@ projects: `gui/CLAUDE.md`, loaded under `gui/`.
   6.3.3.1 case (2) under `bragg_brentano`, case (3a) under `flat_plate_transmission`, **off at
   µt = ∞** (thick specimen, ITC (1a)) — so `mu_t` absent ≠ `mu_t = 0`, a specimen of no
   thickness, which raises. It is *not* an exact reparameterisation, so it moves Rwp and Biso, and
-  on a genuinely thick specimen declaring a thickness correctly makes the fit worse. Neither µR nor µt is
-  refinable: µR is exactly singular, µt ill-conditioned and knowable from the specimen.
+  on a genuinely thick specimen declaring a thickness correctly makes the fit worse. Neither refines
+  at one λ: µR is exactly singular, µt ill-conditioned and knowable from the specimen.
 - **Instrument ⊕ sample profile split**: Gaussian *variances* add (instrument U,V,W + phase
   `gauss_size`/`gauss_strain`), Lorentzian *FWHMs* add (instrument X,Y + phase
   `lor_size`/`lor_strain`). Workflow: `lab_calibrate` on a standard with its **certified cell held

@@ -4350,20 +4350,21 @@ ROWS: tuple[Row, ...] = (
     Row("SPECIES_FALLBACK_NEUTRAL", "code"),
     Row("SPECIMEN_ABSORPTION_TOF", "code", tier=1, ambiguity=1,
         evidence=("a record of a correction the caller switched on: fires exactly when a "
-                  "bank's model computed a muR range, i.e. a capillary radius was declared "
-                  "(report/tof.py _tof_absorption_diagnostics), and quotes muR at both ends "
-                  "of the fitted window; the correction is Rouse et al. (1970)'s cylinder "
-                  "at each reflection's own wavelength with mu on Sears (1992)'s 1/v law, "
-                  "physics with no threshold of its own; it gates nothing, the past-domain "
-                  "warning being ABSORPTION_MU_R_OUT_OF_RANGE's.  Computed, not refined, in "
-                  "this build: the GSAS manual instead refines a flight-time histogram's "
-                  "absorption factor, which compensates a vanadium incident spectrum taken "
-                  "without an absorption correction (Larson & Von Dreele 2004, incident "
-                  "intensity)"),
+                  "bank's model carries a muR range, i.e. a capillary radius or the sample "
+                  "absorption factor geometry.mu_r_per_angstrom was declared (report/tof.py "
+                  "_tof_absorption_diagnostics), and quotes muR at both ends of the fitted "
+                  "window, at the refined value on the second path; the correction is Rouse "
+                  "et al. (1970)'s cylinder at each reflection's own wavelength, with mu on "
+                  "Sears (1992)'s 1/v law or muR proportional to lambda (Larson & Von Dreele "
+                  "2004, p. 134), physics with no threshold of its own; the sign and the "
+                  "incident-spectrum coefficients it names are read off the parameter table; "
+                  "it gates nothing, the past-domain warning being "
+                  "ABSORPTION_MU_R_OUT_OF_RANGE's"),
         response="info",
         responds=("note that absorption was in the model at the quoted muR range before "
                   "reading a displacement parameter, and check the capillary radius and "
-                  "packing fraction against the specimen")),
+                  "packing fraction against the specimen, or read the refined factor and "
+                  "its correlation with Biso")),
     Row("STAGE_FREED_NOTHING", "code", tier=1, ambiguity=3,
         response="info",
         responds=("nothing, where the stage was meant for the other patterns; otherwise add "
@@ -14452,7 +14453,12 @@ ROWS: tuple[Row, ...] = (
                   "none: constant-wavelength, dilute, a narrower capillary or a shorter "
                   "wavelength, with the call that prices each (refine.py); flight-time bank, "
                   "dilute, a narrower capillary or a window shortened at the long-flight-time "
-                  "end (report/tof.py), a bank having no wavelength to shorten")),
+                  "end (report/tof.py), a bank having no wavelength to shorten. Beside a "
+                  "refined factor it first names the check, the muR the composition and "
+                  "radius give, since a factor can take up another trend in wavelength; "
+                  "past the muR where Rouse's quadratic exponent turns "
+                  "(absorption.cylinder_mu_r_turning_point, from his four coefficients) it "
+                  "first says to refit from 0, since a second minimum lies there")),
     Row("ADP_NOT_POSITIVE_DEFINITE.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence="arithmetic: names three ways back to a defined tensor; picks none"),
     Row("ATOM_LABELS_RENAMED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
@@ -15344,10 +15350,13 @@ ROWS: tuple[Row, ...] = (
                   "in 33 of 38 (11 of 38 from s = 0) (tests/test_species_fallback.py::"
                   "test_an_ion_between_is_nearer_than_the_neutral_atom), so one past it is "
                   "never offered")),
-    Row("SPECIMEN_ABSORPTION_TOF.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
-        evidence=("arithmetic: names the two declared inputs the "
-                  "correction reads (geometry.capillary_radius_mm, packing_fraction); "
-                  "moves nothing")),
+    Row("SPECIMEN_ABSORPTION_TOF.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
+        evidence=("arithmetic: on the radius path names the two declared inputs the "
+                  "correction reads (geometry.capillary_radius_mm, packing_fraction); on "
+                  "the refined-factor path says by the value's sign, and by whether the "
+                  "vanadium was corrected, whether it can be quoted as the specimen's, and "
+                  "to read its correlations (Larson & Von Dreele 2004, incident "
+                  "intensity); moves nothing")),
     Row("STAGE_FREED_NOTHING.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence=("arithmetic: names how to list the pattern's rows and the two ways to "
                   "change the plan, a glob that reaches them or a stage scoped to one "

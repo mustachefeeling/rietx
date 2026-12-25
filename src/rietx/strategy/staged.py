@@ -1720,6 +1720,11 @@ PARAMETER_FAMILY_ORDER: tuple[ParameterFamily, ...] = (
                     None, _UNPLACED, joins=5),
     ParameterFamily("incident spectrum", ("instrument.source.incident_spectrum.p*",),
                     None, _UNPLACED, joins=1),
+    # beside the displacement parameters, the other smooth intensity trend
+    # along a bank: freed together, the solve separates the two
+    ParameterFamily("time-of-flight sample absorption",
+                    ("instrument.geometry.mu_r_per_angstrom",),
+                    None, _UNPLACED, joins=9),
     ParameterFamily("peak equations",
                     ("instrument.peak_equations.*.*", "phases.*.peak_equations.*.*"),
                     None, _UNPLACED),

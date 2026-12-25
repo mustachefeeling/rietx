@@ -182,6 +182,19 @@ def cylinder_absorption(two_theta_deg: np.ndarray, mu_r: float) -> np.ndarray:
     return xp.exp(-(_A1 + _B1 * s) * mu_r - (_A2 + _B2 * s) * mu_r ** 2)
 
 
+def cylinder_mu_r_turning_point(two_theta_deg: float) -> float:
+    """The µR at which the Rouse expression stops falling and starts to rise.
+
+    The exponent is quadratic in µR and its µR² coefficient is negative at
+    every θ, so A(µR) has a minimum: at µR = 3.0 for 2θ = 90° and 1.9 for
+    150°, both past :data:`CYLINDER_MU_R_MAX`.  A cylinder's transmission has
+    none.  A fit that refines µR/λ can therefore settle in a second minimum
+    beyond it, which is what the flight-time report names.
+    """
+    s = float(np.sin(0.5 * np.radians(float(two_theta_deg))) ** 2)
+    return -(_A1 + _B1 * s) / (2.0 * (_A2 + _B2 * s))
+
+
 def cylinder_absorption_and_dmur(two_theta_deg: np.ndarray, mu_r: float
                                  ) -> tuple[np.ndarray, np.ndarray]:
     """(A, ∂A/∂µR).

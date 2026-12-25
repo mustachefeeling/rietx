@@ -425,6 +425,27 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
         typical="|d| < 0.05 mm on an aligned spinner",
         anchor="theory/peak-positions.html#capillary-displacement",
     ),
+    "instrument.geometry.mu_r_per_angstrom": HelpEntry(
+        title="Sample absorption factor (TOF)",
+        description=(
+            "The absorption factor µR/λ of a time-of-flight bank, the histogram "
+            "parameter the GSAS manual writes A_B (Larson & Von Dreele 2004, p. 134). "
+            "Each reflection is multiplied by the Rouse cylinder factor at its own µR, "
+            "this value times its wavelength, so the correction lowers the long-d end "
+            "of the bank. Biso lowers the short-d end, so a bank can refine both. At "
+            "one wavelength the factor has the shape of a displacement parameter, and "
+            "declaring it there is refused. Declare it instead of "
+            "`capillary_radius_mm`, never beside it. Data normalised by a vanadium "
+            "spectrum that was not corrected for absorption carry the vanadium's too. "
+            "The value is then a net factor, specimen over vanadium, and it can be "
+            "negative. No preset plan frees it. Start it at 0, because a high start can "
+            "settle in a second minimum, then free it with Biso and read their "
+            "correlation."
+        ),
+        unit="Å⁻¹", default="None (off)",
+        typical="0-0.3 Å⁻¹ for a specimen; a negative value is a net factor",
+        anchor="theory/corrections.html#the-sample-absorption-factor-of-a-time-of-flight-bank",
+    ),
     # Surface roughness is an opt-in Bragg-Brentano block and the two models
     # are alternatives, so each field is its own family: one entry over
     # `surface_roughness.*` would have to quote four different schema defaults.
@@ -1586,6 +1607,12 @@ OPT_IN: tuple[OptIn, ...] = (
            "instrument.geometry.surface_roughness.tau"),
           "instrument.geometry.surface_roughness = RoughnessPitschke()",
           geometry="bragg_brentano", source="xray_cw"),
+    # the owner is the instrument, not its geometry: a bank's geometry has no
+    # other row, so there is nothing at ``instrument.geometry.`` to find it by
+    OptIn("time-of-flight sample absorption", "instrument",
+          ("instrument.geometry.mu_r_per_angstrom",),
+          "instrument.geometry.mu_r_per_angstrom = Parameter(value=0.0)",
+          geometry="debye_scherrer", source="neutron_tof"),
 )
 
 
@@ -6013,8 +6040,12 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "and the message quotes the range of µR across the fitted window. µ follows "
             "the wavelength on a neutron bank, so one number cannot describe it. It was "
             "computed from the refined composition and the declared capillary radius, "
-            "and it is not a refinable parameter in this build. Without a capillary "
-            "radius no correction runs, and this line does not appear."
+            "or it is the wavelength times the sample absorption factor "
+            "`instrument.geometry.mu_r_per_angstrom` that the bank declares instead. A "
+            "negative factor is a net factor, specimen over vanadium. The message names "
+            "any incident-spectrum coefficient refined beside the factor. With neither "
+            "a radius nor a factor declared, no correction runs and this line does not "
+            "appear."
         ),
     ),
     "STAGE_FREED_NOTHING": HelpEntry(

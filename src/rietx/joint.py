@@ -3969,7 +3969,8 @@ class JointRefinement:
             # a bank's own two statements (T-5), per pattern as in the single
             # fit: µR at both ends of its window, and whether its channel width
             # was applied.  Silent on a constant-wavelength pattern.
-            diags.extend(_tof_absorption_diagnostics(model))
+            diags.extend(_tof_absorption_diagnostics(
+                model, values, table.moving_paths))
             diags.extend(_tof_intensity_basis_diagnostics(model))
             if _is_tof(model) and n > 1:
                 # whether this bank's σ can carry the weight a joint fit gives it

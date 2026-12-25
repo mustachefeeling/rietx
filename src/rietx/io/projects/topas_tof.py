@@ -1398,7 +1398,9 @@ def from_tof(structure, instrument, *, data_file: str, x_range: tuple | None = N
     if src.incident_spectrum.itype != 0:
         raise ValueError("an incident spectrum (ITYP ≠ 0) has no TOPAS "
                          "counterpart this writer can state")
-    if instrument.geometry.mu_r is not None or instrument.geometry.capillary_radius_mm:
+    geom = instrument.geometry
+    if (geom.mu_r is not None or geom.capillary_radius_mm
+            or geom.mu_r_per_angstrom is not None):
         raise ValueError("an absorption correction has no TOPAS counterpart "
                          "this writer can state")
     pr = src.profile_tof
