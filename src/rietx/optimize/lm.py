@@ -127,7 +127,7 @@ cond(JᵀJ) = cond(J)² makes reduced precision unrecoverable.
 from __future__ import annotations
 
 import bisect
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Callable
 
@@ -362,6 +362,12 @@ class LinearInequality:
     #: landing on it exactly is what ended WP-1938's stalls; it stays exact
     #: and was not measured interior.
     interior: bool = False
+    #: rows that guide the search and do not belong in the answer, a mask over
+    #: the rows, or ``None`` for none.  Where one holds the point a solve
+    #: ends on, the runner drops these rows and solves again from there
+    #: (:func:`released`).  A bank's γ(d) and σ²(d) rows at the two ends of its
+    #: fitted range are such rows: no reflection reads the law there.
+    guide: np.ndarray | None = None
 
     def floor(self, slack: np.ndarray, after: np.ndarray | None = None) -> np.ndarray:
         """The lowest slack a step may leave each row at, from ``slack``.
@@ -938,32 +944,76 @@ def _active_rows(ineqs: list[LinearInequality], x: np.ndarray,
     ``None`` where ``nnls`` reaches its iteration cap: the solve has already
     converged, so a missing multiplier is recorded and never raised.
     """
+    holding = _holding_rows(ineqs, x, half_grad, box)
+    if holding is None:
+        return None
+    out: dict[str, np.ndarray] = {}
+    for iq, k in holding:
+        mask = out.setdefault(iq.label, np.zeros(len(x), dtype=bool))
+        mask |= np.asarray(iq.T[k]) != 0.0
+    return out
+
+
+def _holding_rows(ineqs: list[LinearInequality], x: np.ndarray,
+                  half_grad: np.ndarray, box: np.ndarray
+                  ) -> list[tuple[LinearInequality, int]] | None:
+    """The rows of :func:`_active_rows`, each as its block and its index in
+    it; ``None`` where the multipliers were not measured."""
     from scipy.optimize import nnls
 
-    labels: list[str] = []
-    rows: list[np.ndarray] = []
+    found: list[tuple[LinearInequality, int]] = []
     for iq in ineqs:
         slack = iq.slack(x)
         scale = max(float(np.max(np.abs(slack), initial=0.0)), 1.0)
-        for k in np.flatnonzero(np.abs(slack) <= _ON_FACE * scale):
-            labels.append(iq.label)
-            rows.append(np.asarray(iq.T[k], dtype=np.float64))
-    if not rows:
-        return {}
+        found += [(iq, int(k)) for k in np.flatnonzero(np.abs(slack) <= _ON_FACE * scale)]
+    if not found:
+        return []
     free = box == 0
-    G = np.vstack(rows)
+    G = np.vstack([np.asarray(iq.T[k], dtype=np.float64) for iq, k in found])
     if not np.any(G[:, free] != 0.0):
-        return {}
+        return []
     try:
         mu, _ = nnls(G[:, free].T, np.asarray(half_grad, dtype=np.float64)[free])
     except RuntimeError:                    # the iteration cap
         return None
-    out: dict[str, np.ndarray] = {}
-    for label, row, m in zip(labels, G, mu, strict=True):
-        if m > 0.0:
-            mask = out.setdefault(label, np.zeros(len(x), dtype=bool))
-            mask |= row != 0.0
-    return out
+    return [f for f, m in zip(found, mu, strict=True) if m > 0.0]
+
+
+def released(ineqs: list[LinearInequality], out: LMOutcome
+             ) -> list[LinearInequality] | None:
+    """``ineqs`` without their :attr:`~LinearInequality.guide` rows, where one
+    of those holds ``out``'s point, and ``None`` where none does.
+
+    A point no guide row holds is a minimum of the problem without them too
+    (every multiplier of theirs is zero), so there is nothing to solve again
+    and the fit keeps its answer to the last bit."""
+    if not any(iq.guide is not None and iq.guide.any() for iq in ineqs):
+        return None
+    J, r = out.jac, out.fun
+    half_grad = J.rmatvec(r) if isinstance(J, BlockJacobian) else to_host_fp64(J).T @ r
+    holding = _holding_rows(ineqs, out.x, half_grad, out.active_mask)
+    if not any(iq.guide is not None and iq.guide[k] for iq, k in holding or ()):
+        return None
+    kept = []
+    for iq in ineqs:
+        if iq.guide is None:
+            kept.append(iq)
+        elif not iq.guide.all():
+            kept.append(replace(iq, T=np.ascontiguousarray(iq.T[~iq.guide]),
+                                c=iq.c[~iq.guide].copy(), guide=None))
+    return kept
+
+
+def continued(first: LMOutcome, second: LMOutcome) -> LMOutcome:
+    """``second``, a solve started where ``first`` ended, with the counts of
+    both: one stage reports one set of evaluations and held steps."""
+    by = dict(first.truncated_by)
+    for label, n in second.truncated_by.items():
+        by[label] = by.get(label, 0) + n
+    return replace(second, nfev=first.nfev + second.nfev, njev=first.njev + second.njev,
+                   n_outer=first.n_outer + second.n_outer,
+                   n_truncated=first.n_truncated + second.n_truncated,
+                   truncated_by=by, n_stalled=first.n_stalled + second.n_stalled)
 
 
 def _trial_step(A, b: np.ndarray, lam: float, x: np.ndarray, lo: np.ndarray,

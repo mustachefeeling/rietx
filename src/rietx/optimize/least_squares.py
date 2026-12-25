@@ -3822,9 +3822,11 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     One row per distinct d: every reflection of the frozen list, at the
     starting cell (a stage that frees the cell beside the widths holds the rows
     to first order only, :func:`texture_positivity_inequalities`' rule), and
-    the frozen fitted range's two ends (``CompiledTOFModel.d_range``), so the
-    next stage's reflection list, drawn from a calibration that may have
-    moved, starts inside too.  The sample's own Lorentzian terms
+    the frozen fitted range's two ends (``CompiledTOFModel.d_range``).  The
+    end rows guide the search (:attr:`.lm.LinearInequality.guide`): they bring
+    back a start far too wide, and where one still holds the answer the stage
+    drops it and solves again, because a γ(d) that is truly negative past the
+    last reflection is a law the data allow.  The sample's own Lorentzian terms
     (``tof_sample_gamma``) have floors of 0 and are left out, so the row is
     the instrument's γ alone, which is what the compile refuses.
 
@@ -3889,17 +3891,19 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
         return []
     values = table.decode(x0)
     ds: list[np.ndarray] = []
-    if model.d_range is not None:
-        ds.append(np.asarray(model.d_range, dtype=np.float64))
     for ip, cp in enumerate(model.phases):
         if len(cp.reflections.hkl) == 0:
             continue
         cell = tuple(values[f"phases.{ip}.cell.{k}"]
                      for k in ("a", "b", "c", "alpha", "beta", "gamma"))
         ds.append(np.asarray(d_spacings(cp.reflections.hkl, *cell), dtype=np.float64))
-    if not ds:
+    lines = np.concatenate(ds) if ds else np.empty(0)
+    ends = (np.empty(0) if model.d_range is None
+            else np.asarray(model.d_range, dtype=np.float64))
+    d = np.unique(np.concatenate([lines, ends]))
+    if not d.size:
         return []
-    d = np.unique(np.concatenate(ds))
+    guide = ~np.isin(d, lines)              # no reflection reads the law there
     basis = np.stack([d ** k for k in powers], axis=1)
     T = basis @ C
     c = basis @ d0[rows]
@@ -3915,7 +3919,8 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
     slack = T @ x0 + c
     margin = TIED_BOUND_MARGIN * (np.abs(T) @ np.abs(x0) + np.abs(c))
     c = np.where(slack >= margin, c - margin, c)
-    return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior)]
+    return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior,
+                                    guide=guide[keep])]
 
 
 def _equation_width_rows(model: CompiledModel, table: ParameterTable, C: np.ndarray,
@@ -4303,7 +4308,8 @@ def _on_joint_columns(builders, models: list[CompiledModel], mtable, x0: np.ndar
                 T[:, cols] = block.T
                 out.append(lm_mod.LinearInequality(T=T, c=block.c,
                                                    label=f"pattern.{h} {block.label}",
-                                                   interior=block.interior))
+                                                   interior=block.interior,
+                                                   guide=block.guide))
     return out
 
 
@@ -4644,15 +4650,24 @@ def _lm_outcome(residual, jacobian, x0, lo, hi, *, max_nfev, ftol,
         else:
             events.emit("eval", **data)
 
-    return lm_mod.minimize(residual, jacobian, x0, lo=lo, hi=hi,
-                           max_nfev=max_nfev, ftol=ftol,
-                           inequalities=inequalities,
-                           callback=accept_cb if track is not None else None,
-                           on_trial=trial_cb if events is not None else None,
-                           normal_equations=normal_equations,
-                           check=(None if cancel is None
-                                  else _cancel_check(cancel, stage)),
-                           shift_tol=shift_tol)
+    def solve(start, rows, budget):
+        return lm_mod.minimize(residual, jacobian, start, lo=lo, hi=hi,
+                               max_nfev=budget, ftol=ftol,
+                               inequalities=rows,
+                               callback=accept_cb if track is not None else None,
+                               on_trial=trial_cb if events is not None else None,
+                               normal_equations=normal_equations,
+                               check=(None if cancel is None
+                                      else _cancel_check(cancel, stage)),
+                               shift_tol=shift_tol)
+
+    out = solve(x0, inequalities, max_nfev)
+    # the guide rows bring a poor start back; where one still holds the
+    # answer it is dropped and the stage goes on from there, in one budget
+    rows = lm_mod.released(inequalities, out) if inequalities else None
+    if rows is None or out.nfev >= max_nfev:
+        return out
+    return lm_mod.continued(out, solve(out.x, rows, max_nfev - out.nfev))
 
 
 class _StepTracker:

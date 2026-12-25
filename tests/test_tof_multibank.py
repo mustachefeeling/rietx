@@ -2028,3 +2028,37 @@ def test_rows_that_never_bind_leave_a_joint_fit_bit_for_bit(monkeypatch):
         assert held == _fit_with_positive_widths()
     finally:
         compiled.set_enabled(was)
+
+
+@pytest.mark.parametrize("kind", ["single", "joint"])
+def test_a_width_law_negative_past_the_last_line_is_refined_unbiased(kind, monkeypatch):
+    """γ(d) = 20 − 6d is positive at silicon's last line (3.136 Å)
+    and negative at both banks' longest d.  The row at the end of the fitted
+    range guides the search and then goes, so the answer is the truth's.
+    Kept, it holds the law up where no reflection reads it, and gam0 comes
+    back many esd low: the arm without the release measures that."""
+    from rietx.optimize import lm
+
+    law, grids = dict(gam0=20.0, gam1=-6.0), (GRID_90, GRID_150)
+    data = [tof_pattern(bank(**gen, **law), grids[h], seed=1 + h)
+            for h, gen in enumerate((BANK_90, BANK_150))]
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("base", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("widths", ["phases.*.scale", "instrument.background.c*",
+                            PROF + "gam0", PROF + "gam1"])])
+
+    def off_by() -> list[float]:
+        start = silicon()
+        start.phases[0].scale.value = 12.0
+        ins = [bank(**gen, gam0=15.0, gam1=-3.0) for gen in (BANK_90, BANK_150)]
+        if kind == "joint":
+            r = rx.JointRefinement(start, ins).fit(data, plan=plan, telemetry=False)
+            found = [r.parameter(f"pattern.{h}.{PROF}gam0") for h in (0, 1)]
+        else:
+            found = [rx.Refinement(start, i).fit(d, plan=plan, telemetry=False)
+                     .parameter(PROF + "gam0") for i, d in zip(ins, data, strict=True)]
+        return [(p.value - 20.0) / p.stderr for p in found]
+
+    assert max(map(abs, off_by())) < 4.0
+    monkeypatch.setattr(lm, "released", lambda rows, out: None)
+    assert min(off_by()) < -5.0
