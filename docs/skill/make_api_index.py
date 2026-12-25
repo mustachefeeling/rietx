@@ -631,7 +631,7 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "and, with a bar and your probe amplitude, A_det; a restricted fit below the full one "
                 "restarts the full fit and is recorded. Numbers only, no verdict; "
                 "readings in `references/magnetic.md`.",
-                ("rietx.schemas.results.DistortionTotal",
+                ("rx.DistortionTotal",
                  "rietx.report.DistortionBlockTests",
                  "rietx.report.DistortionBlockTest",
                  "rietx.report.block_comparison",
