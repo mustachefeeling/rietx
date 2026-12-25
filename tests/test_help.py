@@ -283,7 +283,9 @@ def _variant_models() -> list[tuple[Structure, Instrument]]:
                     coefficients=[Parameter(value=float(n))
                                   for n in range(1, 10)]
                     + [Parameter(value=0.0), Parameter(value=0.0)])),
-            geometry=Geometry(kind="debye_scherrer"))),
+            geometry=Geometry(kind="debye_scherrer",
+                              # the bank's own absorption factor (WP-2318)
+                              mu_r_per_angstrom=Parameter(value=0.0)))),
     ]
 
 
@@ -529,9 +531,11 @@ NOT_OPT_IN: dict[str, str] = {
 }
 
 
-def _undeclared_models() -> tuple[Structure, Instrument]:
-    """:func:`_default_models` with every opt-in block it carries removed,
-    on a Bragg-Brentano plate, the one geometry that takes roughness."""
+def _undeclared_models(row=None) -> tuple[Structure, Instrument]:
+    """:func:`_default_models` with every opt-in block it carries removed.
+
+    On a Bragg-Brentano plate, the one geometry that takes roughness, or on a
+    bare bank where ``row`` is bound to a time-of-flight source."""
     structure, instrument = _default_models()
     instrument.geometry = Geometry(kind="bragg_brentano", goniometer_radius_mm=240.0)
     phase = structure.phases[0]
@@ -540,6 +544,10 @@ def _undeclared_models() -> tuple[Structure, Instrument]:
     phase.peak_equations = []
     instrument.peak_equations = []
     instrument.profile.box_a = instrument.profile.box_b = None
+    if row is not None and row.source == "neutron_tof":
+        instrument = Instrument(
+            source=TOFSource(difc=5123.45, two_theta_bank_deg=90.0),
+            geometry=Geometry(kind=row.geometry))
     return structure, instrument
 
 
@@ -561,7 +569,7 @@ def _declare(row, structure, instrument) -> None:
 def test_an_opt_in_declaration_creates_exactly_its_families(row):
     """The line an unknown path's error prints, executed: on a model that
     lacks the correction, it creates a row in every family the row claims."""
-    structure, instrument = _undeclared_models()
+    structure, instrument = _undeclared_models(row)
     structure.phases[0].atoms[0].biso.vary = True  # a free biso, as a fit leaves it
     before = _families_with_rows(structure, instrument)
     assert not before & set(row.families), row.name
@@ -578,6 +586,18 @@ def test_a_geometry_bound_declaration_is_refused_off_its_geometry(row):
     """``geometry`` and ``source`` are claims about the schema's refusals, so
     the declaration raises on any other kind, which is why the hint stays
     silent there."""
+    if row.source == "neutron_tof":
+        structure, instrument = _undeclared_models()  # the X-ray plate
+        with pytest.raises(ValueError, match="debye_scherrer"):
+            _declare(row, structure, instrument)
+        # the source half: a capillary at one wavelength.  An assignment does
+        # not re-run the instrument's validators, so the table says it.
+        structure, instrument = _undeclared_models()
+        instrument.geometry = Geometry(kind="debye_scherrer")
+        _declare(row, structure, instrument)
+        with pytest.raises(ValueError, match="mu_r_per_angstrom"):
+            ParameterTable(structure, instrument)
+        return
     assert (row.geometry, row.source) == ("bragg_brentano", "xray_cw")
     structure, instrument = _undeclared_models()
     instrument.geometry = Geometry(kind="debye_scherrer")

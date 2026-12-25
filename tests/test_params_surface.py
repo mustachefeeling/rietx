@@ -1531,6 +1531,22 @@ def test_roughness_on_a_plate_names_its_declaration():
         ref.set_vary(["instrument.geometry.surface_roughness.a"], True)
 
 
+def test_a_banks_absorption_factor_names_its_declaration():
+    """WP-2318: a bank's geometry has no other row, so the owner is the
+    instrument; at one wavelength the declaration is refused, so the hint
+    is the nearest path there."""
+    path = "instrument.geometry.mu_r_per_angstrom"
+    structure, capillary = perturbed_models()
+    bank = rx.Instrument.tof_neutron_bank(difc=12000.0, two_theta_bank_deg=90.0)
+    with pytest.raises(ValueError, match=r"time-of-flight sample absorption, which "
+                       r"the instrument does not declare\. Declare it with instrument"
+                       r"\.geometry\.mu_r_per_angstrom = Parameter\(value=0\.0\)\.$"):
+        rx.Refinement(structure, bank, history=False).set_vary([path], True)
+    with pytest.raises(ValueError, match="unknown parameter path") as caught:
+        rx.Refinement(structure, capillary, history=False).set_vary([path], True)
+    assert "Declare it" not in str(caught.value)
+
+
 def test_a_joint_fits_scoped_path_carries_its_histogram():
     from rietx.help import undeclared_opt_in
 

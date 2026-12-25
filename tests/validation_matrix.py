@@ -3713,6 +3713,12 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
         "test_restraints.py::test_bond_restraint_recovers_perturbed_coordinate",
         "test_expression_restraint.py::test_a_cell_lands_where_the_data_and_the_row_balance",
     ),
+    "tof_absorption_factor": (
+        "test_tof_absorption_factor.py::test_the_factor_is_rouse_at_each_reflections_own_mu_r",
+        "test_tof_absorption_factor.py::test_the_derivative_matches_the_rouse_chain_and_a_central_difference",
+        "test_tof_absorption_factor.py::test_a_known_factor_is_recovered_at_three_bank_angles",
+        "test_tof_absorption_factor.py::test_topas_refines_the_same_factor_and_biso_from_the_same_pattern",
+    ),
     "flat_plate_absorption": (
         "test_flat_plate.py::test_reflection_matches_the_defining_integral",
         "test_flat_plate.py::test_transmission_matches_the_defining_integral",

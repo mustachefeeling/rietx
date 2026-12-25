@@ -356,6 +356,8 @@ def _parameter_paths() -> set[str]:
     # a declared spectrum, since ITYP 0 (the default) has no coefficient rows
     bank.source.incident_spectrum = IncidentSpectrum(
         itype=3, coefficients=[Parameter(value=1.0)] * 12)
+    # and its own absorption factor, a row only where declared (WP-2318)
+    bank.geometry.mu_r_per_angstrom = Parameter(value=0.0)
     # a manual background, whose heights (``instrument.background.h0`` …)
     # exist on no other kind's table (WP-2382)
     manual = plain.model_copy(update={"background": BackgroundManual.from_points(
