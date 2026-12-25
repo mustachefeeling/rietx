@@ -342,6 +342,15 @@ def test_a_call_with_no_restart_has_no_rows_before(gamma_null):
     assert out.restarted_result is None
 
 
+@SYN
+def test_a_fit_result_in_place_of_the_refinement_is_refused_by_name(gamma_null):
+    """The likeliest wrong call: the result ``fit()`` returned, not the refinement that ran it."""
+    ref, data, _ = gamma_null
+    with pytest.raises(TypeError, match="^distortion_block_tests got RefinementResult: pass the "
+                                        "Refinement that ran the fit "):
+        RD.distortion_block_tests(ref.result_, data)
+
+
 # --------------------------------------------------------------------------
 # 3. misuse: a pre-restart row read as evidence (C2_c20 seed 1)
 # --------------------------------------------------------------------------

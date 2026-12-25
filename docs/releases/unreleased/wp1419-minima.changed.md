@@ -1,0 +1,1 @@
+- `rietx.report.distortion.distortion_block_tests` given a fit's result raises a `TypeError` that asks for the `Refinement`, where it used to stop on a missing attribute (WP-1419, #1075).

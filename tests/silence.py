@@ -2438,6 +2438,30 @@ def _reading_undecided_silent() -> list:
         lambda phase, amps: fitted_reading(phase, 20.0 * amps).unsettled.amplitudes)
 
 
+def _one_start(seeded: bool, moved: bool) -> list:
+    """``one_start_diagnostics`` on LaMnO₃ Pnma: where it began, and whether the fit moved it."""
+    from rietx import Structure
+    from rietx.report.distortion_minima import one_start_diagnostics, seeded_amplitudes
+    from tests.test_distortion_minima import stated
+
+    began = Structure(phases=[stated("lamno3-pnma", seeded=seeded)])
+    ended = began.model_copy(deep=True)
+    if moved:
+        for mode in ended.phases[0].distortion_modes.modes:
+            mode.amplitude.value += 0.1
+    return one_start_diagnostics(seeded_amplitudes(began), ended)
+
+
+def _one_start_fires() -> list:
+    """Begun at the generic seed, and moved off it."""
+    return _one_start(seeded=True, moved=True)
+
+
+def _one_start_silent() -> list:
+    """Begun at a distorted child's own amplitudes; and the seed left where it was."""
+    return _one_start(seeded=False, moved=True) + _one_start(seeded=True, moved=False)
+
+
 SILENCE: dict[str, Pair] = {
     "BACKGROUND_POINT_ABOVE_DATA": Pair(
         _point_above_fires, _point_above_silent, "tests/test_background_manual.py"),
@@ -2466,6 +2490,9 @@ SILENCE: dict[str, Pair] = {
     "COMPARISON_UNCONVERGED": Pair(
         _comparison_fires, _comparison_silent,
         "tests/test_compare_freed.py (stub fits: the #1685 pair's fits take seconds)"),
+    "DISTORTION_ONE_START": Pair(
+        _one_start_fires, _one_start_silent,
+        "tests/test_distortion_minima.py::test_a_fit_from_the_seed_says_it_is_one_start_and_no_other_fit_does"),
     "DISTORTION_READING_UNDECIDED": Pair(
         _reading_undecided_fires, _reading_undecided_silent,
         "tests/test_mode_pairing.py::test_the_totals_carry_the_warning_and_the_suggestions_vector_settles_it"),

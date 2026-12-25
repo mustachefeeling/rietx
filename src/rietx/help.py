@@ -2854,6 +2854,20 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "amplitudes back, which changes neither the structure nor the pattern."
         ),
     ),
+    "DISTORTION_ONE_START": HelpEntry(
+        title="A distortion fit that ran from one start",
+        description=(
+            "A child stated on mode amplitudes began at the generic seed "
+            "`displacive_statement` gives, and the fit moved off it. Close to the parent "
+            "structure the pattern does not say which way a mode that lowers the symmetry "
+            "should go, so the seed's signs are a fixed choice. Chi2 can have several "
+            "minima in the amplitudes, and one fit reports the one it falls into, often "
+            "with an Rwp close to another's. Nothing about this fit is known to be wrong. "
+            "`ref.distortion_minima(data)` fits the phase from several starts on private "
+            "copies and lists every place they end, each with its chi2, its amplitudes and "
+            "the bond lengths and angles it gives."
+        ),
+    ),
     "DISTORTION_READING_UNDECIDED": HelpEntry(
         title="Mode amplitudes with no settled smaller reading",
         description=(
@@ -7552,7 +7566,9 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "uncalibrated on misfit; a bar needs the caller's `detectability_probe` (Å), "
             "which has no default. `None` when no phase carries `distortion_modes`, and on "
             "a joint fit's result, whose builder writes none of the per-phase technique "
-            "fields (geometry, cell volumes and this one alike)."
+            "fields (geometry, cell volumes and this one alike). These are the blocks of "
+            "one fit. `Refinement.distortion_minima` runs it from several starts and lists "
+            "every place they end."
         ),
         anchor="reference/parameter-table.html#what-the-fit-reports-about-the-blocks",
     ),

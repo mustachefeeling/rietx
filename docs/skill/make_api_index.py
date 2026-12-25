@@ -638,6 +638,25 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                  "rietx.report.detectability_amplitude"),
             ),
             (
+                "Every place a fit on mode amplitudes can end",
+                "`ref.distortion_minima(data, plan=\"mccusker_structural\")` fits the "
+                "child from several starts on private copies: the amplitudes as "
+                "stated, the generic seed in each block-sign class of the parent "
+                "group, one release per irrep block, and uniform random ones. It "
+                "returns `DistortionMinima`: `minima` by χ², each a "
+                "`DistortionMinimum` with ΔBIC to the lowest, the starts that "
+                "ended there, the block amplitudes and a `DistortionPolyhedron` "
+                "per coordination shell; `starts` and `not_run` account for every "
+                "start. No pick. `found.refinement(i)` is landing i's own "
+                "`Refinement`. It costs a whole fit per start. Readings in "
+                "`references/magnetic.md`.",
+                ("rietx.report.DistortionMinima",
+                 "rietx.report.DistortionMinimum",
+                 "rietx.report.DistortionPolyhedron",
+                 "rietx.report.DistortionStart",
+                 "rietx.report.DistortionNotRun"),
+            ),
+            (
                 "Displacive candidates of a parent",
                 "`distortion_candidates(parent, k, sites=None)` from "
                 "`rietx.crystallography.magnetic.isotropy` lists every child a "

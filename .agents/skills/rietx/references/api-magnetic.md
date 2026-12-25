@@ -52,6 +52,21 @@ A fit of a phase carrying `Phase.distortion_modes` returns `RefinementResult.dis
 - `rietx.report.block_comparison(chi2_restricted: float, chi2_full: float, n_points: int, m: int, *, esd_inflation_restricted: float | None, esd_inflation_full: float | None, chi2_red_full: float) -> tuple[float | None, float, float]` — (ΔBIC, Λ, Λ's p) for m parameters held at 0, from the two fits' numbers.
 - `rietx.report.detectability_amplitude(lambdas, exponents, target: float, *, probe: float) -> float | None` — A_det = min_j probe·(target/λ_j)^(1/p_j), Å; `None` where no mode moves the pattern.
 
+## Every place a fit on mode amplitudes can end
+
+`ref.distortion_minima(data, plan="mccusker_structural")` fits the child from several starts on private copies: the amplitudes as stated, the generic seed in each block-sign class of the parent group, one release per irrep block, and uniform random ones. It returns `DistortionMinima`: `minima` by χ², each a `DistortionMinimum` with ΔBIC to the lowest, the starts that ended there, the block amplitudes and a `DistortionPolyhedron` per coordination shell; `starts` and `not_run` account for every start. No pick. `found.refinement(i)` is landing i's own `Refinement`. It costs a whole fit per start. Readings in `references/magnetic.md`.
+
+- `rietx.report.DistortionMinima` — Every place a distortion fit ends from several starts (WP-1419).
+  Fields: `minima: list[DistortionMinimum]`, `starts: list[DistortionStart]`, `not_run: list[DistortionNotRun] = []`, `phase: int`, `n_classes: int | None = None`, `class_blocks: list[tuple[str, tuple[str, str, str], str]] = []`, `class_modes: list[list[int]] = []`, `class_free: list[int] = []`, `class_reason: str | None = None`, `held: list[str] = []`, `n_effective: float`, `seed: int`, `n_uniform: int`, `max_class_starts: int`, `release: bool`, `uniform_width: float`, `merge_sigma: float`, `plan: PlanSpec`, `two_theta_limits: tuple[float, float] | None = None`, `cancelled: bool = False`
+- `rietx.report.DistortionMinimum` — One place the starts of `rietx.Refinement.distortion_minima` ended.
+  Fields: `starts: list[str]`, `start_chi2: list[float]`, `chi2: float`, `delta_bic: float | None`, `reached: int`, `n_starts: int`, `status: Literal['converged', 'max_iter']`, `blocks: list[DistortionTotal]`, `amplitudes: dict[str, float]`, `esds: dict[str, float | None]`, `geometry: list[DistortionPolyhedron]`, `codes: list[str] = []`
+- `rietx.report.DistortionPolyhedron` — One coordination polyhedron of a landing: its bond lengths and angles.
+  Fields: `centre: str`, `ligands: list[str]`, `n: int`, `shape: Literal['octahedron', 'tetrahedron'] | None = None`, `d_min: float`, `d_mean: float`, `d_max: float`, `angle_variance: float | None = None`
+- `rietx.report.DistortionStart` — One start of `rietx.Refinement.distortion_minima`, and where it ended.
+  Fields: `name: str`, `kind: Literal['stated', 'class', 'release', 'uniform']`, `amplitudes: list[float] | None = None`, `block: tuple[str, tuple[str, str, str], str] | None = None`, `class_number: int | None = None`, `signs: list[int] | None = None`, `chi2: float | None = None`, `status: Literal['converged', 'max_iter', 'diverged'] | None = None`, `landing: int | None = None`, `reason: str | None = None`
+- `rietx.report.DistortionNotRun` — Starts `rietx.Refinement.distortion_minima` did not run, and why.
+  Fields: `kind: Literal['class', 'release', 'uniform']`, `what: str`, `n: int`, `reason: str`
+
 ## Displacive candidates of a parent
 
 `distortion_candidates(parent, k, sites=None)` from `rietx.crystallography.magnetic.isotropy` lists every child a displacement at `k` can give: one per (irrep, direction) of `candidates(kind="displacive")` over the named sites (all by default), the child `Phase` in a standard setting with (P, p), and its `distortion_basis`, every irrep the child admits, in Å. `driving` is the candidate's own irrep, `rest` the others. The k fence (2k in the reciprocal lattice) is `candidates`'. A candidate whose child the probe refuses still comes back, with `child` `None` and `refusal` set (its `code`, `message` and each draw's operation count): `DISTORTION_CHILD_LARGER` (the atoms cannot realise the group), `_SMALLER` (a tolerance miss) or `_UNIDENTIFIED`.

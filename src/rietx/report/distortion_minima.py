@@ -54,7 +54,10 @@ from .schemas import (
 #: restated in P2₁/m, SrZrO₃ in Pnma) and one child with a single minimum, 640
 #: patterns: 16 such starts beside the stated, release and at most 8 class
 #: starts reached the lowest χ² any of 29 to 55 starts found in all 640, and
-#: missed one landing within ΔBIC 6 of it.  Untested beyond them.
+#: missed one landing within ΔBIC 6 of it.  Untested beyond them.  Kerman et
+#: al. (2012), *Acta Cryst.* A**68**, 222, § 3.8, drew the same amplitudes
+#: uniformly on simulated LaMnO₃: 0.1 Å sufficed there, 0.75 Å was about the
+#: widest that did, and too narrow a draw may not leave a local minimum.
 #: *(Chosen: WP-1419, 2026-12-25 — the width those searches ran at.)*
 DISTORTION_UNIFORM_WIDTH = 0.3
 #: Two fits are one landing where every amplitude and cell parameter agrees

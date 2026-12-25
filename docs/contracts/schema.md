@@ -1440,3 +1440,8 @@ Also in 0.64 (WP-1990): ``RefinementResult.stages`` is ``None`` on a history ste
 the GUI drew again.  It was ``[]``, which says no stage ran.  A fit writes the list
 as before, and ``refine.replay`` still returns ``[]``.  An older build refuses a
 result holding the ``None``.
+
+Also in 0.64 (WP-1419, the search over starts): ``DistortionMinima``,
+``DistortionMinimum``, ``DistortionStart``, ``DistortionNotRun`` and
+``DistortionPolyhedron`` are new.  They are the answer to one call,
+``Refinement.distortion_minima``, and are not stored in a project or a result.

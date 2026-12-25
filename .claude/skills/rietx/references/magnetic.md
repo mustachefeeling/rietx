@@ -61,6 +61,9 @@ A child stated on mode amplitudes (`Phase.distortion_modes`) reports per irrep b
 | `DistortionRestart.tests_before` | Read a row there as evidence about its block. It stands against a fit the restart proved short of its optimum (a restricted refit cannot lie below the full model's optimum: Kerman et al. 2012, *Acta Cryst.* A68, 222, p. 231); read `DistortionBlockTests.tests` |
 | `DistortionBlockTest.delta_bic` ≤ 0 with `lambda_p` ≥ 0.05 | Drop those blocks. Other blocks can carry a real block's intensity (the inclusion step of Kerman et al. 2012, *Acta Cryst.* A68, 222, § 3.5); read its `DistortionBlockTests.reduced_retests` entry, a number, not a ruling |
 | `DistortionTotal.primary` `None` | Read it as "not primary". The record's parent operations did not map its reference structure onto itself, so the answer could not be built; the other fields stand |
+| `DistortionMinima.minima[0]` | Read it as the answer. It is the lowest χ² these starts found (`ref.distortion_minima(data)`). Weigh the rows by `delta_bic`, by `geometry` (`d_min` to `d_max` in Å, `angle_variance` in deg²) and by what you know of the specimen. A bond length you know goes on `Phase.restraints`, and the search runs again |
+| `DistortionMinimum.reached` | Read it as a probability. It counts the starts that ended there, out of `n_starts` |
+| `DistortionMinima.not_run` | Read a short list of minima as complete. It names each start skipped, with its reason; `class_start(number)` gives a skipped class's amplitudes for `set_values` |
 | `DistortionBlockTests.restarts` non-empty | Read the rows against the fit you passed in. A restricted refit fell below it, so the full fit was refitted; the rows compare against `DistortionBlockTests.restarted_result` |
 
 ## Moment codes

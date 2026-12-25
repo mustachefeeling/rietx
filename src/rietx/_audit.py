@@ -241,6 +241,7 @@ DEFAULT_SEATS: dict[str, int] = {
     "rietx.refine.Refinement.fit": 2002,
     "rietx.refine.Refinement.run_stage": 2002,
     "rietx.refine.refine": 2002,
+    "rietx.refine.Refinement.distortion_minima": 2004,
     "rietx.refine.Refinement.summary": 2004,
     "rietx.background.auto.auto_background": 2002,
     "rietx.sequential.refine_sequential": 2003,
@@ -1326,6 +1327,25 @@ ROWS: tuple[Row, ...] = (
         responds=("weigh the stated change in scattering power against the numbers you "
                   "quote, or restore the correction"),
         scope=("all",)),
+    Row("DISTORTION_ONE_START", "code", tier=3, ambiguity=2,
+        evidence=("fires where a fit freed symmetry-breaking mode amplitudes that stood exactly at "
+                  "the statement's generic seed (their ratios are the seed's to 1e-9, a round-off "
+                  "bound) and moved them; silent on amplitudes the caller set, on a second fit, and "
+                  "inside the search (report/distortion_minima.py seeded_amplitudes, "
+                  "one_start_diagnostics; tests/test_distortion_minima.py). That chi2 has several "
+                  "minima was measured on 640 synthetic Cu Ka patterns, plan mccusker_structural, "
+                  "1 000 and 3 000 counts at the top: the start at the seed missed the best landing "
+                  "in 144, all on the tilted children LaMnO3 in Pnma and restated in P 2_1/m and "
+                  "SrZrO3 in Pnma, and in none of 160 on a child of LaMnO3's Pnma with one minimum. "
+                  "Development data, two perovskites; untested on a real pattern"),
+        grounds=("Reports that one start was made and names the call that makes more; it moves no "
+                 "value, runs nothing and calls no answer wrong. The seed's signs are a fixed "
+                 "convention of the package's, so the caller did not choose the valley the fit fell "
+                 "into and cannot see that it was chosen. Where it fails: it also fires on a child "
+                 "with one minimum, where the search returns one landing."),
+        response="info",
+        responds=("before quoting the amplitudes, run ref.distortion_minima(data) and read every "
+                  "landing; nothing about this fit needs changing")),
     Row("DISTORTION_READING_UNDECIDED", "code", tier=1, ambiguity=3,
         response="warning",
         responds=("do not quote the block totals as the size of the distortion before deciding: "
@@ -11181,6 +11201,44 @@ ROWS: tuple[Row, ...] = (
                  "row stays on the record; the level is one Hamilton tabulates, the use ours. "
                  "Ruled by Mike on PR #1916."),
         approved="2026-12-04"),
+    Row("rietx.report.distortion_minima.DISTORTION_UNIFORM_WIDTH", "constant", tier=3, value=0.3,
+        evidence=("the half-width, A per amplitude, the uniform starts were measured at: 640 "
+                  "synthetic Cu Ka patterns (15-90 deg, 1 000 and 3 000 counts at the top) of LaMnO3 "
+                  "in Pnma, restated in P 2_1/m, SrZrO3 in Pnma and a one-minimum child of "
+                  "LaMnO3's Pnma; one such start reached the best landing in 58 to 66 % of runs on "
+                  "the three tilted children, and sixteen, alone, in 479 of 480 of their patterns. "
+                  "No other width was tried. Kerman et al. (2012), Acta Cryst. A68, 222, section "
+                  "3.8, drew the same amplitudes uniformly on simulated LaMnO3 X-ray data: 0.1 A "
+                  "sufficed, 0.75 A was about the widest that did. Development data, two "
+                  "perovskites; untested beyond "
+                  "them, on a real pattern, and on a child whose largest amplitude is well above "
+                  "0.3 A per mode"),
+        grounds=("Places starts and touches no answer: every landing is a converged fit, and the "
+                 "width is on the record as uniform_width. A width too small finds fewer landings, "
+                 "one too large wastes fits on atoms that overlap. Multistart from uniform random "
+                 "points is Rinnooy Kan & Timmer (1987) Math. Program. 39, 27; the number is "
+                 "ours.")),
+    Row("rietx.report.distortion_minima.DISTORTION_MERGE_SIGMA", "constant", tier=3, value=3.0,
+        evidence=("two fits are one landing where every amplitude and cell parameter agrees within 3 "
+                  "combined esds, modulo the parent operations and an atom's lattice translations; "
+                  "equal to strategy.magnetic.SOLVE_MINIMUM_MODULUS_SIGMA, the moment search's rule "
+                  "for the same question, and not a value placed on these fits. At it the starts of "
+                  "LaMnO3 in Pnma fall into two landings on 20 of 20 synthetic Cu Ka patterns, the "
+                  "two assignments of the tilt pair. No other value was tried. Development data, two "
+                  "perovskites; untested beyond them"),
+        grounds=("Decides how many landings are listed, never which is right; every start's own chi2 "
+                 "and landing stay on the record, so another bar can be read off it. An esd multiple "
+                 "follows the data: weak data merge more. Where it fails: two places closer than the "
+                 "esds resolve are listed as one.")),
+    Row("rietx.report.distortion_minima._EQUAL", "constant", tier="invariant", value=1e-6,
+        evidence=("round-off: A or degrees two values of one parameter may differ by where neither "
+                  "fit has an esd for it, a held parameter or one the data cannot see, so such a "
+                  "parameter must be equal for two fits to be one landing; it reaches no number that "
+                  "an esd covers")),
+    Row("rietx.report.distortion_minima._METRIC_RTOL", "constant", tier="invariant", value=1e-6,
+        evidence=("round-off: whether a parent operation, applied to a fitted cell, leaves a metric "
+                  "the child's group allows; the exact cases are integer operations on the metric, "
+                  "and a cell that misses by more is a different cell")),
     Row("rietx.report.layer0.LAYER0_MATCH_TOL_DEG", "constant", value=0.08),
     Row("rietx.report.layer0.LAYER0_PEAK_SIGMA", "constant", tier=3, value=5.0,
         evidence=("ours: the height came with the first report (2026-07) with no source, and no "
@@ -14401,6 +14459,57 @@ ROWS: tuple[Row, ...] = (
                  "the cap; a pairing between 1 and 1.5 A passes silently.  Untested beyond these three "
                  "types and those the evidence names.  Ruled by Mike on PR #2010."),
         approved="2026-12-15"),
+    Row("rietx.refine.Refinement.distortion_minima:phase", "default", tier="caller", ambiguity=1, value=None,
+        evidence=("not given: the one phase whose mode amplitudes the plan frees; two are refused with "
+                  "a ValueError naming both and the argument")),
+    Row("rietx.refine.Refinement.distortion_minima:plan", "default", tier="caller", ambiguity=1, value=None,
+        evidence=("not given: the last fit's own plan, and before any fit the parameters the caller "
+                  "set to refine (Refinement.fit:plan's rule); recorded as DistortionMinima.plan, and "
+                  "a plan that frees no amplitude of the phase is refused before any fit")),
+    Row("rietx.refine.Refinement.distortion_minima:n_uniform", "default", tier=3, ambiguity=2, value=16,
+        evidence=("640 synthetic Cu Ka patterns (DISTORTION_UNIFORM_WIDTH's row), beside the stated, "
+                  "release and at most 8 class starts, scored against the 29 to 55 starts run on "
+                  "each: 16 reached the lowest chi2 in 640 and missed a rival within DeltaBIC 6 in 1; 8 "
+                  "reached it in 640 and missed a rival in 10, all at 1 000 counts. A landing none of "
+                  "those starts found is not counted. Development data, two perovskites; untested "
+                  "beyond them, on a real pattern, and on a child with more than 14 free amplitudes"),
+        grounds=("A count of starts for a search that lists every landing and picks none: more starts "
+                 "cost a fit each and can only add landings. The named dissenter is cost, and passes "
+                 "n_uniform=. The count is on the record.")),
+    Row("rietx.refine.Refinement.distortion_minima:max_class_starts", "default", tier=3, ambiguity=2, value=8,
+        evidence=("the same 640 patterns: with 16 uniform starts, no class start missed a rival "
+                  "within DeltaBIC 6 in 2, at most 8 in 1, all of them in 0 by construction, at 24, "
+                  "31 and 55 fits on LaMnO3 in P 2_1/m (32 classes; 45 against 117 core-seconds a "
+                  "pattern at 1 000 counts). The cap was read off the data after the run. Without the "
+                  "uniform starts, only a class start reached the best landing in 4 of 160 of "
+                  "that child's patterns. Development data; untested beyond them"),
+        grounds=("The classes double with every independent block sign, so an uncapped list has no "
+                 "bound on a low-symmetry child. The classes above the cap are named in not_run, and "
+                 "class_start(number) gives any one's amplitudes. The named dissenter wants every "
+                 "class, and passes a larger cap.")),
+    Row("rietx.refine.Refinement.distortion_minima:release", "default", tier=3, ambiguity=2, value=True,
+        evidence=("a block held at 0, refitted, then seeded and freed is distortion_block_tests' own "
+                  "restart; on the same 640 patterns the release starts alone reached the best landing "
+                  "in 632, where the stated start alone did in 496, for two one-stage refits a block. "
+                  "Development data; untested beyond them"),
+        grounds=("Cheaper than a whole fit and drawn from the stated landing, so it finds places near "
+                 "the answer the caller already has. False skips them and names each in not_run.")),
+    Row("rietx.refine.Refinement.distortion_minima:seed", "default", tier="caller", ambiguity=1, value=0,
+        evidence=("the seed of the uniform draws and of the classes drawn above the cap, recorded as "
+                  "DistortionMinima.seed; a fixed default makes one call give one record "
+                  "(tests/test_distortion_minima.py::"
+                  "test_the_same_call_gives_the_same_record_on_any_thread_count), and another value "
+                  "draws other starts")),
+    Row("rietx.refine.Refinement.distortion_minima:two_theta_limits", "default", tier="caller", ambiguity=1, value=None,
+        evidence=("not given: the last fit's limits, the full range before one, as "
+                  "Refinement.run_stage:two_theta_limits; recorded on the result")),
+    Row("rietx.refine.Refinement.distortion_minima:events", "default", tier="invariant", ambiguity=1, value=None,
+        evidence=("answer-invariant: an observation channel, each fit's events with the start's name "
+                  "added (Refinement.fit:events)")),
+    Row("rietx.refine.Refinement.distortion_minima:cancel", "default", tier="invariant", ambiguity=1, value=None,
+        evidence=("answer-invariant until it is set: a cancelled call returns what finished, names the "
+                  "rest in not_run and sets cancelled "
+                  "(tests/test_distortion_minima.py::test_a_cancelled_search_returns_what_finished)")),
     Row("rietx.crystallography.representation.distortion.displacive_statement:child", "default", tier="caller", ambiguity=1, value=None,
         evidence=("not given: the call names child and transform, or candidate=, and is refused "
                   "with a ValueError naming both forms when it names neither or both")),
@@ -14597,6 +14706,10 @@ ROWS: tuple[Row, ...] = (
         evidence=("arithmetic: names the switch that restores the correction, and the overrides "
                   "where the table has no value and Dispersion() alone is refused; conditional, "
                   "since the caller turned the correction off by name")),
+    Row("DISTORTION_ONE_START.suggestion", "suggestion", tier=1, ambiguity=2, value=1,
+        evidence=("arithmetic: names the one call that fits the phase from several starts and lists "
+                  "every landing, says it changes nothing here, and that after a single run_stage it "
+                  "needs plan=; picks no landing")),
     Row("DISTORTION_READING_UNDECIDED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence=("leaves the choice to the caller: keep the parameters' own amplitudes, or the "
                   "one call that writes a shorter vector, each with its length. The vector is given "

@@ -222,6 +222,8 @@ CASES: dict[tuple[str, str], tuple] = {
     ("Refinement.suggest", "mode"): (lambda c, v: c.fitted.suggest(c.data, mode=v), MODES),
     ("Refinement.report", "plan"): (lambda c, v: c.fitted.report(plan=v), None),
     ("Refinement.summary", "plan"): (lambda c, v: c.fitted.summary(plan=v), None),
+    ("Refinement.distortion_minima", "plan"): (
+        lambda c, v: c.fitted.distortion_minima(c.data, plan=v), None),
     ("Refinement.summary", "deliverable"): (
         lambda c, v: c.fitted.summary(deliverable=v), None),
     ("Refinement.merge", "prefer"): (lambda c, v: c.fitted.merge("head", prefer=v),

@@ -900,7 +900,12 @@ def distortion_block_tests(refinement, data, *, hold=None,
     """
     from ..optimize.lm import FTOL
     from ..optimize.statistics import _chi2_absolute
+    from ..refine import Refinement
 
+    if not isinstance(refinement, Refinement):
+        raise TypeError(
+            f"distortion_block_tests got {type(refinement).__name__}: pass the Refinement "
+            "that ran the fit (ref, not the result ref.fit() returned)")
     if refinement.result_ is None:
         raise RuntimeError("run a fit with the blocks free before comparing them")
     if detectability_bar is not None and detectability_probe is None:
