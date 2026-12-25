@@ -55,6 +55,7 @@ import pytest
 
 from rietx.crystallography.representation import subgroups as S
 from rietx.crystallography.representation.subgroups import MaximalSubgroup, is_maximal, maximal
+from rietx.crystallography.symmetry import OperatorGroup
 from tests.subgroups_benchmark import standard_symbol
 
 I3 = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
@@ -345,10 +346,10 @@ def test_every_maximal_subgroup_of_index_at_most_four_standardises_exactly(numbe
 @pytest.mark.parametrize("group, p", [
     ("P -1", 29), ("P -1", 53),
     ("P 6/m m m", 17), ("P 6/m m m", 29), ("P -3 m 1", 29)])
-def test_an_isomorphic_series_standardises_past_the_floor_of_the_denominator_bound(group, p):
+def test_an_isomorphic_series_standardises_at_a_large_index(group, p):
     """The inversion centre of a p-fold supercell sits at 1/2p in the child's axes, a
-    hexagonal origin at 3p: the old bound of 48 failed the first from p = 29 (the
-    hexagonal p = 17 row is a non-regression: spglib's float happened to round).
+    hexagonal origin at 3p.  Rounding spglib's float to a denominator of at most 48
+    failed the first from p = 29; the origin is now solved for exactly (#2639).
 
     P-1 goes through ``supercell=`` (pa, b, c), as the review reproduced it:
     ``index=`` lists every one of the p² + p + 1 lattices with p complements each,
@@ -363,6 +364,42 @@ def test_an_isomorphic_series_standardises_past_the_floor_of_the_denominator_bou
     assert result
     assert all(s.index == p and s.prime == p and is_maximal(group, s.symbol, s.transform)
                for s in result)
+
+
+def _moved(symbol, origin):
+    """``symbol``'s operations with the origin moved by ``origin``, on gemmi's 1/24 grid."""
+    den, operations = gemmi.Op.DEN, []
+    for op in gemmi.SpaceGroup(symbol).operations():
+        tran = [op.tran[i] + den * origin[i]
+                - sum(op.rot[i][j] * origin[j] for j in range(3)) for i in range(3)]
+        assert all(Fraction(t).denominator == 1 for t in tran), "gemmi cannot state this origin"
+        op.tran = [int(t) % den for t in tran]
+        operations.append(op.triplet())
+    return OperatorGroup(label=f"{symbol}, origin moved", xyz=tuple(operations))
+
+
+@pytest.mark.parametrize("group, shift", [  # in 144ths: 3 is 1/48, 6 is 1/24 and 2 is 1/72
+    ("P m -3 m", (6, 0, 0)), ("P m -3 m", (3, 9, 15)), ("P a -3", (0, 6, 0)),
+    ("P a -3", (21, 3, 15)), ("I -4 3 d", (30, 6, 42)), ("F d -3 m:2", (3, 15, 9)),
+    ("I a -3 d", (18, 6, 0)), ("I a -3 d", (3, 3, 21)), ("R -3 c:R", (6, 0, 18)),
+    ("R -3 c:R", (9, 3, 27)), ("R 3 c:H", (6, 30, 21)), ("P 63/m m c", (6, 30, 21)),
+    ("I 41/a m d:2", (3, 15, 21)), ("P n m a", (3, 15, 21)), ("F d d 2", (3, 15, 21)),
+    ("P 1 21/c 1", (3, 15, 21)), ("P -1", (3, 15, 21)), ("P -6 m 2", (2, 4, 0)),
+    ("F d -3 m:1", (0, 48, 132))])
+def test_moving_the_parents_origin_changes_no_subgroup(group, shift):
+    """#2639: the trigonal children of a cubic group moved by 1/24 have origins on 72nds and
+    those of one moved by 1/48 on 144ths, past the denominator of 48 the float was rounded to."""
+    moved = _moved(group, [Fraction(s, 144) for s in shift])
+
+    def seen(result):
+        return Counter((s.kind, s.index, s.number, s.symbol, s.class_size) for s in result)
+
+    result = maximal(moved, kind="t")
+    assert seen(result) == seen(maximal(group, kind="t"))
+    assert all(is_maximal(moved, s.symbol, s.transform) for s in result)
+    # the group's own setting is read the same way
+    assert (sorted(w.label for w in S.wyckoff_positions(moved).positions)
+            == sorted(w.label for w in S.wyckoff_positions(group).positions))
 
 
 def test_the_p_minus_1_supercell_of_index_29_gives_29_subgroups():

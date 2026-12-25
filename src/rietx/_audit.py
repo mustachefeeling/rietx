@@ -7000,8 +7000,10 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.crystallography.representation.subgroups._FLOAT_DENOMINATOR_MAX", "constant", tier=1,
         value=48,
         evidence=("arithmetic: gemmi's operation translations are multiples of 1/Op.DEN = 1/24, and "
-                  "an origin shift or cell entry of a subgroup is at most half of one, so every "
-                  "ratio a user types from ITA has a denominator dividing 48; "
+                  "an origin shift or cell entry ITA prints for a subgroup is at most half of one, "
+                  "so every ratio a user types from ITA has a denominator dividing 48. A parent whose "
+                  "own origin is off ITA's can have a subgroup origin on 72nds or 144ths; as a float "
+                  "that is refused, with a message asking for a Fraction; "
                   "tests/test_subgroups.py::test_a_float_origin_is_snapped_to_the_ratio_it_stands_for")),
     Row("rietx.crystallography.representation.subgroups._FLOAT_SNAP_TOL", "constant", tier="invariant",
         value=1e-09,
@@ -7011,11 +7013,13 @@ ROWS: tuple[Row, ...] = (
                   "refused, never snapped")),
     Row("rietx.crystallography.representation.subgroups._PROBE_DENOMINATOR_FLOOR", "constant", tier=1,
         value=48,
-        evidence=("arithmetic: as _FLOAT_DENOMINATOR_MAX, the denominator of a (P, p) over a "
-                  "t-subgroup (index <= 4) divides 48; the 230-type sweep in tests/test_subgroups.py "
-                  "standardises every one exactly; rietx.crystallography.magnetic.isotropy."
-                  "_standard_child bounds its setting the same way, as max(48, 12 * index), so 48 "
-                  "binds only at index <= 4, the range that evidence covers; "
+        evidence=("arithmetic: spglib's matrix takes a lattice basis to the setting's axes, so its "
+                  "entries are centring fractions, whose denominators divide 48; the 230-type sweep "
+                  "in tests/test_subgroups.py standardises every subgroup of index <= 4 exactly. The "
+                  "origin needs no bound off the polar directions (subgroups._origin_shift): "
+                  "tests/test_subgroups.py::test_moving_the_parents_origin_changes_no_subgroup has "
+                  "origins on 72nds and 144ths; rietx.crystallography.magnetic.isotropy."
+                  "_standard_child bounds its setting the same way, as max(48, 12 * index); "
                   "tests/test_distortion_candidates.py::"
                   "test_the_child_setting_is_read_by_the_subgroups_standardiser pins that the "
                   "child's setting goes through the same standardiser; "
@@ -7026,10 +7030,12 @@ ROWS: tuple[Row, ...] = (
                   "17 settings whose frame permutes letters")),
     Row("rietx.crystallography.representation.subgroups._PROBE_DENOMINATOR_PER_INDEX", "constant",
         tier="invariant", value=12,
-        evidence=("answer-invariant: the bound only recovers the rational spglib's float stands for, "
-                  "and the exact Fraction check then accepts it or raises; a larger factor costs "
-                  "nothing and changes no accepted (P, p). tests/test_subgroups.py::"
-                  "test_an_isomorphic_series_standardises_past_the_floor_of_the_denominator_bound")),
+        evidence=("answer-invariant: the bound recovers only spglib's matrix, whose denominators do "
+                  "not grow with the index, and the polar part of the origin, where every value is "
+                  "right (subgroups._origin_shift finds the rest exactly); the exact Fraction check "
+                  "then accepts the result or raises. At a factor of 0 the five series of "
+                  "tests/test_subgroups.py::test_an_isomorphic_series_standardises_at_a_large_index "
+                  "return the same lists (measured 2026-12-25)")),
     Row("rietx.crystallography.representation.subgroups._WYCKOFF_GRID", "constant", tier=1,
         value=24,
         evidence=("theory and measurement: every fixed coordinate of a special position in an ITA "

@@ -110,10 +110,11 @@ _PROBE_POINTS = (
     (Fraction(821, 10007), Fraction(3179, 10009), Fraction(4317, 10037)),
 )
 
-#: spglib's matrix and origin come back as floats; the bound on the denominator that
-#: recovers each is the larger of the floor (every t-subgroup, index <= 4) and
-#: the per-index factor times the subgroup's index (12p leaves room above a hexagonal
-#: origin at 3p and an inversion centre's half of it).
+#: spglib's matrix and origin come back as floats; this bounds the denominator that
+#: recovers the matrix, and the origin's part along a polar axis, where any value is
+#: right.  The rest of the origin is worked out from the operations and needs no bound
+#: (:func:`_origin_shift`).  The bound is the larger of the floor (index <= 4) and the
+#: per-index factor times the subgroup's index.
 _PROBE_DENOMINATOR_FLOOR = 48
 _PROBE_DENOMINATOR_PER_INDEX = 12
 
@@ -665,10 +666,9 @@ def _probe(H: _Group, metric: np.ndarray, points):
 def _standardise(H: _Group, metric: np.ndarray, index: int = 1, hall_number: int = 0):
     """(number, symbol, (P, p)) of H, checked exactly against spglib's setting.
 
-    spglib returns floats; the rational each stands for has a denominator that
-    grows with H's index in G (an inversion centre at a/2 of a p-fold
-    supercell is 1/2p in H's own axes, a hexagonal origin 1/3p), so the bound
-    that recovers it does too.  The exact comparison below accepts or raises.
+    spglib returns floats, and :func:`_exact_setting` finds the rationals they
+    stand for: the matrix within a bound on the denominator, the origin from
+    the operations.  The exact comparison there accepts or raises.
 
     ``hall_number`` 0 is spglib's default setting of H's type, which is origin
     choice 1 for the 24 two-origin types; a caller wanting another setting of
@@ -805,8 +805,9 @@ def _exact_setting(H: _Group, data, cell, bound: int, place=None):
     ``data`` is spglib's answer for a probe of H whose unit cell has the
     columns of ``cell`` as its axes, in H's own coordinates (H's primitive
     lattice for :func:`_standardise`, the magnetic cell for
-    ``distortion_candidates``).  spglib's matrix and origin are floats: each
-    is snapped to the nearest ratio with a denominator up to ``bound``, and
+    ``distortion_candidates``).  spglib's matrix and origin are floats: the
+    matrix is snapped to the nearest ratios with a denominator up to
+    ``bound``, the origin is solved for exactly (:func:`_origin_shift`), and
     ``place`` may then move the origin p (by a translation that leaves the
     subgroup as it is).  The result is accepted only if P⁻¹HP is spglib's
     standard setting of the type exactly, operation list and lattice, in
@@ -815,8 +816,8 @@ def _exact_setting(H: _Group, data, cell, bound: int, place=None):
     std, symbol, number = _standard(int(data.hall_number))
     M = tuple(tuple(Fraction(float(x)).limit_denominator(bound) for x in row)
               for row in data.transformation_matrix)
-    o = tuple(Fraction(float(x)).limit_denominator(bound) for x in data.origin_shift)
     P = _mm(_mat(cell), _inv(M))
+    o = _origin_shift(H, P, std, data.origin_shift, bound)
     p = tuple(-x for x in _mv(P, o))
     if place is not None:
         p = place(p)
@@ -829,6 +830,40 @@ def _exact_setting(H: _Group, data, cell, bound: int, place=None):
                            f"P = {_text(P)}, p = {_text(p)} is not the subgroup's operation "
                            "list; this is a bug")
     return number, symbol, (P, p)
+
+
+def _origin_shift(H: _Group, P, std: _Group, shift, bound: int):
+    """spglib's float origin ``shift`` as the exact o that makes H the setting ``std``.
+
+    With x_std = P⁻¹x + o and (W, w) an operation of H in the axes P, the
+    setting's own is w_std = w + (1 − W)o (A1 eqs. (2.1.3.8–9)), modulo a
+    translation of ``std``.
+    Summed over the n operations of the point group, with m the mean of the W,
+
+        n(1 − m)o = Σ(w_std − w) + t,   t a translation of ``std``,
+
+    so o is a ratio of the operations' own numbers, whatever its denominator:
+    72nds for a trigonal child of a cubic group whose origin is moved by 1/24
+    (#2639).  The float only picks t, to within half a lattice vector over n.
+    The part m·o lies along the polar directions, where every value is right,
+    and is snapped to a denominator up to ``bound``.  So is the whole of o when
+    P does not carry H's rotations onto the setting's: no o is right then, and
+    the caller's check refuses it.
+    """
+    snapped = tuple(Fraction(float(x)).limit_denominator(bound) for x in shift)
+    try:
+        own = H.transformed(P, (0, 0, 0)).reps
+    except _NotIntegral:
+        return snapped
+    if own.keys() != std.reps.keys():
+        return snapped
+    n = std.order
+    mean = tuple(tuple(Fraction(sum(W[i][j] for W in own), n) for j in range(3)) for i in range(3))
+    total = tuple(sum(std.reps[W][i] - w[i] for W, w in own.items()) for i in range(3))
+    near = tuple(Fraction(float(x)) for x in shift)
+    t = _sub(tuple(n * x for x in _sub(near, _mv(mean, near))), total)
+    t = _mv(std.L, tuple(Fraction(round(x)) for x in _mv(std.Linv, t)))
+    return _add(_mv(mean, snapped), tuple(x / n for x in _add(total, t)))
 
 
 def _short_origin(p, H: _Group):
