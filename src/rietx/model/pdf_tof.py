@@ -34,6 +34,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from functools import lru_cache
+from typing import NamedTuple
 
 import numpy as np
 
@@ -48,6 +49,7 @@ from ..schemas.reduction import (
     ReductionNumber,
     ReductionOutcome,
     ReductionSource,
+    SampleOutcome,
     TOFOutcome,
 )
 from .profiles.tof import tof_alpha, tof_beta
@@ -66,52 +68,112 @@ NOT_CORRECTED = ["the sample's own absorption", "the sample's multiple scatterin
 
 # -- the vanadium rod ------------------------------------------------------------
 
-def _to_rim(x, y, ux, uy, radius):
-    """How far a point inside a circle is from its rim, along (ux, uy)."""
+def _inside(x, y, ux, uy, radius):
+    """How much of the ray from a point along (ux, uy) lies inside a circle about the axis."""
     along = x * ux + y * uy
-    return -along + np.sqrt(np.maximum(along**2 + radius**2 - x**2 - y**2, 0.0))
+    half = np.sqrt(np.maximum(along**2 + radius**2 - x**2 - y**2, 0.0))
+    return np.maximum(-along + half, 0.0) - np.maximum(-along - half, 0.0)
 
 
-def rod_transmission(mu, radius: float, two_theta_deg: float) -> np.ndarray:
-    """Mean of exp(−μL) over a rod's cross-section, L the path in plus the path out.
+def layer_transmission(mus, radii, layer: int, two_theta_deg: float) -> np.ndarray:
+    """Mean of exp(−ΣμL) over the cross-section of one of several layers about one axis, L
+    the path in plus the path out through each.
 
-    ``mu`` (cm⁻¹, an array) and ``radius`` (cm).  The rod stands across a beam wider
-    than itself and the detector is in the plane across its axis.  Points are Gauss-Legendre in
-    the radius and even in the angle.
+    ``mus`` (cm⁻¹) has a row for each layer from the axis outwards, over any number of
+    wavelengths, and ``radii`` (cm) is where each ends.  The beam is wider than the layers and
+    even across them, and the detector is in the plane across their axis.  Points are
+    Gauss-Legendre in the radius and even in the angle.
 
-    Reference: Paalman, H. H. & Pings, C. J. (1962), J. Appl. Phys. 33, 2635-2639,
-    whose A_s,s this is for a sample with no cell.
+    With a powder in a can the two layers give A_s,sc and A_c,sc of Paalman, H. H. & Pings,
+    C. J. (1962), J. Appl. Phys. 33, 2635-2639, and with nothing in the can A_c,c.  The mean is
+    written here from the definition, not from their quadrature.
     """
     node, weight = np.polynomial.legendre.leggauss(32)
-    r = 0.5 * radius * (node + 1)
+    inner = radii[layer - 1] if layer else 0.0
+    r = inner + 0.5 * (radii[layer] - inner) * (node + 1)
     phi = (np.arange(96) + 0.5) * 2 * np.pi / 96
     x, y = np.outer(r, np.cos(phi)), np.outer(r, np.sin(phi))
     angle = math.radians(two_theta_deg)
-    path = (_to_rim(x, y, -1.0, 0.0, radius)
-            + _to_rim(x, y, math.cos(angle), math.sin(angle), radius))
+    within = [_inside(x, y, -1.0, 0.0, radius)
+              + _inside(x, y, math.cos(angle), math.sin(angle), radius) for radius in radii]
+    paths = [within[0], *(b - a for a, b in zip(within, within[1:], strict=False))]
     share = np.repeat((weight * r)[:, None], 96, axis=1)
     share /= share.sum()
-    return np.array([float((share * np.exp(-m * path)).sum()) for m in np.atleast_1d(mu)])
+    return np.array([float((share * np.exp(-sum(m * path for m, path in zip(
+        one, paths, strict=True)))).sum()) for one in np.atleast_2d(np.asarray(mus).T)])
+
+
+def rod_transmission(mu, radius: float, two_theta_deg: float) -> np.ndarray:
+    """:func:`layer_transmission` of a rod with nothing around it, ``mu`` an array."""
+    return layer_transmission([np.atleast_1d(mu)], [radius], 0, two_theta_deg)
+
+
+def layer_collision(mus, radii, height: float, layer: int) -> np.ndarray:
+    """The chance that a neutron set off anywhere in one layer, in any direction, meets a
+    nucleus of each layer next: a row for each wavelength, a column for each layer.
+
+    ``mus`` and ``radii`` as in :func:`layer_transmission`, ``height`` in cm.  For one layer
+    it is the δ of Blech, I. A. & Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, but
+    for σ_s/σ_t.
+    """
+    node, weight = np.polynomial.legendre.leggauss(16)
+    inner = radii[layer - 1] if layer else 0.0
+    r = inner + 0.5 * (radii[layer] - inner) * (node + 1)
+    r_share = weight * (node + 1) / 2 if not layer else weight * r / (weight * r).sum()
+    z, z_share = 0.5 * height * node, weight / 2
+    phi = (np.arange(48) + 0.5) * 2 * np.pi / 48
+    # cos of the angle to the axis, on (0, 1): the layers are the same both ways up
+    cos, cos_share = 0.5 * (node + 1), weight / 2
+    end = np.outer(0.5 * height - z, 1 / cos)
+    # where the ray leaves each stretch of one layer, in the order it meets them
+    x, ux = r[:, None], np.cos(phi)
+    half = [np.sqrt(np.maximum((x * ux)**2 + radius**2 - x**2, 0.0)) for radius in radii]
+    order = [(i, np.maximum(-x * ux - half[i - 1], 0.0)) for i in range(layer, 0, -1)]
+    order += [(i, np.maximum(-x * ux + half[i], 0.0)) for i in range(len(radii))]
+    out = np.zeros((np.shape(mus)[1], len(radii)))
+    stops = [np.minimum(side[:, :, None, None] / np.sqrt(1 - cos**2), end) for _, side in order]
+    for row, one in zip(out, np.asarray(mus).T, strict=True):
+        left, depth, before = 1.0, 0.0, 0.0
+        for (i, _), stop in zip(order, stops, strict=True):
+            depth, before = depth + one[i] * (stop - before), stop
+            now = float(np.einsum("i,k,l,ijkl->", r_share, z_share, cos_share,
+                                  np.exp(-depth)) / 48)
+            row[i], left = row[i] + (left - now), now
+    return out
 
 
 def rod_collision(mu, radius: float, height: float) -> np.ndarray:
-    """The chance that a neutron set off anywhere in a rod, in any direction, meets a
-    nucleus before it leaves: 1 − mean of exp(−μL), over the rod and the sphere.
+    """:func:`layer_collision` of a rod with nothing around it, ``mu`` an array."""
+    return layer_collision([np.atleast_1d(mu)], [radius], height, 0)[:, 0]
 
-    ``mu`` in cm⁻¹, ``radius`` and ``height`` in cm.  It is the δ of Blech, I. A. &
-    Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, but for σ_s/σ_t.
-    """
-    node, weight = np.polynomial.legendre.leggauss(16)
-    r, r_share = 0.5 * radius * (node + 1), weight * (node + 1) / 2
-    z, z_share = 0.5 * height * node, weight / 2
-    phi = (np.arange(48) + 0.5) * 2 * np.pi / 48
-    # cos of the angle to the axis, on (0, 1): the rod is the same both ways up
-    cos, cos_share = 0.5 * (node + 1), weight / 2
-    side = _to_rim(r[:, None], 0.0, np.cos(phi), np.sin(phi), radius)
-    end = np.outer(0.5 * height - z, 1 / cos)
-    path = np.minimum(side[:, :, None, None] / np.sqrt(1 - cos**2), end)
-    return np.array([1 - float(np.einsum("i,k,l,ijkl->", r_share, z_share, cos_share,
-                                         np.exp(-m * path)) / 48) for m in np.atleast_1d(mu)])
+
+def _matter(composition: tuple) -> tuple[float, float]:
+    """``(mass in g/mol, σ_s in barn)`` of the average atom."""
+    from ..crystallography.neutron import properties
+    from ..optimize.qpa import atomic_weight
+    total = sum(amount for _, amount in composition)
+    mass = sum(amount * atomic_weight(name) for name, amount in composition) / total
+    return mass, sum(amount * (properties(name)["xs_coh_barn"] + properties(name)["xs_inc_barn"])
+                     for name, amount in composition) / total
+
+
+def _attenuation(composition: tuple, atoms: float, lam) -> np.ndarray:
+    """μ in cm⁻¹ at each wavelength, for ``atoms`` per Å³."""
+    from ..crystallography.neutron import total_cross_section_neutron
+    total = sum(amount for _, amount in composition)
+    return np.array([atoms * sum(amount * total_cross_section_neutron(name, float(one))
+                                 for name, amount in composition) / total for one in lam])
+
+
+#: Angles a neutron can leave at, for the mean over direction of how much gets out.
+_AROUND = range(15, 180, 30)
+#: Chebyshev points in λ, and in the packing: what is interpolated is smooth in both.
+_POINTS = 12
+
+
+def _chebyshev(low: float, high: float) -> np.ndarray:
+    return 0.5 * (low + high) + 0.5 * (high - low) * np.cos(
+        np.pi * (np.arange(_POINTS) + 0.5) / _POINTS)
 
 
 @lru_cache(maxsize=64)
@@ -126,27 +188,96 @@ def _rod(composition: tuple, density: float, packing: float, radius_mm: float,
     Reference: Blech, I. A. & Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, for
     the geometric series in δ.
     """
-    from ..crystallography.neutron import properties, total_cross_section_neutron
-    from ..optimize.qpa import atomic_weight
-    total = sum(amount for _, amount in composition)
-    mass = sum(amount * atomic_weight(name) for name, amount in composition) / total
+    mass, scatter = _matter(composition)
     atoms = density * packing / mass * _ATOMS       # per Å³, so barn times this is 1/cm
     radius, height = radius_mm / 10, height_mm / 10
-    # Chebyshev points: what is interpolated is smooth in λ
-    lam = 0.5 * (shortest + longest) + 0.5 * (longest - shortest) * np.cos(
-        np.pi * (np.arange(12) + 0.5) / 12)
-    mu = np.array([atoms * sum(amount * total_cross_section_neutron(name, float(one))
-                               for name, amount in composition) / total for one in lam])
-    scatter = sum(amount * (properties(name)["xs_coh_barn"] + properties(name)["xs_inc_barn"])
-                  for name, amount in composition) / total
+    lam = _chebyshev(shortest, longest)
+    mu = _attenuation(composition, atoms, lam)
     absorbed = rod_transmission(mu, radius, two_theta)
-    around = np.mean([rod_transmission(mu, radius, angle) for angle in range(15, 180, 30)], axis=0)
+    around = np.mean([rod_transmission(mu, radius, angle) for angle in _AROUND], axis=0)
     again = atoms * scatter / mu * rod_collision(mu, radius, height)
 
     def curve(values):
         return np.polynomial.Chebyshev.fit(lam, values, 11, domain=[shortest, longest])
 
     return curve(np.log(absorbed)), curve(around * again / (1 - again)), curve(mu * radius)
+
+
+# -- the powder in its can -------------------------------------------------------
+
+class _Specimen(NamedTuple):
+    """What a powder and its can are, in cm and atoms per Å³ of solid."""
+
+    powder: tuple
+    can: tuple
+    solid: float
+    metal: float
+    inner: float
+    outer: float
+    filled: float       # how much of the beam's height the powder fills
+    height: float       # the beam's
+
+
+@lru_cache(maxsize=64)
+def _in_can(what: _Specimen, two_theta: float, shortest: float, longest: float) -> np.ndarray:
+    """``ln A_s,sc, ln G, M_sc, M_c, μr`` of a powder in its can, each as a Chebyshev series in
+    the packing up to 1 and in λ between two wavelengths.
+
+    G = A_c,sc/A_c,c is the share of the empty can's scattering that still arrives with the
+    powder in it.  M = F·P(1 − P)⁻¹·Ā is the multiple scattering, in the units of N·σ_s
+    (atoms per Å³, cm² and barn).  F holds N·σ_s of powder and can.  P_ij is the chance that a
+    neutron set off in layer i scatters next in layer j.  Ā is as in :func:`_rod`, whose
+    Ā·δ/(1 − δ) this is with one layer.  M_c is the empty can's own.
+
+    Reference: Paalman, H. H. & Pings, C. J. (1962), J. Appl. Phys. 33, 2635-2639, for the
+    factors; Blech, I. A. & Averbach, B. L. (1965), Phys. Rev. 137, A1113-A1116, for the
+    series, here with a matrix for its ratio.
+    """
+    lam, radii = _chebyshev(shortest, longest), [what.inner, what.outer]
+    can = _attenuation(what.can, what.metal, lam)
+    scatter = _matter(what.powder)[1], _matter(what.can)[1]
+
+    def around(mus, layer):
+        return np.mean([layer_transmission(mus, radii, layer, angle) for angle in _AROUND], axis=0)
+
+    bare = [0 * can, can]
+    alone = layer_transmission(bare, radii, 1, two_theta)
+    again = scatter[1] * what.metal / can * layer_collision(bare, radii, what.height, 1)[:, 1]
+    own = _scatterers(what) * around(bare, 1) * again / (1 - again)
+    table = []
+    for packing in (packings := _chebyshev(0.0, 1.0)):
+        powder = _attenuation(what.powder, what.solid * packing, lam)
+        full = [powder, can]
+        ours, shaded = (layer_transmission(full, radii, layer, two_theta) for layer in (0, 1))
+        meets = np.array([scatter[0] * what.solid * packing / powder,
+                          scatter[1] * what.metal / can]).T
+        chance = np.stack([meets * layer_collision(full, radii, what.filled, layer)
+                           for layer in (0, 1)], axis=1)
+        out = np.array([around(full, layer) for layer in (0, 1)]).T
+        first = np.array([_scatterers(what, packing), _scatterers(what)])
+        both = [first @ p @ np.linalg.inv(np.eye(2) - p) @ a
+                for p, a in zip(chance, out, strict=True)]
+        table.append([np.log(ours), np.log(shaded / alone), both, own, powder * what.inner])
+    chebyshev = np.polynomial.chebyshev
+    unit = _chebyshev(-1.0, 1.0)
+    rows = chebyshev.chebfit(unit, np.array(table).reshape(len(packings), -1), _POINTS - 1)
+    rows = rows.reshape(_POINTS, 5, _POINTS)
+    return np.array([chebyshev.chebfit(unit, rows[:, k].T, _POINTS - 1) for k in range(5)])
+
+
+def _at(series: np.ndarray, packing: float, lam, shortest: float, longest: float) -> np.ndarray:
+    """What :func:`_in_can` tabulates, at one packing and any wavelengths: a row for each."""
+    chebyshev = np.polynomial.chebyshev
+    in_lam = np.array([chebyshev.chebval(2 * packing - 1, one.T) for one in series])
+    return chebyshev.chebval((2 * np.asarray(lam) - shortest - longest) / (longest - shortest),
+                             in_lam.T)
+
+
+def _scatterers(what: _Specimen, packing: float | None = None) -> float:
+    """N·σ_s of the powder at a packing, or of the can: atoms per Å³ of solid, cm² and barn."""
+    if packing is None:
+        return _matter(what.can)[1] * what.metal * np.pi * (what.outer**2 - what.inner**2)
+    return _matter(what.powder)[1] * what.solid * packing * np.pi * what.inner**2
 
 
 def _smooth(x: np.ndarray, counts: np.ndarray, shape: np.ndarray, noise: np.ndarray,
@@ -194,6 +325,27 @@ def _smooth(x: np.ndarray, counts: np.ndarray, shape: np.ndarray, noise: np.ndar
         keep = now
     chi2 = float((off[keep]**2).sum() / (keep.sum() - design.shape[1]))
     return curve / shape, keep, chi2
+
+
+def _specimen(model: ReductionModel) -> _Specimen:
+    """The powder and the can of a model that has a ``tof.sample`` with nothing missing."""
+    sample, can = model.tof.sample, model.tof.sample.can
+    powder, metal = (tuple(sorted(one.items())) for one in (model.composition, can.composition))
+    height = model.tof.vanadium.height_mm.value / 10
+    filled = sample.fill_height_mm
+    return _Specimen(
+        powder, metal, sample.density.value / _matter(powder)[0] * _ATOMS,
+        can.density.value / _matter(metal)[0] * _ATOMS, can.inner_radius_mm.value / 10,
+        can.outer_radius_mm.value / 10, height if filled is None else min(filled.value / 10, height),
+        height)
+
+
+def _of_vanadium(model: ReductionModel) -> float:
+    """N·σ_s of the vanadium rod, as :func:`_scatterers` has the powder's."""
+    rod = model.tof.vanadium
+    mass, scatter = _matter(tuple(sorted(rod.composition.items())))
+    return scatter * rod.density.value * rod.packing.value / mass * _ATOMS * np.pi * (
+        rod.radius_mm.value / 10)**2
 
 
 # -- one bank --------------------------------------------------------------------
@@ -289,20 +441,13 @@ class _Bank:
         a0, a1, b0, b1 = self.pulse
         return np.array([tof_alpha(d, a0, a1), tof_beta(d, b0, b1)])
 
-    def reduce(self, model: ReductionModel) -> dict:
-        """y, its variance and the weight of each bin, for one set of numbers."""
+    def beam(self, model: ReductionModel) -> dict:
+        """φ, the beam times the detectors, as the vanadium gives it."""
         tof, rod, used = model.tof, model.tof.vanadium, self.used
         empty = tof.background.scale.value if tof.background.on else 0.0
         nothing = np.zeros(len(self.q))
         base = self.counts.get("the background", nothing)
         base_var = self.var.get("the background", nothing)
-        blanks = {f"blanks[{name!r}]": blank.scale.value
-                  for name, blank in model.blanks.items() if blank.on}
-        left = empty * (1 - sum(blanks.values()))      # each blank takes its own share off
-        net = self.counts["the sample"] - left * base - sum(
-            scale * self.counts[name] for name, scale in blanks.items())
-        var = self.var["the sample"] + left**2 * base_var + sum(
-            scale**2 * self.var[name] for name, scale in blanks.items())
         lam = self.lam[used]
         ends = float(lam.min()), float(lam.max())
         absorbed, again, mu_r = _rod(
@@ -326,11 +471,66 @@ class _Bank:
             raise ValueError(f"bank {self.number}: {exc}") from None
         flux = np.ones(len(self.q))
         flux[used] = curve
-        return {"y": np.where(used, net / flux, 0.0), "var": np.where(used, var / flux**2, 0.0),
-                "weight": self.weight * flux * self.per_q / noise,
-                "chi2": chi2, "clipped": int((~kept).sum()), "ends": ends,
+        return {"flux": flux, "noise": noise, "chi2": chi2, "clipped": int((~kept).sum()), "ends": ends,
                 "mu_r": tuple(float(v) for v in mu_r(np.array(ends))),
                 "multiple": tuple(float(v) for v in again(np.array(ends)) / single)}
+
+    def reduce(self, model: ReductionModel, beam: dict, packing: float | None = None) -> dict:
+        """y, its variance and the weight of each bin, for one set of numbers.
+
+        ``beam`` is this bank's own from :meth:`beam`, and ``packing`` the powder's, where the
+        model has a ``tof.sample``.
+        """
+        tof, used, flux = model.tof, self.used, beam["flux"]
+        empty = tof.background.scale.value if tof.background.on else 0.0
+        nothing = np.zeros(len(self.q))
+        base = self.counts.get("the background", nothing)
+        base_var = self.var.get("the background", nothing)
+        blanks = {f"blanks[{name!r}]": blank.scale.value
+                  for name, blank in model.blanks.items() if blank.on}
+        kept, more = {}, 0.0
+        if tof.sample is not None:
+            kept = self._powder(model, packing, *beam["ends"])
+            if (can := f"blanks[{tof.sample.can.blank!r}]") in blanks and tof.sample.can_shading.on:
+                # above the powder the can stands as it does empty
+                filled = kept["filled"]
+                blanks[can] = blanks[can] * (1 - filled + filled * kept["shading"])
+            more = kept["more"]
+        left = empty * (1 - sum(blanks.values()))      # each blank takes its own share off
+        net = self.counts["the sample"] - left * base - sum(
+            scale * self.counts[name] for name, scale in blanks.items())
+        var = self.var["the sample"] + left**2 * base_var + sum(
+            scale**2 * self.var[name] for name, scale in blanks.items())
+        y, var = net / flux, var / flux**2
+        weight = self.weight * flux * self.per_q / beam["noise"]
+        if tof.sample is not None and tof.sample.multiple_scattering.on:
+            y = y - more
+        if tof.sample is not None and tof.sample.absorption.on:
+            y, var = y / kept["out"], var / kept["out"]**2
+            weight = weight * kept["out"]
+        return beam | {"y": np.where(used, y, 0.0), "var": np.where(used, var, 0.0),
+                       "weight": weight, "powder": kept.get("ends")}
+
+    def _powder(self, model: ReductionModel, packing: float, *ends) -> dict:
+        """What the powder and its can do in this bank, on its bins; 1 and 0 where it is not used."""
+        sample, what = model.tof.sample, _specimen(model)
+        series = _in_can(what, self.source.two_theta_bank_deg, *ends)
+        out, shading = np.ones(len(self.q)), np.ones(len(self.q))
+        more, filled = np.zeros(len(self.q)), what.filled / what.height
+        log_out, log_shading, both, own, _ = _at(series, packing, self.lam[self.used], *ends)
+        out[self.used], shading[self.used] = np.exp(log_out), np.exp(log_shading)
+        # in φ's units, which are the vanadium's N·σ_s
+        blank = model.blanks.get(sample.can.blank)
+        strength = sample.multiple_scattering.strength.value * filled / _of_vanadium(model)
+        if blank is not None and blank.on:      # its own went with it
+            both = both - own * (np.exp(log_shading) if sample.can_shading.on else 1.0)
+        more[self.used] = strength * both
+        log_out, log_shading, both, _, mu_r = _at(series, packing, np.array(ends), *ends)
+        said = {"sample_mu_r": mu_r, "sample_transmission": np.exp(log_out),
+                "can_shading": np.exp(log_shading),
+                "sample_multiple_ratio": both / (_scatterers(what, packing) * np.exp(log_out))}
+        return {"out": out, "shading": shading, "more": more, "filled": filled,
+                "ends": {name: tuple(float(v) for v in pair) for name, pair in said.items()}}
 
     def on_grid(self, made: dict, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``(Σ w y o, Σ w o, Σ w² σ² o Δ)`` over each interval of ``grid``."""
@@ -360,6 +560,7 @@ def _refuse_missing_tof(model: ReductionModel, vanadium, background, calibration
         wants.append("tof.pulse: PulseCorrection(on=True) where the calibration's DIFC and pulse "
                      "shape were refined together, PulseCorrection(on=False) where they were not "
                      "or nobody knows")
+    wants += _missing_sample(model)
     if calibration is None:
         wants.append("calibration=, an Instrument for each bank, as read_gsas_tof_iparm returns")
     if model.qmin is None:
@@ -370,6 +571,72 @@ def _refuse_missing_tof(model: ReductionModel, vanadium, background, calibration
         wants.append("polynomial.r_poly in Å, a little under the shortest bond")
     if wants:
         raise ValueError("this reduction needs, and has no default for: " + "; ".join(wants))
+
+
+def _missing_sample(model: ReductionModel) -> list[str]:
+    sample, rod, wants = model.tof.sample, model.tof.vanadium, []
+    if sample is None:
+        return wants
+    if sample.density is None:
+        wants.append("tof.sample.density, of the crystal in g/cm³")
+    if sample.can is None:
+        wants.append("tof.sample.can: SampleCan(blank=..., inner_radius_mm=..., "
+                     "outer_radius_mm=..., composition=...)")
+    else:
+        for name, what in {"inner_radius_mm": "in mm", "outer_radius_mm": "in mm",
+                           "composition": "the metal, as {'V': 1}"}.items():
+            if getattr(sample.can, name) is None:
+                wants.append(f"tof.sample.can.{name}, {what}")
+    if sample.amount == "weighed":
+        if sample.mass_g is None:
+            wants.append("tof.sample.mass_g, the powder in the can in g, or amount='unknown'")
+        if sample.fill_height_mm is None:
+            wants.append("tof.sample.fill_height_mm, how much of the beam's height the mass fills, "
+                         "in mm, or amount='unknown'")
+        if rod is not None and rod.height_mm.origin == "default":
+            wants.append("tof.vanadium.height_mm, the beam's height in mm: how much powder the beam "
+                         "meets beside the vanadium depends on it")
+    elif sample.packing is None and (lack := _nothing_to_tune_with(model)):
+        wants.append(f"tof.sample.packing, because {lack} and tuning it to the level at high Q "
+                     "would count what that left behind as powder")
+    return wants
+
+
+def _nothing_to_tune_with(model: ReductionModel) -> str:
+    """Why the packing cannot be tuned in this model, or nothing."""
+    can = model.tof.sample.can
+    if can is not None and not _can_goes(model):
+        return "no run of the empty can is subtracted"
+    if model.tof.background is not None and not model.tof.background.on:
+        return "the empty instrument is not subtracted"
+    return ""
+
+
+def _can_goes(model: ReductionModel) -> bool:
+    blank = model.blanks.get(model.tof.sample.can.blank)
+    return blank is not None and blank.on
+
+
+def _not_absolute(model: ReductionModel) -> list[str]:
+    """What keeps an S(Q) of a model with a ``tof.sample`` from a scale of its own."""
+    tof, sample, rod = model.tof, model.tof.sample, model.tof.vanadium
+    out = [] if sample.amount == "weighed" else ["the amount of powder is not known"]
+    out += [] if _can_goes(model) else ["no run of the empty can is subtracted"]
+    parts = {"tof.background": tof.background, "tof.sample.absorption": sample.absorption,
+             "tof.sample.can_shading": sample.can_shading,
+             "tof.sample.multiple_scattering": sample.multiple_scattering,
+             "tof.vanadium.absorption": rod.absorption,
+             "tof.vanadium.multiple_scattering": rod.multiple_scattering}
+    out += [f"{name} is off" for name, part in parts.items() if not part.on]
+    return out + [f"{name}.strength is {part.strength.value:g}, not 1" for name, part in parts.items()
+                  if part.on and getattr(part, "strength", None) and part.strength.value != 1]
+
+
+def _not_corrected(model: ReductionModel) -> list[str]:
+    sample = model.tof.sample
+    done = [] if sample is None else [sample.absorption.on, sample.multiple_scattering.on,
+                                      sample.can_shading.on and _can_goes(model)]
+    return [what for i, what in enumerate(NOT_CORRECTED) if not (done[i:i + 1] or [False])[0]]
 
 
 class TOFRuns:
@@ -432,12 +699,71 @@ class TOFRuns:
         self.width = np.gradient(self.q)
         from .pdf_reduction import _form
         self.mean, self.ratio = _form(model, self.q)
+        self.expected = self._expected(model)
+
+    def _expected(self, model: ReductionModel):
+        """``(all the powder scatters per ⟨b⟩², what ∫Q²·y dQ comes to)`` on the scale of its
+        amount: both 1/sr, the second with the −2π²ρ₀ that its density calls for.
+
+        Reference: Krogh-Moe, J. (1956), Acta Cryst. 9, 951-953; Norman, N. (1957), Acta
+        Cryst. 10, 370-373.
+        """
+        if model.tof.sample is None:
+            return None
+        what = _specimen(model)
+        # b is in fm and σ in barn, 100 fm²
+        level = 100 * _matter(what.powder)[1] / (4 * np.pi * self.mean**2)
+        return level, float(self.width @ (self.q**2 * level)) - 2 * np.pi**2 * what.solid
+
+    def _per_atom(self, model: ReductionModel, packing: float) -> float:
+        """What turns y into the powder's scattering per atom over ⟨b⟩²."""
+        what = _specimen(model)
+        atoms = _scatterers(what, packing) / _matter(what.powder)[1] * what.filled / what.height
+        return 100 * _of_vanadium(model) / (4 * np.pi * atoms)
+
+    def _tuned(self, model: ReductionModel, beams: dict) -> float:
+        """The packing with which the powder's scattering has the integral its density calls for."""
+        from scipy.optimize import brentq
+
+        def over(packing):
+            y, has = (self._merged(model, beams, packing)[name] for name in ("y", "has"))
+            found = self._per_atom(model, packing) * float((self.width * self.q**2)[has] @ y)
+            return found / self.expected[1] - 1
+
+        tried = 2.0**np.arange(-6, 1)
+        found = np.array([over(packing) for packing in tried])
+        if found[-1] > 0:
+            raise ValueError(
+                "tof.sample.packing: S(Q) lies above 1 at high Q even with the can packed solid, "
+                f"by {found[-1]:.2g}. The radii, the density, the fill height, the vanadium or an "
+                "exposure is wrong, or a blank's scale is too small")
+        turns = np.flatnonzero((found[:-1] > 0) != (found[1:] > 0))
+        if len(turns) != 1:
+            raise ValueError(
+                "tof.sample.packing cannot be tuned: " + (
+                    f"S(Q) lies about 1 at high Q for {len(turns)} packings, because this powder "
+                    "absorbs so much that more of it scatters less" if len(turns) else
+                    f"even a packing of {tried[0]:.2g} is too much for these counts. The scale of a "
+                    "blank is too large, or the exposures are wrong") + ". Give the packing")
+        return float(brentq(over, tried[turns[0]], tried[turns[0] + 1], rtol=1e-10, xtol=1e-12))
+
+    def _merged(self, model: ReductionModel, beams: dict, packing: float | None) -> dict:
+        """y on ``self.q``, over ⟨b⟩²."""
+        made = {bank.number: bank.reduce(model, beams[bank.number], packing) for bank in self.banks}
+        parts = {bank.number: bank.on_grid(made[bank.number], self.grid) for bank in self.banks}
+        top, weight, var = (sum(part[i] for part in parts.values()) for i in range(3))
+        has = weight > 0
+        norm = self.mean[has]**2
+        return {"y": top[has] / weight[has] / norm, "variance": var[has] / weight[has]**2,
+                "norm": norm, "banks": made, "parts": parts, "has": has}
 
     @staticmethod
     def _refuse_resonant(model: ReductionModel) -> None:
         from ..crystallography.neutron import is_resonant_absorber, total_cross_section_neutron
         for what, names in {"composition": model.composition,
-                            "tof.vanadium.composition": model.tof.vanadium.composition}.items():
+                            "tof.vanadium.composition": model.tof.vanadium.composition,
+                            **({} if model.tof.sample is None else {"tof.sample.can.composition":
+                               model.tof.sample.can.composition})}.items():
             try:
                 bad = [name for name in names if is_resonant_absorber(name)]
                 for name in names:
@@ -453,40 +779,73 @@ class TOFRuns:
         return "; ".join(f"bank {b.number} is used from {b.low:.4g} to {b.high:.4g} Å⁻¹"
                          for b in self.banks)
 
-    def reduce(self, model: ReductionModel, everywhere: bool = True) -> dict:
+    def reduce(self, model: ReductionModel, everywhere: bool = True,
+               packing: float | None = None) -> dict:
         """y, S(Q) and what they came from on ``self.q``; without ``everywhere``, on those of
-        its points a bank counts at, which ``has`` says."""
+        its points a bank counts at, which ``has`` says.  ``packing`` holds a powder's there."""
         from .pdf_reduction import level_and_polynomial
-        made = {bank.number: bank.reduce(model) for bank in self.banks}
-        parts = {bank.number: bank.on_grid(made[bank.number], self.grid) for bank in self.banks}
-        top, weight, var = (sum(part[i] for part in parts.values()) for i in range(3))
-        has = weight > 0
+        beams, sample = {bank.number: bank.beam(model) for bank in self.banks}, model.tof.sample
+        if sample is not None and packing is None:
+            packing = sample._solid_share()
+            if packing is None:
+                packing = self._tuned(model, beams)
+        out = self._merged(model, beams, packing)
+        has = out["has"]
         if everywhere and not has.all():
             bare = self.q[~has]
             raise ValueError(f"no bank counts at Q = {bare[0]:.4g} Å⁻¹ and {len(bare) - 1} more of "
                              f"{len(self.q)} points: {self._reach()}. Narrow qmin and qmax, or "
                              "widen a bank")
-        norm = self.mean[has]**2
-        y = top[has] / weight[has] / norm
-        out = level_and_polynomial(self.q[has], self.width[has], y, self.ratio[has], model,
-                                   [*model.blanks, "the background"])
-        return out | {"y": y, "variance": var[has] / weight[has]**2, "norm": norm, "banks": made,
-                      "parts": parts, "has": has}
+        level, ratio = None, self.ratio
+        if sample is not None and sample.amount == "weighed":
+            level, ratio = self._per_atom(model, packing), self.expected[0]
+        return out | level_and_polynomial(
+            self.q[has], self.width[has], out["y"], ratio[has], model,
+            [*model.blanks, "the background"], level) | {
+                "packing": packing, "ratio": ratio,
+                "absolute": sample is not None and not _not_absolute(model),
+                "can_goes": sample is None or _can_goes(model)}
+
+    @staticmethod
+    def scale_is(made: dict) -> str:
+        return "absolute" if made["absolute"] else "arbitrary"
 
     def sigma(self, made: dict):
-        return (made["level"] * np.sqrt(made["variance"]) / made["norm"]).tolist(), []
+        from ..schemas.common import Diagnostic
+        found = [] if made["can_goes"] else [Diagnostic(
+            level="warning", code="PDF_CAN_NOT_SUBTRACTED", where=["tof.sample.can.blank"],
+            message="No run of the empty can is subtracted, so what the can scatters is still in "
+                    "this S(Q). Only its absorption and multiple scattering are worked out. The "
+                    "polynomial takes off the part that varies slowly with Q and leaves the can's "
+                    "Bragg peaks.")]
+        return (made["level"] * np.sqrt(made["variance"]) / made["norm"]).tolist(), found
 
     def sizes(self, model: ReductionModel, made: dict) -> ReductionModel:
         """``model`` with the size and the effect of each part that is on filled in."""
         from .pdf_reduction import _rms
 
+        sample = model.tof.sample
+        tuned = sample is not None and sample._solid_share() is None
+
+        def compared(part, runs, changed, everywhere=True):
+            """``part`` with what it did, given these runs and this model without it."""
+            held = again = runs.reduce(changed, everywhere, made["packing"])
+            if tuned and changed.polynomial.on == model.polynomial.on:
+                try:        # a tuned packing would have come out otherwise
+                    again = None if _nothing_to_tune_with(changed) else runs.reduce(
+                        changed, everywhere)
+                except ValueError:      # or no packing would have done
+                    again = None
+            has = held["has"]
+            return part.model_copy(update={
+                "size": _rms(made["level"] * (made["y"][has] - held["y"]), self.width[has]),
+                "effect": None if again is None else _rms(made["s"][has] - again["s"],
+                                                          self.width[has])})
+
         def sized(part, **without):
             if not part.on:
                 return part.model_copy(update={"size": None, "effect": None})
-            other = self.reduce(model.model_copy(update=without))
-            return part.model_copy(update={
-                "size": _rms(made["level"] * (made["y"] - other["y"]), self.width),
-                "effect": _rms(made["s"] - other["s"], self.width)})
+            return compared(part, self, model.model_copy(update=without))
 
         def off(part):
             return part.model_copy(update={"on": False})
@@ -508,16 +867,17 @@ class TOFRuns:
         pulse = model.tof.pulse
         if pulse.on:
             # a bank ends elsewhere without it, so the two are compared where both count
-            other = self._unshifted(model).reduce(model, everywhere=False)
-            has = other["has"]
-            pulse = pulse.model_copy(update={
-                "size": _rms(made["level"] * (made["y"][has] - other["y"]), self.width[has]),
-                "effect": _rms(made["s"][has] - other["s"], self.width[has])})
+            pulse = compared(pulse, self._unshifted(model), model, everywhere=False)
         else:
             pulse = pulse.model_copy(update={"size": None, "effect": None})
         background = sized(model.tof.background, **in_tof(background=off(model.tof.background)))
+        if sample is not None:
+            sample = sample.model_copy(update={name: sized(part, **in_tof(
+                sample=sample.model_copy(update={name: off(part)}))) for name, part in {
+                    "absorption": sample.absorption, "can_shading": sample.can_shading,
+                    "multiple_scattering": sample.multiple_scattering}.items()})
         tof = model.tof.model_copy(update={"vanadium": rod, "pulse": pulse,
-                                           "background": background})
+                                           "background": background, "sample": sample})
         return model.model_copy(update={"blanks": blanks, "polynomial": polynomial, "tof": tof})
 
     def _unshifted(self, model: ReductionModel) -> TOFRuns:
@@ -539,7 +899,7 @@ class TOFRuns:
         for number, (top, weight, var) in made["parts"].items():
             has = weight > 0
             y = made["level"] * top[has] / weight[has] / (self.mean**2)[has]
-            s = 1 + y - (self.ratio + made["polynomial"])[has]
+            s = 1 + y - (made["ratio"] + made["polynomial"])[has]
             sigma = made["level"] * np.sqrt(var[has]) / weight[has] / (self.mean**2)[has]
             if has.sum() > 1:
                 out[number] = BankSQ(q=self.q[has].tolist(), values=s.tolist(), sigma=sigma.tolist())
@@ -560,7 +920,8 @@ class TOFRuns:
                 vanadium_chi2=one["chi2"],
                 difc_ratio=None if not nominal else source.difc.value / nominal,
                 pulse_known=bank.pulse_known,
-                pulse_shift=float(np.abs(bank.shift).max()) if model.tof.pulse.on else None)
+                pulse_shift=float(np.abs(bank.shift).max()) if model.tof.pulse.on else None,
+                **(one["powder"] or {}))
         named = {name: _source(run) for name, run in self.runs.items()}
         return ReductionOutcome(
             level=computed(made["level"]), terms=computed(made["terms"]),
@@ -572,7 +933,26 @@ class TOFRuns:
                 exposures={name: {n: float(one.exposure) for n, one in run.items()}
                            for name, run in self.runs.items()},
                 vanadium=named["the vanadium"], background=named.get("the background"),
-                not_corrected=list(NOT_CORRECTED)))
+                not_corrected=_not_corrected(model), sample=self._of_powder(model, made)))
+
+    def _of_powder(self, model: ReductionModel, made: dict) -> SampleOutcome | None:
+        sample = model.tof.sample
+        if sample is None:
+            return None
+        origin = "computed" if sample.amount == "weighed" else (
+            "tuned" if sample.packing is None else sample.packing.origin)
+        scale = self._per_atom(model, made["packing"])
+        assumed = [] if sample.beam_width_mm is not None else [
+            "the beam is wider than the can and the vanadium rod: tof.sample.beam_width_mm was not "
+            "given"]
+        if sample.fill_height_mm is None:
+            assumed.append(f"the powder fills the beam's {model.tof.vanadium.height_mm.value:g} mm: "
+                           "tof.sample.fill_height_mm was not given")
+        return SampleOutcome(
+            packing=ReductionNumber(value=made["packing"], origin=origin),
+            normalisation=None if origin == "tuned" and sample.packing is None else float(
+                scale * ((self.width * self.q**2) @ made["y"]) / self.expected[1]),
+            not_absolute=_not_absolute(model), assumed=assumed)
 
     def _overlaps(self, model: ReductionModel, made: dict) -> list[BankOverlap]:
         out = []

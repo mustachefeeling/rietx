@@ -132,7 +132,8 @@ def reduce_total_scattering(sample: PatternData | QCounts | Mapping[int, TOFCoun
     is given as a :class:`~rietx.schemas.reduction.ReductionNumber` that says.
 
     The scale of S(Q) is arbitrary, so no density and no coordination number come
-    from it.  How large the polynomial is does not say whether the inputs are
+    from it, unless ``record.scale_is`` says ``"absolute"``: that takes ``tof.sample``
+    with a weighed powder and every correction on.  How large the polynomial is does not say whether the inputs are
     right: a wrong blank or a missing correction can make it smaller.
     """
     if not isinstance(model, ReductionModel):
@@ -163,7 +164,7 @@ def reduce_total_scattering(sample: PatternData | QCounts | Mapping[int, TOFCoun
         radiation=model.radiation, composition=dict(model.composition), normalisation="<f>^2",
         wavelength=None if model.wavelength is None else model.wavelength.value,
         rpoly=model.polynomial.r_poly.value if model.polynomial.on else None,
-        sigma_source=None if sigma is None else "propagated", scale_is="arbitrary",
+        sigma_source=None if sigma is None else "propagated", scale_is=counts.scale_is(made),
         reduction=model)
     return SQData(q=counts.q.tolist(), values=made["s"].tolist(), sigma=sigma,
                   convention="S_fz", record=record,
@@ -196,8 +197,10 @@ def _changed(model: ReductionModel, changes: Mapping[str, Any] | None) -> Reduct
             part.update(size=None, effect=None)
     if (tof := data["tof"]) is not None:
         rod = tof["vanadium"] or {}
+        powder = tof["sample"] or {}
         for part in (tof["background"], tof["pulse"], rod.get("absorption"),
-                     rod.get("multiple_scattering")):
+                     rod.get("multiple_scattering"), powder.get("absorption"),
+                     powder.get("can_shading"), powder.get("multiple_scattering")):
             if part is not None:
                 part.update(size=None, effect=None)
     for path, value in (changes or {}).items():
@@ -235,9 +238,14 @@ def _paths(model: ReductionModel) -> list[str]:
         BackgroundCorrection,
         BankReduction,
         BlankCorrection,
+        CanShading,
         PolarizationCorrection,
         PolynomialCorrection,
         PulseCorrection,
+        SampleAbsorption,
+        SampleCan,
+        SampleCorrection,
+        SampleMultiple,
         TOFReduction,
         VanadiumAbsorption,
         VanadiumCorrection,
@@ -255,6 +263,10 @@ def _paths(model: ReductionModel) -> list[str]:
                          "tof.vanadium.absorption": VanadiumAbsorption,
                          "tof.vanadium.multiple_scattering": VanadiumMultiple,
                          "tof.background": BackgroundCorrection, "tof.pulse": PulseCorrection,
+                         "tof.sample": SampleCorrection, "tof.sample.can": SampleCan,
+                         "tof.sample.absorption": SampleAbsorption,
+                         "tof.sample.can_shading": CanShading,
+                         "tof.sample.multiple_scattering": SampleMultiple,
                          **{f"tof.banks.{n}": BankReduction
                             for n in (model.tof.banks if model.tof else ())}}.items():
         out += of(prefix, kind)
@@ -358,8 +370,10 @@ def _missing(x: np.ndarray, kept: np.ndarray) -> np.ndarray:
     return out
 
 
-def level_and_polynomial(q, width, y, t, model: ReductionModel, blanks: list[str]) -> dict:
-    """k, P(Q) and S(Q) of the module docstring, from y and t on the points ``q``."""
+def level_and_polynomial(q, width, y, t, model: ReductionModel, blanks: list[str],
+                         level: float | None = None) -> dict:
+    """k, P(Q) and S(Q) of the module docstring, from y and t on the points ``q``; with
+    ``level``, k is that and not worked out from the counts."""
     w = width
     above, below = (w * y) @ t, (w * y) @ y
     if not above > 0:
@@ -367,7 +381,7 @@ def level_and_polynomial(q, width, y, t, model: ReductionModel, blanks: list[str
                          f"weighted mean is {above / (w @ t):.3g}. The scale of "
                          f"{', '.join(blanks) or 'the sample'} is too large, or the counts are "
                          "not this composition's")
-    level = float(above / below)
+    level = float(above / below) if level is None else level
     f, terms, coefficients = q * (level * y - t), 0.0, np.zeros(0)
     taken = np.zeros_like(f)
     if model.polynomial.on:
@@ -536,6 +550,10 @@ class _Counts:
                 "blanks": {name: counts / norm for name, counts in gone.items()},
                 "variance": None if self.no_esds else self.var + sum(
                     model.blanks[name].scale.value**2 * self.blank_var[name] for name in gone)}
+
+    @staticmethod
+    def scale_is(made: dict) -> str:
+        return "arbitrary"
 
     def sigma(self, made: dict) -> tuple[list[float] | None, list[Diagnostic]]:
         if made["variance"] is not None:

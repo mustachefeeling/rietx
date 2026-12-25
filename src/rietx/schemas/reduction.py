@@ -26,7 +26,7 @@ PDFRadiation = Literal["xray", "neutron"]
 
 #: Where a number of a reduction came from.  ``"measured"``: by an experiment of
 #: its own.  ``"stated"``: the caller gave it and said no more.  ``"tuned"``: the
-#: caller adjusted it to the result.  ``"refined"``: by a fit.  ``"default"``: rietx
+#: caller adjusted it to the result, or rietx did where the caller asked for that.  ``"refined"``: by a fit.  ``"default"``: rietx
 #: filled it in.  ``"computed"``: rietx worked it out from the counts.
 NumberOrigin = Literal["measured", "stated", "tuned", "refined", "default", "computed"]
 
@@ -64,7 +64,9 @@ class ReductionNumber(_Closes, Parameter):
     def _held(self) -> "ReductionNumber":
         if self.vary:
             raise ValueError("vary=True on a number of a reduction: no fit refines one yet. "
-                             "Leave vary out, and change the number with changes=")
+                             "Leave vary out, and change the number with changes=. A blank's scale "
+                             "cannot be freed beside the polynomial in any case: both take off what "
+                             "varies slowly with Q, and nothing tells them apart")
         if not math.isfinite(self.value):
             raise ValueError(f"value={self.value}: a reduction needs a finite number")
         return self
@@ -131,6 +133,8 @@ class _Correction(_Part):
     rest held.  ``effect`` is that of the change in S(Q) when it is left out and
     the rest is worked out again.  Both are filled in by the reduction, ``None``
     where ``on`` is False, and neither says whether the correction is right.
+    Where the packing of a powder was tuned, ``size`` holds it and ``effect``
+    tunes it again, ``None`` where nothing could be tuned without the correction.
     """
 
     on: bool = True
@@ -142,7 +146,9 @@ class BlankCorrection(_Correction):
     """``scale`` times a second measurement, subtracted from the counts.
 
     ``scale`` has no default: it is the ratio of the two exposures times what
-    the sample lets through, and no curve shows which it is.
+    the sample lets through, and no curve shows which it is.  For the can of a
+    :class:`SampleCorrection` whose ``can_shading`` is on it is the ratio of the
+    exposures alone, because what the sample lets through is then calculated.
     """
 
     _declared_optional: ClassVar[dict] = {"scale": _number(min=0.0)}
@@ -263,6 +269,89 @@ class VanadiumCorrection(_Part):
     clip: float = Field(default=VANADIUM_CLIP, gt=0)
 
 
+class SampleCan(_Part):
+    """The can the powder is in: a tube upright in the beam.
+
+    ``blank`` is the name in ``ReductionModel.blanks`` of the run of this can
+    empty, or ``None`` where there is none; it has to be said.  The radii and
+    ``composition`` have no default.  ``density`` (g/cm³) has vanadium's, which
+    another metal's can refuses.
+    """
+
+    _declared_optional: ClassVar[dict] = {
+        "inner_radius_mm": _number(min=0.0, unit="mm"),
+        "outer_radius_mm": _number(min=0.0, unit="mm"),
+        "density": _number(VANADIUM_DENSITY, min=0.0, unit="g/cm^3")}
+
+    blank: str | None
+    inner_radius_mm: ReductionNumber | None = None
+    outer_radius_mm: ReductionNumber | None = None
+    composition: dict[str, float] | None = None
+    density: ReductionNumber = Field(default_factory=lambda: ReductionNumber(
+        value=VANADIUM_DENSITY, min=0.0, unit="g/cm^3", origin="default"))
+
+
+class SampleAbsorption(_Correction):
+    """What the powder and its can keep of the powder's own scattering: the mean of
+    exp(−ΣμL) over the powder, A_s,sc of Paalman & Pings (J. Appl. Phys. 33, 2635-2639,
+    1962).  The counts left after every subtraction are divided by it."""
+
+
+class CanShading(_Correction):
+    """The can's scattering as it arrives with the powder in it: the empty can's times
+    A_c,sc/A_c,c (Paalman & Pings, J. Appl. Phys. 33, 2635-2639, 1962)."""
+
+
+class SampleMultiple(VanadiumMultiple):
+    """Neutrons the powder and its can scattered more than once, by the series of
+    :class:`VanadiumMultiple` with the powder and the can as its two regions.
+
+    ``strength`` multiplies the calculated intensity; 1 is as calculated.
+    """
+
+
+class SampleCorrection(_Part):
+    """What the powder and its can do to the counts beside scattering once.
+
+    ``amount`` says what is known of the powder.  ``"weighed"``: ``mass_g`` in the
+    can, filling it to ``fill_height_mm``.  S(Q) then has a scale of its own, which
+    ``ReductionRecord.scale_is`` calls ``"absolute"`` where every correction is on.
+    ``"unknown"``: ``packing``, the share of the can's inside that is solid, is
+    what the caller gives, or left out it is tuned until S(Q) lies about 1 at high Q.
+    The scale is then arbitrary, because tuning takes up any error in the radii,
+    the density, the fill or the vanadium.
+
+    ``density`` (g/cm³) is the crystal's, never the powder's.  ``fill_height_mm``
+    is measured inside the beam; left out with ``"unknown"``, the powder is taken to fill
+    the beam's height, ``tof.vanadium.height_mm``.  ``beam_width_mm`` is there to be checked:
+    the formulas need a beam wider than the can.
+    """
+
+    _declared_optional: ClassVar[dict] = {
+        "mass_g": _number(min=0.0, unit="g"), "density": _number(min=0.0, unit="g/cm^3"),
+        "fill_height_mm": _number(min=0.0, unit="mm"),
+        "beam_width_mm": _number(min=0.0, unit="mm"),
+        "packing": _number(min=0.0, max=1.0)}
+
+    amount: Literal["weighed", "unknown"]
+    can: SampleCan | None = None
+    density: ReductionNumber | None = None
+    mass_g: ReductionNumber | None = None
+    fill_height_mm: ReductionNumber | None = None
+    packing: ReductionNumber | None = None
+    beam_width_mm: ReductionNumber | None = None
+    absorption: SampleAbsorption = Field(default_factory=SampleAbsorption)
+    can_shading: CanShading = Field(default_factory=CanShading)
+    multiple_scattering: SampleMultiple = Field(default_factory=SampleMultiple)
+
+    def _solid_share(self) -> float | None:
+        """The packing that is stated or follows from the mass; ``None`` where it has to be tuned."""
+        if self.amount == "unknown":
+            return None if self.packing is None else self.packing.value
+        inside = math.pi * (self.can.inner_radius_mm.value / 10)**2 * self.fill_height_mm.value / 10
+        return self.mass_g.value / (self.density.value * inside)
+
+
 class BankReduction(_Part):
     """How one detector bank enters the merged S(Q).
 
@@ -287,7 +376,8 @@ class TOFReduction(_Part):
     """What a reduction of time-of-flight neutron counts needs beyond a :class:`ReductionModel`.
 
     ``vanadium``, ``background`` and ``pulse`` have to be given; the last two may
-    be ``on=False``.  ``banks`` names only the banks that differ from
+    be ``on=False``.  ``sample`` corrects for what the powder and its can absorb and
+    scatter twice; left out, both stay in S(Q).  ``banks`` names only the banks that differ from
     :class:`BankReduction`'s defaults.  ``q_step`` (Å⁻¹) is the even step of the
     merged S(Q); left out, it is half the narrowest bin any bank has at ``qmax``.
     """
@@ -297,6 +387,7 @@ class TOFReduction(_Part):
     vanadium: VanadiumCorrection | None = None
     background: BackgroundCorrection | None = None
     pulse: PulseCorrection | None = None
+    sample: SampleCorrection | None = None
     banks: dict[int, BankReduction] = Field(default_factory=dict)
     q_step: ReductionNumber | None = None
 
@@ -335,6 +426,14 @@ class BankOutcome(_Closes):
     pulse_known: bool
     #: the largest shift taken off a flight time, µs
     pulse_shift: float | None = None
+    #: with ``tof.sample``, at the same two wavelengths: the powder's μ·radius,
+    sample_mu_r: tuple[float, float] | None = None
+    #: the share of its scattering that gets out,
+    sample_transmission: tuple[float, float] | None = None
+    #: the share of the empty can's that does with the powder in it,
+    can_shading: tuple[float, float] | None = None
+    #: and the multiple over the single scattering of the powder
+    sample_multiple_ratio: tuple[float, float] | None = None
 
 
 class BankOverlap(_Closes):
@@ -350,6 +449,25 @@ class BankOverlap(_Closes):
     qmax: float
     ratio: float
     chi2: float
+
+
+class SampleOutcome(_Closes):
+    """What the reduction worked out about the powder, or took for granted.
+
+    ``normalisation`` is the integral of Q²·I(Q) over the one the powder's cross-section and
+    density call for (Krogh-Moe, Acta Cryst. 9, 951-953, 1956; Norman, Acta Cryst. 10, 370-373,
+    1957), with I on the scale the amount of powder gives.  It is 1 where the amount, the
+    radii, the vanadium and every correction are right, and no limit is held to it.  ``None``
+    where the packing was tuned, since tuning makes it 1.
+    """
+
+    #: the share of the can's inside that is solid: stated, computed from the mass, or tuned
+    packing: ReductionNumber
+    normalisation: float | None = None
+    #: what keeps the scale from being absolute; empty where it is
+    not_absolute: list[str] = Field(default_factory=list)
+    #: what was taken for granted because nothing was said
+    assumed: list[str] = Field(default_factory=list)
 
 
 class TOFOutcome(_Closes):
@@ -368,6 +486,8 @@ class TOFOutcome(_Closes):
     vanadium: ReductionSource
     background: ReductionSource | None = None
     not_corrected: list[str]
+    #: with ``tof.sample``, what came out for the powder
+    sample: SampleOutcome | None = None
 
 
 class ReductionOutcome(_Closes):
@@ -417,7 +537,8 @@ class ReductionModel(_Part):
 
     The scale of the S(Q) is arbitrary: the polynomial route puts S(Q) near 1
     and does not know the sample's density, so a coordination number read off
-    its G(r) means nothing.
+    its G(r) means nothing.  The exception is time-of-flight counts of a weighed
+    powder, with ``tof.sample``.
     """
 
     _declared_optional: ClassVar[dict] = {
@@ -449,8 +570,9 @@ class ReductionModel(_Part):
         if asked:
             raise ValueError(
                 f"{', '.join(asked)}: this route gives an S(Q) of arbitrary scale, so it has no "
-                "use for the amount of sample and gives no coordination number. That takes a "
-                "reduction with an absolute normalisation, which rietx does not have")
+                "use for the amount of sample and gives no coordination number. That takes an "
+                "absolute normalisation, which rietx has for time-of-flight counts of a weighed "
+                "powder: tof.sample, a SampleCorrection, takes its mass, density and packing")
         return data
 
     @model_validator(mode="after")
@@ -506,6 +628,7 @@ class ReductionModel(_Part):
             elif set(vanadium.composition) != {"V"} and vanadium.density.origin == "default":
                 wrong.append(f"tof.vanadium.density: {VANADIUM_DENSITY:g} g/cm³ is vanadium's, and "
                              f"the rod is {vanadium.composition}. Give the alloy's own")
+        wrong += self._wrong_sample()
         if self.tof.q_step is not None and not self.tof.q_step.value > 0:
             wrong.append(f"tof.q_step={self.tof.q_step.value:g}: it is above 0, in Å⁻¹")
         for number, bank in self.tof.banks.items():
@@ -514,6 +637,64 @@ class ReductionModel(_Part):
                              "on=False leaves a bank out")
         if wrong:
             raise ValueError("a model with tof does not take: " + "; ".join(wrong))
+
+
+    def _wrong_sample(self) -> list[str]:
+        """What is wrong with ``tof.sample``, whatever is still missing from it."""
+        sample, wrong = self.tof.sample, []
+        if sample is None:
+            return wrong
+        for name in ("density", "mass_g", "fill_height_mm", "beam_width_mm", "packing"):
+            number = getattr(sample, name)
+            if number is not None and not number.value > 0:
+                wrong.append(f"tof.sample.{name}={number.value:g}: it is above 0")
+        if sample.amount == "weighed" and sample.packing is not None:
+            wrong.append(f"tof.sample.packing={sample.packing.value:g} with amount='weighed': the "
+                         "mass and the fill height give the packing. Leave it out, or say "
+                         "amount='unknown'")
+        if sample.amount == "unknown" and sample.mass_g is not None:
+            wrong.append(f"tof.sample.mass_g={sample.mass_g.value:g} with amount='unknown': say "
+                         "amount='weighed', or leave the mass out")
+        if sample.packing is not None and sample.packing.value > 1:
+            wrong.append(f"tof.sample.packing={sample.packing.value:g}: it is the share of the "
+                         "can's inside that is solid, up to 1")
+        can = sample.can
+        if can is None:
+            return wrong
+        radii = {name: getattr(can, name) for name in ("inner_radius_mm", "outer_radius_mm")}
+        for name, number in {**radii, "density": can.density}.items():
+            if number is not None and not number.value > 0:
+                wrong.append(f"tof.sample.can.{name}={number.value:g}: it is above 0")
+        inner, outer = (None if n is None else n.value for n in radii.values())
+        if None not in (inner, outer) and inner >= outer:
+            wrong.append(f"tof.sample.can.inner_radius_mm={inner:g} and outer_radius_mm={outer:g}: "
+                         "the outer one is larger")
+        if can.composition is not None:
+            if _bad_composition(can.composition):
+                wrong.append(f"tof.sample.can.composition={can.composition}: give each element an "
+                             "amount above 0, as {'V': 1}")
+            elif set(can.composition) != {"V"} and can.density.origin == "default":
+                wrong.append(f"tof.sample.can.density: {VANADIUM_DENSITY:g} g/cm³ is vanadium's, "
+                             f"and the can is {can.composition}. Give the metal's own")
+        if can.blank is not None and can.blank not in self.blanks:
+            wrong.append(f"tof.sample.can.blank={can.blank!r}: blanks has "
+                         f"{', '.join(map(repr, self.blanks)) or 'nothing'}. Name the run of this "
+                         "can empty, or None where there is none")
+        if (beam := sample.beam_width_mm) is not None:
+            rod = None if self.tof.vanadium is None else self.tof.vanadium.radius_mm
+            for what, radius in {"can": outer, "vanadium rod": rod and rod.value}.items():
+                if radius is not None and 2 * radius > beam.value:
+                    wrong.append(f"tof.sample.beam_width_mm={beam.value:g}: the {what} is "
+                                 f"{2 * radius:g} mm across, and absorption is worked out for a beam "
+                                 "that is wider than what stands in it")
+        if (sample.amount == "weighed" and not wrong and None not in (
+                inner, sample.density, sample.mass_g, sample.fill_height_mm)
+                and (packing := sample._solid_share()) > 1):
+            wrong.append(f"tof.sample: {sample.mass_g.value:g} g filling a can of radius {inner:g} mm "
+                         f"to {sample.fill_height_mm.value:g} mm is packed to {packing:.3g} of the "
+                         f"crystal's {sample.density.value:g} g/cm³, more than all of it. One of "
+                         "the four is wrong")
+        return wrong
 
 
 def _bad_composition(composition: dict[str, float]) -> bool:

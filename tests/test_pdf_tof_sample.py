@@ -1,0 +1,368 @@
+"""A powder in its can: absorption, the can as seen through it, multiple scattering, amounts.
+
+``tests/tof_counts.py`` follows the neutrons one by one and shares nothing with rietx.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+import numpy as np
+import pytest
+
+import rietx as rx
+from rietx.model import pdf_tof
+from rietx.model.pdf_tof import layer_collision, layer_transmission, rod_collision, rod_transmission
+from rietx.schemas.pdf import GaussianEnvelope, PDFInstrument, TOFCounts
+from rietx.schemas.reduction import (
+    BackgroundCorrection,
+    BlankCorrection,
+    PolynomialCorrection,
+    PulseCorrection,
+    ReductionModel,
+    SampleCan,
+    SampleCorrection,
+    TOFReduction,
+    VanadiumCorrection,
+)
+from rietx.schemas.structure import Atom, Cell, Phase, Structure
+from tests import tof_counts as made
+from tests.test_pdf_tof import RUNS, P, R, _calibration, _cell_and_biso, _off
+
+CAN = dict(blank="can", inner_radius_mm=10 * made.INNER, outer_radius_mm=10 * made.OUTER,
+           composition={"V": 1})
+WEIGHED = dict(amount="weighed", density=made.DENSITY, mass_g=made.MASS,
+               fill_height_mm=10 * made.FILLED)
+UNKNOWN = dict(amount="unknown", density=made.DENSITY, fill_height_mm=10 * made.FILLED)
+
+
+@lru_cache
+def _expected():
+    return {n: made.expected_powder(n) for n in made.ANGLES}
+
+
+def _runs(seed=None) -> dict:
+    """The four runs, by name and bank; without a ``seed`` the counts are their means."""
+    rng, edges = np.random.default_rng(seed), made.edges().tolist()
+    out = {name: {} for name in RUNS}
+    for n, counts in _expected().items():
+        for name in RUNS:
+            y = counts[name] if seed is None else rng.poisson(counts[name]).astype(float)
+            out[name][n] = TOFCounts(edges=edges, intensity=y.tolist(),
+                                     sigma=np.sqrt(np.maximum(y, 1)).tolist(),
+                                     exposure=made.EXPOSURE[name], intensity_basis="counts")
+    return out
+
+
+def _model(sample=None, can=None, height=10 * made.HEIGHT, **kw):
+    sample = dict(UNKNOWN if sample is None else sample)
+    return ReductionModel(**dict(
+        radiation="neutron", composition={"Pd": 1}, qmin=1.0, qmax=30.0,
+        polynomial=PolynomialCorrection(r_poly=1.9), blanks={"can": BlankCorrection(scale=1.0)},
+        tof=TOFReduction(
+            vanadium=VanadiumCorrection(radius_mm=10 * made.RADIUS, **(
+                {} if height is None else {"height_mm": height})),
+            background=BackgroundCorrection(), pulse=PulseCorrection(on=False),
+            sample=SampleCorrection(can=SampleCan(**CAN | (can or {})), **sample))) | kw)
+
+
+def _reduce(runs, model=None, changes=None, **kw):
+    given = dict(blanks={"can": runs["can"]}, vanadium=runs["vanadium"], background=runs["empty"],
+                 calibration=_calibration(False)) | kw
+    return rx.reduce_total_scattering(runs["sample"], model or _model(), changes=changes, **given)
+
+
+def _refine(sq):
+    a = P(value=3.896)
+    phase = Phase(name="palladium", space_group="F m -3 m", cell=Cell(
+        a=a, b=a, c=a, alpha=P(value=90), beta=P(value=90), gamma=P(value=90)), atoms=[
+        Atom(label="Pd", species="Pd", x=P(value=0.0), y=P(value=0.0), z=P(value=0.0),
+             biso=P(value=0.7))])
+    instrument = PDFInstrument(kind="pdf_neutron", qbroad=P(value=0.01, min=0.0),
+                               qbroad_form="multiplicative",
+                               envelope=GaussianEnvelope(qdamp=P(value=0.005, min=0.0)))
+    return rx.refine_pdf(Structure(phases=[phase]), instrument,
+                         rx.transform_sq(sq, qmax=30.0, r=R), sq=sq, extension=20.0,
+                         stages=[["instrument.scale"], ["phases.0.cell.*", "instrument.qbroad"],
+                                 ["phases.0.atoms.*.biso", "instrument.envelope.qdamp"]])
+
+
+def _found(sq):
+    return sq.record.reduction.outcome.tof
+
+
+def _neighbours(sq) -> float:
+    """How many atoms the first shell of G(r) holds: ∫ r·G + 4πρr² over it.
+
+    The transform starts at the data, and a crystal's S is 0 below them: that stretch, −(2/π)∫Q
+    sin(Qr)dQ from 0 to 1 1/Å, is put back here. It is 0.66 of an atom."""
+    gr = rx.transform_sq(sq, qmax=30.0, r=np.arange(2.25, 3.2501, 0.01))
+    r = np.array(gr.r)
+    g = np.array(gr.g) - 2 / np.pi * (np.sin(r) - r * np.cos(r)) / r**2
+    return float(np.trapezoid(r * g + 4 * np.pi * made._PD_ATOMS * r**2, r))
+
+
+# -- how much gets out -----------------------------------------------------------
+
+#: Rouse, Cooper, York & Chakera (1970), Acta Cryst. A26, 682-691, Table 1(a): by μR, for
+#: sin²θ from 0 to 0.7 in steps of 0.1
+ROUSE = {0.1: (.8444, .8447, .8450, .8454, .8458, .8462, .8467, .8471),
+         0.3: (.6043, .6064, .6087, .6111, .6136, .6162, .6189, .6217),
+         0.5: (.4349, .4394, .4441, .4490, .4540, .4592, .4645, .4700),
+         0.8: (.2687, .2764, .2843, .2924, .3005, .3087, .3171, .3257),
+         1.0: (.1965, .2060, .2154, .2249, .2344, .2439, .2535, .2633)}
+
+
+def test_a_rod_lets_out_what_rouse_tabulates():
+    """At μR 0.8, sin²θ 0 the integral over the chords is 0.26855; 0.2687 is printed."""
+    mu_r = np.array(list(ROUSE))
+    for i, printed in enumerate(np.array(list(ROUSE.values())).T):
+        angle = 2 * np.degrees(np.arcsin(np.sqrt(0.1 * i)))
+        assert np.allclose(rod_transmission(mu_r, 1.0, angle), printed, atol=2e-4)
+
+
+@pytest.mark.parametrize("inner, outer", [(0.45, 0.475), (0.29, 0.32)])
+@pytest.mark.parametrize("angle", made.ANGLES.values())
+def test_powder_and_can_let_out_what_an_even_count_of_points_does(inner, outer, angle):
+    """The generator's paths, at points of equal area and not on rietx's nodes."""
+    phi = (np.arange(181) + 0.37) * 2 * np.pi / 181
+    out = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle)), 0.0])
+    for layer, (low, high) in enumerate([(0, inner), (inner, outer)]):
+        r = np.sqrt(low**2 + (high**2 - low**2) * (np.arange(400) + 0.5) / 400)
+        x = np.array([np.outer(r, np.cos(phi)).ravel(), np.outer(r, np.sin(phi)).ravel()])
+        x = np.array([*x, np.zeros(x.shape[1])])
+        wall = powder = 0.0
+        for way in ([-1.0, 0.0, 0.0], out):
+            way = np.array(way)[:, None] * np.ones(x.shape[1])
+            near, within, far = made.stretches(x, way, inner, outer, top=1.0)[0]
+            wall, powder = wall + near + far, powder + within
+        for mu, metal in [(0.2, 0.4), (1.5, 0.8), (4.0, 2.0), (0.0, 0.8)]:
+            counted = np.mean(np.exp(-mu * powder - metal * wall))
+            found = layer_transmission([[mu], [metal]], [inner, outer], layer, angle)[0]
+            assert found == pytest.approx(counted, rel=2e-3)
+
+
+def test_two_layers_of_one_metal_are_one_rod():
+    mu, radii, share = np.array([0.3, 1.0, 3.0]), [0.45, 0.475], (0.45 / 0.475)**2
+    one = [layer_transmission([mu, mu], radii, layer, 70.0) for layer in (0, 1)]
+    assert np.allclose(share * one[0] + (1 - share) * one[1], rod_transmission(mu, 0.475, 70.0),
+                       rtol=1e-5)
+    one = [layer_collision([mu, mu], radii, 3.0, layer).sum(axis=1) for layer in (0, 1)]
+    assert np.allclose(share * one[0] + (1 - share) * one[1], rod_collision(mu, 0.475, 3.0),
+                       rtol=2e-5)
+
+
+def test_a_neutron_goes_from_powder_to_can_as_often_as_back():
+    """Σ_i V_i P_ij = Σ_j V_j P_ji: a path is the same length both ways."""
+    mus, radii = [[0.8], [0.5]], [0.45, 0.475]
+    there, back = (layer_collision(mus, radii, 3.0, layer)[0] for layer in (0, 1))
+    volume = radii[0]**2, radii[1]**2 - radii[0]**2
+    assert mus[0][0] * volume[0] * there[1] == pytest.approx(
+        mus[1][0] * volume[1] * back[0], rel=2e-3)
+
+
+@pytest.mark.parametrize("bank", made.ANGLES)
+def test_it_is_what_neutrons_followed_one_by_one_make_of_it(bank):
+    """Followed in the can as it stands, with bare wall above the powder."""
+    what = pdf_tof._specimen(_model())
+    lam, filled = np.array([0.4, 1.0, 2.0, 4.0]), made.FILLED / made.HEIGHT
+    log_out, log_shading, both, own, _ = pdf_tof._at(
+        pdf_tof._in_can(what, made.ANGLES[bank], 0.2, 5.8), made.PACKING, lam, 0.2, 5.8)
+    full, bare = ([np.polyval(row, lam) for row in made.powder_in_can(bank, powder=powder).T]
+                  for powder in (True, False))
+    powder = filled * pdf_tof._scatterers(what, made.PACKING) * np.exp(log_out)
+    assert np.allclose(full[0], powder, rtol=0.01)
+    assert np.allclose(full[1], bare[1] * (1 - filled + filled * np.exp(log_shading)), rtol=0.015)
+    # what is left of it after the can's own went with the empty can, over what it is taken from
+    left = full[2] - bare[2] * (1 - filled + filled * np.exp(log_shading))
+    assert np.allclose(filled * (both - np.exp(log_shading) * own) / powder, left / full[0],
+                       atol=0.01)
+
+
+# -- the structure and the amounts come back ---------------------------------------
+
+def test_a_structure_comes_back_from_an_absorbing_powder_of_unknown_amount():
+    sq = _reduce(_runs())
+    cell, biso = _cell_and_biso(_refine(sq))
+    assert cell.value == pytest.approx(made.PD_CELL, rel=50e-6)
+    assert biso.value == pytest.approx(made.PD_BISO, rel=0.01)
+    found = _found(sq).sample
+    assert found.packing.value == pytest.approx(made.PACKING, rel=0.03)
+    assert (found.packing.origin, found.normalisation) == ("tuned", None)
+    assert sq.record.scale_is == "arbitrary"
+    assert "the amount of powder is not known" in found.not_absolute
+    left_in = _reduce(_runs(), changes={"tof.sample": None})
+    assert _cell_and_biso(_refine(left_in))[1].value < 0.97 * made.PD_BISO
+
+
+def test_a_weighed_powder_has_a_scale_and_a_coordination_number():
+    changes = {"polynomial.on": False, "tof.sample": SampleCorrection(can=SampleCan(**CAN), **WEIGHED)}
+    sq = _reduce(_runs(), changes=changes)
+    found = _found(sq).sample
+    assert (sq.record.scale_is, found.not_absolute) == ("absolute", [])
+    assert found.packing.value == pytest.approx(made.PACKING, rel=1e-3)
+    assert (found.packing.origin, sq.record.reduction.outcome.level.origin) == ("computed", "computed")
+    assert found.normalisation == pytest.approx(1, abs=0.01)
+    assert _neighbours(sq) == pytest.approx(12, rel=0.02)
+    scale = next(p for p in _refine(sq).parameters if p.path == "instrument.scale")
+    assert scale.value == pytest.approx(1, abs=0.03)
+
+
+@pytest.mark.parametrize("off, misses", [
+    ("absorption", "normalisation"), ("can_shading", "normalisation"),
+    ("multiple_scattering", "normalisation")])
+def test_a_weighed_powder_shows_what_is_left_in(off, misses):
+    sq = _reduce(_runs(), _model(WEIGHED), changes={f"tof.sample.{off}.on": False})
+    found = _found(sq).sample
+    assert abs(getattr(found, misses) - 1) > 0.02
+    assert found.not_absolute == [f"tof.sample.{off} is off"]
+    assert sq.record.scale_is == "arbitrary"
+
+
+def test_a_wrong_mass_moves_the_normalisation():
+    sq = _reduce(_runs(), _model(WEIGHED | {"mass_g": 1.2 * made.MASS}))
+    assert _found(sq).sample.normalisation < 0.9
+
+
+# -- the record --------------------------------------------------------------------
+
+def test_a_reduction_without_a_sample_says_so_and_with_one_says_what_is_left():
+    before = _found(_reduce(_runs(1), changes={"tof.sample": None}))
+    after = _found(_reduce(_runs(1)))
+    assert before.sample is None and before.banks[1].sample_transmission is None
+    gone = [what for what in before.not_corrected if what not in after.not_corrected]
+    assert gone == ["the sample's own absorption", "the sample's multiple scattering",
+                    "what the sample and its can shade of each other"]
+    for bank in after.banks.values():
+        assert bank.sample_mu_r[0] < bank.sample_mu_r[1]
+        assert 1 > bank.sample_transmission[0] > bank.sample_transmission[1] > 0
+        assert 1 > bank.can_shading[0] > bank.can_shading[1] > 0
+        assert bank.sample_multiple_ratio[0] > 0
+    assert after.sample.assumed == ["the beam is wider than the can and the vanadium rod: "
+                                    "tof.sample.beam_width_mm was not given"]
+
+
+def test_a_record_reduces_to_the_same_again():
+    runs = _runs(1)
+    sq = _reduce(runs)
+    assert type(sq).model_validate_json(sq.model_dump_json()) == sq
+    assert _reduce(runs, sq.record.reduction).values == sq.values
+
+
+@pytest.mark.parametrize("sample", [UNKNOWN, WEIGHED], ids=["unknown", "weighed"])
+@pytest.mark.parametrize("part", ["absorption", "can_shading", "multiple_scattering"])
+def test_each_switches_off_and_had_said_how_much_it_did(sample, part):
+    on = _reduce(_runs(1), _model(sample))
+    off = _reduce(_runs(1), _model(sample), changes={f"tof.sample.{part}.on": False})
+    said = getattr(on.record.reduction.tof.sample, part)
+    change = np.subtract(on.values, off.values)
+    assert said.size > 0 and said.effect == pytest.approx(np.sqrt(np.mean(change**2)), rel=1e-6)
+    done = getattr(off.record.reduction.tof.sample, part)
+    assert (done.size, done.effect) == (None, None)
+
+
+def test_what_could_not_have_been_tuned_without_it_has_no_effect_on_record():
+    part = _reduce(_runs(1)).record.reduction
+    assert part.blanks["can"].effect is None and part.blanks["can"].size > 0
+
+
+def test_a_stated_packing_is_kept_and_its_level_reported():
+    sq = _reduce(_runs(), _model(UNKNOWN | {"packing": made.PACKING}))
+    found = _found(sq).sample
+    assert (found.packing.value, found.packing.origin) == (made.PACKING, "stated")
+    assert found.normalisation == pytest.approx(1, abs=0.01)
+    assert sq.record.scale_is == "arbitrary"
+
+
+def test_a_powder_higher_than_the_beam_fills_it():
+    full = _reduce(_runs(1), _model(UNKNOWN | {"fill_height_mm": 10 * made.HEIGHT}))
+    over = _reduce(_runs(1), _model(UNKNOWN | {"fill_height_mm": 70.0}))
+    unsaid = _reduce(_runs(1), _model({k: v for k, v in UNKNOWN.items() if k != "fill_height_mm"}))
+    assert full.values == over.values == unsaid.values
+    assert any("fill_height_mm was not given" in one for one in _found(unsaid).sample.assumed)
+
+
+def test_no_run_of_the_empty_can_is_warned_of():
+    sample = UNKNOWN | {"packing": made.PACKING}
+    sq = _reduce(_runs(), _model(sample, can={"blank": None}, blanks={}), blanks=None)
+    assert [d.code for d in sq.diagnostics] == ["PDF_CAN_NOT_SUBTRACTED"]
+    assert "what the sample and its can shade of each other" in _found(sq).not_corrected
+    assert _found(sq).sample.not_absolute == ["the amount of powder is not known",
+                                              "no run of the empty can is subtracted"]
+    sq = _reduce(_runs(), _model(sample), changes={"blanks.can.on": False})
+    assert [d.code for d in sq.diagnostics] == ["PDF_CAN_NOT_SUBTRACTED"]
+
+
+# -- refusals ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("sample, can, said", [
+    ({"packing": P(value=1.2, max=2.0)}, {}, "tof.sample.packing=1.2: it is the share"),
+    ({"packing": 1.2}, {}, r"packing: value 1.2 lies outside bounds \[0.0, 1.0\]"),
+    ({"mass_g": 3.0}, {}, "mass_g=3 with amount='unknown'"),
+    (WEIGHED | {"packing": 0.5}, {}, "packing=0.5 with amount='weighed'"),
+    (WEIGHED | {"mass_g": 30.0}, {}, "is packed to 1.31 of the crystal's"),
+    ({"beam_width_mm": 9.0}, {}, "beam_width_mm=9: the can is 9.5 mm across"),
+    ({"beam_width_mm": 5.0}, {}, "the vanadium rod is 6 mm across"),
+    ({}, {"inner_radius_mm": 5.0}, "inner_radius_mm=5 and outer_radius_mm=4.75"),
+    ({}, {"blank": "tin"}, "can.blank='tin': blanks has 'can'"),
+    ({}, {"composition": {"Ti": 1}}, "tof.sample.can.density: 6.11"),
+    ({"density": 0.0}, {}, "tof.sample.density=0: it is above 0"),
+])
+def test_a_powder_that_makes_no_sense_is_refused(sample, can, said):
+    with pytest.raises(ValueError, match=said):
+        _reduce(_runs(), _model(UNKNOWN | sample if "amount" not in sample else sample, can))
+
+
+@pytest.mark.parametrize("sample, can, height, said", [
+    ({"density": None}, {}, 40.0, "tof.sample.density, of the crystal"),
+    ({}, {"inner_radius_mm": None}, 40.0, "tof.sample.can.inner_radius_mm, in mm"),
+    ({}, {"composition": None}, 40.0, "tof.sample.can.composition, the metal"),
+    (WEIGHED | {"mass_g": None}, {}, 40.0, "tof.sample.mass_g"),
+    (WEIGHED | {"fill_height_mm": None}, {}, 40.0, "tof.sample.fill_height_mm"),
+    (WEIGHED, {}, None, "tof.vanadium.height_mm, the beam's height"),
+    ({}, {"blank": None}, 40.0, "tof.sample.packing, because no run of the empty can"),
+])
+def test_what_is_missing_is_named(sample, can, height, said):
+    with pytest.raises(ValueError, match=said):
+        _reduce(_runs(), _model(UNKNOWN | sample if "amount" not in sample else sample, can, height))
+
+
+def test_tuning_needs_the_empty_instrument_off_the_counts():
+    with pytest.raises(ValueError, match="tof.sample.packing, because the empty instrument"):
+        _reduce(_runs(), changes={"tof.background.on": False})
+
+
+def test_a_can_whose_blank_is_not_said_is_refused():
+    with pytest.raises(ValueError, match="blank"):
+        SampleCan(inner_radius_mm=4.5, outer_radius_mm=4.75, composition={"V": 1})
+    with pytest.raises(ValueError, match="amount"):
+        SampleCorrection()
+
+
+def test_a_level_no_packing_reaches_is_refused():
+    runs = _runs()
+    with pytest.raises(ValueError, match="lies above 1 at high Q even with the can packed solid"):
+        _reduce(_off(runs, "sample", 3.0))
+
+
+def test_the_cans_scale_cannot_be_freed_beside_the_polynomial():
+    with pytest.raises(ValueError, match="cannot be freed beside the polynomial"):
+        BlankCorrection(scale=P(value=1.0, vary=True))
+
+
+def test_a_can_of_a_metal_with_resonances_is_refused():
+    with pytest.raises(ValueError, match="resonance"):
+        _reduce(_runs(), _model(can={"composition": {"Cd": 1}, "density": 8.65}))
+
+
+# -- the esds ----------------------------------------------------------------------
+
+@pytest.mark.slow
+def test_the_esds_cover_the_scatter_of_answers_from_an_absorbing_powder():
+    inside = []
+    for seed in range(100):
+        result = _refine(_reduce(_runs(seed)))
+        inside += [abs(row.value - true) < row.stderr / np.sqrt(result.statistics.chi2_red)
+                   for row, true in zip(_cell_and_biso(result), (made.PD_CELL, made.PD_BISO),
+                                        strict=True)]
+    assert np.mean(inside) == pytest.approx(0.68, abs=0.08)

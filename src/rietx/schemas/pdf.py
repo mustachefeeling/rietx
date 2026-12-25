@@ -84,7 +84,7 @@ class ReductionRecord(Base):
     #: read.  The model of a fit goes through the same polynomial as the data.
     reduction: ReductionModel | None = None
     #: ``"arbitrary"`` where the route cannot give S(Q) its true scale.
-    scale_is: Literal["arbitrary"] | None = None
+    scale_is: Literal["arbitrary", "absolute"] | None = None
 
     #: where the esds came from: the file's own column, or the S(Q)'s esds
     #: through the transform.  ``None`` with none.
