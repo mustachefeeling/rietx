@@ -2098,10 +2098,9 @@ def _spied(monkeypatch) -> list[tuple]:
     return seen
 
 
-def _touching(k: float, d0: float, power: int) -> tuple[float, float, float]:
-    """k·(d^power − d0^power)²: a law that is zero at ``d0`` and nowhere else."""
-    x = d0 ** power
-    return k * x * x, -2.0 * k * x, k
+def _touching(k: float, d0: float) -> tuple[float, float, float]:
+    """k·(d − d0)²: a γ law that is zero at ``d0`` and nowhere else."""
+    return k * d0 * d0, -2.0 * k * d0, k
 
 
 @pytest.mark.parametrize("banks", [(0,), (1,), (0, 1)], ids=["first", "second", "joint"])
@@ -2113,7 +2112,7 @@ def test_a_line_the_cell_moves_takes_gamma_with_it(banks, monkeypatch):
     stage says what it did."""
     from rietx.optimize import least_squares as ls
 
-    truth = _touching(6.0, D_220, 1)
+    truth = _touching(6.0, D_220)
     fit = functools.partial(_moved_line_fit, banks, dict(gam=truth),
                             dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
                             widths_first=True)
@@ -2150,8 +2149,8 @@ def test_a_stage_that_starts_on_the_face_ends_near_the_solves_answer(monkeypatch
     starts, so a step held to the start's rows alone could go nowhere.  The
     answer is the solve's, its cost up by less than 1 in χ²."""
     seen = _spied(monkeypatch)
-    start = _touching(6.0, D_220 * 1.003, 1)
-    _ref, result = _moved_line_fit((1,), dict(gam=_touching(6.0, D_220, 1)),
+    start = _touching(6.0, D_220 * 1.003)
+    _ref, result = _moved_line_fit((1,), dict(gam=_touching(6.0, D_220)),
                                    dict(gam=start), GAMMA3, off=0.003)
     (w,) = result.stages[-1].widths_restored
     solve, answer = seen[-1][:2]
@@ -2159,24 +2158,26 @@ def test_a_stage_that_starts_on_the_face_ends_near_the_solves_answer(monkeypatch
     assert result.statistics.chi2 < 1.1
 
 
-def test_a_line_the_cell_moves_takes_the_variance_with_it(monkeypatch):
-    """The σ²(d) twin: a true σ²(d) = 60(d² − d₂₂₀²)², zero at one line."""
+def test_a_line_the_refined_cell_brings_in_takes_the_variance_with_it(monkeypatch):
+    """The σ²(d) twin of the line at h² + k² + l² = 72.  Its rows never land,
+    so a line that only moves stays above zero, and a new one need not."""
+    d_72 = A_GEN / np.sqrt(72.0)
+    truth = (-200.0 * d_72 ** 2, 200.0, 0.0)
     seen = _spied(monkeypatch)
-    truth = _touching(60.0, D_220, 2)
-    _ref, result = _moved_line_fit((0,), dict(sig=truth), dict(sig=(200.0, 100.0, 20.0)),
-                                   SIGMA3, off=0.003, widths_first=True, seed=3)
+    _ref, result = _moved_line_fit((0,), dict(sig=truth), dict(sig=(0.0, 160.0, 0.0)),
+                                   SIGMA3[:2], off=-0.003, lo=8023.0, tzero=False, seed=5)
     (w,) = result.stages[-1].widths_restored
-    assert w.law == "sigma_sq" and w.d == pytest.approx(D_220, rel=1e-4)
-    for path, true in zip(SIGMA3, truth, strict=True):
+    assert w.law == "sigma_sq" and w.d == pytest.approx(d_72, rel=1e-4)
+    for path, true in zip(SIGMA3[:2], truth, strict=False):
         p = result.parameter(path)
         assert abs(p.value - true) < 4.0 * p.stderr
     solve, answer, _w, paths = [s for s in seen if s[2]][0]
-    assert {paths[i] for i in np.flatnonzero(solve.x != answer.x)} == set(SIGMA3)
+    assert {paths[i] for i in np.flatnonzero(solve.x != answer.x)} == set(SIGMA3[:2])
 
 
 def test_a_fixed_width_coefficient_is_not_moved_to_put_a_law_back():
     """gam2 held at its true value: the other two carry the restore."""
-    truth = _touching(6.0, D_220, 1)
+    truth = _touching(6.0, D_220)
     ref, result = _moved_line_fit((1,), dict(gam=truth), dict(gam=(8.0, -1.0, truth[2])),
                                   GAMMA3[:2], off=0.003, widths_first=True)
     assert result.stages[-1].widths_restored
@@ -2223,7 +2224,7 @@ def test_a_law_no_step_can_put_back_is_still_refused(monkeypatch):
 
     monkeypatch.setattr(ls, "_restore_tof_widths", restore)
     with pytest.raises(ValueError, match=r"γ\(d\).*is negative somewhere"):
-        _moved_line_fit((0,), dict(gam=_touching(6.0, D_220, 1)),
+        _moved_line_fit((0,), dict(gam=_touching(6.0, D_220)),
                         dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
                         widths_first=True)
 
@@ -2281,7 +2282,6 @@ def test_a_variance_started_far_too_wide_never_lands_on_zero(banks):
     the second bank).  A step allowed onto the face landed there from this
     start and stayed, ``converged`` at a reduced χ² of 461 alone and 237
     joint."""
-    from rietx.optimize import least_squares as ls
 
     data = [tof_pattern(bank(**(BANK_90, BANK_150)[h]), (GRID_90, GRID_150)[h],
                         seed=1 + h) for h in banks]

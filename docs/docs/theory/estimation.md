@@ -259,13 +259,13 @@ Stephens cone keeps its iterates off the face instead. A reflection's width ther
 as $\sqrt{\sigma^2(M)}$, whose slope is infinite on the face, so a column taken
 on the face cannot see the way back. A step takes a cone row at most
 {{ INTERIOR_FRACTION }} of the way to its face. It lands on the face only when the
-step for the box alone goes past the face by at least the row's slack. The rows on a
-time-of-flight bank's $\sigma^2(d)$ follow the same rule and never land, because the
-derivative on that face is zero and a width placed there could not grow again. This is the fraction-to-the-boundary
+step for the box alone goes past the face by at least the row's slack. This is the fraction-to-the-boundary
 rule of the interior methods {cite}`coleman1996,nocedal2006`. Those methods go
 almost to the face, because their residual is smooth there. Here the
 tangent of the square root predicts the width after a step that halves the slack
-to within 6 %, and after one that goes 99.5 % of the way it is 7 times off. An answer that
+to within 6 %, and after one that goes 99.5 % of the way it is 7 times off. The rows on a
+time-of-flight bank's $\sigma^2(d)$ follow the same rule and never land, because the
+derivative on that face is zero and a width placed there could not grow again. An answer that
 pressed a row says so. Per-stage counts of the held steps are recorded, and a
 `CONSTRAINT_ACTIVE` diagnostic names the block in the answer-producing stage.
 It is the one signal that a declared constraint was active.
