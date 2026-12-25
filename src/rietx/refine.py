@@ -15075,8 +15075,8 @@ def _configuration_assumed_row(label: str, ion: str, where: str
         suggestion=("Check that the site's ion is the oxidation state meant. If "
                     "it is, quote the moment with a systematic, since no other "
                     "configuration can be chosen: the change at the s of the "
-                    "magnetic reflections that fix the moment. It grows with s "
-                    "from 0 at s = 0, so below the first s given it is less than "
+                    "magnetic reflections that fix the moment, the larger where "
+                    "two configurations are named. It grows with s from 0 at s = 0, so below the first s given it is less than "
                     "the first percentage, and between the two s it lies between "
                     "the two. A g below 2 makes it smaller. Past s = 0.3 Å⁻¹ "
                     "⟨j0⟩ nears zero and neither figure is a guide."))

@@ -241,28 +241,28 @@ def test_an_explicit_multi_configuration_label_names_its_configuration_and_the_m
     said = {}
     for key in ff._KOBAYASHI_OTHER:
         ion = ff._public(key)
-        for cfg, m_at, s_at, m_end in re.findall(
+        for cfg, m_at, stol_at, m_end in re.findall(
                 r"(6s\d 5d\d) \(moment ([+-]\d+) % at s = ([\d.]+) Å⁻¹, ([+-]\d+) % at s = 0\.3 Å⁻¹\)",
                 ff.configuration_assumed(ion)):
-            said[ion, cfg] = (float(s_at), int(m_at), int(m_end))
-    assert said == {pair: (s, at, end) for pair, (s, _gap, at, end) in MOMENT_CHANGE.items()}
+            said[ion, cfg] = (float(stol_at), int(m_at), int(m_end))
+    assert said == {pair: (stol, at, end) for pair, (stol, _gap, at, end) in MOMENT_CHANGE.items()}
     # the ends of the ranges the help entry, the audit row and the manual state
     gaps, at, end = ([row[i] for row in MOMENT_CHANGE.values()] for i in (1, 2, 3))
     assert (max(gaps), min(gaps), min(at), max(at), min(end), max(end)) == (-0.021, -0.071, 5, 16, 11, 63)
     # the change grows from 0 at s = 0 to s = 0.3, as the suggestion says, and ⟨j₀⟩ crosses zero at 0.34-0.39
-    s = np.arange(501) * 0.001
+    stol = np.arange(501) * 0.001
     crossings = []
 
     def curve(c):
-        return sum(c[2 * i] * np.exp(-c[2 * i + 1] * s * s) for i in range(4)) + c[8]
+        return sum(c[2 * i] * np.exp(-c[2 * i + 1] * stol * stol) for i in range(4)) + c[8]
 
     for k, others in ff._KOBAYASHI_OTHER.items():
         served = curve(ff._J0_KOBAYASHI[k])
-        crossings.append(s[int(np.argmax(served < 0))])
+        crossings.append(stol[int(np.argmax(served < 0))])
         for cfg, _, c in others:
-            change, (s_at, gap, _at, _end) = served / curve(c) - 1, MOMENT_CHANGE[ff._public(k), cfg]
+            change, (stol_at, gap, _at, _end) = served / curve(c) - 1, MOMENT_CHANGE[ff._public(k), cfg]
             assert abs(change[0]) < 0.001 and np.all(np.diff(change[10:301]) > 0), k
-            assert (curve(c) - served)[round(1000 * s_at)] == pytest.approx(gap, abs=0.0005), k
+            assert (curve(c) - served)[round(1000 * stol_at)] == pytest.approx(gap, abs=0.0005), k
     assert (round(min(crossings), 2), round(max(crossings), 2)) == (0.34, 0.39)
     for label in ("Ir", "Ir4+", "W2+", "Au1+", "Fe2+"):
         assert ff.configuration_assumed(label) is None, label
@@ -271,14 +271,14 @@ def test_an_explicit_multi_configuration_label_names_its_configuration_and_the_m
 def test_the_stated_change_corrects_a_moment_read_on_the_served_row():
     """The percentage checked against what it claims: an amplitude made on the other row and read on the served one
     returns a moment too small by the stated change, for a reflection at the s it is stated at."""
-    for (ion, cfg), (s_at, _gap, m_at, m_end) in MOMENT_CHANGE.items():
+    for (ion, cfg), (stol_at, _gap, m_at, m_end) in MOMENT_CHANGE.items():
         key = ff._key(ion)
         other = next(c for name, _e, c in ff._KOBAYASHI_OTHER[key] if name == cfg)
-        for s, percent in ((s_at, m_at), (0.3, m_end)):
-            truth, s2 = 2.0, np.array([s * s])
+        for stol, percent in ((stol_at, m_at), (0.3, m_end)):
+            truth, s2 = 2.0, np.array([stol * stol])
             amplitude = truth * ff._jn_kobayashi(other, s2, stol2_factor=False)
-            fitted = float((amplitude / ff.magnetic_form_factor(ion, np.array([s]), None))[0])
-            assert truth / fitted - 1 == pytest.approx(percent / 100, abs=0.0051), (ion, cfg, s)
+            fitted = float((amplitude / ff.magnetic_form_factor(ion, np.array([stol]), None))[0])
+            assert truth / fitted - 1 == pytest.approx(percent / 100, abs=0.0051), (ion, cfg, stol)
 
 
 def test_the_approximation_names_kobayashi_the_configuration_and_the_tail():

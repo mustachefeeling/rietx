@@ -4439,8 +4439,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "Which configuration a site holds depends on its chemistry, and no other "
             "can be chosen. Check that the label is the oxidation state meant. If it "
             "is, quote the moment with a systematic: the change at the s of the "
-            "magnetic reflections that fix the moment. A g below 2 makes it smaller. "
-            "Past s = 0.3 Å⁻¹ ⟨j0⟩ nears zero (it crosses it at 0.34 to 0.39) and "
+            "magnetic reflections that fix the moment, the larger where two other "
+            "configurations are named. A g below 2 makes it smaller. "
+            "Past s = 0.3 Å⁻¹ the served ⟨j0⟩ nears zero (it crosses it at 0.34 to 0.39) and "
             "neither figure is a guide."
         ),
     ),
