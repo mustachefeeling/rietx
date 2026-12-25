@@ -693,19 +693,26 @@ class _CallersStream:
     """The caller's event stream, keeping what it raised.
 
     A start's fit runs inside the handler for a failed start, and an error in
-    the caller's own ``events=`` callback is not one: it is raised to them.
+    the caller's own ``events=`` callback or stream is not one: it is raised to
+    them.
     """
 
     def __init__(self, inner):
         self._inner = inner  # the name ``runs.recorder_of`` follows
         self.raised: Exception | None = None
+        # present only where the caller's stream has it, as ``_SeriesStream`` asks
+        if hasattr(inner, "write_snapshot"):
+            self.write_snapshot = lambda *a, **k: self._call(inner.write_snapshot, *a, **k)
 
-    def emit(self, kind: str, **data) -> None:
+    def _call(self, method, *args, **data):
         try:
-            self._inner.emit(kind, **data)
+            return method(*args, **data)
         except Exception as exc:
             self.raised = exc
             raise
+
+    def emit(self, kind: str, **data) -> None:
+        self._call(self._inner.emit, kind, **data)
 
     def __getattr__(self, name: str):
         return getattr(self._inner, name)

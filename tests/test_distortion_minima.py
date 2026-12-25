@@ -27,6 +27,7 @@ import pytest
 
 import rietx as rx
 from rietx.crystallography.representation import distortion as D
+from rietx.history.events import EventStream
 from rietx.model import compiled
 from rietx.optimize.cancel import CancelToken, RefinementCancelled
 from rietx.report import DistortionMinima
@@ -503,6 +504,18 @@ def test_an_error_in_the_callers_own_callback_is_not_a_failed_start():
                               events=watch)
 
 
+@GROUP
+def test_an_error_in_the_callers_own_snapshot_is_not_a_failed_start():
+    class Stream(EventStream):
+        def write_snapshot(self, *a, **k):
+            raise ValueError("snapshot broke")
+
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    with pytest.raises(ValueError, match="^snapshot broke$"):
+        ref.distortion_minima(neutron_pattern(), plan=PLAN, n_uniform=0, max_class_starts=0,
+                              events=Stream())
+
+
 def names(plan):
     return [s.name for s in resolve_plan(plan, "rietveld", neutron().geometry.kind).stages]
 
@@ -512,6 +525,31 @@ def test_a_search_after_a_one_stage_fit_runs_that_fits_stages(monkeypatch):
     """``staged=False`` frees all at once, which from the seed stops short of any minimum."""
     ref = refinement(stated("lamno3-pnma", seeded=True))
     ref.fit(neutron_pattern(), plan=PLAN, staged=False)
+    plans = []
+
+    def fit(self, *a, plan=None, **k):
+        plans.append(plan)
+        raise ValueError("seen")
+
+    monkeypatch.setattr(rx.Refinement, "fit", fit)
+    with pytest.raises(RuntimeError, match="seen"):
+        ref.distortion_minima(neutron_pattern(), n_uniform=0, max_class_starts=0)
+    assert [s.name for s in plans[0].stages] == names(PLAN)
+
+
+@GROUP
+@pytest.mark.parametrize("first, then", [(False, True), (True, False)])
+def test_a_search_after_a_cancelled_fit_runs_the_cancelled_fits_stages(monkeypatch, first, then):
+    ref = refinement(stated("lamno3-pnma", seeded=True))
+    ref.fit(neutron_pattern(), plan="profile_only", staged=first)
+    token = CancelToken()
+
+    def watch(event):
+        if event["kind"] == "stage_start":
+            token.cancel()
+
+    with pytest.raises(RefinementCancelled):
+        ref.fit(neutron_pattern(), plan=PLAN, staged=then, events=watch, cancel=token)
     plans = []
 
     def fit(self, *a, plan=None, **k):

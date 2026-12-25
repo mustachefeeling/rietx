@@ -11248,13 +11248,16 @@ ROWS: tuple[Row, ...] = (
                   "for the same question, and not a value placed on these fits. At it the starts on "
                   "DISTORTION_UNIFORM_WIDTH's 640 patterns fall into 1 landing on the one-minimum "
                   "child in 159 of 160, and into 1 to 7 on the tilted ones. In 78 of the 640 the "
-                  "lowest landing holds starts whose chi2 differ by more than 2. No other value was "
-                  "tried. Development data, two "
+                  "lowest landing holds starts whose chi2 differ by more than 2, and in 47 of the 480 on "
+                  "tilted children (42 of them at 1 000 counts) a landing holds a fit whose two tilts "
+                  "have exchanged sizes, at a chi2 up to 17 above the listed one. Refusing to join "
+                  "fits more than 2 in chi2 apart would leave 15 of those 47 and split a landing in "
+                  "105 patterns. No other value was tried. Development data, two "
                   "perovskites; untested beyond them"),
         grounds=("Decides how many landings are listed, never which is right; every start's own chi2 "
                  "and landing stay on the record, so another bar can be read off it. An esd multiple "
                  "follows the data: weak data merge more. Where it fails: two places closer than the "
-                 "esds resolve are listed as one.")),
+                 "esds resolve are listed as one, the better fit's; start_chi2 has the others'.")),
     Row("rietx.report.distortion_minima._EQUAL", "constant", tier="invariant", value=1e-6,
         evidence=("round-off: A or degrees two values of one parameter may differ by where neither "
                   "fit has an esd for it, a held parameter or one the data cannot see, so such a "

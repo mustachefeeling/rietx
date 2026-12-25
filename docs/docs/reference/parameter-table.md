@@ -308,6 +308,7 @@ At most `max_class_starts` of them run (8 by default), and `n_uniform` uniform s
 
 Fits that agree on every amplitude and cell parameter within 3 combined esds are one landing.
 The comparison allows for the operations of the parent group and for a lattice translation of an atom.
+On weak data the esds are wide, and one landing can then hold fits with different tilts: `DistortionMinimum.start_chi2` differs between them, and the landing shows the best.
 Each landing is a `DistortionMinimum`:
 
 | field | what it is |

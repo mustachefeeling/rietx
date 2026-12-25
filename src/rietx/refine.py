@@ -8663,7 +8663,7 @@ class Refinement:
         kw = dict(two_theta_limits=two_theta_limits, events=events,
                   cancel=cancel, telemetry=telemetry, label=label,
                   stage_reports=stage_reports, progress=progress)
-        claim = None
+        claim, before = None, self._last_plan
         try:
             claim = self._hold_project()
             if is_refit:
@@ -8672,7 +8672,6 @@ class Refinement:
                 result = self._fit_plan(data, mode=mode, plan=_all_at_once(plan), **kw)
             else:
                 result = self._fit_plan(data, mode=mode, plan=plan, **kw)
-            self._refit_plan = plan if is_refit or staged is False else None
             if is_refit:
                 self._refit_how = (
                     "fallback" if any(d.code == "WARM_REFIT_REJECTED"
@@ -8680,6 +8679,10 @@ class Refinement:
             self._note_refit_key(result, data, mode, two_theta_limits, plan)
             return result
         finally:
+            # beside ``_last_plan``: a cancelled fit has set that one, a
+            # refused fit has not
+            if self._last_plan is not before:
+                self._refit_plan = plan if is_refit or staged is False else None
             if owns_split:
                 self._orbit_split = None
             if claim is not None:
