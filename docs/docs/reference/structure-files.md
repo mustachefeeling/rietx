@@ -252,7 +252,7 @@ These items are matched in any case.
 
 A block whose keys name more than one magnetic group or more than one structure is refused, listing each name with the items that state it.
 The magnetic dictionary lets one block hold several: each operator and centring row says which group it belongs to by `space_group_magn_id`, and each moment row which structure by `structure_id`.
-A phase holds one of each, and taking every row would mix them.
+A phase holds one of each, and the reader picks no rows by these keys, so a name that no row uses counts too.
 Write each to a file of its own.
 A key with one value throughout the block changes nothing.
 

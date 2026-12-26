@@ -608,7 +608,7 @@ transcriptions were deliberately not copied. TOPAS is a black box.
 ## Handover log
 
 - **2026-12-26** — A magnetic CIF whose one data block holds two magnetic groups, or two structures, is refused, and the message lists each name with the items that state it. It was read as one phase carrying every operator and every moment, without a word. The magnetic dictionary allows such a block: a row says which group or structure it belongs to by a key.
-  - *Done.* `magcif.LINK_KEYS` lists the nine keys and `refuse_several_structures` compares their values. A key with one value throughout changes nothing. The two keys the dictionary types as `Word` are compared with case. Five items leave the census's open table.
+  - *Done.* `magcif.LINK_KEYS` lists the nine keys and `refuse_several_structures` compares their values. A key with one value throughout changes nothing. The values are compared with case, as the dictionary's `Word` type is; it types seven of the nine keys so and does not define the other two. Six items leave the census's open table. The check runs before the site labels are read, because two structures share labels.
   - *Decided by Mike:* refuse, over reading the first or asking for a choice, because the file does not say which is meant.
   - *Left:* a `_space_group_magn` loop of two rows with no `id` column states two groups without a key. Neither row is read, as before.
   - Next: unchanged by this entry, V-a first.

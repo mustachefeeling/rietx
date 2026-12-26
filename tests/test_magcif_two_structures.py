@@ -167,6 +167,38 @@ def test_the_refusal_comes_before_what_the_mixed_rows_would_fail_on(tmp_path):
     assert "'A'" in message and "'B'" in message
 
 
+@pytest.mark.parametrize("dot", [".", "_"])
+def test_sites_listed_once_per_structure_are_refused_for_the_structures(
+        tmp_path, dot):
+    """The key of a moment row is its label and its structure, so two structures
+    share labels.  The refusal of a repeated label would advise renaming them."""
+    head, rest = _two_ions(tmp_path).split("loop_\n_atom_site_label", 1)
+    rows = ("_atom_site_label" + rest).split("\n")
+    k = next(i for i, r in enumerate(rows) if not r.startswith("_"))
+    end = next(i for i in range(k, len(rows))
+               if not rows[i].strip() or rows[i].startswith(("loop_", "_")))
+    text = "\n".join([head + "loop_", *rows[:k], f"_atom_site{dot}structure_id",
+                      *(f"{r} {key}" for key in ("S1", "S2") for r in rows[k:end]),
+                      *rows[end:]])
+    message = _refused(tmp_path, text)
+    assert "2 structures, 'S1'" in message and "'S2'" in message
+    assert f"_atom_site{dot}structure_id" in message
+    assert "own label" not in message
+
+
+def test_the_refusal_says_nothing_the_file_contradicts(tmp_path):
+    """Every row is G1's and a list names G2 as well: the keys do say whose the
+    rows are, so the refusal gives the reader's limit and the edit that reads."""
+    text = _keyed(_two_ions(tmp_path), _OPERATOR_TAG, ["G1"])
+    group_list = "loop_\n_space_group_magn.id\nG1\n"
+    message = _refused(tmp_path, f"{text}\n{group_list}G2\n")
+    assert "picks no rows by these keys" in message
+    assert "does not say" not in message
+    assert "delete the row that states it" in message
+    assert _read(tmp_path, f"{text}\n{group_list}") == _read(
+        tmp_path, _two_ions(tmp_path))
+
+
 def test_the_advice_reads(tmp_path):
     """Each structure written to a file of its own, as the refusal says."""
     text = _two_ions(tmp_path)

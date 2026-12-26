@@ -10,8 +10,8 @@ speaks.  It sits beside :mod:`.cif` rather than inside it because the magnetic
 tag set is its own dictionary — the COMCIFS ``magnetic_dic`` (``cif_mag.dic``,
 tags checked against the 2026-06-03 revision) — and because "which tags does
 rietx know?" has to be answerable as a *list* (:data:`READ_TAGS`,
-:data:`IGNORED_TAGS`, :data:`WRITTEN_TAGS`, :data:`REFUSED_TAGS`,
-:data:`REFUSED_SPELLINGS`, :data:`TRANSFORM_SOURCES_READ_PAST`), not as
+:data:`IGNORED_TAGS`, :data:`LINK_KEYS`, :data:`WRITTEN_TAGS`,
+:data:`REFUSED_TAGS`, :data:`REFUSED_SPELLINGS`, :data:`TRANSFORM_SOURCES_READ_PAST`), not as
 whatever the code happens to branch on.  That is `io/CLAUDE.md`'s report-or-refuse rule applied to a
 dictionary: a magnetic item this reader has no model for is **named**, never
 dropped.
@@ -961,8 +961,10 @@ def refuse_several_structures(block, path: str) -> None:
     saying which by ``space_group_magn_id``) and several structures (every
     moment row by ``structure_id``).  The reader builds one phase, and takes
     every row whichever its key names: two groups' operators joined into one
-    list, two structures' moments on one set of sites.  Which was meant is not
-    in the file, so the block is refused and never read as the first.
+    list, two structures' moments on one set of sites.  So the block is refused
+    and never read as the first.  A name that no operator, site or moment row
+    has is a second one too: the reader picks no rows by key, and cannot say
+    that the rest of the block is the other's alone.
 
     Values are compared as written, case included: the dictionary types these
     keys ``Word``, which ``ddl.dic`` 4.2.0 defines as case-sensitive.  A row
@@ -990,11 +992,12 @@ def refuse_several_structures(block, path: str) -> None:
     kind = " and ".join(f"one {what}" for what in several)
     raise MagCifError(
         f"{path} names {stated}, in one data block. rietx reads {kind} from a "
-        f"file, and taking every row whichever its key names would mix them "
-        f"into one that the file does not state. The file does not say which "
-        f"is meant, so it is not read. Write each to a file of its own, with "
-        f"the cell and atom sites it uses; if these are names for the same "
-        f"{' and the same '.join(several)}, give every key the same value.")
+        f"file and picks no rows by these keys, so it is not read. Write each "
+        f"to a file of its own, with the cell, atom sites, magnetic operators "
+        f"and moments it uses. If these are names for the same "
+        f"{' and the same '.join(several)}, list each row once and give every "
+        f"key the same value. If no other row uses one of the names, delete "
+        f"the row that states it.")
 
 
 def refuse_modulation(block, text: str, path: str) -> None:

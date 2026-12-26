@@ -2225,6 +2225,10 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     # would name the wrong cause (issue #1063, item 3)
     magcif.refuse_draft_tags(text, path)
     source = _structure_block(doc, path, diagnostics)
+    # before the labels are read: two structures in one block share theirs, and
+    # a repeated label's own refusal would name the wrong cause
+    if _magnetic_content(text):
+        magcif.refuse_several_structures(source, path)
     # before gemmi's builder and every reader below: they take the DDL1 names
     # only, so a DDLm-spelled cell, operator loop or site was dropped (#2324)
     file_tags = _read_ddlm_names(source, path, magnetic=_magnetic_content(text))
@@ -2286,7 +2290,6 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     if _magnetic_content(text):
         block = source
         magcif.refuse_modulation(block, text, path)
-        magcif.refuse_several_structures(block, path)
         magcif.refuse_a_magnetic_supercell(block, text, path)
         magcif.refuse_other_transform_spellings(block, path)
         magnetic_symmetry = magcif.read_magnetic_symmetry(
