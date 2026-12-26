@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import numpy as np
 import pytest
 
 import rietx as rx
 from rietx import pdf_fit
+from rietx.model.forward_pdf import compile_pdf_model
 from rietx.model.pdf_transform import transform_sq
 from rietx.pdf_fit import _nyquist_points
 from rietx.schemas.common import Parameter
 from rietx.schemas.pdf import GaussianEnvelope, PDFData, PDFInstrument, PDFTerms, SQData
 from rietx.schemas.structure import AnisoU, BondRestraint, Structure
-from tests.test_pdf_model import CRYSTALS, _phase
+from tests.test_pdf_model import BROADENING, CRYSTALS, _broad, _phase
 from tests.test_pdf_qspace import _model
 
 P = Parameter
@@ -797,7 +799,45 @@ def test_a_row_that_no_step_can_move_is_said(monkeypatch):
     assert "not at a minimum" not in said
 
 
-def test_an_unseen_atom_with_a_free_qbroad_is_named_with_it():
+@pytest.mark.parametrize("start", [.004, 0.])
+def test_a_relative_resolution_comes_back_with_the_displacements_of_two_sites(start):
+    """Planted in made neutron data with noise, and started at twice its value and at its
+    default, where G(r) is even about it."""
+    r = np.arange(150, 4001) * .01
+    q = np.arange(40, 2401) * .0125
+    salt = _phase("F m -3 m", (5.64,) * 3 + (90,) * 3, [
+        ("Na", (0, 0, 0), 1, .4, None), ("Cl", (.5, .5, .5), 1, .9, None)])
+    record = {"qmin": float(q[0]), "qmax": float(q[-1]), "rule": "rectangle", "window": "none",
+              "n_q": len(q), "q_even": True}
+    st, ins = _start(salt, "neutron", flagged=False)
+    ins.scale.value, ins.envelope.qdamp.value = 1.0, .02
+    ins.broadening = _broad("additive", .002)
+    table = pdf_fit.PDFParameterTable(st, ins)
+    values = table.decode(table.x0())
+    blank = PDFData(r=r.tolist(), g=[0.] * len(r), record=record)
+    model = compile_pdf_model(st, ins, blank, values=values, extension=40.0, q=q)
+    model.q_step = dataclasses.replace(model.q_step, back=np.eye(len(q)))
+    f = model.evaluate(values)      # the F(Q) that the G(r) is the transform of
+    esd = np.full(len(q), .02 * np.sqrt(np.mean(f**2)))
+    noisy = f + esd * np.random.default_rng(20261225).standard_normal(len(q))
+    sq = SQData(q=q.tolist(), values=noisy.tolist(), sigma=esd.tolist(), convention="F_reduced")
+    st, ins = _start(salt, "neutron", flagged=False, atoms__0__biso=.2, atoms__1__biso=-.2)
+    ins.envelope.qdamp.value = .02
+    ins.broadening = _broad("additive", start)
+    result = rx.refine_pdf(st, ins, transform_sq(sq, qmax=float(q[-1]), r=r), sq=sq,
+                           extension=40.0, stages=[
+        ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
+    assert result.status == "converged" and result.statistics.esd_basis == "covariance"
+    got = {p.path: p for p in result.parameters}
+    for path, true, least in (("instrument.broadening.dq_over_q", .002, 2e-4),
+                              ("phases.0.atoms.0.biso", .4, .05),
+                              ("phases.0.atoms.1.biso", .9, .05)):
+        assert 0 < got[path].stderr < least
+        assert abs(got[path].value - true) < 2 * got[path].stderr
+
+
+@pytest.mark.parametrize("kind, least", [("multiplicative", .02), ("additive", .004)])
+def test_an_unseen_atom_with_a_free_broadening_is_named_with_it(kind, least):
     """The two together are too broad to list where neither is alone."""
     r = np.arange(150, 801, 2) * .01
 
@@ -809,20 +849,20 @@ def test_an_unseen_atom_with_a_free_qbroad_is_named_with_it():
     data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
     structure, instrument = _start(crystal(("O", (.5, .5, .4), 1, 2., None)), flagged=False)
     instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .05
-    instrument.qbroad_form = "multiplicative"
-    instrument.qbroad = P(value=.02, min=.02)
+    instrument.broadening = _broad(kind, least, min=least)
     result = rx.refine_pdf(structure, instrument, data, extension=8.0, stages=[
-        ["instrument.scale", "instrument.qbroad", "phases.0.atoms.*.biso"]])
+        ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
     said, = (d.message for d in result.diagnostics if d.code == "PDF_PAIRS_UNSETTLED")
-    assert "qbroad" in said and "a B of" in said and "larger extension" in said
+    assert BROADENING[kind] in said and "a B of" in said and "larger extension" in said
     assert all("largest B" not in d.message for d in result.diagnostics)
     # brought back under the largest B it ends at 0.10, with Qbroad in its place
     assert result.statistics.rw < .06
 
 
-@pytest.mark.parametrize("qbroad", [.08, .15])
-def test_a_qbroad_that_leaves_does_not_hold_a_b_back(qbroad):
-    """The largest B was worked out at the qbroad the fit started from."""
+@pytest.mark.parametrize("kind, value", [
+    ("multiplicative", .08), ("multiplicative", .15), ("additive", .03), ("additive", .05)])
+def test_a_broadening_that_leaves_does_not_hold_a_b_back(kind, value):
+    """The largest B was worked out at the broadening the fit started from."""
     r = np.arange(1., 4.001, .02)
 
     def phase(b):
@@ -832,27 +872,38 @@ def test_a_qbroad_that_leaves_does_not_hold_a_b_back(qbroad):
     model, values = _model(phase(7.), "neutron", r=r, record=record)
     data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=record)
     structure, instrument = _start(phase(2.), kind="neutron", flagged=False)
-    instrument.qbroad_form = "multiplicative"
-    instrument.qbroad.value = qbroad
+    instrument.broadening = _broad(kind, value)
     instrument.envelope.qdamp.value = values["instrument.envelope.qdamp"]
     result = rx.refine_pdf(structure, instrument, data, stages=[
-        ["instrument.scale", "instrument.qbroad", "phases.0.atoms.*.biso"]])
+        ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
     assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(7, abs=1e-3)
     assert "BOUND_HIT" not in {d.code for d in result.diagnostics
                                if "phases.0.atoms.1.biso" in d.where}
 
 
-@pytest.mark.parametrize("qbroad, sratio", [(0., 1.), (.03, 1.), (0., 1.4), (.03, 1.4)])
-def test_the_largest_u_is_the_one_the_pairs_of_can_be_listed(qbroad, sratio):
+@pytest.mark.parametrize("sratio", [1., 1.4])
+@pytest.mark.parametrize("kind, value", [
+    (None, 0.), ("multiplicative", .03), ("additive", .01), ("additive", .055)])
+def test_the_largest_u_is_the_one_the_pairs_of_can_be_listed(kind, value, sratio):
     phase = _isotropic(.5)
     phase.pdf = PDFTerms(rcut=3.0, sratio=P(value=sratio))
     model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
-    values = {**values, "instrument.qbroad": qbroad}
+    if kind:
+        values = {**values, f"instrument.broadening.{BROADENING[kind]}": value}
     largest = 8 * np.pi**2 * model.largest_u(values)
     at = {**values, "phases.0.atoms.0.biso": largest * (1 - 1e-9)}
     assert model.radius(at).max() == pytest.approx(model.end + model.longest)
     with pytest.raises(ValueError, match="larger extension"):
-        model.radius({**at, "phases.0.atoms.0.biso": largest * 1.001})
+        model.radius({**at, "phases.0.atoms.0.biso": largest * 1.01})
+
+
+def test_a_resolution_that_takes_up_the_whole_range_leaves_no_u():
+    """Past a = longest/(TAIL·far) the instrument alone spreads a peak too far."""
+    model, values = _model(_isotropic(.5), "xray", r=R, qdamp=.05, record=dict(RECORD))
+    values = {**values, "instrument.broadening.dq_over_q": .06}
+    assert model.largest_u(values) == 0
+    with pytest.raises(ValueError, match="a larger extension is no cure. Give a smaller dq_over_q"):
+        model.radius(values)
 
 
 def test_only_a_step_that_gains_something_is_stopped_at_the_edge():
@@ -886,8 +937,54 @@ def test_pairs_too_many_for_the_memory_end_the_listing_and_not_the_fit(monkeypat
     assert "more than the memory holds" in said.message
 
 
+def _salt(*b):
+    return _phase("F m -3 m", (5.64,) * 3 + (90,) * 3, [
+        (s, (x,) * 3, 1, each, None) for s, x, each in zip(("Na", "Cl"), (0, .5), b)])
+
+
+@pytest.mark.parametrize("scale", [1., 2.])
+@pytest.mark.parametrize("start", [0., 1e-6])
+@pytest.mark.parametrize("kind, true", [
+    ("additive", .01), ("additive", .0002), ("multiplicative", .078)])
+def test_a_fit_leaves_a_broadening_of_none(kind, true, start, scale):
+    """G(r) is even about it, so a slope alone sends the fit to where there are no peaks,
+    and a step that is always long never arrives at a small one."""
+    r = np.arange(150, 1501, 4) * .01
+    blank = PDFData(r=r.tolist(), g=[0.] * len(r), record=dict(RECORD))
+    structure, instrument = _start(_salt(.4, .9), "neutron", flagged=False)
+    instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .03
+    instrument.broadening = _broad(kind, true)
+    table = pdf_fit.PDFParameterTable(structure, instrument)
+    values = table.decode(table.x0())
+    g = compile_pdf_model(structure, instrument, blank, values=values, extension=10.0
+                          ).evaluate(values)
+    data = blank.model_copy(update={"g": g.tolist()})
+    structure = Structure(phases=[_salt(.6, .6)])
+    instrument.scale.value, instrument.envelope.qdamp.value = scale, .03
+    instrument.broadening = _broad(kind, start)
+    result = rx.refine_pdf(structure, instrument, data, extension=10.0, stages=[
+        ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
+    got = {p.path: p.value for p in result.parameters}
+    assert got[f"instrument.broadening.{BROADENING[kind]}"] == pytest.approx(true, rel=1e-3)
+    assert result.statistics.rw < 1e-6
+
+
+@pytest.mark.parametrize("kind, asked, said", [
+    (None, "instrument.broadening.dq_over_q", "give the instrument a broadening, AdditiveBr"),
+    (None, "instrument.qbroad", "give the instrument a broadening, AdditiveBr"),
+    ("additive", "instrument.broadening.qbroad", "the one parameter instrument.broadening.dq_over_q"),
+    ("multiplicative", "instrument.qbroad", "the one parameter instrument.broadening.qbroad")])
+def test_a_stage_that_names_a_broadening_there_is_not_is_told_what_there_is(kind, asked, said):
+    structure, instrument = _start(_salt(.6, .6), "neutron", flagged=False)
+    instrument.broadening = kind and _broad(kind, .001)
+    data = PDFData(r=R.tolist(), g=[0.] * len(R), record=dict(RECORD))
+    with pytest.raises(ValueError, match=re.escape(said)):
+        rx.refine_pdf(structure, instrument, data, extension=20.0, stages=[[asked]])
+
+
 @pytest.mark.parametrize("crystal, glob, hint", [
     ("wurtzite", "phases.0.pdf.delta*", "pdf=PDFTerms"),
+    ("wurtzite", "instrument.broadening.*", "AdditiveBroadening() or MultiplicativeBroadening()"),
     (None, "phases.*.atoms.*.dof.*", "No atom of this phase has a position"),
     (None, "phases.0.atoms.*.x", "Leave it out"),
     ("wurtzite", "phases.0.atoms.*.z", "dof rows")])

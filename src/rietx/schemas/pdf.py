@@ -345,8 +345,6 @@ class TransformComparison(Base):
     diagnostics: list[Diagnostic] = Field(default_factory=list)
 
 
-#: How two atoms' distance spread grows with their distance (:class:`PDFInstrument`).
-QBroadForm = Literal["multiplicative", "additive"]
 #: The shape a pair's peak takes (:func:`rietx.model.forward_pdf.compile_pdf_model`).
 PDFPeakShape = Literal["debye", "pdffit"]
 #: How an atom's X-ray scattering enters G(r) (same function).
@@ -357,13 +355,13 @@ class PDFTerms(_InheritsDeclaredDefaults):
     """What a phase needs for G(r) beyond its cell and atoms.
 
     The spread of a pair at distance r is
-    σ² = σ′²·(1 − δ₁/r − δ₂/r² + Q_broad²·r²), with σ′² the two atoms'
-    displacements along the line between them (Proffen & Billinge, J. Appl.
-    Cryst. 32, 572-575, 1999, eq. 3, for δ₂; Jeong et al., Phys. Rev. B 67,
-    104301, 2003, for δ₁).  ``delta1`` (Å) and ``delta2`` (Å²) sharpen the
-    near peaks, whose atoms move together.  ``sratio`` is the older way to say
-    it: it multiplies σ for pairs closer than ``rcut`` (Å).  One effect, so a
-    varying δ beside an ``sratio`` that is not 1 is refused.
+    σ² = σ′²·(1 − δ₁/r − δ₂/r²), with σ′² the two atoms' displacements along
+    the line between them (Proffen & Billinge, J. Appl. Cryst. 32, 572-575,
+    1999, eq. 3, for δ₂; Jeong et al., Phys. Rev. B 67, 104301, 2003, for δ₁),
+    and what ``PDFInstrument.broadening`` adds.  ``delta1`` (Å) and ``delta2``
+    (Å²) sharpen the near peaks, whose atoms move together.  ``sratio`` is the
+    older way to say it: it multiplies σ′ for pairs closer than ``rcut`` (Å).
+    One effect, so a varying δ beside an ``sratio`` that is not 1 is refused.
 
     ``rcut`` says which of the two a phase uses: with it, the deltas are held.
 
@@ -416,17 +414,43 @@ class GaussianEnvelope(_InheritsDeclaredDefaults):
         default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A^-1"))
 
 
+class MultiplicativeBroadening(_InheritsDeclaredDefaults):
+    """Peaks widened in proportion to the atoms' own displacements, by PDFgui's Q_broad.
+
+    σ² = σ′²(1 − δ₁/r − δ₂/r² + Q_broad²·r²), the PDFgui manual's § 5.4, with
+    ``qbroad`` the Q_broad in Å⁻¹.  The same instrument needs another value for
+    atoms that move more or less, so refine it on the sample.
+    """
+
+    kind: Literal["multiplicative"] = "multiplicative"
+    qbroad: Parameter = Field(
+        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A^-1"))
+
+
+class AdditiveBroadening(_InheritsDeclaredDefaults):
+    """Peaks widened by the instrument's relative Q resolution, whatever the atoms do.
+
+    σ² = σ′²(1 − δ₁/r − δ₂/r²) + a²·r² (after Qiu et al., J. Appl. Cryst. 37,
+    110-116, 2004, eq. 1).  ``dq_over_q`` is a = σ(ΔQ/Q), a pure number and a
+    standard deviation: a full width at half maximum is 2.355 times it.  The α
+    of that paper's Table 2 was fitted to the U of one atom, and √2 times it is
+    this number.
+    """
+
+    kind: Literal["additive"] = "additive"
+    dq_over_q: Parameter = Field(
+        default_factory=lambda: Parameter(value=0.0, min=0.0))
+
+
 class PDFInstrument(_InheritsDeclaredDefaults):
     """What the measurement does to G(r): a scale, an envelope, a broadening.
 
     ``kind`` is the radiation, which must be the data's.  ``scale`` multiplies
-    the whole model.  ``envelope`` damps it with r.  ``qbroad`` (Å⁻¹) widens
-    the peaks with r, and ``qbroad_form`` says how, because published values
-    come in two forms: ``"multiplicative"`` is σ′²(1 + … + Q_broad²·r²), the
-    PDFgui manual's, and ``"additive"`` is σ² + Q_broad²·r² (Qiu et al.,
-    J. Appl. Cryst. 37, 110-116, 2004, eq. 1).  A value fitted under one form
-    means something else under the other, so the form has no default: it is
-    required once ``qbroad`` is non-zero or varies.
+    the whole model.  ``envelope`` damps it with r.  ``broadening`` widens the
+    peaks with r, and is ``None`` for none.  Two different numbers are published
+    for it, and one is not the other in another unit, so there is no default
+    kind: an :class:`AdditiveBroadening` holds the relative Q resolution and a
+    :class:`MultiplicativeBroadening` PDFgui's Q_broad.
 
     Cutoffs, the grid and the transform's rule are facts of the data, and live
     on :class:`PDFData`'s ``record``.
@@ -436,17 +460,17 @@ class PDFInstrument(_InheritsDeclaredDefaults):
     scale: Parameter = Field(
         default_factory=lambda: Parameter(value=1.0, min=0.0))
     envelope: GaussianEnvelope = Field(default_factory=GaussianEnvelope)
-    qbroad: Parameter = Field(
-        default_factory=lambda: Parameter(value=0.0, min=0.0, unit="A^-1"))
-    qbroad_form: QBroadForm | None = None
+    broadening: MultiplicativeBroadening | AdditiveBroadening | None = Field(
+        default=None, discriminator="kind")
 
-    @model_validator(mode="after")
-    def _broadening_has_a_form(self) -> "PDFInstrument":
-        if self.qbroad_form is None and (self.qbroad.value != 0.0
-                                         or self.qbroad.vary is True):
+    @model_validator(mode="before")
+    @classmethod
+    def _broadening_has_a_kind(cls, data: object) -> object:
+        if isinstance(data, dict) and (given := {"qbroad", "dq_over_q"} & data.keys()):
             raise ValueError(
-                "qbroad needs qbroad_form: 'multiplicative' for "
-                "sigma^2*(1 + qbroad^2*r^2), as the PDFgui manual defines it, or "
-                "'additive' for sigma^2 + qbroad^2*r^2, as Qiu et al. (2004) do. "
-                "One number means different widths under the two")
-        return self
+                f"{' and '.join(sorted(given))}: a Q broadening goes in broadening=, which "
+                f"says which of two numbers it is. kind 'multiplicative', "
+                f"MultiplicativeBroadening(qbroad=...), is PDFgui's Q_broad in 1/Å; "
+                f"kind 'additive', AdditiveBroadening(dq_over_q=...), is the relative Q "
+                f"resolution sigma(dQ/Q), which has no unit")
+        return data

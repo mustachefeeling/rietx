@@ -116,23 +116,53 @@ The dispersion terms $f'$ and $f''$ are left out of the weights.
 
 ## Peak widths
 
+The atoms' part of a peak's variance is
+
 ```{math}
 :label: pdf-width
 
-\sigma^2 = \hat{\mathbf{d}}^{\mathsf{T}} (\mathbf{U}_i + \mathbf{U}_j)\, \hat{\mathbf{d}}
-\left( 1 - \frac{\delta_1}{d} - \frac{\delta_2}{d^2} + Q_{\mathrm{broad}}^2 d^2 \right) ,
+\sigma^2 = \sigma'^2 \left( 1 - \frac{\delta_1}{d} - \frac{\delta_2}{d^2} \right) ,
+\qquad
+\sigma'^2 = \hat{\mathbf{d}}^{\mathsf{T}} (\mathbf{U}_i + \mathbf{U}_j)\, \hat{\mathbf{d}} ,
+```
+
+{source}`rietx.model.forward_pdf.CompiledPDFModel.atoms_variances`
+
+with $\mathbf{U}$ the displacement tensors on Cartesian axes and $\hat{\mathbf{d}}$ the direction of the pair, so $\sigma'^2$ is the variance of the pair and not of one atom.
+Atoms close together move together, which $\delta_1$ and $\delta_2$ describe: the $1/d^2$ form at low temperature and the $1/d$ form at high (doi:10.1103/PhysRevB.67.104301).
+Where $r_{\mathrm{cut}}$ is declared, $\sigma$ is multiplied by one ratio for the pairs closer than it, and $\delta_1$ and $\delta_2$ do not refine.
+
+The instrument widens the peaks further with distance.
+Where its resolution is a constant share of $Q$, a pair's $\sin(Qd)$ is averaged over $Q(1+\varepsilon)$ with $\varepsilon$ Gaussian of standard deviation $a = \sigma(\Delta Q/Q)$, which leaves $\sin(Qd)\, e^{-a^2 d^2 Q^2/2}$.
+That adds $a^2 d^2$ to the variance of every pair, whatever its atoms do, and is the `"additive"` broadening:
+
+```{math}
+:label: pdf-width-additive
+
+\sigma^2 = \sigma'^2 \left( 1 - \frac{\delta_1}{d} - \frac{\delta_2}{d^2} \right) + a^2 d^2 .
 ```
 
 {source}`rietx.model.forward_pdf.CompiledPDFModel.variances`
 
-with $\mathbf{U}$ the displacement tensors on Cartesian axes and $\hat{\mathbf{d}}$ the direction of the pair.
-Atoms close together move together, which $\delta_1$ and $\delta_2$ describe: the $1/d^2$ form at low temperature and the $1/d$ form at high (doi:10.1103/PhysRevB.67.104301).
-Where $r_{\mathrm{cut}}$ is declared, $\sigma$ is multiplied by one ratio for the pairs closer than it, and $\delta_1$ and $\delta_2$ do not refine.
-$Q_{\mathrm{broad}}$ is the instrument's.
-Some published values are defined by $\sigma^2 + Q_{\mathrm{broad}}^2 d^2$ (equation 1 of doi:10.1107/S0021889803026670), which is another width for the same number.
+It is equation 1 of doi:10.1107/S0021889803026670 for a pair.
+Qiu et al. fit their equation 1 to the U of one atom, so their α is to be multiplied by √2 here.
+They have no $\delta$, and leaving $a^2 d^2$ outside its factor is rietx's choice.
 
-A $\sigma^2$ of zero or below draws no peak, and is refused rather than raised to a floor.
+PDFgui's $Q_{\mathrm{broad}}$, the `"multiplicative"` broadening, is a factor on the atoms' variance instead:
+
+```{math}
+:label: pdf-width-multiplicative
+
+\sigma^2 = \sigma'^2 \left( 1 - \frac{\delta_1}{d} - \frac{\delta_2}{d^2} + Q_{\mathrm{broad}}^2 d^2 \right) .
+```
+
+{source}`rietx.model.forward_pdf.CompiledPDFModel.atoms_variances`
+
+The two agree for a pair whose $\sigma'$ is $a/Q_{\mathrm{broad}}$, and for no other.
+
+Atoms that make $\sigma^2$ zero or below draw no peak, and are refused rather than raised to a floor.
 So is a $\sigma$ under 0.01 Å, since zero-point motion alone gives every pair more.
+Both are judged on the atoms' part, before $a^2 d^2$ is added.
 
 ## Damping
 

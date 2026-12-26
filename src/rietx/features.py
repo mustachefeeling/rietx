@@ -523,7 +523,8 @@ FEATURES: dict[str, Feature] = {
         parameters=(
             "instrument.scale",
             "instrument.envelope.qdamp",
-            "instrument.qbroad",
+            "instrument.broadening.qbroad",
+            "instrument.broadening.dq_over_q",
             "phases.*.pdf.delta1",
             "phases.*.pdf.delta2",
             "phases.*.pdf.sratio",
