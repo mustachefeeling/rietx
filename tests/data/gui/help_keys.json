@@ -393,6 +393,8 @@
   "parameters:instrument.background.c*",
   "parameters:instrument.background.h*",
   "parameters:instrument.background.scale",
+  "parameters:instrument.broadening.dq_over_q",
+  "parameters:instrument.broadening.qbroad",
   "parameters:instrument.envelope.qdamp",
   "parameters:instrument.extra_components.*.area",
   "parameters:instrument.extra_components.*.center",

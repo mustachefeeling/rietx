@@ -104,7 +104,7 @@ Start the range you compare above it.
 | Field | Is |
 |---|---|
 | `PDFTerms.delta1`, `PDFTerms.delta2` | δ₁ in Å and δ₂ in Å²: near atoms move together, so their peaks are sharper (doi:10.1103/PhysRevB.67.104301) |
-| `PDFTerms.sratio`, `PDFTerms.rcut` | the older way to sharpen them: σ is multiplied by `sratio` for pairs closer than `rcut` Å. With `rcut` set the deltas are held, and without it `sratio` is |
+| `PDFTerms.sratio`, `PDFTerms.rcut` | the older way to sharpen them: the σ the atoms give is multiplied by `sratio` for pairs closer than `rcut` Å, and an additive broadening is not. With `rcut` set the deltas are held, and without it `sratio` is |
 | `PDFTerms.spdiameter` | the diameter of a spherical particle in Å, which fades G(r) to zero there (doi:10.1107/S0108767309009714), or `None` for a large crystal |
 
 A `PDFInstrument` holds what the measurement adds:

@@ -164,7 +164,7 @@ class PDFRefinement:
                     there = any(e.path == glob for e in table.entries)
                     raise ValueError(
                         f"stages: {glob!r} frees no parameter of this fit: " + (
-                            _held_by(glob, table) if there else
+                            _held_by(glob, table) if there else _broadening_hint(glob, table) or
                             did_you_mean(glob, table.moving_paths, n=1) or "there is none"))
                 work.asked.append(_freed_nothing(glob, n, table))
             if not table.free_paths:
@@ -205,6 +205,17 @@ def _held_by(path: str, table: PDFParameterTable) -> str:
     return f"{path} is fixed by the symmetry or the model"
 
 
+def _broadening_hint(glob: str, table: PDFParameterTable) -> str | None:
+    """What to name instead of a broadening's parameter that this fit does not have."""
+    if not re.search(r"broad|dq_over_q", glob):
+        return None
+    has = [e.path for e in table.entries if e.path.startswith("instrument.broadening.")]
+    if has:
+        return f"the instrument's broadening has the one parameter {has[0]}"
+    return ("give the instrument a broadening, AdditiveBroadening() or "
+            "MultiplicativeBroadening(), to refine its parameter")
+
+
 def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
     """What to say of a pattern that matched no row, or only rows no fit moves."""
     held = [e.path for e in table.entries if fnmatch.fnmatchcase(e.path, glob)]
@@ -220,10 +231,8 @@ def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
         hint = "Leave it out of the stage, or change what holds it."
     elif ".pdf." in glob and not any(".pdf." in path for path in can):
         hint = "Give the phase pdf=PDFTerms(...) to refine its terms."
-    elif re.search(r"broadening|qbroad|dq_over_q", glob) and not any(
-            path.startswith("instrument.broadening.") for path in can):
-        hint = ("Give the instrument a broadening, AdditiveBroadening() or "
-                "MultiplicativeBroadening(), to refine its parameter.")
+    elif (said := _broadening_hint(glob, table)) is not None:
+        hint = said[:1].upper() + said[1:] + "."
     elif ".dof." in glob and not dofs:
         hint = "No atom of this phase has a position that is free to move. Leave it out."
     else:
@@ -402,8 +411,12 @@ class _Fit:
     def _variances(self, theta: np.ndarray) -> np.ndarray:
         """The atoms' σ² of every listed pair, over the least there is a curve for."""
         values, model = self.table.decode(theta), self.model
-        least = NARROWEST if model.q_step is None else model.q_step.finest
-        return model.atoms_variances(values, *model.distances_and_spreads(values)) / least**2
+        return (model.atoms_variances(values, *model.distances_and_spreads(values))
+                / self._least()**2)
+
+    def _least(self) -> float:
+        """The least σ (Å) there is a curve for."""
+        return NARROWEST if self.model.q_step is None else self.model.q_step.finest
 
     def _kinds(self) -> np.ndarray:
         """A number for each listed pair, the same for all of the same two atoms."""
@@ -429,8 +442,26 @@ class _Fit:
         first = first[left[first] <= 1]
         return first[left[first] + 1e-9 * np.abs(left[first]) < least[kind[first]]].tolist()
 
+    def _broadening_step(self, theta: np.ndarray, c: int) -> float | None:
+        """The value of column ``c`` that adds as much to the variance of a pair at
+        the end of the range as the atoms give it, or ``None`` where the column is
+        no broadening."""
+        path = self.table.free_paths[c]
+        if not path.startswith("instrument.broadening."):
+            return None
+        if path.endswith(".qbroad"):
+            return 1 / self.model.end
+        return math.sqrt(max(float(self._variances(theta).mean()), 1.0)) * (
+            self._least() / self.model.end)
+
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
-        """∂residual/∂θ by forward differences, backward where a step gives no curve."""
+        """∂residual/∂θ by forward differences, backward where a step gives no curve.
+
+        G(r) is even in a broadening, so near 0 its slope is next to nothing and
+        the solver would go a thousand times too far for it.  Where the step the
+        slope asks for is longer than :meth:`_broadening_step`, the difference is
+        taken over that one instead.
+        """
         base = self.residual(theta, model, weight)
         lo, hi = self.table.bounds()
         out, self.stuck = np.empty((len(base), len(theta))), []
@@ -445,6 +476,13 @@ class _Fit:
             else:       # the step leaves the row where it is, and `stopped_by` says so
                 out[:, c] = 0.0
                 self.stuck.append(c)
+            wide = self._broadening_step(theta, c)
+            if wide is not None and abs(out[:, c] @ base) > wide * (out[:, c] @ out[:, c]):
+                moved = theta.copy()
+                moved[c] += wide
+                over = (self.residual(moved, model, weight) - base) / wide
+                if np.isfinite(over).all():
+                    out[:, c] = over
         return out
 
     def slopes(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
@@ -575,12 +613,14 @@ class _Fit:
         if found is None:
             return untried
         *pair, name, _ = found
+        before = (" before the instrument's broadening"
+                  if self.model.resolution(self.table.decode(theta)) else "")
         return [path for path in self.table.free_paths
                 if re.search(r"\.(delta[12]|sratio|qbroad|dq_over_q)$", path) or (
                     path.startswith(tuple(f"phases.0.atoms.{j}." for j in pair))
                     and re.search(r"\.(biso|adp\.\w+)$", path))], (
                         f"The fit stopped at an edge and not at a minimum: its next step would "
-                        f"leave {name} no peak width to draw."), (
+                        f"leave {name} no peak width to draw{before}."), (
                         "Check the displacements that are held, which these may be making up for. "
                         "Then hold the parameters named here at known values, and refit.")
 

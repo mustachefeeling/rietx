@@ -87,7 +87,12 @@ from rietx.schemas.instrument import (
     Source,
     TOFSource,
 )
-from rietx.schemas.pdf import PDFInstrument, PDFTerms
+from rietx.schemas.pdf import (
+    AdditiveBroadening,
+    MultiplicativeBroadening,
+    PDFInstrument,
+    PDFTerms,
+)
 from rietx.schemas.plan import StageSpec
 from rietx.schemas.structure import (
     Atom,
@@ -375,7 +380,9 @@ def _vocabulary() -> list[str]:
     # a pair distribution function has a table of its own
     structure, _ = _default_models()
     structure.phases[0].pdf = PDFTerms(spdiameter=Parameter(value=50.0))
-    for e in PDFParameterTable(structure, PDFInstrument(kind="pdf_neutron")).entries:
+    kinds = (AdditiveBroadening(), MultiplicativeBroadening())
+    for e in (e for kind in kinds for e in PDFParameterTable(
+            structure, PDFInstrument(kind="pdf_neutron", broadening=kind)).entries):
         seen.setdefault(e.path, None)
     return list(seen)
 

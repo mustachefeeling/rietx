@@ -515,6 +515,10 @@ class CompiledPDFModel:
                 f"instrument.broadening.dq_over_q = {a:g}" if a is not None else "")
         return q or 0.0, a or 0.0, said
 
+    def resolution(self, values: dict) -> float:
+        """σ(ΔQ/Q) of an additive broadening, 0 without one."""
+        return self._broadening(values)[1]
+
     def variances(self, values: dict, d: np.ndarray, spread: np.ndarray) -> np.ndarray:
         """σ² of each row's peak (Å²): :meth:`atoms_variances`, and (ΔQ/Q)²d²
         under an additive broadening.
@@ -525,7 +529,7 @@ class CompiledPDFModel:
         eq. 1).  They have no δ: leaving a²d² outside what δ₁, δ₂ and ``sratio``
         multiply is rietx's own choice, since those describe the atoms.
         """
-        return self.atoms_variances(values, d, spread) + (self._broadening(values)[1] * d) ** 2
+        return self.atoms_variances(values, d, spread) + (self.resolution(values) * d) ** 2
 
     def atoms_variances(self, values: dict, d: np.ndarray, spread: np.ndarray) -> np.ndarray:
         """What the atoms make of σ² (Å²): σ′²(1 − δ₁/d − δ₂/d² + Q_broad²d²).
@@ -569,7 +573,7 @@ class CompiledPDFModel:
         if self.rcut is not None and values["phases.0.pdf.sratio"] < 1:
             cures.append("raise sratio")
         pair = f"the pair {labels[i]}-{labels[j]} at {d[k]:.4g} Å"
-        before = " before the instrument's broadening" if self._broadening(values)[1] else ""
+        before = " before the instrument's broadening" if self.resolution(values) else ""
         return i, j, pair, (
             f"{pair} has a mean-square peak width of {variance[k]:.3g} Å²{before}, and a peak is drawn "
             f"from a σ of {least:.2g} Å up; {int((variance <= least**2).sum())} of {len(d)} pairs "
@@ -719,6 +723,12 @@ class CompiledPDFModel:
                 f"{'qbroad' if qbroad else 'dq_over_q'}")
         out = (last + np.sqrt(last**2 - (1 - broad) * (last**2 - reach))) / (1 - broad)
         if out.max() - last > self.longest:
+            if not self.largest_u(values):      # far grows with the extension, and no faster
+                raise ValueError(
+                    f"{said} spreads the peak of a pair {out.max() - last:.3g} Å past the range "
+                    f"whatever the atoms do, further than the data and their extension are long "
+                    f"({self.longest:g} Å), and a larger extension is no cure. Give a smaller "
+                    f"dq_over_q")
             raise ValueError(
                 f"displacements up to U = {largest:.3g} Å² (a B of {8 * math.pi**2 * largest:.4g}) "
                 f"{f'with {said} ' * bool(said)}spread the peak of a "

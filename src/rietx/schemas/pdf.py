@@ -272,7 +272,7 @@ class PDFTerms(_InheritsDeclaredDefaults):
     1999, eq. 3, for δ₂; Jeong et al., Phys. Rev. B 67, 104301, 2003, for δ₁),
     and what ``PDFInstrument.broadening`` adds.  ``delta1`` (Å) and ``delta2``
     (Å²) sharpen the near peaks, whose atoms move together.  ``sratio`` is the
-    older way to say it: it multiplies σ for pairs closer than ``rcut`` (Å).
+    older way to say it: it multiplies σ′ for pairs closer than ``rcut`` (Å).
     One effect, so a varying δ beside an ``sratio`` that is not 1 is refused.
 
     ``rcut`` says which of the two a phase uses: with it, the deltas are held.
