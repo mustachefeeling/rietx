@@ -1,6 +1,6 @@
 # Magnetic refinement
 
-This page gives the magnetic side of a refinement: the satellite test for intensity the nuclear model leaves unexplained, how a moment and its magnetic space group are stated, and what the fit reports about a moment.
+This page gives the magnetic side of a refinement: the satellite test for intensity the nuclear model leaves unexplained, how a moment and its magnetic space group are stated, what the fit reports about a moment, the magnetic peak width, and `solve_magnetic` with the answer it returns.
 
 The magnetic term is a neutron term.
 It enters a constant-wavelength neutron pattern and nothing else.
@@ -281,4 +281,139 @@ The magnetic peak width, `Phase.magnetic_lor_size`, `Phase.magnetic_lor_strain` 
 
 ## `solve_magnetic`
 
-`solve_magnetic`, its arguments, its steps and the `MagneticSolution` it returns are on [their own page](solve-magnetic.md).
+`solve_magnetic` starts from a converged nuclear fit, enumerates the magnetic models, refines one per class the powder cannot separate, ranks them by a criterion that is not Rwp, and abstains when the top classes tie.
+It is {ref}`provisional by declaration <provisional-by-declaration>`: the chain of steps is settled and the ranking criterion is expected to change.
+
+<!-- api-doc: no-exec — it needs a converged neutron refinement -->
+```python
+import rietx as rx
+
+ref = rx.Refinement(nuclear, instrument)
+ref.fit(data, plan="mccusker_structural")
+
+solution = rx.solve_magnetic(ref, data, sites=["Mn1"], ion="Mn3+")
+print(solution)
+if solution.verdict == "solved":
+    print(solution.best.bns_number, solution.best.moments[0].magnitude)
+solution.write_magcifs("candidates/")
+```
+
+`print(solution)` prints the ranked table.
+
+| Argument | Default | Sets |
+|---|---|---|
+| `phase` | 0 | the index of the phase to solve; the others stay in every trial |
+| `sites`, `species` | every site whose species is a magnetic form-factor key; a site whose species is a bare element that could carry a moment is refused until `ion` states it | the sites that carry a moment, by label or by species |
+| `ion`, `g` | the site's species where the form-factor table carries it; g = 2 for a 3d, 4d or 5d ion and the free-ion g for a 4f or 5f ion the species states | the form-factor key and Landé g, one value or a mapping from label or species (one `ion` is read only for the sites `sites` or `species` names, and with neither it is refused where the species of a site taken that way states another ion); a g it had to assume is reported as [`LANDE_G_ASSUMED`](diagnostics-structures.md#lande_g_assumed), a 5d site left at 2 as [`MAGNETIC_G_NOT_STATED`](diagnostics-refinement.md#magnetic_g_not_stated), and the configuration a neutral or singly charged W, Re, Os or Ir is served on as [`MAGNETIC_CONFIGURATION_ASSUMED`](diagnostics-refinement.md#magnetic_configuration_assumed) |
+| `k` | chosen from the satellite evidence | the propagation vector, when a single crystal has given it |
+| `top_k`, `k_trials`, `k_tie_width` | 3, 2, 10.0 | how many ranked k to carry, how many to refine in full, and the ΔBIC gap below which two k are not separated |
+| `d_min` | 1.5 Å | the d limit the equivalence classes are a statement about |
+| `magnitude` | 2.0 μ<sub>B</sub> | the seed modulus |
+| `plan` | three stages, `moduli`, `moment` and `all` (`rietx.strategy.magnetic.SOLVE_STAGE_NAMES`) | the stages for every trial and the nuclear reference; they must differ only by the moment paths |
+| `tie_width` | 6.0 | the ΔBIC gap below which two classes are tied |
+| `generator` | `zone_boundary_candidates` | the candidate k set |
+| `nuclear_group` | `"parent"` | the group a k ≠ 0 supercell's atom positions refine under |
+| `tie_to_parent` | `False` | hold the magnetic phase's cell at the parent's in a k ≠ 0 trial and tie together the child Biso of one parent atom, in trial and reference, reported as [`SOLVE_B_TIED_PER_PARENT_SITE`](diagnostics-structures.md#solve_b_tied_per_parent_site); a class the parent's group cannot state (a k that lowers the crystal class, say) is always held. With `False`, `nuclear_group="magnetic"` ranks it untied, and also lowers the nuclear group of the classes the parent's group can state |
+| `cif_dir` | `None` | a directory to write one magCIF per refined class into |
+
+### Steps
+
+1. The propagation vector. The satellite evidence sorts the positive residual peaks of the nuclear fit. Peaks on a lattice point the nuclear structure factor forbids are the k = 0 signature and are never scored against a candidate. Otherwise the unexplained peaks are scored against the candidate set, the top vectors are taken, and the rest are kept in `MagneticSolution.k_candidates`. `MagneticSolution.k_route` records the route.
+2. The candidates. For each named site, every order-parameter direction of every small irreducible representation with a non-zero multiplicity, each as a magnetic space group in its own cell. A k ≠ 0 candidate is stated in its magnetic supercell, with the anti-centring applied as a constraint on the moment parameters. `MagneticTrial.anti_translation_drift` measures how far the refined structure left its group, and should read zero.
+3. One trial refinement per powder-equivalence class. The members of a class are models this pattern cannot tell apart to `MagneticSolution.d_min`. Refining each would give N copies of one answer, so they are named in `MagneticTrial.members` instead, and that they cannot be separated is the finding.
+4. The ranking, given in `MagneticSolution.criterion`.
+
+A candidate with more free amplitudes always reaches a lower Rwp, so ordering by Rwp orders by freedom.
+The ranking is `MagneticTrial.delta_bic` against a nuclear reference refined under the same stages minus the moment paths, so the two models differ only by the moment block.
+Every phase of the nuclear fit is in that reference and in every trial, at its own index, refined under the same stages.
+A sample can or an impurity therefore keeps its peaks, which would otherwise be misfit that a small moment cannot outweigh.
+The added parameters, `MagneticTrial.n_moment_parameters`, are the rank of the moment rows the trial leaves free, taken over all its sites together before any fit.
+A direction a stage held is charged; amplitudes the powder cannot see are not, nor is a moment row the caller's plan never frees (named in `MagneticSolution.caveats`).
+The −n<sub>added</sub>·ln N term of ΔBIC charges every extra amplitude {cite}`schwarz1978`, so a nested set of groups reaching one profile ranks smallest group first.
+ΔBIC charges N/f² observations in place of the N fitted channels, as `compare_freed` does, with f the Bérar-Lelann factor of the nuclear reference's fit.
+Neighbouring channels of one peak share the sign of their misfit, so at the raw count any χ² gain outvotes the parameter penalty.
+Before 1.10 the count was N.
+On the Cr<sub>2</sub>WO<sub>6</sub> 4 K tutorial pattern f is 3.38, so ΔBIC charges 153 of the 1749 channels, and the winner's lead over the next class falls from 1682 to 143, still far past the tie width.
+`MagneticTrial.r_magnetic` is a profile R over the channels the nuclear model puts nothing on, where 1 means it explains none of the intensity there and 0 all of it.
+It is reported and ranks nothing.
+A supported moment is a condition for winning.
+A trial whose every moment fails the support test cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
+When no trial passes both, the verdict is `"nothing to solve"`, or `"abstained"` if no moment has an esd.
+
+Classes whose ΔBIC lies within `MagneticSolution.tie_width` of the leader's are tied on ΔBIC.
+A tie is an abstention: `MagneticSolution.tied` names the classes, the verdict is `"abstained"`, and the reason gives each tied class's moment-parameter count and magnetic-only R.
+The tied classes come first in `MagneticSolution.trials`, fewest moment parameters first, the order of the convention that reports the highest symmetry the data allow.
+Neither the count nor the R ranks them, because ΔBIC already charges each parameter.
+Before 1.10 a gap in the magnetic-only R of more than 2 %, and then a smaller parameter count, broke a tie and gave `"solved"`.
+The 2 % margin was never measured.
+The default width, 6.0, is "strong" on the scale of Kass and Raftery (1995).
+A cubic collinear structure gives another abstention: one class, a well-measured modulus and a direction the powder cannot determine, reported in `MomentRow.unmeasured_directions`.
+
+A moment stage over several sites is not convex, and an equal-magnitude start can land in a minimum that is provably not the best, a three-amplitude fit with a worse Rwp than the one-amplitude model it contains.
+Compared at such points, the ranking would measure the start.
+So every class with more than one magnetic site is refined from each one-site start, the other sites' moments absent, then released, and the best converged minimum is reported.
+`MagneticTrial.n_starts`, `MagneticTrial.n_minima` and `MagneticTrial.start` show that sweep, and a class whose starts stopped at more than one place says so in `MagneticSolution.caveats`.
+`MagneticTrial.minima` lists every place the starts stopped, with the starts that ended there, its χ², every start's χ², and each site's |m| and esd.
+Places are told apart by their moduli, not their Rwp: two starts count apart when some site's |m| differs by more than three combined esds (`SOLVE_MINIMUM_MODULUS_SIGMA`), measured on synthetic k = 0 neutron P n m a sets only.
+Two sites related by a translation that leaves the magnetic intensity unchanged at equal Biso can swap moduli for about one unit of χ², so the pattern constrains their sum and difference but not which site carries which: [`MOMENT_MINIMA_TIED`](diagnostics-structures.md#moment_minima_tied) lists the places the starts stopped within the tie width, with the range each modulus spans over them.
+Quote the places together, never one alone: the moduli of one place belong together.
+Whether two close places are one assignment is not tested.
+Only the classes the solve leaves open are read this way, such as the best and those tied with it.
+Every start frees the moduli before the directions.
+A small moment's direction barely moves the pattern, and the default driver scales every column to the same size, so with both free it took its largest steps along the direction and stopped far from the minimum.
+
+When the fit left channels out, `MagneticTrial.from_leader` says how far each class's calculated pattern is from the leading class's there.
+It is a `RivalDifference` with two sums of ((y<sub>rival</sub> − y<sub>leader</sub>)/σ)², one over the channels left out and one over the fitted ones, and the lines with the largest part of the first.
+Left out are the excluded regions, the channels outside `two_theta_limits`, and channels dropped for a σ of zero or below.
+y is the phases' calculated intensity without the background, since no fitted channel holds the refined background inside a cut.
+A sum over the channels left out that is large beside the fitted one means the cut holds lines that separate the two models.
+A small sum does not show that the cut was harmless.
+It compares two models with each other and neither with the data, so a line that every listed class gets wrong in the same way is not in it.
+Nothing is ranked by these numbers and no threshold is applied to them.
+In a channel left out, σ never comes from the channel's own counts, since a dead channel's counts are zero.
+It comes from the fitted channels: σ² = a + b·y is fitted to them, evaluated at the leading class's calculated intensity on the background interpolated across the cut, and scaled to the median σ² of the fitted channels within 1° of the cut.
+A declared hump or a line of a measured blank inside the cut is not in that σ, which makes the sum too large, by up to 2.2 times in the cases tried.
+A background of only a few counts also makes it too large: on a simulated pattern with about 4 counts it was 1.3 to 1.9 times the sum at the known σ.
+
+A `plan` that leaves no moment free at its end in some class is refused; `phases.*.atoms.*.moment.dof*` covers every class.
+
+A stage pattern that frees nothing makes the compared models differ from the ones the plan describes, so `solve_magnetic` puts any such pattern in the caveats.
+A trial fit or nuclear reference that stops on its iteration budget is continued up to ten times, and one still short is listed and not ranked.
+
+Without a `plan`, the trials and the nuclear reference run no closing stage, so the ranking compares every χ² at the declared stages' windows.
+The winner then runs one closing stage from its own fit.
+Its moments and their esds, Rwp, GoF and magnetic-only R come from that stage, and a caveat says so.
+Its ΔBIC stays the ranking's.
+On a synthetic two-site orthorhombic pattern the larger modulus's esd falls from 0.00242 to 0.00151 μ<sub>B</sub>, because the declared windows drop the peak tails.
+A `plan` you pass keeps its own `closing_window_tol` for every fit, the winner's included.
+
+`solve_magnetic` refuses a pattern that is not constant-wavelength neutron, a refinement that has not fitted, a `JointRefinement`, a fit's result in place of the `Refinement`, and a phase that already declares a magnetic space group or a propagation vector.
+It refuses a pattern the nuclear fit did not use, and names `data.excluded_regions` where only the channels left out differ.
+It refuses a Le Bail or Pawley fit of several phases; in a Rietveld fit, an impurity of unknown atoms can take `Phase.intensities = "pawley"`, and the magnetic phase needs `"structure"`.
+At k ≠ 0 it refuses an anisotropic displacement block on the magnetic phase in every class, with that reason on `MagneticTrial.refusal`.
+
+Every tie of the nuclear refinement, and the variables it names, holds in each trial and in the nuclear reference.
+Without a `plan`, a variable refines in the stages that name a row it drives, and every other row tied to it moves too.
+A caveat names both, and `set_vary("vars.X", False)` keeps the variable fixed.
+At k ≠ 0 the tie is restated on the magnetic cell: it binds every atom its parent atom becomes, the scale is divided by the square of the cell multiple, and a tied cell length stays the parent's.
+Under `nuclear_group="magnetic"` a tie on the cell therefore leaves at zero the lattice strain that a class's own symmetry allows; where the cell refines, a caveat names those classes, and a `plan` that names the strain by its own path under the phase's `parent_cell` refines it.
+That cell cannot state every tie:
+
+- one on a microstrain or anisotropic displacement coefficient;
+- one on a displacement that becomes a mixture of the cell's own directions;
+- a formula on a cell length, or any tie on the cell of a phase whose space group is given by its operations alone.
+
+Where nothing in the solve moves the rows of such a tie, they keep the nuclear fit's values, so the tie holds, and a caveat names it.
+Where a stage of the plan or a `vary=True` can move one, the solve is refused before any fit, with the tie and what moves it.
+Keep what moves it fixed (a variable with `set_vary("vars.X", False)`, any other row with a `plan` that leaves it out), or remove the tie with `Refinement.untie`, fit again, then solve.
+A variable set `vary=True` that no stage frees is refused too, naming the variable and the rows it sets.
+
+Everything else, such as no unexplained intensity or a tie at the top, is reported.
+
+The nuclear model it starts from is the one in the refinement you hand it, fitted without a moment.
+[How to refit the nuclear model with the moment present](../guides/moment.md) gives two ways to start from a better one.
+
+### The solution
+
+`solve_magnetic` returns a `MagneticSolution`, with one `MagneticTrial` per class and one `MomentRow` per site.
+Their fields are on [their own page](magnetic-solution.md).

@@ -6016,7 +6016,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "SOLVE_B_TIED_PER_PARENT_SITE": HelpEntry(
         title="Supercell displacement parameters tied to the parent",
         description=(
-            "A supercell trial holds the cell at the value derived from the parent. It "
+            "A supercell trial holds the cell at the value derived from the parent, "
+            "except where a tie of the nuclear fit moves it. It "
             "also ties the displacement parameters of the child atoms that come from one "
             "parent atom. This is always done when the parent's group cannot state the "
             "class (for example a propagation vector that lowers the crystal class), and "
@@ -6986,8 +6987,9 @@ SEARCH_FIELD_HELP: dict[str, HelpEntry] = {
         description=(
             "Which lattice centrings to try within each system. Clearing one tick "
             "narrows the search, and the result records it. At least one must stay "
-            "ticked in every system you search. Monoclinic I is searched only when a "
-            "python call or a project file asks for it."
+            "ticked in every system you search. Monoclinic A and I, and orthorhombic "
+            "A and B, are searched only when a python call or a project file asks for "
+            "them."
         ),
         typical="all of them; a wrongly excluded centring costs the true cell",
         anchor="reference/indexing.html#the-search-specification",
