@@ -84,12 +84,13 @@ def _refine(sq, r=R):
         a=a, b=a, c=a, alpha=P(value=90), beta=P(value=90), gamma=P(value=90)), atoms=[
         Atom(label="Si", species="Si", x=P(value=0.0), y=P(value=0.0), z=P(value=0.0),
              biso=P(value=0.7))])
-    instrument = PDFInstrument(kind="pdf_neutron", qbroad=P(value=0.01, min=0.0),
-                               qbroad_form="multiplicative",
+    instrument = PDFInstrument(kind="pdf_neutron", broadening=rx.MultiplicativeBroadening(
+        qbroad=P(value=0.01, min=0.0)),
                                envelope=GaussianEnvelope(qdamp=P(value=0.005, min=0.0)))
     return rx.refine_pdf(Structure(phases=[phase]), instrument,
                          rx.transform_sq(sq, qmax=30.0, r=r), sq=sq, extension=20.0,
-                         stages=[["instrument.scale"], ["phases.0.cell.*", "instrument.qbroad"],
+                         stages=[["instrument.scale"],
+                                 ["phases.0.cell.*", "instrument.broadening.qbroad"],
                                  ["phases.0.atoms.*.biso", "instrument.envelope.qdamp"]])
 
 
