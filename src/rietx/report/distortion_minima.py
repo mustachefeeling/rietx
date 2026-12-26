@@ -39,6 +39,7 @@ import gemmi
 import numpy as np
 
 from ..crystallography.representation import distortion as _dist
+from ..optimize import lapack
 from ..schemas.common import Diagnostic
 from ..schemas.plan import PlanSpec
 from .distortion import _AMP, _amplitudes, _restart, _test_one, distortion_blocks
@@ -168,7 +169,7 @@ def held_cell_map(phase, started=None, carried=None, reach=None) -> _dist.Domain
     if carried is not None:
         keeps = [a and b for a, b in zip(keeps, carried, strict=True)]
     m = len(started)
-    back = np.linalg.pinv(reach.matrix) if reach.matrix.size else reach.matrix.T
+    back = lapack.pinv(reach.matrix) if reach.matrix.size else reach.matrix.T
     scale = max(float(np.abs(reach.const).max(initial=0.0)),
                 float(np.abs(reach.extra).max(initial=0.0)), 1.0)
     tol = _dist._RANK_TOL

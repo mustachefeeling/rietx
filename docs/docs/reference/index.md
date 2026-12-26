@@ -20,6 +20,7 @@ Most of them are built from the code that owns their facts, so they match the ve
 - [Parameter map](parameters.md) lists the refinable parameters of the phases and the named variables, grouped by what each does.
 - [Instrument parameter map](parameters-instrument.md) lists the refinable parameters of the instrument and the background.
 - [The parameter table](parameter-table.md) gives the fields of a `ParameterRow`, why a row cannot be freed, ties and restraints, the bounds a fit runs in, what `set_vary` and `set_values` return and refuse, the rows a result reports, and the profile interval.
+- [Minima of a distortion fit](distortion-minima.md) gives `Refinement.distortion_minima`: the starts it fits a distorted child from, the record of each place they end, and what was not run.
 - [Stage settings, flags and options](settings.md) lists the other names rietx uses: stage settings, peak flags, peak origins, reader options, instrument preset fields and indexing search settings.
 - [Plan presets](plans.md) draws each preset's stages.
 - [Stage tolerances](stopping.md) gives when each stage stops: the tolerance on the fall in cost, and the shift test on the last stage.
@@ -84,6 +85,7 @@ pattern-diagnostics
 parameters
 parameters-instrument
 parameter-table
+distortion-minima
 settings
 plans
 refinement

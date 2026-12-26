@@ -590,6 +590,7 @@ FEATURES: dict[str, Feature] = {
             "representation-analysis § The irrep blocks of a child on mode amplitudes",
             "representation-analysis § Which modes have no first-order term",
             "representation-analysis § Domains of a child on mode amplitudes",
+            "representation-analysis § Several minima",
         ),
     ),
     "subgroup_enumeration": Feature(

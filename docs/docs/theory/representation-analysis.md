@@ -696,3 +696,41 @@ $R$ the operation's rotation part and $G_\mathrm{cell}$ the phase's metric, and
 the amplitudes alone in the unchanged cell predict another pattern. The sign
 products and classes are taken with the cell carried, so in a cell held at such
 a strain two members of one class can predict different patterns.
+
+### Several minima
+
+χ² can have more than one minimum in the amplitudes, and a fit reports the one it falls into.
+{meth}`~rietx.Refinement.distortion_minima` fits the child from several starts and lists where they end {cite}`rinnooykan1987,kerman2012`.
+By {eq}`est-domain-matrix` some of those ends are one structure in another domain, so two fits, $(\mathbf{A}, c)$ and $(\mathbf{A}', c')$ with $c$ the six cell parameters, are one landing where a parent operation $g$ carries one into the other within the esds:
+
+```{math}
+:label: est-minima-landing
+
+\exists\, g:\quad
+\bigl|\bigl(M(g)\,\mathbf{A}'\bigr)_\nu - A_\nu\bigr|
+\le 3\sqrt{\sigma^2\bigl[(M(g)\,\mathbf{A}')_\nu\bigr] + \sigma^2\bigl[A_\nu\bigr]}
+\;\;\forall \nu,
+\qquad
+\bigl|(g\,c')_i - c_i\bigr| \le 3\sqrt{\sigma^2\bigl[(g\,c')_i\bigr] + \sigma^2\bigl[c_i\bigr]}
+\;\;\forall i .
+```
+
+{source}`rietx.report.distortion_minima.DISTORTION_MERGE_SIGMA`
+
+The esds are carried through $M(g)$ and through the change of cell with the fit's covariance.
+Each amplitude is compared on its own, so the test ignores how the amplitudes correlate, and on weak data it can join two fits that the whole covariance would keep apart.
+An operation counts only where the child's group allows the cell it gives, and where it also carries what the amplitudes do not hold: the species, the occupancies and the $B_{\text{iso}}$.
+Before the comparison an atom that a fit moved past a lattice translation is read back to its nearest image.
+
+Each landing lists its coordination polyhedra.
+For an octahedron or a tetrahedron the irregularity of the angles is their variance about the ideal angle {cite}`robinson1971`,
+
+```{math}
+:label: est-minima-angle-variance
+
+\sigma_\theta^2 \;=\; \frac{1}{m - 1} \sum_{i=1}^{m} (\theta_i - \theta_0)^2 ,
+```
+
+{source}`rietx.report.distortion_minima.polyhedra`
+
+over the $m$ angles between neighbouring ligands, 12 about $\theta_0 = 90°$ or 6 about $109.47°$.

@@ -41,6 +41,7 @@ RUNS_ONLY = {
     "_unknown_path_diagnostics": "a path the plan misspelled",
     "_fixed_literal_diagnostics": "a path the plan could not free",
     "_site_glob_diagnostics": "a glob the plan could not match",
+    "one_start_diagnostics": "where the run began, and a step holds where it ended",
 }
 
 
