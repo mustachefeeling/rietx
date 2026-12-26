@@ -133,12 +133,13 @@ _ITEM = "_space_group_magn.transform_BNS_Pp_abc"
 
 
 @pytest.mark.parametrize("item", [
-    f"loop_\n_space_group_magn.id\n{_ITEM}\n1 'a,b,c;0,0,0'\n2 'a,b,c;0,0,0'",
+    f"loop_\n_space_group_magn.id\n{_ITEM}\n1 'a,b,c;0,0,0'\n1 'a,b,c;0,0,0'",
     f"{_ITEM} ?\n{_ITEM.replace('.', '_')} 'a,b,c;0,0,0'",
 ], ids=["looped", "flat beside a dotted null"])
 def test_every_value_of_the_item_is_held_against_the_row(tmp_path, item):
     """An item stated in two rows, or in one spelling and null in the other, is
-    stated: the row may not win over it."""
+    stated: the row may not win over it.  Both rows name one group: two names
+    would be another fault."""
     loop = _transforms_loop([("1", _BNS_PP, "BNS")])
     message = _refusal(_cr2wo6(tmp_path, f"{item}\n{loop}", "item"))
     assert f"{_ITEM} 'a,b,c;0,0,0', and" in message
@@ -149,7 +150,7 @@ def test_every_value_of_the_item_is_held_against_the_row(tmp_path, item):
                          ids=["alone", "beside a row"])
 def test_the_item_with_two_values_is_refused(tmp_path, loop):
     item = (f"loop_\n_space_group_magn.id\n{_ITEM}\n1 {_BNS_PP}\n"
-            "2 'a,b,c;0,0,1/2'")
+            "1 'a,b,c;0,0,1/2'")
     message = _refusal(_cr2wo6(tmp_path, f"{item}\n{loop}", "two_values"))
     assert "different values: 'b,-a,c;0,0,0' and 'a,b,c;0,0,1/2'" in message
 
