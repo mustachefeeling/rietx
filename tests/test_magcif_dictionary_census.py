@@ -15,10 +15,12 @@ A stance is exactly one of:
 * read past on purpose: in ``IGNORED_TAGS``, with its reason;
 * refused by name: under a ``REFUSED_TAGS`` or ``DRAFT_TAGS`` prefix, or a
   ``REFUSED_SPELLINGS`` item (refused where it may be the file's only statement
-  of the BNS setting transform, read past beside ``transform_BNS_Pp_abc``; a
-  ``_space_group_magn_transforms`` loop whose every row's ``.source`` names
-  ``OG`` or ``data_block_CURRENT`` is read past too, and those rows' stance is
-  :data:`OPEN_TRANSFORM_SOURCES` below);
+  of the BNS setting transform and is not one the reader can take, read past
+  beside ``transform_BNS_Pp_abc``; the stance of a
+  ``_space_group_magn_transforms`` row is its ``.source``'s: the one ``BNS``
+  row is read, tested in ``test_magcif_bns_row.py``, and an ``OG`` or
+  ``data_block_CURRENT`` row is read past, :data:`OPEN_TRANSFORM_SOURCES`
+  below);
 * open: in :data:`OPEN_ITEMS` below, which names what the reader does with the
   item today and who owns the call.  An open item has no stance in ``src/`` yet;
   listing it here is what keeps it from being forgotten.
@@ -280,14 +282,15 @@ def test_removing_a_superspace_prefix_or_a_spelling_fails_the_census():
 def _source_stances(source: str, *, read_past=None, open_sources=None
                     ) -> list[str]:
     """Every stance a ``_space_group_magn_transforms`` row sourced ``source``
-    has: ``refused``, ``identity`` (read past, stating no setting) or
-    ``open``; the census asks for exactly one."""
+    has: ``read`` (the setting), ``refused``, ``identity`` (read past,
+    stating no setting) or ``open``; the census asks for exactly one."""
     read_past = (magcif.TRANSFORM_SOURCES_READ_PAST if read_past is None
                  else read_past)
     open_sources = OPEN_TRANSFORM_SOURCES if open_sources is None else open_sources
     low = source.lower()
     if low not in {s.lower() for s, _why in read_past}:
-        return ["refused"]
+        row = magcif._TransformRow("id 1", source, (("Pp_abc", "a,b,c;0,0,0"),))
+        return ["read" if magcif._sole_bns_row([], [row]) else "refused"]
     found = []
     if low == "data_block_current":
         found.append("identity")
@@ -299,7 +302,7 @@ def _source_stances(source: str, *, read_past=None, open_sources=None
 def test_every_transform_source_has_exactly_one_stance():
     """The census one level down, for the loop's rows: each value
     ``cif_mag.dic`` enumerates for ``_space_group_magn_transforms.source``
-    refuses, is the identity, or is listed open with its owner; an ``OG`` row
+    is read, is the identity, or is listed open with its owner; an ``OG`` row
     has ``transform_OG_Pp_abc``'s stance, and every source read past is one
     the dictionary enumerates.  Removing ``OG`` from the open table leaves it
     unplaced (the removal arm)."""
@@ -308,7 +311,7 @@ def test_every_transform_source_has_exactly_one_stance():
     assert sorted(s.lower() for s in states) == ["bns", "data_block_current",
                                                  "og"]
     stances = {s: _source_stances(s) for s in states}
-    assert stances == {"data_block_CURRENT": ["identity"], "BNS": ["refused"],
+    assert stances == {"data_block_CURRENT": ["identity"], "BNS": ["read"],
                        "OG": ["open"]}
     assert (OPEN_TRANSFORM_SOURCES["OG"]
             == OPEN_ITEMS["_space_group_magn.transform_OG_Pp_abc"])
@@ -317,6 +320,7 @@ def test_every_transform_source_has_exactly_one_stance():
     assert all(len(why) > 40
                for _s, why in magcif.TRANSFORM_SOURCES_READ_PAST)
     assert _source_stances("OG", open_sources={}) == []
+    assert _source_stances("data_block_205763") == ["refused"]
 
 
 # ---------------------------------------------------------------------------
@@ -526,10 +530,11 @@ def _read_with_codes(path):
                                  "_space_group_magn_transform_BNS_Pp",
                                  "_SPACE_GROUP_MAGN_TRANSFORMS.PP_ABC"])
 def test_a_bns_transform_only_in_a_spelling_not_read_is_refused(tmp_path, tag):
-    """The BNS transform is read from ``transform_BNS_Pp_abc`` alone.  A file
-    whose only statement of a setting transform is one of the dictionary's
-    other spellings is refused, naming the file, the item and the spelling
-    that reads; read past it would leave ``setting=None`` and a rewrite stating
+    """A file whose only statement of a setting transform is one item of the
+    dictionary's other spellings is refused, naming the file, the item and the
+    spelling that reads: each alone is a matrix, or a loop row that does not
+    say both a ``Pp_abc`` and that it is the BNS one.  Read past, it would
+    leave ``setting=None`` and a rewrite stating
     no transform.  Beside ``transform_BNS_Pp_abc`` the same item is read past:
     the file reads to the same phase and the same diagnostics as with
     ``transform_BNS_Pp_abc`` alone."""
@@ -551,17 +556,17 @@ def test_a_bns_transform_only_in_a_spelling_not_read_is_refused(tmp_path, tag):
 
 
 def test_the_transforms_loop_is_refused_naming_every_column(tmp_path):
-    """The dictionary's own example shape: a loop of transforms, one row
-    sourced BNS, with no ``transform_BNS_Pp_abc``.  Each of its columns is
-    named; the same loop beside ``transform_BNS_Pp_abc`` reads."""
+    """A loop of transforms whose row states no source, with no
+    ``transform_BNS_Pp_abc``.  Each of its columns is named; the same loop
+    beside ``transform_BNS_Pp_abc`` reads."""
     loop = ("loop_\n_space_group_magn_transforms.id\n"
             "_space_group_magn_transforms.Pp_abc\n"
             "_space_group_magn_transforms.source\n"
-            "1 'b,-a,c;0,0,0' BNS\n")
+            "1 'b,-a,c;0,0,0' .\n")
     path = _cr2wo6(tmp_path, loop, "loop")
     with pytest.raises(magcif.MagCifError) as err:
         _read_cr2wo6(path)
-    for column in ("id", "Pp_abc", "source"):
+    for column in ("id", "Pp_abc"):
         assert f"_space_group_magn_transforms.{column}" in str(err.value)
     beside = _cr2wo6(tmp_path, f"{_TRANSFORM_LINE}\n{loop}", "loop_beside")
     assert (_read_with_codes(beside)
@@ -626,14 +631,20 @@ def test_a_loop_whose_only_row_is_unknown_states_nothing(tmp_path, prefix,
                                                          columns, row):
     """A template's loop with one row of ``?`` states no transform and names no
     superspace group: the file reads as it does without the loop.  The positive
-    arm is the loop with a stated row, above and below."""
+    arm is the loop with a stated row, which is read or refused as it is
+    without the row of ``?``."""
     without = _read_with_codes(_cr2wo6(tmp_path, "", "without"))
     loop = ("loop_\n" + "".join(f"{prefix}{c}\n" for c in columns)
             + f"{row}\n")
     assert _read_with_codes(_cr2wo6(tmp_path, loop, "unknown_row")) == without
     stated = loop + "2 'b,-a,c;0,0,0' BNS\n"
-    with pytest.raises(magcif.MagCifError):
-        _read_cr2wo6(_cr2wo6(tmp_path, stated, "stated_row"))
+    path = _cr2wo6(tmp_path, stated, "stated_row")
+    if "ssg" in prefix:
+        with pytest.raises(magcif.MagCifError):
+            _read_cr2wo6(path)
+    else:
+        assert _read_with_codes(path) == _read_with_codes(
+            _cr2wo6(tmp_path, _TRANSFORM_LINE, "item"))
 
 
 @pytest.mark.parametrize("tag, value", [
@@ -674,7 +685,7 @@ _OG_ROW = ("'a/2,b,c;0,0,0'", "OG")
 _BNS_PP = "'b,-a,c;0,0,0'"
 
 #: One loop per kind of row, and the rows the refusal names (``None``: the
-#: loop is read past).
+#: loop is read past; ``"read"``: its BNS row is the setting).
 _ROW_KINDS = {
     # quoted, as cif_mag.dic's example writes it: bare, data_ opens a block
     "identity": ([("1", "'a,b,c;0,0,0'", "'data_block_CURRENT'")], None),
@@ -682,11 +693,12 @@ _ROW_KINDS = {
     "OG and identity, any case": (
         [("1", "'a/2,b,c;0,0,0'", "og"),
          ("2", "'a,b,c;0,0,0'", "'Data_Block_Current'")], None),
-    "BNS": ([("1", _BNS_PP, "BNS")], ["id 1 (source BNS)"]),
+    "BNS": ([("1", _BNS_PP, "BNS")], "read"),
     "source .": ([("1", _BNS_PP, ".")], ["id 1 (no source)"]),
     "source ?": ([("1", _BNS_PP, "?")], ["id 1 (no source)"]),
-    "OG and BNS": ([("1", *_OG_ROW), ("2", _BNS_PP, "BNS")],
-                   ["id 2 (source BNS)"]),
+    "OG and BNS": ([("1", *_OG_ROW), ("2", _BNS_PP, "BNS")], "read"),
+    "BNS and no source": ([("1", _BNS_PP, "BNS"), ("2", *_OG_ROW[:1], ".")],
+                          ["id 1 (source BNS)", "id 2 (no source)"]),
     "another data block": ([("1", "'a/2,b,c;0,0,0'", "'data_block_205763'")],
                            ["id 1 (source data_block_205763)"]),
 }
@@ -698,9 +710,10 @@ def test_a_transforms_loop_is_refused_by_its_rows_sources(tmp_path, kind, flat):
     """With no ``transform_BNS_Pp_abc``, the loop is read past only where
     every row's ``.source`` names ``OG`` or ``data_block_CURRENT`` (any
     case): an identity row states no setting, and an OG row states what
-    ``transform_OG_Pp_abc`` states, which is read past too.  A row sourced
-    ``BNS``, or stating no source (``.``, ``?`` or no column), may be the BNS
-    transform, so the file is refused naming that row and not the others.
+    ``transform_OG_Pp_abc`` states, which is read past too.  The one row
+    sourced ``BNS`` is the setting.  A row stating no source (``.``, ``?`` or
+    no column) may be the BNS transform, so the file is refused naming every
+    row that may be it and not the others.
     Beside ``transform_BNS_Pp_abc`` every kind reads as that item alone does.
     The positive arm, which fails on the reader before this ruling: the same
     rows sourced ``OG`` read to the same phase and diagnostics as the file
@@ -723,8 +736,11 @@ def test_a_transforms_loop_is_refused_by_its_rows_sources(tmp_path, kind, flat):
     assert _read_with_codes(og_path) == none           # the positive arm
     loop = _transforms_loop(rows, columns, prefix)
     alone = _cr2wo6(tmp_path, loop, "alone")
+    stated = _read_with_codes(_cr2wo6(tmp_path, _TRANSFORM_LINE, "stated"))
     if named is None:
         assert _read_with_codes(alone) == none
+    elif named == "read":
+        assert _read_with_codes(alone) == stated != none
     else:
         with pytest.raises(magcif.MagCifError) as err:
             _read_cr2wo6(alone)
@@ -735,7 +751,6 @@ def test_a_transforms_loop_is_refused_by_its_rows_sources(tmp_path, kind, flat):
         for row in named:
             assert row in message
         assert "(source OG)" not in message
-    stated = _read_with_codes(_cr2wo6(tmp_path, _TRANSFORM_LINE, "stated"))
     beside = _cr2wo6(tmp_path, f"{_TRANSFORM_LINE}\n{loop}", "beside")
     assert _read_with_codes(beside) == stated
 
@@ -826,10 +841,17 @@ _PARSED_CASES = {
         "the row stated outside a loop (no source)"),
     "items sharing a line": (
         "loop_ _space_group_magn_transforms.Pp_abc "
+        "_space_group_magn_transforms.source\n" + f"{_BNS_PP} .\n",
+        "row 1 (no source)"),
+    "items sharing a line, sourced BNS": (
+        "loop_ _space_group_magn_transforms.Pp_abc "
         "_space_group_magn_transforms.source\n" + f"{_BNS_PP} BNS\n",
-        "row 1 (source BNS)"),
-    "a null id": (_transforms_loop([("?", _BNS_PP, "BNS")]),
-                  "row 1 (source BNS)"),
+        "read"),
+    "a null id": (_transforms_loop([("?", _BNS_PP, ".")]),
+                  "row 1 (no source)"),
+    "a single row outside a loop, sourced BNS": (
+        f"_space_group_magn_transforms.Pp_abc {_BNS_PP}\n"
+        "_space_group_magn_transforms.source BNS\n", "read"),
     "a single source in both spellings, differing": (
         f"_space_group_magn_transforms.Pp_abc {_BNS_PP}\n"
         "_space_group_magn_transforms.source BNS\n"
@@ -860,14 +882,16 @@ def test_a_transforms_loop_is_read_from_the_parsed_block(tmp_path, case):
     text, named = _PARSED_CASES[case]
     none = _read_with_codes(_cr2wo6(tmp_path, "", "none"))
     path = _cr2wo6(tmp_path, text, "case")
+    stated = _read_with_codes(_cr2wo6(tmp_path, _TRANSFORM_LINE, "stated"))
     if named is None:
         assert _read_with_codes(path) == none
+    elif named == "read":
+        assert _read_with_codes(path) == stated != none
     else:
         with pytest.raises(magcif.MagCifError) as err:
             _read_cr2wo6(path)
         message = str(err.value)
         assert named in message and "(source OG)" not in message
         assert "id  (" not in message
-    stated = _read_with_codes(_cr2wo6(tmp_path, _TRANSFORM_LINE, "stated"))
     beside = _cr2wo6(tmp_path, f"{_TRANSFORM_LINE}\n{text}", "beside")
     assert _read_with_codes(beside) == stated

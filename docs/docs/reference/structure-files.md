@@ -295,12 +295,13 @@ Applying it would move the group away from the atoms beside it.
 A stated value that does not read as a (P,p) transform is refused, naming the file and the value, because it would be a setting nothing can apply and a rewrite would drop it.
 Its numbers are read as integers or fractions, so write `1/2a`, not `0.5a`.
 A stray comma is not repaired either; write `?` where the transform is not known.
-The dictionary's other spellings of a setting transform, the matrix `_space_group_magn.transform_BNS_Pp` and the `_space_group_magn_transforms` loop, are not read.
-A file stating its BNS transform only in either is refused, naming each item, because the phase would otherwise carry no setting and a rewrite would state none.
-The matrix is always the BNS transform.
-A loop row may be, so the loop is refused unless every row's `_space_group_magn_transforms.source` names `OG` or `data_block_CURRENT`, in any case; the refusal names each row sourced `BNS` or stating no source.
-A loop of only such rows is read past: a `data_block_CURRENT` row is the identity, and an `OG` row is read past as `_space_group_magn.transform_OG_Pp_abc` is.
-Beside `transform_BNS_Pp_abc` they are all read past, and the setting is read from it.
+A file may state the transform in a `_space_group_magn_transforms` loop instead, as the `Pp_abc` of the row whose `_space_group_magn_transforms.source` is `BNS`.
+With no `transform_BNS_Pp_abc`, that row is the setting, and a rewrite states it as `transform_BNS_Pp_abc`.
+A `data_block_CURRENT` row is the identity and an `OG` row states another setting, so both are read past.
+The loop is refused, naming the rows, where it does not say which row is the BNS transform: two rows are sourced `BNS`, or a row states no source or one the dictionary does not list.
+The matrix spelling, `_space_group_magn.transform_BNS_Pp` or a `BNS` row that gives only `Pp`, is not read, and a file stating its BNS transform there is refused: the phase would otherwise carry no setting and a rewrite would state none.
+Beside `transform_BNS_Pp_abc` the setting is read from that item, and the matrix and the loop's other rows are read past.
+A `BNS` row beside it has to state the same transform, however it is spelled; one that differs is refused, naming both.
 A superspace-group or transform item whose own value is `?` or `.` states nothing, and refuses nothing, wherever the file writes it: on the line after its tag, second on a line, or as the only row of a loop.
 
 `MagneticSymmetry.uni_number` is derived from the operators through spglib, so it is the same on both sides of a round trip.

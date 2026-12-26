@@ -607,6 +607,12 @@ transcriptions were deliberately not copied. TOPAS is a black box.
 
 ## Handover log
 
+- **2026-12-26** — A magnetic CIF that states its transform to the standard BNS setting only as a row of the dictionary's transforms loop now reads, and the phase keeps that transform. Such a file was refused. Where a file states the transform both ways and the two differ, it is refused with both values; the loop's value was dropped without a word.
+  - *Done.* `_sole_bns_row` picks the row: the only one sourced `BNS`, giving `Pp_abc`, with every other row sourced `OG` or `data_block_CURRENT` and no matrix item beside it. Two `BNS` rows are refused even where they agree, unless `transform_BNS_Pp_abc` is there to settle it. The two statements are compared as parsed (P, p), exactly, so an origin that differs by a lattice translation counts as different.
+  - *Settled by Claude* under the 2026-12-22 ruling: beside `transform_BNS_Pp_abc` a row with no source is still read past. Without it, that row refuses the file, and the dictionary's own example of the loop, whose rows 2 and 5 state a description and no source, is therefore refused.
+  - *Left:* the matrix spelling is still not read.
+  - Next: unchanged by this entry, V-a first.
+
 - **2026-12-23** — A CIF saved in Latin-1 now reads as the same file in UTF-8 does (issue #2508, PR #2544). A file with an accented author name in one block and the structure in another raised a bare `UnicodeDecodeError` that named no file. The block chooser of PR #1257, recorded here, asks gemmi for every value of every block, and gemmi decodes a value as UTF-8 only when asked.
   - *Done.* `cif._file_text` decodes a file that is not UTF-8 as Latin-1, and `structure_from_cif` parses that text. So every later read is covered, among them the space-group symbol of a one-block file and the item walk open PR #2334 adds to `magcif.py`. A gzipped file is decompressed first, since gemmi opens one by itself. `read_pattern`'s pdCIF reader asks only for numbers and the block name, and read or refused alike in both encodings.
   - *Settled by Claude* under the one-block behaviour already on `main`: Latin-1 with no diagnostic, over `errors="replace"`, which merged two labels differing in one accent. A blind check picked the same.

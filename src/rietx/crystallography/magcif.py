@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import NamedTuple
 
 import numpy as np
 
@@ -262,22 +263,22 @@ _SUPERSPACE_GROUP_PREFIXES = frozenset({
 _TRANSFORM_LOOP_ITEMS = ("id", "Pp", "Pp_abc", "source", "description",
                          "space_group_magn_id")
 
-#: ``cif_mag.dic`` items that state the magnetic group's setting transform in a
-#: spelling this reader does not take, refused **by name** where they may be
-#: the file's only statement of its BNS transform.  The reader takes the
-#: transform from ``_space_group_magn.transform_BNS_Pp_abc`` alone (into
-#: ``MagneticSymmetry.setting``, written back on a round trip).  Read past with
-#: no ``transform_BNS_Pp_abc`` beside them, a BNS transform stated in one of
-#: these would leave ``setting = None`` and a rewrite stating no transform, a
-#: setting the file states lost in silence; beside it, the setting is read from
-#: it and these are read past, as they always were.  The matrix
-#: ``transform_BNS_Pp`` is always the BNS transform and always refuses there.
-#: The loop refuses unless every row's ``.source`` names one of
-#: :data:`TRANSFORM_SOURCES_READ_PAST`: a row sourced ``BNS``, or one whose
-#: reference is not stated (no ``.source``, or ``.``/``?``), may be the BNS
-#: transform.  Matched as whole items, in the dotted and the flat spelling and
-#: case-blind, because ``transform_BNS_Pp`` is a prefix of the item that is
-#: read.
+#: ``cif_mag.dic``'s other spellings of the magnetic group's setting transform,
+#: refused **by name** where they may state a BNS transform the reader cannot
+#: take.  The reader takes the transform from
+#: ``_space_group_magn.transform_BNS_Pp_abc``, or, where the file states none,
+#: from the loop's one row sourced ``BNS`` (:func:`_sole_bns_row`), into
+#: ``MagneticSymmetry.setting``, written back as the item on a round trip.
+#: Read past with neither, a BNS transform stated in one of these would leave
+#: ``setting = None`` and a rewrite stating no transform, a setting the file
+#: states lost in silence.  The matrix ``transform_BNS_Pp`` is always the BNS
+#: transform and always refuses there.  The loop refuses where a row whose
+#: reference is not stated (no ``.source``, or ``.``/``?``) or not known may be
+#: the BNS transform, where two rows are sourced ``BNS``, and where the one
+#: that is gives no ``Pp_abc``.  Beside ``transform_BNS_Pp_abc`` they are read
+#: past, except that a row sourced ``BNS`` must state the same transform.
+#: Matched as whole items, in the dotted and the flat spelling and case-blind,
+#: because ``transform_BNS_Pp`` is a prefix of the item that is read.
 REFUSED_SPELLINGS: tuple[tuple[str, str], ...] = (
     ("_space_group_magn.transform_BNS_Pp",
      "the BNS setting transform as a matrix"),
@@ -289,8 +290,9 @@ REFUSED_SPELLINGS: tuple[tuple[str, str], ...] = (
 #: The ``_space_group_magn_transforms.source`` values (``cif_mag.dic``'s
 #: enumeration, matched case-blind) whose rows are read past with no
 #: ``transform_BNS_Pp_abc`` beside them, each with why nothing the phase keeps
-#: is lost.  The dictionary's third value, ``BNS``, refuses, and so does a row
-#: stating no source (ruled by Mike, 2026-12-22, on #2334).
+#: is lost.  The dictionary's third value, ``BNS``, is the row that is read
+#: (:func:`_sole_bns_row`), and a row stating no source refuses (ruled by Mike,
+#: 2026-12-22, on #2334).
 TRANSFORM_SOURCES_READ_PAST: tuple[tuple[str, str], ...] = (
     ("data_block_CURRENT",
      "the transform to the setting the block is written in, which "
@@ -957,10 +959,30 @@ _TRANSFORM_LOOP_PREFIXES = ("_space_group_magn_transforms.",
                             "_space_group_magn_transforms_")
 
 
-def _transform_statements(block) -> tuple[list[str],
-                                          list[tuple[str, str | None]]]:
+class _TransformRow(NamedTuple):
+    """One stated row of a ``_space_group_magn_transforms`` loop."""
+
+    #: ``id X``, or the row's place where it states no id
+    name: str
+    #: its ``.source`` unquoted; ``None`` where it states none
+    source: str | None
+    #: every ``Pp_abc`` value it states, with its tag as written (two where
+    #: the loop has the column in both spellings)
+    pp_abc: tuple[tuple[str, str], ...]
+
+    @property
+    def is_bns(self) -> bool:
+        return (self.source or "").lower() == "bns"
+
+    @property
+    def is_read_past(self) -> bool:
+        return (self.source or "").lower() in {
+            s.lower() for s, _why in TRANSFORM_SOURCES_READ_PAST}
+
+
+def _transform_statements(block) -> tuple[list[str], list[_TransformRow]]:
     """Every :data:`REFUSED_SPELLINGS` item ``block`` states, as written, and
-    the ``_space_group_magn_transforms`` rows it states, as ``(row, source)``.
+    the ``_space_group_magn_transforms`` rows it states.
 
     Read from the parsed items, not the text, so an item that shares its line
     with another is found too, in either spelling, in any case and inside a
@@ -993,116 +1015,216 @@ def _transform_statements(block) -> tuple[list[str],
         return (None if _states_nothing(raw)
                 else gemmi.cif.as_string(raw).strip())
 
-    def row(values: dict[str, list[str]], place: str
-            ) -> tuple[str, str | None]:
-        idents = [t for t in map(text, values.get("id", [])) if t]
-        sources = [text(v) for v in values.get("source", [])]
+    def row(values: dict[str, list[tuple[str, str]]], place: str
+            ) -> _TransformRow:
+        idents = [t for _tag, v in values.get("id", []) if (t := text(v))]
+        sources = [text(v) for _tag, v in values.get("source", [])]
         if not sources or None in sources:
             source = None
         else:   # two that differ read as neither, and so refuse
             source = " / ".join(dict.fromkeys(sources)) if len(
                 {t.lower() for t in sources}) > 1 else sources[0]
-        return (f"id {idents[0]}" if idents else place, source)
+        return _TransformRow(
+            f"id {idents[0]}" if idents else place, source,
+            tuple((tag, t) for tag, v in values.get("pp_abc", [])
+                  if (t := text(v))))
 
     tags = _stated_tags(block, lambda tag: tag.lower() in spellings)
-    rows: list[tuple[str, str | None]] = []
+    rows: list[_TransformRow] = []
+
+    def states(values: dict[str, list[tuple[str, str]]]) -> bool:
+        return any(text(v) is not None
+                   for vs in values.values() for _tag, v in vs)
 
     def walk(items) -> None:
-        single: dict[str, list[str]] = {}
+        single: dict[str, list[tuple[str, str]]] = {}
         for item in items:
             if item.frame is not None:
                 walk(item.frame)
             elif item.pair is not None:
                 tag, value = item.pair
                 if item_of(tag):
-                    single.setdefault(item_of(tag), []).append(value)
+                    single.setdefault(item_of(tag), []).append((tag, value))
             elif item.loop is not None:
                 loop = item.loop
-                columns: dict[str, list[int]] = {}
+                columns: dict[str, list[tuple[str, int]]] = {}
                 for k, tag in enumerate(loop.tags):
                     if item_of(tag):
-                        columns.setdefault(item_of(tag), []).append(k)
+                        columns.setdefault(item_of(tag), []).append((tag, k))
                 for r in range(loop.length() if columns else 0):
-                    values = {n: [loop[r, k] for k in ks]
+                    values = {n: [(tag, loop[r, k]) for tag, k in ks]
                               for n, ks in columns.items()}
-                    if any(text(v) is not None
-                           for vs in values.values() for v in vs):
+                    if states(values):
                         rows.append(row(values, f"row {r + 1}"))
-        if any(text(v) is not None for vs in single.values() for v in vs):
+        if states(single):
             rows.append(row(single, "the row stated outside a loop"))
 
     walk(block)
     return tags, rows
 
 
-def refuse_other_transform_spellings(block, path: str) -> None:
-    """Raise naming every :data:`REFUSED_SPELLINGS` item the file states that
-    may hold its BNS transform, where no ``transform_BNS_Pp_abc`` is stated
-    beside them.
+def _sole_bns_row(tags: list[str], rows: list[_TransformRow]
+                  ) -> _TransformRow | None:
+    """The loop row that is the file's BNS transform, or ``None``.
 
-    The magnetic group's setting transform is read from
-    ``_space_group_magn.transform_BNS_Pp_abc`` into
-    ``MagneticSymmetry.setting``.  ``cif_mag.dic`` also lets a file state it as
-    a matrix (``transform_BNS_Pp``) or as rows of a
-    ``_space_group_magn_transforms`` loop, and this reader takes neither, so a
-    file stating its BNS transform only in those would read with no setting
-    and be rewritten stating no transform.  Such a file is refused rather than
-    read past, naming each item and the spelling that reads.  The matrix is
-    always the BNS transform.  A loop row is the BNS transform where its
-    ``.source`` says ``BNS``, and may be where its ``.source`` is absent,
-    ``.`` or ``?``; so the loop is read past only where every row's
-    ``.source`` names one of :data:`TRANSFORM_SOURCES_READ_PAST` (``OG``,
-    ``data_block_CURRENT``, case-blind), as ``transform_OG_Pp_abc`` is (ruled
-    by Mike, 2026-12-22, on #2334).  The items are read from the parsed block
-    (:func:`_transform_statements`), so an item stated ``?`` or ``.``, alone
-    or as the only row of a loop, states nothing, and an item sharing its line
-    with another, or a row split over two loops, is seen.  A file that also
-    states ``transform_BNS_Pp_abc`` has its setting read from it, and the
-    other spellings are read past.
+    It is that where it is the only row sourced ``BNS``, it gives a
+    ``Pp_abc``, every other row is one read past
+    (:data:`TRANSFORM_SOURCES_READ_PAST`) and the file does not also state the
+    matrix ``transform_BNS_Pp``, which this reader does not take and so cannot
+    hold against the row.
     """
-    if _value(block, "_space_group_magn.transform_BNS_Pp_abc") is not None:
-        return
+    matrix = {"_space_group_magn.transform_bns_pp",
+              "_space_group_magn_transform_bns_pp"}
+    if any(tag.lower() in matrix for tag in tags):
+        return None
+    held = [row for row in rows if not row.is_read_past]
+    if len(held) == 1 and held[0].is_bns and held[0].pp_abc:
+        return held[0]
+    return None
+
+
+def _parsed_bns_transform(value: str, where: str, path: str):
+    """``value`` as (P, p), or the refusal of a value that is not one.
+
+    ``where`` names the item, or the loop row, the file states it in.
+    """
+    from .magnetic.operators import parse_transform
+
+    try:
+        return parse_transform(value)
+    except ValueError as exc:
+        raise MagCifError(
+            f"{path} states {where} "
+            f"{value!r}, which does not read as a (P,p) transform: {exc}. The "
+            f"item is the transform from the file's setting to the BNS setting, "
+            f"three basis expressions and three origin components separated by "
+            f"';' ('a,b,c;0,0,0' for a file already in the BNS setting), its "
+            f"numbers written as integers or fractions (1/2, not 0.5). "
+            f"Kept as it stands it would be a setting nothing can apply, "
+            f"and a rewrite would state no transform. Correct the value, or "
+            f"write '?' where the transform is not known.") from None
+
+
+def _row_transform(row: _TransformRow, path: str):
+    """``row``'s ``Pp_abc`` as written and as (P, p), refusing one that is no
+    transform and a pair of spellings that state two."""
+    parsed = [(tag, value, _parsed_bns_transform(
+        value, f"{tag} ({row.name}, source BNS)", path))
+        for tag, value in row.pp_abc]
+    for tag, value, transform in parsed[1:]:
+        if transform != parsed[0][2]:
+            raise MagCifError(
+                f"{parsed[0][0]} and {tag} are one item in cif_mag.dic, and "
+                f"{path} gives them different values in one row ({row.name}, "
+                f"source BNS): {parsed[0][1]!r} and {value!r}. The file does "
+                f"not say which is meant, so it is not read; delete the one "
+                f"that is wrong.")
+    return parsed[0]
+
+
+def refuse_other_transform_spellings(block, path: str) -> None:
+    """Raise where the file's statements of its BNS transform leave which one
+    is meant open, or state it only where this reader cannot take it.
+
+    The magnetic group's setting transform goes into
+    ``MagneticSymmetry.setting`` (:func:`read_setting`) from
+    ``_space_group_magn.transform_BNS_Pp_abc``.  ``cif_mag.dic`` also lets a
+    file state it as a matrix (``transform_BNS_Pp``) or as the row sourced
+    ``BNS`` of a ``_space_group_magn_transforms`` loop.
+
+    **With** ``transform_BNS_Pp_abc``, the setting is read from it, and the
+    matrix and every row not sourced ``BNS`` are read past.  A row sourced
+    ``BNS`` states the same quantity, so one that gives a different transform
+    is refused, naming both; the comparison is of the parsed (P, p), so two
+    spellings of one transform agree.
+
+    **Without** it, the loop's one ``BNS`` row is the setting
+    (:func:`_sole_bns_row`).  Refused are two rows sourced ``BNS``; a row whose
+    ``.source`` is absent, ``.``, ``?`` or not one of the dictionary's three,
+    which may be the BNS transform; a ``BNS`` row that gives no ``Pp_abc``; and
+    the matrix, which is always the BNS transform.  A loop whose every row's
+    ``.source`` names one of :data:`TRANSFORM_SOURCES_READ_PAST` (``OG``,
+    ``data_block_CURRENT``, case-blind) states no BNS transform and is read
+    past, as ``transform_OG_Pp_abc`` is (ruled by Mike, 2026-12-22, on #2334).
+
+    The items are read from the parsed block (:func:`_transform_statements`),
+    so an item stated ``?`` or ``.``, alone or as the only row of a loop,
+    states nothing, and an item sharing its line with another, or a row split
+    over two loops, is seen.
+    """
     # decided from the parsed block, as the superspace items are, so a value
     # on the line after its tag, an item second on its line and a loop whose
     # only row is ``? ? ?`` are all read as they are written
     found, rows = _on_a_decodable_block(_transform_statements, block, path)
+    bns = [row for row in rows if row.is_bns]
+    item = "_space_group_magn.transform_BNS_Pp_abc"
+    stated = _value(block, item)
+    if stated is not None:
+        for row in (row for row in bns if row.pp_abc):
+            transform = _parsed_bns_transform(stated, item, path)
+            tag, value, other = _row_transform(row, path)
+            if other != transform:
+                raise MagCifError(
+                    f"{path} states the magnetic group's BNS transform twice, "
+                    f"with different values: {item} {stated!r}, and {tag} "
+                    f"{value!r} ({row.name}, source BNS). The file "
+                    f"does not say which is meant, so it is not read; delete "
+                    f"the one that is wrong.")
+        return
+    if len(bns) > 1:
+        named = ", ".join(
+            f"{row.name} " + (" and ".join(repr(v) for _tag, v in row.pp_abc)
+                              or "(no Pp_abc)") for row in bns)
+        raise MagCifError(
+            f"{path} states {len(bns)} _space_group_magn_transforms rows "
+            f"sourced BNS: {named}. A phase keeps one BNS transform and the "
+            f"file does not say which row is meant, so it is not read; delete "
+            f"the rows that are wrong, or state the transform as {item}.")
+    if _sole_bns_row(found, rows) is not None:
+        return
     in_loop = [t for t in found
                if t.lower().startswith(_TRANSFORM_LOOP_PREFIXES)]
-    read_past = {s.lower() for s, _why in TRANSFORM_SOURCES_READ_PAST}
-    held = [(row, source) for row, source in rows
-            if source is None or source.lower() not in read_past]
+    held = [row for row in rows if not row.is_read_past]
     if rows and not held:
         found = [t for t in found if t not in in_loop]
     if not found:
         return
-    stated = sorted(set(found))
+
+    def shown(row: _TransformRow) -> str:
+        if row.source is None:
+            return f"{row.name} (no source)"
+        return (f"{row.name} (source {row.source}"
+                + (", no Pp_abc)" if row.is_bns and not row.pp_abc else ")"))
+
     loop = ""
     if held:
         loop = (" Of its _space_group_magn_transforms rows, "
-                + ", ".join(f"{row} (source {source})" if source
-                            else f"{row} (no source)" for row, source in held)
+                + ", ".join(map(shown, held))
                 + " may be the BNS transform: a row is read past only where "
-                  "its .source names OG or data_block_CURRENT.")
+                  "its .source names OG or data_block_CURRENT, and a row "
+                  "sourced BNS is read where it gives Pp_abc and nothing "
+                  "else in the file may be that transform.")
     raise MagCifError(
         f"{path} states a setting transform that is, or may be, the magnetic "
         f"group's BNS transform only in a spelling this reader does not "
-        f"take: {', '.join(stated)}.{loop} The transform is read from "
-        f"_space_group_magn.transform_BNS_Pp_abc alone (the (P,p) to the BNS "
-        f"setting, as 'a,b,c;0,0,0'), the one transform a phase keeps; read "
+        f"take: {', '.join(sorted(set(found)))}.{loop} Read "
         f"past, a BNS transform stated in these items would leave the phase "
         f"with no setting and a rewrite stating none. State the BNS transform "
-        f"as _space_group_magn.transform_BNS_Pp_abc.")
+        f"as {item} (the (P,p) to the BNS setting, as 'a,b,c;0,0,0').")
 
 
 def read_setting(block, path: str) -> str | None:
-    """``_space_group_magn.transform_BNS_Pp_abc`` where it is a (P,p) transform.
+    """The file's transform to the BNS setting, where it is a (P,p) transform.
 
-    The item is the transform from the file's own setting to the BNS setting,
-    and the phase keeps it as ``MagneticSymmetry.setting``, a record that is
-    never applied.  ``None`` where the file states none (absent, ``?`` or
-    ``.``).  A value that parses
-    (:func:`~rietx.crystallography.magnetic.operators.parse_transform`) is
-    kept verbatim.
+    From ``_space_group_magn.transform_BNS_Pp_abc``, or, where the file states
+    none, from the ``Pp_abc`` of a ``_space_group_magn_transforms`` loop's one
+    row sourced ``BNS`` (:func:`_sole_bns_row`; what else the file may state
+    beside either is :func:`refuse_other_transform_spellings`'s).  Both are the
+    transform from the file's own setting to the BNS setting, and the phase
+    keeps it as ``MagneticSymmetry.setting``, a record that is never applied.
+    ``None`` where the file states none (absent, ``?`` or ``.``).  A value that
+    parses (:func:`~rietx.crystallography.magnetic.operators.parse_transform`)
+    is kept verbatim.
 
     A value that does **not** parse is refused, naming the file, the value and
     what the parser could not read, as :func:`_transform_determinant` already
@@ -1112,25 +1234,14 @@ def read_setting(block, path: str) -> str | None:
     repaired, a stray comma included: which reading the file meant is not
     this reader's to choose.
     """
-    value = _value(block, "_space_group_magn.transform_BNS_Pp_abc")
-    if value is None:
-        return None
-    from .magnetic.operators import parse_transform
-
-    try:
-        parse_transform(value)
-    except ValueError as exc:
-        raise MagCifError(
-            f"{path} states _space_group_magn.transform_BNS_Pp_abc "
-            f"{value!r}, which does not read as a (P,p) transform: {exc}. The "
-            f"item is the transform from the file's setting to the BNS setting, "
-            f"three basis expressions and three origin components separated by "
-            f"';' ('a,b,c;0,0,0' for a file already in the BNS setting), its "
-            f"numbers written as integers or fractions (1/2, not 0.5). "
-            f"Kept as it stands it would be a setting nothing can apply, "
-            f"and a rewrite would state no transform. Correct the value, or "
-            f"write '?' where the transform is not known.") from None
-    return value
+    item = "_space_group_magn.transform_BNS_Pp_abc"
+    value = _value(block, item)
+    if value is not None:
+        _parsed_bns_transform(value, item, path)
+        return value
+    row = _sole_bns_row(*_on_a_decodable_block(_transform_statements, block,
+                                               path))
+    return None if row is None else _row_transform(row, path)[1]
 
 
 def refuse_draft_tags(text: str, path: str) -> None:
