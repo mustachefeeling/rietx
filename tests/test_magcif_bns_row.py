@@ -87,7 +87,7 @@ def test_two_bns_rows_are_refused(tmp_path, second):
     assert "id p 'b,-a,c;0,0,0'" in message
     assert f"id q {second}" in message
     assert "id r" not in message
-    assert "_space_group_magn.transform_BNS_Pp_abc" in message     # the fix
+    assert "keep that row and delete the rest" in message
 
 
 @pytest.mark.parametrize("source", [".", "?", "'data_block_205763'"])
@@ -115,6 +115,45 @@ def test_a_bns_row_that_gives_only_the_matrix_is_refused(tmp_path):
     assert "id 1 (source BNS, no Pp_abc)" in message
 
 
+@pytest.mark.parametrize("matrix", ["'[[1 0 0 0][0 1 0 0][0 0 1 0][0 0 0 1]]'",
+                                    "'[[0 1 0 0][-1 0 0 0][0 0 1 0][0 0 0 1]]'"],
+                         ids=["another", "the same"])
+def test_a_bns_row_with_the_matrix_beside_pp_abc_is_refused(tmp_path, matrix):
+    """The matrix is not read, so it cannot be held against the row's own
+    ``Pp_abc``.  Stated ``?`` it says nothing."""
+    columns = ("id", "Pp", "Pp_abc", "source")
+    message = _refusal(_cr2wo6(tmp_path, _transforms_loop(
+        [("1", matrix, _BNS_PP, "BNS")], columns), "matrix_beside"))
+    assert "id 1 (source BNS, Pp beside Pp_abc)" in message
+    assert _setting(_cr2wo6(tmp_path, _transforms_loop(
+        [("1", "?", _BNS_PP, "BNS")], columns), "null")) == "b,-a,c;0,0,0"
+
+
+_ITEM = "_space_group_magn.transform_BNS_Pp_abc"
+
+
+@pytest.mark.parametrize("item", [
+    f"loop_\n_space_group_magn.id\n{_ITEM}\n1 'a,b,c;0,0,0'\n2 'a,b,c;0,0,0'",
+    f"{_ITEM} ?\n{_ITEM.replace('.', '_')} 'a,b,c;0,0,0'",
+], ids=["looped", "flat beside a dotted null"])
+def test_every_value_of_the_item_is_held_against_the_row(tmp_path, item):
+    """An item stated in two rows, or in one spelling and null in the other, is
+    stated: the row may not win over it."""
+    loop = _transforms_loop([("1", _BNS_PP, "BNS")])
+    message = _refusal(_cr2wo6(tmp_path, f"{item}\n{loop}", "item"))
+    assert f"{_ITEM} 'a,b,c;0,0,0', and" in message
+    assert _setting(_cr2wo6(tmp_path, item, "item_alone")) == "a,b,c;0,0,0"
+
+
+@pytest.mark.parametrize("loop", ["", _transforms_loop([("1", _BNS_PP, "BNS")])],
+                         ids=["alone", "beside a row"])
+def test_the_item_with_two_values_is_refused(tmp_path, loop):
+    item = (f"loop_\n_space_group_magn.id\n{_ITEM}\n1 {_BNS_PP}\n"
+            "2 'a,b,c;0,0,1/2'")
+    message = _refusal(_cr2wo6(tmp_path, f"{item}\n{loop}", "two_values"))
+    assert "different values: 'b,-a,c;0,0,0' and 'a,b,c;0,0,1/2'" in message
+
+
 @pytest.mark.parametrize("item", ["", _TRANSFORM_LINE],
                          ids=["alone", "beside the item"])
 def test_a_bns_row_that_is_no_transform_is_refused(tmp_path, item):
@@ -125,6 +164,8 @@ def test_a_bns_row_that_is_no_transform_is_refused(tmp_path, item):
     assert "_space_group_magn_transforms.Pp_abc (id 1, source BNS)" in message
     assert "'b,-a,,c;0,0,0'" in message
     assert "does not read as a (P,p) transform" in message
+    # '?' there would leave a BNS row with no Pp_abc, which is refused too
+    assert "or delete the row where the transform is not known" in message
 
 
 @pytest.mark.parametrize("value", ["'a,b,c;0,0,0'", "'b,-a,c;0,0,1/2'"],
