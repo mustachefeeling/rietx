@@ -201,23 +201,25 @@ class PriorReport:
 
 
 def _centring_choices(spec: SearchSpec, systems: Sequence[str],
-                      sg_centrings: dict[str, str]) -> dict[str, list[str]]:
-    """Each letter to try for a prior cell, with its ``systems`` that take it.
+                      sg_centrings: dict[str, str]
+                      ) -> tuple[dict[str, list[str]], bool]:
+    """Each letter to try for a prior cell of shape ``systems``, with the
+    searched systems that take it, and whether a space group named the letter.
 
     The space-group prior's letter, when one names a system of the cell's
     shape, else every letter naming a lattice the caller's search looks for
     (``SearchSpec.prior_centrings``).  A named letter holds for the whole
     shape: a hexagonal P group beside a cell leaves no trigonal R to try.
     """
-    allowed = {s: spec.prior_centrings(s) for s in systems}
-    named = {sg_centrings[s] for s in systems
-             if sg_centrings.get(s) in allowed[s]}
+    allowed = {s: spec.prior_centrings(s) for s in systems if s in spec.systems}
+    given = {sg_centrings[s] for s in systems if s in sg_centrings}
+    named = given & {letter for letters in allowed.values() for letter in letters}
     out: dict[str, list[str]] = {}
-    for system in systems:
-        for letter in allowed[system]:
+    for system, letters in allowed.items():
+        for letter in letters:
             if not named or letter in named:
                 out.setdefault(letter, []).append(system)
-    return out
+    return out, bool(named)
 
 
 def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
@@ -297,8 +299,8 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
 
         # a letter two systems share names one lattice on the stated metric, so
         # the first system that passes stands for it
-        for centring, letter_systems in _centring_choices(
-                spec, searchable, sg_centrings).items():
+        choices, named = _centring_choices(spec, systems, sg_centrings)
+        for centring, letter_systems in choices.items():
             for system in letter_systems:
                 cand = _check_one(cell, system, centring, spec, peaks, q_all,
                                   sigma, tt_all, search, n_max,
@@ -308,7 +310,9 @@ def build_prior_candidates(peaks: PeakList, spec: SearchSpec, quality
                     break
         if not report.candidates:
             report.reason = (
-                "does not index the search lines at the stated metric, so the "
+                f"does not index the search lines as {', '.join(choices)}"
+                + (", the letter its space group names," if named else "")
+                + " at the stated metric, so the "
                 "check refuted it (the check follows a stated cell only "
                 f"{PRIOR_DRIFT_MAX:.0%} in volume, and the engines find a "
                 "cell that drifts further)")
@@ -376,13 +380,13 @@ def prior_used_diagnostic(reports: list[PriorReport], jumped: list[str],
         for cand in report.candidates:
             found_by = rows.get(id(cand))
             finders = [f for f in found_by or () if f != PRIOR_FINDER]
-            fate = ("indexes the search lines, and the reported list ended "
-                    "before it" if found_by is None
+            fate = ("indexes the search lines, and max_candidates cut its row "
+                    "from the list" if found_by is None
                     else f"confirmed by {', '.join(finders)}" if finders
                     else "entered unconfirmed (prior-only, after the "
                          "ranked candidates)")
             fates.setdefault(fate, []).append(cand.centring)
-        lines += [f"{report.label} as {', '.join(letters)}: {fate}"
+        lines += [f"{report.label} as {', '.join(letters)} on those axes: {fate}"
                   for fate, letters in fates.items()]
         if not fates:
             lines.append(f"{report.label}: {report.reason}")

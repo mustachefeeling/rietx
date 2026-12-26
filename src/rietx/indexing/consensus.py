@@ -634,11 +634,13 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
     listed = {id(c) for c in ranked}
     if prior_only:
         # ranked among their own kind only, appended after every engine
-        # candidate: a prior may not displace what the engines found
+        # candidate: a prior may not displace what the engines found.  Not
+        # capped: each is a cell the caller stated, under a letter the lines
+        # allow, and the cap's cut would fall on the cell of largest volume.
+        # A prior an engine found too is that engine's row, under its cap
         tail = rank_candidates(prior_only, peaks, k_sigma=spec.k_sigma,
                                n_unindexed=trim,
-                               max_candidates=spec.max_candidates
-                               or DEFAULT_MAX_CANDIDATES,
+                               max_candidates=len(prior_only),
                                shortlist=None, q_match=q_match)
         out.candidates += [
             to_cell_candidate(c, peaks, k_sigma=spec.k_sigma,

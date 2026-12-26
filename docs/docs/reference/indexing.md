@@ -118,7 +118,7 @@ Measured on the round-robin corundum scan with every default (2026-10-22, Linux,
 ### The search specification
 
 `SearchSpecSpec` is the whole control surface.
-It is flat and complete, because the engines' agreement only means something when they were given identical bounds.
+It is flat and complete, because the engines' agreement only means something when given identical bounds.
 The same model is the GUI's search form and the project document's `ProjectDoc.indexing.search` ([The indexing controls](project.md#the-indexing-controls)), and [Indexing search settings](settings.md#indexing-search-settings) gives each field's help entry.
 
 | Field | Default | Does |
@@ -206,9 +206,9 @@ The cell is then checked against the peak list the engines' own way, and if it i
 No system is dropped and no range changes, so a wrong prior costs time rather than truth.
 A prior cell has no centring letter, so it is tried under each letter the search looks for, and A, B and monoclinic I where it looks for C.
 Each letter that passes joins the answer, unless a space group names one.
-A prior cell outside the declared axis range is reported as unusable, and the check refutes a cell it must move over 10 % in volume to fit.
+A prior cell outside the declared axis range is reported as unusable, and the check refutes a cell it must move over 10 % in volume.
 [`INDEX_PRIOR_USED`](diagnostics-indexing.md#index_prior_used) records what was supplied and what it changed.
-Two settings of one lattice, such as an acute and an obtuse monoclinic angle, are one candidate.
+Two settings of one lattice, such as acute and obtuse monoclinic angles, are one candidate.
 
 ### A volume window from the formula
 
@@ -260,7 +260,7 @@ It has no `cell` and no `best`: the only route to one cell is `IndexingResult.be
 
 | Field | Holds |
 |---|---|
-| `IndexingResult.candidates` | the ranked `CellCandidate` list, at most `max_candidates` long |
+| `IndexingResult.candidates` | the ranked `CellCandidate` list, at most `max_candidates` long, then prior cells |
 | `IndexingResult.engines_run` | the engines that ran, the denominator of the agreement gate |
 | `IndexingResult.systems_searched` | the systems any engine entered |
 | `IndexingResult.search_complete` | per system, whether every engine that ran entered it and exhausted its domain |
@@ -285,7 +285,7 @@ No printout makes this pick for you: each candidate prints its grade and caveats
 `IndexingResult.diagnostics` says things about the run, such as a truncated budget or systems not covered, while a statement about one cell lives on that candidate, in `CellCandidate.diagnostics` and `CellCandidate.confidence_caveats`.
 
 Printing a result gives the run line, one block per candidate with its grade and the caveats holding it down, the verdict, and every diagnostic.
-`rietx index` prints exactly that ([`rietx index`](cli.md#rietx-index)).
+`rietx index` prints that ([`rietx index`](cli.md#rietx-index)).
 
 ### One candidate
 
@@ -320,13 +320,13 @@ Printing a result gives the run line, one block per candidate with its grade and
 
 A candidate is reported in its conventional setting.
 A monoclinic lattice has one to choose: b is the unique axis, a and c are the shortest translations normal to it that keep the centring, and β is obtuse.
-An engine may arrive at β = 81.78° where the conventional β is 98.22°, and `af`, `cell` and `cell_esd` are re-set through one exact map.
+An engine may reach β = 81.78° where the conventional β is 98.22°, and `af`, `cell` and `cell_esd` are re-set through one exact map.
 The engine's own cell stays in `engine_cell`, and `change_of_basis` is M with (reported axes) = M · (engine axes), the identity where nothing moved.
 `centring` and `lattice_group` go with `cell`, not with `engine_cell`.
 Two cells are one lattice when `rietx.indexing.same_lattice` says so on their `af`, never when the six numbers match.
 It reads only the metric, so C cells on different faces pass it.
 
-`CellCandidate.lattice_group` is the absence-free group, never a plausible space group.
+`CellCandidate.lattice_group` is the absence-free group, never a plausible space group, and the distinction is load-bearing.
 A group carrying reflection conditions would hide exactly the reflections whose absence is not yet established, and hiding them is how an oversized cell passes.
 
 ### The figure-of-merit panel
@@ -357,7 +357,7 @@ On a list of 20 or more usable lines the panel has seven members.
 
 Below 20 usable lines `m20` and `f_n` are left out of every candidate's panel alike, and `DataQualityReport.fom_undefined` names each with its reason.
 Coverage is scored in both directions, and that is what the reversed members are for.
-Share-of-observed alone puts a supercell above the truth, since a supercell indexes every observed line, while the reversed direction asks how much of what the cell predicts was actually seen.
+Share-of-observed alone puts a supercell above the truth, since a supercell indexes every observed line, while the reversed direction asks how much of what the cell predicts was seen.
 A candidate refitted with a shift column is scored on its own corrected positions, and every coverage member matches in the window the search matched with.
 
 `FigureOfMerit.blind_spot` is a field because every published figure of merit has a failure mode, and a value read without it is one step from a confident wrong answer.
@@ -476,7 +476,7 @@ The middle one is the classic doubled-cell false positive, which is why validati
 
 The fit holds the cell.
 The candidate is the hypothesis under test, and letting it walk would validate a different cell from the one reported.
-It frees the background, then exactly one peak-position parameter chosen from the candidate's own shift template (the zero shift by default, and always on a geometry other than Bragg-Brentano), then `W`, then `U`, `V`, `X` and `Y` together.
+It frees the background, then one peak-position parameter chosen from the candidate's own shift template (the zero shift by default, and always on a geometry other than Bragg-Brentano), then `W`, then `U`, `V`, `X` and `Y` together.
 When the declared instrument's widths disagree with the picked lines', `W` starts from the lines' median FWHM.
 `freeze_profile=True` drops the two width stages and keeps the profile at the peak list's measured width, shared by every candidate, so a wrong cell cannot broaden a neighbour to cover a line it does not explain.
 The fit is single-phase, since a candidate is one lattice.
@@ -484,7 +484,7 @@ The fit is Pawley unless `mode="lebail"` asks for Le Bail.
 One Le Bail pass re-extracts the intensities only between solves, and on the true cells of nine real patterns it left a width on its lower bound for corundum and zircon and up to four times as many observed lines unmatched.
 A Pawley fit refines the intensities in the same solve.
 
-The test runs on the checked candidates only: the top `check_top`, plus every candidate every engine found, since those are the only ones the gate could promote.
+The test runs on the checked candidates only: the top `check_top`, plus every candidate every engine found, the only ones the gate could promote.
 A candidate outside that set, or one whose fit the clock stopped, keeps `pawley = None`.
 
 The absent count is not this fit's.

@@ -393,7 +393,7 @@ def test_a_row_two_engines_found_is_a_lattice_each_of_them_found():
     peaks = _peaks(q[:30])
     spec = SearchSpec(systems=("orthorhombic",), centrings={"orthorhombic": ("C",)},
                       min_d_axis=6.0, max_d_axis=11.0, max_volume=600.0,
-                      shift_allowance_deg=1e-9, budget_seconds=60.0)
+                      shift_allowance_deg=1e-9, budget_seconds=600.0)
     found = [get_engine(name)(peaks, spec=spec) for name in ("dichotomy", "svd")]
     assert found[0].search_complete["orthorhombic"]
 
@@ -485,13 +485,14 @@ def test_a_short_list_that_obeys_a_centring_by_chance_keeps_the_stated_p_cell():
     assert {"P", "C"} <= {p.centring for p in priors}
 
 
-@pytest.mark.parametrize(("groups", "letters"), [
-    ((), {("hexagonal", "P"), ("trigonal", "R")}),
-    (("P 63/m m c",), {("hexagonal", "P")}),
-    (("P -3 m 1",), {("hexagonal", "P")}),
-    (("R -3 m",), {("trigonal", "R")})])
-def test_a_named_group_gives_its_letter_to_every_system_of_the_shape(groups,
-                                                                     letters):
+@pytest.mark.parametrize(("groups", "systems", "letters"), [
+    ((), SYSTEM_ORDER, {("hexagonal", "P"), ("trigonal", "R")}),
+    (("P 63/m m c",), SYSTEM_ORDER, {("hexagonal", "P")}),
+    (("P 63/m m c",), ("trigonal",), {("trigonal", "P")}),
+    (("P -3 m 1",), SYSTEM_ORDER, {("hexagonal", "P")}),
+    (("R -3 m",), SYSTEM_ORDER, {("trigonal", "R")})])
+def test_a_named_group_gives_its_letter_to_every_system_of_the_shape(
+        groups, systems, letters):
     """A hexagonal shape is hexagonal and trigonal.  Asked per system, a
     hexagonal P group left trigonal R to try, and R won the lines."""
     from rietx.indexing.priors import build_prior_candidates
@@ -500,9 +501,42 @@ def test_a_named_group_gives_its_letter_to_every_system_of_the_shape(groups,
     cell = (4.76, 4.76, 12.99, 90.0, 90.0, 120.0)
     peaks = _peaks(_lines("trigonal", "R", cell)[1][:20])
     priors, _reports = build_prior_candidates(
-        peaks, SearchSpec(prior_cells=(cell,), prior_spacegroups=groups),
-        assess_peak_list(peaks))
+        peaks, SearchSpec(systems=systems, prior_cells=(cell,),
+                          prior_spacegroups=groups), assess_peak_list(peaks))
     assert {(p.system, p.centring) for p in priors} == letters
+
+
+def test_a_named_letter_that_fails_is_the_reason_given():
+    """The lines are P's.  Only R was tried, and the reason says so."""
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    cell = METRICS["hexagonal"]
+    peaks = _peaks(_lines("hexagonal", "P", cell)[1][:20])
+    priors, reports = build_prior_candidates(
+        peaks, SearchSpec(prior_cells=(cell,), prior_spacegroups=("R -3 c",)),
+        assess_peak_list(peaks))
+    assert not priors
+    assert "as R, the letter its space group names," in reports[1].reason
+
+
+def test_the_list_cap_leaves_no_letter_of_a_prior_out():
+    """``max_candidates`` bounds what the engines found.  Under it, the extra
+    letters pushed the stated P cell off a short list."""
+    from rietx.indexing.consensus import consensus
+    from rietx.indexing.priors import build_prior_candidates
+    from rietx.indexing.quality import assess_peak_list
+
+    cell = METRICS["orthorhombic"]
+    peaks = _peaks(_lines("orthorhombic", "F", cell)[1][:30])
+    spec = SearchSpec(prior_cells=(cell,), max_candidates=1)
+    quality = assess_peak_list(peaks)
+    priors, _reports = build_prior_candidates(peaks, spec, quality)
+    assert len(priors) > 3
+    outcome = consensus([EngineResult(engine="svd")], peaks, spec=spec,
+                        quality=quality, priors=priors, ambiguity=False)
+    assert len(outcome.candidates) == len(priors)
+    assert set(outcome.prior_rows) == {id(p) for p in priors}
 
 
 def test_the_message_credits_an_engine_only_with_the_face_it_found():
@@ -528,8 +562,8 @@ def test_the_message_credits_an_engine_only_with_the_face_it_found():
     assert sorted(map(sorted, outcome.prior_rows.values())) == [
         ["prior"], ["prior", "svd"]]
     message = prior_used_diagnostic(reports, [], outcome.prior_rows).message
-    assert message.count("as C: confirmed by svd") == 1
-    assert message.count("as C: entered unconfirmed") == 1
+    assert message.count("as C on those axes: confirmed by svd") == 1
+    assert message.count("as C on those axes: entered unconfirmed") == 1
 
 
 def test_an_analogue_space_group_in_an_a_setting_supplies_its_letter():

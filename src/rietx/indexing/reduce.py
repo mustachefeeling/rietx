@@ -800,7 +800,9 @@ def same_centred_lattice(af_a: np.ndarray, centring_a: str,
 
     :func:`same_lattice` on the two metrics cannot say, even under one letter:
     a metric does not show which face is centred, and C (5.1, 7.9, 11.3) is
-    not C (7.9, 11.3, 5.1).  Asked of the primitive cells, the same test can.
+    not C (7.9, 11.3, 5.1).  Asked of the primitive cells, the same test can
+    (centred to primitive: Wondratschek, Aroyo, Souvignier & Chapuis, 2016,
+    *International Tables for Crystallography* Vol. A, 6th ed., ch. 1.5).
     """
     t_a, t_b = (_af_map_of_inverse(_PRIMITIVE[c]) for c in (centring_a, centring_b))
     same, _chi2 = same_lattice(t_a @ np.asarray(af_a), t_b @ np.asarray(af_b),
