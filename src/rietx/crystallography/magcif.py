@@ -145,7 +145,7 @@ IGNORED_TAGS: tuple[tuple[str, str], ...] = (
      "the nuclear group is derived from the file's own operators in the "
      "file's own setting, so this statement could change nothing that is built"),
     # a row's own key and free text; the keys that link a row to one group or
-    # one structure of a block are not here (OPEN_ITEMS in the census test)
+    # one structure of a block are not here (LINK_KEYS below)
     ("_parent_propagation_vector.id",
      "the key of a row of the parent propagation-vector loop; every k the "
      "loop states is read in its own order, so the key carries no model state"),
@@ -166,6 +166,32 @@ IGNORED_TAGS: tuple[tuple[str, str], ...] = (
      "the source of the file's own magnetic form-factor coefficients, which "
      "are not used: rietx computes every magnetic form factor from its own "
      "table for the site's ion"),
+)
+
+#: The keys that say which magnetic group, and which structure, of a data block
+#: a row belongs to, as ``(tag, what it names)``.  ``cif_mag.dic`` lets one
+#: block hold several of each (``_space_group_magn`` and ``_structure`` are loop
+#: categories, and these items link to their keys), where a phase holds one
+#: group and one structure.  A key with one value throughout the block says
+#: nothing the reader needs and is read past; keys that name two are refused
+#: (:func:`refuse_several_structures`), since every row is taken whichever its
+#: key names.  ``_structure.id`` and ``_atom_site.structure_id`` are only linked
+#: to in ``cif_mag.dic`` 0.9.9, which defines neither.  The keys of the refused
+#: families (:data:`REFUSED_TAGS`) are not here: a file stating one is refused
+#: for the family.
+LINK_KEYS: tuple[tuple[str, str], ...] = (
+    ("_space_group_magn.id", "magnetic group"),
+    ("_space_group_symop_magn_operation.space_group_magn_id",
+     "magnetic group"),
+    ("_space_group_symop_magn_centering.space_group_magn_id",
+     "magnetic group"),
+    ("_space_group_symop_magn_OG_centering.space_group_magn_id",
+     "magnetic group"),
+    ("_space_group_magn_transforms.space_group_magn_id", "magnetic group"),
+    ("_structure.space_group_magn_id", "magnetic group"),
+    ("_structure.id", "structure"),
+    ("_atom_site.structure_id", "structure"),
+    ("_atom_site_moment.structure_id", "structure"),
 )
 
 #: The magnetic items the writer emits.  A subset of :data:`READ_TAGS` — the
@@ -874,6 +900,37 @@ def _stated_tags(block, wanted) -> list[str]:
     return found
 
 
+def _stated_values(block, wanted) -> list[tuple[str, str]]:
+    """``(tag, value)`` for every value ``block`` states under a tag for which
+    ``wanted(tag)`` holds, the tag as written and the value unquoted, in file
+    order: :func:`_stated_tags` with the values.  A value ``?`` or ``.`` states
+    nothing and is left out, whichever row of a loop it stands in."""
+    import gemmi
+
+    found: list[tuple[str, str]] = []
+
+    def take(tag: str, raw: str) -> None:
+        if not _states_nothing(raw):
+            found.append((tag, gemmi.cif.as_string(raw).strip()))
+
+    def walk(items) -> None:
+        for item in items:
+            if item.frame is not None:
+                walk(item.frame)
+            elif item.pair is not None:
+                if wanted(item.pair[0]):
+                    take(*item.pair)
+            elif item.loop is not None:
+                loop = item.loop
+                for k, tag in enumerate(loop.tags):
+                    if wanted(tag):
+                        for r in range(loop.length()):
+                            take(tag, loop[r, k])
+
+    walk(block)
+    return found
+
+
 def _on_a_decodable_block(read, block, path: str):
     """``read(block)``; where gemmi meets bytes that are not UTF-8 (a magCIF
     saved in Latin-1, an accented author name) as it decodes a value, ``read``
@@ -894,6 +951,50 @@ def _on_a_decodable_block(read, block, path: str):
 
         decoded = Path(path).read_bytes().decode("utf-8", errors="replace")
         return read(gemmi.cif.read_string(decoded).find_block(block.name))
+
+
+def refuse_several_structures(block, path: str) -> None:
+    """Raise where the block's :data:`LINK_KEYS` name more than one magnetic
+    group, or more than one structure, listing each with the keys naming it.
+
+    ``cif_mag.dic`` lets one block hold several groups (every operator row
+    saying which by ``space_group_magn_id``) and several structures (every
+    moment row by ``structure_id``).  The reader builds one phase, and takes
+    every row whichever its key names: two groups' operators joined into one
+    list, two structures' moments on one set of sites.  Which was meant is not
+    in the file, so the block is refused and never read as the first.
+
+    Values are compared as written, case included: the dictionary types these
+    keys ``Word``, which ``ddl.dic`` 4.2.0 defines as case-sensitive.  A row
+    whose key is ``?`` or ``.`` names nothing.  A block whose keys name one
+    group and one structure reads as the same block without them.
+    """
+    kinds = {spelling.lower(): what for tag, what in LINK_KEYS
+             for spelling in (tag, _flat(tag))}
+    named: dict[str, dict[str, list[str]]] = {}
+    for tag, value in _on_a_decodable_block(
+            lambda b: _stated_values(b, lambda t: t.lower() in kinds),
+            block, path):
+        tags = named.setdefault(kinds[tag.lower()], {}).setdefault(value, [])
+        if tag not in tags:
+            tags.append(tag)
+    several = {what: values for what, values in named.items()
+               if len(values) > 1}
+    if not several:
+        return
+    stated = "; ".join(
+        f"{len(values)} {what}s, " + " and ".join(
+            f"{value!r} ({', '.join(tags)})"
+            for value, tags in values.items())
+        for what, values in several.items())
+    kind = " and ".join(f"one {what}" for what in several)
+    raise MagCifError(
+        f"{path} names {stated}, in one data block. rietx reads {kind} from a "
+        f"file, and taking every row whichever its key names would mix them "
+        f"into one that the file does not state. The file does not say which "
+        f"is meant, so it is not read. Write each to a file of its own, with "
+        f"the cell and atom sites it uses; if these are names for the same "
+        f"{' and the same '.join(several)}, give every key the same value.")
 
 
 def refuse_modulation(block, text: str, path: str) -> None:

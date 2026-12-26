@@ -607,6 +607,12 @@ transcriptions were deliberately not copied. TOPAS is a black box.
 
 ## Handover log
 
+- **2026-12-26** — A magnetic CIF whose one data block holds two magnetic groups, or two structures, is refused, and the message lists each name with the items that state it. It was read as one phase carrying every operator and every moment, without a word. The magnetic dictionary allows such a block: a row says which group or structure it belongs to by a key.
+  - *Done.* `magcif.LINK_KEYS` lists the nine keys and `refuse_several_structures` compares their values. A key with one value throughout changes nothing. The two keys the dictionary types as `Word` are compared with case. Five items leave the census's open table.
+  - *Decided by Mike:* refuse, over reading the first or asking for a choice, because the file does not say which is meant.
+  - *Left:* a `_space_group_magn` loop of two rows with no `id` column states two groups without a key. Neither row is read, as before.
+  - Next: unchanged by this entry, V-a first.
+
 - **2026-12-23** — A CIF saved in Latin-1 now reads as the same file in UTF-8 does (issue #2508, PR #2544). A file with an accented author name in one block and the structure in another raised a bare `UnicodeDecodeError` that named no file. The block chooser of PR #1257, recorded here, asks gemmi for every value of every block, and gemmi decodes a value as UTF-8 only when asked.
   - *Done.* `cif._file_text` decodes a file that is not UTF-8 as Latin-1, and `structure_from_cif` parses that text. So every later read is covered, among them the space-group symbol of a one-block file and the item walk open PR #2334 adds to `magcif.py`. A gzipped file is decompressed first, since gemmi opens one by itself. `read_pattern`'s pdCIF reader asks only for numbers and the block name, and read or refused alike in both encodings.
   - *Settled by Claude* under the one-block behaviour already on `main`: Latin-1 with no diagnostic, over `errors="replace"`, which merged two labels differing in one accent. A blind check picked the same.

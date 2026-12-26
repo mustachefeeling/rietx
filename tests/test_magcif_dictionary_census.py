@@ -19,6 +19,10 @@ A stance is exactly one of:
   ``_space_group_magn_transforms`` loop whose every row's ``.source`` names
   ``OG`` or ``data_block_CURRENT`` is read past too, and those rows' stance is
   :data:`OPEN_TRANSFORM_SOURCES` below);
+* a key checked to name one group or one structure: in ``LINK_KEYS``, read past
+  where it has one value throughout the block and refused where it has two
+  (a ``_space_group_magn_transforms`` row's key is checked too, and counts
+  under its loop's ``REFUSED_SPELLINGS`` stance);
 * open: in :data:`OPEN_ITEMS` below, which names what the reader does with the
   item today and who owns the call.  An open item has no stance in ``src/`` yet;
   listing it here is what keeps it from being forgotten.
@@ -51,22 +55,12 @@ _K_NONZERO = ("other owner: the reader for a magnetic supercell stated in its "
 #: in :mod:`rietx.crystallography.magcif`; the census fails while an item sits
 #: in both.
 OPEN_ITEMS: dict[str, str] = {
-    # which group, and which structure, of a block a row belongs to
-    **{tag: ("awaiting a design call: read past without a word; a block that "
-             "states two groups or two structures reads as one, every row "
-             "taken whichever its key names")
-       for tag in ("_space_group_magn.id",
-                   "_space_group_symop_magn_operation.space_group_magn_id",
-                   "_space_group_symop_magn_centering.space_group_magn_id",
-                   "_structure.space_group_magn_id",
-                   "_atom_site_moment.structure_id")},
     # the OG setting and the vector forms of the moment
     "_space_group_magn.OG_wavevector_kxkykz": _K_NONZERO,
     "_space_group_magn.transform_OG_Pp": _K_NONZERO,
     "_space_group_magn.transform_OG_Pp_abc": _K_NONZERO,
     "_space_group_symop_magn_OG_centering.description": _K_NONZERO,
     "_space_group_symop_magn_OG_centering.id": _K_NONZERO,
-    "_space_group_symop_magn_OG_centering.space_group_magn_id": _K_NONZERO,
     "_space_group_symop_magn_OG_centering.xyz": _K_NONZERO,
     "_atom_site_moment.Cartn": _K_NONZERO,
     "_atom_site_moment.Cartn_su": _K_NONZERO,
@@ -105,7 +99,7 @@ def _dictionary_items(path: Path = _DICTIONARY) -> list[str]:
 
 
 def _stances(item: str, *, read=None, written=None, ignored=None,
-             refused=None, draft=None, spellings=None,
+             refused=None, draft=None, spellings=None, links=None,
              open_items=None) -> list[str]:
     """Every stance ``item`` has; the census asks for exactly one.
 
@@ -118,6 +112,7 @@ def _stances(item: str, *, read=None, written=None, ignored=None,
     refused = magcif.REFUSED_TAGS if refused is None else refused
     draft = magcif.DRAFT_TAGS if draft is None else draft
     spellings = magcif.REFUSED_SPELLINGS if spellings is None else spellings
+    links = magcif.LINK_KEYS if links is None else links
     open_items = OPEN_ITEMS if open_items is None else open_items
     low = item.lower()
     found = []
@@ -133,6 +128,8 @@ def _stances(item: str, *, read=None, written=None, ignored=None,
     # transform_BNS_Pp_abc
     if low in {t.lower() for t, _what in spellings}:
         found.append("spelling")
+    elif low in {t.lower() for t, _what in links}:
+        found.append("link")
     if low in {t.lower() for t in open_items}:
         found.append("open")
     return found
@@ -212,6 +209,25 @@ def test_removing_a_refusal_prefix_fails_the_census():
     assert _stances(item, refused=refused) == []
 
 
+def test_the_link_keys_are_every_key_of_a_group_or_a_structure():
+    """Whatever ``cif_mag.dic`` links to ``_space_group_magn.id`` or to a
+    structure's key is checked to name one, unless its whole family is
+    refused; and the census loses an item dropped from the list."""
+    checked = {tag.lower(): what for tag, what in magcif.LINK_KEYS}
+    linked = {"_space_group_magn.id": "magnetic group",
+              "_structure.id": "structure", "_atom_site.structure_id": "structure"}
+    wanted = dict(linked)
+    for frame in read_frames(_DICTIONARY).values():
+        target = (frame.get("_name.linked_item_id") or [None])[0]
+        item = (frame.get("_definition.id") or [None])[0]
+        if target and target.lower() in linked and "refused" not in _stances(item):
+            wanted[item.lower()] = linked[target.lower()]
+    assert checked == wanted
+    item = "_atom_site_moment.structure_id"
+    assert _stances(item) == ["link"]
+    assert _stances(item, links=[k for k in magcif.LINK_KEYS if k[0] != item]) == []
+
+
 def test_an_ignored_item_is_neither_taken_nor_written_and_says_why():
     """An ignored item is not also claimed as read, and is never one the
     writer emits (a field written and not read back is lost on the next round
@@ -271,7 +287,8 @@ def test_removing_a_superspace_prefix_or_a_spelling_fails_the_census():
     for tag, _what in magcif.REFUSED_SPELLINGS:
         assert _stances(tag) == ["spelling"], tag
         spellings = [(t, w) for t, w in magcif.REFUSED_SPELLINGS if t != tag]
-        assert _stances(tag, spellings=spellings) == [], tag
+        links = [(t, w) for t, w in magcif.LINK_KEYS if t != tag]
+        assert _stances(tag, spellings=spellings, links=links) == [], tag
     # the read spelling keeps exactly its own stance: a prefix match on
     # transform_BNS_Pp would have given it two
     assert _stances("_space_group_magn.transform_BNS_Pp_abc") == ["taken"]

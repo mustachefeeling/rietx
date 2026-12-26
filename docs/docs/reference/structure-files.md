@@ -250,6 +250,12 @@ A file that names a magnetic superspace group (`_space_group_magn.ssg_name`, `.s
 Its operator loops describe a commensurate structure, and reading it as one would drop without a word the statement that it is a section of a modulated one.
 These items are matched in any case.
 
+A block whose keys name more than one magnetic group or more than one structure is refused, listing each name with the items that state it.
+The magnetic dictionary lets one block hold several: each operator and centring row says which group it belongs to by `space_group_magn_id`, and each moment row which structure by `structure_id`.
+A phase holds one of each, and taking every row would mix them.
+Write each to a file of its own.
+A key with one value throughout the block changes nothing.
+
 A structure stated in a cell that is not its parent's, or a k ≠ 0 stated in the parent cell, is refused by name.
 The model builds a magnetic phase in the parent cell, one moment per nuclear site, and the refusal says which of these cases the file is:
 
