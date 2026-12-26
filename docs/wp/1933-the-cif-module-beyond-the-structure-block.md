@@ -317,6 +317,25 @@ the NAC + CaF₂ file reads back with its su.
 
 ## Handover log
 
+### 2026-12-26 — macromolecular tag names are read, and a Hall symbol is held to the Hermann-Mauguin symbol
+
+`Structure.from_cif` now reads a file that spells its symmetry, site labels or anisotropic tensor in the dotted
+names of a macromolecular CIF. A file whose Hall symbol and Hermann-Mauguin symbol name different groups or
+settings is refused with both quoted. So is a file whose sites have no fractional coordinate.
+
+- *Done.* `cif._MMCIF_NAMES` lists twelve names, each held by a test to the vendored core dictionary, which gives
+  it as an alias of the item it is read as. The check of two names for one item, the join of a split site
+  loop and the repair of an operator list all read them. `cif._refuse_hall_against_symbol` compares the setting a Hall symbol
+  generates with the settings the other symbol can mean, as two Hermann-Mauguin symbols are compared.
+- *Settled by Claude.* Operators the reader can use settle a contradicting Hall symbol without a message. That follows
+  the maintainer's ruling of 2026-12-24 for two Hermann-Mauguin symbols (#2548). A Hall symbol gemmi cannot parse
+  is passed over, as before. A Hall symbol of a setting in no table contradicts only another group type or centring.
+- *Why sites without coordinates are in the same change.* gemmi places such a site at 0, 0, 0. A file with
+  `_atom_site_label` and Cartesian coordinates already read that way. Reading `_atom_site.id` would have
+  brought every macromolecular file with Cartesian coordinates to the same fault. One missing column still reads as 0, the dictionary's default.
+- *Left.* A tensor inside the site loop (`_atom_site.aniso_U[1][1]`) and a B tensor are not read.
+  A space-group number alone still names no group, under any of its names.
+
 ### 2026-12-24 — two faults that PR #2614 brought to the CIF symbol refusal are fixed (PR #2636, ghostshift runner)
 
 **PR #2614 introduced both, and it was on `main` for a few hours.** No release holds them. An independent

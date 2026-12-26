@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import itertools
 import math
 import os
 import re
@@ -874,6 +875,24 @@ def _closed_operations(triplets) -> tuple[np.ndarray, np.ndarray] | None:
     return rot // den, tran / den
 
 
+def _type_number(triplets) -> int | None:
+    """The number of the space-group type operations generate, in any setting or
+    origin (spglib), or ``None`` where they close to no group it knows."""
+    arrays = _closed_operations(triplets)
+    if arrays is None:
+        return None
+    import spglib
+
+    # spglib says "no match" as None or as SpglibError depending on a
+    # process-wide flag (magnetic.operators.identification says why)
+    try:
+        found = spglib.get_spacegroup_type_from_symmetry(
+            np.ascontiguousarray(arrays[0], dtype="intc"), arrays[1])
+    except spglib.error.SpglibError:
+        found = None
+    return None if found is None else int(found.number)
+
+
 def _refuse_operators_against_symbol(path: str, block, hm: str, triplets, *,
                                      spelled: dict[str, str] | None = None) -> None:
     """Refuse a file whose operator loop is a different group from its H-M symbol.
@@ -903,28 +922,20 @@ def _refuse_operators_against_symbol(path: str, block, hm: str, triplets, *,
     arrays = _closed_operations(triplets)
     if symbol is None or arrays is None:
         return
-    import spglib
-
-    # spglib says "no match" as None or as SpglibError depending on a
-    # process-wide flag (magnetic.operators.identification says why)
-    try:
-        found = spglib.get_spacegroup_type_from_symmetry(
-            np.ascontiguousarray(arrays[0], dtype="intc"), arrays[1])
-    except spglib.error.SpglibError:
-        found = None
-    if found is None:
+    number = _type_number(triplets)
+    if number is None:
         return
     centring = len(symbol.operations().cen_ops)
     translations = int(np.all(arrays[0] == np.eye(3, dtype=np.int64), axis=(1, 2)).sum())
-    if int(found.number) == symbol.number and (
+    if number == symbol.number and (
             translations == centring or symbol.hm.startswith("R")):
         return
-    generated = gemmi.find_spacegroup_by_number(int(found.number))
+    generated = gemmi.find_spacegroup_by_number(number)
     tag = next((t for t in ("_space_group_symop_operation_xyz",
                             "_symmetry_equiv_pos_as_xyz")
                 if block.find_values(t)), "operator")
     tag = (spelled or {}).get(tag.lower(), tag)
-    lattice = ("" if int(found.number) != symbol.number else
+    lattice = ("" if number != symbol.number else
                f" with {translations} pure translation"
                f"{'s' if translations != 1 else ''} a cell against the symbol's "
                f"{centring}")
@@ -1209,7 +1220,7 @@ _AUDIT_PREFIXES = ("_audit_", "_audit.")
 
 #: The items whose presence makes a block one with atom sites, in both
 #: spellings: what gemmi's small-structure reader builds a site from.
-_SITE_TAGS = ("_atom_site_label", "_atom_site.label",
+_SITE_TAGS = ("_atom_site_label", "_atom_site.label", "_atom_site.id",
               "_atom_site_fract_x", "_atom_site.fract_x")
 
 
@@ -1258,9 +1269,32 @@ _DDLM_NAMES: dict[str, tuple[str, ...]] = {
 }
 
 
-#: The key of each category a CIF loops over, under its DDL1 and DDLm names.
-_DDLM_KEYS = (("_atom_site_label", "_atom_site.label"),
-              ("_atom_site_aniso_label", "_atom_site_aniso.label"))
+#: The macromolecular dictionary's names for items of :data:`_DDLM_NAMES`, each
+#: with the item it names.  They are dotted too, and the core dictionary lists
+#: each among its item's ``_alias.definition_id`` entries, so a file spelling
+#: them states the same item under a third name.
+_MMCIF_NAMES: dict[str, str] = {
+    "_symmetry.space_group_name_Hall": "_space_group.name_Hall",
+    "_symmetry.Int_Tables_number": "_space_group.IT_number",
+    "_symmetry_equiv.pos_as_xyz": "_space_group_symop.operation_xyz",
+    "_symmetry.space_group_name_H-M": "_space_group.name_H-M_full",
+    "_atom_site.id": "_atom_site.label",
+    "_atom_site_anisotrop.id": "_atom_site_aniso.label",
+    **{f"_atom_site_anisotrop.U[{i}][{j}]": f"_atom_site_aniso.U_{i}{j}"
+       for i, j in ("11", "22", "33", "12", "13", "23")},
+}
+
+
+def _dotted_spellings(ddlm: str) -> tuple[str, ...]:
+    """The dotted names a file can state one item of :data:`_DDLM_NAMES` under."""
+    return (ddlm, *(name for name, item in _MMCIF_NAMES.items() if item == ddlm))
+
+
+#: Each two names one loop key can stand under, the DDL1 name first.
+_DDLM_KEYS = tuple(
+    pair for key in ("_atom_site.label", "_atom_site_aniso.label")
+    for pair in itertools.combinations(
+        (_DDLM_NAMES[key][0], *_dotted_spellings(key)), 2))
 
 
 def _hall_operations(symbol: str) -> frozenset[str]:
@@ -1400,7 +1434,7 @@ def _settled_setting(block, *, hall_only: bool = False) -> gemmi.SpaceGroup | No
     :func:`_read_ddlm_names` is still renaming.
     """
     def stated(ddlm):
-        for tag in (ddlm, *_DDLM_NAMES[ddlm]):
+        for tag in (*_dotted_spellings(ddlm), *_DDLM_NAMES[ddlm]):
             column = [gemmi.cif.as_string(v) for v in block.find_values(tag)
                       if not _states_nothing(v)]
             if column:
@@ -1473,7 +1507,7 @@ def _mend_operators(block, first: str, second: str) -> str:
     declined that diagnostic on 2026-11-02 (issue #913).
     """
     ddlm = "_space_group_symop.operation_xyz"
-    tags = (ddlm, *_DDLM_NAMES[ddlm])
+    tags = (*_dotted_spellings(ddlm), *_DDLM_NAMES[ddlm])
 
     def blank(token):                  # quoted twice too, as _unusable_statements
         return _states_nothing(token) or _states_nothing(token.strip("'\" "))
@@ -1526,7 +1560,7 @@ def _mend_operators(block, first: str, second: str) -> str:
                     f"than another setting the file names")
     for tag in tags:
         block.find_values(tag).erase()
-    loop = block.init_loop("", [tags[1]])
+    loop = block.init_loop("", [_DDLM_NAMES[ddlm][0]])
     for triplet in closed:
         loop.add_row([gemmi.cif.quote(triplet)])
     return ""
@@ -1638,8 +1672,10 @@ def _compare_symbols(block, path: str, spelled: dict[str, str]) -> None:
 
 
 def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, str]:
-    """Read each item of :data:`_DDLM_NAMES` the block spells in DDLm under its
-    DDL1 name, renaming it in the parsed block before anything reads it.
+    """Read each item of :data:`_DDLM_NAMES` the block spells with a dot under its
+    DDL1 name, renaming it in the parsed block before anything reads it.  The
+    dotted name is DDLm's or the macromolecular dictionary's
+    (:data:`_MMCIF_NAMES`).
 
     A block that states an item under both spellings with different values is
     refused, naming both, since the file does not say which it means.  Two H-M
@@ -1650,7 +1686,7 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
     null (``?`` or ``.``) states nothing, so beside a value it is not a second
     one: the value is read, whichever name holds it.  Returns ``{DDL1 tag, lower
     case: the tag as the file spells it}`` for each item whose value was read
-    from its DDLm name, so a refusal further on names the tag the file holds.
+    from a dotted name, so a refusal further on names the tag the file holds.
 
     A ``magnetic`` file keeps its dotted symbols and operators as they are: its
     nuclear group comes from its magnetic operators, and an ordinary symbol
@@ -1660,8 +1696,14 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
     null = _states_nothing
     _join_split_loops(block)
     spelled: dict[str, str] = {}
-    for ddlm, aliases in _DDLM_NAMES.items():
-        dotted = block.find_values(ddlm)
+
+    def shown(tag):
+        return spelled.get(tag.lower(), tag)
+
+    for ddlm, name, aliases in [
+            (ddlm, name, aliases) for ddlm, aliases in _DDLM_NAMES.items()
+            for name in _dotted_spellings(ddlm)]:
+        dotted = block.find_values(name)
         if not dotted or (magnetic and ddlm.startswith("_space_group")):
             continue
         # gemmi takes the first DDL1 symmetry item present, null or not: a null
@@ -1695,7 +1737,7 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
                     if all(listed):
                         k = 0 if listed[0] - listed[1] else 1
                         what = (f"{min(listed[k] - listed[1 - k])!r} is only "
-                                f"under {(dotted, other)[k].tag}")
+                                f"under {(dotted.tag, shown(other.tag))[k]}")
             if what is None and len(ours) != len(theirs):
                 what = f"{len(ours)} values against {len(theirs)}"
             taken = 0
@@ -1708,7 +1750,7 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
                 if read is None and ddlm.startswith("_space_group.name_H-M"):
                     read, _ = _symbol_settled(block, held, value)
                     # looked up again: that may have moved the block's items
-                    dotted, other = (block.find_values(t) for t in (ddlm, alias))
+                    dotted, other = (block.find_values(t) for t in (name, alias))
                 if read is None:
                     what = f"{value} against {held}" + (
                         f" in row {k + 1}" if len(ours) > 1 else "")
@@ -1718,10 +1760,14 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
             if what is not None and ddlm.startswith("_atom_type"):
                 continue               # nothing here reads atom types
             if what is not None:
+                listed_as = [n for n in (dotted.tag, shown(other.tag))
+                             if n.lower() != ddlm.lower()]
                 raise ValueError(
-                    f"{path}: {dotted.tag} and {other.tag} are one item in the "
-                    f"core CIF dictionary ({ddlm}, which lists {alias} as its "
-                    f"alias), and this file gives them different values "
+                    f"{path}: {dotted.tag} and {shown(other.tag)} are one item "
+                    f"in the core CIF dictionary ({ddlm}, which lists "
+                    f"{' and '.join(listed_as)} as "
+                    f"{'its alias' if len(listed_as) == 1 else 'aliases'}), and "
+                    f"this file gives them different values "
                     f"({what}). The file does not say which is meant, so it is "
                     f"not read; delete the one that is wrong")
             if taken == len(theirs):
@@ -1892,6 +1938,65 @@ _LEGACY_HM_TAG = "_symmetry_space_group_name_H-M"
 #: The tags gemmi's small-structure read takes operators and a Hall symbol from.
 _OPERATOR_TAGS = ("_space_group_symop_operation_xyz", "_symmetry_equiv_pos_as_xyz")
 _HALL_TAGS = ("_space_group_name_Hall", "_symmetry_space_group_name_Hall")
+
+
+def _refuse_hall_against_symbol(path: str, block, spelled: dict[str, str]) -> None:
+    """Refuse a file whose Hall symbol and H-M symbol cannot name one setting,
+    where no operator list settles which is right.
+
+    gemmi takes a Hall symbol before the H-M symbol, so ``-P 4c`` beside
+    ``P 42/m n m`` built P 42/m with nothing said.  The two are compared as two
+    H-M symbols are (:func:`_compare_symbols`): by the tabulated settings the
+    H-M symbol can mean, so a bare ``F d -3 m`` agrees with the Hall symbol of
+    either origin and ``F d -3 m:1`` with one alone.  A Hall symbol of an
+    untabulated setting contradicts only another group type or centring.
+    Operators gemmi can use are read before both symbols, and
+    :func:`_refuse_operators_against_symbol` holds them to the H-M symbol.
+    A symbol of either kind that names nothing is passed over, as before.
+    """
+    small = gemmi.make_small_structure_from_block(block)
+    small.determine_and_set_spacegroup("S")
+    if small.spacegroup is not None:
+        return
+    halls, symbols = ([(tag, token) for tag in tags for token in block.find_values(tag)
+                       if not _states_nothing(token)]
+                      for tags in (_HALL_TAGS, _HM_TAGS))
+    hall = next((h for h in halls if _hall_operations(gemmi.cif.as_string(h[1]))), None)
+    stated = next((s for s in symbols if _hm_settings(s[1], every=True)), None)
+    if hall is None or stated is None:
+        return
+    settings = [gemmi.SpaceGroup(name)
+                for name in sorted(_hm_settings(stated[1], every=True))]
+    ops = gemmi.symops_from_hall(gemmi.cif.as_string(hall[1]))
+    named = gemmi.find_spacegroup_by_ops(ops)
+    if named is not None:
+        if named.xhm() in {sg.xhm() for sg in settings}:
+            return
+        generated = f"{named.xhm()} (No. {named.number})"
+    else:
+        number = _type_number([op.triplet() for op in ops])
+        centring = len(ops.cen_ops)
+        if number is None or any(sg.number == number
+                                 and len(sg.operations().cen_ops) == centring
+                                 for sg in settings):
+            return
+        generated = (f"a group of type {gemmi.find_spacegroup_by_number(number).hm} "
+                     f"(No. {number}) with {centring} centring translation"
+                     f"{'s' if centring != 1 else ''} a cell")
+    unusable = [said for said in _unusable_statements(block, spelled)
+                if said.startswith("lists")]
+    tags = [spelled.get(tag.lower(), tag) for tag, _ in (stated, hall)]
+    raise ValueError(
+        f"{path}: {tags[0]} {stated[1]} names "
+        f"{' or '.join(sg.xhm() for sg in settings)} (No. {settings[0].number}), and "
+        f"{tags[1]} {hall[1]} names {generated}: different space groups or "
+        f"settings, and " + (
+            f"the file does not settle which is right: it "
+            f"{' and '.join(unusable)}. So it is not read; correct that, or "
+            f"delete the symbol that is wrong" if unusable else
+            "nothing in the file settles which is right (its symmetry "
+            "operators would), so it is not read; delete the one that is "
+            "wrong, or correct it"))
 
 
 def _setting_fixed(block) -> bool:
@@ -2254,6 +2359,17 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
             f"no atom sites found in {path}. For a Le Bail or Pawley fit of its "
             "cell alone, rietx.schemas.structure.lebail_scaffold(space_group, "
             "(a, b, c, alpha, beta, gamma)) builds the Structure")
+    if not any(source.find_values(f"_atom_site_fract_{axis}") for axis in "xyz"):
+        # gemmi puts such a site at 0,0,0
+        cartesian = any(source.find_values(f"_atom_site{dot}Cartn_{axis}")
+                        for dot in "._" for axis in "xyz")
+        raise ValueError(
+            f"{path}: the atom sites state no fractional coordinate "
+            f"(_atom_site_fract_x, _y, _z)"
+            + (", only Cartesian ones, which this reader does not convert"
+               if cartesian else "")
+            + ", so where the atoms are is not known and the file is not read; "
+              "add the fractional coordinates")
     filled = _fill_cell(path, source, small, magnetic=_magnetic_content(text),
                         spelled=file_tags)
     if filled:
@@ -2299,6 +2415,8 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         _refuse_operators_against_symbol(path, source, small.spacegroup_hm,
                                          [str(op) for op in small.symops],
                                          spelled=file_tags)
+    if listed is None:
+        _refuse_hall_against_symbol(path, source, file_tags)
     sg = (OperatorGroup(label=small.spacegroup_hm.strip(), xyz=tuple(listed))
           if listed else small.spacegroup)
     # A bare two-origin symbol that neither the operators nor a Hall symbol
@@ -2325,7 +2443,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
                                             diagnostics=diagnostics)
                   if block is not None else None)
               or next((v for tag in ("_space_group.name_H-M_alt",
-                                     "_space_group.name_H-M_full")
+                                     *_dotted_spellings("_space_group.name_H-M_full"))
                        if (v := source.find_value(tag)) is not None
                        and not _states_nothing(v)), None))
         if hm is None and block is not None:

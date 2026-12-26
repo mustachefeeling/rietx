@@ -55,9 +55,14 @@ The file's symmetry operators or its Hall symbol then decide.
 A list of operators with a small fault, such as a missing `x,y,z`, still decides where it can belong to one of the two symbols only.
 Otherwise the read raises and names both tags, so delete the symbol that is wrong.
 A space-group number does not decide, because it names no setting.
+A Hall symbol that contradicts the Hermann-Mauguin symbol is refused in the same way, such as `-P 4c` beside `P 42/m n m`.
+The operators decide there too, where the file lists a set the reader can use.
+A tag can have its older name (`_atom_site_label`), the dotted name of the core CIF dictionary (`_atom_site.label`) or the dotted name of a macromolecular CIF (`_atom_site.id`, `_symmetry.space_group_name_H-M`, `_symmetry_equiv.pos_as_xyz`, `_atom_site_anisotrop.U[1][1]`).
+All three name one item, so a file that gives two of them different values is refused.
 A U is converted to B = 8π²U.
 A site with no isotropic column takes the equivalent isotropic U of its anisotropic tensor, else 0.5 Å².
 A missing occupancy is 1.
+A file whose sites have no fractional coordinate at all, such as one with Cartesian coordinates only, is refused.
 A stated B or occupancy of 0 is read as 0, and a null `.` or `?` is not a statement.
 
 `aniso=True` keeps the anisotropic tensor, and without it the tensor gives the isotropic value.

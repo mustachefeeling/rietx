@@ -959,3 +959,172 @@ def test_a_refusal_names_the_files_tag_beside_a_renamed_label(tmp_path):
         "_atom_site_", "_atom_site.")
     with pytest.raises(ValueError, match=r"_atom_site\.fract_y.* is '\?'"):
         _read(tmp_path, text)
+
+
+# --- the macromolecular dictionary's names ------------------------------------
+
+def test_every_macromolecular_name_is_an_alias_of_its_item(dictionaries):
+    """The core dictionary itself lists each as a name of the item it is read as."""
+    for name, ddlm in cifmod._MMCIF_NAMES.items():
+        found = dictionaries.lookup(name)
+        assert found is not None, name
+        assert found.definition_id.lower() == ddlm.lower(), name
+        assert ddlm in cifmod._DDLM_NAMES
+
+
+def _macromolecular(text: str) -> str:
+    """``text`` with each DDL1 name replaced by its mmCIF name, or else its DDLm one."""
+    mm = {ddlm: name for name, ddlm in cifmod._MMCIF_NAMES.items()}
+    for ddlm, aliases in cifmod._DDLM_NAMES.items():
+        for alias in aliases:
+            text = re.sub(rf"^{re.escape(alias)}(?=\s)", lambda _: mm.get(ddlm, ddlm),
+                          text, flags=re.M)
+    return text
+
+
+def test_a_rich_file_reads_the_same_in_the_macromolecular_names(tmp_path):
+    text = _macromolecular(_RICH_SYMMETRY)
+    assert all(f"\n{name}" in text for name in cifmod._MMCIF_NAMES)
+    for aniso in (True, False):
+        classic, said = _read(tmp_path, _RICH_SYMMETRY, aniso=aniso)
+        mm, said_too = _read(tmp_path, text, aniso=aniso)
+        assert mm.model_dump() == classic.model_dump()
+        assert [d.code for d in said_too] == [d.code for d in said]
+    assert "CIF_ANISO_COLLAPSED" in [d.code for d in said]
+
+
+@pytest.mark.parametrize("name, value", [
+    ("_symmetry.space_group_name_H-M", "P 42/m n m"),
+    ("_symmetry.space_group_name_Hall", "-P 4n 2n")])
+def test_a_macromolecular_symbol_alone_gives_the_group(tmp_path, name, value):
+    text = _diamond("").replace("_space_group_name_H-M_alt 'F d -3 m'",
+                                f"{name} '{value}'")
+    structure, diagnostics = _read(tmp_path, text)
+    assert _group(structure) == "P 42/m n m" and diagnostics == []
+
+
+def test_macromolecular_operators_are_held_to_the_symbol(tmp_path):
+    """Skipped before, so diamond over ``x,y,z`` alone read as if it had no loop."""
+    tag = "_symmetry_equiv.pos_as_xyz"
+    with pytest.raises(ValueError, match=rf"the {re.escape(tag)} loop's 1 operations"):
+        _read(tmp_path, _diamond(_loop(tag, ["x,y,z"])))
+    structure, _ = _read(tmp_path, _diamond(_loop(tag, _ORIGIN_1)))
+    assert _group(structure) == "F d -3 m:1"
+
+
+@pytest.mark.parametrize("one, two", [
+    ("_symmetry.space_group_name_Hall", "_symmetry_space_group_name_Hall"),
+    ("_symmetry.space_group_name_Hall", "_space_group.name_Hall")])
+def test_a_macromolecular_name_beside_another_name_is_one_item(tmp_path, one, two):
+    values = ("F 4d 2 3 -1d", "-F 4vw 2vw 3")
+    with pytest.raises(ValueError) as said:
+        _read(tmp_path, _diamond(f"{one} '{values[0]}'\n{two} '{values[1]}'\n"))
+    assert all(part in str(said.value) for part in (one, two, *values, "are one item"))
+    structure, _ = _read(tmp_path, _diamond(
+        f"{one} '{values[0]}'\n{two} '{values[0]}'\n"))
+    assert _group(structure) == "F d -3 m:1"
+
+
+def test_a_site_loop_split_under_a_macromolecular_key_is_joined(tmp_path):
+    text = _diamond("").replace("_atom_site_occupancy\n", "").replace(
+        " 1 0.003", " 0.003") + "loop_\n_atom_site.id\n_atom_site.occupancy\nC1 0.5\n"
+    structure, _ = _read(tmp_path, text)
+    assert structure.phases[0].atoms[0].occ.value == 0.5
+
+
+# --- sites with no fractional coordinate --------------------------------------
+
+@pytest.mark.parametrize("names, said", [
+    (("_atom_site_label", "_atom_site_Cartn_{}"), "only Cartesian ones"),
+    (("_atom_site.id", "_atom_site.Cartn_{}"), "only Cartesian ones"),
+    (("_atom_site_label", "_atom_site_note_{}"), "no fractional coordinate")])
+def test_sites_that_state_no_fractional_coordinate_are_refused(tmp_path, names, said):
+    """gemmi places each at 0,0,0, which put a whole Cartesian file on the origin."""
+    head = _diamond("").split("loop_")[0]
+    text = head + "loop_\n" + names[0] + "\n" + "".join(
+        names[1].format(n) + "\n" for n in "xyz") + "C1 1.0 2.0 3.0\nC2 2.0 1.0 0.5\n"
+    with pytest.raises(ValueError, match=said) as refused:
+        _read(tmp_path, text)
+    assert "add the fractional coordinates" in str(refused.value)
+
+
+def test_a_file_that_leaves_out_one_coordinate_still_reads(tmp_path):
+    """The core dictionary gives a missing coordinate the value 0."""
+    text = _diamond("", "C1 C 0.1 0.2 1 0.003\n").replace("_atom_site_fract_z\n", "")
+    structure, _ = _read(tmp_path, text)
+    assert structure.phases[0].atoms[0].z.value == 0.0
+
+
+# --- a Hall symbol against the Hermann-Mauguin symbol --------------------------
+
+_HALL1 = "_space_group_name_Hall"
+
+
+def _symbol_and_hall(symbol, hall, extra="", tags=(_ALT1, _HALL1)) -> str:
+    return _diamond(f"{tags[1]} '{hall}'\n{extra}").replace(
+        "_space_group_name_H-M_alt 'F d -3 m'", f"{tags[0]} '{symbol}'")
+
+
+@pytest.mark.parametrize("tags", [
+    (_ALT1, _HALL1), (_OLD, "_symmetry_space_group_name_Hall"),
+    (_ALT, "_space_group.name_Hall"), (_FULL, _HALL1),
+    ("_symmetry.space_group_name_H-M", "_symmetry.space_group_name_Hall")])
+@pytest.mark.parametrize("symbol, other", [
+    ("P 42/m n m", "P 42/m"), ("P 42/m n m", "P n m a"), ("P n m a", "P b n m"),
+    ("F d -3 m:1", "F d -3 m:2"), ("P 1 21/n 1", "P 1 21/c 1"), ("C 1 2/m 1", "P 1 2/m 1")])
+def test_a_hall_symbol_that_contradicts_the_symbol_is_refused(
+        tmp_path, tags, symbol, other):
+    """gemmi takes the Hall symbol first, so the file read as ``other`` in silence."""
+    hall = gemmi.SpaceGroup(other).hall
+    with pytest.raises(ValueError) as said:
+        _read(tmp_path, _symbol_and_hall(symbol, hall, tags=tags))
+    text = str(said.value)
+    assert all(part in text for part in (
+        "x.cif", f"{tags[0]} '{symbol}'", f"{tags[1]} '{hall}'", f"names {other} (No.",
+        "delete the one that is wrong"))
+
+
+@pytest.mark.parametrize("symbol, hall, group", [
+    ("F d -3 m", "F 4d 2 3 -1d", "F d -3 m:1"), ("F d -3 m", "-F 4vw 2vw 3", "F d -3 m:2"),
+    ("P 21/c", "-P 2ybc", "P 1 21/c 1"), ("P 42/m n m", "-p 4N 2n", "P 42/m n m"),
+    ("P 42/m n m", "nonsense", "P 42/m n m"), ("P 42/m n m", "?", "P 42/m n m"),
+    ("not a symbol", "-P 4n 2n", "P 42/m n m")])
+def test_a_hall_symbol_that_can_agree_or_says_nothing_is_no_contradiction(
+        tmp_path, symbol, hall, group):
+    structure, _ = _read(tmp_path, _symbol_and_hall(symbol, hall))
+    assert _group(structure) == group
+
+
+def test_no_tabulated_hall_symbol_contradicts_its_own_symbols():
+    """Each of gemmi's settings against its own names, bare and extended."""
+    for sg in gemmi.spacegroup_table():
+        named = gemmi.find_spacegroup_by_ops(gemmi.symops_from_hall(sg.hall))
+        for symbol in {sg.hm, sg.xhm(), sg.short_name()}:
+            meant = cifmod._hm_settings(gemmi.cif.quote(symbol), every=True)
+            assert not meant or named.xhm() in meant, (symbol, sg.hall)
+
+
+def test_an_untabulated_hall_setting_contradicts_only_another_type(tmp_path):
+    """``-P 4n 2n (0 0 1)`` is P 42/m n m from another origin, in no table."""
+    hall = "-P 4n 2n (0 0 3)"
+    ops = gemmi.symops_from_hall(hall)
+    assert len(ops) == 16 and gemmi.find_spacegroup_by_ops(ops) is None
+    _read(tmp_path, _symbol_and_hall("P 42/m n m", hall,
+                                     _loop(_LOOP_TAGS[0], _operators("P 42/m n m"))))
+    with pytest.raises(ValueError, match=r"names a group of type P 42/m n m \(No\. 136\)"):
+        _read(tmp_path, _symbol_and_hall("P 42/m", hall))
+
+
+def test_operators_settle_a_hall_symbol_that_contradicts_the_symbol(tmp_path):
+    """As they settle two H-M symbols; they are read before either symbol."""
+    loop = _loop(_LOOP_TAGS[1], _operators("F d -3 m:1"))
+    structure, _ = _read(tmp_path, _symbol_and_hall("F d -3 m:1", "-F 4vw 2vw 3", loop))
+    assert _group(structure) == "F d -3 m:1"
+
+
+def test_a_list_nothing_can_use_does_not_settle_a_hall_symbol(tmp_path):
+    text = _symbol_and_hall("P n m a", gemmi.SpaceGroup("P b n m").hall,
+                            _loop(_LOOP_TAGS[1], ["x,y,z", "-x,y,z", "x,y+1/3,z"]))
+    with pytest.raises(ValueError, match="does not settle which is right: it lists") as said:
+        _read(tmp_path, text)
+    assert _LOOP_TAGS[1] in str(said.value)
