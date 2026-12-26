@@ -1122,6 +1122,20 @@ def test_operators_settle_a_hall_symbol_that_contradicts_the_symbol(tmp_path):
     assert _group(structure) == "F d -3 m:1"
 
 
+def test_operators_at_an_untabulated_origin_settle_a_hall_symbol_too(tmp_path):
+    """The list is the symbol's group type and centring, and not the Hall symbol's."""
+    shift = gemmi.Op("x+1/8,y,z")
+    moved = [(shift * op * shift.inverse()).wrap().triplet()
+             for op in gemmi.SpaceGroup("P n m a").operations()]
+    assert gemmi.find_spacegroup_by_ops(gemmi.GroupOps([gemmi.Op(t) for t in moved])) is None
+    loop = _loop(_LOOP_TAGS[0], moved)
+    structure, _ = _read(tmp_path, _symbol_and_hall("P n m a", "-P 1", loop))
+    assert _group(structure) == "P n m a"
+    # of one type, so the list is no evidence for either setting
+    with pytest.raises(ValueError, match="does not settle which is right"):
+        _read(tmp_path, _symbol_and_hall("P n m a", gemmi.SpaceGroup("P b n m").hall, loop))
+
+
 def test_a_list_nothing_can_use_does_not_settle_a_hall_symbol(tmp_path):
     text = _symbol_and_hall("P n m a", gemmi.SpaceGroup("P b n m").hall,
                             _loop(_LOOP_TAGS[1], ["x,y,z", "-x,y,z", "x,y+1/3,z"]))

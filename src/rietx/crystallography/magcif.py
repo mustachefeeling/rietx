@@ -1722,27 +1722,18 @@ def nuclear_operations(magnetic_symmetry) -> tuple[str, ...]:
 _ORBIT_MERGE_TOL = 1e-3
 
 
-def _images(ops, xyz) -> list[np.ndarray]:
-    """The distinct positions (mod 1) the operations ``ops`` carry ``xyz`` to."""
+def _orbit_size(ops, xyz) -> int:
+    """How many distinct positions (mod 1) the operations ``ops`` carry ``xyz`` to."""
     point = np.asarray(xyz, dtype=np.float64)
     images: list[np.ndarray] = []
     for op in ops:
         image = (np.asarray(op.rot, dtype=np.float64) @ point
                  + np.asarray(op.tran, dtype=np.float64)) / op.DEN
         image = image - np.floor(image)
-        if not _among(image, images):
+        if not any(np.max(np.abs((image - q) - np.round(image - q))) < _ORBIT_MERGE_TOL
+                   for q in images):
             images.append(image)
-    return images
-
-
-def _among(image, images) -> bool:
-    return any(np.max(np.abs((image - q) - np.round(image - q))) < _ORBIT_MERGE_TOL
-               for q in images)
-
-
-def _orbit_size(ops, xyz) -> int:
-    """How many distinct positions (mod 1) the operations ``ops`` carry ``xyz`` to."""
-    return len(_images(ops, xyz))
+    return len(images)
 
 
 def _orbit_mismatch(parent_ops, own_ops, sites) -> tuple[str, int, int] | None:
@@ -1767,7 +1758,7 @@ def _orbit_mismatch(parent_ops, own_ops, sites) -> tuple[str, int, int] | None:
 
 
 class _PlainOp(NamedTuple):
-    """A coordinate operation in fractional units, shaped as :func:`_images`
+    """A coordinate operation in fractional units, shaped as :func:`_orbit_size`
     reads a ``gemmi.Op``.  gemmi's parser refuses the ``2y`` an operator in an
     oblique cell can hold, and rietx's own magnetic one reads it."""
 
@@ -1790,39 +1781,54 @@ def _other_atoms(stated_ops, own_ops, sites) -> str | None:
       list is its asymmetric unit.  The magnetic order then lowers a symmetry
       the atoms keep, and the moments alone follow the smaller group.
 
-    Under either one the ordinary group counts no position more often than the
-    magnetic operators do.  A list written for the smaller group and read under
-    the larger one holds each split orbit twice.
+    Under either one the ordinary group joins no two sites the magnetic
+    operators keep apart.  A list written for the smaller group and read under
+    the larger one holds each split orbit twice.  Two sites on one position
+    are joined by both groups, whatever they are.  A split orbit whose halves
+    have moved further apart than :data:`~.symmetry.DUPLICATE_COORD_TOL`, where
+    the reader stops taking two sites for one, is not seen: nothing separates
+    it from two sites of the larger group.
     """
-    from .symmetry import operator_key
+    from scipy.spatial import cKDTree
 
-    def keys(ops):
-        return {operator_key(np.asarray(op.rot, dtype=np.float64) / op.DEN,
-                             np.asarray(op.tran, dtype=np.float64) / op.DEN)
-                for op in ops}
+    from .symmetry import DUPLICATE_COORD_TOL, operator_key
 
-    orbits = [(label, kind, _images(stated_ops, xyz), _images(own_ops, xyz))
-              for label, xyz, kind in sites]
-    distinct: dict[str, tuple[list, list]] = {}
-    for _, kind, *pair in orbits:
-        for images, seen in zip(pair, distinct.setdefault(kind, ([], [])),
-                                strict=True):
-            seen.extend(x for x in images if not _among(x, seen))
-    if not keys(own_ops) <= keys(stated_ops):
-        for label, kind, stated, own in orbits:
-            if (all(_among(x, distinct[kind][1]) for x in stated)
-                    and all(_among(x, distinct[kind][0]) for x in own)):
-                continue
-            if len(stated) != len(own):
-                return (f"it gives site {label!r} {_positions(len(stated))} in "
-                        f"the cell and the magnetic operators give it {len(own)}")
-            return (f"each gives site {label!r} {_positions(len(own))} in the "
+    where = np.array([xyz for _, xyz, _ in sites], dtype=np.float64)
+    kinds = np.array([kind for _, _, kind in sites])
+    keys, images = [], []
+    for ops in (stated_ops, own_ops):
+        rot = np.array([op.rot for op in ops], dtype=np.float64) / ops[0].DEN
+        tran = np.array([op.tran for op in ops], dtype=np.float64) / ops[0].DEN
+        keys.append(set(map(operator_key, rot, tran)))
+        # (site, operation, axis); the second % takes a rounded 1.0 to 0
+        images.append((np.einsum("oij,sj->soi", rot, where) + tran) % 1.0 % 1.0)
+
+    def tree(points):
+        return cKDTree(points.reshape(-1, 3), boxsize=1.0)
+
+    if not keys[1] <= keys[0]:
+        missing = np.zeros(len(sites), dtype=bool)
+        for kind in set(kinds):
+            held = [images[k][kinds == kind] for k in (0, 1)]
+            for one, other in (held, held[::-1]):
+                far = tree(other).query(one, p=np.inf)[0] >= _ORBIT_MERGE_TOL
+                missing[np.flatnonzero(kinds == kind)[far.any(axis=1)]] = True
+        if missing.any():
+            label, xyz, _ = sites[int(np.argmax(missing))]
+            stated, own = (_orbit_size(ops, xyz) for ops in (stated_ops, own_ops))
+            if stated != own:
+                return (f"it gives site {label!r} {_positions(stated)} in "
+                        f"the cell and the magnetic operators give it {own}")
+            return (f"each gives site {label!r} {_positions(own)} in the "
                     f"cell, and they are not the same ones")
-    repeats = [sum(len(o[2 + k]) for o in orbits)
-               - sum(len(pair[k]) for pair in distinct.values()) for k in (0, 1)]
-    if repeats[0] > repeats[1]:
-        return (f"it counts {_positions(repeats[0])} in the cell more than once, "
-                f"and the magnetic operators count {repeats[1]}")
+    listed = tree(where % 1.0 % 1.0)
+    joined = [{(min(i, j), max(i, j)) for i, site in enumerate(im)
+               for hits in listed.query_ball_point(site, DUPLICATE_COORD_TOL, p=np.inf)
+               for j in hits if j != i} for im in images]
+    if apart := joined[0] - joined[1]:
+        one, other = (sites[k][0] for k in min(apart))
+        return (f"it puts sites {one!r} and {other!r} on the same positions, "
+                f"and the magnetic operators keep them apart")
     return None
 
 

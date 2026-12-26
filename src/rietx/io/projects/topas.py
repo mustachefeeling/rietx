@@ -6099,19 +6099,13 @@ def _magnetic_group_line(phase, *, ion_species_ok: bool = False) -> str | None:
             ". Every listed site keeps its orbit, but TOPAS would refine the "
             "positions under the magnetic group's site symmetry, a different "
             "model from the one fitted. To accept that,")
-        # A CIF read back takes the phase's group where the magnetic operators
-        # are among its operations, whatever nuclear_group= says.
-        round_trip = (
-            " (a CIF round trip with nuclear_group='file' keeps the parent's "
-            "sites and does not restate them)"
-            if _operation_set(family) <= _operation_set(nuclear) else "")
         raise _GroupIdentityRefusal(
             f"{where}: its positions refine under {phase.space_group!r} and "
             f"its moments under BNS {number}, whose family group (its "
             f"operations with time reversal dropped) is {family.xhm()!r}. A "
             f"TOPAS magnetic `str` generates its atoms with the magnetic "
             f"operators alone{cost} state the phase under "
-            f"{family.xhm()!r} yourself{round_trip}, or export a magCIF "
+            f"{family.xhm()!r} yourself, or export a magCIF "
             f"(Structure.to_cif)")
     for atom in moments:
         # On a neutron pattern the `occ` species can state the ion: the nuclear

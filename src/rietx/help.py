@@ -2582,7 +2582,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
     "CIF_MAGNETIC_NUCLEAR_SETTING": HelpEntry(
         title="Positions refine under the file's own group",
         description=(
-            "The parent group named by the file cannot carry the file's atoms. The "
+            "The parent or ordinary space group that the file names cannot carry the "
+            "file's atoms, or the caller asked for the file's own group. The "
             "positions refine instead under the group that the magnetic operators imply "
             "once time reversal is dropped. Common causes are an origin or axis choice "
             "that differs from the tabulated one, and a magnetic group that splits one "

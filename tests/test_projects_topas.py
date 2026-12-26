@@ -4341,7 +4341,7 @@ def test_a_phase_whose_two_groups_contradict_is_restated_only_when_asked(tmp_pat
     with pytest.raises(ValueError, match="family group") as first:
         write_topas_inp(structure, tmp_path / "a.inp")
     assert "does this" not in str(first.value)
-    assert "does not restate" not in str(first.value)
+    assert "round trip" not in str(first.value)
     assert "Structure.to_cif" in str(first.value)
 
     structure.to_cif(tmp_path / "a.cif")

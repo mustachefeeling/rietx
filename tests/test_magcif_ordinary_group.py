@@ -151,12 +151,31 @@ def test_a_hall_symbol_or_an_operator_loop_alone_is_held_too(tmp_path, stated, t
     assert tag in str(said.value)
 
 
-def test_a_larger_group_over_a_split_list_is_refused(tmp_path):
+@pytest.mark.parametrize("z", ["-0.3", "-0.297"])
+def test_a_larger_group_over_a_split_list_is_refused(tmp_path, z):
     """Under ``P m m m`` each of the two sites builds the same eight atoms."""
     path = _write(tmp_path, "_space_group_name_H-M_alt 'P m m m'",
-                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1", "Fe2 Fe3+ 0.1 0.2 -0.3 1"]))
-    with pytest.raises(MagCifError, match="8 positions in the cell more than once"):
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1", f"Fe2 Fe3+ 0.1 0.2 {z} 1"]))
+    with pytest.raises(MagCifError, match="'Fe1' and 'Fe2' on the same positions"):
         _read(path)
+
+
+def test_two_types_a_larger_group_would_put_together_are_refused(tmp_path):
+    """Fe at z and Mn at -z are two orbits of ``P m m 2`` and one of ``P m m m``."""
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P m m m'",
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1", "Mn9 Mn3+ 0.1 0.2 -0.3 1"]))
+    with pytest.raises(MagCifError, match="'Fe1' and 'Mn9' on the same positions"):
+        _read(path)
+
+
+@pytest.mark.parametrize("second", ["Fe2 Fe3+", "Mn9 Mn3+"])
+def test_two_sites_on_one_position_read_under_a_larger_group(tmp_path, second):
+    """Both groups put a shared position's two sites together."""
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P m m m'",
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 0.5", f"{second} 0.1 0.2 0.3 0.5"]))
+    structure, _ = _read(path)
+    assert _group(structure) == "P m m m"
+    assert len(structure.phases[0].atoms) == 2
 
 
 def test_a_smaller_group_over_half_the_atoms_is_refused(tmp_path):
@@ -164,6 +183,34 @@ def test_a_smaller_group_over_half_the_atoms_is_refused(tmp_path):
                   **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1"]))
     with pytest.raises(MagCifError, match="'Fe1' 2 positions .* give it 4"):
         _read(path)
+
+
+#: ``I b m 2`` operators, which ``I m a 2`` is another setting of and ``I c m m``
+#: a larger group over.
+_IBM2 = ("x,y,z,+1", "-x,-y,z,+1", "x,-y+1/2,z,-1", "-x,y+1/2,z,-1",
+         "x+1/2,y+1/2,z+1/2,+1", "-x+1/2,-y+1/2,z+1/2,+1",
+         "x+1/2,-y,z+1/2,-1", "-x+1/2,y,z+1/2,-1")
+
+
+@pytest.mark.parametrize("choice, group, code, names", [
+    ("auto", "I b m 2", "CIF_MAGNETIC_NUCLEAR_SETTING",
+     "ordinary space group 'I m a 2'"),
+    ("file", "I b m 2", "CIF_MAGNETIC_NUCLEAR_SETTING",
+     "ordinary space group 'I m a 2'"),
+    ("parent", "I c m m", "CIF_MAGNETIC_NUCLEAR_GROUP", "parent the file names"),
+])
+def test_the_operators_not_the_parent_replace_a_symbol_in_another_setting(
+        tmp_path, choice, group, code, names):
+    """The parent is a third group, taken only where the caller asks for it."""
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'I m a 2'",
+                  **{**_pmm2(["Fe1 Fe3+ 0.1 0.2 0 1"], operations=_IBM2),
+                     "parent": "I c m m", "it": 74, "bns": "46.245",
+                     "symbol": "I m' a' 2"})
+    structure, said = _read(path, nuclear_group=choice)
+    assert _group(structure) == group
+    note, = [d for d in said if d.code.startswith("CIF_MAGNETIC_NUCLEAR")]
+    assert note.code == code
+    assert names in note.message
 
 
 def test_the_caller_can_name_the_group_a_contradiction_leaves_open(tmp_path):

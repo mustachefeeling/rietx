@@ -1950,6 +1950,8 @@ def _refuse_hall_against_symbol(path: str, block, spelled: dict[str, str]) -> No
     untabulated setting contradicts only another group type or centring.
     Operators gemmi can use are read before both symbols, and
     :func:`_refuse_operators_against_symbol` holds them to the H-M symbol.
+    Operators that make a group in an untabulated setting settle it too where
+    they are the H-M symbol's type and centring and not the Hall symbol's.
     A symbol of either kind that names nothing is passed over, as before.
     """
     small = gemmi.make_small_structure_from_block(block)
@@ -1967,13 +1969,20 @@ def _refuse_hall_against_symbol(path: str, block, spelled: dict[str, str]) -> No
                 for name in sorted(_hm_settings(stated[1], every=True))]
     ops = gemmi.symops_from_hall(gemmi.cif.as_string(hall[1]))
     named = gemmi.find_spacegroup_by_ops(ops)
+    number = _type_number([op.triplet() for op in ops])
+    centring = len(ops.cen_ops)
+    listed = [str(op) for op in small.symops]
+    if (closed := _closed_operations(listed) if listed else None) is not None:
+        kind = (_type_number(listed), int(np.all(
+            closed[0] == np.eye(3, dtype=np.int64), axis=(1, 2)).sum()))
+        if kind != (number, centring) and kind in {
+                (sg.number, len(sg.operations().cen_ops)) for sg in settings}:
+            return
     if named is not None:
         if named.xhm() in {sg.xhm() for sg in settings}:
             return
         generated = f"{named.xhm()} (No. {named.number})"
     else:
-        number = _type_number([op.triplet() for op in ops])
-        centring = len(ops.cen_ops)
         if number is None or any(sg.number == number
                                  and len(sg.operations().cen_ops) == centring
                                  for sg in settings):
@@ -2443,23 +2452,23 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         # nothing.  Where it does not, the argument is the caller's answer.
         sites = [(site.label, (site.fract.x, site.fract.y, site.fract.z),
                   site.type_symbol) for site in small.sites]
-        refuse = nuclear_group == "auto" or (
-            nuclear_group == "parent"
-            and magcif.parent_space_group(source, path) is None)
+        parent_hm = (magcif.parent_space_group(source, path)
+                     if nuclear_group == "parent" else None)
         taken = magcif.ordinary_group_carries_atoms(
             [sg, *map(gemmi.SpaceGroup, _bare_two_origin(source, small, sg) or ())],
             magnetic_symmetry, path, sites,
             tags=[file_tags.get(tag.lower(), tag)
                   for tag in (*_HM_TAGS, *_HALL_TAGS, *_OPERATOR_TAGS)
                   if not all(map(_states_nothing, source.find_values(tag)))],
-            refuse=refuse)
+            refuse=nuclear_group != "file" and parent_hm is None)
         if taken is None:
-            parent_hm = magcif.parent_space_group(source, path,
-                                                  diagnostics=diagnostics)
+            # the operators' own group, named beside the ordinary one it
+            # replaces, unless the caller asked for the parent
             taken = magcif.resolve_nuclear_symmetry(
                 parent_hm or (sg.xhm() if listed is None else None),
                 magnetic_symmetry, path, diagnostics=diagnostics,
-                nuclear_group=nuclear_group, sites=[site[:2] for site in sites],
+                nuclear_group="parent" if parent_hm else "file",
+                sites=[site[:2] for site in sites],
                 named_as="parent" if parent_hm else "ordinary space group")
             listed = list(taken.xyz) if isinstance(taken, OperatorGroup) else None
         sg = taken
