@@ -4320,18 +4320,36 @@ def test_the_family_group_refusal_does_not_name_a_remedy_that_loops(tmp_path):
     this test red and the message can name the route again."""
     phase = _magnetic_phase("monoclinic").model_copy(update={
         "space_group": "P n m a",
-        "cell": _magnetic_phase("orthorhombic").cell})
+        "cell": _magnetic_phase("orthorhombic").cell,
+        # BNS 14.75's operators in the setting P n m a holds them in, P 1 1 21/a
+        "magnetic_symmetry": rx.MagneticSymmetry(operations=(
+            "x,y,z,+1", "-x+1/2,-y,z+1/2,+1", "-x,-y,-z,+1",
+            "x+1/2,y,-z+1/2,+1"))})
     structure = rx.Structure(phases=[phase])
-    with pytest.raises(ValueError) as first:
-        write_topas_inp(structure, tmp_path / "a.inp")
-    assert "does this" not in str(first.value)
-    assert "Structure.to_cif" in str(first.value)
-
     structure.to_cif(tmp_path / "a.cif")
     restated = rx.Structure.from_cif(tmp_path / "a.cif", nuclear_group="file")
     assert restated.phases[0].space_group == "P n m a"      # not restated
-    with pytest.raises(ValueError, match="family group"):
-        write_topas_inp(restated, tmp_path / "b.inp")
+
+
+def test_a_phase_whose_two_groups_contradict_is_restated_only_when_asked(tmp_path):
+    """P 1 21/c 1's operators in these axes are not operations of P n m a, so the
+    exported magCIF states two groups that build different atoms."""
+    phase = _magnetic_phase("monoclinic").model_copy(update={
+        "space_group": "P n m a",
+        "cell": _magnetic_phase("orthorhombic").cell})
+    structure = rx.Structure(phases=[phase])
+    with pytest.raises(ValueError, match="family group") as first:
+        write_topas_inp(structure, tmp_path / "a.inp")
+    assert "does this" not in str(first.value)
+    assert "does not restate" not in str(first.value)
+    assert "Structure.to_cif" in str(first.value)
+
+    structure.to_cif(tmp_path / "a.cif")
+    with pytest.raises(ValueError, match="nuclear_group='file'"):
+        rx.Structure.from_cif(tmp_path / "a.cif")
+    restated = rx.Structure.from_cif(tmp_path / "a.cif", nuclear_group="file")
+    assert restated.phases[0].space_group == "P 1 21/c 1"
+    write_topas_inp(restated, tmp_path / "b.inp")
 
 
 def test_write_topas_inp_refuses_a_group_with_no_moment():

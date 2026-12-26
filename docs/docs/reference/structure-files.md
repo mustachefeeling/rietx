@@ -215,7 +215,14 @@ FullProf writes that item as `_parent_space_group.name_H-M`, which the magnetic 
 It is read where `_alt` is absent, and [`CIF_MAGNETIC_PARENT_TAG_UNDEFINED`](diagnostics-structures.md#cif_magnetic_parent_tag_undefined) names the tag.
 A magnetic file stating both tags with different settings is refused, quoting both.
 The IUCr underscore spelling of a screw axis (`P 2_1/c`) is normalised to the one gemmi's tables accept (`P 21/c`), and every message keeps the file's own spelling.
-A file that also states an ordinary `_space_group_name_H-M_alt`, as an ISODISTORT export can, takes that group as stated, and `nuclear_group=` has no effect.
+
+A file can also state an ordinary space group, as an ISODISTORT export or a file written by `Structure.to_cif` does.
+It may be a symbol, a Hall symbol or an operator loop, under any of the names an ordinary CIF uses, and it is held to the magnetic operators:
+
+- where both build the same atoms from the listed sites, the ordinary group is taken as stated and `nuclear_group=` has no effect;
+- where the ordinary group contains every magnetic operator and the sites are its own asymmetric unit, it is taken as stated too. The magnetic order then lowers a symmetry the atoms keep;
+- where the two are one space-group type in two settings or origins, the operators settle it, and `CIF_MAGNETIC_NUCLEAR_SETTING` says so;
+- any other pair is refused, naming both groups and the first site they disagree on. `nuclear_group="file"` reads such a file under the operators' own group.
 
 The symbol names the type, and its setting is checked against the file's own magnetic operators with time reversal dropped.
 gemmi's tabulated operators for a symbol can sit at another origin or axis choice than a non-standard setting's own, as measured on Ima2 (space group 46).

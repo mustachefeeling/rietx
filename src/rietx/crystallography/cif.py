@@ -1671,7 +1671,7 @@ def _compare_symbols(block, path: str, spelled: dict[str, str]) -> None:
         spelled[_HM_TAGS[0].lower()] = spelled.get(_HM_TAGS[1].lower(), _HM_TAGS[1])
 
 
-def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, str]:
+def _read_ddlm_names(block, path: str) -> dict[str, str]:
     """Read each item of :data:`_DDLM_NAMES` the block spells with a dot under its
     DDL1 name, renaming it in the parsed block before anything reads it.  The
     dotted name is DDLm's or the macromolecular dictionary's
@@ -1688,10 +1688,9 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
     case: the tag as the file spells it}`` for each item whose value was read
     from a dotted name, so a refusal further on names the tag the file holds.
 
-    A ``magnetic`` file keeps its dotted symbols and operators as they are: its
-    nuclear group comes from its magnetic operators, and an ordinary symbol
-    gemmi can read would take their place
-    (:func:`~rietx.crystallography.magcif.resolve_nuclear_symmetry`).
+    A magnetic CIF's ordinary space group is read the same way, under either
+    name, and is then held to its magnetic operators
+    (:func:`~rietx.crystallography.magcif.ordinary_group_carries_atoms`).
     """
     null = _states_nothing
     _join_split_loops(block)
@@ -1704,7 +1703,7 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
             (ddlm, name, aliases) for ddlm, aliases in _DDLM_NAMES.items()
             for name in _dotted_spellings(ddlm)]:
         dotted = block.find_values(name)
-        if not dotted or (magnetic and ddlm.startswith("_space_group")):
+        if not dotted:
             continue
         # gemmi takes the first DDL1 symmetry item present, null or not: a null
         # one renamed would hide the symbol or operators the file states under
@@ -1775,8 +1774,7 @@ def _read_ddlm_names(block, path: str, *, magnetic: bool = False) -> dict[str, s
         if not stated:
             spelled[aliases[0].lower()] = dotted.tag
             dotted.tag = aliases[0]
-    if not magnetic:
-        _compare_symbols(block, path, spelled)
+    _compare_symbols(block, path, spelled)
     return spelled
 
 
@@ -2263,9 +2261,12 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     its time-reversal signs on ``Phase.magnetic_symmetry``, the moments in
     crystal-axis components on the sites they name, and the BNS/OG symbol as
     metadata.  The nuclear space group's type comes from
-    ``_parent_space_group.name_H-M_alt``, because a magCIF has no ordinary
-    ``_space_group_name_H-M_alt`` at all and gemmi therefore resolves no space
-    group for one (FullProf's undefined ``_parent_space_group.name_H-M`` is
+    ``_parent_space_group.name_H-M_alt``, because a magCIF usually has no
+    ordinary ``_space_group_name_H-M_alt`` and gemmi then resolves no space
+    group for one.  An ordinary group the file does state is taken where it
+    carries the atoms its magnetic operators act on, and refused where it
+    builds others
+    (:func:`~rietx.crystallography.magcif.ordinary_group_carries_atoms`) (FullProf's undefined ``_parent_space_group.name_H-M`` is
     read where ``_alt`` is absent, and named:
     :func:`~rietx.crystallography.magcif.parent_space_group`); its setting is checked against the file's own operators
     (:func:`~rietx.crystallography.magcif.resolve_nuclear_symmetry`).  Two magnetic constructs are **refused by name** rather than
@@ -2297,8 +2298,9 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     operations, as its own operation list under a bracketed label
     (``Phase.symmetry_operations``); ``"file"`` always takes the file's own group; ``"parent"`` always takes the
     parent and raises by name where it cannot carry the file's atoms.  It acts
-    where the nuclear group is derived from ``_parent_space_group``, and a file
-    with no magnetic block ignores it
+    where the nuclear group is derived from ``_parent_space_group``, and where
+    an ordinary space group in the file does not carry its atoms.  A file with
+    no magnetic block ignores it
     (:func:`~rietx.crystallography.magcif.resolve_nuclear_symmetry`).
     """
     # gemmi's readers take a str only, so a pathlib.Path is turned into one
@@ -2332,7 +2334,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     source = _structure_block(doc, path, diagnostics)
     # before gemmi's builder and every reader below: they take the DDL1 names
     # only, so a DDLm-spelled cell, operator loop or site was dropped (#2324)
-    file_tags = _read_ddlm_names(source, path, magnetic=_magnetic_content(text))
+    file_tags = _read_ddlm_names(source, path)
     renames = _rename_labels(source, path, file_tags)
     # a caller keys moment_ions and moment_g by the file's own label; a label
     # stated once and renamed for being no path segment (``Mn(1)`` to
@@ -2410,8 +2412,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     listed = None
     if split_group_label(small.spacegroup_hm or "") is not None and small.symops:
         listed = [str(op) for op in small.symops]
-    elif block is None and small.symops and (small.spacegroup_hm or "").strip():
-        # a magCIF's nuclear group is magcif.resolve_nuclear_symmetry's to check
+    elif small.symops and (small.spacegroup_hm or "").strip():
         _refuse_operators_against_symbol(path, source, small.spacegroup_hm,
                                          [str(op) for op in small.symops],
                                          spelled=file_tags)
@@ -2429,16 +2430,48 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         bare = _bare_two_origin(source, small, sg)
         if bare is not None:
             sg = gemmi.SpaceGroup(_legacy_origin(source, bare) or bare[0])
+    ordinary = next((gemmi.cif.as_string(value).strip() for tag in reversed(_HM_TAGS)
+                     if (value := source.find_value(tag)) is not None
+                     and not _states_nothing(value)), None)
+    if sg is None and ordinary is not None and magnetic_symmetry is not None:
+        # MAGNDATA's spelling of a screw axis, ``P 6_3 c m``, which gemmi's
+        # table does not hold
+        sg = gemmi.find_spacegroup_by_name(ordinary.replace("_", ""))
+    if sg is not None and magnetic_symmetry is not None:
+        # An ordinary space group beside the magnetic operators is taken where
+        # it carries the atoms they act on, and nuclear_group= then changes
+        # nothing.  Where it does not, the argument is the caller's answer.
+        sites = [(site.label, (site.fract.x, site.fract.y, site.fract.z),
+                  site.type_symbol) for site in small.sites]
+        refuse = nuclear_group == "auto" or (
+            nuclear_group == "parent"
+            and magcif.parent_space_group(source, path) is None)
+        taken = magcif.ordinary_group_carries_atoms(
+            [sg, *map(gemmi.SpaceGroup, _bare_two_origin(source, small, sg) or ())],
+            magnetic_symmetry, path, sites,
+            tags=[file_tags.get(tag.lower(), tag)
+                  for tag in (*_HM_TAGS, *_HALL_TAGS, *_OPERATOR_TAGS)
+                  if not all(map(_states_nothing, source.find_values(tag)))],
+            refuse=refuse)
+        if taken is None:
+            parent_hm = magcif.parent_space_group(source, path,
+                                                  diagnostics=diagnostics)
+            taken = magcif.resolve_nuclear_symmetry(
+                parent_hm or (sg.xhm() if listed is None else None),
+                magnetic_symmetry, path, diagnostics=diagnostics,
+                nuclear_group=nuclear_group, sites=[site[:2] for site in sites],
+                named_as="parent" if parent_hm else "ordinary space group")
+            listed = list(taken.xyz) if isinstance(taken, OperatorGroup) else None
+        sg = taken
     if sg is None:
         # fall back on the raw H-M string in the file, then on the magCIF
-        # parent symbol: a magCIF states no ordinary H-M symbol at all — the
+        # parent symbol: a magCIF usually states no ordinary H-M symbol — the
         # magnetic block replaces it — so gemmi resolves no space group for
         # one, and the *nuclear* group is the parent's.  The magnetic operator
         # list cannot supply it: a type-III group is an index-2 subgroup of the
         # parent, so the nuclear symmetry is strictly higher than the
         # operators state.
-        hm = (source.find_value("_symmetry_space_group_name_H-M")
-              or source.find_value("_space_group_name_H-M_alt")
+        hm = (ordinary
               or (magcif.parent_space_group(source, path,
                                             diagnostics=diagnostics)
                   if block is not None else None)

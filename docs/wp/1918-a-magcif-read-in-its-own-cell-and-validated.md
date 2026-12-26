@@ -607,6 +607,12 @@ transcriptions were deliberately not copied. TOPAS is a black box.
 
 ## Handover log
 
+- **2026-12-26** — An ordinary space group stated in a magnetic CIF no longer replaces the group its magnetic operators give without a word. It is taken where it carries the atoms the operators act on. A file whose two groups build different atoms is refused, naming both, and `nuclear_group="file"` reads it under the operators' group.
+  - *Done.* `magcif.ordinary_group_carries_atoms` compares the two groups on the file's own sites, for a symbol, a Hall symbol or an operator loop under any spelling. The dotted names now read as the undotted ones do. Two ordinary statements that contradict each other are refused in a magnetic CIF as in any other. The TOPAS writer's family-group message stops promising that a CIF round trip keeps the phase's group where it does not.
+  - *Settled by Claude, for Mike to confirm:* a larger ordinary group is no contradiction where it contains every magnetic operator and the sites are its own asymmetric unit. `Structure.to_cif` writes such a file for a magnetic child of `magnetic_supercell`, and refusing it would refuse this package's own files. One space-group type in two settings is settled by the operators, with the existing `CIF_MAGNETIC_NUCLEAR_SETTING`.
+  - *Left:* `Structure.to_cif` still writes a phase whose two groups contradict, and the reader then refuses the file.
+  - Next: unchanged by this entry, V-a first.
+
 - **2026-12-23** — A CIF saved in Latin-1 now reads as the same file in UTF-8 does (issue #2508, PR #2544). A file with an accented author name in one block and the structure in another raised a bare `UnicodeDecodeError` that named no file. The block chooser of PR #1257, recorded here, asks gemmi for every value of every block, and gemmi decodes a value as UTF-8 only when asked.
   - *Done.* `cif._file_text` decodes a file that is not UTF-8 as Latin-1, and `structure_from_cif` parses that text. So every later read is covered, among them the space-group symbol of a one-block file and the item walk open PR #2334 adds to `magcif.py`. A gzipped file is decompressed first, since gemmi opens one by itself. `read_pattern`'s pdCIF reader asks only for numbers and the block name, and read or refused alike in both encodings.
   - *Settled by Claude* under the one-block behaviour already on `main`: Latin-1 with no diagnostic, over `errors="replace"`, which merged two labels differing in one accent. A blind check picked the same.

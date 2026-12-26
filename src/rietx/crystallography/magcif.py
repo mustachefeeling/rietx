@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import NamedTuple
 
 import numpy as np
 
@@ -1721,18 +1722,27 @@ def nuclear_operations(magnetic_symmetry) -> tuple[str, ...]:
 _ORBIT_MERGE_TOL = 1e-3
 
 
-def _orbit_size(ops, xyz) -> int:
-    """How many distinct positions (mod 1) the operations ``ops`` carry ``xyz`` to."""
+def _images(ops, xyz) -> list[np.ndarray]:
+    """The distinct positions (mod 1) the operations ``ops`` carry ``xyz`` to."""
     point = np.asarray(xyz, dtype=np.float64)
     images: list[np.ndarray] = []
     for op in ops:
         image = (np.asarray(op.rot, dtype=np.float64) @ point
                  + np.asarray(op.tran, dtype=np.float64)) / op.DEN
         image = image - np.floor(image)
-        if not any(np.max(np.abs((image - q) - np.round(image - q))) < _ORBIT_MERGE_TOL
-                   for q in images):
+        if not _among(image, images):
             images.append(image)
-    return len(images)
+    return images
+
+
+def _among(image, images) -> bool:
+    return any(np.max(np.abs((image - q) - np.round(image - q))) < _ORBIT_MERGE_TOL
+               for q in images)
+
+
+def _orbit_size(ops, xyz) -> int:
+    """How many distinct positions (mod 1) the operations ``ops`` carry ``xyz`` to."""
+    return len(_images(ops, xyz))
 
 
 def _orbit_mismatch(parent_ops, own_ops, sites) -> tuple[str, int, int] | None:
@@ -1754,6 +1764,123 @@ def _orbit_mismatch(parent_ops, own_ops, sites) -> tuple[str, int, int] | None:
         if n_parent != n_own:
             return label, n_parent, n_own
     return None
+
+
+class _PlainOp(NamedTuple):
+    """A coordinate operation in fractional units, shaped as :func:`_images`
+    reads a ``gemmi.Op``.  gemmi's parser refuses the ``2y`` an operator in an
+    oblique cell can hold, and rietx's own magnetic one reads it."""
+
+    rot: tuple
+    tran: tuple
+    DEN: int = 1
+
+
+def _other_atoms(stated_ops, own_ops, sites) -> str | None:
+    """Why the atoms of an ordinary group are not a magnetic one's, or ``None``.
+
+    ``sites`` is ``[(label, xyz, type symbol)]``, ``stated_ops`` the ordinary
+    group's operations and ``own_ops`` the magnetic operators with time
+    reversal dropped.  Two readings of the list agree:
+
+    * the two build the same positions for every type.  The ordinary group may
+      be the smaller one where the list holds the rest of each orbit as further
+      sites, which is how a phase refined in a lower group is written;
+    * the ordinary group holds every one of the magnetic operators, and the
+      list is its asymmetric unit.  The magnetic order then lowers a symmetry
+      the atoms keep, and the moments alone follow the smaller group.
+
+    Under either one the ordinary group counts no position more often than the
+    magnetic operators do.  A list written for the smaller group and read under
+    the larger one holds each split orbit twice.
+    """
+    from .symmetry import operator_key
+
+    def keys(ops):
+        return {operator_key(np.asarray(op.rot, dtype=np.float64) / op.DEN,
+                             np.asarray(op.tran, dtype=np.float64) / op.DEN)
+                for op in ops}
+
+    orbits = [(label, kind, _images(stated_ops, xyz), _images(own_ops, xyz))
+              for label, xyz, kind in sites]
+    distinct: dict[str, tuple[list, list]] = {}
+    for _, kind, *pair in orbits:
+        for images, seen in zip(pair, distinct.setdefault(kind, ([], [])),
+                                strict=True):
+            seen.extend(x for x in images if not _among(x, seen))
+    if not keys(own_ops) <= keys(stated_ops):
+        for label, kind, stated, own in orbits:
+            if (all(_among(x, distinct[kind][1]) for x in stated)
+                    and all(_among(x, distinct[kind][0]) for x in own)):
+                continue
+            if len(stated) != len(own):
+                return (f"it gives site {label!r} {_positions(len(stated))} in "
+                        f"the cell and the magnetic operators give it {len(own)}")
+            return (f"each gives site {label!r} {_positions(len(own))} in the "
+                    f"cell, and they are not the same ones")
+    repeats = [sum(len(o[2 + k]) for o in orbits)
+               - sum(len(pair[k]) for pair in distinct.values()) for k in (0, 1)]
+    if repeats[0] > repeats[1]:
+        return (f"it counts {_positions(repeats[0])} in the cell more than once, "
+                f"and the magnetic operators count {repeats[1]}")
+    return None
+
+
+def _positions(n: int) -> str:
+    return f"{n} position" if n == 1 else f"{n} positions"
+
+
+def ordinary_group_carries_atoms(settings, magnetic_symmetry, path: str, sites, *,
+                                 tags=(), refuse: bool = True):
+    """The ordinary space group of a magCIF, where it carries the file's atoms.
+
+    A magCIF states its symmetry as magnetic operators, and an ordinary space
+    group beside them is a second statement of the nuclear one.  ``settings``
+    is that group: a ``gemmi.SpaceGroup`` or an ``OperatorGroup``, followed by
+    the other origin where a bare symbol leaves it open.  The first setting
+    whose atoms agree with the magnetic operators (:func:`_other_atoms`) is
+    returned.
+
+    ``None`` means the operators settle it: the stated group is their type
+    with as many operations, so the two differ in setting or origin alone and
+    :func:`resolve_nuclear_symmetry` takes the operators' setting.  Any other
+    difference is a contradiction the file does not settle, and it is refused,
+    naming both groups and the ``tags`` that state the ordinary one.  With
+    ``refuse=False`` it is ``None`` too, for a caller who has said which group
+    to take.
+    """
+    import gemmi
+
+    from .cif import _type_number
+    from .magnetic.operators import MagneticOperator
+    from .symmetry import OperatorGroup
+
+    triplets = nuclear_operations(magnetic_symmetry)
+    own = [_PlainOp(op.rotation, tuple(map(float, op.translation)))
+           for op in (MagneticOperator.from_xyz(f"{t},+1") for t in triplets)]
+    failed = []
+    for setting in settings:
+        stated = list(setting.operations())
+        found = _other_atoms(stated, own, sites)
+        if found is None:
+            return setting
+        failed.append((setting, len(stated), found))
+    first, order, found = failed[0]
+    number = _type_number(triplets)
+    if not refuse or (not isinstance(first, OperatorGroup) and order == len(own)
+                      and number == first.number):
+        return None
+    named = ("a group of no known type" if number is None else
+             f"a group of type {gemmi.find_spacegroup_by_number(number).hm!r} "
+             f"(No. {number})")
+    raise MagCifError(
+        f"{path} states the ordinary space group {first.xhm()!r} "
+        f"({', '.join(tags)}), and its magnetic operators with time reversal "
+        f"dropped are {named} with {len(own)} operations a cell. The two do not "
+        f"build the same atoms from the sites the file lists: {found}. The file "
+        f"does not say which is right, so it is not read; correct the one that "
+        f"is wrong, or pass nuclear_group='file' to build the atoms under the "
+        f"magnetic operators' group")
 
 
 #: The values ``structure_from_cif(nuclear_group=...)`` takes: which group a
@@ -1839,6 +1966,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
                              sites=(),
                              diagnostics: list[Diagnostic] | None = None,
                              nuclear_group: str = "auto",
+                             named_as: str = "parent",
                              ):
     """The group a magCIF's nuclear phase is built under.
 
@@ -1902,6 +2030,10 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
     or tier 3 (``"parent"`` is refused outright), and **no diagnostic is
     appended**: the caller knows why no parent was named and says so on its
     own channel (``TOPAS_MAGNETIC_GROUP_READ``).
+
+    ``named_as`` is what the messages call ``hm_symbol``: a file with no parent
+    symbol can name its group by an ordinary one
+    (:func:`ordinary_group_carries_atoms`).
     """
     import gemmi
 
@@ -1978,7 +2110,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
                 where=["phases.0.space_group"], value=float(index),
                 message=(
                     f"{path}: positions refine under {sg.xhm()!r}, "
-                    f"{relation}; moments under {moments}. The parent the "
+                    f"{relation}; moments under {moments}. The {named_as} the "
                     f"file names is {hm_symbol!r}."),
                 suggestion=(
                     "Pass nuclear_group='file' to Structure.from_cif to "
@@ -1988,7 +2120,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
     if mismatch is not None:
         why = (f"site {mismatch[0]!r} has {mismatch[1]} images under "
                f"{sg.xhm()!r} and {mismatch[2]} under the file's own "
-               f"operators, so building the phase under the parent would "
+               f"operators, so building the phase under the {named_as} would "
                f"place atoms the file does not state or count one orbit twice")
     elif not contained:
         why = (f"the file's operators are not all operations of gemmi's "
@@ -2012,7 +2144,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
                 where=["phases.0.space_group"],
                 message=(
                     f"{path}: positions refine under {taken.xhm()!r}, the "
-                    f"file's own group, instead of the parent "
+                    f"file's own group, instead of the {named_as} "
                     f"{hm_symbol!r} it names, because {why}; moments under "
                     f"{moments}."),
                 suggestion=None))
@@ -2026,7 +2158,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
                 f"{path}: positions refine under the file's own group, "
                 f"carried as its own list of {len(unnamed.xyz)} operations "
                 f"under {unnamed.label!r} (no tabulated symbol names this "
-                f"setting), instead of the parent {hm_symbol!r} it names, "
+                f"setting), instead of the {named_as} {hm_symbol!r} it names, "
                 f"because {why}; moments under {moments}."),
             suggestion=(
                 "Write this phase to a CIF. A CIF carries the operation "
