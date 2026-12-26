@@ -1,14 +1,15 @@
-"""(3+1)D superspace groups: the operator half of modulated structures (N-W1,
-N-W2's group half).
+"""(3+1)D superspace groups, and the structure factor of a crystal they describe.
 
 Operators and their algebra (:mod:`.operators`), the groups derived from a
 basic space group and a modulation vector, with equivalence and
 standardisation (:mod:`.generation`), one-line symbols (:mod:`.symbols`), the
 3D space group of a commensurate section (:meth:`SuperspaceGroup.section`),
-and the magnetic superspace groups — θ on the operators, {1′|000½}, and the
-groups generated over a superspace group (:mod:`.magnetic`, WP-1992).  No
-atoms, waves, structure factors or satellites: those are later work packages
-of issue #258, and they consume the operator lists built here.  d = 1 only.
+the magnetic superspace groups — θ on the operators, {1′|000½}, and the
+groups generated over a superspace group (:mod:`.magnetic`, WP-1992) — and the
+nuclear structure factor of an incommensurately modulated crystal, with its
+derivatives (:mod:`.structure_factor`).  That last is a library function: no
+schema stores a wave and no fit computes one yet (issue #258).  The satellite
+list is :mod:`rietx.crystallography.satellites`.  d = 1 only.
 """
 
 from .generation import (
@@ -47,9 +48,20 @@ from .operators import (
     SuperspaceTransform,
     line_rule,
 )
+from .structure_factor import (
+    Crenel,
+    FourierWave,
+    LegendreWave,
+    ModulatedAtom,
+    ModulatedDerivatives,
+    ModulatedStructureFactors,
+    modulated_structure_factors,
+)
 from .symbols import ITC_C_EXCEPTIONS, parse_symbol, symbol, symbol_candidates
 
 __all__ = [
+    "Crenel",
+    "FourierWave",
     "IDENTITY",
     "IDENTITY_PRIME",
     "ITC_C_EXCEPTIONS",
@@ -57,6 +69,10 @@ __all__ = [
     "N_MAGNETIC_SUPERSPACE_TYPES_D1",
     "N_BRAVAIS_CLASSES_D1",
     "N_SUPERSPACE_GROUPS_D1",
+    "LegendreWave",
+    "ModulatedAtom",
+    "ModulatedDerivatives",
+    "ModulatedStructureFactors",
     "ModulationVector",
     "Section",
     "SuperspaceGroup",
@@ -77,6 +93,7 @@ __all__ = [
     "magnetic_superspace_groups",
     "magnetic_symbol",
     "maximal_subgroup",
+    "modulated_structure_factors",
     "parse_magnetic_symbol",
     "parse_symbol",
     "standard_setting",

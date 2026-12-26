@@ -74,10 +74,12 @@ operation has θ = +1, which is the default, so a non-magnetic group is the
 are carried among a group's *centrings*, as the magCIF centring loop carries
 them; {1′|0000} and {1′|000½} are distinct operations (Perez-Mato 2012 p. 17).
 
-Not built here, refused by name
--------------------------------
+Not built, refused by name
+--------------------------
 * **d > 1** (two or more modulation vectors): a fifth coordinate is refused.
-* Atoms, waves, the structure factor and the satellite list (N-W3 onward).
+
+Atoms, waves and their structure factor are :mod:`.structure_factor`; the
+satellite list is :mod:`rietx.crystallography.satellites`.
 """
 
 from __future__ import annotations
