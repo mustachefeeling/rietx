@@ -1347,8 +1347,10 @@ classes only: no existing document gains a key.
 
 Also in 0.64 (#192): ``Phase.pdf``, a ``PDFTerms`` with what a phase needs for a
 pair distribution function, defaulted to ``None``, which is every phase of an
-older document.  ``PDFInstrument`` and its ``GaussianEnvelope`` are new classes
-that no stored document holds yet.
+older document.  ``PDFInstrument`` with its ``GaussianEnvelope``, and the
+``MultiplicativeBroadening`` or ``AdditiveBroadening`` that its ``broadening``
+holds, tagged by ``kind`` and ``None`` for neither, are new classes that no
+stored document holds yet.
 
 Also in 0.64 (#192): ``PDFResult`` with its ``PDFStatistics`` and ``PDFSupport``,
 what ``refine_pdf`` returns.  New classes only: no existing document gains a key,

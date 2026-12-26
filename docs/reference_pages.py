@@ -105,10 +105,10 @@ PARAMETER_GROUPS = (
         "phases.*.gauss_strain", "phases.*.magnetic_lor_*", "phases.*.microstrain.*")),)),
     ("Pair distribution function",
      "These belong to a fit of G(r), and a powder pattern has none of them. "
-     "Refine the damping and the broadening on a well-crystallised standard, "
-     "then hold them for a sample.",
+     "Refine the damping on a well-crystallised standard, then hold it for a sample. "
+     "Whether the broadening can be held depends on its kind.",
      ((None, None,
-       ("instrument.scale", "instrument.envelope.*", "instrument.qbroad",
+       ("instrument.scale", "instrument.envelope.*", "instrument.broadening.*",
         "phases.*.pdf.*")),)),
     ("Instrument",
      "These describe the diffractometer and where the specimen sits in it. "

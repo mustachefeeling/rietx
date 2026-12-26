@@ -238,6 +238,7 @@ Olivero
 Pawley
 Pitschke
 Prelog
+Qiu
 Rachinger
 Raftery
 Rez
@@ -378,6 +379,7 @@ Mantid
 matplotlib
 numpy
 PANalytical
+PDFgui
 pydantic
 PyInstaller
 pytest

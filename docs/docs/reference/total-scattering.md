@@ -218,7 +218,7 @@ Start the range you compare above it.
 | Field | Is |
 |---|---|
 | `PDFTerms.delta1`, `PDFTerms.delta2` | δ₁ in Å and δ₂ in Å²: near atoms move together, so their peaks are sharper (doi:10.1103/PhysRevB.67.104301) |
-| `PDFTerms.sratio`, `PDFTerms.rcut` | the older way to sharpen them: σ is multiplied by `sratio` for pairs closer than `rcut` Å. With `rcut` set the deltas are held, and without it `sratio` is |
+| `PDFTerms.sratio`, `PDFTerms.rcut` | the older way to sharpen them: the σ the atoms give is multiplied by `sratio` for pairs closer than `rcut` Å, and an additive broadening is not. With `rcut` set the deltas are held, and without it `sratio` is |
 | `PDFTerms.spdiameter` | the diameter of a spherical particle in Å, which fades G(r) to zero there (doi:10.1107/S0108767309009714), or `None` for a large crystal |
 
 A `PDFInstrument` holds what the measurement adds:
@@ -228,15 +228,30 @@ A `PDFInstrument` holds what the measurement adds:
 | `PDFInstrument.kind` | `"pdf_neutron"` or `"pdf_xray"`, which has to be the data's radiation |
 | `PDFInstrument.scale` | the factor on the whole of G(r) |
 | `PDFInstrument.envelope` | a `GaussianEnvelope`: `GaussianEnvelope.qdamp`, in Å⁻¹, damps G(r) by $\exp(-r^2 q^2/2)$ with $q$ its value. `GaussianEnvelope.kind` is `"gaussian"` |
-| `PDFInstrument.qbroad`, `PDFInstrument.qbroad_form` | the broadening that grows with distance, in Å⁻¹, and the form of it |
+| `PDFInstrument.broadening` | the broadening that grows with distance: an `AdditiveBroadening`, a `MultiplicativeBroadening`, or `None` for none |
+| `AdditiveBroadening.dq_over_q` | the relative Q resolution σ(ΔQ/Q), a standard deviation with no unit. `AdditiveBroadening.kind` is `"additive"` |
+| `MultiplicativeBroadening.qbroad` | PDFgui's $Q_\mathrm{broad}$, in Å⁻¹. `MultiplicativeBroadening.kind` is `"multiplicative"` |
 
-Published values of `qbroad` come in two forms, and one number means different widths under each.
-`"multiplicative"` multiplies the pair's own variance by 1 + `qbroad`²r², and `"additive"` is $\sigma^2 + Q_\mathrm{broad}^2 r^2$ (doi:10.1107/S0021889803026670).
-`PDFInstrument.qbroad_form` therefore has no default, and a non-zero or varying `qbroad` without it is refused.
-Only `"multiplicative"` is computed so far.
+Two different numbers are called Q broadening, and `PDFInstrument.broadening` says which one you have.
+`"additive"` takes the relative Q resolution σ(ΔQ/Q), which has no unit and adds its square times r² to the variance of every pair (doi:10.1107/S0021889803026670).
+`"multiplicative"` takes PDFgui's $Q_\mathrm{broad}$ in Å⁻¹, which multiplies the pair's own variance by $1 + Q_\mathrm{broad}^2 r^2$, so it also depends on how much the atoms move.
+The first describes the instrument where its resolution is close to proportional to Q.
+Calibrated on a standard, it can be held on a sample fitted over the same range; free it once to see whether it stays, since a pattern merged from detectors of different resolution gives another value for another range.
+The second can be held only if the sample's displacements are those of the standard; otherwise refine it on the sample.
+For a standard with one kind of site the two convert: the first is the second times √(2U) of the standard.
+The program a published number was used in does not prove which one it is.
+If you cannot tell, refine it.
+
+<!-- api-doc: no-exec — it needs the structure and data of the next section -->
+```python
+instrument = rx.PDFInstrument(
+    kind="pdf_neutron",
+    broadening=rx.AdditiveBroadening(dq_over_q=rx.Parameter(value=0.002)))
+```
 
 A pair whose σ² is zero or below, or whose σ is under 0.01 Å, has no peak to draw, and the model refuses it with `PDF_WIDTH_NONPOSITIVE` and the pair's name.
 Zero displacements do that, and so does a δ too large for the shortest bond.
+The width judged is the atoms' own, before an additive broadening, which would hide such a δ.
 
 ## Refine a structure
 
@@ -278,7 +293,7 @@ A parameter on its bound keeps an esd, which is the one it would have without th
 A value that G(r) is even about has none, as `qdamp` at 0 or a right angle that symmetry does not fix.
 A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NONPOSITIVE` says when the fit wanted to go further.
 It also stops where the tail of a peak would be longer than the data and `extension` together, and `BOUND_HIT` says so.
-With `qbroad` free too, the two can grow past that together, and the fit ends with `PDF_PAIRS_UNSETTLED`.
+With a broadening free too, the two can grow past that together, and the fit ends with `PDF_PAIRS_UNSETTLED`.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
 A factor on all the occupancies is a factor on the scale, so those do not refine together.

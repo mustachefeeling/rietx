@@ -569,12 +569,24 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
         unit="Å⁻¹", default="0.0", typical="0.05 halves G(r) at 24 Å",
         anchor="theory/pair-distribution.html#damping",
     ),
-    "instrument.qbroad": HelpEntry(
-        title="Broadening that grows with distance",
+    "instrument.broadening.dq_over_q": HelpEntry(
+        title="Relative Q resolution",
         description=(
-            "Widens the peaks of a G(r) with distance, from a Q resolution that grows with Q. "
-            "Refined only when `qbroad_form` says which of two published forms the number is "
-            "in. Refine it on a standard and hold it on the sample."
+            "Widens the peaks of a G(r) with distance by the instrument's relative Q "
+            "resolution, σ(ΔQ/Q), whatever the atoms do. It is a standard deviation: a full "
+            "width is 2.355 times it. Refine it on a well-crystallised standard over the range "
+            "you will fit, hold it on the sample, and free it once to see whether it stays."
+        ),
+        unit=None, default="0.0",
+        typical="0.001 to 0.003 on six neutron instruments at spallation sources",
+        anchor="theory/pair-distribution.html#peak-widths",
+    ),
+    "instrument.broadening.qbroad": HelpEntry(
+        title="Broadening in proportion to the atoms' own",
+        description=(
+            "Widens the peaks of a G(r) with distance in proportion to the atoms' own "
+            "displacements, as PDFgui does. A value from a standard holds only for a sample "
+            "with the standard's displacements, so refine it on the sample."
         ),
         unit="Å⁻¹", default="0.0", typical="0.02 widens a peak at 20 Å by 8 %",
         anchor="theory/pair-distribution.html#peak-widths",
@@ -1085,8 +1097,9 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
     "phases.*.pdf.delta1": HelpEntry(
         title="Correlated motion, 1/r",
         description=(
-            "Sharpens the near peaks of a G(r): a pair's variance is multiplied by "
-            "1 − δ₁/r − δ₂/r² + …, because atoms close together move together. This is the "
+            "Sharpens the near peaks of a G(r): the variance a pair has from its atoms is "
+            "multiplied by 1 − δ₁/r − δ₂/r² + …, because atoms close together move together. "
+            "This is the "
             "form for motion well above the Debye temperature. Refine this or `delta2`, "
             "whichever fits better: over one short range they do the same thing. A phase with "
             "`rcut` refines `sratio` and holds both. A value too "
@@ -1098,8 +1111,9 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
     "phases.*.pdf.delta2": HelpEntry(
         title="Correlated motion, 1/r²",
         description=(
-            "Sharpens the near peaks of a G(r): a pair's variance is multiplied by "
-            "1 − δ₁/r − δ₂/r² + …, because atoms close together move together. This is the "
+            "Sharpens the near peaks of a G(r): the variance a pair has from its atoms is "
+            "multiplied by 1 − δ₁/r − δ₂/r² + …, because atoms close together move together. "
+            "This is the "
             "low-temperature form. Refine this or `delta1`, whichever fits better. A phase with "
             "`rcut` refines `sratio` and holds both. A value too "
             "large for the shortest bond leaves it no width, and is refused."
@@ -1110,8 +1124,9 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
     "phases.*.pdf.sratio": HelpEntry(
         title="Width ratio of the near peaks",
         description=(
-            "Multiplies the width of every peak of a G(r) closer than `rcut`: a bonded "
-            "group moves as one, so its own distances are sharper. It does the job of "
+            "Multiplies the width the atoms give every peak of a G(r) closer than `rcut`: a "
+            "bonded group moves as one, so its own distances are sharper. An additive "
+            "broadening of the instrument is not multiplied. It does the job of "
             "`delta1` and `delta2`, and is refined only when `rcut` is set."
         ),
         unit=None, default="1.0", typical="0 to 1",

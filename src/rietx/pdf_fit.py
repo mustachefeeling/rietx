@@ -71,7 +71,8 @@ from .strategy.staged import (
     check_biso_plausible,
 )
 
-#: the rows a pair's width depends on
+#: the rows the atoms' part of a pair's width depends on, which decides whether the
+#: pair can be drawn; an additive broadening is no part of it
 _WIDTH = re.compile(r"\.(biso|adp\.\w+|pdf\.\w+|qbroad)$")
 
 ESD_CALIBRATION = ("tested on synthetic white and Q-weighted noise only; "
@@ -168,7 +169,7 @@ class PDFRefinement:
                     there = any(e.path == glob for e in table.entries)
                     raise ValueError(
                         f"stages: {glob!r} frees no parameter of this fit: " + (
-                            _held_by(glob, table) if there else
+                            _held_by(glob, table) if there else _broadening_hint(glob, table) or
                             did_you_mean(glob, table.moving_paths, n=1) or "there is none"))
                 work.asked.append(_freed_nothing(glob, n, table))
             if not table.free_paths:
@@ -206,9 +207,18 @@ def _held_by(path: str, table: PDFParameterTable) -> str:
         return f"{path} is held by its own vary=False"
     if entry.tie is not None:
         return f"{path} follows another parameter"
-    if path == "instrument.qbroad":
-        return f"{path} needs a qbroad_form"
     return f"{path} is fixed by the symmetry or the model"
+
+
+def _broadening_hint(glob: str, table: PDFParameterTable) -> str | None:
+    """What to name instead of a broadening's parameter that this fit does not have."""
+    if not re.search(r"broad|dq_over_q", glob):
+        return None
+    has = [e.path for e in table.entries if e.path.startswith("instrument.broadening.")]
+    if has:
+        return f"the instrument's broadening has the one parameter {has[0]}"
+    return ("give the instrument a broadening, AdditiveBroadening() or "
+            "MultiplicativeBroadening(), to refine its parameter")
 
 
 def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
@@ -226,6 +236,8 @@ def _freed_nothing(glob: str, n: int, table: PDFParameterTable) -> Diagnostic:
         hint = "Leave it out of the stage, or change what holds it."
     elif ".pdf." in glob and not any(".pdf." in path for path in can):
         hint = "Give the phase pdf=PDFTerms(...) to refine its terms."
+    elif (said := _broadening_hint(glob, table)) is not None:
+        hint = said[:1].upper() + said[1:] + "."
     elif ".dof." in glob and not dofs:
         hint = "No atom of this phase has a position that is free to move. Leave it out."
     else:
@@ -426,10 +438,14 @@ class _Fit:
         return self.residual(theta)
 
     def _variances(self, theta: np.ndarray) -> np.ndarray:
-        """σ² of every listed pair, over the least there is a curve for."""
+        """The atoms' σ² of every listed pair, over the least there is a curve for."""
         values, model = self.table.decode(theta), self.model
-        least = NARROWEST if model.q_step is None else model.q_step.finest
-        return model.variances(values, *model.distances_and_spreads(values)) / least**2
+        return (model.atoms_variances(values, *model.distances_and_spreads(values))
+                / self._least()**2)
+
+    def _least(self) -> float:
+        """The least σ (Å) there is a curve for."""
+        return NARROWEST if self.model.q_step is None else self.model.q_step.finest
 
     def _kinds(self) -> np.ndarray:
         """A number for each listed pair, the same for all of the same two atoms."""
@@ -455,8 +471,26 @@ class _Fit:
         first = first[left[first] <= 1]
         return first[left[first] + 1e-9 * np.abs(left[first]) < least[kind[first]]].tolist()
 
+    def _broadening_step(self, theta: np.ndarray, c: int) -> float | None:
+        """The value of column ``c`` that adds as much to the variance of a pair at
+        the end of the range as the atoms give it, or ``None`` where the column is
+        no broadening."""
+        path = self.table.free_paths[c]
+        if not path.startswith("instrument.broadening."):
+            return None
+        if path.endswith(".qbroad"):
+            return 1 / self.model.end
+        return math.sqrt(max(float(self._variances(theta).mean()), 1.0)) * (
+            self._least() / self.model.end)
+
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
-        """∂residual/∂θ by forward differences, backward where a step gives no curve."""
+        """∂residual/∂θ by forward differences, backward where a step gives no curve.
+
+        G(r) is even in a broadening, so near 0 its slope is next to nothing and
+        the solver would go a thousand times too far for it.  Where the step the
+        slope asks for is longer than :meth:`_broadening_step`, the difference is
+        taken over that one instead.
+        """
         base = self.residual(theta, model, weight)
         lo, hi = self.table.bounds()
         out, self.stuck = np.empty((len(base), len(theta))), []
@@ -471,6 +505,13 @@ class _Fit:
             else:       # the step leaves the row where it is, and `stopped_by` says so
                 out[:, c] = 0.0
                 self.stuck.append(c)
+            wide = self._broadening_step(theta, c)
+            if wide is not None and abs(out[:, c] @ base) > wide * (out[:, c] @ out[:, c]):
+                moved = theta.copy()
+                moved[c] += wide
+                over = (self.residual(moved, model, weight) - base) / wide
+                if np.isfinite(over).all():
+                    out[:, c] = over
         return out
 
     def slopes(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
@@ -503,15 +544,17 @@ class _Fit:
         """The table's bounds, with each free B ending where the model lists no
         pair of a broader one.
 
-        Qbroad and sratio lower that end.  Where one is free it counts as
+        A broadening and sratio lower that end.  Where one is free it counts as
         absent, for its start says nothing of where it goes, and a pair of the
         two that is too broad is refused when the pairs are listed again.  To
-        bring B down there and go on is worse: Qbroad then grows in its place.
+        bring B down there and go on is worse: the broadening then grows in its place.
         """
         lo, hi = (np.array(b, dtype=np.float64) for b in self.table.bounds())
         theta = self.table.x0()
         values = self.table.decode(theta)
-        for path, absent in (("instrument.qbroad", 0.0), ("phases.0.pdf.sratio", 1.0)):
+        for path, absent in (("instrument.broadening.qbroad", 0.0),
+                             ("instrument.broadening.dq_over_q", 0.0),
+                             ("phases.0.pdf.sratio", 1.0)):
             if path in self.table.free_paths:
                 values = {**values, path: absent}
         largest = 8 * math.pi**2 * self.model.largest_u(values) * (1 - 1e-9)
@@ -599,12 +642,14 @@ class _Fit:
         if found is None:
             return untried
         *pair, name, _ = found
+        before = (" before the instrument's broadening"
+                  if self.model.resolution(self.table.decode(theta)) else "")
         return [path for path in self.table.free_paths
-                if re.search(r"\.(delta[12]|sratio|qbroad)$", path) or (
+                if re.search(r"\.(delta[12]|sratio|qbroad|dq_over_q)$", path) or (
                     path.startswith(tuple(f"phases.0.atoms.{j}." for j in pair))
                     and re.search(r"\.(biso|adp\.\w+)$", path))], (
                         f"The fit stopped at an edge and not at a minimum: its next step would "
-                        f"leave {name} no peak width to draw."), (
+                        f"leave {name} no peak width to draw{before}."), (
                         "Check the displacements that are held, which these may be making up for. "
                         "Then hold the parameters named here at known values, and refit.")
 
