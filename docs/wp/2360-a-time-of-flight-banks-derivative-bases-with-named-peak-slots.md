@@ -24,8 +24,8 @@ W1 later registers.
   (`max|H − Ω| = 0`), and computed with Ω they cost 1.04–1.12× Ω alone. `CompiledTOFModel.derivative_bases`
   raises.
 - **The slot trap (Rule 5 *Convention*).** A bank's `phase_peaks` returns `(pos, α, β, σ, γ, intensity)`
-  (σ in the fourth place). The X-ray chain gathers positions 0..3 as position, two widths and intensity
- . Reused positionally, it would read σ as the intensity, every bank column would
+  (σ in the fourth place). The X-ray chain gathers positions 0..3 as position, two widths and intensity.
+  Reused positionally, it would read σ as the intensity, every bank column would
   come back wrong, and nothing would raise. About twenty call sites read `phase_peaks` positionally
   (`report/satellites.py:121` unpacks a four-tuple). A convention that lets the likeliest mistake pass in silence is
   a convention found wrong, so the slots are named everywhere in one change. `_peak_chain_at` then iterates the
@@ -33,8 +33,7 @@ W1 later registers.
   `phase_peaks` does not take, and that is handled here.
 - **σ² as the Gaussian slot** (#2140 decision 2). The d-laws are linear in σ², so a forward difference of
   `phase_peaks` is exact in it. The σ slot carries the √'s secant error (2.2e-7–2.5e-7 on the sig columns against
-  < 1e-9 elsewhere) and an unbounded slope as σ² → 0. `phase_peaks` computes σ = √max(var, 0) today
- .
+  < 1e-9 elsewhere) and an unbounded slope as σ² → 0. `phase_peaks` computes σ = √max(var, 0) today.
 - **γ = 0** (#2140 decision 3). `back_to_back_pseudovoigt_derivs` refused it, saying a one-sided limit "no source
   gives". The closed form's right-hand limit is finite and matches a one-sided
   difference to 2e-8. A free γ coefficient at 0 compiles to type 3, so the refusal is reachable from a fit. The
