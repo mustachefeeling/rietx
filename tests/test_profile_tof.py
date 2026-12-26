@@ -22,6 +22,8 @@ from scipy.special import voigt_profile
 
 import rietx.model.profiles.tof as tof
 from rietx.model.profiles.tof import (
+    BackToBackGaussian,
+    BackToBackPseudoVoigt,
     back_to_back_exponential,
     back_to_back_gaussian,
     back_to_back_gaussian_derivs,
@@ -386,10 +388,211 @@ def test_the_derivs_value_is_the_shape_bit_for_bit():
                           back_to_back_pseudovoigt(dt, 0.3, 0.2, 8.0, 10.0))
 
 
-def test_a_gamma_derivative_at_gamma_zero_is_refused():
-    """the one-sided limit is in no source, so it is refused."""
-    with pytest.raises(ValueError, match="strictly positive"):
-        back_to_back_pseudovoigt_derivs(DT5, 0.3, 0.2, 8.0, 0.0)
+def test_a_negative_gamma_is_refused_by_the_partials():
+    """a Lorentzian FWHM cannot be negative; γ = 0 is legal (the limit)."""
+    with pytest.raises(ValueError, match="cannot be negative"):
+        back_to_back_pseudovoigt_derivs(DT5, 0.3, 0.2, 8.0, -1e-9)
+
+
+# ------------------------------------------------------ the kinds' named slots
+FLOOR_SQ = tof._MIN_SIGMA_US ** 2
+
+#: (α, β, σ², γ): the rates and widths of the sets above, γ = 0, and σ² on the
+#: profile's own floor with and without a Lorentzian width
+SLOT_SETS = [(a, b, v, g)
+             for a, b in ((0.3, 0.2), (1.5, 0.02), (0.05, 1.0))
+             for v in (FLOOR_SQ, 4.0, 900.0)
+             for g in (0.0, 0.5, 10.0)]
+
+
+def _slot_grid(sigma_sq, gamma):
+    """Offsets that resolve the peak's own width, its cusp included, and the
+    pulse's tails."""
+    w = math.sqrt(8 * LN2 * sigma_sq) + gamma
+    near = w * np.array([0.0, 0.1, 0.35, 1.0, 3.0])
+    return np.unique(np.concatenate([-near, near, [-40.0, -5.0, 5.0, 40.0, 200.0]]))
+
+
+def _five_point(f, x, h, one_sided):
+    """f′(x) to O(h⁴): central, or from the right where x is an edge."""
+    if one_sided:
+        return (-25.0 * f(x) + 48.0 * f(x + h) - 36.0 * f(x + 2 * h)
+                + 16.0 * f(x + 3 * h) - 3.0 * f(x + 4 * h)) / (12.0 * h)
+    return (f(x - 2 * h) - 8.0 * f(x - h) + 8.0 * f(x + h) - f(x + 2 * h)) / (12.0 * h)
+
+
+def _slot_references(kind, dt, a, b, v, g):
+    """∂/∂dt and each slot's plane by five-point differences of ``value``.
+
+    The stencil is one-sided at an edge of the domain (γ = 0; σ² on the floor,
+    below which the shape is flat).  With γ > 0 on the floor the shape is
+    smooth in σ on the scale of γ and not in σ², so σ is stepped there and the
+    chain rule's 1/(2σ) applied to the reference.
+    """
+    tail = (g,) if len(kind.slots) == 4 else ()
+    f = kind.value
+    w = math.sqrt(8 * LN2 * v) + g
+    on_floor = v == FLOOR_SQ
+    refs = [_five_point(lambda x: f(x, a, b, v, *tail), dt, 2e-3 * w, False),
+            _five_point(lambda x: f(dt, x, b, v, *tail), a, 2e-3 * a, False),
+            _five_point(lambda x: f(dt, a, x, v, *tail), b, 2e-3 * b, False)]
+    if on_floor and g > 0.0:
+        s = math.sqrt(v)
+        refs.append(_five_point(lambda x: f(dt, a, b, x * x, *tail), s, 2e-3 * g, True)
+                    / (2.0 * s))
+    else:
+        refs.append(_five_point(lambda x: f(dt, a, b, x, *tail), v, 2e-3 * v, on_floor))
+    if tail:
+        refs.append(_five_point(lambda x: f(dt, a, b, v, x), g, 2e-3 * w, g == 0.0))
+    return refs
+
+
+def _slot_terms(kind, dt, a, b, v, g):
+    """Σ|terms| of each plane: the closed form's own terms at their moduli,
+    with S(w) = e^w·E₁(w) one term.  The scale rounding is measured on."""
+    s = max(math.sqrt(v), tof._MIN_SIGMA_US)
+    big, eta, sg = (float(x) for x in tof_pseudovoigt_widths(s, g))
+    k = 2.0 * (a + b) ** 2
+    n, ta, tb, gs = tof._gauss_parts(dt, a, b, sg)
+    ta, tb = np.abs(ta), np.abs(tb)
+    r2 = math.sqrt(2.0 / math.pi)
+    g_h = n * (ta + tb)
+    g_t = n * (a * ta + b * tb)
+    g_a = b * b / k * (ta + tb) + n * (a * sg * sg + np.abs(dt)) * ta + n * sg * r2 * gs
+    g_b = a * a / k * (ta + tb) + n * (b * sg * sg + np.abs(dt)) * tb + n * sg * r2 * gs
+    g_s = n * sg * (a * a * ta + b * b * tb) + 0.5 * a * b * r2 * gs
+    if len(kind.slots) == 3:
+        return [g_t, g_a, g_b, g_s / (2.0 * s)]
+    ln, p, q_, sp, sq = tof._lorentz_parts(dt, a, b, big)
+    sp, sq, p, q_ = (np.abs(x) for x in (sp, sq, p, q_))
+    l_h = 2.0 * ln / math.pi * (sp + sq)
+    l_t = 2.0 * ln / math.pi * (a * (sp + 1.0 / p) + b * (sq + 1.0 / q_))
+    l_a = 2.0 / math.pi * b * b / k * (sp + sq) + 2.0 * ln / (math.pi * a) * p * sp
+    l_b = 2.0 / math.pi * a * a / k * (sp + sq) + 2.0 * ln / (math.pi * b) * q_ * sq
+    # ∂Γ/∂Γ_G ≤ 1, ∂Γ/∂γ ≤ 1 and |η′| ≤ 1.37 over 0 ≤ q ≤ 1
+    blend = 1.37 * (l_h + g_h) / big
+    root = tof.SQRT_8LN2
+    d_s = (1.0 - eta) * g_s + eta * 0.5 * l_t * root + blend * root * (g / big)
+    return [(1.0 - eta) * g_t + eta * l_t, (1.0 - eta) * g_a + eta * l_a,
+            (1.0 - eta) * g_b + eta * l_b, d_s / (2.0 * s),
+            (1.0 - eta) * g_s / root + eta * 0.5 * l_t + blend]
+
+
+def _worst_slot_errors(kind, sets):
+    """The largest |closed form − reference| of each plane over the largest
+    Σ|terms| of its call, the measure ``test_compiled_kernels`` holds a basis
+    to; the worst over the sets.  Not element by element: a five-point stencil
+    cannot follow e^(−dt²/2σ²) tens of σ out, where the plane is nothing."""
+    worst = np.zeros(1 + len(kind.slots))
+    for a, b, v, g in sets:
+        dt = _slot_grid(v, g)
+        tail = (g,) if len(kind.slots) == 4 else ()
+        got = kind.value_and_partials(dt, a, b, v, *tail)
+        rows = zip([got.d_dt, *got.d_slots], _slot_references(kind, dt, a, b, v, g),
+                   _slot_terms(kind, dt, a, b, v, g), strict=True)
+        for i, (plane, ref, terms) in enumerate(rows):
+            err = float(np.max(np.abs(plane - ref)) / np.max(terms))
+            assert math.isfinite(err)
+            worst[i] = max(worst[i], err)
+    return worst
+
+
+KINDS = [pytest.param(BackToBackGaussian, id="type1"),
+         pytest.param(BackToBackPseudoVoigt, id="type3")]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_slot_plane_agrees_with_a_five_point_difference(kind):
+    """each plane within 1e-7 of its Σ|terms| on a grid holding γ = 0 and σ² on
+    the floor."""
+    sets = [t for t in SLOT_SETS if len(kind.slots) == 4 or t[3] == 0.0]
+    worst = _worst_slot_errors(kind, sets)
+    assert np.all(worst <= 1e-7), dict(zip(("dt", *kind.slots), worst, strict=True))
+
+
+@pytest.mark.parametrize(("flip", "plane"), [(1, 0), (2, 1), (3, 2), (4, 3), (4, 4)])
+def test_a_flipped_lorentzian_sign_fails_the_slot_check(monkeypatch, flip, plane):
+    """the positive arm of the test above: one Lorentzian partial with its sign
+    flipped moves the plane it feeds far past the bar."""
+    real = tof._lorentz_derivs
+
+    def flipped(*args):
+        out = list(real(*args))
+        out[flip] = -out[flip]
+        return tuple(out)
+
+    monkeypatch.setattr(tof, "_lorentz_derivs", flipped)
+    assert _worst_slot_errors(BackToBackPseudoVoigt, SLOT_SETS)[plane] > 1e-2
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_exchange_symmetry_holds_for_every_slot(kind):
+    """H(dt; α, β) = H(−dt; β, α), so ∂/∂α(dt; α, β) = ∂/∂β(−dt; β, α), ∂/∂dt
+    changes sign, and the width planes are unchanged.  Bit for bit on the
+    Gaussian; to 1e-13 of Σ|terms| with a Lorentzian, whose two sides may take
+    different ``scaled_exp1`` branches."""
+    bar = 0.0 if len(kind.slots) == 3 else 1e-13
+    for a, b, v, g in SLOT_SETS:
+        if len(kind.slots) == 3 and g > 0.0:
+            continue
+        dt = _slot_grid(v, g)
+        tail = (g,) if len(kind.slots) == 4 else ()
+        one = kind.value_and_partials(dt, a, b, v, *tail)
+        two = kind.value_and_partials(-dt, b, a, v, *tail)
+        pairs = [(one.d_dt, -two.d_dt), (one.d_slots[0], two.d_slots[1]),
+                 (one.d_slots[1], two.d_slots[0]), (one.d_slots[2], two.d_slots[2])]
+        if tail:
+            pairs.append((one.d_slots[3], two.d_slots[3]))
+        for (x, y), terms in zip(pairs, _slot_terms(kind, dt, a, b, v, g), strict=True):
+            assert np.all(np.abs(x - y) <= bar * terms)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_slot_value_is_the_shape_bit_for_bit(kind):
+    """the expansion's value, ``value`` and the σ-taking shape are one number,
+    γ = 0 and σ² at, below and above the floor included."""
+    dt = np.linspace(-80.0, 200.0, 281)
+    shape = back_to_back_gaussian if len(kind.slots) == 3 else back_to_back_pseudovoigt
+    for v in (-1.0, 0.0, 0.5 * FLOOR_SQ, FLOOR_SQ, 64.0):
+        for g in ((0.0, 10.0) if len(kind.slots) == 4 else (None,)):
+            tail = () if g is None else (g,)
+            want = shape(dt, 0.3, 0.2, math.sqrt(max(v, 0.0)), *tail)
+            got = kind.value_and_partials(dt, 0.3, 0.2, v, *tail)
+            assert np.array_equal(got.value, want)
+            assert np.array_equal(kind.value(dt, 0.3, 0.2, v, *tail), want)
+            assert len(got.d_slots) == len(kind.slots)
+            assert all(np.all(np.isfinite(x)) for x in (got.d_dt, *got.d_slots))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_partials_follow_the_sigma_floor(kind):
+    """below the floor the shape is flat in σ, so its σ² plane is 0 and the
+    others are the floor's own; at the floor the σ² plane is the right-hand
+    derivative, not 0."""
+    dt = _slot_grid(FLOOR_SQ, 0.0)
+    tail = (0.0,) if len(kind.slots) == 4 else ()
+    at = kind.value_and_partials(dt, 0.3, 0.2, FLOOR_SQ, *tail)
+    assert np.max(np.abs(at.d_slots[2])) > 0.0
+    for v in (0.0, 0.25 * FLOOR_SQ):
+        low = kind.value_and_partials(dt, 0.3, 0.2, v, *tail)
+        assert np.array_equal(low.d_slots[2], np.zeros_like(dt))
+        assert np.array_equal(low.d_dt, at.d_dt)
+        for i, name in enumerate(kind.slots):
+            if name != "sigma_sq":
+                assert np.array_equal(low.d_slots[i], at.d_slots[i])
+
+
+def test_the_gamma_limit_is_reached_from_above():
+    """∂H/∂γ at γ = 0 is the value the plane tends to as γ → 0⁺, elementwise
+    in a mixed array too."""
+    dt = _slot_grid(64.0, 0.0)
+    at = BackToBackPseudoVoigt.value_and_partials(dt, 0.3, 0.2, 64.0, 0.0).d_slots[3]
+    near = BackToBackPseudoVoigt.value_and_partials(dt, 0.3, 0.2, 64.0, 1e-9).d_slots[3]
+    assert np.max(np.abs(near - at)) <= 1e-8 * np.max(np.abs(at))
+    mixed = BackToBackPseudoVoigt.value_and_partials(
+        np.concatenate([dt, dt]), 0.3, 0.2, 64.0,
+        np.repeat([0.0, 5.0], len(dt))).d_slots[3]
+    assert np.array_equal(mixed[:len(dt)], at)
 
 
 # ------------------------------------------------------ § 7.7 laws and T <-> d

@@ -74,11 +74,21 @@ No ``erfc``/``erfcx``/``E₁`` exists on the backend op set, so:
 Every function is pure array arithmetic on :mod:`rietx.backend`; the value
 returned by each ``*_derivs`` is computed from the same intermediates as the
 plain shape and is bit-identical to it.
+
+Slots
+-----
+A bank's peak carries more shape parameters than an angle-dispersive one, so
+its partials travel by name: :class:`BackToBackGaussian` (profile function 1)
+and :class:`BackToBackPseudoVoigt` (function 3) each declare ``slots`` and
+return one plane per slot.  The Gaussian slot is the **variance** σ², not σ:
+the d-laws are linear in σ² (:func:`tof_sigma_sq`), and ∂σ/∂σ² has no bound as
+σ² → 0.
 """
 
 from __future__ import annotations
 
 import math
+from typing import ClassVar, NamedTuple
 
 import numpy as np
 
@@ -504,10 +514,16 @@ def back_to_back_gaussian_derivs(dt, alpha, beta, sigma):
         ∂H/∂β  = α²/(2(α+β)²)·(A+B) + N(βσ² − dt)B − Nσ√(2/π)·g
 
     The value is built from the same intermediates as the shape and equals
-    it bit for bit.
+    it bit for bit.  Every partial is the shape's own below its σ floor too
+    (``_MIN_SIGMA_US``): dt, α and β are taken at the floored σ the shape
+    evaluates at, and ∂H/∂σ is 0 where the floor holds the shape flat.  *At*
+    the floor it is the right-hand derivative, the one a fit held at or above
+    the floor sees.
     """
     xp = get_backend()
     dt = xp.asarray(dt, dtype=np.float64)
+    below = xp.asarray(sigma, dtype=np.float64) < _MIN_SIGMA_US
+    sigma = xp.maximum(sigma, _MIN_SIGMA_US)
     norm, a_term, b_term, g = _gauss_parts(dt, alpha, beta, sigma)
     h = norm * (a_term + b_term)
     s2 = sigma * sigma
@@ -517,6 +533,7 @@ def back_to_back_gaussian_derivs(dt, alpha, beta, sigma):
     d_dt = norm * (alpha * a_term - beta * b_term)
     d_sigma = (norm * (alpha * alpha * sigma * a_term + beta * beta * sigma * b_term)
                - 0.5 * alpha * beta * _SQRT_2_OVER_PI * g)
+    d_sigma = xp.where(below, 0.0, d_sigma)
     d_alpha = (beta * beta / ssum2) * ab + norm * (alpha * s2 + dt) * a_term - gauss_tail
     d_beta = (alpha * alpha / ssum2) * ab + norm * (beta * s2 - dt) * b_term - gauss_tail
     return h, d_dt, d_alpha, d_beta, d_sigma
@@ -649,28 +666,42 @@ def back_to_back_pseudovoigt_derivs(dt, alpha, beta, sigma, gamma):
         ∂H/∂σ = (1−η)·∂H_G/∂σ_Γ·∂σ_Γ/∂σ + η·∂H_L/∂Γ·∂Γ/∂σ + η′·∂q/∂σ·(H_L − H_G)
         ∂H/∂γ = (1−η)·∂H_G/∂σ_Γ·∂σ_Γ/∂γ + η·∂H_L/∂Γ·∂Γ/∂γ + η′·∂q/∂γ·(H_L − H_G)
 
-    with q = γ/Γ and the TCH polynomial's own partials.  **γ must be strictly
-    positive**: at γ = 0 the γ-derivative would need a one-sided limit no
-    source gives, so it is refused (a fit seeds γ at a small positive value
-    instead).  The returned value is the same arithmetic as
-    :func:`back_to_back_pseudovoigt` at γ > 0.
+    with q = γ/Γ and the TCH polynomial's own partials.  The returned value is
+    the same arithmetic as :func:`back_to_back_pseudovoigt`, bit for bit.
+
+    **At γ = 0** the partials are the right-hand limit γ → 0⁺, which these
+    forms give as they stand: Γ = Γ_G, η = q = 0, ∂Γ/∂γ = c₁/5 (c₁ the first
+    coefficient of the Γ⁵ polynomial) and ∂q/∂γ = 1/Γ_G, so
+
+        ∂H/∂γ = (c₁/5)/√(8 ln2)·∂H_G/∂σ + (e₁/Γ_G)·(H_L(Γ_G) − H_G)
+
+    with e₁ the first coefficient of η(q).  A Lorentzian width cannot be
+    negative, so the one-sided derivative is the derivative a fit needs there;
+    a negative γ is refused.
+
+    **The σ floor** (``_MIN_SIGMA_US``) acts on the width the Gaussian half is
+    drawn at: σ itself at γ = 0, σ_Γ at γ > 0.  The partials follow it, so at
+    γ = 0 and σ below the floor ∂H/∂σ is 0 and ∂H/∂γ is the limit at the floor.
     """
     xp = get_backend()
     g_val = _concrete(gamma)
-    if g_val is not None and np.any(g_val <= 0.0):
+    if g_val is not None and np.any(g_val < 0.0):
         raise ValueError(
-            "back_to_back_pseudovoigt_derivs(): gamma must be strictly positive "
-            "when a γ-derivative is requested — at γ = 0 it needs a one-sided "
-            "limit no source gives; seed γ at a small positive value, or use "
-            "back_to_back_gaussian_derivs for a purely Gaussian shape")
+            f"back_to_back_pseudovoigt_derivs(): gamma is a Lorentzian FWHM and "
+            f"cannot be negative, got min gamma = {float(np.min(g_val))}")
     sig = xp.asarray(sigma, dtype=np.float64)
     gam = xp.asarray(gamma, dtype=np.float64)
+    off = gam == 0.0
+    flat = off & (sig < _MIN_SIGMA_US)
+    # at γ = 0 the shape is the Gaussian at the floored σ; at γ > 0 σ enters Γ
+    # as it is
+    sig = xp.where(flat, _MIN_SIGMA_US, sig)
     big_gamma, eta, sigma_gamma = tof_pseudovoigt_widths(sig, gam)
     h_g, g_dt, g_da, g_db, g_ds = back_to_back_gaussian_derivs(
         dt, alpha, beta, sigma_gamma)
     h_l, l_dt, l_da, l_db, l_dw = _lorentz_derivs(dt, alpha, beta, big_gamma)
     one_m = 1.0 - eta
-    h = one_m * h_g + eta * h_l
+    h = xp.where(off, h_g, one_m * h_g + eta * h_l)
 
     c1, c2, c3, c4 = _TCH_GAMMA
     e1, e2, e3 = _TCH_ETA
@@ -692,6 +723,86 @@ def back_to_back_pseudovoigt_derivs(dt, alpha, beta, sigma, gamma):
     d_beta = one_m * g_db + eta * l_db
     d_sigma = (one_m * g_ds * (dgam_dsig / SQRT_8LN2) + eta * l_dw * dgam_dsig
                + deta_dq * dq_dsig * lg)
+    d_sigma = xp.where(flat, 0.0, d_sigma)
     d_gamma = (one_m * g_ds * (dgam_dgl / SQRT_8LN2) + eta * l_dw * dgam_dgl
                + deta_dq * dq_dgam * lg)
     return h, d_dt, d_alpha, d_beta, d_sigma, d_gamma
+
+
+# ---------------------------------------------------------------------------
+# the kinds: a shape, its named slots and one partial per slot
+# ---------------------------------------------------------------------------
+class SlotPartials(NamedTuple):
+    """One expansion of a peak shape: its value and its first partials.
+
+    ``d_dt`` is ∂H/∂dt with dt = channel − peak, so ∂H/∂(peak position) is
+    ``-d_dt``.  ``d_slots`` holds one array per name in the kind's ``slots``,
+    in that order.
+    """
+
+    value: np.ndarray
+    d_dt: np.ndarray
+    d_slots: tuple
+
+
+def _sigma_from_sq(sigma_sq):
+    """σ = √σ², 0 where the variance is not positive (a d-law may go negative)."""
+    xp = get_backend()
+    var = xp.asarray(sigma_sq, dtype=np.float64)
+    positive = var > 0.0
+    return xp.where(positive, xp.sqrt(xp.where(positive, var, 1.0)), 0.0)
+
+
+def _per_variance(d_sigma, sigma):
+    """∂H/∂σ² = (∂H/∂σ)/(2σ), with σ in the divisor held at ``_MIN_SIGMA_US``.
+
+    Exact at and above the floor.  Below it the plane is 0 where the shape is
+    flat (γ = 0).  At γ > 0 the TCH width is linear in σ as σ → 0, so the true
+    slope in σ² has no bound there and the floored divisor keeps the plane
+    finite.
+    """
+    xp = get_backend()
+    return d_sigma / (2.0 * xp.maximum(sigma, _MIN_SIGMA_US))
+
+
+class BackToBackGaussian:
+    """GSAS TOF profile function 1 by named slot (:func:`back_to_back_gaussian`)."""
+
+    slots: ClassVar[tuple[str, ...]] = ("alpha", "beta", "sigma_sq")
+
+    @staticmethod
+    def value(dt, alpha, beta, sigma_sq):
+        """The shape at offset ``dt`` (channel − peak, µs), σ² in µs²."""
+        return back_to_back_gaussian(dt, alpha, beta, _sigma_from_sq(sigma_sq))
+
+    @staticmethod
+    def value_and_partials(dt, alpha, beta, sigma_sq) -> SlotPartials:
+        """:meth:`value`, bit for bit, with ∂/∂dt and one partial per slot."""
+        sigma = _sigma_from_sq(sigma_sq)
+        h, d_dt, d_alpha, d_beta, d_sigma = back_to_back_gaussian_derivs(
+            dt, alpha, beta, sigma)
+        return SlotPartials(h, d_dt, (d_alpha, d_beta,
+                                      _per_variance(d_sigma, sigma)))
+
+
+class BackToBackPseudoVoigt:
+    """GSAS TOF profile function 3 by named slot (:func:`back_to_back_pseudovoigt`)."""
+
+    slots: ClassVar[tuple[str, ...]] = ("alpha", "beta", "sigma_sq", "gamma")
+
+    @staticmethod
+    def value(dt, alpha, beta, sigma_sq, gamma):
+        """The shape at offset ``dt`` (channel − peak, µs), σ² in µs², the
+        Lorentzian FWHM γ in µs."""
+        return back_to_back_pseudovoigt(dt, alpha, beta,
+                                        _sigma_from_sq(sigma_sq), gamma)
+
+    @staticmethod
+    def value_and_partials(dt, alpha, beta, sigma_sq, gamma) -> SlotPartials:
+        """:meth:`value`, bit for bit, with ∂/∂dt and one partial per slot;
+        the γ partial at γ = 0 is the right-hand limit."""
+        sigma = _sigma_from_sq(sigma_sq)
+        h, d_dt, d_alpha, d_beta, d_sigma, d_gamma = (
+            back_to_back_pseudovoigt_derivs(dt, alpha, beta, sigma, gamma))
+        return SlotPartials(h, d_dt, (d_alpha, d_beta,
+                                      _per_variance(d_sigma, sigma), d_gamma))
