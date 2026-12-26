@@ -641,5 +641,8 @@ NOT_FEATURES: dict[str, str] = {
     "superspace § Commensurate sections": "group mathematics",
     "superspace § Magnetic superspace groups": "group mathematics",
     "superspace § The group of an irrep at an incommensurate k": "group mathematics",
+    "superspace § The structure factor": "a library function; no modulated refinement ships",
+    "superspace § Modulation functions": "a library function; no modulated refinement ships",
+    "superspace § The integral": "a library function; no modulated refinement ships",
 }
 

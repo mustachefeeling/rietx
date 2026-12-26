@@ -6,11 +6,11 @@ wave vector $\mathbf{q}$ that is not a reciprocal-lattice vector has no
 three-dimensional translation symmetry left. It is periodic in a
 four-dimensional superspace instead, and its symmetry is a (3+1)D superspace
 group {cite}`dewolff1981`. This chapter is the operator algebra `rietx` builds
-those groups with. It is the layer every later part of a modulated model
-rests on (the allowed waves at a site, the satellite absences, the structure
-factor), and none of those later parts is built yet: what is here is the
-groups, how two of them are compared, their one-line symbols, and the
-three-dimensional group of a commensurate section.
+those groups with: how two of them are compared, their one-line symbols, and the
+three-dimensional group of a commensurate section. It ends with the nuclear
+structure factor of a modulated structure, which is a library function. No
+refinement calls it yet: a pattern is still computed from a three-dimensional
+structure.
 
 ## The operators
 
@@ -233,3 +233,110 @@ its own stabiliser gives one group.
 
 {source}`rietx.crystallography.representation.incommensurate.isotropy_superspace_groups`
 
+(ss-structure-factor-section)=
+## The structure factor
+
+An atom of the basic structure at $\mathbf{r}$ carries functions of
+$\bar{x}_4 = \mathbf{q}\cdot(\mathbf{r} + \mathbf{n}) + t$, the internal
+coordinate of its position before displacement in cell $\mathbf{n}$: a displacement
+$\mathbf{u}(\bar{x}_4)$ and an occupation $p(\bar{x}_4)$. The cells of an
+incommensurate crystal sample $\bar{x}_4$ uniformly, so the sum over cells is
+an integral over one period. With $\mathbf{h}$ the three basic indices, $m$ the
+satellite order and $\mathbf{Q} = \mathbf{h} + m\mathbf{q}$, one atom
+contributes {cite}`vansmaalen2007,yamamoto1982`
+
+```{math}
+:label: ss-atom-integral
+
+A(\mathbf{h}, m) \;=\; e^{2\pi i\,\mathbf{h}\cdot\mathbf{r}} \int_0^1
+p(\bar{x}_4)\, \exp\bigl\{2\pi i\,[\,m\bar{x}_4 +
+\mathbf{Q}\cdot\mathbf{u}(\bar{x}_4)\,]\bigr\}\, d\bar{x}_4 .
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
+
+The displacement is multiplied by $\mathbf{Q}$, the vector the satellite is
+measured at, and not by $\mathbf{h}$. The two agree at $m = 0$. The position
+enters through $\mathbf{h}$ alone, because $\mathbf{q}\cdot\mathbf{r}$ is
+already inside $\bar{x}_4$.
+
+An operation of {eq}`ss-operator` takes the internal coordinate to
+$\mathbf{M}\cdot\mathbf{r} + \varepsilon\bar{x}_4 + \delta$ and the
+displacement to $R\mathbf{u}$. Because $\mathbf{q}R = \varepsilon\mathbf{q} +
+\mathbf{M}$, the image's term is the parent's at transformed indices, and the
+sum over the group is {cite}`yamamoto1982`
+
+```{math}
+:label: ss-structure-factor
+
+F(\mathbf{h}, m) \;=\; \sum_g e^{2\pi i(\mathbf{h}\cdot\mathbf{v} + m\delta)}
+\sum_a f_a(|\mathbf{Q}|)\, T_a(\mathbf{Q}R)\,
+A_a(\mathbf{h}R + m\mathbf{M},\, \varepsilon m),
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
+
+with $T$ the Debye-Waller factor. An operation that maps the atom onto itself
+is counted once. A wave that the symmetry of its own site does not allow is
+refused, and the message gives the nearest allowed amplitudes.
+
+### Modulation functions
+
+A displacement or an occupation is a sum of harmonics
+$\mathbf{A}_n\cos 2\pi n\bar{x}_4 + \mathbf{B}_n\sin 2\pi n\bar{x}_4$. An atom
+present on part of the period only has a crenel, an interval of width $\Delta$
+centred on $x_4^0$ {cite}`petricek1995`. On that interval harmonics are no
+longer orthogonal, and Legendre polynomials are {cite}`petricek2016`:
+
+```{math}
+:label: ss-legendre
+
+\mathbf{u}(\bar{x}_4) \;=\; \sum_{l \ge 1} \mathbf{U}_l\, P_l(\xi),
+\qquad
+\xi \;=\; \frac{2(\bar{x}_4 - x_4^0)}{\Delta}, \quad -1 < \xi < 1 .
+```
+
+{source}`rietx.crystallography.superspace.LegendreWave`
+
+The term $l = 1$ is a straight line, which is the sawtooth displacement.
+
+The occupancy of a {class}`~rietx.crystallography.superspace.ModulatedAtom` is
+the occupation where the atom is present. A CIF may give the average over the
+whole period instead. For an atom with a crenel that number is $\Delta$ times
+smaller.
+
+### The integral
+
+The integral is evaluated numerically, which allows any modulation function
+{cite}`petricek2016`. A function of the whole period takes equally spaced
+nodes. An atom with a crenel takes Gauss-Legendre nodes on its interval, since
+equally spaced nodes across an edge converge only as the inverse of their
+number. The count is doubled until doubling changes no integral by more than
+{{ MODULATION_QUADRATURE_TOL }}, on a scale where a fully occupied atom without
+modulation has the integral 1. That bar is set in error bars. On one published
+structure with crenels (178 parameters, 15 322 reflections) an error of that
+size moves no parameter by more than 0.005 of its esd. The result carries the last change
+as `quadrature_residual`, which shows what a fixed `nodes` count costs.
+
+For one harmonic, $\mathbf{u} = \mathbf{B}\sin 2\pi\bar{x}_4$, and full
+occupation, the integral is a Bessel function of the first kind,
+
+```{math}
+:label: ss-bessel
+
+\int_0^1 \exp\bigl\{2\pi i\,[\,m x + \mathbf{Q}\cdot\mathbf{B}\sin 2\pi x\,]
+\bigr\}\,dx \;=\; J_{-m}(2\pi\,\mathbf{Q}\cdot\mathbf{B}),
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
+
+so every order $m$ has some intensity, which falls with $|m|$ while the
+argument is small {cite}`vansmaalen2007`. The test suite checks the function
+against this limit, against explicit supercells at rational $\mathbf{q}$
+averaged over the section $t_0$, and, for the derivatives, against finite
+differences.
+
+A commensurate $\mathbf{q}$ is refused here. Its cells sample a finite set of
+$\bar{x}_4$, so its structure factor depends on $t_0$. Magnetic groups,
+modulated displacement parameters, and more than one modulation vector are
+refused too.

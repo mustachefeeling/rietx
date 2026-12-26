@@ -398,6 +398,38 @@ def test_the_node_count_is_found_and_reported():
     assert poor.quadrature_residual.max() > 1e4 * got.quadrature_residual.max()
 
 
+@pytest.mark.parametrize("width", [None, 1.0, 0.6, 0.05])
+@pytest.mark.parametrize("turns", [0.0, 0.3, 3.0, 12.0])
+def test_the_accepted_count_meets_the_bar(width, turns):
+    """The integral against 1000 nodes, from no modulation to a phase that turns
+    twelve times, every order to |m| = 12, harmonics alone and on an interval."""
+    u = 0.5 * turns
+    waves = [fourier(1, (u, 0, 0), (0, 0.5 * u, 0)), fourier(3, (0, 0, 0.3 * u), (0.2 * u, 0, 0))]
+    if width is not None:
+        waves += [LegendreWave("displacive", n, (0.4 * u / n, 0, 0)) for n in (1, 2, 5)]
+    else:
+        waves.append(FourierWave("occupational", (2,), 0.2, -0.1))
+    atom = ModulatedAtom("Ti", (0, 0, 0), occupancy=0.7, waves=tuple(waves),
+                         crenel=None if width is None else Crenel(0.31, width))
+    m = np.arange(-12.0, 13.0)
+    q = np.column_stack([1 + 0.01 * m, 0.5 - 0.01 * m, np.full(m.size, 0.4)])
+    got, _, n = mod._converged(atom, 0, q, m, None, False)
+    want = mod._integrate(atom, q, m, 1000, False).value
+    assert n < 1000
+    assert np.abs(got.value - want).max() < mod._QUADRATURE_TOL
+
+
+def test_the_block_size_changes_no_number(monkeypatch):
+    whole = modulated_structure_factors(GROUP, LAM, CELL, atoms(), rows(), derivatives=True)
+    monkeypatch.setattr(mod, "_BLOCK", 1)
+    single = modulated_structure_factors(GROUP, LAM, CELL, atoms(), rows(), derivatives=True)
+    assert single.nodes == whole.nodes
+    # one row at a time takes another BLAS path, so the bar is rounding, not the bit
+    np.testing.assert_allclose(single.f, whole.f, rtol=0, atol=1e-13 * np.abs(whole.f).max())
+    a, b = single.derivatives.a, whole.derivatives.a
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-13 * np.abs(b).max())
+
+
 def test_a_count_too_small_to_halve_is_not_called_converged():
     """At m = 4 both 4 and 2 equally spaced nodes read e^{2πi·4x₄} as 1, so they
     agree on a full main reflection where the satellite is all but absent."""

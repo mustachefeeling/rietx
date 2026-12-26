@@ -7189,6 +7189,35 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.crystallography.superspace.operators._ZERO3", "constant", tier=1, value=(0.0, 0.0, 0.0),
         evidence=('arithmetic: the exact zero translation (Fraction(0),) x 3 of a superspace '
                   'operator (superspace/operators.py:95)')),
+    Row("rietx.crystallography.superspace.structure_factor._BLOCK", "constant", tier="invariant", value=2000000,
+        evidence=('answer-invariant: a memory budget that only partitions the reflections of one '
+                  'atom; tests/test_superspace_structure_factor.py::'
+                  'test_the_block_size_changes_no_number compares one row at a time with the '
+                  'default')),
+    Row("rietx.crystallography.superspace.structure_factor._INVARIANCE_RTOL", "constant", tier=1, value=1e-06,
+        evidence=('numerical floor: a wave or tensor its site symmetry allows agrees with its '
+                  'image to rounding (1e-16 relative) and a forbidden one differs at its own '
+                  'size; the value wyckoff.adp_projection tests a U^ij with; '
+                  'tests/test_superspace_structure_factor.py::'
+                  'test_a_wave_its_site_symmetry_forbids_is_refused_with_the_nearest_allowed')),
+    Row("rietx.crystallography.superspace.structure_factor._MAX_NODES", "constant", tier=1, value=8192,
+        evidence=('numerical setting: a runaway guard that raises and returns no number. A node '
+                  'count follows the phase the integrand turns through, so 8192 is reached only '
+                  'by a displacement of many cell lengths, an amplitude in the wrong unit; '
+                  'tests/test_superspace_structure_factor.py::'
+                  'test_an_amplitude_in_the_wrong_unit_raises')),
+    Row("rietx.crystallography.superspace.structure_factor._QUADRATURE_TOL", "constant", tier=1, value=1e-05,
+        evidence=('numerical setting, read in esds (docs/DESIGN-RULES.md rule 5): the change in '
+                  "an atom's structure-factor integral on doubling its nodes at which the doubled "
+                  'count is accepted. An error e in the integrals moves the worst of 178 '
+                  'parameters of a published crenel structure by about 450e of its esd (15 322 '
+                  'measured reflections) and by about 170e on a synthetic one, so 1e-5 keeps '
+                  'every move under 0.005 esd, against the 0.1 esd a setting must hold; 1e-2 '
+                  'moves one 4.5 esd. Both structures carry crenels and X-ray weights; '
+                  'tests/test_superspace_structure_factor.py::'
+                  'test_the_node_count_is_found_and_reported')),
+    Row("rietx.crystallography.superspace.structure_factor._TWO_PI", "constant", tier=1, value=6.283185307179586,
+        evidence=('arithmetic: 2 pi')),
     Row("rietx.crystallography.symmetry.D_RANGE_SLACK", "constant", tier=3, value=0.001,
         evidence=("the relative slack on the enumerated d range: generate_reflections and the two "
                   "satellite enumerations keep d >= d_min*(1 - slack) and d <= d_max*(1 + slack), and "

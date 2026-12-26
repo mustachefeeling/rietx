@@ -48,6 +48,7 @@ from rietx.crystallography.superspace import (
     N_MAGNETIC_SUPERSPACE_GROUPS_D1,
     N_SUPERSPACE_GROUPS_D1,
 )
+from rietx.crystallography.superspace.structure_factor import _QUADRATURE_TOL
 from rietx.crystallography.symmetry import SYMMETRY_ANGLE_TOL_DEG
 from rietx.examples import list_examples
 from rietx.gui.textdoc import FORMAT_VERSION as RXT_FORMAT_VERSION
@@ -340,6 +341,7 @@ MYST_SUBSTITUTIONS = {
     "N_ITC_C_EXCEPTIONS": len(ITC_C_EXCEPTIONS),
     # Stokes & Campbell 2022 Table 6's d = 1 magnetic count (WP-1992).
     "N_MAGNETIC_SUPERSPACE_GROUPS_D1": N_MAGNETIC_SUPERSPACE_GROUPS_D1,
+    "MODULATION_QUADRATURE_TOL": f"{_QUADRATURE_TOL:g}",
     # The `.rxt` document's own version and precision (WP-1009 asked for this
     # explicitly: a format bump that misses the manual must fail the docs
     # build).  `gui-power.md` states the grammar normatively, so both numbers

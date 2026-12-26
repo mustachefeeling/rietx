@@ -8,12 +8,11 @@ period.  With Q = h + m·q, h the three basic indices and m the satellite order,
 
     A(h, m) = exp(2πi h·r) ∫₀¹ p(x₄) exp{2πi [m x₄ + Q·u(x₄)]} dx₄
 
-(Petříček, V., van der Lee, A. & Evain, M. (1995). *Acta Cryst.* A**51**, 529;
-van Smaalen, S. (2007). *Incommensurate Crystallography*, OUP, eq. (2.34); de
-Wolff, P. M. (1974). *Acta Cryst.* A**30**, 777).  Two things in it are easy to
-get wrong.  The displacement is multiplied by Q, the satellite's own vector,
-and not by h: the two agree on every main reflection, so a test on main
-reflections passes either.  And r enters through h alone, because the waves are
+(van Smaalen, S. (2007). *Incommensurate Crystallography*, OUP, eq. (2.34), for
+the displacement; Yamamoto, A. (1982). *Acta Cryst.* A**38**, 87, eq. (11), with
+the occupation).  Two things in it are easy to get wrong.  The displacement is
+multiplied by Q, the satellite's own vector, and not by h: the two agree on
+every main reflection, so a test on main reflections passes either.  And r enters through h alone, because the waves are
 functions of x̄₄ and q·r is already inside it.
 
 **Symmetry.**  A superspace operation (R, v; M, ε, δ) carries the atom to
@@ -22,14 +21,15 @@ Since qR = εq + M, the image's term is the parent's at transformed indices:
 
     F(h, m) = Σ_g exp[2πi(h·v + mδ)] Σ_a f_a(|Q|) T_a(QR) A_a(hR + mM, εm)
 
-with T the Debye-Waller factor.  So every integral, and every derivative, is
+(Yamamoto 1982, eq. (15)), with T the Debye-Waller factor.  So every integral, and every derivative, is
 taken on the atom as it was given.  An operation that maps the atom onto
 itself is counted once, as on a three-dimensional special position.
 
-**The integral** is a sum over nodes (Yamamoto, A. (1982). *Acta Cryst.*
-A**38**, 87).  A function of the whole period takes equally spaced nodes, and
-an atom that exists on an interval only (:class:`Crenel`) takes Gauss-Legendre
-nodes on that interval.  Both converge faster than any power of the node count.
+**The integral** is evaluated numerically, the established method (Petříček,
+V., Eigner, V., Dušek, M. & Čejchan, A. (2016). *Z. Kristallogr.* **231**, 301;
+van Smaalen 2007, § 2.5).  A function of the whole period takes equally spaced
+nodes, and an atom that exists on an interval only (:class:`Crenel`) takes
+Gauss-Legendre nodes on that interval.  Both converge faster than any power of the node count.
 Equally spaced nodes across the edge of a crenel do not: their error falls as
 1/N.
 
@@ -727,8 +727,8 @@ def modulated_structure_factors(
     """F(h k l m) of an incommensurately modulated structure.
 
     The formula, its symmetry and its literature are this module's docstring
-    (Petříček, van der Lee & Evain 1995, *Acta Cryst.* A**51**, 529; van
-    Smaalen 2007, eq. (2.34); Yamamoto 1982, *Acta Cryst.* A**38**, 87).
+    (van Smaalen 2007, eq. (2.34); Yamamoto 1982, *Acta Cryst.* A**38**, 87,
+    eqs (11) and (15)).
 
     Parameters
     ----------

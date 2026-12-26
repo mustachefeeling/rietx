@@ -51,6 +51,8 @@ collinear
 collinearity
 conjugacy
 coset
+crenel
+crenels
 cryostat
 crystallite
 crystallites
@@ -135,6 +137,7 @@ pyridine
 pyroelectric
 rhombohedral
 rutile
+sawtooth
 scatterer
 scatterers
 Shubnikov
@@ -147,6 +150,7 @@ subcell
 sublattice
 subspaces
 supercell
+supercells
 superionic
 superlattice
 superspace

@@ -93,6 +93,8 @@ Conograph
 [cC]ovalency
 [cC]ovariances
 Cracknell
+[cC]renel
+[cC]renels
 [cC]ryostat
 [cC]rystallite
 [cC]rystallites
@@ -338,6 +340,7 @@ Rp
 [rR]utile
 Rwp
 SARAh
+[sS]awtooth
 [sS]calings
 Scarlett
 [sS]catterer
@@ -369,6 +372,7 @@ Stoe
 [sS]ubtree
 Suortti
 [sS]upercell
+[sS]upercells
 [sS]uperionic
 [sS]uperlattice
 [sS]uperspace
