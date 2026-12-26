@@ -7211,8 +7211,8 @@ ROWS: tuple[Row, ...] = (
                   "an atom's structure-factor integral on doubling its nodes at which the doubled "
                   'count is accepted. An error e in the integrals moves the worst of 178 '
                   'parameters of a published crenel structure by about 450e of its esd (15 322 '
-                  'measured reflections) and by about 170e on a synthetic one, so 1e-5 keeps '
-                  'every move under 0.005 esd, against the 0.1 esd a setting must hold; 1e-2 '
+                  'powder reflections taken as independent) and by about 170e on a synthetic '
+                  'one, so 1e-5 keeps every move under 0.005 esd, against the 0.1 esd a setting must hold; 1e-2 '
                   'moves one 4.5 esd. Both structures carry crenels and X-ray weights; '
                   'tests/test_superspace_structure_factor.py::'
                   'test_the_node_count_is_found_and_reported')),

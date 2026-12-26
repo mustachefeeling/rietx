@@ -80,9 +80,10 @@ _TWO_PI = 2.0 * math.pi
 #: of size p ≤ 1, when its node count is doubled, at which the count is
 #: accepted.  The value returned is the one on the doubled count.  Read in esds:
 #: an error e in the integrals moves the worst of 178 parameters of a published
-#: crenel structure by about 450e of its esd (15 322 measured reflections), and
-#: 170e on a synthetic one, so 1e-5 keeps every move under 0.005 esd even where
-#: the value returned is no better than the one before it.  1e-2 moves one 4.5.
+#: crenel structure by about 450e of its esd (15 322 powder reflections, taken
+#: as independent), and 170e on a synthetic one, so 1e-5 keeps every move under
+#: 0.005 esd even where the value returned is no better than the one before it.
+#: 1e-2 moves one 4.5.
 _QUADRATURE_TOL = 1e-5
 
 #: Where the doubling gives up and raises.

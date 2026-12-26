@@ -314,9 +314,10 @@ equally spaced nodes across an edge converge only as the inverse of their
 number. The count is doubled until doubling changes no integral by more than
 {{ MODULATION_QUADRATURE_TOL }}, on a scale where a fully occupied atom without
 modulation has the integral 1. That bar is set in error bars. On one published
-structure with crenels (178 parameters, 15 322 reflections) an error of that
-size moves no parameter by more than 0.005 of its esd. The result carries the last change
-as `quadrature_residual`, which shows what a fixed `nodes` count costs.
+structure with crenels (178 parameters, 15 322 powder reflections taken as
+independent) an error of that size moves no parameter by more than 0.005 of its
+esd. The result carries the last change as `quadrature_residual`, which shows
+what a fixed `nodes` count costs.
 
 For one harmonic, $\mathbf{u} = \mathbf{B}\sin 2\pi\bar{x}_4$, and full
 occupation, the integral is a Bessel function of the first kind,
