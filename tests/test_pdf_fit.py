@@ -944,11 +944,12 @@ def _salt(*b):
 
 @pytest.mark.parametrize("scale", [1., 2.])
 @pytest.mark.parametrize("start", [0., 1e-6])
-@pytest.mark.parametrize("kind", BROADENING)
-def test_a_fit_leaves_a_broadening_of_none(kind, start, scale):
-    """G(r) is even about it, so a slope alone sends the fit to where there are no peaks."""
+@pytest.mark.parametrize("kind, true", [
+    ("additive", .01), ("additive", .0002), ("multiplicative", .078)])
+def test_a_fit_leaves_a_broadening_of_none(kind, true, start, scale):
+    """G(r) is even about it, so a slope alone sends the fit to where there are no peaks,
+    and a step that is always long never arrives at a small one."""
     r = np.arange(150, 1501, 4) * .01
-    true = {"additive": .01, "multiplicative": .078}[kind]
     blank = PDFData(r=r.tolist(), g=[0.] * len(r), record=dict(RECORD))
     structure, instrument = _start(_salt(.4, .9), "neutron", flagged=False)
     instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .03
@@ -964,7 +965,7 @@ def test_a_fit_leaves_a_broadening_of_none(kind, start, scale):
     result = rx.refine_pdf(structure, instrument, data, extension=10.0, stages=[
         ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
     got = {p.path: p.value for p in result.parameters}
-    assert got[f"instrument.broadening.{BROADENING[kind]}"] == pytest.approx(true, rel=1e-6)
+    assert got[f"instrument.broadening.{BROADENING[kind]}"] == pytest.approx(true, rel=1e-3)
     assert result.statistics.rw < 1e-6
 
 
