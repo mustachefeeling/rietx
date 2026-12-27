@@ -319,8 +319,36 @@ A bare number becomes a `Parameter` with the field's unit and bounds.
 A stage frees them like any other parameter in a bank's table.
 The forward model evaluates them ([Time-of-flight: the back-to-back exponentials](../theory/profiles.md#time-of-flight-the-back-to-back-exponentials)).
 While every Lorentzian width is zero and held (the three `gam` terms and each phase's `lor_size` and `lor_strain`), a stage compiles the back-to-back pair convoluted with a Gaussian (GSAS type 1), and otherwise with a pseudo-Voigt (type 3).
-An all-zero profile, and a σ²(d) or γ(d) that is negative at a reflection of the fitted range, are refused by name.
-A fitted law may be negative past the longest d-spacing where a reflection lies, where no data measure it. A pattern with a reflection there is then refused, and so is a later stage that moves a reflection there with the widths fixed.
+An all-zero profile is refused by name, and so is a σ²(d) or γ(d) that is negative at a reflection and positive at none.
+
+A bank's γ(d) and σ²(d) can fall below zero at a reflection when the cell moves and the widths are fixed.
+rietx draws that reflection at zero width, leaves the fixed coefficients as they are, and reports [`RESOLUTION_NOT_POSITIVE`](diagnostics-refinement.md#resolution_not_positive).
+A stage that refines the widths first moves them to the nearest law that is not negative at any reflection, and lists them in `StageResult.seeded`.
+A fitted law may be negative past the longest d-spacing where a reflection lies, where no data measure it.
+
+### Widths put back on a time-of-flight bank
+
+The default `lm` driver keeps a bank's γ(d) and σ²(d) at or above zero at each reflection, at the d-spacing the reflection has when the stage starts.
+A stage that also frees the cell or the calibration moves the reflections, and its answer can then have a negative width at a new d-spacing.
+The stage puts such a law back to zero there before it reports.
+It moves only the free coefficients of that law, by the change that raises the cost least, and each `WidthRestore` says what it did.
+
+| Field | Holds |
+|---|---|
+| `WidthRestore.pattern` | the bank's index in a joint fit, `None` in a fit of one pattern |
+| `WidthRestore.law` | `"gamma"` for γ(d), `"sigma_sq"` for σ²(d) |
+| `WidthRestore.depth` | how far below zero the law was at the worst reflection, in µs for γ(d) and µs² for σ²(d) |
+| `WidthRestore.d` | that reflection's d-spacing, in Å |
+| `WidthRestore.cost_change` | what the stage's whole move added to `StageResult.cost_final`; the same number on every entry of the stage |
+
+A stage that solves twice lists what its second solve put back.
+
+A fixed width is never moved.
+If one stage refines the widths and a later one fixes them while it refines the cell or the calibration, a width that ended at zero can turn negative as its reflection moves.
+Refine the widths in the later stage too, or read how deep it went from the warning.
+
+With `solver="trf"` nothing holds these widths.
+A refined law can then end well below zero at a reflection, which is drawn at zero width and named by the same warning.
 
 ### Incident spectrum
 

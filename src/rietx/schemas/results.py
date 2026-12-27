@@ -1680,11 +1680,9 @@ class WidthRestore(Base):
     the stage that moved the line there.
 
     A stage holds γ(d) ≥ 0 and σ²(d) ≥ 0 at the d its lines start at.  Where it
-    also frees the cell or the calibration, the lines move, and the answer can
-    have a negative width at the new d.  That is not a peak shape, and the next
-    compile refuses it.  So the stage moves the law's free coefficients, by the
-    least rise in cost, until no line has a negative width, and reports that
-    point.  A stage that never let the law below zero has no such entry.
+    also frees the cell or the calibration, a line moves and can end with a
+    negative width.  The stage then moves the law's free coefficients, by the
+    least rise in cost, until no line has one, and reports that point.
     """
 
     #: the bank's index in a joint fit, ``None`` in a fit of one pattern
@@ -1696,9 +1694,8 @@ class WidthRestore(Base):
     depth: float
     #: that line's d-spacing at the stage's answer, in Å
     d: float
-    #: what the stage's restore as a whole added to ``cost_final``, in its unit.
-    #: Every entry of one stage carries the same number, its laws having moved
-    #: together.
+    #: what the stage's whole move added to ``cost_final``, the same number on
+    #: every entry of the stage
     cost_change: float
 
 
@@ -2124,7 +2121,9 @@ class StageResult(Base):
     #: since a Stephens DOF is unbounded below.  The same strain seed is where
     #: a block that started the stage outside its cone is moved under LM: its
     #: DOFs are here at the value written, and :attr:`strain_start_moved` holds
-    #: what they held before (WP-2018 C12).  The joint fit's runner writes
+    #: what they held before (WP-2018 C12).  So are the free coefficients of a
+    #: bank's γ(d) or σ²(d) that started below zero at a line, moved to the
+    #: nearest law that is not.  The joint fit's runner writes
     #: both seeds through :class:`~rietx.params.multi.MultiParameterTable`'s
     #: twins, keyed by the joint column (WP-2239): a shared block's DOFs under
     #: their bare paths, a per-pattern one's under ``pattern.N.``.
@@ -2177,16 +2176,11 @@ class StageResult(Base):
     #: was stored before the field.  It feeds ``MOMENT_ANGLE_STATIONARY``.
     moment_angle_tests: list[MomentAngleTest] | None = None
     #: the width laws of a time-of-flight bank the stage put back to zero after
-    #: its solve, because a line it moved had taken γ(d) or σ²(d) below zero
-    #: (:class:`WidthRestore`, one per law and bank).  :attr:`cost_final`, the
-    #: values and the esds are those of the point put back, where the solve
-    #: ended lower by ``cost_change``.  Only free width coefficients move.  A
-    #: stage that solved twice names what its second solve needed, and nothing
-    #: of its first.  Its writer
-    #: is the solve (``LSQOutcome.widths_restored``), copied here unchanged by
-    #: all three runners.  ``None`` means the reported solve put nothing back, or
-    #: the result was stored before the field; ``solver="trf"`` holds no such row and puts
-    #: nothing back.
+    #: its solve (:class:`WidthRestore`, one per law and bank).
+    #: :attr:`cost_final`, the values and the esds are those of the point put
+    #: back.  A stage that solved twice names what its second solve needed.
+    #: ``None`` means nothing was put back, as under ``solver="trf"``, or a
+    #: result stored before the field.
     widths_restored: list[WidthRestore] | None = None
     #: the free cell parameters this stage **put back** at the values it
     #: started from, because a cell parameter of their phase left the safety

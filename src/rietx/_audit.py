@@ -4771,7 +4771,10 @@ ROWS: tuple[Row, ...] = (
                   "save this calibration; refit on a standard or hold a loaded profile"),
         evidence=("physics: a Gaussian variance Gamma_G^2 cannot be negative; fires exactly "
                   "where the Caglioti function goes below zero in the fitted range, past "
-                  "staged.RESOLUTION_CONE_TOL (tier 1)")),
+                  "staged.RESOLUTION_CONE_TOL (tier 1). On a time-of-flight bank, exactly where "
+                  "sigma^2(d) or gamma(d) is below zero at a reflection the compile lists, by "
+                  "the same tolerance (lm._ON_FACE); such a line is drawn at zero width, so the "
+                  "reported curve is that of the reported values")),
     Row("RESOLUTION_UNCONSTRAINED", "code", tier=1, ambiguity=3, response="warning",
         evidence=("states a fact about the fit: the instrument's Lorentzian FWHM exceeds its "
                   "Gaussian FWHM at more than the share of fitted points that "
@@ -6118,7 +6121,14 @@ ROWS: tuple[Row, ...] = (
                   "once in the turned-over regime from 0 (scale x2.1, ROUGHNESS_OUTSIDE_REGIME), "
                   "not reproduced since; a tau started at 0.3 reaches both; no program supplies a Pitschke start (FullProf's examples start at "
                   "1.2-1.5; docs/practice.md). Since B14 the field also records "
-                  "Stage.strain_seed's Stephens rows, whose start is STRAIN_SEED_PPM's row"),
+                  "Stage.strain_seed's Stephens rows, whose start is STRAIN_SEED_PPM's row. Since "
+                  "2026-12-27 it also records a time-of-flight bank's freed gamma(d) or sigma^2(d) "
+                  "coefficients, moved under LM from a law below zero at a line to the nearest "
+                  "one that is not, by least squares over the lines, with no number of its own. "
+                  "Silicon, synthetic, six such starts and one or two banks: every fit ended "
+                  "within 3 esd of the generating law at chi2 1.03-1.05 "
+                  "(tests/test_tof_multibank.py); without the move gamma = 30 - 30 d ends on a "
+                  "model that is not a number"),
         grounds=("The seeding action is the stage's, recorded in the field, except the axial "
                  "lift, which is the runner's own and fires on every stage that newly frees a "
                  "ratio on zero (WP-1955, amended for the review of #1372); both strengths' starts are "
@@ -6185,24 +6195,22 @@ ROWS: tuple[Row, ...] = (
         approved="2026-10-19"),
     Row("rietx.schemas.results.StageResult.widths_restored", "action", tier=3, ambiguity=1,
         evidence=("physics for the limit: a Lorentzian FWHM and a Gaussian variance are "
-                  "non-negative, and compile_tof_model refuses a bank whose gamma(d) or "
-                  "sigma^2(d) is negative at a listed line. The move is rietx's own: the free "
-                  "width coefficients alone, by the least rise in the solve's own quadratic "
-                  "model, after a stage whose cell or calibration carried a line off the row "
-                  "that held it. On two synthetic silicon banks, single and joint, the cell "
-                  "started 0.3 % off: 28 fits of a law with a zero at a line (16 of gamma, where "
-                  "the line moved or came into the list; 12 of sigma^2, where it came in) fired "
-                  "in 21 (13 and 8), chi2 rose by at most 8.3 in 7870, and every coefficient "
-                  "ended within 2 esd of its true value; without the move each of those 21 raised "
-                  "from the next compile with no result (8 of them kept in "
-                  "tests/test_tof_multibank.py). In 28 more, where a sigma^2 line only moved, it "
-                  "never fired, as those rows do not land. Data of one structure; a second "
-                  "family is not in the tests"),
-        grounds=("The answer without the move is no answer: the next compile refuses it and the "
-                 "fit is lost after its work (docs/DESIGN.md, protect work already done). The "
-                 "stage does not solve again, since the next stage's rows start at the new "
-                 "lines. No refiner reports a negative width at a line. The act is recorded with "
-                 "its depth and its cost.")),
+                  "non-negative. The move is rietx's own: the free width coefficients alone, by "
+                  "the least rise in the solve's own quadratic model, after a stage whose cell "
+                  "or calibration carried a line off the row that held it. On two synthetic "
+                  "silicon banks, single and joint, the cell started 0.3 % off: 28 fits of a law "
+                  "with a zero at a line (8 of gamma where the line moved, 8 of gamma and 12 of "
+                  "sigma^2 where it came into the list; 2026-12-27) fired in 20 (8, 4 and 8), "
+                  "chi2 rose by at most 1.8 in 7600, and every coefficient ended within 2 esd "
+                  "of its true value. Without the move the same 20 also answer, within 2 esd and "
+                  "2 in chi2, but report a law below zero at the line, by up to 0.04 us or "
+                  "0.27 us^2, and warn (tests/test_tof_multibank.py keeps 8). Data of one "
+                  "structure; a second family is not in the tests"),
+        grounds=("A law the stage refined is reported where it can be a width, rather than "
+                 "below zero with a warning that the reader must judge. The next stage's rows "
+                 "start at the new lines, and a row its start violates is not laid, so a law "
+                 "left below zero would first be moved there by the start step. The stage does "
+                 "not solve again. The act is recorded with its depth and its cost.")),
     Row("rietx.schemas.results.StageResult.n_constraint_truncations", "action", tier=1, ambiguity=1,
         evidence=("physics: a strain variance and a pole density are non-negative (Stephens 1999; "
                   "WP-1960 D4); the Gamma_G^2 floor's value is tiered on "
@@ -17498,8 +17506,11 @@ ROWS: tuple[Row, ...] = (
     Row("RECIPE_FIT_RANGE_CHANNELS.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=("read recipe.py:464: 'Check this count against the reference engine's before "
                   "you compare any Rwp', root CLAUDE.md's protocol-adoption rule")),
-    Row("RESOLUTION_NOT_POSITIVE.suggestion", "suggestion", tier=2, ambiguity=3, value=1,
-        evidence=("McCusker et al. (1999) J. Appl. Cryst. 32, 36, section 5: where the data do not "
+    Row("RESOLUTION_NOT_POSITIVE.suggestion", "suggestion", tier=2, ambiguity=3, value=2,
+        evidence=("The time-of-flight bank's text is the second value: it says to read the depth "
+                  "against the other lines' widths and otherwise to refine the law or check the "
+                  "calibration, and it acts on nothing. The other: "
+                  "McCusker et al. (1999) J. Appl. Cryst. 32, 36, section 5: where the data do not "
                   "determine U, V and W, constrain or fix them; a standard with its certified cell "
                   "held fixed is how the fixed values are measured (instrument_calibrate), and a squared "
                   "width below zero is no width to report. On the standard itself, and only where "

@@ -5763,7 +5763,10 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "Gaussian one is a variance, a quadratic in tan θ, and the model clamps it "
             "to a tiny floor and carries on. That reports a resolution far finer than "
             "any diffractometer. The Lorentzian one, X/cos θ + Y tan θ, is a FWHM, "
-            "and a negative one is not a peak shape. Do not quote the widths, or the "
+            "and a negative one is not a peak shape. On a time-of-flight bank the two are "
+            "σ²(d) and γ(d), read at its reflections, and one below zero is drawn at zero "
+            "width. There, read the depth in the message first: beside the widths of the "
+            "other reflections a small one does not affect the fit. Otherwise, do not quote the widths, or the "
             "size and strain derived from them. Refit the resolution on a standard "
             "with its certified cell held fixed, or load a measured profile. If the "
             "pattern is that standard and the finding names U, V and W, constrain them and "
@@ -8298,7 +8301,8 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "the low-angle peaks are wide. A freed row sitting on a floor starts at the "
             "stage's `seed`, and an all-zero "
             "Stephens block is put on its isotropic ray by `strain_seed`, as is a block "
-            "moved there because it started outside its cone (`strain_start_moved`). An "
+            "moved there because it started outside its cone (`strain_start_moved`). A "
+            "time-of-flight width law below zero starts at the nearest that is not. An "
             "empty mapping lifted nothing; `None` means a result stored before the field."
         ),
     ),
@@ -8339,12 +8343,9 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
     "StageResult.widths_restored": HelpEntry(
         title="Widths put back to zero",
         description=(
-            "The width laws of a time-of-flight bank this stage put back after its "
-            "solve, because a line it moved had taken γ(d) or σ²(d) below zero. Each "
-            "entry gives the bank, the law, how far below zero it was, the d-spacing "
-            "of the worst line and what the move added to the cost. A stage that "
-            "solved twice lists its second solve only. `None` means that solve put "
-            "nothing back, or the result was stored before the field."
+            "Each time-of-flight width law this stage put back to zero after it moved "
+            "a line: how far below zero it was, at which d-spacing, and the cost. "
+            "`None` means none was."
         ),
     ),
     "StageResult.cell_reset": HelpEntry(

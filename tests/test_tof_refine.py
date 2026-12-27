@@ -1968,7 +1968,7 @@ def test_a_negative_gamma_polynomial_is_refused_by_name():
     message = str(exc.value)
     assert "γ(d) = gam0 + gam1·d + gam2·d²" in message
     assert "gam1=-5.749" in message
-    assert "negative total width is not a" in message
+    assert "not above zero at any reflection of this bank" in message
 
     # …and a negative coefficient whose polynomial stays positive is fine,
     # which is the half that makes this a check and not a bound: γ(d) =

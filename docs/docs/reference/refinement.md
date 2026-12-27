@@ -352,41 +352,18 @@ for stage in result.stages:
 | `StageResult.fixed_by_mode` | parameters set to refine (`vary=True`) that the stage's Le Bail or Pawley mode fixed, since those modes fit no structure |
 | `StageResult.unknown_paths` | literal names in `turn_on` naming no parameter of this model, or under a retired spelling |
 | `StageResult.unreached_patterns` | joint fits: per pattern, the patterns that freed parameters of another pattern and matched none of this one; `{}` on a single pattern |
-| `StageResult.seeded` | each parameter this stage lifted before solving, with the value it started from, `Stage.strain_seed`'s Stephens DOFs included |
+| `StageResult.seeded` | each parameter this stage lifted before solving, with the value it started from, `Stage.strain_seed`'s Stephens DOFs and a bank's [width law started below zero](instrument.md#time-of-flight-peak-shape) included |
 | `StageResult.tied` | each parameter `Stage.tie_axial_ratios` tied, with the one it follows |
 | `StageResult.strain_start_moved` | each Stephens DOF of a block the stage moved onto the isotropic ray before solving, with the value it held when the stage first moved it; `{}` when nothing moved ([Positivity cone](../theory/microstructure.md#the-positivity-cone-the-seed-and-the-guard)) |
 | `StageResult.cell_reset` | the free cell parameters this stage put back at their starting values because their phase's cell left the safety window ([`CELL_RUNAWAY`](diagnostics-refinement.md#cell_runaway) says more) |
 | `StageResult.collapsed` | the parameters in `held` put back at their starting values because the stage's first solve found them flat, or at the value the fit began with because an earlier stage had moved a phase no longer seen ([Held parameters](#held-parameters)) |
 | `StageResult.moment_flat_axes`, `StageResult.moment_turned` | magnetic sites whose moment direction the stage held about a flat axis ([Magnetic refinement](magnetic.md#directions-a-powder-cannot-see)) |
 | `StageResult.moment_angle_tests` | each round of the stationary-angle test, one `MomentAngleTest` per round; `None` when no test ran ([Magnetic refinement](magnetic.md#an-angle-at-a-symmetry-direction)) |
-| `StageResult.widths_restored` | time-of-flight banks: each width law the stage put back to zero after its solve, one `WidthRestore` per law and bank; `None` when the solve it reports put nothing back ([below](#widths-put-back-on-a-time-of-flight-bank)) |
+| `StageResult.widths_restored` | time-of-flight banks: each width law the stage put back to zero after its solve, one `WidthRestore` per law and bank; `None` when the solve it reports put nothing back ([Widths put back](instrument.md#widths-put-back-on-a-time-of-flight-bank)) |
 
 `StageResult.scale_b_held`, `unknown_paths`, `unreached_patterns`, `seeded`, `tied`, `strain_start_moved`, `cell_reset`, `collapsed` and `width_twins_held` are `None` on a result stored before the field existed, meaning that nothing looked.
 The status type also admits `diverged`, which neither driver produces today.
 Both drivers accept a step only when it lowers the cost, so `cost_final` never exceeds `cost_initial`, except by the `WidthRestore.cost_change` of a stage that put a width back.
-
-### Widths put back on a time-of-flight bank
-
-The default `lm` driver keeps a bank's γ(d) and σ²(d) at or above zero at each reflection, at the d-spacing the reflection has when the stage starts.
-A stage that also frees the cell or the calibration moves the reflections, and its answer can then have a negative width at a new d-spacing.
-The stage puts such a law back to zero there before it reports.
-It moves only the free coefficients of that law, by the change that raises the cost least, and each `WidthRestore` says what it did.
-
-| Field | Holds |
-|---|---|
-| `WidthRestore.pattern` | the bank's index in a joint fit, `None` in a fit of one pattern |
-| `WidthRestore.law` | `"gamma"` for γ(d), `"sigma_sq"` for σ²(d) |
-| `WidthRestore.depth` | how far below zero the law was at the worst reflection, in µs for γ(d) and µs² for σ²(d) |
-| `WidthRestore.d` | that reflection's d-spacing, in Å |
-| `WidthRestore.cost_change` | what the stage's whole move added to `StageResult.cost_final`; the same number on every entry of the stage |
-
-A stage that solves twice lists what its second solve put back.
-
-A fixed width is never moved.
-If one stage refines the widths and a later one fixes them while it refines the cell or the calibration, a width that ended at zero can turn negative as its reflection moves, and the fit raises `ValueError`.
-Refine the widths in the later stage too.
-
-With `solver="trf"` nothing holds these widths, and a fit that ends on a negative one raises `ValueError`.
 
 ### Names that free nothing
 
@@ -540,7 +517,7 @@ Each kind has one constructor:
 | `GuardFinding.nonpositive_adp` | `ADP_NOT_POSITIVE_DEFINITE` | an anisotropic displacement tensor is not positive definite | the smallest eigenvalue |
 | `GuardFinding.nonpositive_strain` | `STEPHENS_STRAIN_NOT_POSITIVE` | a Stephens block gives a negative σ²(M) for some reflection | the worst σ²(M) |
 | `GuardFinding.nonpositive_texture` | `TEXTURE_NOT_POSITIVE` | a spherical-harmonics texture gives a negative pole density somewhere on the sphere | the lowest value on the sphere |
-| `GuardFinding.nonpositive_resolution` | `RESOLUTION_NOT_POSITIVE` | an instrument width, Γ<sub>G</sub>² or Γ<sub>L</sub>, goes below zero in the fitted range; the model clamps Γ<sub>G</sub> to a floor | the worst Γ<sub>G</sub>² or Γ<sub>L</sub> |
+| `GuardFinding.nonpositive_resolution` | `RESOLUTION_NOT_POSITIVE` | an instrument width, Γ<sub>G</sub>² or Γ<sub>L</sub>, goes below zero in the fitted range and the model clamps Γ<sub>G</sub> to a floor; or a bank's σ²(d) or γ(d) is below zero at a reflection | the worst Γ<sub>G</sub>², Γ<sub>L</sub>, σ²(d) or γ(d) |
 | `GuardFinding.unsupported_resolution` | `RESOLUTION_UNCONSTRAINED` | the Gaussian resolution terms were refined on a pattern whose peaks are mostly Lorentzian | the Gaussian share of the width |
 | `GuardFinding.narrow_hump` | `HUMP_TOO_NARROW` | on a time-of-flight bank, a declared hump is narrower than four instrumental widths, as a reflection is | its width over the instrumental width |
 | `GuardFinding.large_biso` | `BISO_UNUSUALLY_LARGE` | an isotropic displacement parameter is past the Lindemann melting bound computed from its phase's cell | B |

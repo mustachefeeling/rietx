@@ -92,6 +92,8 @@ The profile keeps the zero shift and drops the displacement, and the sample fit 
 Do not save a calibration that reports [`RESOLUTION_NOT_POSITIVE`](../reference/diagnostics-refinement.md#resolution_not_positive).
 It says U, V and W give a negative Gaussian width somewhere in the fitted range.
 The model then clamps the width to a floor finer than any diffractometer, so a size or strain read against it is wrong.
+On a time-of-flight bank, read the depth first.
+A law that ends at zero reports this code after a small change of cell.
 It happens on a standard whose peaks are mostly Lorentzian, where the data cannot fix three Gaussian terms.
 Fit such a standard again with U and V fixed at 0, their starting value, so that W is one constant Gaussian width:
 

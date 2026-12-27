@@ -1928,18 +1928,19 @@ def _without_the_bank_rows(monkeypatch) -> None:
 def test_a_joint_step_cannot_take_a_banks_width_below_zero(kind, arm, monkeypatch):
     """The joint runner holds each bank's γ(d) and σ²(d) at or above zero
     inside the step, as the single runner does.  Without the rows the stage
-    ends on a negative width and the closing compile raises, with no result
-    after every stage's work: the first half proves the trap is reachable in
-    each arm, and the second that the fit comes back."""
+    ends on a negative width and the result warns: the first half proves the
+    trap is reachable in each arm, and the second that the rows fit the data
+    better than a law cut at zero afterwards."""
     ref, data, plan = _pulled_joint(kind, **arm)
     with monkeypatch.context() as m:
         _without_the_bank_rows(m)
-        with pytest.raises(ValueError, match=r"is negative somewhere"):
-            ref.fit(data, plan=plan, telemetry=False)
+        loose = ref.fit(data, plan=plan, telemetry=False)
+    assert len(_width_warnings(loose)) == len(arm["pulled"])
 
     ref, data, plan = _pulled_joint(kind, **arm)
     result = ref.fit(data, plan=plan, telemetry=False)
-    assert result.status == "converged"
+    assert result.status == "converged" and not _width_warnings(result)
+    assert result.statistics.chi2 < 0.99 * loose.statistics.chi2
     curves = _width_curves(ref, data)
     for gamma, sigma_sq in curves:
         # a held width comes back a rounding either side of its face
@@ -2472,6 +2473,29 @@ def test_a_law_no_line_took_below_zero_is_not_touched(cell_free, monkeypatch):
     assert [p.model_dump() for p in result.parameters] == [
         p.model_dump() for p in plain.parameters]
     assert result.statistics.chi2 == plain.statistics.chi2
+
+
+@pytest.mark.parametrize("banks", [(0,), (0, 1)], ids=["single", "joint"])
+def test_trf_reports_the_curve_of_its_own_values_where_a_law_ends_below_zero(banks):
+    """Nothing holds the widths under TRF.  From data whose last line has no
+    Lorentzian width the law ends well below zero there: the result is finite,
+    χ² is that of the reported values, and each bank warns."""
+    truth = (20.0, -25.0 * np.sqrt(3.0) / A_GEN, 0.0)         # γ = −5 at 111
+    data = [_law_data(h, 1 + h, gam=truth) for h in banks]
+    ref = _off_cell(-0.0003, [_law_bank(h, gam=(8.0, 0.0, 0.0)) for h in banks],
+                    solver="trf")
+    result = ref.fit(data if len(banks) > 1 else data[0], telemetry=False,
+                     plan=rx.RefinementPlan(stages=[
+                         rx.Stage("base", BASE), rx.Stage("widths", BASE + GAMMA3[:2]),
+                         rx.Stage("cell", BASE + GAMMA3[:2] + CELL)]))
+    assert result.status == "converged"
+    assert result.statistics.chi2 < 1.1
+    warnings = _width_warnings(result)
+    assert len(warnings) == len(banks)
+    assert all(-7.0 < w.value < -3.0 for w in warnings)
+    if len(banks) == 1:
+        np.testing.assert_allclose(ref.predict(np.asarray(result.tof)),
+                                   result.y_calc, rtol=1e-9)
 
 
 def test_a_law_no_step_can_put_back_is_drawn_at_zero_and_warned(monkeypatch):
