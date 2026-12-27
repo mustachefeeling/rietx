@@ -325,6 +325,8 @@ A bank's γ(d) and σ²(d) can fall below zero at a reflection when the cell mov
 rietx draws that reflection at zero width, leaves the fixed coefficients as they are, and reports [`RESOLUTION_NOT_POSITIVE`](diagnostics-refinement.md#resolution_not_positive).
 A stage that refines the widths first moves them to the nearest law that is not negative at any reflection, and lists them in `StageResult.seeded`.
 A fitted law may be negative past the longest d-spacing where a reflection lies, where no data measure it.
+The reflections include any slightly outside the fitted range whose tails reach into it, and with the default solver a refined law stays at or above zero there too.
+If the true law falls below zero at such a reflection, the refined one is biased, so end the range further from it.
 
 ### Widths put back on a time-of-flight bank
 

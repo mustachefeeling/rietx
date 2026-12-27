@@ -1177,8 +1177,9 @@ class CompiledTOFModel:
     def width_laws_at(self, values: dict[str, float]
                       ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
         """``{law: (d, law(d))}`` over every line this model lists, uncut: the
-        polynomials of :data:`WIDTH_LAWS` at the d the cell of ``values`` gives.
-        Evaluate-only."""
+        polynomials of :data:`WIDTH_LAWS` (Larson & Von Dreele, 2004, GSAS
+        manual p. 144, 148; ``profiles.tof.tof_gamma``) at the d the cell of
+        ``values`` gives.  Evaluate-only."""
         ds = [np.asarray(d_spacings(cp.reflections.hkl, *(
                   values[f"phases.{ip}.cell.{k}"]
                   for k in ("a", "b", "c", "alpha", "beta", "gamma"))),

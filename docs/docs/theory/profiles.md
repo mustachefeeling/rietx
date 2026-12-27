@@ -928,6 +928,11 @@ d-spacing as {cite}`larson2004`
 
 {source}`rietx.model.profiles.tof.tof_sigma_sq`
 
+A coefficient of $\sigma^2(d)$ or $\gamma(d)$ can be negative, and the law itself
+cannot, since neither a variance nor a FWHM is. Where a law is below zero at a
+reflection, the peak is drawn with $\max(\sigma^2, 0)$ or $\max(\gamma, 0)$ from the
+instrument, and the specimen's broadening is added to that.
+
 ```{warning}
 The three σ symbols carry their squares as part of the name: each *is* a
 variance, and the coefficients an instrument file supplies enter

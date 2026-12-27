@@ -12,7 +12,3 @@
 - **A time-of-flight fit started with too wide a Gaussian variance no longer stops at zero variance.**
   A step could land on σ²(d) = 0, where the peak shape has no slope, and the fit then came back `converged` with
   `sig1` at 0. A solver step now goes at most half of the way to zero, in a single and a joint fit.
-- **A time-of-flight bank's peak widths are held at or above zero only at its listed reflections.** They were also held
-  at the two ends of the fitted range, and a width law that is negative past the last reflection came back biased, by
-  many standard uncertainties. A fit that pressed a width at an end of the range now gives another answer, at a lower
-  χ². The refined law may be negative past the last reflection.

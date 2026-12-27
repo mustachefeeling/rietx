@@ -6127,8 +6127,9 @@ ROWS: tuple[Row, ...] = (
                   "one that is not, by least squares over the lines, with no number of its own. "
                   "Silicon, synthetic, six such starts and one or two banks: every fit ended "
                   "within 3 esd of the generating law at chi2 1.03-1.05 "
-                  "(tests/test_tof_multibank.py); without the move gamma = 30 - 30 d ends on a "
-                  "model that is not a number"),
+                  "(tests/test_tof_multibank.py). Left where they start, with the line drawn at "
+                  "zero, the same fits end within 0.0002 in chi2 of that; started below zero and "
+                  "not cut, gamma = 30 - 30 d ends on a model that is not a number"),
         grounds=("The seeding action is the stage's, recorded in the field, except the axial "
                  "lift, which is the runner's own and fires on every stage that newly frees a "
                  "ratio on zero (WP-1955, amended for the review of #1372); both strengths' starts are "
@@ -6210,7 +6211,8 @@ ROWS: tuple[Row, ...] = (
                  "below zero with a warning that the reader must judge. The next stage's rows "
                  "start at the new lines, and a row its start violates is not laid, so a law "
                  "left below zero would first be moved there by the start step. The stage does "
-                 "not solve again. The act is recorded with its depth and its cost.")),
+                 "not solve again. No refiner who would quote a negative width is known. The act "
+                 "is recorded with its depth and its cost.")),
     Row("rietx.schemas.results.StageResult.n_constraint_truncations", "action", tier=1, ambiguity=1,
         evidence=("physics: a strain variance and a pole density are non-negative (Stephens 1999; "
                   "WP-1960 D4); the Gamma_G^2 floor's value is tiered on "

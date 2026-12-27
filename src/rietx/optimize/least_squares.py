@@ -4070,8 +4070,7 @@ def tof_sigma_sq_inequalities(model, table: ParameterTable,
     hands a facility file's negative sig-2 (POLARIS bank 5: σ² = 29.2187 d² −
     1.81041 d⁴) to the fit with no lower bound, because σ²(d) was positive
     over the bank's range at read.  Freed, a stage could then step σ² below
-    zero inside the data, and ``compile_tof_model`` refuses that at the
-    closing compile after every stage's work.  σ²(d) couples three
+    zero inside the data, where a line has no width.  σ²(d) couples three
     coefficients, so it is a cone, not a box (root ``CLAUDE.md``; WP-1938 D8).
     The rows, their d points, their skip rules and the TRF arm are
     :func:`tof_gamma_inequalities`'; the sample's Gaussian terms are left out
@@ -4159,7 +4158,8 @@ def widths_inside(histograms, table) -> list[str]:
     stage that refines the law needs a start inside: the driver holds γ(d) ≥ 0
     and σ²(d) ≥ 0 only from one, and a width cut at zero has no slope to grow
     back by.  Uncut, a law started at 30 − 30·d where 3 + d is true ended on a
-    model that is not a number; from the moved start it finds the truth.
+    model that is not a number; from the moved start it finds the truth.  Where
+    the other lines carry the law back by themselves the move changes nothing.
 
     "Nearest" is least squares, over the compiled lines, to the law as drawn:
     itself where it is positive and zero where it is not.  The step is
