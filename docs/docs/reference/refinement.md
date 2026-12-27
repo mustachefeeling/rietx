@@ -517,7 +517,7 @@ Each kind has one constructor:
 | `GuardFinding.nonpositive_adp` | `ADP_NOT_POSITIVE_DEFINITE` | an anisotropic displacement tensor is not positive definite | the smallest eigenvalue |
 | `GuardFinding.nonpositive_strain` | `STEPHENS_STRAIN_NOT_POSITIVE` | a Stephens block gives a negative σ²(M) for some reflection | the worst σ²(M) |
 | `GuardFinding.nonpositive_texture` | `TEXTURE_NOT_POSITIVE` | a spherical-harmonics texture gives a negative pole density somewhere on the sphere | the lowest value on the sphere |
-| `GuardFinding.nonpositive_resolution` | `RESOLUTION_NOT_POSITIVE` | an instrument width, Γ<sub>G</sub>² or Γ<sub>L</sub>, goes below zero in the fitted range and the model clamps Γ<sub>G</sub> to a floor; or a bank's σ²(d) or γ(d) is below zero at a reflection | the worst Γ<sub>G</sub>², Γ<sub>L</sub>, σ²(d) or γ(d) |
+| `GuardFinding.nonpositive_resolution`, `GuardFinding.nonpositive_bank_width` | `RESOLUTION_NOT_POSITIVE` | an instrument width, Γ<sub>G</sub>² or Γ<sub>L</sub>, goes below zero in the fitted range and the model clamps Γ<sub>G</sub> to a floor; or a bank's σ²(d) or γ(d) is below zero at a reflection | the worst Γ<sub>G</sub>², Γ<sub>L</sub>, σ²(d) or γ(d) |
 | `GuardFinding.unsupported_resolution` | `RESOLUTION_UNCONSTRAINED` | the Gaussian resolution terms were refined on a pattern whose peaks are mostly Lorentzian | the Gaussian share of the width |
 | `GuardFinding.narrow_hump` | `HUMP_TOO_NARROW` | on a time-of-flight bank, a declared hump is narrower than four instrumental widths, as a reflection is | its width over the instrumental width |
 | `GuardFinding.large_biso` | `BISO_UNUSUALLY_LARGE` | an isotropic displacement parameter is past the Lindemann melting bound computed from its phase's cell | B |

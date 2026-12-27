@@ -4221,8 +4221,8 @@ def widths_inside(histograms, table) -> list[str]:
                  for iq in tied if np.any(iq.T[:, cols] != 0.0)]
         try:
             step, side = lm_mod._solve_constrained_step(
-                T.T @ T, T.T @ (np.maximum(law, 0.0) - law), 0.0, x[cols], lo[cols],
-                hi[cols], rows, n_rows=len(law))
+                lapack.gram(T.T), T.T @ (np.maximum(law, 0.0) - law), 0.0, x[cols],
+                lo[cols], hi[cols], rows, n_rows=len(law))
         except lm_mod._NoConstrainedStep:
             continue
         new = lm_mod._landed(step, side, x[cols], lo[cols], hi[cols])
