@@ -156,6 +156,7 @@ from .optimize.least_squares import (
     solve_pawley_intensities,
     stationary_columns,
     strain_cone_outside,
+    widths_inside,
 )
 from .optimize.lm import ProfileStop
 from .optimize.qpa import (
@@ -1145,7 +1146,8 @@ def _compile_for(structure: Structure, instrument: Instrument,
                  window_area_tol: float | None = None,
                  orbit_split: list | None = None,
                  lorentz_window_tol: float | None = None,
-                 movement_slack: bool | None = None) -> AnyCompiledModel:
+                 movement_slack: bool | None = None,
+                 require_width: bool = True) -> AnyCompiledModel:
     """Compile against whichever forward model this **pair** names.
 
     The one routing point, so the four call sites in this module read alike and
@@ -1177,7 +1179,9 @@ def _compile_for(structure: Structure, instrument: Instrument,
     constant-wavelength compiler's as well: a bank's windows are sized in
     flight time per side and take no movement slack, so it is dropped there.
     ``None`` leaves the compiler's own default and names nothing, as a compile
-    outside a stage always did.
+    outside a stage always did.  ``require_width`` is the flight-time
+    compiler's: on, a bank with no positive width at any line is refused, and
+    it is off for every compile of an answer a fit returned.
     """
     extra = {} if movement_slack is None else {"movement_slack": movement_slack}
     if data.axis == "tof" or instrument.source.kind == "neutron_tof":
@@ -1186,7 +1190,7 @@ def _compile_for(structure: Structure, instrument: Instrument,
             moving_paths=moving_paths,
             restraint_weight_scale=restraint_weight_scale,
             window_slack_us=window_slack, orbit_split=orbit_split,
-            lorentz_window_tol=lorentz_window_tol)
+            lorentz_window_tol=lorentz_window_tol, require_width=require_width)
     return compile_model(
         structure, instrument, data, mode=mode, two_theta_limits=limits,
         moving_paths=moving_paths,
@@ -7592,7 +7596,8 @@ class Refinement:
                              window_slack=cut.get("window_slack_deg"),
                              window_area_tol=recorded_window_tol(
                                  cut.get("window_area_tol")),
-                             orbit_split=self._split_now())
+                             orbit_split=self._split_now(),
+                             require_width=not self._holds_answer())
         if self._model is not None:
             self._weigh_as_fitted(model, data, self._fitted_sigma())
         # a "centroid" phase's origin rows, or the probe's covariance
@@ -8323,7 +8328,7 @@ class Refinement:
             hold, **why,
             # what the stage did before the refit stays on its record:
             # its seeds, what it put back, the Le Bail cycles it ran
-            seeded=first_hold.seeded,
+            seeded={**hold.seeded, **first_hold.seeded},
             tied={**first_hold.tied, **hold.tied},
             strain_start_moved={**hold.strain_start_moved,
                                 **first_hold.strain_start_moved},
@@ -8586,6 +8591,7 @@ class Refinement:
         # cone is the stage's reflection list; the stage then compiles again,
         # its windows sized from the block it will start at.
         strain_moved: dict[str, float] = {}
+        widths_moved = False
         while True:
             # the last stage's answer too, where no history step wrote it back
             self._write_back(table)
@@ -8623,7 +8629,10 @@ class Refinement:
                 # the movement slack sized from what this stage frees (WP-2317 R7),
                 # on a stage whose answer a later one refits (_run_stage); a bank's
                 # windows have no such slack, _compile_for dropping it there
-                movement_slack=movement_slack)
+                movement_slack=movement_slack,
+                # a bank with no width at any line is refused before any work,
+                # and never once a stage has done some
+                require_width=model is None and not self._holds_answer())
             new_model = self._on_fitted_windows(new_model)
             self._weigh_as_fitted(new_model, data, self._answer_sigma)
             table.push_moment_frames(new_model)
@@ -8632,8 +8641,17 @@ class Refinement:
                        if self._solver == "lm" and not strain_moved else [])
             moved = (table.move_stephens_onto_ray(
                 outside, stage.strain_seed or STRAIN_SEED_PPM) if outside else {})
-            if not moved:
+            # a bank's width law below zero at a line starts on the nearest one
+            # that is not: the driver holds a law only from a start inside, and
+            # one cut at zero has no slope there to grow back by
+            widths = (widths_inside([(None, new_model, table)], table)
+                      if self._solver == "lm" and not widths_moved else [])
+            widths_moved = widths_moved or bool(widths)
+            seeded.update({p: table.entries[table._paths[p]].value for p in widths})
+            if not moved and not widths:
                 break
+            if not moved:
+                continue
             strain_moved.update(moved)
             # the block now starts where a seed would have put it: ``seeded``
             # carries the values written, and the support hold drops the
@@ -9805,6 +9823,10 @@ class Refinement:
         kept = self._answer_split
         return _kept_split(self.structure, kept if isinstance(kept, dict) else {})
 
+    def _holds_answer(self) -> bool:
+        """Whether the models hold a fit's answer, or an edit of one."""
+        return self._answer_split is not None
+
     def _keep_split(self) -> None:
         """Record the split and sites of the answer the models now hold."""
         self._answer_split = _split_by_site(orbit_split_of(self._model), self.structure)
@@ -10671,7 +10693,7 @@ class Refinement:
             # a bank's Lorentzian windows at the answer tolerance whatever the
             # stage ran at: a result is never measured on coarse windows
             # (issue #193, the diagnostic-tense condition)
-            lorentz_window_tol=None)
+            lorentz_window_tol=None, require_width=False)
         fresh = self._on_fitted_windows(fresh)
         # and the solve's moment frames, never the fresh compile's: this one is
         # built at the fitted cell, so a last stage that moved an angle would
@@ -11437,7 +11459,9 @@ class Refinement:
         # ruling A); before any fit, compile_model's default
         model = _compile_for(self.structure, self.instrument, grid,
                              mode=mode, moving_paths=set(table.moving_paths),
-                             orbit_split=self._split_now(), **self._grid_cut())
+                             orbit_split=self._split_now(),
+                             require_width=not self._holds_answer(),
+                             **self._grid_cut())
         if structure_free:
             _carry_lebail(self._model, model)
         return model.evaluate(table.decode(table.x0()))
@@ -11526,7 +11550,8 @@ class Refinement:
                            intensity_basis="density" if bank else None)
         model = _compile_for(self.structure, self.instrument, grid,
                              mode=self._mode,
-                             moving_paths=set(table.moving_paths))
+                             moving_paths=set(table.moving_paths),
+                             require_width=False)      # no peak is drawn
         return model.background(table.decode(table.x0()))
 
     def qpa(self, data: PatternData, *, scale_cov=None,
@@ -11609,7 +11634,9 @@ class Refinement:
                              mode="rietveld",
                              limits=self._limits if limits is None else limits,
                              moving_paths=set(table.moving_paths),
-                             orbit_split=self._split_now(), **self._grid_cut())
+                             orbit_split=self._split_now(),
+                             require_width=not self._holds_answer(),
+                             **self._grid_cut())
         values = table.decode(table.x0())
         unmeasured = sorted(_lineless_phases(model))
         # a phase fitted by Pawley beside Rietveld ones, or holding extracted
@@ -13127,6 +13154,18 @@ def _guard_diagnostics(guard) -> list[Diagnostic]:
         ))
     for finding in guard.nonpositive_resolution:
         msg = str(finding)
+        if finding.bank:
+            short = finding.paths[0].rsplit(".", 1)[-1], finding.paths[-1].rsplit(".", 1)[-1]
+            out.append(Diagnostic(
+                level="warning", code="RESOLUTION_NOT_POSITIVE",
+                where=list(finding.paths), value=finding.value,
+                message=f"{msg}. Those reflections were drawn with no "
+                        f"instrumental {finding.detail} width.",
+                suggestion="If the depth is small beside the widths of the other "
+                           "lines, the fit is not affected. If not, refine "
+                           f"{short[0]} to {short[1]}, or check the calibration.",
+            ))
+            continue
         # the Lorentzian finding names X and Y, which this does not touch
         on_standard = (" If this pattern is the standard, hold U and V at 0 "
                        "where its peaks are mostly Lorentzian, or U, V and W at "
@@ -19843,7 +19882,7 @@ def _compile_step(node: HistoryNode, structure: Structure, instrument: Instrumen
                         window_slack=action.window_slack_deg,
                         window_area_tol=recorded_window_tol(action.window_area_tol),
                         movement_slack=action.movement_slack,
-                        orbit_split=orbit_split,
+                        orbit_split=orbit_split, require_width=False,
                         # a coarse stage's node is re-measured on the windows
                         # it ran on, not on the answer tolerance's (issue #193)
                         lorentz_window_tol=action.lorentz_window_tol)

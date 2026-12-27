@@ -48,7 +48,7 @@ from ..backend.api import TORCH_DEVICES
 from ..backend.linalg64 import get_precision_policy, require_fp64, to_host_fp64
 from ..background.models import hump_partials
 from ..crystallography.adp import U_NAMES
-from ..crystallography.lattice import DegenerateCellError, d_spacings
+from ..crystallography.lattice import DegenerateCellError
 from ..crystallography.magnetic.moments import (
     MOMENT_DIRECTION_SUPPORT,
     MOMENT_DOF_PATH,
@@ -63,6 +63,7 @@ from ..model.forward import (
 )
 from ..model.forward import accumulate_columns as _accumulate_columns
 from ..model.forward import accumulate_planes as _accumulate
+from ..model.forward_tof import WIDTH_LAWS, below_zero
 from ..model.origin import origin_partials
 from ..model.restraints import relative_atoms, restraint_partials
 from ..params.derived import cartesian_frame
@@ -4017,21 +4018,9 @@ def texture_positivity_inequalities(model: CompiledModel, table: ParameterTable,
     return out
 
 
-#: The three Lorentzian FWHM coefficients of a bank's ``ProfileTOF``, in the
-#: order :func:`tof_gamma_inequalities` lays its basis ``(1, d, d²)``.
-TOF_GAMMA_PATHS = tuple(f"instrument.source.profile_tof.gam{k}" for k in range(3))
-
-#: The three Gaussian variance coefficients of a bank's ``ProfileTOF``, in the
-#: order :func:`tof_sigma_sq_inequalities` lays its basis ``(1, d², d⁴)``.
-TOF_SIGMA_SQ_PATHS = tuple(f"instrument.source.profile_tof.sig{k}" for k in range(3))
-
-#: A bank's two width laws: what :attr:`~rietx.schemas.results.WidthRestore.law`
-#: calls each, its coefficients, the powers of d they multiply, and the label of
-#: its rows.
-_TOF_WIDTH_LAWS = (
-    ("gamma", TOF_GAMMA_PATHS, (0, 1, 2), "instrument.source.profile_tof γ(d)"),
-    ("sigma_sq", TOF_SIGMA_SQ_PATHS, (0, 2, 4), "instrument.source.profile_tof σ²(d)"),
-)
+def _width_label(symbol: str) -> str:
+    """The label of the rows that hold one of a bank's width laws."""
+    return f"instrument.source.profile_tof {symbol}"
 
 
 def tof_gamma_inequalities(model, table: ParameterTable,
@@ -4040,12 +4029,10 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     the step (#1548 review, the bank's twin of
     :func:`lorentzian_width_inequalities`).
 
-    ``compile_tof_model`` refuses a negative γ(d) at any reflection of the
-    fitted range, and nothing stopped a stage from stepping there: a real bank
-    converged at gam1 = −5.749.  A fit that did then raised from the closing
-    compile, with no result, after every stage's work (Rule 1: protect work
-    already done).  γ(d) couples three coefficients, so it is a cone, not a box
-    (root ``CLAUDE.md``: a bound on a combination is an LM row).
+    A line has no negative width, and nothing stopped a stage from stepping
+    there: a real bank converged at gam1 = −5.749.  γ(d) couples three
+    coefficients, so it is a cone, not a box (root ``CLAUDE.md``: a bound on a
+    combination is an LM row).
 
     One row per distinct d: every reflection of the frozen list, at the
     starting cell.  A stage that frees the cell or the calibration beside the
@@ -4055,20 +4042,22 @@ def tof_gamma_inequalities(model, table: ParameterTable,
     No row sits off a listed reflection, the range's two ends included: a d
     where no line is must not bound the laws.  The list reaches a little past
     the data (``forward_tof._margin_d_range``), and a line there still bounds
-    them, because the compile refuses a negative width at it.  A row at each
+    them, because the compile draws it.  A row at each
     end held a law up that is negative only past the last
     line: from data drawn at γ(d) = 20 − 6d the fit returned gam0 = 16.6, many
     esds low, converged and with no word.  The law may then end negative past
-    the last line, and a later pattern with a line there is refused at its
-    compile, by name.  The sample's own Lorentzian terms
+    the last line, and a later pattern with a line there draws it at zero
+    width and warns.  The sample's own Lorentzian terms
     (``tof_sample_gamma``) have floors of 0 and are left out, so the row is
-    the instrument's γ alone, which is what the compile refuses.
+    the instrument's γ alone, as in the compile and the warning.
 
     Skipped as the other builders skip: not a bank; no γ coefficient a free
-    column reaches; a derived γ.  A row the start violates is dropped.  The
-    TRF driver has no rows, and the compile's refusal stays its guard.
+    column reaches; a derived γ.  A row the start violates is dropped, which
+    :func:`widths_inside` leaves only where no move of the free coefficients
+    satisfies it.  The TRF driver has no rows, and ``RESOLUTION_NOT_POSITIVE``
+    is its guard.
     """
-    return _tof_polynomial_inequalities(model, table, x0, *_TOF_WIDTH_LAWS[0][1:])
+    return _tof_polynomial_inequalities(model, table, x0, WIDTH_LAWS[0])
 
 
 def tof_sigma_sq_inequalities(model, table: ParameterTable,
@@ -4086,7 +4075,7 @@ def tof_sigma_sq_inequalities(model, table: ParameterTable,
     coefficients, so it is a cone, not a box (root ``CLAUDE.md``; WP-1938 D8).
     The rows, their d points, their skip rules and the TRF arm are
     :func:`tof_gamma_inequalities`'; the sample's Gaussian terms are left out
-    for the same reason, since the compile refuses the instrument's σ² alone.
+    for the same reason.
 
     The rows are ``interior`` ones, as the Stephens cone's are, and unlike
     the cone's they never land on it (:attr:`.lm.LinearInequality.never_lands`).  The peak
@@ -4097,7 +4086,7 @@ def tof_sigma_sq_inequalities(model, table: ParameterTable,
     in truth is approached by halves instead.  γ enters the peak linearly, so
     its rows stay exact.
     """
-    return _tof_polynomial_inequalities(model, table, x0, *_TOF_WIDTH_LAWS[1][1:],
+    return _tof_polynomial_inequalities(model, table, x0, WIDTH_LAWS[1],
                                         interior=True, never_lands=True)
 
 
@@ -4130,28 +4119,21 @@ def _faces_inside(T: np.ndarray, c: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 
 def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
-                                 paths: tuple[str, ...], powers: tuple[int, ...],
-                                 label: str, *, interior: bool = False,
+                                 width_law: tuple, *, interior: bool = False,
                                  never_lands: bool = False
                                  ) -> list["lm_mod.LinearInequality"]:
-    """Σₖ θₖ·d^powers[k] ≥ 0 at a bank's lines, for the three ``paths``
+    """Σₖ θₖ·d^powers[k] ≥ 0 at a bank's lines, for one of ``WIDTH_LAWS``
     (:func:`tof_gamma_inequalities` documents the rows).  ``interior`` and
     ``never_lands`` are :class:`.lm.LinearInequality`'s."""
     from . import lm as lm_mod
 
+    _name, paths, powers, symbol = width_law
+
     if not is_tof_model(model):
         return []
-    values = table.decode(x0)
-    ds: list[np.ndarray] = []
-    for ip, cp in enumerate(model.phases):
-        if len(cp.reflections.hkl) == 0:
-            continue
-        cell = tuple(values[f"phases.{ip}.cell.{k}"]
-                     for k in ("a", "b", "c", "alpha", "beta", "gamma"))
-        ds.append(np.asarray(d_spacings(cp.reflections.hkl, *cell), dtype=np.float64))
-    if not ds:
+    d = np.unique(model.width_laws_at(table.decode(x0))[_name][0])
+    if not len(d):
         return []
-    d = np.unique(np.concatenate(ds))
     built = _tof_polynomial_rows(table, paths, powers, d)
     if built is None:
         return []
@@ -4160,20 +4142,96 @@ def _tof_polynomial_inequalities(model, table: ParameterTable, x0: np.ndarray,
     if not keep.any():
         return []
     T, c = np.ascontiguousarray(T[keep]), c[keep].copy()
-    # a start inside the margin keeps its face on zero, where the compile's
-    # on-face reading covers it
+    # a start inside the margin keeps its face on zero, where the on-face
+    # reading of ``below_zero`` covers it
     margin = _faces_inside(T, c, x0)
     c = np.where(T @ x0 + c >= margin, c - margin, c)
-    return [lm_mod.LinearInequality(T=T, c=c, label=label, interior=interior,
-                                    never_lands=never_lands)]
+    return [lm_mod.LinearInequality(T=T, c=c, label=_width_label(symbol),
+                                    interior=interior, never_lands=never_lands)]
 
 
-def _refused(law: np.ndarray) -> np.ndarray:
-    """Which of one phase's lines ``compile_tof_model`` refuses this width law
-    at: below zero by more than ``lm._ON_FACE`` of its largest value or of 1."""
+def widths_inside(histograms, table) -> list[str]:
+    """The free coefficients of a bank's width law that is below zero at a
+    line, moved before the stage solves to the nearest law that is not.  The
+    columns written, none where nothing moved.
+
+    A negative width is drawn at zero (``CompiledTOFModel.cut_widths``), and a
+    stage that refines the law needs a start inside: the driver holds γ(d) ≥ 0
+    and σ²(d) ≥ 0 only from one, and a width cut at zero has no slope to grow
+    back by.  Uncut, a law started at 30 − 30·d where 3 + d is true ended on a
+    model that is not a number; from the moved start it finds the truth.
+
+    "Nearest" is least squares, over the compiled lines, to the law as drawn:
+    itself where it is positive and zero where it is not.  The step is
+    :func:`.lm._solve_constrained_step`'s, inside the bounds, with every line
+    of each law it reaches on or above zero and every tied entry inside its
+    own bounds.  A fixed coefficient does not move, so there may be no such
+    law.  It is then left as stated, and ``RESOLUTION_NOT_POSITIVE`` warns.
+
+    ``histograms`` holds ``(pattern, model, its table)`` per pattern, with
+    ``pattern`` ``None`` in a single fit, whose ``table`` is that one table.  A
+    joint fit hands its ``MultiParameterTable``, and laws that share a column
+    move together.
+    """
     from . import lm as lm_mod
 
-    return law < -lm_mod._ON_FACE * max(1.0, float(np.max(np.abs(law), initial=0.0)))
+    x = table.x0()
+    if not len(x) or not any(is_tof_model(model) for _h, model, _t in histograms):
+        return []
+    lo, hi = (np.asarray(b, dtype=np.float64) for b in table.bounds())
+    joint = any(h is not None for h, _m, _t in histograms)
+    laws: list[tuple[np.ndarray, np.ndarray]] = []         # (rows, value) per law
+    for h, model, own in histograms:
+        if not is_tof_model(model):
+            continue
+        cols = np.asarray(table.col_map(h)) if joint else np.arange(len(x))
+        at = model.width_laws_at(own.decode(x[cols]))
+        for name, paths, powers, _symbol in WIDTH_LAWS:
+            d = np.unique(at[name][0])
+            built = _tof_polynomial_rows(own, paths, powers, d) if len(d) else None
+            if built is not None:
+                T = np.zeros((len(d), len(x)))
+                T[:, cols] = built[0]
+                laws.append((T, built[0] @ x[cols] + built[1]))
+    if not any(below_zero(law).any() for _T, law in laws):
+        return []
+    reach = [np.any(T != 0.0, axis=0) & (hi > lo) for T, _law in laws]
+    tied = (_joint_tied_bound_inequalities if joint else tied_bound_inequalities)(
+        table, x, lo, hi)
+    start = x.copy()
+    done: set[int] = set()
+    for k, (_T, law) in enumerate(laws):
+        if k in done or not below_zero(law).any():
+            continue
+        # the laws this one shares a column with, and theirs
+        moves, group = reach[k], {k}
+        while more := {j for j, r in enumerate(reach) if j not in group and (r & moves).any()}:
+            group |= more
+            moves = np.any([reach[j] for j in group], axis=0)
+        done |= group
+        cols = np.flatnonzero(moves)
+        if not cols.size:
+            continue
+        T = np.vstack([laws[j][0][:, cols] for j in sorted(group)])
+        law = np.concatenate([laws[j][1] for j in sorted(group)])
+        c = law - T @ x[cols]
+        rows = [lm_mod.LinearInequality(T=T, c=c - _faces_inside(T, c, x[cols]),
+                                        label="width law", restore=True)]
+        rows += [replace(iq, T=iq.T[:, cols], c=iq.slack(x) - iq.T[:, cols] @ x[cols])
+                 for iq in tied if np.any(iq.T[:, cols] != 0.0)]
+        try:
+            step, side = lm_mod._solve_constrained_step(
+                T.T @ T, T.T @ (np.maximum(law, 0.0) - law), 0.0, x[cols], lo[cols],
+                hi[cols], rows, n_rows=len(law))
+        except lm_mod._NoConstrainedStep:
+            continue
+        new = lm_mod._landed(step, side, x[cols], lo[cols], hi[cols])
+        if np.all(np.isfinite(new)) and not below_zero(T @ new + c).any():
+            start[cols] = new
+    moved = np.flatnonzero(start != x)
+    if moved.size:
+        table.commit(start)
+    return [table.free_paths[i] for i in moved]
 
 
 def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
@@ -4184,29 +4242,29 @@ def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
     The rows of :func:`tof_gamma_inequalities` and
     :func:`tof_sigma_sq_inequalities` sit at the lines' d at the stage's start.
     A stage that frees the cell or the calibration beside the widths moves the
-    lines, so an answer on the old rows can have γ(d) < 0 at the new d.
-    ``compile_tof_model`` then refused the next stage, and the fit was lost
-    after its work.  So the laws are read here as that compile reads them, at
+    lines, so an answer on the old rows can have γ(d) < 0 at the new d, where
+    the next compile draws the line at zero width while the width wants to
+    follow it.  So the laws are read here as that compile reads them, at
     the lines it will list (:meth:`~rietx.model.forward_tof.CompiledTOFModel
     .relisted_d`), a line the answer brought into the range included.
 
-    Where none is refused, ``res`` comes back untouched and ``restored`` is
-    ``None``.  Otherwise the free columns the refused laws' rows reach move,
+    Where none is below zero, ``res`` comes back untouched and ``restored`` is
+    ``None``.  Otherwise the free columns those laws' rows reach move,
     and nothing else: by the step that raises the solve's own quadratic model
     ``bᵀ·(−δ) + ½δᵀAδ`` least with every row at the new d on or inside its
     face, inside the box and the stage's other rows.  The cell is held, so the
     rows are exactly linear and one step (:func:`.lm._solve_constrained_step`)
     is enough.  The residual and the Jacobian are then evaluated there, and
     the stage reports that point.  ``restored`` is one
-    :class:`~rietx.schemas.results.WidthRestore` per law and bank refused.
+    :class:`~rietx.schemas.results.WidthRestore` per law and bank below zero.
 
     The widths are not refitted: that is the next stage's, whose rows start
     at the new lines.  A law the stage laid no row for (its coefficients are
-    fixed, the start violated it, or it is derived) keeps the compile's
-    refusal, and so does an answer the step cannot bring back.  A stage that
-    frees the cell after another refined the widths and fixed them is the
-    first of these: nothing the caller fixed moves, so a law on its limit at a
-    line is refused once that line moves out along it.
+    fixed, the start violated it, or it is derived) stays as it is, and so does
+    an answer the step cannot bring back: the line is drawn at zero width and
+    ``RESOLUTION_NOT_POSITIVE`` names it.  A stage that frees the cell after
+    another refined the widths and fixed them is the first of these, since
+    nothing the caller fixed moves.
 
     ``histograms`` holds ``(label prefix, pattern, model, table, columns)`` per
     pattern, ``columns`` its table's in the solver's vector.
@@ -4216,29 +4274,23 @@ def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
     held = {iq.label for iq in ineqs}
     laws, x = [], res.x
     for prefix, pattern, model, table, cols in histograms:
-        mine = [law for law in _TOF_WIDTH_LAWS if prefix + law[3] in held]
+        mine = [law for law in WIDTH_LAWS if prefix + _width_label(law[3]) in held]
         if not mine:
             continue
         try:
-            per_phase = model.relisted_d(table.decode(x[cols]))
+            d = np.concatenate(model.relisted_d(table.decode(x[cols])))
         except (ValueError, DegenerateCellError):
             continue                    # that compile refuses for its own reason
-        for name, paths, powers, label in mine:
-            T, slack, bad = [], [], []
-            for d in per_phase:
-                rows, c = _tof_polynomial_rows(table, paths, powers, d)
-                T.append(rows)
-                slack.append(rows @ x[cols] + c)
-                bad.append(_refused(slack[-1]))
-            wide = np.zeros((sum(map(len, T)), len(x)))
-            wide[:, cols] = np.vstack(T)
-            laws.append((prefix + label, pattern, name, wide, np.concatenate(slack),
-                         np.concatenate(bad), np.concatenate(per_phase),
-                         [len(d) for d in per_phase]))
-    refused = [law for law in laws if law[5].any()]
-    if not refused:
+        for name, paths, powers, symbol in mine:
+            rows, c = _tof_polynomial_rows(table, paths, powers, d)
+            wide = np.zeros((len(d), len(x)))
+            wide[:, cols] = rows
+            laws.append((prefix + _width_label(symbol), pattern, name, wide,
+                         rows @ x[cols] + c, d))
+    low = [law for law in laws if below_zero(law[4]).any()]
+    if not low:
         return res, None
-    move = np.flatnonzero(np.any(np.vstack([law[3] for law in refused]) != 0.0, axis=0)
+    move = np.flatnonzero(np.any(np.vstack([law[3] for law in low]) != 0.0, axis=0)
                           & (hi > lo))
     if not move.size:
         return res, None
@@ -4264,10 +4316,8 @@ def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
         return res, None
     new = np.array(x, dtype=np.float64)
     new[move] = lm_mod._landed(step, side, x[move], lo[move], hi[move])
-    for _l, _p, _n, T, slack, _b, _d, sizes in laws:
-        law = np.split(slack + T @ (new - x), np.cumsum(sizes)[:-1])
-        if any(_refused(v).any() for v in law):
-            return res, None
+    if any(below_zero(slack + T @ (new - x)).any() for _l, _p, _n, T, slack, _d in laws):
+        return res, None
     fun = residual(new)
     if not np.all(np.isfinite(fun)):
         return res, None
@@ -4277,15 +4327,15 @@ def _restore_tof_widths(res, histograms, ineqs, residual, jacobian,
         return res, None
     cost = 0.5 * float(fun @ fun)
     restored = []
-    for _l, pattern, name, _T, slack, bad, d, _s in refused:
-        worst = int(np.argmin(np.where(bad, slack, np.inf)))
+    for _l, pattern, name, _T, slack, d in low:
+        worst = int(np.argmin(slack))
         restored.append(WidthRestore(pattern=pattern, law=name,
                                      depth=float(-slack[worst]), d=float(d[worst]),
                                      cost_change=cost - float(res.cost)))
     active, undetermined, row_gradient, rows = lm_mod._holding(blocks, new, fun, jac,
                                                                lo, hi)
     by = dict(res.truncated_by)
-    for law in refused:
+    for law in low:
         by[law[0]] = by.get(law[0], 0) + 1
     return replace(res, x=new, fun=fun, jac=jac, cost=cost, nfev=res.nfev + 1,
                    njev=res.njev + 1, active_mask=active, active_rows=rows,

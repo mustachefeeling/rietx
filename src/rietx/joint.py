@@ -95,6 +95,7 @@ from .optimize.least_squares import (
     run_multi_least_squares,
     stationary_columns,
     strain_cone_outside,
+    widths_inside,
 )
 from .optimize.lm import ProfileStop
 from .optimize.statistics import (
@@ -694,7 +695,8 @@ GUARD_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
     "narrow_humps": (
         (PATTERN,), "a declared hump is one instrument's background"),
     "nonpositive_resolution": (
-        (PATTERN,), "Γ_G² is one instrument's quadratic over its own range"),
+        (PATTERN,), "Γ_G² is one instrument's quadratic over its own range, and "
+                    "γ(d) and σ²(d) are one bank's laws at its own lines"),
     "unsupported_resolution": (
         (PATTERN,), "whether a pattern is predominantly Lorentzian is a fact "
                       "about that pattern — the neutron case McCusker exempts "
@@ -1788,7 +1790,8 @@ def _solved_twice(first: StageResult, second: StageResult) -> StageResult:
     return second.model_copy(update={
         "cost_initial": first.cost_initial,
         **{c: getattr(first, c) + getattr(second, c) for c in counts},
-        "seeded": first.seeded, "tied": {**first.tied, **second.tied},
+        "seeded": {**second.seeded, **first.seeded},
+        "tied": {**first.tied, **second.tied},
         "strain_start_moved": {**second.strain_start_moved,
                                **first.strain_start_moved},
         "fixed": list(dict.fromkeys([*first.fixed, *second.fixed])),
@@ -3674,6 +3677,7 @@ class JointRefinement:
                 # compiled reflections, moves onto the isotropic ray, the
                 # move recorded, and the stage compiles again from there
                 strain_moved: dict[str, float] = {}
+                widths_moved = False
                 while True:
                     self.mtable.apply_to_models()
                     # the single-pattern runner's rule (``_run_stage``, #598): the
@@ -3690,7 +3694,9 @@ class JointRefinement:
                             moving_paths=set(tab.moving_paths),
                             restraint_weight_scale=stage.restraint_weight_scale,
                             window_area_tol=recorded_window_tol(window_tol),
-                            orbit_split=split, lorentz_window_tol=lorentz_tol)
+                            orbit_split=split, lorentz_window_tol=lorentz_tol,
+                            # the single runner's rule: before any work, never after
+                            require_width=previous is None and not self._answer_splits)
                         for h, (s, ins, d, lim, tab, split) in enumerate(zip(
                             self.mtable.structures, self.mtable.instruments, data,
                             limits, self.mtable.tables, orbit_splits,
@@ -3705,7 +3711,18 @@ class JointRefinement:
                     moved = (self.mtable.move_stephens_onto_ray(
                         outside, stage.strain_seed or STRAIN_SEED_PPM)
                         if any(outside.values()) else {})
-                    if not moved:
+                    # and a bank's width law onto the nearest one that is not
+                    # below zero at a line, on the joint columns
+                    widths = (widths_inside(
+                        [(h, m, tab) for h, (m, tab) in enumerate(
+                            zip(models, self.mtable.tables, strict=True))], self.mtable)
+                        if self._solver == "lm" and not widths_moved else [])
+                    widths_moved = widths_moved or bool(widths)
+                    if widths:
+                        # the joint x0 is cached, so it is read again
+                        self.mtable._rebuild_columns()
+                    seeded.update(_seeded_values(self.mtable, widths))
+                    if not moved and not widths:
                         break
                     strain_moved.update(moved)
                     seeded.update(_seeded_values(self.mtable, list(moved)))
@@ -4140,7 +4157,8 @@ class JointRefinement:
                          restraint_weight_scale=old.restraint_weight_scale,
                          window_area_tol=recorded_window_tol(window_tol),
                          orbit_split=orbit_split_of(old),
-                         lorentz_window_tol=getattr(old, "lorentz_window_tol", None))
+                         lorentz_window_tol=getattr(old, "lorentz_window_tol", None),
+                         require_width=False)
             for s, ins, d, lim, tab, old in zip(
                 self.mtable.structures, self.mtable.instruments, data, limits,
                 self.mtable.tables, models, strict=True)]

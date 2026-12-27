@@ -266,15 +266,51 @@ def _require(cond: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def _lowest_width(symbol: str, unit: str, d: np.ndarray, law: np.ndarray) -> str:
-    """Where a refused width law is lowest, and how a fit can come to it."""
-    if not len(d):
-        return ""
+#: A bank's two width laws: what ``StageResult.widths_restored`` calls each,
+#: its three coefficients, the powers of d they multiply, and its symbol.
+WIDTH_LAWS = (
+    ("gamma", tuple(f"instrument.source.profile_tof.gam{k}" for k in range(3)),
+     (0, 1, 2), "γ(d)"),
+    ("sigma_sq", tuple(f"instrument.source.profile_tof.sig{k}" for k in range(3)),
+     (0, 2, 4), "σ²(d)"),
+)
+
+
+def below_zero(law: np.ndarray) -> np.ndarray:
+    """Which of a bank's lines a width law is negative at, ``law`` holding its
+    value at every one of them.
+
+    Read as the solver reads a row's face, below zero by more than
+    ``optimize.lm._ON_FACE`` of the largest |law| or of 1: a stage whose rows
+    held the law on zero hands back a rounding either side of it.  The compile,
+    the solver's two moves of the coefficients and
+    ``strategy.staged.check_resolution_positive`` all ask this.
+    """
+    from ..optimize.lm import _ON_FACE
+
+    law = np.asarray(law, dtype=np.float64)
+    return law < -_ON_FACE * max(1.0, float(np.max(np.abs(law), initial=0.0)))
+
+
+def _refuse_no_width(name: str, prof, d: np.ndarray, law: np.ndarray) -> None:
+    """Refuse a width law that is negative at a line and positive at none."""
+    if not below_zero(law).any() or np.any(law > 0.0):
+        return
+    symbol, form, unit, key, what = {
+        "gamma": ("γ(d)", "gam0 + gam1·d + gam2·d²", "µs", "gam",
+                  "These are Lorentzian FWHMs in µs, µs/Å and µs/Å²."),
+        "sigma_sq": ("σ²(d)", "sig0 + sig1·d² + sig2·d⁴", "µs²", "sig",
+                     "These are variances, not FWHMs and not quantities to be "
+                     "squared again."),
+    }[name]
     k = int(np.argmin(law))
-    return (f"The law is read at the reflections: at d = {d[k]:.5g} Å it gives "
-            f"{symbol}(d) = {law[k]:.4g} {unit}. A stage that refines the cell or the "
-            f"calibration moves the reflections, and one that holds these widths fixed "
-            f"cannot follow with them: refine them in that stage too.")
+    stated = ", ".join(f"{key}{i}={getattr(prof, f'{key}{i}').value:g}" for i in range(3))
+    raise ValueError(
+        f"compile_tof_model(): {symbol} = {form} is not above zero at any "
+        f"reflection of this bank, so no line has a width: at d = {d[k]:.5g} Å it "
+        f"gives {law[k]:.4g} {unit} ({stated}). {what} A single negative "
+        f"coefficient is fine. Correct the signs or the units, or set all three "
+        f"to 0 for no width of this kind.")
 
 
 def sample_broadening_terms(ip: int, values: dict[str, float]) -> tuple:
@@ -423,6 +459,13 @@ class CompiledTOFModel:
     #: made** — the state a table starts in, and what a model built without a
     #: calibration would honestly say — and the caps then declare nothing.
     d_range: tuple[float, float] | None = None
+    #: The width laws (:data:`WIDTH_LAWS`' names) this model draws at zero where
+    #: they are negative.  A line has no negative width, so the peak gets none of
+    #: that kind from the instrument, and the coefficients keep their values.  A
+    #: law is here where the compile found it negative at a line, or where no
+    #: coefficient of it can move this stage.  One a stage refines from inside
+    #: is not: cut, it would have no slope at the line and could not grow back.
+    cut_widths: frozenset[str] = frozenset()
     #: DIFC in µs/Å at stage compile.  The one calibration constant the width
     #: laws use (ΔT = DIFC·ε·d and DIFC·(K/L)·d²,
     #: :func:`~rietx.model.profiles.tof.tof_sample_gamma`), so a cap derived
@@ -750,6 +793,9 @@ class CompiledTOFModel:
         Gaussian variance, and a width added to the *mixed* Γ would be a width
         of neither shape.  ``None`` and a phase with no sample broadening reach
         identical arithmetic: the sample terms are an exact ``+0.0``.
+
+        A law of :attr:`cut_widths` is drawn at zero where it is negative,
+        before the specimen's terms join, so it takes nothing off them.
         """
         xp = get_backend()
         p = "instrument.source.profile_tof."
@@ -759,6 +805,10 @@ class CompiledTOFModel:
                            values[p + "sig2"])
         gamma = tof_gamma(d, values[p + "gam0"], values[p + "gam1"],
                           values[p + "gam2"])
+        if "sigma_sq" in self.cut_widths:
+            var = xp.maximum(var, 0.0)
+        if "gamma" in self.cut_widths:
+            gamma = xp.maximum(gamma, 0.0)
         if ip is not None:
             difc = values["instrument.source.difc"]
             size_l, strain_l, size_var, strain_var = sample_broadening_terms(
@@ -1124,6 +1174,21 @@ class CompiledTOFModel:
             out.append(np.asarray(d_spacings(listed.hkl, *cell), dtype=np.float64))
         return out
 
+    def width_laws_at(self, values: dict[str, float]
+                      ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """``{law: (d, law(d))}`` over every line this model lists, uncut: the
+        polynomials of :data:`WIDTH_LAWS` at the d the cell of ``values`` gives.
+        Evaluate-only."""
+        ds = [np.asarray(d_spacings(cp.reflections.hkl, *(
+                  values[f"phases.{ip}.cell.{k}"]
+                  for k in ("a", "b", "c", "alpha", "beta", "gamma"))),
+                  dtype=np.float64)
+              for ip, cp in enumerate(self.phases) if len(cp.reflections.hkl)]
+        d = np.concatenate(ds) if ds else np.zeros(0)
+        return {name: (d, sum(values[q] * d ** k
+                              for q, k in zip(paths, powers, strict=True)))
+                for name, paths, powers, _symbol in WIDTH_LAWS}
+
     def instrument_fwhm_us(self, tof, values: dict[str, float]) -> np.ndarray:
         """The bank's instrumental FWHM in µs at flight times ``tof`` (µs).
 
@@ -1258,8 +1323,8 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
                       restraint_weight_scale: float = 1.0,
                       window_slack_us: float | None = None,
                       orbit_split: list | None = None,
-                      lorentz_window_tol: float | None = None
-                      ) -> CompiledTOFModel:
+                      lorentz_window_tol: float | None = None,
+                      require_width: bool = True) -> CompiledTOFModel:
     """Freeze reflection lists and evaluation windows for one TOF stage.
 
     The mirror of :func:`~rietx.model.forward.compile_model`, and the pair is
@@ -1291,6 +1356,15 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
     loosened.  It has no effect on the Gaussian branch, whose windows are the
     one-rule windows bit for bit.  A staged plan passes a coarse value in every
     declared stage but the last (``RefinementPlan.stage_lorentz_window_tols``).
+
+    A width law, γ(d) or σ²(d), that is negative at some of the bank's lines is
+    drawn at zero there (:attr:`CompiledTOFModel.cut_widths`), with every
+    coefficient as stated, and ``RESOLUTION_NOT_POSITIVE`` names the deepest
+    line.  Any change of cell can put a line of a fitted bank there, because
+    where the data want no width the fit leaves the law on zero at a line.
+    One negative at a line and positive at none is refused, unless
+    ``require_width`` is off: a later compile of a fit, or a grid over part of
+    its range, can list only lines on the negative stretch.
 
     What this refuses, by name
     --------------------------
@@ -1606,6 +1680,9 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
                         f"the pattern runs to {float(x_all[-1]):.6g} µs.")))
 
     phases: list[CompiledPhase] = []
+    #: each phase's d and its two width laws there, read over the whole bank
+    #: after the loop: a small phase may have all its lines where one is negative
+    listed: list[tuple[np.ndarray, dict[str, np.ndarray]]] = []
     flat_windows: list[tuple[np.ndarray, np.ndarray]] = []
     for ip, phase in enumerate(structure.phases):
         cell = phase.cell.lengths_angles()
@@ -1646,49 +1723,14 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
                  f"width at either limit, so there is no peak to compute. An "
                  f"all-zero ProfileTOF is what a declined GSAS PRCF block "
                  f"leaves behind — seed the coefficients before refining.")
-        # read on the solver's face, as γ(d) is below and for its reason: a
-        # stage the σ²(d) ≥ 0 rows held on zero
-        # (``optimize.least_squares.tof_sigma_sq_inequalities``, WP-2146)
-        # hands back a rounding either side of it
-        from ..optimize.lm import _ON_FACE
-        var_floor = -_ON_FACE * max(1.0, float(np.max(np.abs(var))) if n else 0.0)
-        _require(n == 0 or np.all(var >= var_floor),
-                 f"compile_tof_model(): σ²(d) = sig0 + sig1·d² + sig2·d⁴ is "
-                 f"negative somewhere in {d_lo:.4g}-{d_hi:.4g} Å "
-                 f"(sig0={prof.sig0.value:g}, sig1={prof.sig1.value:g}, "
-                 f"sig2={prof.sig2.value:g}). These are **variances**, not "
-                 f"FWHMs and not quantities to be squared again. "
-                 + _lowest_width("σ²", "µs²", d, var))
-        # The Lorentzian twin of the check above, and it had no equivalent
-        # until T-1d: ``sig2`` was caught because the variance polynomial is
-        # checked, while ``gam0``/``gam1``/``gam2`` were not, and a real bank
-        # converged at **gam1 = −5.749** — a negative Lorentzian FWHM
-        # coefficient — with nothing refusing or warning.  A negative width is
-        # not a physical peak shape either.
-        #
-        # A *check* rather than a bound, and for the reason the σ² check is
-        # one: γ(d) ≥ 0 couples all three coefficients over the fitted range,
-        # which a box cannot express, and a negative γ₁ beside a positive γ₀
-        # and γ₂ is admissible (it is how a resolution function narrows and
-        # then broadens again).  So the coefficients keep their signs and the
-        # *polynomial* is what has to be non-negative — exactly the
-        # STEPHENS_STRAIN_NOT_POSITIVE cone/box distinction one arm over.
-        # "Non-negative" read as the solver's own guards read a row's face
-        # (``optimize.lm._ON_FACE``: 1e-9 of the largest |γ| or of 1 µs), since
-        # a stage that the γ(d) ≥ 0 rows held on γ = 0
-        # (``optimize.least_squares.tof_gamma_inequalities``) hands back a
-        # rounding either side of it, and a strict test would refuse the
-        # closing compile of a fit that did what it was told.
-        from ..optimize.lm import _ON_FACE
-        gam_floor = -_ON_FACE * max(1.0, float(np.max(np.abs(gam))) if n else 0.0)
-        _require(n == 0 or np.all(gam >= gam_floor),
-                 f"compile_tof_model(): γ(d) = gam0 + gam1·d + gam2·d² is "
-                 f"negative somewhere in {d_lo:.4g}-{d_hi:.4g} Å "
-                 f"(gam0={prof.gam0.value:g}, gam1={prof.gam1.value:g}, "
-                 f"gam2={prof.gam2.value:g}). These are Lorentzian **FWHMs** "
-                 f"in µs, µs/Å and µs/Å², and a negative total width is not a "
-                 f"peak shape. A negative single coefficient is fine. "
-                 + _lowest_width("γ", "µs", d, gam))
+        # A law, never a coefficient, is what cannot be negative: γ(d) ≥ 0 and
+        # σ²(d) ≥ 0 couple three coefficients over the bank's lines, and a
+        # negative γ₁ beside a positive γ₀ and γ₂ is admissible (it is how a
+        # resolution function narrows and then broadens again).  So the
+        # coefficients keep their signs, and a line below zero has no width of
+        # that kind from the instrument.
+        listed.append((d, {"gamma": gam, "sigma_sq": var}))
+        var, gam = np.maximum(var, 0.0), np.maximum(gam, 0.0)
 
         # The specimen's own width, at the values the stage starts from, so a
         # broadened peak gets a window that holds it.  Frozen here for the
@@ -1763,6 +1805,16 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
             np.repeat(np.arange(n, dtype=np.int64), np.maximum(widths, 0)),
         ))
 
+    bank_d = np.concatenate([d for d, _ in listed]) if listed else np.zeros(0)
+    cut_widths = set()
+    for name, paths, _powers, _symbol in WIDTH_LAWS:
+        law = (np.concatenate([w[name] for _, w in listed]) if listed
+               else np.zeros(0))
+        if require_width:
+            _refuse_no_width(name, prof, bank_d, law)
+        if below_zero(law).any() or (gate_off_states and moving.isdisjoint(paths)):
+            cut_widths.add(name)
+
     # Same gating/widening rule as ``compile_model`` (WP-1309): ``sigma`` may
     # widen here if the background carries its own counting statistics, and
     # the returned array is what ``CompiledTOFModel.sigma`` below must use.
@@ -1830,6 +1882,7 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
             if np.count_nonzero(tof <= end) >= fewest:
                 mu_r_domain_end = end
     return CompiledTOFModel(
+        cut_widths=frozenset(cut_widths),
         intensity_basis=pattern.intensity_basis, channel_width=channel_width,
         tof=tof, y_obs=y_obs, sigma=sigma, tof_min=tof_min, tof_max=tof_max,
         two_theta_bank_deg=float(src.two_theta_bank_deg),

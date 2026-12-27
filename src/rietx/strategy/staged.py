@@ -2065,6 +2065,21 @@ class GuardFinding:
                    f"{two_theta:.3f}° 2θ)")
 
     @classmethod
+    def nonpositive_bank_width(cls, law: str, paths: tuple[str, ...], n_bad: int,
+                               n_total: int, worst: float, d: float) -> "GuardFinding":
+        """A bank's ``law`` (``forward_tof.WIDTH_LAWS``) below zero at a line,
+        ``detail`` naming the width those lines are drawn without."""
+        form, unit, kind = {
+            "gamma": ("γ(d) = gam0 + gam1·d + gam2·d²", "µs", "Lorentzian"),
+            "sigma_sq": ("σ²(d) = sig0 + sig1·d² + sig2·d⁴", "µs²", "Gaussian"),
+        }[law]
+        depth = f"{worst:.4f}" if abs(worst) >= 1e-3 else f"{worst:.2e}"
+        return cls("RESOLUTION_NOT_POSITIVE", paths, float(worst),
+                   f"{form} is below zero at {n_bad} of {n_total} reflections, "
+                   f"lowest at d = {d:.4f} Å ({depth} {unit})".replace("-", "−"),
+                   detail=kind, bank=True)
+
+    @classmethod
     def narrow_hump(cls, path: str, fwhm: float, gamma_inst: float,
                     position: float, *,
                     default_width: bool = False) -> "GuardFinding":
@@ -2899,13 +2914,19 @@ def check_resolution_positive(table, model) -> list[GuardFinding]:
     term can carry the total while the instrument quadratic is negative, the
     points between reflections are not held, and a stage that starts under
     the floor builds no rows there.  So the guard can still fire under LM.
+
+    On a time-of-flight bank the two widths are ``ProfileTOF``'s σ²(d) and
+    γ(d), read at the reflections a compile at these values lists and nowhere
+    between them, as that compile reads them.  It draws a line below zero with
+    no width of that kind (``CompiledTOFModel.cut_widths``), so the finding
+    says at how many lines and how deep.
     """
     import numpy as np
 
     if model is None:
         return []
     if is_tof_model(model):
-        return []  # a bank's resolution is ProfileTOF's, not Caglioti's
+        return _bank_widths_positive(table, model)
     tt = np.asarray(model.tt, dtype=np.float64)
     if tt.size == 0:
         return []
@@ -2937,6 +2958,30 @@ def check_resolution_positive(table, model) -> list[GuardFinding]:
             out.append(GuardFinding.nonpositive_resolution(
                 int(bad.sum()), int(gl.size), float(gl[k]), float(tt[k]),
                 width="lorentzian"))
+    return out
+
+
+def _bank_widths_positive(table, model) -> list[GuardFinding]:
+    """:func:`check_resolution_positive` on a time-of-flight bank."""
+    import numpy as np
+
+    from ..crystallography.lattice import DegenerateCellError
+    from ..model.forward_tof import WIDTH_LAWS, below_zero
+
+    values = {e.path: e.value for e in table.entries}
+    try:
+        # the closing compile's own lines: a refined cell can bring one in
+        d = np.concatenate(model.relisted_d(values))
+    except (ValueError, DegenerateCellError):
+        return []                       # no compile at these values has a line
+    out: list[GuardFinding] = []
+    for name, paths, powers, _symbol in WIDTH_LAWS:
+        law = sum(values[p] * d ** k for p, k in zip(paths, powers, strict=True))
+        bad = below_zero(law)
+        if bad.any():
+            k = int(np.argmin(law))
+            out.append(GuardFinding.nonpositive_bank_width(
+                name, paths, int(bad.sum()), int(law.size), float(law[k]), float(d[k])))
     return out
 
 
