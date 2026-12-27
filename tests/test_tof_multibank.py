@@ -25,6 +25,7 @@ import numpy as np
 import pytest
 
 import rietx as rx
+from rietx.crystallography.lattice import d_spacings
 from rietx.params.multi import MultiParameterTable
 from rietx.params.vector import ParameterTable
 from rietx.schemas.common import Parameter as P
@@ -2076,6 +2077,51 @@ def _law_bank(h: int, **laws) -> rx.Instrument:
     return ins
 
 
+BASE = ["phases.*.scale", "instrument.background.c*"]
+CELL = ["phases.*.cell.a"]
+CELL_A = "phases.0.cell.a"
+#: a γ(d) that is zero at silicon's last line in range, 111, and falling
+LAST_LINE = (20.0, -20.0 * np.sqrt(3.0) / A_GEN, 0.0)
+
+
+@functools.lru_cache(maxsize=None)
+def _law_data(h: int, seed: int, a: float = A_GEN, **laws) -> PatternData:
+    return tof_pattern(_law_bank(h, **laws), (GRID_90, GRID_150)[h], seed=seed, a=a)
+
+
+def _last_line_data(h: int, seed: int, longer: float = 0.0) -> PatternData:
+    """Bank ``h`` with γ(d) zero at 111, of a cell ``longer`` than A_GEN."""
+    a = A_GEN * (1.0 + longer)
+    return _law_data(h, seed, a=a, gam=(20.0, -20.0 * np.sqrt(3.0) / a, 0.0))
+
+
+def _off_cell(off: float, instruments: list, **kw):
+    """A refinement of silicon whose cell starts ``off`` out: joint over two."""
+    structure = silicon(A_GEN * (1.0 + off))
+    structure.phases[0].scale.value = 12.0
+    return (rx.JointRefinement(structure, instruments, **kw) if len(instruments) > 1
+            else rx.Refinement(structure, instruments[0], **kw))
+
+
+def _width_warnings(result) -> list:
+    """The fit's RESOLUTION_NOT_POSITIVE findings, a joint fit's per pattern."""
+    found = [d for d in result.diagnostics if d.code == "RESOLUTION_NOT_POSITIVE"]
+    for h in getattr(result, "patterns", None) or []:
+        found += [d for d in h.diagnostics if d.code == "RESOLUTION_NOT_POSITIVE"]
+    return found
+
+
+def _assert_near(result, truth: dict[str, float], esds: float) -> None:
+    for path, true in truth.items():
+        p = result.parameter(path)
+        assert abs(p.value - true) < esds * p.stderr, (path, p.value, true, p.stderr)
+
+
+def _gammas(ref) -> list[float]:
+    prof = ref.fitted_instrument.source.profile_tof
+    return [getattr(prof, f"gam{k}").value for k in range(3)]
+
+
 def _moved_line_fit(banks: tuple[int, ...], truth: dict, start: dict, free: list[str],
                     *, off: float, widths_first: bool = False, seed: int = 1,
                     lo: float | None = None, tzero: bool = True,
@@ -2131,10 +2177,10 @@ def _touching(k: float, d0: float) -> tuple[float, float, float]:
 @pytest.mark.parametrize("banks", [(0,), (1,), (0, 1)], ids=["first", "second", "joint"])
 def test_a_line_the_cell_moves_takes_gamma_with_it(banks, monkeypatch):
     """γ(d) = 6(d − d₂₂₀)² is zero at one line.  The rows of the stage that
-    frees the cell sit at that line's d before it moved, so the answer had
-    γ < 0 at the new d and the closing compile refused it, with no result: the
-    first half.  Put back at the new lines, the fit returns the law, and the
-    stage says what it did."""
+    frees the cell sit at that line's d before it moved, so the answer has
+    γ < 0 at the new d.  Left there, the line is drawn at zero width and the fit
+    warns: the first half.  Put back at the new lines, no line is below zero,
+    and the stage says what it did."""
     from rietx.optimize import least_squares as ls
 
     truth = _touching(6.0, D_220)
@@ -2143,12 +2189,14 @@ def test_a_line_the_cell_moves_takes_gamma_with_it(banks, monkeypatch):
                             widths_first=True)
     with monkeypatch.context() as m:
         m.setattr(ls, "_restore_tof_widths", lambda res, *a: (res, None))
-        with pytest.raises(ValueError, match=r"γ\(d\).*is negative somewhere"):
-            fit()
+        _ref, left = fit()
+        assert left.status == "converged"
+        assert len(_width_warnings(left)) == len(banks)
 
     seen = _spied(monkeypatch)
     _ref, result = fit()
     assert result.status == "converged"
+    assert not _width_warnings(result)
     for h in banks:
         prefix = f"pattern.{h}." if len(banks) > 1 else ""
         for path, true in zip(GAMMA3, truth, strict=True):
@@ -2209,31 +2257,191 @@ def test_a_fixed_width_coefficient_is_not_moved_to_put_a_law_back():
     assert ref.fitted_instrument.source.profile_tof.gam2.value == truth[2]
 
 
+@pytest.mark.parametrize("seed", [1, 2])
 @pytest.mark.parametrize("hold", [False, True], ids=["free", "fixed"])
-def test_a_law_a_later_stage_fixes_is_refused_by_the_line_that_moved(hold):
+def test_a_law_a_later_stage_fixes_is_drawn_at_zero_where_the_line_moved(hold, seed):
     """γ(d) = 20 − 6.38 d is zero at silicon's last line, and the cell starts
     0.03 % short.  One stage refines the widths and the next the cell, which
     takes that line out along the law.  Free, the widths follow.  Fixed, they
-    are not moved, and the message says which line and what to do."""
-    d_111 = A_GEN / np.sqrt(3.0)
-    data = tof_pattern(_law_bank(0, gam=(20.0, -20.0 / d_111, 0.0)), GRID_90, seed=1)
-    structure = silicon(A_GEN * (1.0 - 0.0003))
-    structure.phases[0].scale.value = 12.0
-    base, widths = ["phases.*.scale", "instrument.background.c*"], GAMMA3[:2]
-    ref = rx.Refinement(structure, _law_bank(0, gam=(20.0, -5.0, 0.0)))
-    plan = rx.RefinementPlan(stages=[
-        rx.Stage("base", base), rx.Stage("widths", base + widths),
-        rx.Stage("cell", ["phases.*.cell.a"], turn_off=widths * hold)])
-    if hold:
-        with pytest.raises(ValueError, match=r"at d = 3\.1357 Å it gives γ\(d\) = -0\.\d+ "
-                                             r"µs.*refine them in that stage too"):
-            ref.fit(data, plan=plan, telemetry=False)
-        return
-    result = ref.fit(data, plan=plan, telemetry=False)
+    keep every bit, the line is drawn at zero width, and the warning names it."""
+    data = _last_line_data(0, seed)
+    ref = _off_cell(-0.0003, [_law_bank(0, gam=(20.0, -5.0, 0.0))])
+    stages = [rx.Stage("base", BASE), rx.Stage("widths", BASE + GAMMA3[:2]),
+              rx.Stage("cell", CELL, turn_off=GAMMA3[:2] * hold)]
+    result = ref.fit(data, plan=rx.RefinementPlan(stages=stages), telemetry=False)
     assert result.status == "converged"
-    for path, true in zip(widths, (20.0, -20.0 / d_111), strict=True):
-        p = result.parameter(path)
-        assert abs(p.value - true) < 4.0 * p.stderr
+    assert result.statistics.chi2 < (1.3 if hold else 1.1)
+    if not hold:
+        _assert_near(result, dict(zip(GAMMA3[:2], LAST_LINE, strict=False)), 4.0)
+        return
+    _assert_near(result, {CELL_A: A_GEN}, 3.0)
+    before = _off_cell(-0.0003, [_law_bank(0, gam=(20.0, -5.0, 0.0))])
+    before.fit(data, plan=rx.RefinementPlan(stages=stages[:2]), telemetry=False)
+    assert _gammas(ref) == _gammas(before)
+    (warning,) = _width_warnings(result)
+    assert warning.level == "warning" and warning.where == GAMMA3
+    assert re.search(r"γ\(d\).* below zero at 1 of \d+ reflections, lowest at "
+                     r"d = 3\.135\d Å \([-−]0\.00\d+ µs\)", warning.message)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+@pytest.mark.parametrize("free", [True, False], ids=["widths-free", "widths-fixed"])
+def test_a_fitted_bank_can_be_fitted_again_on_a_longer_cell(free, seed):
+    """The answer of a first fit leaves γ(d) on zero at the last line.  A second
+    sample whose cell is 0.3 % longer has that line below the law, and the
+    default stage order refines the cell before the widths."""
+    first = _off_cell(0.0, [_law_bank(0, gam=(20.0, -5.0, 0.0))])
+    first.fit(_last_line_data(0, seed), telemetry=False, plan=rx.RefinementPlan(
+        stages=[rx.Stage("base", BASE), rx.Stage("widths", BASE + GAMMA3[:2])]))
+    structure, ins = first.fitted_structure, first.fitted_instrument
+    structure.phases[0].scale.vary = True
+    for axis in "abc":
+        getattr(structure.phases[0].cell, axis).vary = True
+    for c in ins.background.coefficients:
+        c.vary = True
+    for k in (0, 1):
+        getattr(ins.source.profile_tof, f"gam{k}").vary = free
+    held = [getattr(ins.source.profile_tof, f"gam{k}").value for k in range(3)]
+    ref = rx.Refinement(structure, ins)
+    result = ref.fit(_last_line_data(0, seed + 50, longer=0.003), telemetry=False)
+    assert result.status == "converged"
+    assert result.statistics.chi2 < 1.1
+    seeded = {p for s in result.stages for p in s.seeded}
+    assert seeded & set(GAMMA3) == (set(GAMMA3[:2]) if free else set())
+    if not free:
+        assert _gammas(ref) == held
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_joint_fit_that_fixes_the_widths_last_answers_and_names_the_bank(seed):
+    ref = _off_cell(-0.0003, [_law_bank(h, gam=(20.0, -5.0, 0.0)) for h in (0, 1)])
+    result = ref.fit([_last_line_data(h, seed + h) for h in (0, 1)], telemetry=False,
+                     plan=rx.RefinementPlan(stages=[
+                         rx.Stage("base", BASE), rx.Stage("widths", BASE + GAMMA3[:2]),
+                         rx.Stage("cell", CELL, turn_off=GAMMA3[:2])]))
+    assert result.status == "converged"
+    assert result.statistics.chi2 < 1.4
+    warnings = _width_warnings(result)
+    assert [w.where for w in warnings] == [
+        [f"pattern.{h}.{p}" for p in GAMMA3] for h in (0, 1)]
+
+
+STATED = {
+    # law: (truth, starts, what has no positive width anywhere)
+    "gam": ((3.0, 1.0, 0.0), [(3.0, -1.0, 0.0), (20.0, -10.0, 0.0), (30.0, -30.0, 0.0)]),
+    "sig": ((0.0, 180.0, 0.0), [(0.0, 200.0, -40.0), (0.0, 200.0, -22.0),
+                                (0.0, 900.0, -300.0)]),
+}
+STATED_FREE = {"gam": [PROF + "gam0", PROF + "gam1"], "sig": [PROF + "sig1", PROF + "sig2"]}
+
+
+def _stated_fit(name: str, start: tuple, *, free: bool,
+                banks: tuple[int, ...] = (0,), **kw):
+    truth = STATED[name][0]
+    data = [_law_data(h, 1 + h, **{name: truth}) for h in banks]
+    ref = _off_cell(0.0003, [_law_bank(h, **{name: start}) for h in banks], **kw)
+    widths = STATED_FREE[name] * free
+    stages = [rx.Stage("base", BASE), rx.Stage("widths", BASE + widths),
+              rx.Stage("cell", BASE + widths + CELL)]
+    return ref, ref.fit(data if len(banks) > 1 else data[0],
+                        plan=rx.RefinementPlan(stages=stages), telemetry=False)
+
+
+@pytest.mark.parametrize("banks", [(0,), (0, 1)], ids=["single", "joint"])
+@pytest.mark.parametrize("name, start", [(n, s) for n, (_t, ss) in STATED.items() for s in ss])
+def test_a_law_stated_below_zero_is_refined_from_the_nearest_one_that_is_not(name, start,
+                                                                              banks):
+    """The stage that frees the widths first puts them on the nearest law that
+    is not negative at any reflection, and the fit then finds the truth.
+    Without that move 30 − 30 d ended on a model that is not a number."""
+    _ref, result = _stated_fit(name, start, free=True, banks=banks)
+    assert result.status == "converged"
+    assert result.statistics.chi2 < 1.1
+    for h in banks:
+        prefix = f"pattern.{h}." if len(banks) > 1 else ""
+        _assert_near(result, {prefix + p: STATED[name][0][int(p[-1])]
+                              for p in STATED_FREE[name]}, 3.0)
+        moved = {p for p in result.stages[1].seeded}
+        assert {prefix + p for p in STATED_FREE[name]} <= moved
+    assert not result.stages[0].seeded and not _width_warnings(result)
+
+
+@pytest.mark.parametrize("name, start", [(n, s) for n, (_t, ss) in STATED.items() for s in ss])
+def test_a_law_stated_below_zero_and_fixed_is_kept_and_warned(name, start):
+    ref, result = _stated_fit(name, start, free=False)
+    prof = ref.fitted_instrument.source.profile_tof
+    assert tuple(getattr(prof, f"{name}{k}").value for k in range(3)) == start
+    assert np.isfinite(result.statistics.chi2) and result.statistics.chi2 > 5.0
+    (warning,) = _width_warnings(result)
+    assert ("Lorentzian" if name == "gam" else "Gaussian") in warning.message
+
+
+@pytest.mark.parametrize("free", [True, False], ids=["free", "fixed"])
+def test_a_law_positive_at_no_reflection_is_refused_by_name(free):
+    with pytest.raises(ValueError, match=r"γ\(d\).*not above zero at any reflection of "
+                                         r"this bank.*d = 3\.13\d+ Å.*gam0"):
+        _stated_fit("gam", (-3.0, -1.0, 0.0), free=free)
+
+
+def test_a_width_held_at_zero_on_a_line_grows_back_once_it_is_freed():
+    """γ is cut at zero only while its coefficients are held.  Cut while free,
+    it would have no slope at the line and stay there."""
+    d_111 = A_GEN / np.sqrt(3.0)
+    truth = (3.0, 1.0, 0.0)
+    ref = _off_cell(0.0, [_law_bank(0, gam=(20.0, -20.0 / d_111, 0.0))])
+    result = ref.fit(_law_data(0, 1, gam=truth), telemetry=False,
+                     plan=rx.RefinementPlan(stages=[
+                         rx.Stage("held", BASE + CELL),
+                         rx.Stage("freed", BASE + CELL + GAMMA3[:2])]))
+    g0, g1 = (result.parameter(p) for p in GAMMA3[:2])
+    at_line = g0.value + g1.value * d_111
+    assert at_line > 0.0
+    assert abs(at_line - (3.0 + d_111)) < 3.0 * np.hypot(g0.stderr, d_111 * g1.stderr)
+    assert result.statistics.chi2 < 1.1
+
+
+def test_the_answer_with_a_line_at_zero_width_is_drawn_again_as_it_was():
+    """``replay`` and ``predict`` compile the reported values afresh.  Both draw
+    the reported curve, on a grid that holds only the line at zero too."""
+    data = _last_line_data(0, 1)
+    ref = _off_cell(-0.0003, [_law_bank(0, gam=(20.0, -5.0, 0.0))])
+    result = ref.fit(data, telemetry=False, plan=rx.RefinementPlan(stages=[
+        rx.Stage("base", BASE), rx.Stage("widths", BASE + GAMMA3[:2]),
+        rx.Stage("cell", CELL, turn_off=GAMMA3[:2])]))
+    assert _width_warnings(result)
+    y = np.asarray(result.y_calc)
+    x = np.asarray(result.tof if result.tof is not None else data.tof)
+    np.testing.assert_allclose(ref.predict(x), y, rtol=1e-9)
+    again = rx.replay(ref.history, result.node_id, data)
+    np.testing.assert_allclose(again.y_calc, y, rtol=1e-9)
+    assert _width_warnings(again)
+    near = np.abs(x / BANK_90["difc"] - A_GEN / np.sqrt(3.0)) < 0.05
+    assert near.sum() > 20
+    np.testing.assert_allclose(ref.predict(x[near]), y[near], rtol=1e-9)
+
+
+def test_a_small_phase_all_on_the_negative_stretch_is_not_refused():
+    """"No line has a width" is asked of the bank, never of one phase: here the
+    second phase's only listed reflections lie where the law is below zero."""
+    from rietx.model.forward_tof import compile_tof_model
+
+    structure = silicon()
+    small = silicon(3.6).phases[0].model_copy(update={"name": "small"})
+    structure.phases.append(small)
+    d_small = 3.6 / np.sqrt(3.0)
+    # zero just below the small phase's longest line, on a range that starts there
+    law = (-60.0, 60.0 / (d_small + 0.05), 0.0)
+    ins = _law_bank(0, gam=law)
+    lo = BANK_90["difc"] * (d_small - 0.02)
+    data = tof_pattern(_law_bank(0), (lo, *GRID_90[1:]), seed=1)
+    model = compile_tof_model(structure, ins, data)
+    values = {e.path: e.value for e in ParameterTable(structure, ins).entries}
+    small_d = np.asarray(d_spacings(model.phases[1].reflections.hkl, 3.6, 3.6, 3.6,
+                                    90.0, 90.0, 90.0))
+    assert len(small_d) and np.all(law[0] + law[1] * small_d < 0.0)
+    gamma = np.asarray(model.shape_parameters(small_d, values)[3])
+    assert np.all(gamma == 0.0)
+    assert np.all(np.isfinite(model.evaluate(values)))
 
 
 @pytest.mark.parametrize("cell_free", [False, True], ids=["cell-held", "cell-free"])
@@ -2258,15 +2466,15 @@ def test_a_law_no_line_took_below_zero_is_not_touched(cell_free, monkeypatch):
     assert result.statistics.chi2 == plain.statistics.chi2
 
 
-def test_a_law_no_step_can_put_back_is_still_refused(monkeypatch):
+def test_a_law_no_step_can_put_back_is_drawn_at_zero_and_warned(monkeypatch):
     """Where the constrained step has no solution the answer is left as the
-    solve made it, and the compile refuses it by name as before."""
+    solve made it, the reported curve has that line at zero, and the fit warns."""
+    from rietx.optimize import least_squares as ls
     from rietx.optimize import lm
 
     def none(*a, **k):
         raise lm._NoConstrainedStep("no step")
 
-    from rietx.optimize import least_squares as ls
     real = ls._restore_tof_widths
 
     def restore(*a):
@@ -2275,10 +2483,15 @@ def test_a_law_no_step_can_put_back_is_still_refused(monkeypatch):
             return real(*a)
 
     monkeypatch.setattr(ls, "_restore_tof_widths", restore)
-    with pytest.raises(ValueError, match=r"γ\(d\).*is negative somewhere"):
-        _moved_line_fit((0,), dict(gam=_touching(6.0, D_220)),
-                        dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
-                        widths_first=True)
+    ref, result = _moved_line_fit((0,), dict(gam=_touching(6.0, D_220)),
+                                  dict(gam=(8.0, -1.0, 0.5)), GAMMA3, off=0.003,
+                                  widths_first=True)
+    assert result.status == "converged"
+    assert result.stages[-1].widths_restored is None
+    (warning,) = _width_warnings(result)
+    assert "below zero at" in warning.message
+    # the curve is the one a compile of the reported values draws
+    np.testing.assert_allclose(ref.predict(np.asarray(result.tof)), result.y_calc, rtol=1e-9)
 
 
 def test_a_true_zero_width_returns_with_the_cell_started_off(monkeypatch):

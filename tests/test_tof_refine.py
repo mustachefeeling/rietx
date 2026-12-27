@@ -2143,12 +2143,14 @@ def test_what_the_floor_actually_buys_is_the_sign_and_not_a_live_gradient():
     So the floor's value is the **sign**: with ``sig1`` held at 400 against
     the 300 the data was generated with, a free ``sig2`` whose caller states
     ``min=-inf`` walks to a negative Gaussian *variance* coefficient,
-    borrowing a d⁴ term to repair a d² one, and that is the value
-    ``compile_tof_model`` refuses the moment the reflection list reaches far
-    enough in d, which is how a real joint fit died at compile time mid-plan.
-    Under the declared floor the same fit stops at the floor instead.
+    borrowing a d⁴ term to repair a d² one, and the variance is then below
+    zero at a reflection far enough out in d.  Such a line is drawn at zero
+    width, with a warning.  Under the declared floor the same fit stops at the
+    floor instead.
     """
     from rietx.model.forward_tof import compile_tof_model
+    from rietx.params.vector import ParameterTable
+    from rietx.strategy.staged import check_resolution_positive
 
     data = _synthetic_pattern()
 
@@ -2175,10 +2177,9 @@ def test_what_the_floor_actually_buys_is_the_sign_and_not_a_live_gradient():
     assert 0.0 <= floored < 1e-9
 
     # …and this is what such a value does once the reflection list reaches
-    # past sqrt(sig1/|sig2|) = 5.98 Å: the compiler refuses it by name, which
-    # in a plan is a death at the *next* stage's recompile. Reproduced on a
-    # long-d bank (DIFC 2822 µs/Å over 3500-22000 µs is d = 1.24-7.79 Å, the
-    # range the real refusal quoted) over a 12 Å cell, whose (111) is at
+    # past sqrt(sig1/|sig2|) = 5.98 Å: that line has no width, and the guard
+    # names it. Reproduced on a long-d bank (DIFC 2822 µs/Å over
+    # 3500-22000 µs is d = 1.24-7.79 Å) over a 12 Å cell, whose (111) is at
     # 6.93 Å. The check is over the **reflections**, not over the window, so
     # the same coefficients on this file's 0.67-3.75 Å bank are silent.
     long_bank = rx.Instrument.tof_neutron_bank(
@@ -2190,11 +2191,19 @@ def test_what_the_floor_actually_buys_is_the_sign_and_not_a_live_gradient():
     long_grid = np.arange(3500.0, 22000.0, 20.0)
     long_pattern = PatternData(intensity_basis="density", tof=long_grid.tolist(),
                                intensity=[1.0] * len(long_grid))
-    with pytest.raises(ValueError, match="is negative somewhere in"):
-        compile_tof_model(silicon(a=12.0), long_bank, long_pattern)
-    # the same coefficients over the small cell compile, which is what makes
-    # the sentence above a measurement rather than a restatement
-    compile_tof_model(silicon(), long_bank, long_pattern)
+    found = {}
+    for a in (12.0, 5.4311946):
+        structure = silicon(a=a)
+        model = compile_tof_model(structure, long_bank, long_pattern)
+        table = ParameterTable(structure, long_bank)
+        assert np.all(np.isfinite(model.evaluate(table.decode(table.x0()))))
+        found[a] = check_resolution_positive(table, model)
+    (finding,) = found[12.0]
+    assert finding.code == "RESOLUTION_NOT_POSITIVE" and finding.value < 0.0
+    assert "d = 6.92" in finding.message
+    # the same coefficients over the small cell say nothing, which is what
+    # makes the sentence above a measurement rather than a restatement
+    assert found[5.4311946] == []
 
 
 def test_a_stored_negative_variance_coefficient_is_now_refused_at_the_schema():
