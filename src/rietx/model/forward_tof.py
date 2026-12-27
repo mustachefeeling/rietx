@@ -1220,7 +1220,10 @@ class CompiledTOFModel:
                                      self.shape_parameters(d, values))
         width = np.asarray(self.peak_fwhm(alpha, beta, sigma, gamma),
                            dtype=np.float64)
-        bad = (alpha <= _MIN_RATE) | (beta <= _MIN_RATE) | (gamma < 0.0)
+        # the law itself, since a cut one reads zero where it is negative
+        p = "instrument.source.profile_tof."
+        law = np.asarray(tof_gamma(d, *(values[p + g] for g in ("gam0", "gam1", "gam2"))))
+        bad = (alpha <= _MIN_RATE) | (beta <= _MIN_RATE) | (law < 0.0)
         return np.where(bad, np.nan, width)
 
     # ------------------------------------------------------------------

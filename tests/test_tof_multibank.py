@@ -2498,6 +2498,24 @@ def test_trf_reports_the_curve_of_its_own_values_where_a_law_ends_below_zero(ban
                                    result.y_calc, rtol=1e-9)
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["held", "free"])
+def test_the_instrument_width_is_not_read_where_the_law_is_negative(held):
+    """γ(d) = 20 − 6d is positive at silicon's last line and negative past it.
+    The scale a hump is judged against is no number there, whether or not the
+    compiled model cuts the law at zero."""
+    from rietx.model.forward_tof import compile_tof_model
+    from rietx.params.vector import ParameterTable
+
+    structure, ins = silicon(), _law_bank(0, gam=(20.0, -6.0, 0.0))
+    model = compile_tof_model(structure, ins, _law_data(0, 1),
+                              moving_paths=set() if held else set(GAMMA3))
+    assert ("gamma" in model.cut_widths) is held
+    table = ParameterTable(structure, ins)
+    width = model.instrument_fwhm_us(np.array([3.0, 3.6]) * BANK_90["difc"],
+                                     table.decode(table.x0()))
+    assert np.isfinite(width[0]) and np.isnan(width[1])
+
+
 def test_a_law_no_step_can_put_back_is_drawn_at_zero_and_warned(monkeypatch):
     """Where the constrained step has no solution the answer is left as the
     solve made it, the reported curve has that line at zero, and the fit warns."""
