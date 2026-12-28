@@ -601,6 +601,8 @@ ORTHO_CELL = (5.1, 6.3, 7.4, 90, 90, 90)
     ({"lambdas": Fraction(1, 4)}, ValueError, "commensurate"),
     ({"group": "P 2 2 2"}, TypeError, "SuperspaceGroup"),
     ({"hklm": [[1, 0, 0, 1], [0, 0, 0, 0]]}, ValueError, "Q = 0"),
+    # 10(0.1 + 0.2) is 3 plus one rounding error, and a direction made of that is noise
+    ({"lambdas": 0.1 + 0.2, "hklm": [[-3, 0, 0, 10]]}, ValueError, "Q = 0"),
     ({"hklm": [[1, 0, 0]]}, ValueError, "rows"),
     ({"cell": (5.1, 6.3, 7.4, 90, 95, 90)}, ValueError, "contradict"),
     ({"moments": [dataclasses.replace(FE, ion="Fe")]}, ValueError, "states no oxidation"),

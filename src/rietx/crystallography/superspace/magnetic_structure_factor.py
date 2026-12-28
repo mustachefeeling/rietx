@@ -391,8 +391,11 @@ def modulated_magnetic_structure_factors(
     q_rows = h + m[:, None] * qv
     q_cart = q_rows @ np.linalg.inv(basis)
     inv_d = np.linalg.norm(q_cart, axis=1)
-    if not inv_d.all():
-        at = rows[int(np.argmin(inv_d))].astype(int).tolist()
+    # h + m·q cancels to a few rounding errors of its terms where Q is zero
+    terms = (np.abs(h) + np.abs(m[:, None] * qv)).max(axis=1)
+    zero = np.abs(q_rows).max(axis=1) <= 8.0 * np.finfo(np.float64).eps * terms
+    if zero.any():
+        at = rows[int(np.argmax(zero))].astype(int).tolist()
         raise ValueError(f"hklm holds the row {at}, where Q = 0 has no direction and F "
                          "has no perpendicular part; leave it out")
     stol = 0.5 * inv_d
