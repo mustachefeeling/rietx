@@ -50,6 +50,7 @@ Whether two different atoms occupy one place at the same x̄₄ is not examined.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -61,7 +62,14 @@ from ..adp import U_NAMES, VOIGT, reciprocal_axis_lengths, ustar_from_ucif
 from ..lattice import direct_metric_tensor, reciprocal_metric_tensor
 from ..neutron import b_coh
 from ..scattering import f0, f0_slope
-from ..symmetry import _COINCIDENCE_TOL, SITE_TOL, _coset_images, _snapped_stabilizer
+from ..symmetry import (
+    _COINCIDENCE_TOL,
+    _TWIN_SEARCH_FACTOR,
+    SITE_TOL,
+    TWIN_COORD_TOL,
+    _coset_images,
+    _snapped_stabilizer,
+)
 from .operators import SuperspaceGroup
 
 __all__ = [
@@ -110,8 +118,10 @@ _NOT_BUILT = {
                 "1 is the same straight line on an interval",
     "ortho-harmonic": "harmonics orthogonalised on a crenel's interval",
     "x-harmonic": "x-harmonics on a crenel's interval",
-    "magnetic": "a modulated moment",
 }
+
+_MOMENT = ("is a modulated moment, which a nuclear structure factor has no term for; "
+           "this module takes displacive and occupational waves")
 
 
 def _finite(value, what: str, n: int) -> tuple[float, ...]:
@@ -164,6 +174,8 @@ class FourierWave:
     sin: tuple[float, ...] | float
 
     def __post_init__(self) -> None:
+        if self.kind == "magnetic":
+            raise ValueError(f"FourierWave kind {self.kind!r} {_MOMENT}")
         if self.kind in _NOT_BUILT:
             raise ValueError(f"FourierWave kind {self.kind!r} is "
                              f"{_NOT_BUILT[self.kind]}, which is not built")
@@ -200,6 +212,8 @@ class LegendreWave:
     coefficients: tuple[float, float, float]
 
     def __post_init__(self) -> None:
+        if self.kind == "magnetic":
+            raise ValueError(f"LegendreWave kind {self.kind!r} {_MOMENT}")
         if self.kind == "occupational" or self.kind in _NOT_BUILT:
             what = _NOT_BUILT.get(self.kind, "a Legendre series in the occupation")
             raise ValueError(f"LegendreWave kind {self.kind!r} is {what}, which "
@@ -401,6 +415,46 @@ def _wave_vector(atom: ModulatedAtom, astar: np.ndarray) -> list[tuple[str, np.n
     return out
 
 
+def _point(atom: ModulatedAtom, ops: _Ops) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The operations on what tells two images apart, and that point: r, or
+    (r, centre) where a crenel makes the atom a point of superspace."""
+    r = np.array(atom.xyz)
+    if atom.crenel is None:
+        return ops.rot, ops.tran, r
+    rot = np.zeros((len(ops.rot), 4, 4))
+    rot[:, :3, :3], rot[:, 3, :3], rot[:, 3, 3] = ops.rot, ops.m_row, ops.eps
+    return rot, np.column_stack([ops.tran, ops.delta]), np.append(r, atom.crenel.centre)
+
+
+def _warn_near_special(atom: ModulatedAtom, index: int, ops: _Ops, images: int) -> None:
+    """Warn that an atom is counted where it is, just off a special position.
+
+    0.333 for 1/3 is outside :data:`~rietx.crystallography.symmetry.SITE_TOL`, so
+    one atom is summed as the three images around it.  How far off still reads as
+    rounding is ``TWIN_COORD_TOL``, as in
+    :func:`~rietx.crystallography.symmetry.site_twin_merge`, which takes three
+    coordinates where a crenel's centre is a fourth.  Nothing is moved.
+    """
+    rot, tran, p = _point(atom, ops)
+    for factor in (_TWIN_SEARCH_FACTOR, 2.0, 1.0):
+        near, shift, _ = _snapped_stabilizer(rot, tran, p, factor * TWIN_COORD_TOL)
+        if not 0.0 < shift <= TWIN_COORD_TOL * (1.0 + 1e-9):
+            continue
+        after = len(_coset_images(rot, tran, near, _COINCIDENCE_TOL)[1])
+        if after >= images:
+            continue
+        def shown(x):
+            text = f"{tuple(round(float(c), 6) for c in x[:3])}"
+            return text if len(x) == 3 else f"{text} with the crenel centre {x[3]:.6g}"
+        warnings.warn(
+            f"modulated_structure_factors: atoms.{index} ({atom.species!r}) at {shown(p)} is not "
+            f"on the special position {shown(near)} but within {TWIN_COORD_TOL:g} of it. It was "
+            f"not moved there and is summed as {images} images in the cell; on the special "
+            f"position it would be {after}. If the atom sits there, give the exact "
+            f"numbers, such as 1/3 for 0.333", UserWarning, stacklevel=3)
+        return
+
+
 def _transformed(atom: ModulatedAtom, blocks, r: np.ndarray, ops: _Ops, g: int):
     """The same blocks on the image under operation g, x₄′ = M·r + εx₄ + δ.
 
@@ -425,6 +479,17 @@ def _transformed(atom: ModulatedAtom, blocks, r: np.ndarray, ops: _Ops, g: int):
     return out
 
 
+def _proposed(x) -> list:
+    """Amplitudes a message proposes, to ten figures of the largest.
+
+    A fixed number of decimals would cut a small amplitude below what
+    :data:`_INVARIANCE_RTOL` asks of it, and refuse the message's own numbers.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    largest = float(np.abs(x).max(initial=0.0))
+    return np.round(x, 9 - math.floor(math.log10(largest)) if largest > 0.0 else 0).tolist()
+
+
 def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> list[int]:
     """The first operation reaching each distinct image of the atom.
 
@@ -434,15 +499,7 @@ def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> lis
     place must leave its displacement parameter and waves as they were, or the
     input describes two atoms in one place: that is refused.
     """
-    r = np.array(atom.xyz)
-    if atom.crenel is None:
-        rot, tran, p = ops.rot, ops.tran, r
-    else:
-        n = len(ops.rot)
-        rot = np.zeros((n, 4, 4))
-        rot[:, :3, :3], rot[:, 3, :3], rot[:, 3, 3] = ops.rot, ops.m_row, ops.eps
-        tran = np.column_stack([ops.tran, ops.delta])
-        p = np.append(r, atom.crenel.centre)
+    rot, tran, p = _point(atom, ops)
     snapped, _, stabiliser = _snapped_stabilizer(rot, tran, p, SITE_TOL)
     _, keep = _coset_images(rot, tran, snapped, _COINCIDENCE_TOL)
     if len(keep) * len(stabiliser) != len(rot):
@@ -465,7 +522,7 @@ def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> lis
                     f"atoms.{index} ({atom.species!r}): the operation {ops.text[g]} "
                     f"leaves the atom in place and changes {name}, so the group "
                     f"and the amplitudes contradict each other. The nearest "
-                    f"amplitudes the site allows are {np.round(mean, 10).tolist()}")
+                    f"amplitudes the site allows are {_proposed(mean)}")
     return keep
 
 
@@ -790,6 +847,9 @@ def modulated_structure_factors(
     nodes : the quadrature count, one number or one per atom.  By default each
         atom's count is found by doubling.
 
+    An atom within rounding of a special position (0.333 for 1/3) is summed where
+    it is and warned about, since each of its images counts.
+
     Raises ``ValueError`` or ``TypeError`` before any work for an input it cannot
     honour, naming both sides of a contradiction.
     """
@@ -815,6 +875,8 @@ def modulated_structure_factors(
     astar = np.asarray(reciprocal_axis_lengths(*cell))
     gstar = np.asarray(reciprocal_metric_tensor(*cell))
     orbits = [_orbit(a, j, ops, astar) for j, a in enumerate(atoms)]
+    for j, (a, keep) in enumerate(zip(atoms, orbits)):
+        _warn_near_special(a, j, ops, len(keep))
 
     h, m = rows[:, :3], rows[:, 3]
     q_rows = h + m[:, None] * qv

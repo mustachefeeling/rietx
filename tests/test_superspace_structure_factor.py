@@ -22,6 +22,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import re
+import warnings
 from fractions import Fraction
 
 import gemmi
@@ -552,6 +553,54 @@ def test_an_atom_on_a_mirror_is_counted_once():
     assert off.multiplicity == (4,)
     small = np.abs(hklm[:, 1]) == 0
     assert np.allclose(off.f[small], 2 * on.f[small], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("amplitude", [1e-2, 1e-5, 1e-7, 1e-10])
+def test_the_proposed_amplitudes_are_accepted_back(amplitude):
+    """Inversion with an internal shift of 1/7 ties cos to sin by an irrational factor."""
+    group = SuperspaceGroup.from_operations(
+        ModulationVector(rational=(0, 0, 0), free=((1, 0, 0), (0, 0, 1))),
+        ["x1,x2,x3,x4", "-x1+1/3,-x2,-x3,-x4+1/7"])
+
+    def call(cos, sin):
+        atom = ModulatedAtom("Ti", (1 / 6, 0, 0), waves=(fourier(1, tuple(cos), tuple(sin)),))
+        return modulated_structure_factors(group, LAM, CELL, [atom], [[1, 0, 1, 1]])
+
+    with pytest.raises(ValueError, match="nearest amplitudes") as caught:
+        call([amplitude, 0.31 * amplitude, 0.7 * amplitude],
+             [amplitude / 3, 0.7 * amplitude, amplitude / 7])
+    proposed = ast.literal_eval(re.search(r"allows are (\[.*\])", str(caught.value))[1])
+    assert np.abs(proposed).max() > 0.1 * amplitude
+    call(*proposed)
+
+
+HEXAGONAL = (5.0, 5.0, 7.0, 90.0, 90.0, 120.0)
+
+
+@pytest.mark.parametrize("site, crenel, images, warned", [
+    ((1 / 3, 2 / 3, 0.21), None, 2, None),
+    ((0.3333, 0.6667, 0.21), None, 2, None),      # within SITE_TOL: read as 1/3
+    ((0.333, 0.667, 0.21), None, 6, 2),
+    ((0.33, 0.67, 0.21), None, 6, None),          # a split atom, not rounding
+    ((0.333, 0.667, 0.21), Crenel(0.2, 0.4), 6, 2),
+    ((0.0, 0.0, 0.0), Crenel(0.4997, 0.4), 2, 1),   # the centre is a coordinate too
+    ((0.0, 0.0, 0.0), Crenel(0.45, 0.4), 2, None),
+])
+def test_an_atom_just_off_a_special_position_is_warned_about(site, crenel, images, warned):
+    group = parse_symbol("P-3m1(0,0,γ)000")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = modulated_structure_factors(group, 0.23, HEXAGONAL,
+                                          [ModulatedAtom("Ti", site, crenel=crenel)],
+                                          [[1, 0, 1, 0]])
+    assert got.multiplicity == (images,)
+    if warned is None:
+        assert not caught
+    else:
+        (only,) = caught
+        assert f"summed as {images} images" in str(only.message)
+        assert f"it would be {warned}." in str(only.message)
+        assert only.filename == __file__
 
 
 def test_a_wave_its_site_symmetry_forbids_is_refused_with_the_nearest_allowed():
