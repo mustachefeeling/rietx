@@ -764,7 +764,7 @@ def test_a_folded_z_chain_with_declared_bonds_is_checked():
     assert (i, j) == ("N0", "O5") and d == pytest.approx(0.228, abs=1e-3)
     (d,) = _body_contacts_unchecked_diagnostics(structure, since)
     assert "no C–N or C–O row to read a minimum from for 2 of its contacts" in d.message
-    phase.restraints = [*phase.restraints, *_neighbour_rows(("N1", "C5"), ("C2", "O6"))]
+    phase.restraints = [*phase.restraints, *_neighbour_rows(("N0", "C4"), ("C1", "O5"))]
     assert body_own_rows(phase) == {}
     assert _body_contacts_unchecked_diagnostics(structure, since) == []
 
