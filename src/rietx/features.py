@@ -597,6 +597,7 @@ FEATURES: dict[str, Feature] = {
             "representation-analysis § The irrep blocks of a child on mode amplitudes",
             "representation-analysis § Which modes have no first-order term",
             "representation-analysis § Domains of a child on mode amplitudes",
+            "representation-analysis § The displacive candidates of a stated cell",
         ),
     ),
     "subgroup_enumeration": Feature(
@@ -608,6 +609,7 @@ FEATURES: dict[str, Feature] = {
             "subgroups § The transformation to a standard setting",
             "subgroups § A phase in its standard setting",
             "subgroups § What the generator is checked against",
+            "subgroups § Every subgroup in a stated cell",
             "subgroups § Wyckoff positions from the operations",
             "subgroups § Splitting a Wyckoff position",
         ),
