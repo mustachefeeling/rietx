@@ -32,6 +32,7 @@ and :class:`~rietx.model.forward_tof.CompiledTOFModel`.  It answers what
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass
 from typing import get_args
@@ -58,7 +59,7 @@ from ..crystallography.symmetry import (
 from ..optimize.lapack import eigvalsh
 from ..schemas.common import check_choice
 from ..schemas.pdf import PDFData, PDFInstrument, PDFPeakShape, PDFWeighting
-from .pdf_transform import _even, _sines, _weights
+from .pdf_transform import _even, _weights
 from .restraints import (
     CompiledRestraints,
     _item_paths,
@@ -264,12 +265,60 @@ def _add_peaks(out: np.ndarray, r: np.ndarray, row: np.ndarray, area: np.ndarray
                            minlength=out.size).reshape(out.shape)
 
 
+class _Sines:
+    """The matrix sin(Qr)·w(Q), one row per r and one column per Q, held as two
+    short ones.
+
+    Written out it goes up with the range in both directions, to 0.3 GB at
+    100 Å and four times that at 200.  On an even grid each r is a coarse step
+    R and a fine one ρ, about √n of each, and sin Q(R + ρ) is
+    sin QR·cos Qρ + cos QR·sin Qρ.  So ``x @ s`` sums over r and ``f @ s.T``
+    over Q without the matrix, and give its products to their rounding.
+    """
+
+    __array_ufunc__ = None      # an array on the left leaves ``@`` to this class
+
+    def __init__(self, r: np.ndarray, q: np.ndarray, weight) -> None:
+        fine = math.ceil(math.sqrt(len(r)))
+        far, near = np.outer(r[::fine], q), np.outer(r[:fine] - r[0], q)
+        self.far, self.near = (np.sin(far), np.cos(far)), (np.sin(near), np.cos(near))
+        self.n, self.weight, self.over_q = len(r), weight, False
+
+    @property
+    def T(self) -> _Sines:      # noqa: N802 - numpy's name for it
+        out = copy.copy(self)
+        out.over_q = not self.over_q
+        return out
+
+    def __rmatmul__(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=np.float64)
+        (far, far_c), (near, near_c) = self.far, self.near
+        if self.over_q:
+            x = (x * self.weight)[..., None, :]
+            out = (x * far) @ near_c.T + (x * far_c) @ near.T
+            return out.reshape(*out.shape[:-2], -1)[..., :self.n]
+        whole = np.zeros((*x.shape[:-1], len(far) * len(near)))
+        whole[..., :self.n] = x
+        whole = whole.reshape(*x.shape[:-1], len(far), len(near))
+        return ((whole @ near_c) * far + (whole @ near) * far_c).sum(axis=-2) * self.weight
+
+
+def _sine_matrix(r: np.ndarray, q: np.ndarray, weight) -> _Sines | np.ndarray:
+    """sin(Qr)·w(Q) as :class:`_Sines` where ``r`` is even to its rounding, and
+    written out where it is not."""
+    fine = math.ceil(math.sqrt(len(r)))
+    apart = np.add.outer(r[::fine], r[:fine] - r[0]).ravel()[:len(r)] - r
+    if np.abs(apart).max() <= 4 * np.spacing(r[-1]):
+        return _Sines(r, q, weight)
+    return np.sin(np.outer(r, q)) * weight
+
+
 @dataclass
 class _QStep:
     """The passage from r to Q and back, frozen for a stage.
 
     ``r`` is the inner grid, fine enough for a peak of σ = ``finest`` (Å).
-    ``into`` holds sin(Qr) times the weights of the sum over it, one column per
+    ``into`` is sin(Qr) times the weights of the sum over it, one column per
     Q; ``back`` is (2/π)·ΔQ·M·sin(Qr), one row per Q and one column per point of
     the data; ``f`` is each species' scattering at each Q, in the order of the
     model's species.
@@ -277,10 +326,10 @@ class _QStep:
 
     q: np.ndarray
     f: np.ndarray
-    back: np.ndarray
+    back: _Sines | np.ndarray
     finest: float
     r: np.ndarray
-    into: np.ndarray
+    into: _Sines | np.ndarray
 
 
 def _inner_grid(sigma: float, end: float, qmax: float) -> tuple[float, np.ndarray]:
@@ -331,8 +380,8 @@ def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
         at = np.zeros(len(q)) if weighting == "f0" else q / (4 * math.pi)
         f = np.array([f0(s, at) for s in model.names])
     finest, r = _inner_grid(narrowest, model.end, q[-1])
-    return _QStep(q, f, (_sines(model.r, q) * w).T, finest, r,
-                  np.sin(np.outer(r, q)) * (2 * r[0]))
+    return _QStep(q, f, _sine_matrix(model.r, q, (2 / np.pi) * w).T, finest, r,
+                  _sine_matrix(r, q, 2 * r[0]))
 
 
 def _checked_points(record, q) -> np.ndarray:
