@@ -348,7 +348,7 @@ A_a(\mathbf{h}R + m\mathbf{M},\, \varepsilon m),
 
 with $T$ the Debye-Waller factor. An operation that maps the atom onto itself
 is counted once. A wave that the symmetry of its own site does not allow is
-refused, and the message gives the nearest allowed amplitudes. An atom just off a
+refused, and the message gives the nearest allowed amplitudes. An atom close to a
 special position, such as 0.333 for 1/3, is summed where it is, with a warning.
 
 A component $\lambda$ of $\mathbf{q}$ moves $\mathbf{Q}$ at fixed indices, with
