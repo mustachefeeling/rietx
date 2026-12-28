@@ -61,6 +61,7 @@ from ..representation.order_parameter import (
     _direction_label,
     _projector_rows,
 )
+from ..representation.subgroups import _I3
 from ..wyckoff import _compatible_lattice
 from . import isotropy as _iso
 from . import operators as _operators
@@ -71,12 +72,25 @@ KVector = tuple[Fraction, Fraction, Fraction]
 
 # ------------------------------------------- the cell list and its action (chunks A and B)
 
-def _cell_list(sg, basis):
-    """``in_cell``'s list as (G/L₀, masks by class): the one place that reads its internals."""
+def _star_cell(sg, star):
+    """The star's cell as (basis, G/L₀, ``in_cell``'s masks by class).
+
+    The basis is that of the lattice every arm leaves alone, reduced as
+    :func:`~.isotropy.magnetic_cell` reduces an arm's.  The one place that reads the
+    internals of chunk A's list.
+    """
     from ..representation.subgroups import in_cell
 
+    compatible = np.asarray(_compatible_lattice(sg), dtype=np.float64)
+    rows = _iso._reduce_basis(
+        _iso._size_reduce(_iso._arm_lattice(sg, star), compatible), compatible)
+    basis = _iso._fraction_matrix([[rows[j][i] for j in range(3)] for i in range(3)])
     cell = in_cell(sg, basis)
-    return cell._quotient, cell._masks, cell.sublattice
+    volumes = [abs(np.linalg.det(np.array(m, dtype=np.float64))) for m in (basis, cell.sublattice)]
+    if abs(volumes[0] - volumes[1]) > 1e-9:
+        raise RuntimeError("the star's cell is not kept by the point group; "
+                           "this is a bug")  # pragma: no cover - a whole star is kept
+    return basis, cell._quotient, cell._masks
 
 
 def _moment_action(Q, positions, big, metric):
@@ -109,6 +123,10 @@ class StarCandidate:
     ``conjugates`` counts the class's members.  ``arms`` are the arms the direction
     reaches, k and −k written once.  ``free_amplitudes`` counts the real
     amplitudes at the site: the direction's rank times the irrep's copies there.
+
+    One name stands for the class, so where the parent has an improper operation the
+    mirror image of a chiral group is a conjugate and has no row of its own: the two
+    arms of (¼, 0, 0) in I 4₁ m d list 76.11, whose class holds 78.23 as often.
     """
 
     block: int
@@ -497,7 +515,7 @@ def _arm_by_arm(sg, Q, elements, matrices, arms) -> tuple[np.ndarray, int]:
     """
     r = matrices.shape[1]
     shifts = {i: Q.translation(e) for i, e in enumerate(elements)
-              if Q.rotation(e) == _IDENTITY_ROTATION}
+              if Q.rotation(e) == _I3}
 
     def on_arm(k):
         phases = np.array([math.cos(2 * math.pi * float(sum(a * b for a, b in zip(k, t)) % 1))
@@ -530,9 +548,6 @@ def _arm_by_arm(sg, Q, elements, matrices, arms) -> tuple[np.ndarray, int]:
     if basis.shape != (r, r):  # pragma: no cover - the arms tile the induced space
         raise RuntimeError("the arms do not tile the star's order parameter; this is a bug")
     return basis, width
-
-
-_IDENTITY_ROTATION = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
 
 def _range(projector: np.ndarray) -> np.ndarray:
@@ -655,7 +670,7 @@ class _SiteState:
 
     def __init__(self, sg, representation, Q, big, metric):
         orbit = np.asarray(representation.positions, dtype=np.float64)
-        translations = [e for e in range(Q.n) if Q.rotation(e) == _IDENTITY_ROTATION]
+        translations = [e for e in range(Q.n) if Q.rotation(e) == _I3]
         self.shifts = [Q.translation(e) for e in translations]
         t = np.array([[float(x) for x in s] for s in self.shifts])
         self.positions = (orbit[:, None, :] + t[None, :, :]).reshape(-1, 3)
@@ -758,16 +773,9 @@ def full_star_candidates(space_group, site_xyz, arms, *, irreps=None, cell=None,
         parent_lattice, _ = _iso._read_stated_lattice(sg, cell)
     representation = _modes.magnetic_representation(sg, site_xyz, k, kind="axial")
 
+    basis, Q, masks = _star_cell(sg, star)
+    big = np.array(basis, dtype=np.float64)
     compatible = np.asarray(_compatible_lattice(sg), dtype=np.float64)
-    rows = _iso._reduce_basis(
-        _iso._size_reduce(_iso._arm_lattice(sg, star), compatible), compatible)
-    basis = _iso._fraction_matrix([[rows[j][i] for j in range(3)] for i in range(3)])
-    Q, masks, sublattice = _cell_list(sg, basis)
-    big = np.array([[float(x) for x in row] for row in basis])
-    if abs(abs(np.linalg.det(big)) - abs(np.linalg.det(np.array(sublattice, float)))) > 1e-9:
-        raise RuntimeError("the star's cell is not kept by the point group; "
-                           "this is a bug")  # pragma: no cover - a whole star is kept
-
     little = _Little(sg, k, Q)
     site = _SiteState(sg, representation, Q, big, compatible @ compatible.T)
     present, spaces, modes = [], [], []
