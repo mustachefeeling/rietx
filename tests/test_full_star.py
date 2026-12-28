@@ -1,9 +1,9 @@
 """The magnetic groups of a whole star of k (``magnetic/_full_star.py``).
 
-Every row is one of three things: an identity (two routes to one list of groups, a
+The comparisons are of three kinds: an identity (two routes to one list of groups, a
 sum that must close), a second engine asked the same question (``isotropy.candidates``
-at one arm, spglib reading a generic member from its moments alone), or a published
-arrangement.  Each has an arm that must fail.
+at one arm, spglib reading a generic member from its moments alone), and a published
+arrangement.  Each comparison has an arm that must fail.
 """
 
 from fractions import Fraction
@@ -158,6 +158,13 @@ def test_spglib_reads_each_group_from_the_moments_of_a_generic_member(group, sit
             symprec=1e-5)
         named = spglib.get_magnetic_spacegroup_type(read.uni_number).bns_number
         assert (named, len(read.rotations)) == (c.bns_number, len(c.direction.stabilizer)), c.label
+        # the arm that must fail: one atom's moment replaced by another direction and size
+        broken = moments / np.max(np.abs(moments))
+        broken[0] = [0.31, -1.7, 0.93]
+        read = spglib.get_magnetic_symmetry_dataset(
+            (star.lattice, positions, [1] * len(positions), 3 * broken), symprec=1e-5)
+        assert read is None or len(read.rotations) < len(c.direction.stabilizer) or len(
+            c.direction.stabilizer) == 1
 
 
 def test_every_operation_leaves_its_family_alone_and_a_wrong_time_reversal_does_not():
@@ -225,8 +232,53 @@ def test_an_equal_three_arm_mode_gives_the_total_over_root_three_on_each_arm(gro
     assert sorted(round(s.share, 12) for s in star.arm_shares(star.mode_fields(single)[0])) == [0, 0, 1]
 
 
+def test_the_shares_are_of_the_moments_in_the_stated_cell():
+    """Against Fourier sums over the parent translations of the moments in Å-frame components."""
+    cell = np.diag([4.0, 4.0, 12.0])
+    star = fs.full_star_candidates(TETRA_THIRD[0], GENERAL, TETRA_THIRD[1], cell=cell, identify_groups=False)
+    placeholder = fs.full_star_candidates(TETRA_THIRD[0], GENERAL, TETRA_THIRD[1], identify_groups=False)
+    field = np.random.default_rng(5).normal(size=star.positions.shape)
+    by_atom = star.positions.reshape(-1, 9, 3)
+    shifts = by_atom - by_atom[:, :1]
+
+    def shares(part, frame):
+        moments = (part @ frame).reshape(-1, 9, 3)
+        out = []
+        for k in star.arms:
+            phase = np.exp(-2j * np.pi * (shifts @ np.array([float(c) for c in k])))
+            out.append(2 * np.sum(np.abs(np.sum(phase[..., None] * moments, axis=1)) ** 2) / 9)
+        return np.array(out) / np.sum(moments ** 2)
+
+    got = np.array([s.share for s in star.arm_shares(field)]).reshape(len(star.blocks), 2)
+    wrong = []
+    for index, modes in enumerate(star._state.modes):
+        flat = modes.transpose(1, 0, 2).reshape(modes.shape[1], -1)
+        part = star._state.unwhiten((flat @ (flat.T @ star._state.whiten(field)))[None])[0]
+        assert np.allclose(got[index], shares(part, cell), rtol=0, atol=1e-10)
+        # the arm that must fail: the metric used when no cell is stated
+        wrong.append(np.max(np.abs(got[index] - shares(part, isotropy.compatible_cell(star.space_group)))))
+    assert max(wrong) > 0.01
+    with pytest.raises(ValueError, match="cell="):
+        placeholder.arm_shares(field)
+    with pytest.raises(ValueError, match="finite"):
+        star.arm_shares(field * np.nan)
+
+
+def test_a_stated_cell_is_read_as_the_parents_and_the_patterns_are_orthonormal_in_it():
+    cell = np.array([[4.0, 0.0, 0.0], [0.0, 4.00001, 0.0], [0.0, 0.0, 12.0]])
+    star = fs.full_star_candidates(TETRA_THIRD[0], GENERAL, TETRA_THIRD[1], cell=cell, identify_groups=False)
+    assert star.cell_reading.moved and "cell=" in str(star)
+    parent = np.linalg.solve(np.array(star.basis, dtype=float).T, star.lattice)
+    assert np.allclose(np.linalg.norm(parent, axis=1), [4.0, 4.0, 12.0], atol=2e-5)
+    fields = star.mode_fields(star.candidates[0]) @ parent
+    assert np.allclose(np.einsum("aij,bij->ab", fields, fields), np.eye(len(fields)), atol=1e-9)
+    with pytest.raises(ValueError, match=r"full_star_candidates\(cell=\)"):
+        fs.full_star_candidates(TETRA_THIRD[0], GENERAL, TETRA_THIRD[1], cell=np.diag([4.0, 5.0, 6.0]))
+
+
 def test_the_arms_a_candidate_names_are_the_arms_its_moments_reach():
-    star = fs.full_star_candidates(TETRA_THIRD[0], GENERAL, TETRA_THIRD[1], identify_groups=False)
+    star = fs.full_star_candidates(TETRA_THIRD[0], GENERAL, TETRA_THIRD[1], cell=np.diag([4.0, 4.0, 9.0]),
+                                   identify_groups=False)
     for c in star:
         shares = np.array([[s.share for s in star.arm_shares(f)] for f in star.mode_fields(c)])
         assert tuple(a for a, s in zip(star.arms, shares.max(axis=0)) if s > 1e-9) == c.arms

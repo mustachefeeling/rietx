@@ -2436,7 +2436,7 @@ def candidates(space_group, site_xyz, k, *, kind: str = "magnetic", cell=None,
                         candidates=tuple(out), cell_reading=reading)
 
 
-def _read_stated_lattice(sg, cell):
+def _read_stated_lattice(sg, cell, *, caller: str = "candidates"):
     """A ``cell=`` lattice read as ``sg``'s: (row-vector lattice, ``metric.CellReading``).
 
     The reading is :func:`~rietx.crystallography.metric.read_stated_cell`'s,
@@ -2456,7 +2456,7 @@ def _read_stated_lattice(sg, cell):
     try:
         read, reading = read_stated_cell(sg, _cell_of(g), where="cell=")
     except ValueError as exc:
-        raise ValueError(f"candidates(cell=): {exc} cell= is read as its group's cell, "
+        raise ValueError(f"{caller}(cell=): {exc} cell= is read as its group's cell, "
                          f"within the parameter table's band and refused past it; pass the "
                          f"cell in its group's setting, or omit cell= for "
                          f"compatible_cell's placeholder") from exc

@@ -1262,7 +1262,9 @@ Nothing in the package calls it: its return type is Yue's to choose, so it is pr
   finite group, so they are compared as sets and a difference raises.
 - *One name per class.* Where the parent has an improper operation, the mirror image of a chiral group is a conjugate
   of it and has no row of its own. `class_names` gives both: 76.11 and 78.23 for two arms in I4₁md.
-- *Verified by* (`tests/test_full_star.py`, each with an arm that must fail): the two routes on six stars, where a
+- *Arm shares need the cell.* They compare moments along different axes, so a non-cubic parent without `cell=` is
+  refused. A pre-review found the first version using the placeholder cell even with `cell=` stated (0.13 for 0.50).
+- *Verified by* (`tests/test_full_star.py`, each comparison with an arm that must fail): the two routes on six stars, where a
   dropped arm makes them differ; the one-arm directions against `isotropy.candidates`, operation for operation;
   spglib's reading of a generic member's moments; the published two-arm structure of Ca₃CuNi₂(PO₄)₄; the groups of
   the published models of CeAlGe and MnGe at k = ¼ and ⅓.

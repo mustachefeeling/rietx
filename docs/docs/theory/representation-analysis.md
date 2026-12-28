@@ -842,5 +842,5 @@ elements of $G/L_0 \times \{1, 1'\}$ fix in the induced matrices
 difference is a defect.
 
 A field's share on each arm is {eq}`cand-arm-share` with moments for
-displacements. A direction that carries n arms equally gives each arm the
+displacements, measured in the parent's cell. A direction that carries n arms equally gives each arm the
 irrep's amplitude over √n.

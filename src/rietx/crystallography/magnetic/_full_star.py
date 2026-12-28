@@ -34,6 +34,8 @@ alone, all of it happens in the finite group (G/L₀) × {1, 1′}.
 
 Each route ends in sets of elements of one finite group, so they are compared as
 sets, with no tolerance and no identification by a table.  A difference raises.
+What the comparison cannot see is an error in the small irreps, which both routes
+start from: the site's modes and the published structures in the tests check those.
 
 **The site** enters through its mode vectors alone.  An irrep's copies on one orbit
 are the 3 × r blocks on the first atom that its site-symmetry group leaves alone
@@ -127,8 +129,8 @@ class StarCandidate:
     One group stands for the class, so where the parent has an improper operation the
     mirror image of a chiral group is a conjugate and has no row of its own.
     ``class_names`` are the BNS numbers of every member, the listed group's first: two
-    arms of (¼, 0, 0) in I 4₁ m d give ("76.11", "78.23").  Empty where the group is
-    unidentified.
+    arms of (¼, 0, 0) in I 4₁ m d give ("76.11", "78.23").  A member spglib cannot
+    name is left out, so it is empty where the group is unidentified.
     """
 
     block: int
@@ -156,7 +158,8 @@ class StarCandidates:
     ``arms`` is the star as it was given, k and −k once; the irreps are labelled at
     ``arms[0]`` (rietx's positional labels, not CDML ones).  ``basis`` is the
     star's cell, columns in the parent's fractions, and ``lattice`` its row-vector
-    lattice in Å.  ``blocks`` are the irreps the site carries and ``irreps`` the
+    lattice in Å, with ``cell_reading`` the record of how ``cell=`` was read (``None``
+    for the placeholder).  ``blocks`` are the irreps the site carries and ``irreps`` the
     indices ``irreps=`` named, or ``None``.  ``positions`` are the site's atoms in
     the star's cell, in parent fractions.
     """
@@ -171,6 +174,7 @@ class StarCandidates:
     candidates: tuple[StarCandidate, ...]
     positions: np.ndarray = field(repr=False)
     _state: "_SiteState" = field(repr=False)
+    cell_reading: object = None  # rietx.crystallography.metric.CellReading | None
 
     def __len__(self) -> int:
         return len(self.candidates)
@@ -182,8 +186,8 @@ class StarCandidates:
         """The candidate's moment patterns, ``(free_amplitudes, N, 3)`` in parent fractions.
 
         One pattern per free amplitude on the atoms of ``positions``, orthonormal in
-        the group's compatible metric summed over the star's cell; any combination is
-        invariant under ``candidate.group``.
+        the cell's metric summed over the star's cell; any combination is invariant
+        under ``candidate.group``.
         """
         modes = self._state.modes[candidate.block]                       # (copies, 3N, r)
         rows = np.einsum("cnr,dr->cdn", modes, candidate.direction.subspace)
@@ -196,13 +200,22 @@ class StarCandidates:
         fractions.  Its part u in an irrep is split over the arms by
         P_k·u = (1/n) Σ_t e^{−2πi k·t} T_t·u, k and −k together, and the shares
         ‖P_{±k}·u‖²/‖u‖² sum to 1.  An arm's amplitude is the irrep's times
-        √share.  Nothing depends on the basis inside an irrep.  An irrep the field
-        does not reach has no row; every irrep of the star is asked, named or not.
+        √share, both in the units of ‖u‖: the root sum of squares of the moments over
+        the star's cell.  Nothing depends on the basis inside an irrep.  An irrep the
+        field does not reach has no row; every irrep of the star is asked, named or not.
+
+        ‖·‖ is a length in the parent's cell, so without ``cell=`` this is refused, but
+        for a cubic parent, whose cell only scales it.
         """
         u = np.asarray(field, dtype=np.float64)
         if u.shape != self.positions.shape:
             raise ValueError(f"field must be one moment per atom of positions, shape "
                              f"{self.positions.shape} (parent fractions), not {u.shape}")
+        if not np.all(np.isfinite(u)):
+            raise ValueError("field must be finite moments")
+        if self.cell_reading is None and not self._state.metric_is_a_scale:
+            raise ValueError("arm shares compare moments along different axes, so they need the "
+                             "parent's cell: call full_star_candidates again with cell=")
         x = self._state.whiten(u)
         out = []
         for index, (block, modes) in enumerate(zip(self.blocks, self._state.modes)):
@@ -221,7 +234,9 @@ class StarCandidates:
 
         head = (f"{_symbol_of(self.space_group)}, site {self.site}, whole star "
                 f"{_arm_list(self.arms)}: {len(self.candidates)} candidates")
-        return "\n".join([head] + [
+        read = self.cell_reading
+        moved = [f"cell=: {read}"] if read is not None and read.moved else []
+        return "\n".join([head] + moved + [
             f"  {c.label}  BNS {' or '.join(c.class_names) or c.bns_number}  {c.free_amplitudes} amplitudes  "
             f"arms {_arm_list(c.arms)}" for c in self.candidates])
 
@@ -682,6 +697,10 @@ class _SiteState:
         self._chol = self.action.chol_t
         self._chol_inv = np.linalg.inv(self._chol)
         self._sg = sg
+        # invariant metrics of the point group: 1 for a cubic parent, 2 or more otherwise
+        turns = np.array([Q.rotation(e) for e in range(Q.n)], dtype=np.float64)
+        traces = np.trace(turns, axis1=1, axis2=2) ** 2 + np.trace(turns @ turns, axis1=1, axis2=2)
+        self.metric_is_a_scale = _integer(np.mean(traces) / 2.0, "a count of metrics") == 1
         self.modes: tuple[np.ndarray, ...] = ()
 
     def whiten(self, u: np.ndarray) -> np.ndarray:
@@ -771,16 +790,16 @@ def full_star_candidates(space_group, site_xyz, arms, *, irreps=None, cell=None,
     star = _whole_star(sg, arms)
     k = star[0]
     if cell is None:
-        parent_lattice = _iso.compatible_cell(sg)
+        parent_lattice, reading = _iso.compatible_cell(sg), None
     else:
-        parent_lattice, _ = _iso._read_stated_lattice(sg, cell)
+        parent_lattice, reading = _iso._read_stated_lattice(sg, cell, caller="full_star_candidates")
     representation = _modes.magnetic_representation(sg, site_xyz, k, kind="axial")
 
     basis, Q, masks = _star_cell(sg, star)
     big = np.array(basis, dtype=np.float64)
-    compatible = np.asarray(_compatible_lattice(sg), dtype=np.float64)
+    parent = np.asarray(parent_lattice, dtype=np.float64)
     little = _Little(sg, k, Q)
-    site = _SiteState(sg, representation, Q, big, compatible @ compatible.T)
+    site = _SiteState(sg, representation, Q, big, parent @ parent.T)
     present, spaces, modes = [], [], []
     for irrep in _star_irreps(sg, k, Q, little):
         amplitudes = sum(_modes.basis_vectors(representation, m).free_real_amplitudes
@@ -808,7 +827,7 @@ def full_star_candidates(space_group, site_xyz, arms, *, irreps=None, cell=None,
     named = None if irreps is None else _named(irreps, blocks, sg)
     wanted = range(len(blocks)) if named is None else named
 
-    lattice = big.T @ np.asarray(parent_lattice, dtype=np.float64)
+    lattice = big.T @ parent
     operators = _Operators(Q, basis)
     groups = _group_route(Q, masks, [present[b].character for b in wanted]) if blocks else []
     out = []
@@ -832,7 +851,7 @@ def full_star_candidates(space_group, site_xyz, arms, *, irreps=None, cell=None,
     return StarCandidates(
         space_group=sg, site=tuple(float(v) for v in site_xyz), arms=star, basis=basis,
         lattice=lattice, blocks=blocks, irreps=named, candidates=tuple(out),
-        positions=site.positions, _state=site)
+        positions=site.positions, _state=site, cell_reading=reading)
 
 
 class _Operators:
