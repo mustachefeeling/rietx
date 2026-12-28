@@ -47,6 +47,7 @@ from scipy.optimize import least_squares
 from ..crystallography.lattice import reciprocal_metric_tensor
 from ..crystallography.representation.irreps import equivalent_kvectors
 from ..crystallography.satellites import (
+    lattice_two_theta,
     satellite_positions,
     satellite_rows,
 )
@@ -209,23 +210,6 @@ def _is_lattice_point(parent: KParent, q: ModulationVector, point) -> bool:
     k = q.value(*(Fraction(x) for x in point))
     return (all(c.denominator == 1 for c in k)
             and equivalent_kvectors(parent.group, k, (0, 0, 0)))
-
-
-def _zero_vector(parent: KParent, q: ModulationVector, lam) -> tuple[Fraction, ...] | None:
-    """The λ nearest ``lam`` where q is a reciprocal-lattice vector, if that is near.
-
-    q is integral only where every λ is a multiple of 1/D, D being the
-    denominators of its rational part times the determinants of its free part.
-    So the nearest such multiple is the only one closer than 1/(2D), and
-    ``None`` means that no zero vector is.
-    """
-    free = np.asarray(q.free, dtype=np.int64)
-    n = len(free)
-    minors = [abs(round(float(np.linalg.det(free[:, list(c)]))))
-              for c in itertools.combinations(range(3), n)]
-    whole = math.lcm(*(c.denominator for c in q.rational)) * math.lcm(*(m for m in minors if m))
-    near = tuple(Fraction(round(float(x) * whole), whole) for x in lam)
-    return near if _is_lattice_point(parent, q, near) else None
 
 
 def _refuse_lattice_point(parent: KParent, q: ModulationVector, point, where: str,
@@ -533,8 +517,8 @@ class KLineMatch:
     ``peak`` indexes the peak list, ``hklm`` is the satellite's (h, k, l, m),
     ``two_theta_calc`` its position at the refined λ (zero shift included) and
     ``offset_deg`` the peak minus it.  Rows that share a position at every λ are
-    one satellite, and the last of them in the order of (h, k, l, m) stands for
-    all.  ``rows_within_radius`` counts the satellites inside the match radius of
+    one satellite, and one of them, the same at every λ, stands for all.
+    ``rows_within_radius`` counts the satellites inside the match radius of
     this peak: above one, the nearest was taken and another was as admissible.
     """
 
@@ -905,8 +889,9 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     neighbouring assignment settles on that one.  Take it from
     :func:`score_kline`, or from an independent measurement, and read
     ``unmatched`` and ``chi2_reduced`` on the result.  Peaks left on the nuclear
-    lines settle too, near λ = 0; ``reason`` says when every matched peak would
-    fit k = 0 within ``radius`` as well.
+    lines settle too, near a λ where k = 0.  ``reason`` says when every matched
+    peak lies within ``radius`` of a point of the parent's reciprocal lattice.
+    Name that λ in ``fractions`` for its χ², which needs peak esds and ``nuclear``.
 
     ``esd_deg`` gives one esd per peak, in ° 2θ.  Without it a ``PeakList``
     that was fitted supplies its own (:class:`~rietx.schemas.indexing.ObservedPeak`
@@ -976,8 +961,10 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
         at = tuple(float(x) for x in at)
         if _is_lattice_point(parent, line, at):
             # q = 0 has no satellites of its own: take the rows of a q beside
-            # it, whose positions the caller computes at ``at``
+            # it, whose positions the caller computes at ``at``, over a span
+            # wider than the step moves them
             at = tuple(x + 1e-7 for x in at)
+            span = (max(span[0] - 1e-3, 0.0), min(span[1] + 1e-3, 180.0))
         return satellite_rows(parent.group, parent.cell, parent.wavelength, span, line, at,
                               orders).hklm
 
@@ -1040,6 +1027,13 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
 
     calc = model.two_theta(held, lam)
     off = obs[hit] - calc
+    # the points of the parent's reciprocal lattice, wherever on the line λ is
+    main = lattice_two_theta(parent.group, parent.cell, parent.wavelength, window[1],
+                             window[0]) + zero
+    at_zero = ""
+    if len(main) and (np.abs(obs[hit][:, None] - main[None, :]).min(axis=1) <= r).all():
+        at_zero = ("; every matched peak also lies within the radius of a point of the parent's "
+                   "reciprocal lattice, so k = 0 is not excluded")
     # one esd moves a weighted position by one; without peak esds the unit is
     # the misfit itself
     unit = 1.0 if sigma is not None else float(np.sqrt(np.mean(off ** 2)))
@@ -1049,7 +1043,7 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
                   f" (the peaks have no esd, and their rms misfit {unit:.2g}° stands for it)")
         return ended("undetermined", f"the {len(hit)} matched satellites turn back along the "
                                      f"line within one esd of the fitted value{stands}, so "
-                                     "their positions do not fix it")
+                                     f"their positions do not fix it{at_zero}")
     matches = tuple(
         KLineMatch(peak=int(i), hklm=key[i], two_theta_calc=float(c), offset_deg=float(o),
                    rows_within_radius=int(count[i]))
@@ -1078,13 +1072,14 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
         # satellites that meet there as two rows
         own = model.two_theta(held, at)
         far = np.abs(own - obs[hit]) + 1e-6 + (0.0 if sigma is None else sigma[hit])
+        s2 = model.squared(held, at)[0]
+        origin = s2 <= 1e-9 * max(float(s2.max()), 1.0 / parent.wavelength ** 2)
+        far[origin] = 180.0                                 # Q = 0 is no line to compare with
         there = satellites(at, (max(float(np.min(obs[hit] - far)) - zero, 0.0),
                                 min(float(np.max(obs[hit] + far)) - zero, 180.0))
                            ).astype(np.float64)
         meet, near = _meeting(model, held, there, at, None if sigma is None else sigma[hit])
         # a satellite that reaches Q = 0 turns back there by itself
-        s2 = model.squared(held, at)[0]
-        origin = s2 <= 1e-9 * float(s2.max())
         rest = ~origin
         if rest.sum() < n_free or _spread(model, held[rest], at, weight[rest], unit,
                                           nuclear) is None:
@@ -1129,16 +1124,7 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     if double:
         said += (f"; {double} matched peak(s) had another satellite within the radius, and "
                  "there the esd does not allow for the choice")
-    null = _zero_vector(parent, line, lam)
-    if null is not None:
-        at = np.array([float(x) for x in null])
-        rows = satellites(at, window)
-        if len(rows) and (np.abs(obs[hit][:, None] - model.two_theta(rows, at)[None, :]
-                                 ).min(axis=1) <= r).all():
-            shown = ", ".join(str(x) for x in null)
-            said += ("; every matched peak lies within the radius of a reciprocal-lattice point "
-                     f"of the parent too, which is k = 0, at λ = {shown}: name that value in "
-                     "fractions and compare its chi2")
+    said += at_zero
     return ended(
         "settled", f"{len(hit)} of {len(obs)} peaks matched; {said}",
         lambdas=tuple(float(x) for x in lam),

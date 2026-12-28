@@ -477,16 +477,50 @@ def test_some_peaks_beside_a_nuclear_line_do_not_make_it_a_zero_vector():
     assert fit.outcome == "settled" and not fit.unmatched and "k = 0" not in fit.reason
 
 
-@pytest.mark.parametrize(("line", "lam", "zero"), [
-    ("(0,γ,0)", 0.97, (1,)), ("(1/2,γ,0)", 0.02, None), ("(2γ,0,0)", 0.49, (F(1, 2),)),
-    ("(α,γ,0)", (0.02, 1.03), (0, 1)), ("(α+γ,α-γ,0)", (0.51, 0.49), (F(1, 2), F(1, 2))),
-])
-def test_the_zero_vector_nearest_a_value_is_found_on_any_line(line, lam, zero):
-    q = ModulationVector.parse(line)
-    assert kline._zero_vector(PNMA, q, np.atleast_1d(lam)) == zero
-    # C centring: (1, 0, 0) is no lattice vector there
-    centred = KParent("C m m m", CELL, WAVELENGTH, 10.0, 140.0)
-    assert kline._zero_vector(centred, ModulationVector.parse("(γ,0,0)"), np.array([0.98])) is None
+@pytest.mark.parametrize("start", [0.02, 0.98, 1.03, 2.02])
+def test_a_zero_vector_is_named_wherever_the_line_repeats_it(start):
+    """On R −3 m, γ = 1 is no lattice vector, and peaks with h − k ≠ 0 mod 3 fit it."""
+    parent = KParent("R -3 m:H", (4.1, 4.1, 30.0, 90.0, 90.0, 120.0), WAVELENGTH, 10.0, 140.0)
+    lines = np.unique(np.round(lattice_two_theta(parent.group, parent.cell, WAVELENGTH,
+                                                 140.0, 10.0), 7))
+    rows = satellite_rows(parent.group, parent.cell, WAVELENGTH, (10.0, 139.0), "(0,0,γ)",
+                          (1e-6,)).hklm
+    off = _two_theta(satellite_rows(parent.group, parent.cell, WAVELENGTH, (10.0, 139.0),
+                                    "(0,0,γ)", (1e-6,)).d)[(rows[:, 0] - rows[:, 1]) % 3 != 0]
+    pk = np.array([x for x in lines if np.min(np.abs(off - x)) < 1e-3])[:8]
+    pk = pk + np.random.default_rng(5).normal(0.0, SIGMA, len(pk))
+    fit = refine_kline(pk, parent, "(0,0,γ)", start, radius=0.15, esd_deg=_esd(pk))
+    assert fit.outcome == "settled" and not fit.unmatched and "k = 0" in fit.reason
+
+
+def test_an_undetermined_fit_on_nuclear_lines_says_so_too():
+    parent = KParent("P 4/m m m", (5.74, 5.74, 7.7, 90.0, 90.0, 90.0), WAVELENGTH, 10.0, 140.0)
+    line = ModulationVector.parse("(0,0,γ)")
+    pk = np.array([_own_two_theta(np.array([h]), line, (0.0,), parent.cell)[0]
+                   for h in ((1, 0, 0, 1), (1, 1, 0, 1), (2, 0, 0, 1), (2, 1, 0, 1))])
+    fit = refine_kline(pk, parent, "(0,0,γ)", 0.02, radius=0.2, esd_deg=_esd(pk))
+    assert fit.outcome == "undetermined" and "k = 0" in fit.reason
+
+
+def test_the_edges_of_a_fraction_at_a_zero_vector():
+    # the mate that meets a lone satellite is found without a peak esd too
+    pairs = 0
+    for x in _nuclear_lines(None):
+        for shift in (-0.03, 0.0, 0.03):
+            bare = refine_kline([x + shift], PNMA, LINE, 0.004, radius=0.1, fractions=("0",))
+            full = refine_kline([x + shift], PNMA, LINE, 0.004, radius=0.1, fractions=("0",),
+                                esd_deg=[SIGMA], nuclear=KNuclearFit(CELL, 0.0, COV))
+            # (h 0 l ±1) turns back at 0, which is judged by an esd
+            if bare.outcome == full.outcome == "settled" and bare.matches[0].hklm[1]:
+                assert bare.fractions[0].crossing == full.fractions[0].crossing == (0,)
+                pairs += 1
+    assert pairs > 20
+    # (0 0 0 ±1) has no line of its own at k = 0: χ² is then to the nearest lattice point
+    low = KParent("P n m a", CELL, WAVELENGTH, 3.0, 140.0)
+    fit = refine_kline([3.2], low, LINE, 0.178, radius=0.3, esd_deg=[SIGMA],
+                       nuclear=KNuclearFit(CELL, 0.0, COV), fractions=("0", "1"))
+    assert fit.fractions[0].chi2 == pytest.approx(fit.fractions[1].chi2) and \
+        fit.fractions[0].chi2 > 1e5
 
 
 def test_a_fit_that_lands_on_a_zero_vector_ends_and_says_so():

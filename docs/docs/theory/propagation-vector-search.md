@@ -196,8 +196,8 @@ is too large where most of the matched peaks are listed.
 
 Satellites of $\mathbf{q}$ and $-\mathbf{q}$ also meet at $k = 0$, on the points of the parent's reciprocal lattice.
 Peaks that a poor nuclear model leaves on its own lines therefore settle at a small $\boldsymbol\lambda$ that looks
-several esd from zero. The result says when every matched peak would fit $k = 0$ within the match radius
-too. Name 0 as a fraction and compare its $\chi^2_f$.
+several esd from zero. The fit's reason says when every matched peak lies within the match radius of such a
+point. Name 0 as a fraction and compare its $\chi^2_f$, which needs the peak esds and the nuclear fit.
 
 The distance is to the fraction as written. On $(0, 0, \gamma)$ of a primitive lattice $\tfrac14$ and
 $\tfrac34$ give the same satellites and the same $\chi^2_f$, at different distances.

@@ -1298,7 +1298,8 @@ what χ² the peaks have there. Nothing chooses the start, and nothing calls a v
   the group does not relate share a position at every λ. They count as one satellite. Before that, rounding chose
   between them and about 1 fit in 200 on R −3 ended as a cycle.
 - *k = 0.* Peaks on the nuclear lines settle at a small λ, a median 2.8 esd from zero in 40 draws with a
-  match radius of 0.3°. `reason` says when every matched peak would fit k = 0 within the caller's radius, and
+  match radius of 0.3°. `reason` says when every matched peak lies within the caller's radius of a point of the
+  parent's reciprocal lattice, and
   `fractions=("0",)` gives χ² there, with no distance, as at ½.
 - *Not covered.* The wavelength and a sample displacement are held exact. A `Refinement` has no public
   method that returns the cell and zero covariance in the form `KNuclearFit` takes.
