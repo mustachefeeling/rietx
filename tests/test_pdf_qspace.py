@@ -345,3 +345,32 @@ def test_x_rays_with_no_cutoff_and_a_bad_extension_are_refused():
         _model(phase, extension=-1.)
     with pytest.raises(ValueError, match="weighting"):
         _model(phase, weighting="faber")
+
+
+@pytest.mark.parametrize("n", [1, 2, 99, 100, 101, 9851])
+def test_the_sines_in_two_tables_are_the_matrix_written_out(n):
+    r, q = np.arange(150, 150 + n) * .01, np.sort(np.random.default_rng(n).uniform(.4, 28., 300))
+    weight = np.linspace(-1, 2, len(q))
+    kept, whole = forward_pdf._sine_matrix(r, q, weight), np.sin(np.outer(r, q)) * weight
+    assert isinstance(kept, forward_pdf._Sines)
+    over_r = np.random.default_rng(1).normal(size=(3, n))
+    over_q = np.random.default_rng(2).normal(size=(3, len(q)))
+    for ours, x, matrix in ((kept, over_r, whole), (kept.T, over_q, whole.T)):
+        # the rounding of the phase, Qr, over the terms of the sum
+        room = 8 * np.spacing(q[-1] * r[-1]) * np.abs(x).sum(axis=1, keepdims=True)
+        assert (np.abs(x @ ours - x @ matrix) <= room).all()
+        np.testing.assert_array_equal(x[0] @ ours, (x @ ours)[0])
+
+
+def test_an_uneven_grid_gives_the_same_curve_through_the_whole_matrix():
+    """One point a millionth of a step off is enough, and the curve shows no seam."""
+    phase = _phase(*CRYSTALS["corundum"])
+    even, values = _model(phase, r=R)
+    moved = R.copy()
+    moved[7] += 1e-8
+    uneven, _ = _model(phase, r=moved)
+    assert isinstance(uneven.q_step.back, np.ndarray)
+    assert not isinstance(even.q_step.back, np.ndarray)
+    away = np.arange(len(R)) != 7
+    np.testing.assert_allclose(uneven.evaluate(values)[away], even.evaluate(values)[away],
+                               rtol=0, atol=1e-11 * np.abs(even.evaluate(values)).max())
