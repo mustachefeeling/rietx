@@ -558,7 +558,7 @@ class _Fit:
         here = self._variances(theta) / 2
         i, j = model.pairs.i, model.sites.of[model.pairs.image]
         # an empty site draws no pair, unless it may fill
-        fills = [f"phases.0.atoms.{k}.occ" in free for k in range(len(model.sites.multiplicity))]
+        fills = [f"{base}.occ" in free for base in model.atom_bases]
         some = np.flatnonzero((here > 0) & (
             (model._areas(values) != 0) | np.array(fills)[i] | np.array(fills)[j]))
         if not len(some):
@@ -624,7 +624,7 @@ class _Fit:
         *pair, name, _ = found
         return [path for path in self.table.free_paths
                 if re.search(r"\.(delta[12]|sratio|qbroad)$", path) or (
-                    path.startswith(tuple(f"phases.0.atoms.{j}." for j in pair))
+                    path.startswith(tuple(f"{self.model.atom_bases[j]}." for j in pair))
                     and re.search(r"\.(biso|adp\.\w+)$", path))], (
                         f"The fit stopped at an edge and not at a minimum: its next step would "
                         f"leave {name} no peak width to draw."), (
@@ -818,7 +818,7 @@ def _guards(fit: _Fit, esds: _Esds) -> GuardReport:
     # what the two B checks read of a model: each site's operators, and whose B is live
     phases = [SimpleNamespace(sites=SimpleNamespace(
         ops=[(sites.rot[sites.of == j], None) for j in range(len(sites.multiplicity))],
-        aniso=fit.model.aniso))]
+        aniso=fit.model.aniso), atom_bases=fit.model.atom_bases)]
     seen = SimpleNamespace(phases=phases)
     report = GuardReport(nonpositive_adps=check_adp_positive_definite(table),
                          large_biso=check_biso_plausible(table, seen),

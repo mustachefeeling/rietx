@@ -10,6 +10,7 @@ import gemmi
 import numpy as np
 import pytest
 
+from rietx._atom_paths import base as atom_base
 from rietx.crystallography.neutron import b_coh
 from rietx.model import rows
 from rietx.model.forward_pdf import compile_pdf_model
@@ -119,7 +120,7 @@ def _crystal(phase, values):
     rec = np.linalg.norm(np.linalg.inv(m), axis=1)
     out = []
     for j, atom in enumerate(phase.atoms):
-        base = f"phases.0.atoms.{j}"
+        base = atom_base(0, phase.atoms, j)
         x = np.array([values[f"{base}.{c}"] for c in "xyz"])
         if atom.aniso is None:
             u = np.eye(3) * values[f"{base}.biso"] / (8 * np.pi**2)
@@ -163,7 +164,7 @@ def _g(phase, values, r, shape="debye", past=3.0):
     """G(r) summed over every pair, with the formulas written out."""
     i, j, d, s, atoms, m = _all_pairs(phase, values, r[-1] + past)
     site = [a[0] for a in atoms]
-    occ = np.array([values[f"phases.0.atoms.{k}.occ"] for k in range(len(phase.atoms))])
+    occ = np.array([values[atom_base(0, phase.atoms, k) + ".occ"] for k in range(len(phase.atoms))])
     b = np.array([b_coh(a.species) for a in phase.atoms])
     n = occ[site].sum()
     mean = (occ * b)[site].sum() / n
@@ -206,12 +207,12 @@ def test_every_pair_is_counted_from_both_ends(name):
 
 
 @pytest.mark.parametrize("name, change", [
-    ("pyrochlore", {"phases.0.atoms.2.dof.0": .012, "phases.0.cell.a": .03}),
-    ("regular pyrochlore", {"phases.0.atoms.2.dof.0": .012}),
-    ("wurtzite", {"phases.0.atoms.1.dof.0": .01, "phases.0.cell.c": -.04}),
-    ("corundum", {"phases.0.atoms.0.dof.0": .003, "phases.0.atoms.1.dof.0": -.01}),
-    ("monoclinic", {"phases.0.atoms.1.dof.1": .02, "phases.0.cell.beta": 1.3}),
-    ("triclinic", {"phases.0.atoms.0.dof.2": -.02, "phases.0.cell.gamma": .9}),
+    ("pyrochlore", {"phases.0.atoms.O2.dof.0": .012, "phases.0.cell.a": .03}),
+    ("regular pyrochlore", {"phases.0.atoms.O2.dof.0": .012}),
+    ("wurtzite", {"phases.0.atoms.O1.dof.0": .01, "phases.0.cell.c": -.04}),
+    ("corundum", {"phases.0.atoms.Al0.dof.0": .003, "phases.0.atoms.O1.dof.0": -.01}),
+    ("monoclinic", {"phases.0.atoms.O1.dof.1": .02, "phases.0.cell.beta": 1.3}),
+    ("triclinic", {"phases.0.atoms.Ti0.dof.2": -.02, "phases.0.cell.gamma": .9}),
     ("shared site", {"phases.0.cell.a": .02}),
 ])
 def test_the_frozen_rows_give_every_distance_after_the_atoms_move(name, change):
@@ -237,7 +238,7 @@ def test_rows_merged_by_distance_would_go_wrong_when_an_atom_moves():
     phase = _phase(*CRYSTALS["regular pyrochlore"])
     model, before = _compile(phase)
     d0, _ = model.distances_and_spreads(before)
-    model, after = _compile(phase, change={"phases.0.atoms.2.dof.0": .012})
+    model, after = _compile(phase, change={"phases.0.atoms.O2.dof.0": .012})
     d1, _ = model.distances_and_spreads(after)
     ends = np.stack([model.pairs.i, model.sites.of[model.pairs.image], np.round(d0, 5)], axis=1)
     _, first, back = np.unique(ends, axis=0, return_index=True, return_inverse=True)
@@ -445,7 +446,7 @@ def test_a_long_range_is_drawn_in_little_memory():
 # --------------------------------------------------------------- the rows
 def test_a_bond_restraint_adds_its_row_and_a_foreign_one_is_refused():
     phase = _phase(*CRYSTALS["corundum"], restraints=[
-        BondRestraint(atom_i=0, atom_j=1, target=1.80, sigma=.01)])
+        BondRestraint(atom_i="Al0", atom_j="O1", target=1.80, sigma=.01)])
     model, values = _compile(phase, change={"phases.0.cell.c": .2})
     d, _ = model.distances_and_spreads(values)
     ends = model.sites.of[model.pairs.image]

@@ -10,6 +10,7 @@ glob could free.
 
 from __future__ import annotations
 
+from .. import _atom_paths
 from ..crystallography.adp import U_NAMES
 from ..crystallography.symmetry import resolve_group
 from .vector import ParameterTable
@@ -55,10 +56,10 @@ class PDFParameterTable(ParameterTable):
             self._collect_cell(f"{base}.cell", sg, phase.cell)
             for p, path, locked in _term_rows(phase, base):
                 self._add(path, p, force_fixed=locked)
-            for j, atom in enumerate(phase.atoms):
-                self._collect_atom_coords(f"{base}.atoms.{j}", sg, atom)
-                self._add(f"{base}.atoms.{j}.occ", atom.occ)
-                self._collect_atom_adps(f"{base}.atoms.{j}", sg, atom)
+            for at, atom in zip(_atom_paths.bases(ip, phase.atoms), phase.atoms, strict=True):
+                self._collect_atom_coords(at, sg, atom)
+                self._add(f"{at}.occ", atom.occ)
+                self._collect_atom_adps(at, sg, atom)
             if phase.floating_origin is not None:
                 self._declare_origin(ip, sg, phase)
         for p, path, locked in _instrument_rows(instrument):
@@ -72,10 +73,10 @@ class PDFParameterTable(ParameterTable):
                 put(getattr(phase.cell, name), f"{base}.cell.{name}")
             for p, path, _ in _term_rows(phase, base):
                 put(p, path)
-            for j, atom in enumerate(phase.atoms):
+            for at, atom in zip(_atom_paths.bases(ip, phase.atoms), phase.atoms, strict=True):
                 for name in ("x", "y", "z", "occ", "biso"):
-                    put(getattr(atom, name), f"{base}.atoms.{j}.{name}")
+                    put(getattr(atom, name), f"{at}.{name}")
                 for name in U_NAMES if atom.aniso is not None else ():
-                    put(getattr(atom.aniso, name), f"{base}.atoms.{j}.{name}")
+                    put(getattr(atom.aniso, name), f"{at}.{name}")
         for p, path, _ in _instrument_rows(instrument):
             put(p, path)
