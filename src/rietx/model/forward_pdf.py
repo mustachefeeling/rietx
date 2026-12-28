@@ -63,6 +63,8 @@ TAIL = math.sqrt(-2.0 * math.log(np.finfo(np.float64).eps))
 #: *Constants of Diatomic Molecules*).
 SAME_SITE = 0.7
 _CELL = ("a", "b", "c", "alpha", "beta", "gamma")
+#: Rows of pairs worked on at once, which bounds the memory they need and no answer.
+_ROWS = 2**16
 
 
 @dataclass
@@ -75,6 +77,9 @@ class PairTable:
     stands for: the orbit's size times the sites ``i`` has in the cell.
     ``codes`` holds, per atom ``i``, the orbits' own integer names, so a later
     list can be compared with this one.
+
+    The rows go up as the cube of the range, to millions, so each column is as
+    narrow as its numbers allow: :func:`_orbit_codes` packs a shift in 12 bits.
     """
 
     i: np.ndarray
@@ -216,9 +221,9 @@ def _build_pairs(sites: _Sites, x: np.ndarray, m: np.ndarray, radius: float) -> 
         image, shift = _neighbours(sites, x, m, i, radius)
         code, first, count = np.unique(_orbit_codes(sites, x, i, image, shift),
                                        return_index=True, return_counts=True)
-        rows_i.append(np.full(len(first), i))
-        rows_k.append(image[first])
-        rows_n.append(shift[first])
+        rows_i.append(np.full(len(first), i, dtype=np.int32))
+        rows_k.append(image[first].astype(np.int32))
+        rows_n.append(shift[first].astype(np.int16))
         rows_c.append(count * mult)
         codes.append(code)
     return PairTable(np.concatenate(rows_i), np.concatenate(rows_k),
@@ -326,18 +331,28 @@ class CompiledPDFModel:
     def distances_and_spreads(self, values: dict) -> tuple[np.ndarray, np.ndarray]:
         """Each row's distance (Å), and σ′² (Å²): the mean-square displacement of
         its two atoms along the line between them."""
-        cell = self._cell(values)
-        m, s, p = cartesian_basis(*cell), self.sites, self.pairs
+        m = cartesian_basis(*self._cell(values))
         x, u = self.positions(values), self._displacements(values, m)
-        end = s.of[p.image]
-        rot = s.rot[p.image]
-        line = (np.einsum("kab,kb->ka", rot, x[end]) + s.tran[p.image] + p.shift
-                - x[p.i]) @ m.T
+        d, spread = np.empty(len(self.pairs.i)), np.empty(len(self.pairs.i))
+        for k in range(0, len(d), _ROWS):    # a row's matrices take 30 times its answer
+            rows = slice(k, k + _ROWS)
+            d[rows], spread[rows] = self._distances(rows, m, x, u)
+        return d, spread
+
+    def _distances(self, rows: slice, m: np.ndarray, x: np.ndarray,
+                   u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """:meth:`distances_and_spreads` of some rows, from the positions ``x``
+        and U* ``u`` of the asymmetric unit."""
+        s, i, image = self.sites, self.pairs.i[rows], self.pairs.image[rows]
+        end = s.of[image]
+        rot = s.rot[image]
+        line = (np.einsum("kab,kb->ka", rot, x[end]) + s.tran[image] + self.pairs.shift[rows]
+                - x[i]) @ m.T
         d = np.linalg.norm(line, axis=1)
         line /= d[:, None]
         # U* transforms as a coordinate does, so an image's tensor is R U* Rᵀ
         far = line @ m
-        near = np.einsum("ka,kab,kb->k", far, u[p.i], far)
+        near = np.einsum("ka,kab,kb->k", far, u[i], far)
         far = np.einsum("kab,ka->kb", rot, far)
         return d, near + np.einsum("ka,kab,kb->k", far, u[end], far)
 
@@ -400,10 +415,10 @@ class CompiledPDFModel:
         names = sorted(set(self.species))
         index = np.array([names.index(s) for s in self.species])
         a, b = index[self.pairs.i], index[self.sites.of[self.pairs.image]]
-        lookup = {pair: k for k, pair in enumerate(self.species_pairs)}
-        self._pair_of_row = np.array([lookup[min(p, q), max(p, q)]
-                                      for p, q in zip(a.tolist(), b.tolist(), strict=True)],
-                                     dtype=np.int64)
+        lookup = np.zeros((max(index) + 1,) * 2, dtype=np.int64)
+        for k, (p, q) in enumerate(self.species_pairs):
+            lookup[p, q] = lookup[q, p] = k
+        self._pair_of_row = lookup[a, b]
         self._species_of_site = index
         self._names = names
 

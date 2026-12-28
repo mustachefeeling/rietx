@@ -12,7 +12,7 @@ import pytest
 
 from rietx._atom_paths import base as atom_base
 from rietx.crystallography.neutron import b_coh
-from rietx.model import rows
+from rietx.model import forward_pdf, rows
 from rietx.model.forward_pdf import compile_pdf_model
 from rietx.params.pdf import PDFParameterTable
 from rietx.params.vector import ParameterTable
@@ -231,6 +231,17 @@ def test_the_frozen_rows_give_every_distance_after_the_atoms_move(name, change):
                 mine = np.sort(np.repeat(d[row], model.pairs.count[row]))
                 every = np.sort(full[(i == p) & (j == q)])
                 np.testing.assert_allclose(mine, every, rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("name", ["corundum", "triclinic"])
+def test_the_rows_worked_on_at_once_change_no_answer(name, monkeypatch):
+    """A long range is summed in blocks, to bound its memory."""
+    model, values = _compile(_phase(*CRYSTALS[name]))
+    whole = model.distances_and_spreads(values)
+    assert len(whole[0]) < forward_pdf._ROWS
+    monkeypatch.setattr(forward_pdf, "_ROWS", len(whole[0]) // 3 + 1)
+    for one, blocks in zip(whole, model.distances_and_spreads(values), strict=True):
+        np.testing.assert_allclose(blocks, one, rtol=1e-14, atol=0)
 
 
 def test_rows_merged_by_distance_would_go_wrong_when_an_atom_moves():
