@@ -510,11 +510,13 @@ def test_the_edges_of_a_fraction_at_a_zero_vector():
             bare = refine_kline([x + shift], PNMA, LINE, 0.004, radius=0.1, fractions=("0",))
             full = refine_kline([x + shift], PNMA, LINE, 0.004, radius=0.1, fractions=("0",),
                                 esd_deg=[SIGMA], nuclear=KNuclearFit(CELL, 0.0, COV))
-            # (h 0 l ±1) turns back at 0, which is judged by an esd
-            if bare.outcome == full.outcome == "settled" and bare.matches[0].hklm[1]:
+            if bare.outcome == full.outcome == "settled":
                 assert bare.fractions[0].crossing == full.fractions[0].crossing == (0,)
                 pairs += 1
     assert pairs > 20
+    # (3 0 0 ±1) has no slope at 0: rounding must not pass for one without an esd
+    lone = refine_kline([78.0807], PNMA, LINE, 0.004, radius=0.1, fractions=("0",))
+    assert lone.fractions[0].crossing == (0,)
     # (0 0 0 ±1) has no line of its own at k = 0: χ² is then to the nearest lattice point
     low = KParent("P n m a", CELL, WAVELENGTH, 3.0, 140.0)
     fit = refine_kline([3.2], low, LINE, 0.178, radius=0.3, esd_deg=[SIGMA],

@@ -824,12 +824,16 @@ def _spread(model: _Line, held: np.ndarray, at: np.ndarray, weight: np.ndarray, 
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         jac = model.d_lambda(held, at) * weight[:, None]
-        bend = float(np.linalg.norm(model.bend(held, at) * weight))
+        bends = model.bend(held, at) * weight
+        bend = float(np.linalg.norm(bends))
+        # the slopes these satellites would have with Q along the line
+        steep = 2.0 * float(np.linalg.norm(
+            bends * np.sqrt(model.squared(held, at)[0]) / held[:, 3]))
     if not (np.isfinite(jac).all() and math.isfinite(bend)):
         return None                                                       # a row at Q = 0
     to_lambda = np.linalg.inv(np.linalg.cholesky(model.free @ model.gstar @ model.free.T)).T
     left, size, right = np.linalg.svd(jac @ to_lambda, full_matrices=False)
-    if size[-1] <= size[0] * max(jac.shape) * np.finfo(np.float64).eps:
+    if size[-1] <= 1e-10 * steep:                          # zero but for rounding
         return None
     axes = to_lambda @ right.T
     peaks = (axes * (unit / size) ** 2) @ axes.T
@@ -961,10 +965,8 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
         at = tuple(float(x) for x in at)
         if _is_lattice_point(parent, line, at):
             # q = 0 has no satellites of its own: take the rows of a q beside
-            # it, whose positions the caller computes at ``at``, over a span
-            # wider than the step moves them
-            at = tuple(x + 1e-7 for x in at)
-            span = (max(span[0] - 1e-3, 0.0), min(span[1] + 1e-3, 180.0))
+            # it, whose positions the caller computes at ``at``
+            at = tuple(x + 1e-9 for x in at)
         return satellite_rows(parent.group, parent.cell, parent.wavelength, span, line, at,
                               orders).hklm
 
