@@ -36,16 +36,15 @@ class PDFStatistics(Base):
     oversampling
         Fitted points per independent one.
     rw_nyquist
-        ``rw`` over the points the esds were computed on, where those are fewer than
-        were fitted.
+        ``rw`` over the points the esds were computed on, and ``rw`` itself where those
+        are all the points fitted. ``None`` with no esds.
     chi2_red
         Reduced χ². ``None`` where the G(r) has no esds, since a χ² without them has no
         scale.
     esd_basis
         How the parameters' esds were computed: ``covariance`` from the noise of the
         S(Q), or ``nyquist`` from the G(r) and its cutoffs. ``None`` where there are no
-        esds, because the data state no cutoff or hold no more independent points than
-        there are free parameters.
+        esds, and ``PDF_NO_ESDS`` in the diagnostics then says why.
     esd_calibration
         What those esds were tested on, in words. ``None`` with no esds.
     n_covariance_points
@@ -66,14 +65,13 @@ class PDFStatistics(Base):
     ``n_points``, the smaller,
     (Farrow et al., Phys. Rev. B 84, 134105, 2011, eq. 5), the most a G(r) cut
     at Q_max can hold, and ``oversampling`` is the points per one of them.
-    ``rw_nyquist`` is ``rw`` over the points the esds were computed on, where
-    those were fewer.
+    ``rw_nyquist`` is ``rw`` over the points the esds were computed on.
 
     ``chi2_red`` is ``None`` where the G(r) has no esds, since a χ² without
     them has no scale.  ``esd_basis`` says which of the two ways the parameter
-    esds were computed (:mod:`rietx.pdf_fit`), ``None`` where there are none: the
-    data state no cutoff, or hold no more independent points than there are free
-    parameters.  ``n_covariance_points`` and ``covariance_step``
+    esds were computed (:mod:`rietx.pdf_fit`), ``None`` where there are none:
+    the data state no cutoff, hold no more independent points than there are free
+    parameters, or have uneven steps in r and no S(Q).  ``n_covariance_points`` and ``covariance_step``
     (Å) are the points it used and their widest step, and
     ``covariance_step_over_nyquist`` that step over π/Q_max.
 
