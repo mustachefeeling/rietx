@@ -18,6 +18,8 @@ exact, and a Richardson-extrapolated central difference of the residual.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -817,3 +819,98 @@ def test_a_p1_body_beside_a_restraint_stays_where_it_was_put(kind):
     assert _angle_deg(body.orientation, Q_TRUE) < 0.1
     (found,) = [d for d in result.diagnostics if d.code == "RIGID_BODY_UNSUPPORTED"]
     assert found.where == [f"phases.0.rigid_bodies.0.origin.dof.{k}" for k in range(3)]
+
+
+# ----------------------------------------- the esds beside a sliding column
+def _esds(structure, data, globs, request, prepare=None):
+    """Every requested row's ``(stderr, stderr_diagonal)`` after one fit, times
+    √(N - P).  χ²_red divides by N - P, and P counts a sliding column too, so
+    two fits that differ in that column alone agree in this product."""
+    from rietx import Refinement
+    from rietx.strategy.staged import RefinementPlan, Stage
+    from tests.test_rigid_body import INS, _save_fit_png
+
+    ref = Refinement(structure, INS, history=False)
+    if prepare is not None:
+        prepare(ref)
+    result = ref.fit(data, plan=RefinementPlan(stages=[Stage(
+        "s", ["phases.*.scale", "instrument.background.*", *globs], max_iter=100)]))
+    _save_fit_png(result, "esds_beside_a_slide")
+    assert result.status == "converged"
+    table = ref.geometry(request)
+    stats = result.statistics
+    dof = math.sqrt(stats.n_points - stats.n_free_parameters)
+    return ref, {row: tuple(None if v is None else dof * v
+                            for v in (g.stderr, g.stderr_diagonal)) for row, g in zip(
+        [str(r) for kind in request.values() for r in kind],
+        [*table.distances, *table.angles, *table.torsions], strict=True)}
+
+
+@pytest.mark.parametrize(("sg", "cell", "across"), [
+    ("P 1", (8.1, 9.2, 10.3, 82.0, 97.0, 101.0), []),
+    ("P 1 21 1", (8.1, 9.2, 10.3, 90.0, 97.0, 90.0), [0, 2]),
+    ("P 1 c 1", (8.1, 9.2, 10.3, 90.0, 97.0, 90.0), [1]),
+])
+def test_a_body_keeps_its_esds_while_its_origin_slides(sg, cell, across):
+    """The pattern does not say where a polar phase sits, and a distance, an
+    angle or a torsion does not ask.  So each has the esd it has with the
+    floating part of the origin held, to an atom's image as well.  Before, the
+    sliding column, which has no gradient, took every one of them."""
+    from tests.test_rigid_body import synthesize
+
+    body = "phases.0.rigid_bodies.0."
+    structure = _chain_body(4, 3, sg=sg, cell=cell, quaternion=(0.8, 0.36, 0.48, 0.0))
+    data = synthesize(structure)
+    shape = [body + g for g in ("rotation.*", "zmatrix.3.angle", "zmatrix.3.r",
+                                   "zmatrix.4.dihedral")]
+    image = "1_655" if sg == "P 1" else "2_555"
+    request = {"distances": [("A0", "A2"), ("A1", "A2"), ("A0", ("A3", image))],
+               "angles": [("A0", "A1", "A2")], "torsions": [("A0", "A1", "A2", "A3")]}
+    ref, free = _esds(structure, data, [*shape, body + "origin.dof.*"], request)
+    _, held = _esds(structure, data, [*shape, *(f"{body}origin.dof.{k}" for k in across)],
+                    request)
+    slides = {f"{body}origin.dof.{k}" for k in range(3)} - {
+        f"{body}origin.dof.{k}" for k in across}
+    assert not slides & {p.path for p in ref.result_.parameters if p.stderr is not None}
+    for row, esds in held.items():
+        assert None not in esds, row
+        assert free[row] == pytest.approx(esds, rel=1e-7), row
+
+
+def test_a_distance_to_an_atom_the_slide_leaves_behind_has_no_esd():
+    """A fourth atom at zero occupancy scatters nothing, so the shift of the
+    other three still slides the pattern's phase, and is not measured.  The
+    distances among the three have the esds they have with the shift held.  The
+    distance to the fourth changes with the shift, so it has none."""
+    from tests.test_rigid_body import synthesize
+
+    structure = _p1_four_atoms(0.0, 1.0, 0.0)
+    data = synthesize(structure)
+    moved = ["phases.0.atoms.Br.dof.1", "phases.0.atoms.Na.dof.2"]
+    request = {"distances": [("Fe", "Br"), ("Fe", "Na"), ("Br", "Zn")],
+               "angles": [("Fe", "Br", "Na"), ("Fe", "Br", "Zn")]}
+    _, free = _esds(structure, data, [*moved, "vars.shift"], request, _shift_ties)
+
+    def hold(ref):
+        _shift_ties(ref)
+        ref.set_vary(["vars.shift"], None)
+
+    _, held = _esds(structure, data, moved, request, hold)
+    for row in ("('Fe', 'Br')", "('Fe', 'Na')", "('Fe', 'Br', 'Na')"):
+        assert held[row][0] is not None
+        assert free[row] == pytest.approx(held[row], rel=1e-7), row
+    for row in ("('Br', 'Zn')", "('Fe', 'Br', 'Zn')"):
+        assert held[row][0] is not None and free[row] == (None, None), row
+
+
+def test_a_column_with_no_gradient_for_another_reason_still_takes_the_esd():
+    """The coordinates of an atom at zero occupancy have no gradient either.
+    They slide nothing, so a distance to that atom has no esd."""
+    from tests.test_rigid_body import synthesize
+
+    structure = _p1_four_atoms(0.0, 1.0, 0.0)
+    moved = ["phases.0.atoms.Br.dof.1", "phases.0.atoms.Zn.dof.0"]
+    _, esds = _esds(structure, synthesize(structure), moved,
+                    {"distances": [("Fe", "Br"), ("Br", "Zn")]})
+    assert esds["('Fe', 'Br')"][0] is not None
+    assert esds["('Br', 'Zn')"] == (None, None)

@@ -204,6 +204,15 @@ honestly. Four cases qualify:
   angle is a stationary point of the coordinates and the linearisation the
   propagation rests on does not hold at all.
 
+A quantity that changes with a parameter the pattern does not respond to has no
+esd either. One such parameter costs a distance, an angle or a torsion nothing:
+a shift of the whole phase along a floating direction of its origin, such as
+the origin of the only rigid body of a $P\,1$ phase. Every rotation part of the
+group leaves that direction unchanged, so the shift moves an atom and all its
+images by one vector, and a difference of positions does not contain it. The
+partial $g_i$ there is zero by symmetry, and the esd is the one of the same fit
+with the origin held.
+
 The quantity itself is exact in all four cases. Only its uncertainty is
 withheld.
 

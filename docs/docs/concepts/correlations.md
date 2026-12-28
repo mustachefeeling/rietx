@@ -69,6 +69,8 @@ rietx prevents this in three ways:
   A parameter's esd then does not depend on the units of another.
 - A parameter with no effect on the pattern at all is dropped from the inversion, and its esd is empty (`None`).
   Everything that depends on it has no esd either: a parameter tied to it, a bond length whose atoms it moves, and every weight fraction of the mixture.
+  A shift of a whole phase along a direction its space group leaves free is the exception.
+  It moves both atoms of a bond alike, so the bond length keeps its esd.
 - A phase whose reflections in range cannot separate its scale from its displacement parameters has those parameters fixed for the stage, and `SCALE_B_INSEPARABLE` reports it.
 
 A combination the data move a little, but below that cutoff, is still discarded.

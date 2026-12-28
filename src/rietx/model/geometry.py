@@ -74,6 +74,7 @@ from .restraints import (
     _torsion_defined,
     _torsion_geometry_np,
     _xyz_np,
+    relative_atoms,
     restraint_partials,
 )
 
@@ -740,15 +741,24 @@ def _sigmas(items, values, table, ip: int, bases: tuple[str, ...],
     over these entries, and a row whose blind sources are only columns a
     discarded direction touched is asked whether its combination is
     estimable.  Kept, it reports σ through the pseudo-inverse's covariance
-    (``cov``'s last element, which sets that row's cancellation floor too)
+    (``cov``'s ``kept``, which sets that row's cancellation floor too)
     and no diagonal-only σ, since a touched column's own variance is not
     measured and a sum of diagonal terms would quote it.
+
+    **A slide along a floating origin blinds no row it carries whole.**  In
+    P 1, P 2₁, Pc, … one free column can move a whole phase along a direction
+    the pattern does not measure: the origin of its only rigid body, or a
+    variable every atom follows (:func:`_slides`).  That column measured
+    nothing, but a distance, an angle or a torsion reads differences of
+    positions, which it leaves as they were.  Its derivative there is zero by
+    symmetry, so the row's σ is the one it has with the origin held.  A row
+    with an atom the column leaves behind does change, and has none.
     """
     if not items:
         return []
     if cov is None:
         return [(None, None)] * len(items)
-    cov_full, cov_diag, blind, functions, cov_kept = cov
+    cov_full, cov_diag, blind, functions, cov_kept, slides = cov
     compiled = CompiledRestraints(items=items)
     gross_rows = np.zeros((compiled.n_rows, len(table.entries)), dtype=np.float64)
     rows = restraint_partials(compiled, values, table, gross=gross_rows)
@@ -765,9 +775,17 @@ def _sigmas(items, values, table, ip: int, bases: tuple[str, ...],
     floor = VARIANCE_CANCELLATION_FLOOR * scale
     touches_blind = (np.abs(g[:, blind]) > 0.0).any(axis=1) if blind.any() \
         else np.zeros(len(items), dtype=bool)
+    unread = None
+    if slides and touches_blind.any():
+        unread = np.zeros((len(items), len(table.free_paths)), dtype=bool)
+        for k, it in enumerate(items):
+            atoms = relative_atoms(it)
+            for c, carried in slides.items():
+                unread[k, c] = atoms is not None and carried.issuperset(atoms)
+        touches_blind = touches_blind & functions(g, unread, None)
     kept = np.zeros(len(items), dtype=bool)
-    if functions is not None and touches_blind.any():
-        kept = touches_blind & ~functions(g)
+    if cov_kept is not None and touches_blind.any():
+        kept = touches_blind & ~functions(g, unread)
         touches_blind = touches_blind & ~kept
         if kept.any():
             # only the kept rows read the pseudo-inverse's covariance, and
@@ -784,26 +802,53 @@ def _sigmas(items, values, table, ip: int, bases: tuple[str, ...],
 
 def _covariance(table, theta, ip: int, bases: tuple[str, ...], stderr_internal,
                 correlation, discarded=None):
-    """``(full, diagonal-only, blind, functions, kept)`` over phase ``ip``'s
-    entries, or None.  ``functions`` and ``kept``, the pseudo-inverse's
-    covariance a kept row is read through, are ``None`` without a discarded
-    subspace (WP-2230; :func:`_sigmas`)."""
+    """``(full, diagonal-only, blind, functions, kept, slides)`` over phase
+    ``ip``'s entries, or None.  ``functions`` is
+    ``ParameterTable.unmeasured_functions`` over them; ``kept``, the
+    pseudo-inverse's covariance a kept row is read through, is ``None`` without
+    a discarded subspace (WP-2230; :func:`_sigmas`); ``slides`` is
+    :func:`_slides`."""
     if stderr_internal is None:
         return None
     paths = _phase_paths(ip, bases)
     rows = [table._paths[q] for q in paths]
-    functions = cov_kept = None
+    cov_kept = None
+
+    def functions(g, unread, discarded=discarded):
+        return table.unmeasured_functions(
+            theta, stderr_internal, rows, g, correlation=correlation,
+            discarded=discarded, unread=unread)
+
     if discarded is not None and correlation is not None:
-        def functions(g):
-            return table.unmeasured_functions(
-                theta, stderr_internal, rows, g, correlation=correlation,
-                discarded=discarded)
         cov_kept = table.physical_covariance(theta, stderr_internal, correlation,
                                              paths, discarded=discarded)
     return (table.physical_covariance(theta, stderr_internal, correlation, paths),
             table.physical_covariance(theta, stderr_internal, None, paths),
             table.unmeasured_rows(theta, stderr_internal, rows),
-            functions, cov_kept)
+            functions, cov_kept, _slides(table, theta, ip, bases, stderr_internal))
+
+
+def _slides(table, theta, ip: int, bases: tuple[str, ...],
+            stderr_internal) -> dict[int, set[int]]:
+    """The free columns that measured nothing because they only slide phase
+    ``ip`` along a floating direction of its origin, each with the places of
+    the atoms it carries along.
+
+    The Jacobian's own question (``least_squares._still_columns``, which writes
+    those columns as exact zeros), asked at the answer.  A column with no
+    gradient for any other reason is not among them, and blinds every row that
+    reaches it, as before.
+    """
+    blind = table.unmeasured_free(theta, stderr_internal)
+    if not blind.any():
+        return {}
+    from ..optimize.least_squares import _origin_shift_candidates, _still_columns
+
+    places = {_atom_paths.split(base).atom: j for j, base in enumerate(bases)}
+    candidates = [c for c in _origin_shift_candidates(table) if blind[c[0]]]
+    return {c: {places[label] for label in carried[ip]}
+            for c, carried in _still_columns(table, theta, candidates).items()
+            if ip in carried}
 
 
 def _torsion_row(ip: int, labels, item: _Torsion, codes, values, sigma):

@@ -7082,7 +7082,8 @@ class ParameterTable:
     def unmeasured_functions(self, theta: np.ndarray, stderr_internal: np.ndarray,
                              rows, grad, *,
                              correlation: np.ndarray | None = None,
-                             discarded: DiscardedSubspace | None = None
+                             discarded: DiscardedSubspace | None = None,
+                             unread: np.ndarray | None = None
                              ) -> np.ndarray:
         """Boolean over the functions ``grad`` (``(m, len(rows))``, each row a
         gradient over the entries ``rows``): which have no measured esd.
@@ -7097,12 +7098,21 @@ class ParameterTable:
         :func:`~rietx.optimize.statistics.estimable` says the data
         determine it.  A function that moves one column alone is that
         column, and stays unmeasured as the solve marked it.
+
+        ``unread`` (``(m, n_free)``, boolean) marks the columns a function is
+        known not to change with, whatever the reach says: a distance beside a
+        column that slides both its atoms along a floating origin
+        (``model.geometry._slides``).  Its derivative there is zero in truth,
+        so the column neither blinds it nor enters its gradient.  A partial
+        that is merely small, or zero at this θ, is not such a column.
         """
         g = grad.tocsr() if sparse.issparse(grad) else sparse.csr_matrix(grad)
         bad = self.unmeasured_free(theta, stderr_internal)
         if not bad.any():
             return np.zeros(g.shape[0], dtype=bool)
         reach = abs(g) @ abs(self._reach[np.asarray(rows), :])
+        if unread is not None:
+            reach = np.where(unread, 0.0, reach.toarray())
         blind = np.asarray(reach @ bad.astype(np.float64)).ravel() > 0.0
         if discarded is None or correlation is None or not blind.any():
             return blind
@@ -7114,6 +7124,8 @@ class ParameterTable:
 
         c = (g[np.flatnonzero(cand)]
              @ self.local_jacobian(theta)[np.asarray(rows), :]).toarray()
+        if unread is not None:
+            c[np.asarray(unread)[cand]] = 0.0
         cov = self._cov_free(theta, discarded.stderr, correlation)
         ok = estimable(c, cov, discarded.lost) & ((c != 0.0).sum(axis=1) > 1)
         blind[np.flatnonzero(cand)[ok]] = False
