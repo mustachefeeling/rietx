@@ -198,14 +198,50 @@ def cond(a: np.ndarray) -> float:
 
 
 # SciPy's TRF imports ``svd`` into its own module and offers no driver
-# setting, so its step is reached by replacing that one name.  The
-# replacement passes every call through unchanged, and retries a failure only
-# on a thread inside :func:`scipy_trf`, so any other caller of SciPy's TRF in
-# the process keeps SciPy's behaviour, raise included.
+# setting, so its step is reached by replacing that one name.  Only on a
+# thread inside :func:`scipy_trf` does the replacement retry a failure or set a
+# zero column apart, so any other caller of SciPy's TRF in the process keeps
+# SciPy's behaviour, raise included.
 _trf_svd_original = None
 
 
+def _svd_beside_zero_columns(a: np.ndarray, zero: np.ndarray, svd):
+    """The thin SVD of ``a`` with its exactly zero columns ``zero`` kept apart.
+
+    A column that is zero at θ measured nothing there: a floating origin, a
+    turn that moves no atom.  The SVD returns its singular value as rounding,
+    5e-17 of the largest, and TRF's step then takes ``a`` for rank deficient
+    and puts the whole trust radius on it
+    (``scipy.optimize._lsq.common.solve_lsq_trust_region`` ends by scaling the
+    step to the radius).  The parameter walked: the origin of the only body of
+    a P 1 phase, 37 cells.
+
+    Here such a column has its own axis as right vector, a zero left vector
+    and the largest singular value.  Their product is ``a`` still, bit for bit
+    in that column, the rank TRF reads is the other columns' own, and the step
+    along the axis is zero.
+    """
+    n = a.shape[1]
+    u, s, vt = svd(a[:, ~zero])
+    top, k = (s[0] if s.size and s[0] > 0.0 else 1.0), int(zero.sum())
+    vt_all = np.zeros((n, n), dtype=np.float64)
+    vt_all[np.arange(k), np.flatnonzero(zero)] = 1.0
+    vt_all[np.ix_(np.arange(k, n), ~zero)] = vt
+    return (np.hstack([np.zeros((a.shape[0], k)), u]),
+            np.concatenate([np.full(k, top), s]), vt_all)
+
+
 def _trf_svd(a, *args, **kwargs):
+    if getattr(_local, "trf", False) and kwargs.get("full_matrices") is False:
+        a = np.asarray(a)
+        zero = ~a.any(axis=0)
+        if zero.any() and not zero.all() and a.shape[0] >= a.shape[1]:
+            return _svd_beside_zero_columns(
+                a, zero, lambda live: _step_svd(live, *args, **kwargs))
+    return _step_svd(a, *args, **kwargs)
+
+
+def _step_svd(a, *args, **kwargs):
     try:
         return _trf_svd_original(a, *args, **kwargs)
     except np.linalg.LinAlgError:
@@ -234,7 +270,9 @@ def _install_trf_svd() -> bool:
 
 @contextlib.contextmanager
 def scipy_trf() -> Iterator[None]:
-    """Inside, SciPy's TRF repeats a step SVD that ``gesdd`` failed with ``gesvd``."""
+    """Inside, SciPy's TRF repeats a step SVD that ``gesdd`` failed with ``gesvd``,
+    and takes no step along a column that is exactly zero
+    (:func:`_svd_beside_zero_columns`)."""
     _install_trf_svd()
     outer = getattr(_local, "trf", False)
     _local.trf = True

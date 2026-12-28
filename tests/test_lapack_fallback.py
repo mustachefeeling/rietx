@@ -163,6 +163,70 @@ def test_trfs_step_falls_back_inside_the_package_and_raises_outside(monkeypatch)
         least_squares(fun, x0, jac=jac, bounds=bounds, method="trf")
 
 
+def _with_dead_columns(a, dead):
+    out = a.copy()
+    out[:, dead] = 0.0
+    return out
+
+
+@pytest.mark.parametrize("dead", [[2], [0, 4], [1, 2, 3, 4]])
+def test_a_step_svd_beside_zero_columns_is_still_the_matrix(dead):
+    """The three factors multiply back to the matrix, the zero columns come
+    back exactly zero, the right vectors are orthogonal, and the singular
+    values are the live columns' own with the largest repeated."""
+    a = _with_dead_columns(RNG.normal(size=(40, 5)), dead)
+    lapack._install_trf_svd()
+    with lapack.scipy_trf():
+        u, s, vt = lapack._trf_svd(a, full_matrices=False)
+    np.testing.assert_allclose((u * s) @ vt, a, atol=1e-13)
+    assert not ((u * s) @ vt)[:, dead].any()
+    np.testing.assert_allclose(vt @ vt.T, np.eye(5), atol=1e-13)
+    assert (np.diff(s) <= 0.0).all()
+    live = np.linalg.svd(np.delete(a, dead, axis=1), compute_uv=False)
+    np.testing.assert_allclose(s, [live[0]] * len(dead) + list(live), rtol=1e-12)
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_trf_leaves_a_parameter_no_row_reads_where_it_was(bounded):
+    """The live parameters end where the fit without the dead one ends, and
+    the dead one does not move.  SciPy alone walks it."""
+    a = _with_dead_columns(RNG.normal(size=(40, 5)), [2])
+    y = a @ np.arange(1.0, 6.0) + 0.01 * RNG.normal(size=40)
+    x0 = np.full(5, 0.25)
+    bounds = ((np.full(5, -10.0), np.full(5, 10.0)) if bounded
+              else (-np.inf, np.inf))
+
+    def solve():
+        return least_squares(lambda x: a @ x - y, x0, jac=lambda x: a, bounds=bounds,
+                             method="trf", xtol=1e-14, ftol=1e-14, gtol=None).x
+
+    with lapack.scipy_trf():
+        x = solve()
+    want = np.linalg.lstsq(np.delete(a, 2, axis=1), y, rcond=None)[0]
+    np.testing.assert_allclose(np.delete(x, 2), want, rtol=1e-7)
+    assert x[2] == 0.25
+    assert abs(solve()[2] - 0.25) > 1e-3        # what the wrapper is for
+
+
+def test_a_floating_origin_stays_put_under_trf():
+    """The only body of a P 1 phase, its origin free: TRF walked it up to 37
+    cells beside the turn it did refine, and now leaves it in its cell, as the
+    default driver does."""
+    from rietx.strategy.staged import RefinementPlan, Stage
+    from tests.test_body_columns import _p1_body
+    from tests.test_rigid_body import BODY_GLOBS, INS, Q_TRUE, _angle_deg
+    from tests.test_rigid_body import synthesize as synthesize_body
+
+    start = _p1_body(1.0)
+    ref = rx.Refinement(start, INS, history=False, solver="trf")
+    result = ref.fit(synthesize_body(_p1_body()), plan=RefinementPlan(
+        stages=[Stage("body", BODY_GLOBS, max_iter=200)]))
+    body = ref.fitted_structure.phases[0].rigid_bodies[0]
+    assert result.status == "converged"
+    assert body.origin.values() == start.phases[0].rigid_bodies[0].origin.values()
+    assert _angle_deg(body.orientation, Q_TRUE) < 0.1
+
+
 def test_a_trf_stage_records_its_fallbacks(monkeypatch):
     data = synthesize()
     plan = rx.RefinementPlan(stages=[rx.Stage("scale", ["phases.*.scale"])])
