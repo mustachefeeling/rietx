@@ -994,7 +994,6 @@ class MultiParameterTable:
         if len({id(s) for s in starts}) > 1:
             self._check_starts_agree(starts)
         self._check_moment_frames_shared()
-        self._check_body_turns_whole()
         self._refuse_clashing_settings()
         self._rebuild_columns()
 
@@ -1745,29 +1744,37 @@ class MultiParameterTable:
                     f"per-pattern too (per_pattern=['{base}.moment.*']) or "
                     f"share the cell.")
 
-    def _check_body_turns_whole(self) -> None:
-        """Refuse a rigid body's turn that is shared in some directions and
-        per-pattern in others.
+    def refuse_part_shared_turns(self) -> None:
+        """``RIGID_BODY_PARTIAL_TURN``: a body turns freely about directions of
+        which some are shared and some per-pattern.
 
-        A commit composes the turn into the body's orientation, and two turns
-        compose into the third (``ParameterTable.refuse_partial_turns``), so
-        after it the patterns' orientations differ in the shared directions
-        too, and the next stage's shared column turns each about its own.  No
-        one re-chart fits the shared columns either.  Such a fit converged
-        0.15° off a truth the whole turn per pattern came within 0.05° of, and
-        0.20° off after three stages; the blocked layout stopped on it.
+        Asked at stage start, beside ``ParameterTable.refuse_partial_turns``,
+        whose rule it carries to patterns.  A commit composes the turn into the
+        body's orientation, and two turns compose into the third, so after it
+        the patterns' orientations differ in the shared directions too, and the
+        next stage's shared column turns each about its own.  No one re-chart
+        fits the shared columns either.  Such a fit converged 0.15° off a truth
+        the whole turn per pattern came within 0.05° of, and 0.20° off after
+        three stages; the blocked layout stopped on it.  One free direction
+        alone is a turn about a fixed axis, which composes by addition, and is
+        exact shared or not.
         """
-        for bbase, (name, paths) in self.tables[0].body_turns().items():
-            own = [p for p in paths if not self.sharing.is_shared(p)]
-            if own and len(own) < len(paths):
-                raise ValueError(
-                    f"RIGID_BODY_PARTIAL_TURN: rigid body {name!r} has "
-                    f"{len(own)} of its {len(paths)} turn directions per-pattern "
-                    f"({', '.join(own)}) and the rest shared. A commit composes the "
-                    "turn into the body's orientation, and two turns compose into "
-                    "the third, so the shared directions would not stay shared. "
-                    f"Make the whole turn per-pattern (per_pattern=['{bbase}.rotation.*']) "
-                    "or share all of it.")
+        for table in self.tables:
+            moving = set(table.moving_paths)
+            for bbase, (name, paths) in table.body_turns().items():
+                free = [p for p in paths if p in moving]
+                own = [p for p in free
+                       if not row_shared(self.sharing, table.entries[table._paths[p]])]
+                if own and len(own) < len(free):
+                    raise ValueError(
+                        f"RIGID_BODY_PARTIAL_TURN: rigid body {name!r} has {len(free)} "
+                        f"free turn directions, of which {len(own)} per-pattern "
+                        f"({', '.join(own)}) and the rest shared. A commit composes the "
+                        "turn into the body's orientation, and two turns compose into "
+                        "the third, so the shared directions would not stay shared. "
+                        "Make the whole turn per-pattern "
+                        f"(Declaration(per_pattern=['{bbase}.rotation.*'])), share all "
+                        "of it, or free one direction alone.")
 
     @property
     def n_patterns(self) -> int:

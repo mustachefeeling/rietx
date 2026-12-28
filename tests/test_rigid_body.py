@@ -1702,23 +1702,36 @@ def test_the_body_verbs_a_joint_fit_lacks_are_refused_by_name(verb, args):
 
 
 @pytest.mark.parametrize("own, count", [([".2"], 1), ([".0", ".1"], 2)])
-def test_a_turn_shared_in_part_is_refused_when_declared(own, count):
-    """Two directions shared and one per pattern is no family of poses a commit
+def test_a_turn_shared_in_part_is_refused_at_stage_start(own, count):
+    """Directions shared beside per-pattern ones are no family of poses a commit
     keeps: the dense layout converged 0.15° off after one stage and 0.20° after
-    three, and the blocked one raised out of the solve.  Refused before any
-    fit, naming the two ways out; each of them builds."""
+    three, and the blocked one raised out of the solve."""
     from rietx import Declaration
     from rietx.joint import JointRefinement
 
     rot = "phases.0.rigid_bodies.0.rotation"
-
-    def joint(globs):
-        return JointRefinement(body_structure(Q_TRUE), [INS, INS],
-                               declare=Declaration(per_pattern=globs))
+    joint = JointRefinement(body_structure(Q_TRUE), [INS, INS],
+                            declare=Declaration(per_pattern=[rot + k for k in own]))
+    data = synthesize(body_structure(Q_TRUE))
     with pytest.raises(ValueError, match="RIGID_BODY_PARTIAL_TURN: rigid body 'c6br'") as err:
-        joint([rot + k for k in own])
+        joint.fit([data, data], plan=RefinementPlan(stages=[Stage("s", [f"{rot}.*"])]))
     said = str(err.value)
-    assert f"{count} of its 3 turn directions per-pattern" in said
-    assert f"per_pattern=['{rot}.*']" in said
-    joint([f"{rot}.*"])
-    joint([])
+    assert f"3 free turn directions, of which {count} per-pattern" in said
+    assert f"per_pattern=['{rot}.*']" in said and "free one direction alone" in said
+
+
+def test_one_direction_per_pattern_is_exact_and_fits():
+    """A turn about one axis composes by addition, so one angle per pattern stays
+    what it was declared: two bodies 4° apart, found from 8° in two stages."""
+    from rietx import Declaration
+    from rietx.joint import JointRefinement
+
+    rot = "phases.0.rigid_bodies.0.rotation"
+    truths = [_turned(Q_TRUE, d, (0, 0, 1)) for d in (0.0, 4.0)]
+    joint = JointRefinement(body_structure(_turned(Q_TRUE, 8.0, (0, 0, 1))), [INS, INS],
+                            declare=Declaration(per_pattern=[f"{rot}.2"]))
+    globs = ["phases.*.scale", "instrument.background.*", f"{rot}.2"]
+    joint.fit([synthesize(body_structure(q)) for q in truths],
+              plan=RefinementPlan(stages=[Stage("a", globs), Stage("b", globs)]))
+    for s, q in zip(joint.fitted_structures, truths, strict=True):
+        assert _angle_deg(s.phases[0].rigid_bodies[0].orientation, q) < 0.02
