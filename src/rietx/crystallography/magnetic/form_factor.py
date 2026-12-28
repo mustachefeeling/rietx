@@ -1240,3 +1240,43 @@ def magnetic_form_factor(ion: str, stol, g: float | None = None):
     if c2_weight == 0.0:
         return f
     return f + c2_weight * _value(ion, 2, stol)
+
+
+def _d_value(ion: str, order: int, stol) -> np.ndarray:
+    """d⟨j_order⟩/ds, unchecked: the derivative of what :func:`_value` returns,
+    branch for branch (Brown's Gaussians, a table's spline, and the blend
+    between them)."""
+    ion = _key(ion)
+    s = np.asarray(stol, dtype=np.float64)
+    key = _TABLE_KEY.get(ion)
+    if key is not None:
+        return np.asarray(_spline(key, f"j{order}")(s, 1))
+    coef = (_J0 if order == 0 else _J2).get(ion)
+    if coef is None:
+        raise _no_row_error(ion)
+    a0, a1, b0, b1, c0, c1, _ = coef
+    s2 = s * s
+    out = -2.0 * s * (a0 * a1 * np.exp(-a1 * s2) + b0 * b1 * np.exp(-b1 * s2)
+                      + c0 * c1 * np.exp(-c1 * s2))
+    if order > 0:
+        out = 2.0 * s * np.asarray(_jn(coef, s2, stol2_factor=False)) + s2 * out
+    s_end = _FITTED_RANGE[ion]
+    if not np.any(s > s_end):
+        return out
+    t = np.clip((s - s_end) / TAIL_BLEND_WIDTH, 0.0, 1.0)
+    w, dw = _smoothstep(t), 30.0 * (t * (1.0 - t)) ** 2 / TAIL_BLEND_WIDTH
+    spline = _spline(ion, f"j{order}")
+    inside = np.maximum(s, s_end)       # the tail's grid starts at the join
+    brown = np.asarray(_jn(coef, s2, stol2_factor=order > 0))
+    return np.where(s > s_end,
+                    (1.0 - w) * out + w * spline(inside, 1)
+                    + dw * (spline(inside) - brown), out)
+
+
+def _d_magnetic_form_factor(ion: str, stol, g: float | None = None) -> np.ndarray:
+    """df/ds of :func:`magnetic_form_factor`, for a derivative in the cell or in
+    a modulation vector.  Refuses what that function refuses."""
+    _checked(ion, stol)
+    weight = 2.0 / resolve_g(ion, g) - 1.0
+    out = _d_value(ion, 0, stol)
+    return out if weight == 0.0 else out + weight * _d_value(ion, 2, stol)

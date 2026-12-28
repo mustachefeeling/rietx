@@ -7,8 +7,10 @@ standardisation (:mod:`.generation`), one-line symbols (:mod:`.symbols`), the
 the magnetic superspace groups — θ on the operators, {1′|000½}, and the
 groups generated over a superspace group (:mod:`.magnetic`, WP-1992) — and the
 nuclear structure factor of an incommensurately modulated crystal, with its
-derivatives (:mod:`.structure_factor`).  That last is a library function: no
-schema stores a wave and no fit computes one yet (issue #258).  The satellite
+derivatives (:mod:`.structure_factor`), and the magnetic one of moments modulated
+the same way (:mod:`.magnetic_structure_factor`).  The structure factors are
+library functions: no schema stores a wave and no fit computes one yet (issue
+#258).  The satellite
 list is :mod:`rietx.crystallography.satellites`.  d = 1 only.
 """
 
@@ -37,6 +39,13 @@ from .magnetic import (
     magnetic_symbol,
     maximal_subgroup,
     parse_magnetic_symbol,
+)
+from .magnetic_structure_factor import (
+    ModulatedMagneticDerivatives,
+    ModulatedMagneticStructureFactors,
+    ModulatedMoment,
+    MomentWave,
+    modulated_magnetic_structure_factors,
 )
 from .operators import (
     IDENTITY,
@@ -72,8 +81,12 @@ __all__ = [
     "LegendreWave",
     "ModulatedAtom",
     "ModulatedDerivatives",
+    "ModulatedMagneticDerivatives",
+    "ModulatedMagneticStructureFactors",
+    "ModulatedMoment",
     "ModulatedStructureFactors",
     "ModulationVector",
+    "MomentWave",
     "Section",
     "SuperspaceGroup",
     "SuperspaceOperator",
@@ -93,6 +106,7 @@ __all__ = [
     "magnetic_superspace_groups",
     "magnetic_symbol",
     "maximal_subgroup",
+    "modulated_magnetic_structure_factors",
     "modulated_structure_factors",
     "parse_magnetic_symbol",
     "parse_symbol",
