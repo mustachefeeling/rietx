@@ -66,8 +66,8 @@ from ..magnetic.form_factor import (
     needs_explicit_g,
 )
 from ..magnetic.scattering import P_MAGNETIC_FM
-from ..symmetry import SITE_TOL
-from .constraints import _action, _site_frame
+from ..symmetry import SITE_TOL, OperatorGroup
+from .constraints import _action, _site_frame, _warn_near_special
 from .operators import SuperspaceGroup
 from .structure_factor import (
     _INVARIANCE_RTOL,
@@ -361,7 +361,9 @@ def modulated_magnetic_structure_factors(
         amplitude, atom parameter, free component of q and cell parameter.
 
     Raises ``ValueError``, ``TypeError`` or ``KeyError`` before any work for an
-    input it cannot honour, naming both sides of a contradiction.
+    input it cannot honour, naming both sides of a contradiction.  A site just off
+    a special position, such as (0.333, 0.667, z), is counted where it is, with a
+    warning.
     """
     group = _checked_group(group)
     qv = _checked_q(group, lambdas)
@@ -400,6 +402,9 @@ def modulated_magnetic_structure_factors(
              for a in moments]
     ops = _op_arrays(group)
     axial = _axial_matrices(group)
+    _warn_near_special(OperatorGroup("basic group", group.basic_xyz()),
+                       {f"moments.{j}": a.xyz for j, a in enumerate(moments)},
+                       caller="modulated_magnetic_structure_factors")
     orbits = []
     for j, a in enumerate(moments):
         try:

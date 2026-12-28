@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import re
+import warnings
 from fractions import Fraction
 from itertools import product
 
@@ -568,6 +569,22 @@ def test_an_amplitude_counted_from_the_cell_origin_is_another_structure():
     assert np.abs(raw - want).max() > 0.05 * want.max()
     t = [v * np.exp(2j * np.pi * np.dot(q, r)) for v, r in zip(s, sites, strict=True)]
     assert np.allclose(f2([(2 * v.real, 2 * v.imag) for v in t]), want, rtol=1e-12)
+
+
+def test_a_site_just_off_an_axis_warns_and_a_rounded_one_does_not():
+    """(0.333, 0.667) on a 3-fold axis is three atoms, and nine times |F|²."""
+    case = CASES["P3 (0,0,g)"]
+
+    def call(x, y):
+        return modulated_magnetic_structure_factors(
+            case.group, 0.2137, case.cell, ModulatedMoment("Fe3+", (x, y, 0.31)),
+            [[1, 0, 1, 1]]).multiplicity
+    with pytest.warns(UserWarning, match=r"moments\.0.*0\.333"):
+        assert call(0.333, 0.667) == (3,)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert call(0.3333, 0.6667) == call(1 / 3, 2 / 3) == (1,)
+        assert call(0.13, 0.21) == (3,)
 
 
 def test_the_form_factor_used_is_named():
