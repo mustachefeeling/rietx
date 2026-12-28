@@ -1057,7 +1057,7 @@ def past_fitted_range(ion: str, stol, g: float | None = None,
     _require_row(ion)
     k = _key(ion)
     s_max = _FITTED_RANGE.get(k)
-    s_hi = float(np.max(np.asarray(stol, dtype=np.float64)))
+    s_hi = float(np.max(np.asarray(stol, dtype=np.float64), initial=0.0))
     if s_max is None or not s_hi > s_max:
         return ()
     if orders is None:
@@ -1072,7 +1072,7 @@ def past_table_end(ion: str, stol) -> str | None:
     """The fact, without a fix, when ``stol`` reaches past s = 6 Å⁻¹, where
     every curve this table serves ends; ``None`` inside.  The caller names
     the fix, since only it knows how the s arose."""
-    s_hi = float(np.max(np.asarray(stol, dtype=np.float64)))
+    s_hi = float(np.max(np.asarray(stol, dtype=np.float64), initial=0.0))
     if not s_hi > TABLE_S_MAX:
         return None
     return (f"the {ion} magnetic form factor is asked for at s = sinθ/λ = "

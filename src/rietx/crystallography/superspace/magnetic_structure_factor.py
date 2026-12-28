@@ -51,6 +51,7 @@ Not built here, refused by name where it can be asked for
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -62,6 +63,7 @@ from ..magnetic.form_factor import (
     _d_magnetic_form_factor,
     approximation_name,
     magnetic_form_factor,
+    needs_explicit_g,
 )
 from ..magnetic.scattering import P_MAGNETIC_FM
 from ..symmetry import SITE_TOL
@@ -110,12 +112,14 @@ class MomentWave:
     sin: tuple[float, float, float]
 
     def __post_init__(self) -> None:
-        c = (self.coeff,) if isinstance(self.coeff, (int, np.integer)) else tuple(self.coeff)
+        c = tuple(self.coeff) if isinstance(self.coeff, (tuple, list, np.ndarray)) \
+            else (self.coeff,)
         if len(c) != 1:
             raise ValueError(
                 f"MomentWave.coeff={self.coeff!r} names {len(c)} modulation "
                 "vectors; one is built (d = 1)")
-        if isinstance(c[0], bool) or int(c[0]) != c[0] or c[0] < 1:
+        if (isinstance(c[0], bool) or not isinstance(c[0], numbers.Real)
+                or not math.isfinite(c[0]) or int(c[0]) != c[0] or c[0] < 1):
             raise ValueError(
                 f"MomentWave.coeff={self.coeff!r} must be (k,) with k a positive "
                 "integer. A moment that is the same in every cell is "
@@ -164,6 +168,10 @@ class ModulatedMoment:
             put(self, "biso", _finite(self.biso, "ModulatedMoment.biso", 1)[0])
         if self.u6 is not None:
             put(self, "u6", _finite(self.u6, "ModulatedMoment.u6", 6))
+        if self.g is not None and not (isinstance(self.g, numbers.Real)
+                                       and math.isfinite(self.g) and self.g > 0):
+            raise ValueError(f"ModulatedMoment.g={self.g!r} is not a Landé factor, a "
+                             "positive number")
         waves = (self.waves,) if isinstance(self.waves, MomentWave) else tuple(self.waves)
         put(self, "waves", waves)
         seen = set()
@@ -202,8 +210,9 @@ class ModulatedMagneticStructureFactors:
     Q, (N, 3) complex in the Cartesian frame of
     :func:`~rietx.crystallography.adp.cartesian_basis`.  The unit is that of a
     neutron scattering length, so :attr:`f_squared` adds to a nuclear |F|² under
-    one scale.  ``multiplicity`` counts the images of each atom in the basic
-    cell.  ``form_factors`` names, per atom, the approximation its form factor
+    one scale.  ``multiplicity`` counts the images of each **atom** in the basic
+    cell; how many rows share a powder line is the ``multiplicity`` of
+    :func:`~rietx.crystallography.satellites.satellite_rows`.  ``form_factors`` names, per atom, the approximation its form factor
     is and the table row it came from.
     """
 
@@ -273,11 +282,15 @@ def _check_site(moment: ModulatedMoment, index: int, group: SuperspaceGroup,
         for g, image in zip(stabiliser, images, strict=True):
             if np.abs(image - given).max() <= _INVARIANCE_RTOL * size:
                 continue
-            mean = np.round(np.mean(images, axis=0), 10) + 0.0
+            # nine figures, well inside the test it must pass when it is given back
+            mean = np.round(np.mean(images, axis=0), 9 - math.floor(math.log10(size))) + 0.0
             allowed = (f"constant={mean[:3].tolist()}" if k == 0 else
                        f"cos={mean[:3].tolist()}, sin={mean[3:].tolist()}")
             why = ""
-            if ops[g].is_anti_translation and k % 2 == 0:
+            if ops[g].is_anti_translation and ops[g].delta == 0:
+                why = (". This group holds time reversal by itself, so it allows no "
+                       "moment of any order")
+            elif ops[g].is_anti_translation and k % 2 == 0:
                 why = (". This group holds an anti-translation, so its moments have odd "
                        "harmonics only and no constant part: a cone or a fan needs a "
                        "group without it")
@@ -355,12 +368,16 @@ def modulated_magnetic_structure_factors(
     cell = _checked_cell(cell, group)
     rows = _checked_rows(hklm)
     moments = [moments] if isinstance(moments, ModulatedMoment) else list(moments)
-    for a in moments:
+    for j, a in enumerate(moments):
         if not isinstance(a, ModulatedMoment):
             extra = (". Its position or occupation is modulated, and a moment on such "
                      "an atom is not built" if isinstance(a, ModulatedAtom) and
                      (a.waves or a.crenel is not None) else "")
             raise TypeError(f"moments takes ModulatedMoment, not {type(a).__name__}{extra}")
+        if a.g is None and needs_explicit_g(a.ion):
+            raise ValueError(
+                f"moments.{j} ({a.ion!r}): a 4f or 5f ion has an orbital moment, so its "
+                "Landé factor is not 2 and has no default; give ModulatedMoment.g")
 
     lengths = np.array(cell[:3])
     astar = np.asarray(reciprocal_axis_lengths(*cell))
@@ -385,7 +402,11 @@ def modulated_magnetic_structure_factors(
     axial = _axial_matrices(group)
     orbits = []
     for j, a in enumerate(moments):
-        orbits.append(_orbit(ModulatedAtom(a.ion, a.xyz, u6=a.u6), j, ops, astar))
+        try:
+            orbits.append(_orbit(ModulatedAtom(a.ion, a.xyz, u6=a.u6), j, ops, astar))
+        except ValueError as refused:
+            # written for the nuclear function, whose argument is ``atoms``
+            raise ValueError(str(refused).replace("atoms.", "moments.", 1)) from None
         _check_site(a, j, group, lengths)
 
     def perpendicular(v: np.ndarray) -> np.ndarray:
