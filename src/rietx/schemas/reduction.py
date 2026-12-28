@@ -629,8 +629,8 @@ class TOFOutcome(_Closes):
     vanadium
         The vanadium counts that went in.
     background
-        The counts with nothing in the beam that went in. ``None`` where the background
-        is off.
+        The counts with nothing in the beam that went in. ``None`` where no such run was
+        given.
     not_corrected
         What the reduction leaves in S(Q), in words.
 
