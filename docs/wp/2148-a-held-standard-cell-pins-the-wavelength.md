@@ -188,10 +188,12 @@ change.
   refused at its own stage.
 - *A phase the data do not hold.* The run lets such a phase's undecided cell be, once a stage has
   read the phase as unseen. So where the replay would refuse and an earlier stage refines a scale,
-  it first takes that reading: the scales and backgrounds alone, solved on a copy (`_read_unseen`).
+  it first takes that reading on a copy (`_read_unseen`): it solves the scales and backgrounds, then
+  the other instrument rows, that those stages refine.
   An absent Ni phase with its cell 1000 ppm wrong gives both λ within 0.2 ppm; the same phase in the
-  data is refused. A refusal takes 0.15 to 0.18 s in all there.
-  A single-pattern fit with λ set to refine still refuses both.
+  data is refused. A refusal takes about 0.2 s in all there.
+  An absent phase that only a refined cell or atom would show to be absent is still refused, and so
+  is one in a single-pattern fit with λ set to refine. The message gives the call.
 - *Left as on `main`.* Where the lines are doublets and no cell is free, the old count takes the
   locked Kα2 rows for held wavelengths. With Si fixed and CeO₂ undecided, 500 ppm wrong, the joint
   fit then runs and gives λ 409 and 426 ppm wrong at esds of 14 and 12, on `main` too.
