@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, NamedTuple
@@ -55,6 +56,7 @@ from ..crystallography.magnetic.moments import (
 )
 from ..crystallography.spherical_harmonics import reflection_directions
 from ..crystallography.stephens import S_NAMES
+from ..crystallography.symmetry import _group_arrays, group_key, resolve_group
 from ..model import rows as row_layout
 from ..model.forward import (
     ColumnBatch,
@@ -64,7 +66,7 @@ from ..model.forward import (
 from ..model.forward import accumulate_columns as _accumulate_columns
 from ..model.forward import accumulate_planes as _accumulate
 from ..model.origin import origin_partials
-from ..model.restraints import relative_atoms, restraint_partials
+from ..model.restraints import even_at_a_centre, relative_atoms, restraint_partials
 from ..params.derived import cartesian_frame
 from ..params.multi import _heaviest_line
 from ..params.vector import (
@@ -3815,11 +3817,9 @@ def _make_jacobian(model: CompiledModel, table: ParameterTable):
     return jacobian
 
 
-def _origin_shift_candidates(table: ParameterTable) -> list[tuple]:
+def _coordinate_columns(table: ParameterTable) -> list[tuple]:
     """``(column, {phase: (atoms it moves, occupancy path per atom)})``,
-    each atom by its label, for each free column that could slide whole phases:
-    it moves coordinates alone, in phases whose space group leaves the origin
-    free along some direction.
+    each atom by its label, for each free column that moves coordinates alone.
 
     Read off the table's structure and never off a value, since one that a tie
     drives is stored as it was until the next commit.  What the column does at
@@ -3840,9 +3840,17 @@ def _origin_shift_candidates(table: ParameterTable) -> list[tuple]:
             elif row or not (is_variable_path(q) or _SITE_PARENT_PATH.match(q)):
                 break
         else:
-            if moved and all(table._phase_floats(ip)[0] for ip in moved):
+            if moved:
                 out.append((c, {ip: (js, occupancies[ip]) for ip, js in moved.items()}))
     return out
+
+
+def _origin_shift_candidates(table: ParameterTable) -> list[tuple]:
+    """:func:`_coordinate_columns` that could slide whole phases: every phase
+    they move has a space group that leaves the origin free along some
+    direction."""
+    return [(c, phases) for c, phases in _coordinate_columns(table)
+            if all(table._phase_floats(ip)[0] for ip in phases)]
 
 
 #: How far rounding alone may take a slide's slopes off a slide, in eps of the
@@ -3953,6 +3961,176 @@ def _still_columns(table: ParameterTable, theta: np.ndarray,
     return out
 
 
+#: How far rounding alone may take an atom off the image a centre gives it, or
+#: a slope off the odd one, in eps of the largest coordinate or slope
+#: (:func:`_centred_columns`).
+_CENTRE_EPS = 64.0
+
+
+def _centre_candidates(model, table: ParameterTable) -> list[tuple]:
+    """:func:`_coordinate_columns` a centre could make still: in each phase
+    they move the space group has no inversion, and the pattern is computed
+    from the atoms' scattering factors alone.  A phase with moments, with
+    satellites or with a tabulated |F|² is left as it was computed."""
+    def plain(ip: int) -> bool:
+        phase = model.phases[ip]
+        if (phase.mode != "rietveld" or phase.magnetic is not None
+                or phase.satellites is not None or phase.f2_table is not None):
+            return False
+        rot = _group_arrays(group_key(resolve_group(*table._phase_groups[ip])))[1]
+        return not (rot == -np.eye(3)).all(axis=(1, 2)).any()
+
+    return [(c, phases) for c, phases in _coordinate_columns(table)
+            if all(plain(ip) for ip in phases)]
+
+
+def _centres(x: np.ndarray, kinds: list, u: np.ndarray, rot: np.ndarray,
+             tran: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Each centre of the atoms at ``x`` that the group ``(rot, tran)`` lacks,
+    as ``(w, partner, operation)``: ``w - x[j]`` is the image of atom
+    ``partner[j]`` under operation ``operation[j]``, up to lattice vectors.
+
+    The inversion x → w - x has to carry the group's set of operations onto
+    itself, and each atom onto one of the same kind with the same displacement
+    tensor ``u`` ((n, 3, 3), zero where isotropic).
+    """
+    tol = _CENTRE_EPS * np.finfo(np.float64).eps * max(1.0, float(np.abs(x).max()))
+
+    def whole(d: np.ndarray) -> np.ndarray:
+        return (np.abs(d - np.rint(d)) <= tol).all(axis=-1)
+
+    images = np.einsum("mab,jb->jma", rot, x) + tran           # (n, m, 3)
+    turned = np.einsum("mab,jbc,mdc->jmad", rot, u, rot)       # R·U·Rᵀ
+    same = (rot[:, None] == rot[None]).all(axis=(2, 3))
+    members: dict[object, list[int]] = {}
+    for j, kind in enumerate(kinds):
+        members.setdefault(kind, []).append(j)
+    order = sorted(range(len(x)), key=lambda j: len(members[kinds[j]]))
+    first, tried = order[0], []
+    for jp in members[kinds[first]]:
+        for m in range(len(rot)):
+            w = images[jp, m] + x[first]
+            if any(whole(w - v) for v in tried):
+                continue
+            tried.append(w)
+            # (-1|w)(R|t)(-1|w)⁻¹ = (R | w - R·w - t) must be an operation
+            moved = w - rot @ w - tran
+            if not (whole(moved[:, None] - tran[None]) & same).any(axis=1).all():
+                continue
+            partner = np.full(len(x), -1)
+            operation = np.zeros(len(x), dtype=int)
+            for j in order:
+                mates = members[kinds[j]]
+                hit = whole(w - x[j] - images[mates]) & (
+                    np.abs(turned[mates] - u[j]).max(axis=(-1, -2))
+                    <= tol * max(1.0, float(np.abs(u[j]).max())))
+                if not hit.any():
+                    break
+                k, operation[j] = np.argwhere(hit)[0]
+                partner[j] = mates[k]
+            else:
+                if len(set(partner.tolist())) == len(x):
+                    yield w, partner, operation
+
+
+def _centred_columns(model, table: ParameterTable, theta: np.ndarray,
+                     candidates: list[tuple]) -> dict[int, list[tuple]]:
+    r"""The candidates that at ``theta`` change no intensity to first order,
+    because the atoms as placed have a centre their space group lacks; each
+    with ``(phase, w, positions, slopes)`` for that phase's centre x → w - x,
+    the last two over all its atoms.
+
+    A powder pattern is the same for a structure and its inverse: h and -h
+    fall on one line, and their mean \|F\|² is what the line carries
+    (``structure_factor``).  Where the atoms have a centre, moving them by
+    +δ·s and by -δ·s, ``s`` odd under it, gives a structure and its inverse,
+    so the pattern is even in δ and its derivative along ``s`` is zero.  Atoms
+    of P 2₁ all at one y have such a centre, and so has a polar perovskite
+    started at its cubic coordinates.  Least squares can not leave that point,
+    and the normal matrix is singular there (Ermer & Dunitz, 1970, *Acta
+    Cryst.* A26, 163).
+
+    Computed, the column is a sum that cancels to rounding, which the solver
+    scales up to unit length and follows, as it does for a slide
+    (:func:`_still_columns`): two free y in P 2₁ ended 4e11 cells away.
+
+    One free column has to be odd alone.  Two atoms a centre swaps, each with
+    its own column, have real columns, and only their combination is flat,
+    which the solver's eigenvalue cut takes out.
+
+    A slope is odd when it differs from its partner's, taken through the
+    operation between them, by one vector along the floating origin, zero
+    where nothing floats: that vector alone changes no intensity.  Atoms at
+    zero occupancy scatter nothing and are not asked, as for a slide.
+    """
+    if not candidates:
+        return {}
+    values = table.decode(theta)
+    slopes = None
+    centres: dict[int, tuple] = {}
+    slack = _CENTRE_EPS * np.finfo(np.float64).eps
+
+    def of_phase(ip: int) -> tuple:
+        phase = model.phases[ip]
+        bases, sites = phase.atom_bases, phase.sites
+        lit = [j for j, b in enumerate(bases) if values[f"{b}.occ"] != 0.0]
+        if not lit:
+            return lit, bases, None, None, []
+        x_all = np.array([[values[f"{b}.{c}"] for c in "xyz"] for b in bases], dtype=np.float64)
+        u = np.zeros((len(lit), 3, 3))
+        kinds = []
+        for i, j in enumerate(lit):
+            if sites.aniso[j]:
+                for a, b, name in ((0, 0, "u11"), (1, 1, "u22"), (2, 2, "u33"),
+                                   (0, 1, "u12"), (0, 2, "u13"), (1, 2, "u23")):
+                    u[i, a, b] = u[i, b, a] = values[f"{bases[j]}.{name}"]
+            kinds.append((sites.species[j], len(sites.ops[j][0]), sites.aniso[j],
+                          values[f"{bases[j]}.occ"],
+                          None if sites.aniso[j] else values[f"{bases[j]}.biso"]))
+        _ops, rot, tran = _group_arrays(group_key(resolve_group(*table._phase_groups[ip])))
+        return lit, bases, x_all, rot, list(_centres(x_all[lit], kinds, u, rot, tran))
+
+    out: dict[int, list[tuple]] = {}
+    for c, phases in candidates:
+        for ip in phases:
+            if ip not in centres:
+                centres[ip] = of_phase(ip)
+        if not all(centres[ip][-1] for ip in phases):
+            continue
+        if slopes is None:
+            with np.errstate(invalid="ignore"):   # a formula with no finite slope here
+                slopes = table.local_jacobian(theta).tocsc()
+        col = slopes[:, [c]].toarray().ravel()
+        found = []
+        for ip in phases:
+            lit, bases, x_all, rot, choices = centres[ip]
+            s_all = np.array([[col[table._paths[f"{b}.{k}"]] for k in "xyz"] for b in bases])
+            s = s_all[lit]
+            tol = slack * float(np.abs(s).max())
+            if not tol > 0.0:           # nothing that scatters moves, or not finite
+                break
+            for w, partner, operation in choices:
+                d = s - np.einsum("jab,jb->ja", rot[operation], s[partner])
+                if (np.abs(d - d[0]).max() <= tol
+                        and np.abs(rot @ d[0] - d[0]).max() <= tol):
+                    found.append((ip, w, x_all, s_all))
+                    break
+            else:
+                break
+        if len(found) == len(phases):
+            out[c] = found
+    return out
+
+
+def centred_paths(model, table: ParameterTable, theta: np.ndarray) -> dict[str, int]:
+    """Each free path :func:`_centred_columns` finds at ``theta``, with the
+    first phase it moves: what ``COORDINATES_AT_A_CENTRE`` names."""
+    n = len(table.free_paths)
+    found = _centred_columns(model, table, np.asarray(theta, dtype=np.float64)[:n],
+                             _centre_candidates(model, table))
+    return {table.free_paths[c]: hits[0][0] for c, hits in found.items()}
+
+
 def _jacobian_for(model, table, backend: str):
     """The Jacobian callable for ``backend`` (lazy import keeps numpy pure).
 
@@ -3994,8 +4172,29 @@ def _jacobian_for(model, table, backend: str):
                                                   model.restraints.item_rows(), strict=True)
                     if (atoms := relative_atoms(it)) is not None]
 
+    centred = _centre_candidates(model, table)
+    pairs = []          # (rows, item) of each restraint that could be even at a centre
+    if centred and model.restraints is not None:
+        first = row_layout.block(model, "soft_restraint").start
+        pairs = [(slice(first + rows.start, first + rows.stop), it)
+                 for it, (rows, _paths) in zip(model.restraints.items,
+                                               model.restraints.item_rows(), strict=True)
+                 if relative_atoms(it) is not None]
+
+    def operations(ip: int) -> tuple[np.ndarray, np.ndarray]:
+        return _group_arrays(group_key(resolve_group(*table._phase_groups[ip])))[1:]
+
     def jacobian(theta: np.ndarray) -> np.ndarray:
         J = inner(theta)
+        at_centre = _centred_columns(model, table,
+                                     np.asarray(theta, dtype=np.float64)[:n_table], centred)
+        for c, hits in at_centre.items():
+            J[:n_data, c] = 0.0
+            for rows, it in pairs:
+                for ip, w, x, slopes in hits:
+                    if it.phase == ip and even_at_a_centre(
+                            it, x, slopes, w, *operations(ip), _CENTRE_EPS):
+                        J[rows, c] = 0.0
         if candidates:
             # any other row the column moves (a coordinate's target, the
             # origin's, a restraint to an atom left behind) is a real gradient
