@@ -2202,8 +2202,9 @@ class StageResult(Base):
     #: beside a cell that is neither free nor fixed by the caller (WP-2148,
     #: ``WAVELENGTH_NOT_FREED``; one a later stage then freed is recorded here
     #: all the same).  The wavelength is the one entry no glob of this stage need
-    #: have matched: one an earlier stage refined, or one a checkout found free
-    #: and could not free again, is listed by every stage that keeps it fixed.
+    #: have matched: one an earlier stage of the same fit refined, or one free
+    #: before this ``run_stage`` that could not be freed again, is listed too,
+    #: unless a ``turn_off`` names it.
     #: The field is a record: it names what a hold or the fence refused, and
     #: moves no value.  Writers: the three runners that build a
     #: ``StageResult``, from the three sources above.

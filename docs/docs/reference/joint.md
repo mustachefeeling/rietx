@@ -272,7 +272,7 @@ Hold the wavelength of the pattern that determines the cell.
 On a synchrotron-plus-neutron pair that is the synchrotron.
 Its wavelength calibration is the better known, and its angular resolution makes its cell the better determined.
 What the neutron data supplies is the structural content, meaning oxygen positions, site occupancies and displacement parameters, through scattering-length contrast X-rays do not have.
-The neutron wavelengths then refine against a cell the X-ray pattern has pinned, with every cell free.
+The neutron wavelengths then refine against the shared cell, whose scale the held X-ray wavelength sets, so no cell has to be fixed.
 A standard whose cell you fixed is the other way to measure a monochromator's calibration.
 
 A wavelength is per-pattern under the default sharing rule, so a scoped glob frees it.

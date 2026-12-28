@@ -8320,9 +8320,9 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "with `False`). A fix outranks a plan's pattern and lasts until a later "
             "`set_vary` changes it. It feeds `HOLD_BLOCKED_PLAN`. "
             "It also lists a coordinate held to fix a floating origin, and a wavelength "
-            "that the cells beside it kept fixed (`WAVELENGTH_NOT_FREED`). That "
-            "wavelength may be one no pattern of this stage matched: an earlier stage "
-            "refined it, and this one kept it at that value."
+            "that the cells beside it kept fixed (`WAVELENGTH_NOT_FREED`). It "
+            "can be listed although this stage's `turn_on` does not name it: an earlier "
+            "stage refined it, and this one kept that value."
         ),
     ),
     "StageResult.fixed": HelpEntry(

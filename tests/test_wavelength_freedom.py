@@ -2263,7 +2263,11 @@ def test_every_lambda_set_to_refine_is_refused_before_the_first_stage(
     with pytest.raises(ValueError, match="before the fit starts") as said:
         joint.fit([cu_mixture, mo_mixture], plan=plan, events=seen.append, telemetry=False)
     assert "Phase 1's cell" in str(said.value) and "phases.1.cell.a" in str(said.value)
-    assert str(said.value).endswith("Or fix the wavelengths: set vary to None or False.")
+    # None leaves λ to a plan's glob, which would free it and be refused again
+    unset, who = (("None or False", "the parameters set to refine are") if plan is None
+                  else ("False", "the plan's stage 'lam' is"))
+    assert str(said.value).startswith(who)
+    assert str(said.value).endswith(f"Or fix the wavelengths: set vary to {unset}.")
     assert not seen
     np.testing.assert_array_equal(joint.mtable.x0(), before[0])
     assert list(joint.mtable.free_paths) == before[1]

@@ -124,7 +124,12 @@ from .params.parametric import (
     form_tests,
     parametric_equation,
 )
-from .params.vector import _is_wavelength, clear_fixed_site_flags, is_variable_path
+from .params.vector import (
+    OR_FIX_WAVELENGTH,
+    _is_wavelength,
+    clear_fixed_site_flags,
+    is_variable_path,
+)
 from .refine import (
     _DISPLACEMENT_PATH,
     _JUDGE_GROUPS,
@@ -3136,6 +3141,7 @@ class JointRefinement:
         # the one crossing of the plan mirror (WP-1110, WP-2102): a preset
         # name, a ``PlanSpec`` or a plan, read as ``Refinement.fit`` reads it
         # each pattern's position correction from its own geometry (WP-2369)
+        planned = plan is not None
         plan = (self._plan_from_flags(mode) if plan is None
                 else _resolve_joint_plan(plan, mode, self.mtable))
         plan, self._wavelength_note, self._tube_wavelength = (
@@ -3164,7 +3170,7 @@ class JointRefinement:
         self._refuse_unhonoured_settings(plan, mode)
         if staged is False:
             plan = _all_at_once(plan)
-        self._refuse_undecided_wavelengths(plan, mode)
+        self._refuse_undecided_wavelengths(plan, mode, planned=planned)
         limits = _pattern_windows(data, self.mtable.instruments,
                                   "JointRefinement.fit()",
                                   two_theta_limits=two_theta_limits,
@@ -3324,7 +3330,8 @@ class JointRefinement:
                 "set to refine, name a plan with a stage that frees them, or "
                 f"leave them to the plan with ref.set_vary({missing[:10]!r}, None).")
 
-    def _refuse_undecided_wavelengths(self, plan: RefinementPlan, mode: str) -> None:
+    def _refuse_undecided_wavelengths(self, plan: RefinementPlan, mode: str, *,
+                                      planned: bool) -> None:
         """Refuse a λ set to refine that a stage of ``plan`` could not refine.
 
         ``Refinement._refuse_undecided_wavelength`` on a joint fit, before any
@@ -3332,6 +3339,12 @@ class JointRefinement:
         of the table, through the fence :meth:`_run_plan` asks of each.  The
         table asks nothing of a cell that stays put when it is built, since the
         plan that may free it is known only here (review of PR #1575, round 5).
+        No phase counts as unseen yet, as in the single fit, so an undecided
+        cell of one the data turn out not to hold is refused here too.
+
+        ``planned`` says the caller gave the plan, whose glob then frees a λ
+        whose vary is ``None``; and only then does a stage's name mean
+        anything to the caller.
         """
         if not any(_is_wavelength(_unscoped(p))
                    for p in self.mtable.rows_with_setting(True)):
@@ -3355,12 +3368,16 @@ class JointRefinement:
                     mt.set_vary(dead, False)
                 mt.settle_cells()
             except ValueError as exc:
-                head, asks, tail = str(exc).rpartition("Or fix the wavelength")
-                said = (f"{head}{asks}{tail.rstrip('.')}: set vary to None or False."
+                head, asks, tail = str(exc).rpartition(OR_FIX_WAVELENGTH)
+                unset = "False" if planned else "None or False"
+                said = (f"{head}{asks}{tail.rstrip('.')}: set vary to {unset}."
                         if asks else str(exc))
+                what = (f"the plan's stage {stage.name!r} is" if planned else
+                        "the parameters set to refine are")
+                freed = ("" if planned else "With no plan, a cell you set to refine is "
+                         "freed in the wavelength's own stage.  ")
                 raise ValueError(
-                    f"the plan's stage {stage.name!r} is refused before the fit "
-                    f"starts.  {said}") from exc
+                    f"{what} refused before the fit starts.  {freed}{said}") from exc
 
     # -- the single fit's body verbs a joint fit does not have (WP-2332) -----
     def check_rigid_bodies(self, data: list[PatternData] | None = None, **kw):

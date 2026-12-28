@@ -2854,8 +2854,8 @@ class MultiParameterTable:
         is the combined index of pattern ``h``'s c-th free column.
 
         ``settled`` says a stage's free set is complete (:meth:`settle_cells`),
-        and only then is a cell that stays put held against a wavelength
-        beside a standard.  Before that the stage may still free the cell, or
+        and only then does a cell that stays put keep a wavelength beside a
+        standard from refining.  Before that the stage may still free the cell, or
         there is no stage yet: a wavelength set to refine is free in the table
         as it is built (review of PR #1575, round 5).
         """

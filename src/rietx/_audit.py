@@ -5913,7 +5913,7 @@ ROWS: tuple[Row, ...] = (
                   "Joint fit: the package's choice, not Bragg's law. With no cell "
                   "fixed, nothing says which pattern's wavelength the caller knows, and beside "
                   "a free cell the parameter table then refuses to free them all (WP-2148). With a "
-                  "standard's cell fixed and every other cell free or fixed too, each wavelength "
+                  "standard's cell fixed, and every other cell fixed too, each wavelength "
                   "would refine if it were set to, and the preset still holds the undecided ones, "
                   "by choice. "
                   "Fires exactly when "
@@ -6295,8 +6295,8 @@ ROWS: tuple[Row, ...] = (
         approved="2026-12-04"),
     Row("rietx.schemas.results.StageResult.blocked_by_hold", "action", tier=1, ambiguity=1,
         evidence=("arithmetic: the turn_on paths a stage's glob matched and one of three holds left "
-                  "fixed, and a lambda an earlier stage refined, or a checkout found free, that "
-                  "the fence kept fixed in this one whether or not a glob matched it; recorded "
+                  "fixed, and a lambda an earlier stage refined, or one free before this run_stage "
+                  "that could not be freed again, whether or not a glob matched it; recorded "
                   "and moving no value. A locked row, or one the same stage's turn_off "
                   "names, is not listed; a row held through the variable it follows is listed as "
                   "that variable by a joint fit, and not at all by a single one. The holds: the "

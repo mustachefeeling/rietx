@@ -269,6 +269,11 @@ _BESIDE_A_STANDARD = (
     "cell that stays put")
 
 
+#: how :func:`check_wavelength_freedom` opens its last remedy beside a standard,
+#: which a joint fit ends by the call that unsets a wavelength set to refine
+OR_FIX_WAVELENGTH = "Or fix the wavelength"
+
+
 def check_wavelength_freedom(unpinned: list[str], n_wavelengths: int,
                              n_patterns: int, *,
                              cell_shared: bool = True,
@@ -345,7 +350,7 @@ def check_wavelength_freedom(unpinned: list[str], n_wavelengths: int,
     if blocked:
         raise ValueError(
             f"{', '.join(sorted(blocked))} cannot vary: {_BESIDE_A_STANDARD}.{said}  "
-            f"Or fix the wavelength{'' if len(blocked) == 1 else 's'}.")
+            f"{OR_FIX_WAVELENGTH}{'' if len(blocked) == 1 else 's'}.")
     if n_patterns < 2:
         raise ValueError(
             f"{unpinned[0]} cannot vary in a single-pattern fit with no "

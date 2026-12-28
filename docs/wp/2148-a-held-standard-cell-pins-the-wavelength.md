@@ -182,13 +182,18 @@ change.
   in λ's stage both λ come back within 0.3 ppm, whether λ is set on the instruments or by
   `set_vary`. With no stage freeing CeO₂, or one that refines it before λ's stage fixes it, the fit
   is refused with nothing solved.
-- *As on `main`.* Every λ set to refine with no cell fixed on the model is still refused when the
-  fit is built, and so is a standard fixed only through `Declaration(held=…)`, which is read after
-  the table. A λ that only a plan's glob reaches is refused at its own stage.
+- *As on `main`.* With sources of one line, every λ set to refine and no cell fixed on the model,
+  the fit is still refused when it is built. That includes a standard fixed only through
+  `Declaration(held=…)`, which is read after the table. A λ that only a plan's glob reaches is
+  refused at its own stage.
+- *The cost.* Nothing is solved when the plan is replayed, so no phase counts as unseen. An
+  undecided cell of a phase the data do not hold is refused there, as in a single-pattern fit; the
+  message gives the call.
 - *Texts.* The joint and instrument pages, `StageResult.blocked_by_hold` and the `WAVELENGTH_HELD`
   row no longer assume that no cell is fixed.
 - *Next.* One stage that frees and fixes the same cell with λ (`turn_on` and `turn_off` naming it)
-  refines λ against it, 479 ppm off in the maintainer's run. Few plans are written so.
+  refines λ against it in a single-pattern fit, 479 ppm off in the maintainer's run. A joint fit
+  with every λ set to refine refuses that plan. Few plans are written so.
 
 ### 2026-12-26 — every cell beside a standard must be decided (PR #1575, review round 4)
 
