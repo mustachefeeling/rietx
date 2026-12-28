@@ -1248,6 +1248,29 @@ no magnetic model declared.
 
 ## Handover log
 
+### 2026-12-28 — the magnetic groups of a whole star, by two routes (a private module, no PR yet)
+
+On branch `m7d/full-star-ahead`, on top of the arm-pair branch (`isotropy.candidates` at 2k outside the reciprocal
+lattice, #2331) and the stated-cell branches of WP-2069. `crystallography/magnetic/_full_star.py` lists the magnetic
+groups of a structure that carries several arms of one star at once, for each irrep of the star a site carries.
+Nothing in the package calls it: its return type is Yue's to choose, so it is private until then.
+
+- *Input.* The whole star, k and −k once. An incomplete or mixed list is refused, naming the arms given, missing and
+  foreign. Fewer arms is a direction of the whole star's order parameter, and its candidate says which arms it carries.
+- *Two routes, compared on every call.* The groups are index-2 pairs of `subgroups.in_cell`'s list, counted by
+  characters. The directions come from the small irrep induced over the arms. Both end in sets of operations of one
+  finite group, so they are compared as sets and a difference raises.
+- *One name per class.* Where the parent has an improper operation, the mirror image of a chiral group is a conjugate
+  of it and has no row of its own. `class_names` gives both: 76.11 and 78.23 for two arms in I4₁md.
+- *Verified by* (`tests/test_full_star.py`, each with an arm that must fail): the two routes on six stars, where a
+  dropped arm makes them differ; the one-arm directions against `isotropy.candidates`, operation for operation;
+  spglib's reading of a generic member's moments; the published two-arm structure of Ca₃CuNi₂(PO₄)₄; the groups of
+  the published models of CeAlGe and MnGe at k = ¼ and ⅓.
+- *Not done:* a field of two irreps at once, incommensurate arms, displacements over a whole star, and any use of the
+  list by `solve_magnetic`.
+
+*Next.* The proposal issue, which asks for the type and its place. No PR before it is answered.
+
 ### 2026-12-26 — PR #2646 merged, and joined to the label paths (docs, and one merge)
 
 PR #2646 (a solve keeps every phase and every tie of the nuclear fit, #2485 and #2467) merged on 2026-12-26 as

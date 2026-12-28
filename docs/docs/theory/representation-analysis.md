@@ -802,3 +802,45 @@ where $c_k(t) = 2\cos 2\pi k \cdot t$, or $\cos 2\pi k \cdot t$ when 2k is a
 reciprocal lattice vector. The shares of a block sum to 1, do not depend on the
 basis inside the block, and a block whose group permutes three arms gives each
 a third: its per-arm amplitude is $A_\tau / \sqrt{3}$.
+
+## The magnetic groups of a whole star
+
+A structure may carry several arms of one star at once. Its order parameter then
+runs over every arm, and each magnetic group it can have is the group of one of
+that order parameter's directions. A structure with fewer arms is a direction too, so the
+star is taken whole. Time reversal, 1′, acts on a moment as −1. A magnetic group in
+the star's cell is a subgroup H of $G/L_0$, or $K \cup (H \setminus K)\,1'$ with
+K a subgroup of index 2 in H {cite}`litvin2013`. The number of modes it keeps in
+an irrep of the star with real character $\chi$ is
+
+```{math}
+:label: star-count
+
+n(H, K) \;=\; \frac{1}{\lvert H \rvert}
+\Bigl( 2 \sum_{h \in K} \chi(h) \;-\; \sum_{h \in H} \chi(h) \Bigr) ,
+```
+
+{source}`rietx.crystallography.magnetic._full_star.full_star_candidates`
+
+and $\sum_{h \in H} \chi(h) / \lvert H \rvert$ for H without 1′. As in
+{eq}`cand-isotropy`, the group is an isotropy subgroup when no larger one keeps as many. The character
+comes from the small irrep $D$ at one arm k, summed over one element $a$ of each
+left coset $a\,G_k$ of its little group {cite}`serre1977` (§ 7.2),
+
+```{math}
+:label: star-character
+
+\chi(g) \;=\; \sum_{a \,:\, a^{-1} g a \in G_k} \operatorname{tr} D(a^{-1} g a) ,
+```
+
+{source}`rietx.crystallography.magnetic._full_star.full_star_candidates`
+
+with $\chi + \chi^{*}$ in its place where the irrep has no real form. The
+directions are found apart from this, by intersecting the subspaces that the
+elements of $G/L_0 \times \{1, 1'\}$ fix in the induced matrices
+{cite}`stokeshatch1988`. The two lists are compared as sets of operations, and a
+difference is a defect.
+
+A field's share on each arm is {eq}`cand-arm-share` with moments for
+displacements. A direction that carries n arms equally gives each arm the
+irrep's amplitude over √n.

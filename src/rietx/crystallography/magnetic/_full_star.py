@@ -28,7 +28,7 @@ alone, all of it happens in the finite group (G/L₀) × {1, 1′}.
   acting as −1, and it is an isotropy subgroup when no larger group keeps as many
   (Stokes & Hatch 1988).  No matrix and no atom enters.
 - *Directions* (:func:`_direction_route`).  The small irrep at the first arm is
-  induced over the arms (Bradley & Cracknell 1972, § 4.6), made real, and the
+  induced over the arms (Bradley & Cracknell 1972, § 4.1), made real, and the
   subspaces its elements fix are intersected until nothing new appears.  No list of
   subgroups enters.
 
@@ -124,9 +124,11 @@ class StarCandidate:
     reaches, k and −k written once.  ``free_amplitudes`` counts the real
     amplitudes at the site: the direction's rank times the irrep's copies there.
 
-    One name stands for the class, so where the parent has an improper operation the
-    mirror image of a chiral group is a conjugate and has no row of its own: the two
-    arms of (¼, 0, 0) in I 4₁ m d list 76.11, whose class holds 78.23 as often.
+    One group stands for the class, so where the parent has an improper operation the
+    mirror image of a chiral group is a conjugate and has no row of its own.
+    ``class_names`` are the BNS numbers of every member, the listed group's first: two
+    arms of (¼, 0, 0) in I 4₁ m d give ("76.11", "78.23").  Empty where the group is
+    unidentified.
     """
 
     block: int
@@ -135,6 +137,7 @@ class StarCandidate:
     arms: tuple[KVector, ...]
     group: MagneticGroup
     identification: MagneticSpaceGroupId | None
+    class_names: tuple[str, ...]
     free_amplitudes: int
 
     @property
@@ -219,7 +222,7 @@ class StarCandidates:
         head = (f"{_symbol_of(self.space_group)}, site {self.site}, whole star "
                 f"{_arm_list(self.arms)}: {len(self.candidates)} candidates")
         return "\n".join([head] + [
-            f"  {c.label}  BNS {c.bns_number}  {c.free_amplitudes} amplitudes  "
+            f"  {c.label}  BNS {' or '.join(c.class_names) or c.bns_number}  {c.free_amplitudes} amplitudes  "
             f"arms {_arm_list(c.arms)}" for c in self.candidates])
 
 
@@ -339,7 +342,7 @@ def _star_irreps(sg, k: KVector, Q, little: _Little) -> tuple[_StarIrrep, ...]:
 
     χ(g) = Σ_a χ_k(a⁻¹ g a) over the left cosets a·G_k; where the Frobenius–Schur
     indicator (1/n) Σ χ(g²) is 1 that is the real irrep's character, and otherwise
-    χ + χ* is (Bradley & Cracknell 1972, Def. 1.3.7 and § 4.6).
+    χ + χ* is (Bradley & Cracknell 1972, eq. 1.3.12 and § 4.1).
     """
     cosets = _coset_representatives(Q, little.member, np.ones(Q.n, dtype=bool))
     square = Q.mul[np.arange(Q.n), np.arange(Q.n)]
@@ -814,7 +817,8 @@ def full_star_candidates(space_group, site_xyz, arms, *, irreps=None, cell=None,
         matched = _agree(label, in_the_cell, _direction_route(Q, space))
         for text, subspace, mask, members in _labels(matched, space.width):
             stabilizer = tuple((int(e), 1 - 2 * p) for p in (0, 1) for e in np.flatnonzero(mask[p]))
-            group = MagneticGroup.from_operations([operators(e, theta) for e, theta in stabilizer])
+            group = operators.group(stabilizer)
+            found = _identified(group, lattice) if identify_groups else None
             reached = np.linalg.norm(subspace.reshape(len(subspace), len(star), -1), axis=(0, 2))
             out.append(StarCandidate(
                 block=b, irrep=label,
@@ -822,7 +826,8 @@ def full_star_candidates(space_group, site_xyz, arms, *, irreps=None, cell=None,
                                                   stabilizer=stabilizer, conjugates=len(members)),
                 arms=tuple(a for a, size in zip(star, reached) if size > 1e3 * ISOTROPY_ATOL),
                 group=group,
-                identification=_identified(group, lattice) if identify_groups else None,
+                identification=found,
+                class_names=_class_names(found, stabilizer, Q, operators, lattice),
                 free_amplitudes=len(subspace) * len(modes[b])))
     return StarCandidates(
         space_group=sg, site=tuple(float(v) for v in site_xyz), arms=star, basis=basis,
@@ -847,6 +852,9 @@ class _Operators:
         moved = [sum(self._inverse[i][j] * shift[j] for j in range(3)) for i in range(3)]
         return MagneticOperator.build(self._rotation[rotation], moved, theta)
 
+    def group(self, elements) -> MagneticGroup:
+        return MagneticGroup.from_operations([self(int(e), theta) for e, theta in elements])
+
 
 def _identified(group: MagneticGroup, lattice) -> MagneticSpaceGroupId | None:
     found = _operators.identification(group, lattice=lattice).group_id
@@ -856,3 +864,17 @@ def _identified(group: MagneticGroup, lattice) -> MagneticSpaceGroupId | None:
         except _iso.IDENTIFY_REFUSALS:
             found = None
     return found
+
+
+def _class_names(found, elements, Q, operators, lattice) -> tuple[str, ...]:
+    """The BNS numbers of a class: conjugation by a proper operation keeps the type, by an
+    improper one it gives the mirror image, whose type differs for an enantiomorphic pair."""
+    if found is None:
+        return ()
+    improper = [round(np.linalg.det(np.array(Q.rotation(e), dtype=float))) < 0 for e in range(Q.n)]
+    if not any(improper) or any(improper[e] for e, _ in elements):
+        return (found.bns_number,)
+    g = improper.index(True)
+    mirrored = _identified(operators.group([(Q.conj[g][e], t) for e, t in elements]), lattice)
+    names = [found.bns_number] + ([] if mirrored is None else [mirrored.bns_number])
+    return tuple(dict.fromkeys(names))

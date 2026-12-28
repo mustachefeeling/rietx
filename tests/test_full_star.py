@@ -16,16 +16,16 @@ from rietx.crystallography.magnetic import isotropy
 from rietx.crystallography.magnetic.operators import MagneticGroup
 from rietx.crystallography.representation import irreps
 
-O, H, T, Q4 = Fraction(0), Fraction(1, 2), Fraction(1, 3), Fraction(1, 4)
+Z, H, T, Q4 = Fraction(0), Fraction(1, 2), Fraction(1, 3), Fraction(1, 4)
 GENERAL = (0.13, 0.21, 0.37)
 ORIGIN = (0.0, 0.0, 0.0)
 
-C2C = ("C 1 2/c 1", [(H, H, O), (-H, H, O)])
-CUBIC_X = ("P m -3 m", [(O, O, H), (O, H, O), (H, O, O)])
-CUBIC_M = ("P m -3 m", [(H, H, O), (H, O, H), (O, H, H)])
-TETRA_X = ("P 4/m m m", [(O, H, O), (H, O, O)])
-TETRA_THIRD = ("P 4/m m m", [(T, O, O), (O, T, O)])
-CUBIC_THIRD = ("P m -3 m", [(T, O, O), (O, T, O), (O, O, T)])
+C2C = ("C 1 2/c 1", [(H, H, Z), (-H, H, Z)])
+CUBIC_X = ("P m -3 m", [(Z, Z, H), (Z, H, Z), (H, Z, Z)])
+CUBIC_M = ("P m -3 m", [(H, H, Z), (H, Z, H), (Z, H, H)])
+TETRA_X = ("P 4/m m m", [(Z, H, Z), (H, Z, Z)])
+TETRA_THIRD = ("P 4/m m m", [(T, Z, Z), (Z, T, Z)])
+CUBIC_THIRD = ("P m -3 m", [(T, Z, Z), (Z, T, Z), (Z, Z, T)])
 
 
 def _routes(group, arms, kept=None):
@@ -75,11 +75,11 @@ def _quotient(group, arms):
 # ------------------------------------------------------------------ the arm list
 
 @pytest.mark.parametrize("arms, words", [
-    ([(T, O, O), (O, T, O)], ["missing (0, 0, 1/3)", "(1/3, 0, 0), (0, 1/3, 0)"]),
-    ([(T, O, O)], ["missing (0, 0, 1/3), (0, 1/3, 0)"]),
-    ([(T, O, O), (O, T, O), (O, O, T), (H, O, O)], ["not in that star: (1/2, 0, 0)"]),
+    ([(T, Z, Z), (Z, T, Z)], ["missing (0, 0, 1/3)", "(1/3, 0, 0), (0, 1/3, 0)"]),
+    ([(T, Z, Z)], ["missing (0, 0, 1/3), (0, 1/3, 0)"]),
+    ([(T, Z, Z), (Z, T, Z), (Z, Z, T), (H, Z, Z)], ["not in that star: (1/2, 0, 0)"]),
     ([(1 / 3, 0, 0), (0, 1 / 3, 0), (0, 0, 1 / 3)], ["float"]),
-    ((T, O, O), ["list of propagation vectors", "[(k1, k2, k3)]"]),
+    ((T, Z, Z), ["list of propagation vectors", "[(k1, k2, k3)]"]),
     ([], ["list of propagation vectors"]),
 ])
 def test_an_arm_list_that_is_not_one_whole_star_is_refused_by_name(arms, words):
@@ -91,9 +91,9 @@ def test_an_arm_list_that_is_not_one_whole_star_is_refused_by_name(arms, words):
 
 def test_an_arm_is_named_once_whichever_sign_it_is_given_with():
     sg = irreps._resolve("P 4/m m m")
-    assert fs._whole_star(sg, [(T, O, O), (-T, O, O), (O, -T, O)]) == ((T, O, O), (O, -T, O))
+    assert fs._whole_star(sg, [(T, Z, Z), (-T, Z, Z), (Z, -T, Z)]) == ((T, Z, Z), (Z, -T, Z))
     # P 3 has no inversion: -k is not in the star of k, and is still the same real arm
-    assert fs._whole_star(irreps._resolve("P 3"), [(T, T, O)]) == ((T, T, O),)
+    assert fs._whole_star(irreps._resolve("P 3"), [(T, T, Z)]) == ((T, T, Z),)
 
 
 # ------------------------------------------------------------------ the two routes
@@ -110,9 +110,9 @@ def test_the_two_routes_give_one_list_and_a_dropped_arm_makes_them_differ(group,
 
 
 @pytest.mark.parametrize("group, site, arms", [
-    ("P -3", GENERAL, [(T, T, H)]), ("P 6/m", GENERAL, [(T, T, O)]),
-    ("P n m a", GENERAL, [(H, O, H)]),
-    ("F d -3 m:2", (0.0, 0.0, 0.0), [(O, O, O)]),
+    ("P -3", GENERAL, [(T, T, H)]), ("P 6/m", GENERAL, [(T, T, Z)]),
+    ("P n m a", GENERAL, [(H, Z, H)]),
+    ("F d -3 m:2", (0.0, 0.0, 0.0), [(Z, Z, Z)]),
     (C2C[0], GENERAL, C2C[1]), (TETRA_THIRD[0], GENERAL, TETRA_THIRD[1]),
     (CUBIC_M[0], GENERAL, CUBIC_M[1]),
     pytest.param(CUBIC_THIRD[0], ORIGIN, CUBIC_THIRD[1], marks=pytest.mark.slow)])
@@ -342,20 +342,23 @@ SECTIONS = {
                   (2, "4.9", 2, 9), (2, "4.7", 2, 9), (2, "1.1", 1, 9), (3, "198.9", 12, 27),
                   (3, "19.25", 4, 27), (3, "146.10", 3, 27), (3, "4.7", 2, 27), (3, "1.1", 1, 27)],
 }
-PARENTS = {"CeAlGe": ("I 41 m d", (0.0, 0.0, 0.0), lambda k: [(k, O, O), (O, k, O)]),
-           "MnGe": ("P 21 3", (0.138, 0.138, 0.138), lambda k: [(O, k, O), (k, O, O), (O, O, k)])}
+PARENTS = {"CeAlGe": ("I 41 m d", (0.0, 0.0, 0.0), lambda k: [(k, Z, Z), (Z, k, Z)]),
+           "MnGe": ("P 21 3", (0.138, 0.138, 0.138), lambda k: [(Z, k, Z), (k, Z, Z), (Z, Z, k)])}
 
 
 @pytest.mark.parametrize("compound, k", list(SECTIONS), ids=lambda v: str(v).replace("/", "_"))
 def test_every_group_of_the_published_multi_k_models_is_in_the_list(compound, k):
-    """Up to conjugacy: one class holds both hands where the parent has a mirror (76.11, 78.23)."""
+    """Up to conjugacy: one class holds both hands where the parent has a mirror (76.11, 78.23).
+
+    ``class_names`` says so on the candidate; naming every conjugate one by one is its oracle.
+    """
     group, site, arms = PARENTS[compound]
     star = fs.full_star_candidates(group, site, arms(k))
     q = _quotient(group, arms(k))
     operators = fs._Operators(q, star.basis)
     volume = abs(np.linalg.det(np.array(star.basis, dtype=float)))
 
-    def listed(irrep, conjugates):
+    def listed(irrep, named):
         out = set()
         for c in star:
             if c.irrep != irrep:
@@ -363,13 +366,16 @@ def test_every_group_of_the_published_multi_k_models_is_in_the_list(compound, k)
             mask = np.zeros((2, q.n), dtype=bool)
             for e, theta in c.direction.stabilizer:
                 mask[(1 - theta) // 2, e] = True
-            for packed in fs._conjugates(q, mask) if conjugates else fs._conjugates(q, mask)[:1]:
+            names = set()
+            for packed in fs._conjugates(q, mask):
                 rows = np.frombuffer(packed, dtype=np.uint8).reshape(2, -1)
                 rows = np.unpackbits(rows, axis=1, count=q.n)
                 member = MagneticGroup.from_operations(
                     [operators(int(e), 1 - 2 * p) for p in (0, 1) for e in np.flatnonzero(rows[p])])
-                name = fs._identified(member, star.lattice).bns_number
-                out.add((len(c.arms), name, round(len(c.direction.stabilizer) / volume, 6)))
+                names.add(fs._identified(member, star.lattice).bns_number)
+            assert names == set(c.class_names) and c.class_names[0] == c.bns_number
+            out |= {(len(c.arms), name, round(len(c.direction.stabilizer) / volume, 6))
+                    for name in (names if named == "class" else [c.bns_number])}
         return out
 
     # operations per parent cell do not depend on the cell the group is counted in
@@ -379,15 +385,11 @@ def test_every_group_of_the_published_multi_k_models_is_in_the_list(compound, k)
     # the published irrep: -1 on the operation that keeps the arm, its translation phase apart
     ((w, character),) = [(w, c) for w, c in zip(small.little.translations, small.characters) if any(w)]
     assert np.isclose(character, -np.exp(-2j * np.pi * float(sum(a * b for a, b in zip(arms(k)[0], w)))))
-    by_name = listed(own, conjugates=False)
-    assert wanted <= listed(own, conjugates=compound == "CeAlGe")
-    if compound == "CeAlGe":
-        assert {row[1] for row in wanted - by_name} == {"78.23" if k == Q4 else "78.24"}
-        assert not wanted <= listed(other, conjugates=True)
-    if (compound, k) == ("MnGe", T):
-        assert not wanted <= listed(other, conjugates=False)
-    if (compound, k) == ("MnGe", Q4):          # there the two irreps have the same group types
-        assert wanted <= listed(other, conjugates=False)
+    assert wanted <= listed(own, "class")
+    missed = {row[1] for row in wanted - listed(own, "group")}
+    assert missed == ({"78.23" if k == Q4 else "78.24"} if compound == "CeAlGe" else set())
+    # the other irrep must miss some, but for MnGe at 1/4, where the two have the same group types
+    assert (wanted <= listed(other, "class")) == ((compound, k) == ("MnGe", Q4))
 
 
 # ------------------------------------------------------------------------ the size
