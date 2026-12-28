@@ -19668,7 +19668,7 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
                     f"the anti-bump list holds {rows} row(s) inside the body's "
                     "own molecule and the end-of-run search skips its other "
                     "pairs")
-            unchecked, named, fix = "contacts inside the molecule", body.atoms, ""
+            unchecked, listed, fix = "contacts inside the molecule", body.atoms, ""
             if body.bonds is not None:
                 # bonds declared: only what they and the list leave open
                 left = unchecked_body_pairs(phase, body, start)
@@ -19711,10 +19711,10 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
                 if not left.images:
                     open_ = {x for p in (*left.unjoined, *left.unstated, *left.early)
                              for x in p[:2]}
-                    named = [a for a in body.atoms if a in open_]
+                    listed = [a for a in body.atoms if a in open_]
             out.append(Diagnostic(
                 level="warning", code="RESTRAINT_BODY_CONTACTS_UNCHECKED",
-                where=[f"{phase.name} {label}" for label in named],
+                where=[f"{phase.name} {label}" for label in listed],
                 value=float(len(turns) + len(moved_z)),
                 message=(f"phase {phase.name!r}, rigid body {name!r}: "
                          f"{' and '.join(said)}, and {held}, so {unchecked} "

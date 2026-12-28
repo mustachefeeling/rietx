@@ -1190,6 +1190,14 @@ class RigidBody(Base):
 
     Build one with ``rietx.crystallography.bodies`` (``body_from_atoms`` for
     atoms already placed, ``add_body`` to place a template as new atoms).
+
+    Attributes
+    ----------
+    bonds
+        The body's bonds, as pairs of its atoms' labels. ``None`` means none
+        were declared, and an empty list that the body has none. They are
+        never inferred from distances. The anti-bump checks count the bonds
+        between two atoms along them.
     """
 
     name: str
