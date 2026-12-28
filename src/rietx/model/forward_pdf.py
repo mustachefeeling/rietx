@@ -35,7 +35,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass
-from typing import get_args
+from typing import NamedTuple, get_args
 
 import numpy as np
 
@@ -131,24 +131,36 @@ class _Sites:
                          in zip(self.fix_rot, self.fix_tran, x, strict=True)])
 
 
-def _compile_symmetry(phase) -> _Sites:
+class SiteSplit(NamedTuple):
+    """The operations that put one atom in the cell, and those that leave it where
+    it is, each a rotation and a translation per operation."""
+
+    rot: np.ndarray
+    tran: np.ndarray
+    fix_rot: np.ndarray
+    fix_tran: np.ndarray
+
+
+def site_splits(phase) -> list[SiteSplit]:
+    """Each atom's :class:`SiteSplit`, decided from its coordinates."""
     sg = resolve_group(phase.space_group, phase.symmetry_operations)
     _, all_rot, all_tran = _group_arrays(group_key(sg))
-    rot, tran, of, fix_rot, fix_tran, mult = [], [], [], [], [], []
-    for j, atom in enumerate(phase.atoms):
+    out = []
+    for atom in phase.atoms:
         x = np.array([atom.x.value, atom.y.value, atom.z.value])
         orbit = site_orbit(sg, x)
         # the same position, on the branch of the lattice the coordinate is on
         here = orbit.position + np.rint(x - orbit.position)
         r, t = all_rot[orbit.stabilizer_ops], all_tran[orbit.stabilizer_ops]
-        fix_rot.append(r)
-        fix_tran.append(t - np.rint(r @ here + t - here))
-        rot.append(orbit.rot)
-        tran.append(orbit.tran)
-        of += [j] * orbit.multiplicity
-        mult.append(orbit.multiplicity)
-    return _Sites(np.concatenate(rot), np.concatenate(tran), np.array(of), fix_rot,
-                  fix_tran, np.array(mult))
+        out.append(SiteSplit(orbit.rot, orbit.tran, r, t - np.rint(r @ here + t - here)))
+    return out
+
+
+def _compile_symmetry(splits: list[SiteSplit]) -> _Sites:
+    rot, tran, fix_rot, fix_tran = (list(part) for part in zip(*splits, strict=True))
+    count = np.array([len(r) for r in rot])
+    return _Sites(np.concatenate(rot), np.concatenate(tran), np.repeat(np.arange(len(rot)), count),
+                  fix_rot, fix_tran, count)
 
 
 def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: np.ndarray):
@@ -842,7 +854,8 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
                       values: dict, weighting: PDFWeighting = "exact",
                       peak_shape: PDFPeakShape | None = None,
                       extension: float | None = None,
-                      q: np.ndarray | None = None) -> CompiledPDFModel:
+                      q: np.ndarray | None = None,
+                      splits: list[SiteSplit] | None = None) -> CompiledPDFModel:
     """Freeze the pairs of ``structure`` that reach ``data``'s grid.
 
     ``values`` is what a :class:`~rietx.params.pdf.PDFParameterTable` decodes
@@ -869,6 +882,10 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     ``rcut`` divides the pairs by their distance at ``values``, and a pair
     keeps its side until the next compile.
 
+    ``splits`` is each atom's :func:`site_splits` decided earlier.  A fit passes
+    those it started with, so an atom that has come onto a special position is
+    still counted as often as before.  ``None`` decides them from ``structure``.
+
     Raises ``ValueError`` prefixed ``PDF_WIDTH_NONPOSITIVE`` when some pair has
     σ² ≤ 0 at ``values``.
     """
@@ -889,7 +906,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     if peak_shape is None:
         peak_shape = "debye" if neutron or weighting == "exact" else "pdffit"
     phase = structure.phases[0]
-    symmetry = _compile_symmetry(phase)
+    symmetry = _compile_symmetry(site_splits(phase) if splits is None else splits)
     compiled = compile_phase_sites(phase, neutron=neutron)
     names = sorted(set(compiled.species))
     empty = np.zeros(0, dtype=np.int64)
