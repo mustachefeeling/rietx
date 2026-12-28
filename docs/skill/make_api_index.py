@@ -280,66 +280,6 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
             ),
         ),
     ),
-    "pdf": (
-        "The total-scattering index",
-        "Load it when the file is a reduced total-scattering function: a "
-        "`.gr`, `.sq` or `.fq`, on an axis of r or Q.",
-        (
-            (
-                "The data",
-                "`rx.read_pdf` reads a G(r) as `rx.PDFData` and an S(Q) or F(Q) "
-                "as `rx.SQData`; `rx.read_pattern` refuses both. A bare "
-                "two-column file needs `function=`, since \"G(r)\" names more "
-                "than one convention. Declare a G(r)'s `qmax=` yourself: the "
-                "header's is kept on `record.header_qmax` and never used.",
-                ("rx.read_pdf", "rx.PDFData", "rx.SQData", "rx.ReductionRecord"),
-            ),
-            (
-                "S(Q) from counts",
-                "`rx.reduce_total_scattering(sample, rx.ReductionModel(...), "
-                "blanks={...})` takes X-ray or neutron counts to an S(Q) of "
-                "arbitrary scale. `print(sq.record.reduction)` shows every number "
-                "and its origin; `changes={\"polynomial.r_poly\": 1.8}` reduces "
-                "again with one changed. Time-of-flight counts come from `rx.read_tof_counts` and need "
-                "`tof=rx.TOFReduction(...)`, a vanadium run and a calibration for each bank; "
-                "`rx.SampleCorrection` in it corrects for the powder and its can.",
-                ("rx.reduce_total_scattering", "rx.ReductionModel", "rx.ReductionNumber",
-                 "rx.BlankCorrection", "rx.PolarizationCorrection", "rx.PolynomialCorrection",
-                 "rx.ReductionOutcome", "rx.ReductionSource", "rx.QCounts",
-                 "rx.read_tof_counts", "rx.TOFCounts", "rx.TOFReduction", "rx.VanadiumCorrection",
-                 "rx.BackgroundCorrection", "rx.PulseCorrection", "rx.BankReduction",
-                 "rx.TOFOutcome", "rx.BankOutcome", "rx.SampleCorrection", "rx.SampleCan",
-                 "rx.SampleOutcome"),
-            ),
-            (
-                "G(r) from S(Q)",
-                "`rx.transform_sq` sums over the S(Q)'s own points up to the "
-                "`qmax=` you choose; `rx.compare_transform` measures how far a "
-                "file's own G(r) is from that sum.",
-                ("rx.transform_sq", "rx.compare_transform", "rx.TransformComparison"),
-            ),
-            (
-                "What a structure needs for G(r)",
-                "`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an "
-                "`rx.PDFInstrument`. Two different numbers are called Q broadening, "
-                "and `broadening=` takes the class of the one you have.",
-                ("rx.PDFTerms", "rx.PDFInstrument", "rx.GaussianEnvelope",
-                 "rx.AdditiveBroadening", "rx.MultiplicativeBroadening"),
-            ),
-            (
-                "Refining against G(r)",
-                "`rx.refine_pdf` refines one phase and one instrument in one call, "
-                "and `rx.PDFRefinement(...).fit` is the same with the refined models "
-                "kept on it. Free rows with `vary=True`, or a group at a time with "
-                "`stages=[[\"instrument.*\"], [\"phases.0.cell.*\"], ...]`. "
-                "`extension=` is needed where the data state a cutoff; 20 is the "
-                "manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` "
-                "made the G(r) from it: its esds then reach the parameters.",
-                ("rx.refine_pdf", "rx.PDFRefinement", "rx.PDFResult", "rx.PDFStatistics",
-                 "rx.PDFSupport"),
-            ),
-        ),
-    ),
     "figure": (
         "The figure index",
         "Load it when you want a picture of a structure: a refined model to "
@@ -492,6 +432,66 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "548 ms. The last preview lies within 4.4e-6 of `predict()` in "
                 "Rietveld mode, 5e-20 in Pawley, 2.6e-4 in Le Bail.)",
                 ("rietx.history.EventStream",),
+            ),
+        ),
+    ),
+    "pdf": (
+        "The total-scattering index",
+        "Load it when the file is a reduced total-scattering function: a "
+        "`.gr`, `.sq` or `.fq`, on an axis of r or Q.",
+        (
+            (
+                "The data",
+                "`rx.read_pdf` reads a G(r) as `rx.PDFData` and an S(Q) or F(Q) "
+                "as `rx.SQData`; `rx.read_pattern` refuses both. A bare "
+                "two-column file needs `function=`, since \"G(r)\" names more "
+                "than one convention. Declare a G(r)'s `qmax=` yourself: the "
+                "header's is kept on `record.header_qmax` and never used.",
+                ("rx.read_pdf", "rx.PDFData", "rx.SQData", "rx.ReductionRecord"),
+            ),
+            (
+                "S(Q) from counts",
+                "`rx.reduce_total_scattering(sample, rx.ReductionModel(...), "
+                "blanks={...})` takes X-ray or neutron counts to an S(Q) of "
+                "arbitrary scale. `print(sq.record.reduction)` shows every number "
+                "and its origin; `changes={\"polynomial.r_poly\": 1.8}` reduces "
+                "again with one changed. Time-of-flight counts come from `rx.read_tof_counts` and need "
+                "`tof=rx.TOFReduction(...)`, a vanadium run and a calibration for each bank; "
+                "`rx.SampleCorrection` in it corrects for the powder and its can.",
+                ("rx.reduce_total_scattering", "rx.ReductionModel", "rx.ReductionNumber",
+                 "rx.BlankCorrection", "rx.PolarizationCorrection", "rx.PolynomialCorrection",
+                 "rx.ReductionOutcome", "rx.ReductionSource", "rx.QCounts",
+                 "rx.read_tof_counts", "rx.TOFCounts", "rx.TOFReduction", "rx.VanadiumCorrection",
+                 "rx.BackgroundCorrection", "rx.PulseCorrection", "rx.BankReduction",
+                 "rx.TOFOutcome", "rx.BankOutcome", "rx.SampleCorrection", "rx.SampleCan",
+                 "rx.SampleOutcome"),
+            ),
+            (
+                "G(r) from S(Q)",
+                "`rx.transform_sq` sums over the S(Q)'s own points up to the "
+                "`qmax=` you choose; `rx.compare_transform` measures how far a "
+                "file's own G(r) is from that sum.",
+                ("rx.transform_sq", "rx.compare_transform", "rx.TransformComparison"),
+            ),
+            (
+                "What a structure needs for G(r)",
+                "`Phase.pdf` takes an `rx.PDFTerms`, and the measurement is an "
+                "`rx.PDFInstrument`. Two different numbers are called Q broadening, "
+                "and `broadening=` takes the class of the one you have.",
+                ("rx.PDFTerms", "rx.PDFInstrument", "rx.GaussianEnvelope",
+                 "rx.AdditiveBroadening", "rx.MultiplicativeBroadening"),
+            ),
+            (
+                "Refining against G(r)",
+                "`rx.refine_pdf` refines one phase and one instrument in one call, "
+                "and `rx.PDFRefinement(...).fit` is the same with the refined models "
+                "kept on it. Free rows with `vary=True`, or a group at a time with "
+                "`stages=[[\"instrument.*\"], [\"phases.0.cell.*\"], ...]`. "
+                "`extension=` is needed where the data state a cutoff; 20 is the "
+                "manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` "
+                "made the G(r) from it: its esds then reach the parameters.",
+                ("rx.refine_pdf", "rx.PDFRefinement", "rx.PDFResult", "rx.PDFStatistics",
+                 "rx.PDFSupport"),
             ),
         ),
     ),

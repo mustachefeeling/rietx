@@ -350,6 +350,28 @@ def read_pdf(path: str | Path, *, function: CorrelationFunction | None = None,
              diagnostics: list[Diagnostic] | None = None) -> PDFData | SQData:
     """Read a reduced total-scattering file: G(r) as :class:`PDFData`, S(Q) or F(Q) as :class:`SQData`.
 
+    Parameters
+    ----------
+    path
+        The file to read.
+    function
+        What a file that does not say holds: ``G_pdf``, ``S_fz`` or ``F_reduced``.
+        ``None`` goes by the file, and a bare two-column one is refused.
+    radiation
+        ``xray`` or ``neutron``, where the file does not say. One that contradicts the
+        file is refused.
+    composition
+        The amount of each element, as ``{'Si': 1, 'O': 2}``, where the file does not
+        say. One that contradicts the file is refused.
+    qmin, qmax
+        The Q limits in Å⁻¹ the G(r) was transformed between. The header's own are
+        recorded and not used, so state them. They are refused on an S(Q) or an F(Q).
+    diagnostics
+        A list the call adds its findings to. Without one they are on the result's
+        ``diagnostics`` alone.
+
+    Notes
+    -----
     PDFgetX2, PDFgetX3 and PDFgetN files say what they hold.  A bare
     two-column file does not, and needs ``function="G_pdf"``, ``"S_fz"`` or
     ``"F_reduced"`` (:data:`rietx.schemas.pdf.CorrelationFunction`).

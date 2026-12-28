@@ -53,6 +53,27 @@ class _Closes(Base):
 class ReductionNumber(_Closes, Parameter):
     """One number of a reduction, and where it came from.
 
+    Attributes
+    ----------
+    value
+        The number itself, in ``unit``. Setting a new one clears ``stderr`` and makes
+        ``origin`` ``stated``.
+    vary
+        Has to stay ``None`` or ``False``. No fit refines a reduction yet, so ``True``
+        is refused.
+    min, max
+        The lowest and highest value it may take, limits included.
+    unit
+        The unit's name. No value is converted by it.
+    stderr
+        The esd of the number, where whoever gave it had one.
+    origin
+        Where the number came from: ``measured`` in an experiment of its own, ``stated``
+        by the caller, ``tuned`` to the result, ``refined`` by a fit, ``default`` from
+        rietx, or ``computed`` from the counts or other numbers.
+
+    Notes
+    -----
     ``value``, ``stderr``, ``unit``, ``min`` and ``max`` are ``Parameter``'s own.
     A bare number handed to a field is one with ``origin="stated"``.  ``vary=True``
     is refused, because no fit refines a reduction yet.  A new ``value`` is
@@ -145,6 +166,25 @@ class _Correction(_Part):
 class BlankCorrection(_Correction):
     """``scale`` times a second measurement, subtracted from the counts.
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    scale
+        What the blank's counts are multiplied by before they are subtracted. It has no
+        default, because no curve shows what it is.
+
+    Notes
+    -----
     ``scale`` has no default: it is the ratio of the two exposures times what
     the sample lets through, and no curve shows which it is.  Time-of-flight runs
     are divided by their exposures before, so there it is what the sample lets
@@ -170,6 +210,26 @@ class PolarizationCorrection(_Correction):
     """The counts divided by ``fraction`` + (1 − ``fraction``)·cos²2θ, the form of
     ``Source.polarization`` (Larson & Von Dreele, 2004, GSAS manual).
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    fraction
+        The share of the beam polarised at right angles to the scattering plane. 0.5 is
+        an unpolarised beam, and also counts averaged over whole rings of an area
+        detector. It is needed where ``on`` is ``True``.
+
+    Notes
+    -----
     ``fraction`` is the share of the beam polarised at right angles to the
     scattering plane, K in ``Source.polarization``: 0.5 for an unpolarised beam.
     A pattern averaged over whole rings of an area detector sees every plane
@@ -188,6 +248,26 @@ class PolynomialCorrection(_Correction):
     """A polynomial in Q taken off F(Q) = Q[S(Q) − 1] (Juhás et al., J. Appl. Cryst.
     46, 560-566, 2013).
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    r_poly
+        A distance in Å that sets how many terms the polynomial has, r_poly·(qmax −
+        qmin)/π. The polynomial takes off what a shorter distance would show in F(Q). It
+        is needed where ``on`` is ``True``.
+
+    Notes
+    -----
     ``r_poly`` (Å) sets how many terms it has: r_poly·(qmax − qmin)/π, which is
     how many independent sine waves of a distance under r_poly fit in the range.
     It takes off what varies slowly in Q, whatever that is: the background left
@@ -202,6 +282,25 @@ class PolynomialCorrection(_Correction):
 class BackgroundCorrection(BlankCorrection):
     """``scale`` times the run with nothing in the beam, taken off every other run.
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    scale
+        What the empty run's counts are multiplied by before they are subtracted. Runs
+        are compared per unit of exposure, so it starts at 1.
+
+    Notes
+    -----
     It comes off the sample, each blank and the vanadium alike, so a blank's own
     ``scale`` stands for that blank alone.  Runs are compared per unit of
     exposure, which makes 1 the scale to start from.
@@ -218,6 +317,23 @@ class PulseCorrection(_Correction):
     d-spacing gives: the mean of the pulse of Von Dreele, Jorgensen & Windsor (J. Appl.
     Cryst. 15, 581-589, 1982), exponentials that rise with α and decay with β.
 
+    Attributes
+    ----------
+    on
+        Whether to take the pulse's mean delay off each flight time. It has no default.
+        It is right only where the bank's calibration was refined with this pulse shape.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+
+    Notes
+    -----
     α and β are the bank's ``source.profile_tof``.  Right only where they and the
     bank's DIFC came out of one refinement, with this pulse shape.  No file says
     that, so ``on`` is the caller's to state.
@@ -228,7 +344,22 @@ class PulseCorrection(_Correction):
 
 class VanadiumAbsorption(_Correction):
     """What the vanadium rod keeps from the detector: the mean of exp(−μL) over the rod, L
-    the path in and out (Paalman & Pings, J. Appl. Phys. 33, 2635-2639, 1962)."""
+    the path in and out (Paalman & Pings, J. Appl. Phys. 33, 2635-2639, 1962).
+
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    """
 
 
 class VanadiumMultiple(_Correction):
@@ -236,6 +367,24 @@ class VanadiumMultiple(_Correction):
     Averbach (Phys. Rev. 137, A1113-A1116, 1965): each scattering isotropic and
     elastic, so the orders form a geometric series.
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    strength
+        A factor on the calculated intensity. 1 is as calculated.
+
+    Notes
+    -----
     ``strength`` multiplies the calculated intensity; 1 is as calculated.
     """
 
@@ -248,6 +397,32 @@ class VanadiumMultiple(_Correction):
 class VanadiumCorrection(_Part):
     """The vanadium rod whose nearly flat scattering measures the beam and the detectors.
 
+    Attributes
+    ----------
+    radius_mm
+        The rod's radius in mm. It has no default.
+    height_mm
+        How much of the rod is in the beam, in mm.
+    composition
+        The rod's elements and their amounts, vanadium unless given.
+    density
+        The metal's density in g/cm³, vanadium's unless given. A rod of another
+        composition needs its own.
+    packing
+        The share of the rod's volume that is metal, up to 1.
+    absorption
+        The correction for what the rod absorbs.
+    multiple_scattering
+        The correction for neutrons the rod scattered more than once.
+    knots
+        How many intervals the smooth curve through the vanadium has. More follow the
+        counts more closely, noise and Bragg peaks included.
+    clip
+        How many robust standard deviations from that curve a bin may lie before it is
+        set aside.
+
+    Notes
+    -----
     ``radius_mm`` has no default.  μ is worked out from ``composition``,
     ``density`` (g/cm³) and ``packing``, the share of the rod's volume that is
     metal.  The rod stands across the beam and is bathed in it over ``height_mm``.
@@ -282,6 +457,21 @@ class VanadiumCorrection(_Part):
 class SampleCan(_Part):
     """The can the powder is in: a tube upright in the beam.
 
+    Attributes
+    ----------
+    blank
+        The name, in the model's ``blanks``, of the run of this can empty. ``None`` says
+        there is no such run.
+    inner_radius_mm, outer_radius_mm
+        The can's two radii in mm. They have no default.
+    composition
+        The can's elements and their amounts. It has no default.
+    density
+        The metal's density in g/cm³, vanadium's unless given. A can of another metal
+        needs its own.
+
+    Notes
+    -----
     ``blank`` is the name in ``ReductionModel.blanks`` of the run of this can
     empty, or ``None`` where there is none; it has to be said.  The radii and
     ``composition`` have no default.  ``density`` (g/cm³) is vanadium's unless
@@ -304,18 +494,66 @@ class SampleCan(_Part):
 class SampleAbsorption(_Correction):
     """What the powder and its can keep of the powder's own scattering: the mean of
     exp(−ΣμL) over the powder, A_s,sc of Paalman & Pings (J. Appl. Phys. 33, 2635-2639,
-    1962).  The counts left after every subtraction are divided by it."""
+    1962).  The counts left after every subtraction are divided by it.
+
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    """
 
 
 class CanShading(_Correction):
     """The can's scattering as it arrives with the powder in it: the empty can's times
-    A_c,sc/A_c,c (Paalman & Pings, J. Appl. Phys. 33, 2635-2639, 1962)."""
+    A_c,sc/A_c,c (Paalman & Pings, J. Appl. Phys. 33, 2635-2639, 1962).
+
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    """
 
 
 class SampleMultiple(VanadiumMultiple):
     """Neutrons the powder and its can scattered more than once, by the series of
     :class:`VanadiumMultiple` with the powder and the can as its two regions.
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    strength
+        A factor on the calculated intensity. 1 is as calculated.
+
+    Notes
+    -----
     ``strength`` multiplies the calculated intensity; 1 is as calculated.
     """
 
@@ -323,6 +561,35 @@ class SampleMultiple(VanadiumMultiple):
 class SampleCorrection(_Part):
     """What the powder and its can do to the counts beside scattering once.
 
+    Attributes
+    ----------
+    amount
+        ``weighed`` where the powder's mass is known, which gives S(Q) an absolute
+        scale. ``unknown`` where it is not, and the scale is then arbitrary.
+    can
+        The can the powder is in.
+    density
+        The crystal's density in g/cm³, never the powder's.
+    mass_g
+        The powder's mass in g, for ``weighed`` alone.
+    fill_height_mm
+        The height of the whole column of powder in mm, from the bottom edge of the beam
+        up. Without one, with ``unknown``, the powder fills the beam.
+    packing
+        The share of the can's inside that is solid, for ``unknown`` alone. ``None``
+        tunes it until S(Q) tends to 1 at high Q.
+    beam_width_mm
+        The beam's width in mm, checked against the can and the rod. ``None`` takes the
+        beam as wider than both, and the outcome says so.
+    absorption
+        The correction for what the powder and its can absorb.
+    can_shading
+        The correction for how the powder shades the can's own scattering.
+    multiple_scattering
+        The correction for neutrons scattered more than once.
+
+    Notes
+    -----
     ``amount`` says what is known of the powder.  ``"weighed"``: ``mass_g`` in the
     can, filling it to ``fill_height_mm``.  S(Q) then has a scale of its own, which
     ``ReductionRecord.scale_is`` calls ``"absolute"`` where every correction is on
@@ -368,6 +635,17 @@ class SampleCorrection(_Part):
 class BankReduction(_Part):
     """How one detector bank enters the merged S(Q).
 
+    Attributes
+    ----------
+    on
+        Whether the bank is used. A bank with no calibration has to be ``False``.
+    qmin, qmax
+        The Q range in Å⁻¹ used from the bank. ``None`` is the end of what it counted.
+    weight
+        A factor on the weight the vanadium counts give the bank in the merge.
+
+    Notes
+    -----
     ``qmin`` and ``qmax`` (Å⁻¹) default to the ends of what the bank counted, and
     one set beyond an end is that end.
     ``weight`` multiplies the weight the vanadium counts give it.  ``on=False``
@@ -388,6 +666,27 @@ class BankReduction(_Part):
 class TOFReduction(_Part):
     """What a reduction of time-of-flight neutron counts needs beyond a :class:`ReductionModel`.
 
+    Attributes
+    ----------
+    vanadium
+        The vanadium rod that measures the beam and the detectors. It has to be given.
+    background
+        How the run with nothing in the beam is taken off. It has to be given, and may
+        be ``on=False``.
+    pulse
+        The correction for the pulse's delay. It has to be given, and may be
+        ``on=False``.
+    sample
+        The corrections for what the powder and its can absorb and scatter twice.
+        ``None`` leaves both in S(Q).
+    banks
+        The banks that differ from the defaults, by number.
+    q_step
+        The even step of the merged S(Q), in Å⁻¹. ``None`` is half the narrowest bin any
+        bank has at the largest Q.
+
+    Notes
+    -----
     ``vanadium``, ``background`` and ``pulse`` have to be given; the last two may
     be ``on=False``.  ``sample`` corrects for what the powder and its can absorb and
     scatter twice; left out, both stay in S(Q).  ``banks`` names only the banks that differ from
@@ -406,7 +705,22 @@ class TOFReduction(_Part):
 
 
 class ReductionSource(_Closes):
-    """One set of counts that went in: its file, and a fingerprint of its positions and counts."""
+    """One set of counts that went in: its file, and a fingerprint of its positions and counts.
+
+    Attributes
+    ----------
+    file
+        The name of the file the counts came from. ``None`` for counts built in Python.
+    fingerprint
+        A hash of the positions and the counts, which tells whether two reductions had
+        the same data.
+    n_points
+        How many counts there were.
+    has_esds
+        Whether they came with esds.
+    file_wavelength
+        The wavelength the file states, as text. It is recorded and never used.
+    """
 
     file: str | None = None
     fingerprint: str
@@ -419,7 +733,47 @@ class ReductionSource(_Closes):
 
 class BankOutcome(_Closes):
     """What the reduction found in one bank.  Each number is for the caller to judge: none is
-    held to a limit."""
+    held to a limit.
+
+    Attributes
+    ----------
+    qmin, qmax
+        The Q range in Å⁻¹ used from the bank.
+    n_bins
+        How many of its bins were used.
+    mu_r
+        The vanadium's absorption, μ times the radius, at the shortest and the longest
+        wavelength used.
+    multiple_ratio
+        The rod's multiple scattering over its single scattering, at the same two
+        wavelengths.
+    n_clipped
+        How many bins of the vanadium were set aside as Bragg peaks or outliers.
+    vanadium_chi2
+        Reduced χ² of the smooth curve through the vanadium, over the bins kept.
+    difc_ratio
+        The calibration's DIFC over the one the bank's flight paths and angle give. Near
+        1 where the calibration belongs to this bank. ``None`` where the calibration
+        states no paths.
+    pulse_known
+        Whether the calibration has a rise and a decay that the pulse correction could
+        use.
+    pulse_shift
+        The largest shift taken off a flight time, in µs. ``None`` where the correction
+        is off.
+    sample_mu_r
+        The powder's absorption, μ times the radius, at the shortest and the longest
+        wavelength used. ``None`` where the sample correction is not used, here and in
+        the next three.
+    sample_transmission
+        The share of the powder's scattering that gets out, at the same two wavelengths.
+    can_shading
+        The share of the empty can's scattering that still gets out with the powder in
+        it, at the same two.
+    sample_multiple_ratio
+        The multiple scattering of powder and can over the powder's single scattering,
+        at the same two.
+    """
 
     qmin: float
     qmax: float
@@ -452,6 +806,20 @@ class BankOutcome(_Closes):
 class BankOverlap(_Closes):
     """Two banks over ten or more bins they share: the ratio of their levels, 1 where they agree.
 
+    Attributes
+    ----------
+    first, second
+        The numbers of the two banks.
+    qmin, qmax
+        The Q range in Å⁻¹ they share.
+    ratio
+        The first bank's level over the second's. 1 where they agree.
+    chi2
+        Reduced χ² of what differs between them after that ratio. Bragg peaks raise it,
+        because the two resolutions differ.
+
+    Notes
+    -----
     ``chi2`` is that of their difference, bin by bin, after the ratio.  Two banks
     differ in resolution, so Bragg peaks raise it even when nothing is wrong.
     """
@@ -467,6 +835,24 @@ class BankOverlap(_Closes):
 class SampleOutcome(_Closes):
     """What the reduction worked out about the powder, or took for granted.
 
+    Attributes
+    ----------
+    packing
+        The share of the can's inside that is solid. Its ``origin`` says whether it was
+        stated, computed from the mass or tuned. ``None`` where the amount is unknown
+        and every sample correction is off.
+    normalisation
+        An integral over S(Q) divided by what the powder's density calls for. It is 1
+        where the amount, the radii, the vanadium and every correction are right.
+        ``None`` where the packing was tuned, which makes it 1, and where there is no
+        packing.
+    not_absolute
+        What keeps the scale of S(Q) from being absolute. Empty where it is.
+    assumed
+        What was taken for granted because the model did not say.
+
+    Notes
+    -----
     ``normalisation`` is the integral of Q²·I(Q) over the one the powder's cross-section and
     density call for (Krogh-Moe, Acta Cryst. 9, 951-953, 1956; Norman, Acta Cryst. 10, 370-373,
     1957), with I on the scale the amount of powder gives.  It is 1 where the amount, the
@@ -487,6 +873,28 @@ class SampleOutcome(_Closes):
 class TOFOutcome(_Closes):
     """What the reduction of time-of-flight counts worked out.
 
+    Attributes
+    ----------
+    q_step
+        The even step of the merged S(Q), in Å⁻¹.
+    banks
+        What was found in each bank, by number.
+    overlaps
+        Every two banks that share ten bins or more, compared.
+    exposures
+        What each run was divided by, by run and bank.
+    vanadium
+        The vanadium counts that went in.
+    background
+        The counts with nothing in the beam that went in. ``None`` where the background
+        is off.
+    not_corrected
+        What the reduction leaves in S(Q), in words.
+    sample
+        What came out for the powder. ``None`` where the sample correction is not used.
+
+    Notes
+    -----
     ``not_corrected`` names what it leaves in S(Q).  The polynomial takes off the
     slow part of what adds to S(Q); what multiplies it, such as the sample's own
     absorption, goes into the displacement parameters of a fit.
@@ -505,7 +913,31 @@ class TOFOutcome(_Closes):
 
 
 class ReductionOutcome(_Closes):
-    """What the reduction worked out, all of it anew on every call."""
+    """What the reduction worked out, all of it anew on every call.
+
+    Attributes
+    ----------
+    level
+        The factor on the counts that puts S(Q) on its scale.
+    terms
+        How many terms the polynomial has. Between two whole numbers, the highest term
+        counts in part. 0 with no polynomial.
+    coefficients
+        The polynomial's coefficients in S(Q), on Legendre polynomials over the Q range.
+    n_points
+        How many points the S(Q) has.
+    n_excluded
+        How many points between the limits were left out, in an excluded region or with
+        an esd that is not positive.
+    bridged
+        The gaps in Å⁻¹ that were joined by a straight line.
+    sample
+        The sample's counts that went in.
+    blanks
+        The counts of each blank that went in, by name.
+    tof
+        What only time-of-flight counts have. ``None`` for the others.
+    """
 
     #: the factor on the counts: the one that brings S(Q) nearest to 1 by least squares, or
     #: the one the amount of powder gives, where that was weighed or a part of
@@ -536,6 +968,39 @@ _ABSOLUTE = ("density", "mass", "packing", "packing_fraction", "coordination_num
 class ReductionModel(_Part):
     """How counts become an S(Q): every number, every correction, and what is on.
 
+    Attributes
+    ----------
+    radiation
+        ``xray`` or ``neutron``.
+    composition
+        The amount of each element in the sample, relative to the others, as ``{'Ce': 1,
+        'O': 2}``. A reduction needs it.
+    wavelength
+        The wavelength in Å. It is needed for counts against 2θ and for a polarisation
+        correction, and stays out for time-of-flight counts.
+    zero_shift
+        Degrees taken off every 2θ.
+    qmin, qmax
+        The Q range of the S(Q) in Å⁻¹. Both are needed, and neither has a default.
+    blanks
+        The runs to subtract, by a name of your choice, each with its scale.
+    polarization
+        The polarisation correction. X-ray counts need one, on or off. ``None`` for
+        neutrons.
+    polynomial
+        The polynomial taken off F(Q), which needs an ``r_poly`` while it is on.
+    excluded_regions
+        Intervals left out, each as (low, high) in the units of the counts' own axis.
+    gaps
+        What to do about two or more missing points in a row. ``refuse`` stops, and
+        ``bridge`` joins the ends by a straight line.
+    tof
+        What time-of-flight counts need besides. ``None`` for the others.
+    outcome
+        What the reduction worked out. ``None`` until one was made.
+
+    Notes
+    -----
     Used by :func:`rietx.reduce_total_scattering`, whose result holds a copy of
     this with the sizes and ``outcome`` filled in.  That copy can go in again.
 

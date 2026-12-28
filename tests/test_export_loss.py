@@ -722,6 +722,7 @@ _EDITS = {
     "tables": lambda ph: {"tables": {"G": _table()}},
     "parent_cell": lambda ph: {"parent_cell": _stub(
         space_group="P m -3 m", transform="a,b,c", strain=[])},
+    "pdf": lambda ph: {"pdf": rx.PDFTerms(delta1=_p(0.3))},
 }
 
 _NOT_THE_PATTERN = "QPA reads it from the caller; it is no part of the pattern"
@@ -784,6 +785,7 @@ for _fates in _FATES.values():
         "floating_origin": "it fixes the origin of rietx's own fit, and the "
                            "coordinates written are the same",
         "tables": "only a peak equation reads one, and a writer names that",
+        "pdf": "only a fit to a G(r) reads it, and these files describe a powder pattern",
     })
 
 

@@ -29,7 +29,7 @@ from tests.test_pdf_model import CRYSTALS, _phase
 
 P = Parameter
 Q = np.arange(40, 1121) * 0.025
-FREE = ["phases.0.cell.a", "phases.0.cell.c", "phases.0.atoms.*.biso", "phases.0.atoms.1.dof.*",
+FREE = ["phases.0.cell.a", "phases.0.cell.c", "phases.0.atoms.*.biso", "phases.0.atoms.O1.dof.*",
         "instrument.scale", "instrument.envelope.qdamp"]
 
 
@@ -156,7 +156,7 @@ def test_the_esds_are_the_textbook_formula_written_out(basis, window):
     """With a restraint, uneven weights, a short range and a cutoff at each end."""
     truth, esd = _noise(1)
     noisy = truth + np.random.default_rng(3).normal(size=len(Q)) * esd
-    bond = BondRestraint(atom_i=0, atom_j=1, target=1.98, sigma=.004)
+    bond = BondRestraint(atom_i="Zn0", atom_j="O1", target=1.98, sigma=.004)
     fit = _fit(noisy, esd, window, r=np.arange(150, 451) * .01, restraints=[bond], qmin=2.0)
     fit.solve()
     ours, theta = _Esds(fit) if basis == "covariance" else _without_sq(fit), fit.table.x0()
@@ -216,12 +216,12 @@ def _without_sq(fit):
 def test_a_restraint_pulls_as_hard_whatever_the_grid():
     """It meets as many observations as were made, not as many as were drawn."""
     truth, esd = _noise(0)
-    bond = BondRestraint(atom_i=0, atom_j=1, target=1.90, sigma=.001)
+    bond = BondRestraint(atom_i="Zn0", atom_j="O1", target=1.90, sigma=.001)
     z = []
     for step in (.01, .04):
         fit = _fit(truth, esd, r=np.arange(1.5, 10, step), restraints=[bond])
         fit.solve()
-        z.append(fit.table.decode(fit.table.x0())["phases.0.atoms.1.z"])
+        z.append(fit.table.decode(fit.table.x0())["phases.0.atoms.O1.z"])
     assert abs(z[0] - .382) > .002
     assert z[1] == pytest.approx(z[0], abs=2e-4)
 
