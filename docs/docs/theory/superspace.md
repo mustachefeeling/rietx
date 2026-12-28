@@ -350,6 +350,16 @@ with $T$ the Debye-Waller factor. An operation that maps the atom onto itself
 is counted once. A wave that the symmetry of its own site does not allow is
 refused, and the message gives the nearest allowed amplitudes. An atom close to a
 special position, such as 0.333 for 1/3, is summed where it is, with a warning.
+A warning also names an atom whose crenel overlaps that of its own image at the
+same place, since the two together exceed full occupation there.
+
+Which images are distinct is decided from the coordinates, so it can change when
+an atom moves by a small step. The result carries the choice as `images`. Passed
+back with `nodes`, it makes $F$ a smooth function of the parameters, and the
+waves are then not checked against the site symmetry again. Where an operation
+that keeps the atom has $\mathbf{M} \neq 0$, the phase
+$\mathbf{M}\cdot\mathbf{r} + \delta$ turns with the position, and the
+amplitudes the site allows turn with it.
 
 A component $\lambda$ of $\mathbf{q}$ moves $\mathbf{Q}$ at fixed indices, with
 $\partial\mathbf{Q} = m\,\partial\mathbf{q}$. In the integral only the
