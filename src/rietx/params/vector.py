@@ -2996,6 +2996,11 @@ class ParameterTable:
         body's name is unique only in its phase, read off the same data."""
         return {p: bbase for p, bbase, _ in self._body_dof_owners()}
 
+    def body_turns(self) -> dict[str, tuple[str, tuple[str, ...]]]:
+        """Every rigid body's base path → its name and its rotation DOFs' paths."""
+        return {bbase: (name, block.rotation_paths(bbase))
+                for bbase, name, block in self._bodies}
+
     def body_has_zmatrix(self, bbase: str) -> bool:
         """Whether the body at ``bbase`` refines a Z-matrix's internals (WP-1814)."""
         return bool(self._zmatrix_paths.get(bbase))

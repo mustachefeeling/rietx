@@ -1699,3 +1699,26 @@ def test_the_body_verbs_a_joint_fit_lacks_are_refused_by_name(verb, args):
     with pytest.raises(NotImplementedError,
                        match=rf"JointRefinement has no {verb}: .* call its {verb}\("):
         getattr(joint, verb)(*args)
+
+
+@pytest.mark.parametrize("own, count", [([".2"], 1), ([".0", ".1"], 2)])
+def test_a_turn_shared_in_part_is_refused_when_declared(own, count):
+    """Two directions shared and one per pattern is no family of poses a commit
+    keeps: the dense layout converged 0.15° off after one stage and 0.20° after
+    three, and the blocked one raised out of the solve.  Refused before any
+    fit, naming the two ways out; each of them builds."""
+    from rietx import Declaration
+    from rietx.joint import JointRefinement
+
+    rot = "phases.0.rigid_bodies.0.rotation"
+
+    def joint(globs):
+        return JointRefinement(body_structure(Q_TRUE), [INS, INS],
+                               declare=Declaration(per_pattern=globs))
+    with pytest.raises(ValueError, match="RIGID_BODY_PARTIAL_TURN: rigid body 'c6br'") as err:
+        joint([rot + k for k in own])
+    said = str(err.value)
+    assert f"{count} of its 3 turn directions per-pattern" in said
+    assert f"per_pattern=['{rot}.*']" in said
+    joint([f"{rot}.*"])
+    joint([])

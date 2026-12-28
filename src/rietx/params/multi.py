@@ -994,6 +994,7 @@ class MultiParameterTable:
         if len({id(s) for s in starts}) > 1:
             self._check_starts_agree(starts)
         self._check_moment_frames_shared()
+        self._check_body_turns_whole()
         self._refuse_clashing_settings()
         self._rebuild_columns()
 
@@ -1743,6 +1744,30 @@ class MultiParameterTable:
                     f"different moment in each pattern. Make the moment "
                     f"per-pattern too (per_pattern=['{base}.moment.*']) or "
                     f"share the cell.")
+
+    def _check_body_turns_whole(self) -> None:
+        """Refuse a rigid body's turn that is shared in some directions and
+        per-pattern in others.
+
+        A commit composes the turn into the body's orientation, and two turns
+        compose into the third (``ParameterTable.refuse_partial_turns``), so
+        after it the patterns' orientations differ in the shared directions
+        too, and the next stage's shared column turns each about its own.  No
+        one re-chart fits the shared columns either.  Such a fit converged
+        0.15° off a truth the whole turn per pattern came within 0.05° of, and
+        0.20° off after three stages; the blocked layout stopped on it.
+        """
+        for bbase, (name, paths) in self.tables[0].body_turns().items():
+            own = [p for p in paths if not self.sharing.is_shared(p)]
+            if own and len(own) < len(paths):
+                raise ValueError(
+                    f"RIGID_BODY_PARTIAL_TURN: rigid body {name!r} has "
+                    f"{len(own)} of its {len(paths)} turn directions per-pattern "
+                    f"({', '.join(own)}) and the rest shared. A commit composes the "
+                    "turn into the body's orientation, and two turns compose into "
+                    "the third, so the shared directions would not stay shared. "
+                    f"Make the whole turn per-pattern (per_pattern=['{bbase}.rotation.*']) "
+                    "or share all of it.")
 
     @property
     def n_patterns(self) -> int:
