@@ -437,9 +437,9 @@ def test_a_zero_vector_is_never_the_partner():
     assert whole.partner is None
 
 
-def _nuclear_lines(n, first=0):
+def _nuclear_lines(n):
     lines = np.unique(np.round(lattice_two_theta(PNMA.group, CELL, WAVELENGTH, 140.0, 10.0), 7))
-    return lines[lines > 10.5][first:first + n]
+    return lines[lines > 10.5][:n]
 
 
 def test_peaks_on_the_nuclear_lines_are_said_to_fit_a_zero_vector():
@@ -464,6 +464,17 @@ def test_peaks_on_the_nuclear_lines_are_said_to_fit_a_zero_vector():
     fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk),
                        nuclear=KNuclearFit(CELL, 0.0, COV), fractions=("0",))
     assert "k = 0" not in fit.reason and fit.fractions[0].chi2 > 20.0 * len(pk)
+
+
+def test_some_peaks_beside_a_nuclear_line_do_not_make_it_a_zero_vector():
+    """k = 0 is named when it fits every matched peak, not when it fits a few."""
+    d = satellite_positions(PNMA.group, CELL, WAVELENGTH, (10.5, 139.0), LINE, (0.26,))
+    pk = np.unique(np.round(_two_theta(d), 7))[:25]
+    lines = _nuclear_lines(None)
+    beside = np.abs(pk[:, None] - lines[None, :]).min(axis=1) <= RADIUS
+    assert 0 < beside.sum() < len(pk)
+    fit = refine_kline(pk, PNMA, LINE, 0.26, radius=RADIUS, esd_deg=_esd(pk))
+    assert fit.outcome == "settled" and not fit.unmatched and "k = 0" not in fit.reason
 
 
 @pytest.mark.parametrize(("line", "lam", "zero"), [
