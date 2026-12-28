@@ -46,6 +46,68 @@ TransformWindow = Literal["none", "lorch"]
 class ReductionRecord(Base):
     """How a total-scattering function was made, as far as the file says.
 
+    Attributes
+    ----------
+    writer
+        The program whose header the file carries. ``None`` where the file does not say.
+    writer_version
+        That program's version, as the header gives it.
+    labels
+        The column labels of the axis and of the function, as written in the file.
+    radiation
+        ``xray`` or ``neutron``, from the header or from the caller. ``None`` is not
+        stated.
+    wavelength
+        The wavelength in Å the reduction was made with. ``None`` is not stated.
+    composition
+        The amount of each element, relative to the others. ``None`` is not stated.
+    normalisation
+        What S(Q) was divided by. ``<f>^2`` is the square of the average scattering
+        factor, the one convention rietx reads. ``None`` is not stated.
+    header_qmin, header_qmax
+        The Q limits in Å⁻¹ that the header states. They are recorded and never used,
+        because a header can name a limit past the last measured point.
+    header_qmaxinst
+        The Q in Å⁻¹ up to which PDFgetX3 used the measured pattern, from its header.
+    rpoly
+        The distance in Å below which the polynomial correction can leave false features
+        in G(r). ``None`` where no polynomial was taken off, or none is stated.
+    header_rho0
+        The number density in the header, in atoms Å⁻³. It is often a program's default,
+        so a fit takes the density from its cell instead.
+    corrections
+        PDFgetX2's correction switches by the name the file gives them, each on or off.
+    reduction
+        Every number of a reduction rietx made from counts, and where each came from.
+        ``None`` on a file that was read.
+    scale_is
+        ``arbitrary``, because the reduction cannot give S(Q) its true scale. ``None``
+        on a file that was read.
+    sigma_source
+        ``file`` for esds read from the file's own column, ``propagated`` for esds
+        worked out from the data behind this function. ``None`` with no esds.
+    qmin, qmax
+        The Q limits in Å⁻¹ this G(r) was transformed between: the caller's for a file
+        that was read, the first and last points used for a transform rietx made.
+        ``None`` is not stated.
+    rule
+        How the sum over S(Q) weighted its end points. ``None`` on a file that was read.
+    window
+        What multiplied F(Q) before the transform. ``none`` is no window, and ``None`` a
+        file that does not say.
+    n_q
+        How many points of S(Q) the transform used. ``None`` on a file that was read.
+    dq
+        The mean spacing of those points, in Å⁻¹.
+    q_even
+        Whether those points are evenly spaced, each step within a hundredth of the
+        mean.
+    quadrature_endpoint_rms
+        How far the two end-point rules differ, as a root mean square over r divided by
+        that of G(r). Small means the choice of ``rule`` does not matter.
+
+    Notes
+    -----
     Two groups of fields, and which one a number is in says who stated it.
     ``header_*`` and the fields down to ``corrections`` are the file's own
     words: they are recorded and never applied, since a header can disagree
@@ -140,6 +202,26 @@ def _sigma_gaps(x: np.ndarray, sigma: np.ndarray | None) -> list[tuple[float, fl
 class PDFData(Base):
     """A reduced pair distribution function G(r).
 
+    Attributes
+    ----------
+    r
+        The distances in Å, starting at or above 0 and increasing.
+    g
+        G(r) at each distance, in Å⁻².
+    sigma
+        The esd of each point as the file or the transform gives it, NaN where one is
+        missing. ``None`` means there are no esds, and none are guessed.
+    convention
+        Which G(r) this is. ``G_pdf`` is 4πr[ρ(r) − ρ₀], the only one rietx holds.
+    record
+        How the function was made, as far as that is known.
+    metadata
+        What else the reader kept from the file, as text.
+    diagnostics
+        What the reader or the transform found. Empty where there was nothing to say.
+
+    Notes
+    -----
     ``r`` is in Å and ``g`` in Å⁻², in the ``"G_pdf"`` convention of the module
     docstring.  ``sigma`` keeps the file's own values, a missing one as NaN;
     nothing is filled in, and :meth:`sig` answers with an array only when every
@@ -184,6 +266,20 @@ class PDFData(Base):
 class QCounts(Base):
     """Counts on a Q axis, before any reduction.
 
+    Attributes
+    ----------
+    q
+        The scattering vectors in Å⁻¹, starting at or above 0 and increasing.
+    intensity
+        The counts at each point.
+    sigma
+        The esd of each count. ``None`` means there are none, and none are guessed.
+    metadata
+        What the source said about the counts, as text. ``source_file`` is copied into
+        the record of a reduction.
+
+    Notes
+    -----
     A constant-wavelength pattern against 2θ is a :class:`PatternData`; this is
     for counts an integration program has already put on Q (Å⁻¹).  ``sigma`` is
     ``None`` where the file has no esds, and none are guessed.
@@ -203,6 +299,26 @@ class QCounts(Base):
 class TOFCounts(Base):
     """The counts of one time-of-flight bank in one run, bin by bin.
 
+    Attributes
+    ----------
+    edges
+        The flight times in µs where the bins begin, and where the last one ends, so
+        there is one more than there are counts.
+    intensity
+        The counts of each bin, on the basis ``intensity_basis`` names.
+    sigma
+        The esd of each count. It is needed.
+    exposure
+        What the run is divided by before it is compared with another, such as its
+        proton charge, in one unit for every run. 1 where that has been done.
+    intensity_basis
+        ``counts`` in a bin, or their ``density``, counts per µs.
+    metadata
+        What the source said about the counts, as text. ``source_file`` is copied into
+        the record of a reduction.
+
+    Notes
+    -----
     ``edges`` are the flight times in µs where the bins begin, and where the last
     one ends, so there is one more of them than of ``intensity``.  Counts are
     divided by the width of their bin, and a width taken from bin centres is wrong
@@ -243,6 +359,17 @@ class TOFCounts(Base):
 class BankSQ(Base):
     """What one bank alone says S(Q) is, over the part of the range it reaches.
 
+    Attributes
+    ----------
+    q
+        The scattering vectors in Å⁻¹ that the bank reaches.
+    values
+        S(Q) from this bank alone, on the merged one's scale.
+    sigma
+        The esd of each value.
+
+    Notes
+    -----
     On the merged S(Q)'s own scale and less the same polynomial, so the banks,
     weighted as they were merged, average to the merged S(Q).
     """
@@ -260,6 +387,30 @@ class BankSQ(Base):
 class SQData(Base):
     """A reduced structure function on a Q axis: S(Q), or F(Q) = Q[S(Q) − 1].
 
+    Attributes
+    ----------
+    q
+        The scattering vectors in Å⁻¹, starting at or above 0 and increasing.
+    values
+        S(Q), or F(Q) in Å⁻¹, as ``convention`` says.
+    sigma
+        The esd of each value, NaN where one is missing. ``None`` means there are no
+        esds, and none are guessed.
+    convention
+        ``S_fz`` for S(Q) divided by the squared average scattering factor, which tends
+        to 1, or ``F_reduced`` for F(Q) = Q[S(Q) − 1].
+    record
+        How the function was made, as far as that is known.
+    metadata
+        What else the reader kept from the file, as text.
+    diagnostics
+        What the reader or the reduction found. Empty where there was nothing to say.
+    banks
+        Each detector bank's own S(Q) by bank number, where this one was merged from
+        several. ``None`` otherwise.
+
+    Notes
+    -----
     ``values`` and ``sigma`` are what the file holds, in ``convention``;
     :meth:`f` and :meth:`s` give either function whichever was stored.
 
@@ -324,6 +475,36 @@ class SQData(Base):
 class TransformComparison(Base):
     """A file's G(r) against the transform of the S(Q) it is said to come from.
 
+    Attributes
+    ----------
+    qmin, qmax
+        The Q limits in Å⁻¹ of the transform that was compared.
+    header_qmax
+        The Q_max in Å⁻¹ that the G(r)'s header states. It is shown for comparison and
+        not used.
+    rule
+        How the sum weighted its end points.
+    window
+        What multiplied F(Q) in the transform.
+    rmin, rmax
+        The first and last distance compared, in Å.
+    relative_rms
+        The root mean square of the difference, divided by that of the G(r), at the
+        stated ``qmax`` and with no scale factor.
+    max_deviation
+        The largest difference at one point, divided by the root mean square of the
+        G(r).
+    best_relative_rms
+        ``relative_rms`` at the scale and the Q_max that bring the two closest.
+    best_scale
+        The factor on the transform at that closest match.
+    best_qmax
+        The Q_max in Å⁻¹ at that closest match, a point of the S(Q).
+    diagnostics
+        What the transform found. Empty where there was nothing to say.
+
+    Notes
+    -----
     ``relative_rms`` is rms(ΔG)/rms(G) at the stated ``qmax`` with no scale, and
     ``max_deviation`` is max|ΔG|/rms(G).  The ``best_*`` fields are the scale
     and the Q_max, of every point of the S(Q), that bring the two closest.  No
@@ -354,6 +535,14 @@ PDFWeighting = Literal["exact", "f0"]
 class PDFTerms(_InheritsDeclaredDefaults):
     """What a phase needs for G(r) beyond its cell and atoms.
 
+    Attributes
+    ----------
+    rcut
+        The distance in Å under which ``sratio`` narrows the peaks. Without one
+        ``sratio`` has to be 1. With one, ``delta1`` and ``delta2`` have to be held.
+
+    Notes
+    -----
     The spread of a pair at distance r is
     σ² = σ′²·(1 − δ₁/r − δ₂/r²), with σ′² the two atoms' displacements along
     the line between them (Proffen & Billinge, J. Appl. Cryst. 32, 572-575,
@@ -407,7 +596,13 @@ class PDFTerms(_InheritsDeclaredDefaults):
 
 class GaussianEnvelope(_InheritsDeclaredDefaults):
     """G(r) damped by exp(−(r·Q_damp)²/2): a Q resolution that is a Gaussian
-    of constant width (Toby & Egami, Acta Cryst. A48, 336-346, 1992, eq. 22)."""
+    of constant width (Toby & Egami, Acta Cryst. A48, 336-346, 1992, eq. 22).
+
+    Attributes
+    ----------
+    kind
+        Marks a Gaussian envelope in a stored file.
+    """
 
     kind: Literal["gaussian"] = "gaussian"
     qdamp: Parameter = Field(
@@ -417,6 +612,13 @@ class GaussianEnvelope(_InheritsDeclaredDefaults):
 class MultiplicativeBroadening(_InheritsDeclaredDefaults):
     """Peaks widened in proportion to the atoms' own displacements, by PDFgui's Q_broad.
 
+    Attributes
+    ----------
+    kind
+        Marks PDFgui's form of the broadening in a stored file.
+
+    Notes
+    -----
     σ² = σ′²(1 − δ₁/r − δ₂/r² + Q_broad²·r²), the PDFgui manual's § 5.4, with
     ``qbroad`` the Q_broad in Å⁻¹.  The same instrument needs another value for
     atoms that move more or less, so refine it on the sample.
@@ -430,6 +632,13 @@ class MultiplicativeBroadening(_InheritsDeclaredDefaults):
 class AdditiveBroadening(_InheritsDeclaredDefaults):
     """Peaks widened by the instrument's relative Q resolution, whatever the atoms do.
 
+    Attributes
+    ----------
+    kind
+        Marks the additive form of the broadening in a stored file.
+
+    Notes
+    -----
     σ² = σ′²(1 − δ₁/r − δ₂/r²) + a²·r² (after Qiu et al., J. Appl. Cryst. 37,
     110-116, 2004, eq. 1).  ``dq_over_q`` is a = σ(ΔQ/Q), a pure number and a
     standard deviation: a full width at half maximum is 2.355 times it.  The α
@@ -445,6 +654,18 @@ class AdditiveBroadening(_InheritsDeclaredDefaults):
 class PDFInstrument(_InheritsDeclaredDefaults):
     """What the measurement does to G(r): a scale, an envelope, a broadening.
 
+    Attributes
+    ----------
+    kind
+        The radiation, ``pdf_xray`` or ``pdf_neutron``. It has to match the data.
+    envelope
+        How the Q resolution damps G(r) as r grows. It starts at no damping.
+    broadening
+        How the Q resolution widens the peaks as r grows, as one of two forms that take
+        different numbers. ``None`` is no widening.
+
+    Notes
+    -----
     ``kind`` is the radiation, which must be the data's.  ``scale`` multiplies
     the whole model.  ``envelope`` damps it with r.  ``broadening`` widens the
     peaks with r, and is ``None`` for none.  Two different numbers are published

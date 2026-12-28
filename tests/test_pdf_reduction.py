@@ -242,8 +242,8 @@ def test_a_structure_comes_back_from_counts(kind):
     got = _values(result)
     assert got["phases.0.cell.a"] == pytest.approx(3.25, abs=2e-5)
     assert got["phases.0.cell.c"] == pytest.approx(5.2, abs=5e-5)
-    assert got["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=1e-3)
-    assert got["phases.0.atoms.1.biso"] == pytest.approx(.5, abs=5e-3)
+    assert got["phases.0.atoms.Zn0.biso"] == pytest.approx(.5, abs=1e-3)
+    assert got["phases.0.atoms.O1.biso"] == pytest.approx(.5, abs=5e-3)
 
 
 def test_a_model_that_keeps_what_the_polynomial_took_is_wrong():
@@ -258,7 +258,7 @@ def test_the_transform_may_use_fewer_points_than_the_reduction():
     sq = _reduce("neutron")
     result = _refine("neutron", sq, qmax=17.0, qmin=2.0)
     assert result.statistics.rw < 1e-4
-    assert _values(result)["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=1e-3)
+    assert _values(result)["phases.0.atoms.Zn0.biso"] == pytest.approx(.5, abs=1e-3)
 
 
 def test_a_fit_needs_the_s_of_q_the_polynomial_was_taken_off():
@@ -287,8 +287,8 @@ def coverage(seeds, use_blank_esd=True):
     sample, blank = _counts(level=400.0)
     clean, inside, crystal = (sample, blank / 20), [], _crystal()
     planted = {"phases.0.cell.a": crystal.cell.a.value, "phases.0.cell.c": crystal.cell.c.value,
-               "phases.0.atoms.0.biso": crystal.atoms[0].biso.value,
-               "phases.0.atoms.1.biso": crystal.atoms[1].biso.value}
+               "phases.0.atoms.Zn0.biso": crystal.atoms[0].biso.value,
+               "phases.0.atoms.O1.biso": crystal.atoms[1].biso.value}
     for seed in seeds:
         rng = np.random.default_rng(seed)
         esds = [np.sqrt(y) for y in clean]
@@ -424,7 +424,7 @@ STEPPED = np.concatenate([np.arange(1.2, 12, .02), np.arange(12.02, 34, .06)])
 def test_any_grid_gives_the_same_structure(q):
     got = _values(_refine("neutron", _reduce("neutron", q=q)))
     assert got["phases.0.cell.a"] == pytest.approx(3.25, abs=2e-5)
-    assert got["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=2e-3)
+    assert got["phases.0.atoms.Zn0.biso"] == pytest.approx(.5, abs=2e-3)
 
 
 def test_counts_on_a_q_axis_reduce_to_the_same():
@@ -453,7 +453,7 @@ def test_a_hole_is_refused_unless_bridged(holes):
     assert f"{_q(ANGLE[299]):.4g}" in str(err.value) and "gaps='bridge'" in str(err.value)
     sq = _reduce("neutron", q=q, gaps="bridge")
     assert len(sq.record.reduction.outcome.bridged) == len(holes)
-    assert _values(_refine("neutron", sq))["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=2e-3)
+    assert _values(_refine("neutron", sq))["phases.0.atoms.Zn0.biso"] == pytest.approx(.5, abs=2e-3)
 
 
 def test_one_missing_point_and_a_change_of_step_are_no_hole():
@@ -500,7 +500,7 @@ def test_a_channel_a_fit_would_leave_out_is_left_out(where, how):
                                     blanks={"can": blank})
     assert sq.record.reduction.outcome.n_excluded == 10 and sq.sigma is not None
     assert not np.isin(sq.q, _q(ANGLE[300:310])).any()
-    assert _values(_refine("neutron", sq))["phases.0.atoms.0.biso"] == pytest.approx(.5, abs=2e-3)
+    assert _values(_refine("neutron", sq))["phases.0.atoms.Zn0.biso"] == pytest.approx(.5, abs=2e-3)
 
 
 def test_empty_channels_of_a_short_blank_can_be_kept():

@@ -96,7 +96,7 @@ def _refine(sq, r=R):
 
 def _cell_and_biso(result):
     row = {p.path: p for p in result.parameters}
-    return row["phases.0.cell.a"], row["phases.0.atoms.0.biso"]
+    return row["phases.0.cell.a"], row["phases.0.atoms.Si.biso"]
 
 
 def _off(runs, name, factor=1.0, **update):

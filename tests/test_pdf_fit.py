@@ -71,8 +71,8 @@ def test_a_structure_comes_back(kind):
     got = _values(result)
     assert got["phases.0.cell.a"] == pytest.approx(3.25, abs=1e-7)
     assert got["phases.0.cell.c"] == pytest.approx(5.2, abs=1e-7)
-    assert got["phases.0.atoms.1.z"] == pytest.approx(.382, abs=1e-7)
-    assert got["phases.0.atoms.1.biso"] == pytest.approx(.5, abs=1e-5)
+    assert got["phases.0.atoms.O1.z"] == pytest.approx(.382, abs=1e-7)
+    assert got["phases.0.atoms.O1.biso"] == pytest.approx(.5, abs=1e-5)
     assert got["instrument.scale"] == pytest.approx(1, abs=1e-6)
     assert result.statistics.rw < 1e-6
     # the models passed in are left alone, and the refined ones are in the result
@@ -170,11 +170,11 @@ def test_an_s_of_q_that_is_not_the_data_s_is_refused():
 
 def test_a_restraint_needs_esds_in_the_data_and_pulls_with_them():
     phase, data = _true(sigma=.02)
-    phase.restraints = [BondRestraint(atom_i=0, atom_j=1, target=1.95, sigma=1e-5)]
+    phase.restraints = [BondRestraint(atom_i="Zn0", atom_j="O1", target=1.95, sigma=1e-5)]
     start = _start(phase)
-    stages = [["instrument.*", "phases.0.atoms.1.dof.*"]]
+    stages = [["instrument.*", "phases.0.atoms.O1.dof.*"]]
     held = rx.refine_pdf(*start, data, stages=stages, extension=20.0)
-    z = _values(held)["phases.0.atoms.1.z"]
+    z = _values(held)["phases.0.atoms.O1.z"]
     assert abs(z - .382) > .002
     data.sigma = None
     with pytest.raises(ValueError, match="weighed against the esds of the data"):
@@ -213,17 +213,17 @@ def test_a_flat_direction_a_bound_and_a_bad_b_are_said():
     slides = rx.refine_pdf(*_start(phase, flagged=False), data, extension=20.0,
                            stages=[["phases.0.atoms.*.dof.*"]])
     flat = next(d for d in slides.diagnostics if d.code == "FLAT_DIRECTION")
-    assert flat.where == ["phases.0.atoms.0.dof.0", "phases.0.atoms.1.dof.0"]
+    assert flat.where == ["phases.0.atoms.Zn0.dof.0", "phases.0.atoms.O1.dof.0"]
     loose = rx.refine_pdf(*_start(phase, flagged=False), data, extension=20.0,
                           stages=[["instrument.scale", "phases.0.atoms.*.occ"]])
     lost = next(d for d in loose.diagnostics if d.code == "COVARIANCE_DIRECTION_DISCARDED")
-    assert lost.where == ["phases.0.atoms.0.occ", "phases.0.atoms.1.occ", "instrument.scale"]
+    assert lost.where == ["phases.0.atoms.Zn0.occ", "phases.0.atoms.O1.occ", "instrument.scale"]
     assert all(p.stderr is None for p in loose.parameters if p.path in lost.where)
 
     start = _start(phase, flagged=False, atoms__1__biso=.4)
     start[0].phases[0].atoms[1].biso.min = .7
-    stopped = rx.refine_pdf(*start, data, extension=20.0, stages=[["phases.0.atoms.1.biso"]])
-    row = next(p for p in stopped.parameters if p.path == "phases.0.atoms.1.biso")
+    stopped = rx.refine_pdf(*start, data, extension=20.0, stages=[["phases.0.atoms.O1.biso"]])
+    row = next(p for p in stopped.parameters if p.path == "phases.0.atoms.O1.biso")
     # its esd is what freeing the bound would give, and so are its neighbours'
     assert (row.value, row.at_bound) == (.7, True) and row.stderr > 0
     assert "BOUND_HIT" in {d.code for d in stopped.diagnostics}
@@ -244,7 +244,7 @@ def _sharp(biso):
     model, values = _model(phase, "xray", r=R, qdamp=.05, record=dict(RECORD))
     data.g = model.evaluate(values).tolist()
     return rx.refine_pdf(*_start(phase, atoms__0__biso=biso - .3), data, extension=20.0,
-                         stages=[["instrument.*", "phases.0.atoms.1.biso"]])
+                         stages=[["instrument.*", "phases.0.atoms.O1.biso"]])
 
 
 def test_a_fit_that_ends_against_the_edge_says_so():
@@ -254,7 +254,7 @@ def test_a_fit_that_ends_against_the_edge_says_so():
     assert [d.code for d in stopped.diagnostics] == ["FLOOR_HIT", "PDF_WIDTH_NONPOSITIVE"]
     edge = stopped.diagnostics[1]
     assert "not at a minimum: its next step would leave the pair" in edge.message
-    assert edge.where == ["phases.0.atoms.1.biso"]
+    assert edge.where == ["phases.0.atoms.O1.biso"]
     row = next(p for p in stopped.parameters if p.path in edge.where)
     assert 0 < row.value < .01
     assert free.diagnostics == []
@@ -279,8 +279,8 @@ def test_a_peak_can_narrow_past_the_grid_it_started_on():
                            stages=[["instrument.*", "phases.0.atoms.*.biso"]])
     assert result.status == "converged"
     assert not any(d.code.startswith("PDF_") for d in result.diagnostics)
-    for j in range(3):
-        assert _values(result)[f"phases.0.atoms.{j}.biso"] == pytest.approx(.1, abs=1e-4)
+    for atom in phase.atoms:
+        assert _values(result)[f"phases.0.atoms.{atom.label}.biso"] == pytest.approx(.1, abs=1e-4)
 
 
 def test_the_refined_models_hold_this_fit_s_esds_and_no_older_ones():
@@ -307,7 +307,7 @@ def test_only_what_the_stages_name_is_free_and_a_slip_is_refused():
     assert result.kept_by_setting == ["phases.0.cell.c"]
     start[0].phases[0].atoms[1].biso.vary = True
     fit = rx.PDFRefinement(*start, extension=20.0).fit
-    with pytest.raises(ValueError, match=r"atoms.1.biso: flagged vary=True, and no stage frees"):
+    with pytest.raises(ValueError, match=r"atoms.O1.biso: flagged vary=True, and no stage frees"):
         fit(data, stages=[["instrument.scale"], ["phases.0.cell.a"]])
     start[0].phases[0].atoms[1].biso.vary = None
     fit = rx.PDFRefinement(*start, extension=20.0).fit
@@ -354,7 +354,7 @@ def test_a_list_that_is_refused_at_the_answer_is_said_and_breaks_nothing():
     data = transform_sq(sq, qmax=28.0, r=R)
     for given in (None, sq):
         result = rx.refine_pdf(*start, data, sq=given, extension=20.0,
-                               stages=[["phases.0.atoms.2.dof.0"]])
+                               stages=[["phases.0.atoms.O2.dof.0"]])
         found = [d for d in result.diagnostics if d.code.startswith("PDF_")]
         assert [d.code for d in found] == ["PDF_PAIRS_UNSETTLED"]
         assert "cannot be listed" in found[0].message
@@ -414,8 +414,8 @@ def test_a_start_on_its_upper_bound_can_leave_it():
     start = _start(phase, atoms__1__biso=.4)
     start[0].phases[0].atoms[1].biso.max = start[0].phases[0].atoms[1].biso.value
     result = rx.refine_pdf(*start, data, extension=20.0,
-                           stages=[["instrument.*", "phases.0.atoms.1.biso"]])
-    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(.5, abs=1e-5)
+                           stages=[["instrument.*", "phases.0.atoms.O1.biso"]])
+    assert _values(result)["phases.0.atoms.O1.biso"] == pytest.approx(.5, abs=1e-5)
 
 
 def _isotropic(b):
@@ -436,7 +436,7 @@ def _solved_from(monkeypatch, b, **setting):
 def test_a_solve_that_met_the_edge_of_its_grid_is_not_the_last(monkeypatch):
     """Whatever the cost says: with one that never changes, only the grid is left to ask."""
     result = _solved_from(monkeypatch, 1.5, _cost=lambda resid: 1.0)
-    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(.1, abs=1e-3)
+    assert _values(result)["phases.0.atoms.O1.biso"] == pytest.approx(.1, abs=1e-3)
 
 
 def test_a_noiseless_curve_settles_at_rounding(monkeypatch):
@@ -506,7 +506,7 @@ def test_points_too_far_apart_are_not_counted_for_more_than_they_are():
     data = PDFData(r=R[few].tolist(), g=np.array(data.g)[few].tolist(), sigma=[.02] * 7,
                    record=dict(RECORD))
     result = rx.PDFRefinement(*_start(phase), extension=20.0).fit(data, stages=[
-        ["instrument.*", "phases.0.cell.*", "phases.0.atoms.1.biso", "phases.0.pdf.delta2"]])
+        ["instrument.*", "phases.0.cell.*", "phases.0.atoms.O1.biso", "phases.0.pdf.delta2"]])
     assert len(result.free_paths) == 6 == round(result.statistics.n_independent)
     assert result.statistics.esd_basis is None
     assert {"PDF_NO_ESDS", "PDF_UNDERSAMPLED"} <= {d.code for d in result.diagnostics}
@@ -544,7 +544,7 @@ def test_a_floor_under_one_b_is_not_set_by_another_atom_s_pair():
     for start in (.3, 1.5):
         result = rx.refine_pdf(*_start(phase, atoms__0__biso=start - .1), data, extension=20.0,
                                stages=[["instrument.*", "phases.0.atoms.*.biso"]])
-        assert _values(result)["phases.0.atoms.0.biso"] == pytest.approx(.1, abs=1e-4)
+        assert _values(result)["phases.0.atoms.Zn0.biso"] == pytest.approx(.1, abs=1e-4)
         assert result.diagnostics == []
 
 
@@ -563,7 +563,7 @@ def test_an_atom_the_data_do_not_show_costs_no_more_than_the_range():
                            stages=[["instrument.*", "phases.0.atoms.*.biso"]])
     tail = np.sqrt(-2 * np.log(np.finfo(float).eps))        # σ to where a peak is nothing
     largest = 8 * np.pi**2 * (16.0 / tail)**2 / 2
-    row = next(p for p in result.parameters if p.path == "phases.0.atoms.1.biso")
+    row = next(p for p in result.parameters if p.path == "phases.0.atoms.O1.biso")
     assert row.value == pytest.approx(largest, rel=1e-6)
     said = {d.code: d.message for d in result.diagnostics}
     assert set(said) == {"BOUND_HIT"} and row.at_bound
@@ -594,11 +594,11 @@ def test_a_fit_goes_on_along_the_edge_it_met():
     data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
     phase.atoms[0].biso.value = 1.5
     rw = []
-    for delta2, stages in ((.5, [["instrument.*", "phases.0.atoms.1.biso"], ["phases.0.pdf.delta2"]]),
-                           (2.5, [["instrument.*", "phases.0.atoms.1.biso", "phases.0.pdf.delta2"]])):
+    for delta2, stages in ((.5, [["instrument.*", "phases.0.atoms.O1.biso"], ["phases.0.pdf.delta2"]]),
+                           (2.5, [["instrument.*", "phases.0.atoms.O1.biso", "phases.0.pdf.delta2"]])):
         phase.pdf.delta2.value = delta2
         result = rx.refine_pdf(*_start(phase), data, extension=20.0, stages=stages)
-        assert _values(result)["phases.0.atoms.1.biso"] < .02
+        assert _values(result)["phases.0.atoms.O1.biso"] < .02
         rw.append(result.statistics.rw)
     assert rw[0] == pytest.approx(rw[1], rel=1e-3)
 
@@ -618,7 +618,7 @@ def test_a_broad_atom_is_no_unseen_one():
     start[1].scale.value, start[1].envelope.qdamp.value = 1.0, .05
     result = rx.refine_pdf(*start, data, rmax=4.0, extension=20.0,
                            stages=[["phases.0.atoms.*.biso"]])
-    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(10, abs=.05)
+    assert _values(result)["phases.0.atoms.O1.biso"] == pytest.approx(10, abs=.05)
     assert result.diagnostics == []
 
 
@@ -683,7 +683,7 @@ def test_a_limit_of_the_caller_s_own_is_not_called_the_model_s():
     start = _start(phase, atoms__1__biso=1.0)
     start[0].phases[0].atoms[1].biso.min = .9
     result = rx.refine_pdf(*start, data, extension=20.0,
-                           stages=[["instrument.*", "phases.0.atoms.1.biso"]])
+                           stages=[["instrument.*", "phases.0.atoms.O1.biso"]])
     said, = (d for d in result.diagnostics if d.code == "BOUND_HIT")
     assert said.suggestion and "extension" not in said.message + said.suggestion
 
@@ -743,7 +743,7 @@ def test_the_rows_laid_for_isotropic_atoms_hold_every_pair():
 
 def test_a_pair_that_a_step_finds_too_narrow_gets_a_row():
     """A tensor's narrowest pair is in a direction, and need not have a row at first."""
-    fit = _fit_of(_tilted((.007, .007, .007, 0, 0, 0), .5), NOTHING, ["phases.0.atoms.1.adp.*"])
+    fit = _fit_of(_tilted((.007, .007, .007, 0, 0, 0), .5), NOTHING, ["phases.0.atoms.O1.adp.*"])
     at = fit.table.x0()
     fit.widths(at)
     first, found = set(fit.laid), 0
@@ -778,15 +778,15 @@ def test_a_narrow_tensor_ends_a_fit_with_a_result():
     for held in (.3, .8):
         result = rx.refine_pdf(
             *_start(_tilted((.007, .007, .007, .001, 0, 0), held), flagged=False), data, extension=4.0,
-            stages=[["instrument.scale", "phases.0.atoms.1.adp.*"]])
+            stages=[["instrument.scale", "phases.0.atoms.O1.adp.*"]])
         assert result.status == "converged" and np.isfinite(result.statistics.rw)
 
 
 def test_a_row_that_no_step_can_move_is_said(monkeypatch):
     phase, data = _true()
-    fit = _fit_of(phase, data, ["instrument.scale", "phases.0.atoms.1.biso"], 20.0)
+    fit = _fit_of(phase, data, ["instrument.scale", "phases.0.atoms.O1.biso"], 20.0)
     at, curve = fit.table.x0(), fit.residual
-    column = fit.table.free_paths.index("phases.0.atoms.1.biso")
+    column = fit.table.free_paths.index("phases.0.atoms.O1.biso")
 
     def none_beside(theta, model=None, weight=None):
         out = curve(theta, model, weight)
@@ -795,7 +795,7 @@ def test_a_row_that_no_step_can_move_is_said(monkeypatch):
     slopes = fit.jacobian(at)
     assert np.isfinite(slopes).all() and not slopes[:, column].any()
     where, said, _ = fit.stopped_by(np.zeros(len(at), dtype=bool))
-    assert where == ["phases.0.atoms.1.biso"] and "could not try phases.0.atoms.1.biso" in said
+    assert where == ["phases.0.atoms.O1.biso"] and "could not try phases.0.atoms.O1.biso" in said
     assert "not at a minimum" not in said
 
 
@@ -830,8 +830,8 @@ def test_a_relative_resolution_comes_back_with_the_displacements_of_two_sites(st
     assert result.status == "converged" and result.statistics.esd_basis == "covariance"
     got = {p.path: p for p in result.parameters}
     for path, true, least in (("instrument.broadening.dq_over_q", .002, 2e-4),
-                              ("phases.0.atoms.0.biso", .4, .05),
-                              ("phases.0.atoms.1.biso", .9, .05)):
+                              ("phases.0.atoms.Na0.biso", .4, .05),
+                              ("phases.0.atoms.Cl1.biso", .9, .05)):
         assert 0 < got[path].stderr < least
         assert abs(got[path].value - true) < 2 * got[path].stderr
 
@@ -876,9 +876,9 @@ def test_a_broadening_that_leaves_does_not_hold_a_b_back(kind, value):
     instrument.envelope.qdamp.value = values["instrument.envelope.qdamp"]
     result = rx.refine_pdf(structure, instrument, data, stages=[
         ["instrument.scale", "instrument.broadening.*", "phases.0.atoms.*.biso"]])
-    assert _values(result)["phases.0.atoms.1.biso"] == pytest.approx(7, abs=1e-3)
+    assert _values(result)["phases.0.atoms.O1.biso"] == pytest.approx(7, abs=1e-3)
     assert "BOUND_HIT" not in {d.code for d in result.diagnostics
-                               if "phases.0.atoms.1.biso" in d.where}
+                               if "phases.0.atoms.O1.biso" in d.where}
 
 
 @pytest.mark.parametrize("sratio", [1., 1.4])
@@ -891,10 +891,10 @@ def test_the_largest_u_is_the_one_the_pairs_of_can_be_listed(kind, value, sratio
     if kind:
         values = {**values, f"instrument.broadening.{BROADENING[kind]}": value}
     largest = 8 * np.pi**2 * model.largest_u(values)
-    at = {**values, "phases.0.atoms.0.biso": largest * (1 - 1e-9)}
+    at = {**values, "phases.0.atoms.Zn0.biso": largest * (1 - 1e-9)}
     assert model.radius(at).max() == pytest.approx(model.end + model.longest)
     with pytest.raises(ValueError, match="larger extension"):
-        model.radius({**at, "phases.0.atoms.0.biso": largest * 1.01})
+        model.radius({**at, "phases.0.atoms.Zn0.biso": largest * 1.01})
 
 
 def test_a_resolution_that_takes_up_the_whole_range_leaves_no_u():
@@ -1008,7 +1008,7 @@ def _with_an_empty_site(true, start, free, **setting):
     structure, instrument = _start(crystal(start), flagged=False)
     instrument.scale.value, instrument.envelope.qdamp.value = 1.0, .05
     return rx.PDFRefinement(structure, instrument, extension=4.0).fit(
-        data, stages=[["instrument.scale", "phases.0.atoms.0.occ", free]], **setting)
+        data, stages=[["instrument.scale", "phases.0.atoms.O0.occ", free]], **setting)
 
 
 def test_a_fit_that_ran_out_of_rounds_reads_the_list_it_ended_on():
@@ -1021,7 +1021,7 @@ def test_a_fit_that_ran_out_of_rounds_reads_the_list_it_ended_on():
 def test_a_minimum_with_a_row_no_step_could_try_is_not_called_an_edge():
     result = _with_an_empty_site(4.1, 4.1, "instrument.envelope.qdamp")
     said, = (d for d in result.diagnostics if d.code == "PDF_WIDTH_NONPOSITIVE")
-    assert result.statistics.rw < 1e-9 and said.where == ["phases.0.atoms.0.occ"]
+    assert result.statistics.rw < 1e-9 and said.where == ["phases.0.atoms.O0.occ"]
     assert "not at a minimum" not in said.message and "larger biso or U" in said.suggestion
 
 
@@ -1034,7 +1034,7 @@ def test_a_solve_that_meets_a_new_pair_leaves_that_pair_its_room():
                            "xray", r=r, qdamp=.05, record=dict(RECORD))
     data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
     fit = _fit_of(_tilted((.007, .007, .007, .001, 0, 0), .8), data,
-                  ["instrument.scale", "phases.0.atoms.1.adp.*"])
+                  ["instrument.scale", "phases.0.atoms.O1.adp.*"])
     first = fit.model
     fit.max_compiles = 12
     kept, compiled = [], fit.compile
@@ -1073,7 +1073,7 @@ def test_the_evaluations_of_a_solve_that_starts_over_are_counted(monkeypatch):
     monkeypatch.setattr(pdf_fit, "_lm_outcome", counted)
     result = rx.refine_pdf(
         *_start(_tilted((.007, .007, .007, .001, 0, 0), .8), flagged=False), data, extension=4.0,
-        stages=[["instrument.scale", "phases.0.atoms.1.adp.*"]])
+        stages=[["instrument.scale", "phases.0.atoms.O1.adp.*"]])
     assert dropped and result.n_iterations == sum(dropped) + sum(ends)
 
 
@@ -1104,12 +1104,12 @@ def test_an_edge_is_looked_for_in_the_crystal_refined(monkeypatch):
     fit.stopped_by(np.zeros(3, dtype=bool))
     (at,), here = asked, fit.table.decode(fit.table.x0())
     assert at["phases.0.cell.a"] == here["phases.0.cell.a"]
-    assert at["phases.0.atoms.1.biso"] < here["phases.0.atoms.1.biso"]
+    assert at["phases.0.atoms.O1.biso"] < here["phases.0.atoms.O1.biso"]
 
 
 def test_a_new_list_of_pairs_has_no_row_yet(monkeypatch):
     """Rows of the list before may be numbers past the end of this one."""
-    fit = _fit_of(_isotropic(.5), NOTHING, ["phases.0.atoms.0.biso"])
+    fit = _fit_of(_isotropic(.5), NOTHING, ["phases.0.atoms.Zn0.biso"])
     fit.laid, seen = {10**9}, []
     monkeypatch.setattr(fit, "widths", lambda theta: seen.append(set(fit.laid)))
     fit.solve()
@@ -1120,7 +1120,7 @@ def test_a_model_with_no_pair_in_range_has_none_too_narrow():
     r = np.arange(100, 301, 2) * .01
     phase = _phase("P 1", (12, 12, 12, 90, 90, 90), [("Zn", (0, 0, 0), 1, .5, None)])
     data = PDFData(r=r.tolist(), g=(-r).tolist(), record=dict(RECORD))
-    fit = _fit_of(phase, data, ["phases.0.atoms.0.biso"], 0.0)
+    fit = _fit_of(phase, data, ["phases.0.atoms.Zn0.biso"], 0.0)
     fit.watch = True
     assert len(fit.model.pairs.i) == 0 and fit._too_narrow(fit.table.x0()) == []
 
@@ -1139,5 +1139,5 @@ def test_a_noisy_minimum_near_the_edge_is_a_minimum():
     result = rx.refine_pdf(structure, instrument, data, extension=20.0,
                            stages=[["instrument.scale", "phases.0.atoms.*.biso"]])
     assert result.diagnostics == []
-    assert _values(result)["phases.0.atoms.0.biso"] == pytest.approx(
+    assert _values(result)["phases.0.atoms.Zn0.biso"] == pytest.approx(
         8 * np.pi**2 * .0125**2 / 2, rel=.05)

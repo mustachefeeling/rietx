@@ -781,6 +781,18 @@ def read_tof_counts(path: str | Path, *, exposure: float,
                     diagnostics: list[Diagnostic] | None = None) -> dict[int, TOFCounts]:
     """Every bank of a GSAS time-of-flight file, with the bin edges it states.
 
+    Parameters
+    ----------
+    path
+        The GSAS file to read.
+    exposure
+        What this run's counts are divided by before two runs are compared, such as its
+        proton charge, in one unit for every run. 1 where that has been done.
+    diagnostics
+        A list the reader adds its findings to.
+
+    Notes
+    -----
     Returns ``{bank number: TOFCounts}`` for :func:`rietx.reduce_total_scattering`.
     Only a ``TIME_MAP`` bank states its edges, in a table of steps (Larson & Von
     Dreele, 2004, GSAS Technical Manual p. 219); a file with any other bank is
