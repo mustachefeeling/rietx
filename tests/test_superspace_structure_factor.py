@@ -426,7 +426,7 @@ def test_the_origin_row_has_finite_lattice_derivatives():
     assert lattice.shape == (8, 1) and np.array_equal(lattice, np.zeros((8, 1)))
 
 
-def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(monkeypatch):
+def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(any_cell, monkeypatch):
     """The planted fault: widening a crenel also adds what lies at its ends."""
     right = mod._integrate
 
