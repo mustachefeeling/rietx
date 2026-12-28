@@ -181,14 +181,20 @@ change.
 - *Measured* on synthetic Si + CeO₂, two wavelengths, Si fixed and CeO₂ undecided: with CeO₂ freed
   in λ's stage both λ come back within 0.3 ppm, whether λ is set on the instruments or by
   `set_vary`. With no stage freeing CeO₂, or one that refines it before λ's stage fixes it, the fit
-  is refused with nothing solved.
+  is refused before its first stage.
 - *As on `main`.* With sources of one line, every λ set to refine and no cell fixed on the model,
   the fit is still refused when it is built. That includes a standard fixed only through
   `Declaration(held=…)`, which is read after the table. A λ that only a plan's glob reaches is
   refused at its own stage.
-- *The cost.* Nothing is solved when the plan is replayed, so no phase counts as unseen. An
-  undecided cell of a phase the data do not hold is refused there, as in a single-pattern fit; the
-  message gives the call.
+- *A phase the data do not hold.* The run lets such a phase's undecided cell be, once a stage has
+  read the phase as unseen. So where the replay would refuse and an earlier stage refines a scale,
+  it first takes that reading: the scales and backgrounds alone, solved on a copy (`_read_unseen`).
+  An absent Ni phase with its cell 1000 ppm wrong gives both λ within 0.2 ppm; the same phase in the
+  data is refused. A refusal takes 0.15 to 0.18 s in all there.
+  A single-pattern fit with λ set to refine still refuses both.
+- *Left as on `main`.* Where the lines are doublets and no cell is free, the old count takes the
+  locked Kα2 rows for held wavelengths. With Si fixed and CeO₂ undecided, 500 ppm wrong, the joint
+  fit then runs and gives λ 409 and 426 ppm wrong at esds of 14 and 12, on `main` too.
 - *Texts.* The joint and instrument pages, `StageResult.blocked_by_hold` and the `WAVELENGTH_HELD`
   row no longer assume that no cell is fixed.
 - *Next.* One stage that frees and fixes the same cell with λ (`turn_on` and `turn_off` naming it)
