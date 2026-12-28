@@ -158,13 +158,10 @@ def test_spglib_reads_each_group_from_the_moments_of_a_generic_member(group, sit
             symprec=1e-5)
         named = spglib.get_magnetic_spacegroup_type(read.uni_number).bns_number
         assert (named, len(read.rotations)) == (c.bns_number, len(c.direction.stabilizer)), c.label
-        # the arm that must fail: one atom's moment replaced by another direction and size
-        broken = moments / np.max(np.abs(moments))
-        broken[0] = [0.31, -1.7, 0.93]
+        # the arm that must fail: moments drawn atom by atom keep no operation
         read = spglib.get_magnetic_symmetry_dataset(
-            (star.lattice, positions, [1] * len(positions), 3 * broken), symprec=1e-5)
-        assert read is None or len(read.rotations) < len(c.direction.stabilizer) or len(
-            c.direction.stabilizer) == 1
+            (star.lattice, positions, [1] * len(positions), 3 * rng.uniform(-1, 1, moments.shape)), symprec=1e-5)
+        assert read is None or len(read.rotations) == 1
 
 
 def test_every_operation_leaves_its_family_alone_and_a_wrong_time_reversal_does_not():

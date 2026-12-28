@@ -425,6 +425,7 @@ FEATURES: dict[str, Feature] = {
             "representation-analysis § The projection operator and its basis vectors",
             "representation-analysis § The lattice return-vector phase",
             "representation-analysis § Isotropy subgroups and the candidate models",
+            "representation-analysis § The magnetic groups of a whole star",
             "representation-analysis § The powder-equivalence criterion",
         ),
     ),
