@@ -348,7 +348,41 @@ A_a(\mathbf{h}R + m\mathbf{M},\, \varepsilon m),
 
 with $T$ the Debye-Waller factor. An operation that maps the atom onto itself
 is counted once. A wave that the symmetry of its own site does not allow is
-refused, and the message gives the nearest allowed amplitudes.
+refused, and the message gives the nearest allowed amplitudes. An atom just off a
+special position, such as 0.333 for 1/3, is summed where it is, with a warning.
+
+A component $\lambda$ of $\mathbf{q}$ moves $\mathbf{Q}$ at fixed indices, with
+$\partial\mathbf{Q} = m\,\partial\mathbf{q}$. In the integral only the
+displacement term follows, because $\bar{x}_4$ is integrated over and
+$\mathbf{M}$ and $\varepsilon$ are integers:
+
+```{math}
+:label: ss-atom-integral-q
+
+\frac{\partial A}{\partial\lambda} \;=\; 2\pi i\,m\,
+e^{2\pi i\,\mathbf{h}\cdot\mathbf{r}} \int_0^1
+\Bigl(\frac{\partial\mathbf{q}}{\partial\lambda}\cdot\mathbf{u}\Bigr)\,
+p\, \exp\bigl\{2\pi i\,[\,m\bar{x}_4 + \mathbf{Q}\cdot\mathbf{u}\,]\bigr\}\,
+d\bar{x}_4 .
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
+
+A cell parameter $c$ leaves the integral alone, because positions and amplitudes are
+fractional. Both change $s^2 = \tfrac14\,\mathbf{Q}G^*\mathbf{Q}^T$, and so the
+form factor and the Debye-Waller factor, through
+
+```{math}
+:label: ss-metric-slopes
+
+\frac{\partial s^2}{\partial\lambda} = \tfrac12\,m\,
+\mathbf{Q}\,G^*\Bigl(\frac{\partial\mathbf{q}}{\partial\lambda}\Bigr)^{\!T},
+\qquad
+\frac{\partial s^2}{\partial c} = -\tfrac14\,
+\mathbf{Q}\,G^*\,\frac{\partial G}{\partial c}\,G^*\,\mathbf{Q}^T .
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
 
 ### Modulation functions
 

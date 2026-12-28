@@ -25,6 +25,11 @@ Since qR = εq + M, the image's term is the parent's at transformed indices:
 taken on the atom as it was given.  An operation that maps the atom onto
 itself is counted once, as on a three-dimensional special position.
 
+**q and the cell.**  At fixed indices q moves Q = h + m·q, and with it the
+exponent, by m·∂q·u; x̄₄ is integrated over and M and ε are integers, so nothing
+else in the integral moves.  The cell leaves the integral alone, since r and u
+are fractional.  Both move |Q|, and with it f and T, through the reciprocal metric G*.
+
 **The integral** is evaluated numerically, the established method (Petříček,
 V., Eigner, V., Dušek, M. & Čejchan, A. (2016). *Z. Kristallogr.* **231**, 301;
 van Smaalen 2007, § 2.5).  A function of the whole period takes equally spaced
@@ -38,7 +43,7 @@ Not built here, refused by name where it can be asked for
 * **d > 1**, more than one modulation vector.
 * A **commensurate** q, given as an exact ``Fraction``: the cells then sample
   a finite set of x̄₄ and the section t₀ is a parameter of the model.
-* **Magnetic** superspace groups, and moments.
+* **Magnetic** superspace groups, and moments: this is the nuclear part.
 * A modulated displacement parameter, a sawtooth, orthogonalised harmonics and
   x-harmonics.
 * Composite crystals, whose subsystems have different basic cells: a
