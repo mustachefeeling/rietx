@@ -18,6 +18,7 @@ from rietx.schemas.pdf import GaussianEnvelope, PDFData, PDFInstrument, PDFTerms
 from rietx.schemas.structure import AnisoU, BondRestraint, Structure
 from tests.test_pdf_model import BROADENING, CRYSTALS, _broad, _phase
 from tests.test_pdf_qspace import _model
+from tests.test_site_multiplicity_kept import _toy
 
 P = Parameter
 R = np.arange(150, 1201) * 0.01
@@ -1141,3 +1142,124 @@ def test_a_noisy_minimum_near_the_edge_is_a_minimum():
     assert result.diagnostics == []
     assert _values(result)["phases.0.atoms.Zn0.biso"] == pytest.approx(
         8 * np.pi**2 * .0125**2 / 2, rel=.05)
+
+
+def _split_pair(vary=None):
+    """An oxygen at half occupancy off the mirror of P n m a, and the G(r) of it on the mirror."""
+    phase = _toy(.27, occ=.5)
+    for atom in phase.atoms:
+        for c in (atom.x, atom.y, atom.z):
+            c.vary = None
+    o1 = phase.atoms[2]
+    o1.x.vary = o1.y.vary = o1.z.vary = vary
+    model, values = _model(_toy(.25), "neutron", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD),
+                   sigma=[.02] * len(R))
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+    return rx.PDFRefinement(Structure(phases=[phase]), ins, extension=20.0), data
+
+
+ONTO_THE_MIRROR = [["instrument.scale", "phases.0.atoms.O1.dof.*"]]
+
+
+def test_a_split_atom_that_lands_keeps_its_count_in_the_next_fit():
+    ref, data = _split_pair()
+    first = ref.fit(data, stages=ONTO_THE_MIRROR)
+    kept = [d for d in first.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT"]
+    assert [d.where for d in kept] == [["phases.0.atoms.O1"]]
+    assert "PDFRefinement" in kept[0].message and first.statistics.rw < 1e-6
+    again = ref.fit(data, stages=[["instrument.scale"]])
+    assert again.statistics.rw < 1e-6
+    assert again.instrument.scale.value == pytest.approx(1, abs=1e-6)
+    assert "SITE_MULTIPLICITY_KEPT" in [d.code for d in again.diagnostics]
+    # a new occupancy is a new statement, and is counted on the mirror
+    ref.structure.phases[0].atoms[2].occ.value = 1.0
+    assert ref.fit(data, stages=[["instrument.scale"]]).statistics.rw < 1e-4
+
+
+def test_an_atom_that_lands_on_a_fixed_position_loses_its_flag():
+    """The start is one of eight images round the fluorite oxygen's position."""
+    cell = {k: P(value=v) for k, v in dict(a=5.41, b=5.41, c=5.41, alpha=90., beta=90.,
+                                           gamma=90.).items()}
+    def ceria(x, occ, vary=None):
+        o = {c: P(value=x, vary=vary) for c in "xyz"}
+        return rx.Phase(name="CeO2", space_group="F m -3 m", cell=cell, atoms=[
+            rx.Atom(label="Ce1", species="Ce", biso=P(value=.4), **{c: P(value=0.) for c in "xyz"}),
+            rx.Atom(label="O1", species="O", occ=P(value=occ), biso=P(value=.6), **o)])
+    model, values = _model(ceria(.25, 1.), "neutron", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD),
+                   sigma=[.02] * len(R))
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+    ref = rx.PDFRefinement(Structure(phases=[ceria(.256, .25, True)]), ins, extension=20.0)
+    first = ref.fit(data, stages=ONTO_THE_MIRROR)
+    assert first.structure.phases[0].atoms[1].x.vary is None
+    assert "SITE_DOFS_RENUMBERED" in [d.code for d in first.diagnostics]
+    assert ref.fit(data, stages=[["instrument.scale"]]).statistics.rw < 1e-5
+
+
+def test_what_the_structure_leaves_open_is_said():
+    phase, data = _true()
+    start = _start(phase)
+    start[0].phases[0].atoms[1].species = "O3-"
+    said = rx.refine_pdf(*start, data, extension=20.0).diagnostics
+    assert "SPECIES_FALLBACK_NEUTRAL" in [d.code for d in said]
+    phase, data = _true(kind="neutron")
+    start = _start(phase, "neutron")
+    start[0].phases[0].atoms[0].species = "Gd"
+    said = {d.code: d for d in rx.refine_pdf(*start, data, extension=20.0).diagnostics}
+    assert said["NEUTRON_RESONANT_ABSORBER"].where == ["phases.0.atoms.Zn0"]
+
+
+def test_a_space_group_that_names_no_setting_is_said():
+    si = {c: P(value=.125) for c in "xyz"}
+    cell = {k: P(value=v) for k, v in dict(a=5.431, b=5.431, c=5.431, alpha=90., beta=90.,
+                                           gamma=90.).items()}
+    phase = rx.Phase(name="Si", space_group="F d -3 m", cell=cell,
+                     atoms=[rx.Atom(label="Si1", species="Si", biso=P(value=.5), **si)])
+    data = _true()[1]
+    said = rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+    assert "SPACE_GROUP_SETTING_ASSUMED" in [d.code for d in said]
+    phase.space_group = "F d -3 m:2"
+    said = rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+    assert "SPACE_GROUP_SETTING_ASSUMED" not in [d.code for d in said]
+
+
+@pytest.mark.parametrize("stages, held", [
+    ([["instrument.*"]], False), ([["instrument.*", "phases.0.atoms.*.dof.*"]], True)])
+def test_a_held_origin_is_said_where_a_stage_met_it(stages, held):
+    phase, data = _true()
+    start = _start(phase)
+    start[0].phases[0].floating_origin = "hold"
+    said = [d for d in rx.refine_pdf(*start, data, stages=stages, extension=20.0).diagnostics
+            if d.code == "ORIGIN_FIXED_ON_POLAR_AXIS"]
+    assert len(said) == held
+    assert all("unhold" not in d.suggestion for d in said)
+
+
+def test_a_flagged_coordinate_the_origin_holds_is_said():
+    phase, data = _true()
+    start = _start(phase)
+    start[0].phases[0].floating_origin = "hold"
+    for atom in start[0].phases[0].atoms:
+        atom.z.vary = True
+    said = rx.refine_pdf(*start, data, extension=20.0).diagnostics
+    assert "ORIGIN_FIXED_ON_POLAR_AXIS" in [d.code for d in said]
+
+
+def test_a_contact_that_no_anti_bump_row_holds_is_said():
+    from rietx.model.restraints import anti_bump_restraints
+    phase, data = _true(sigma=.02)
+    start = _start(phase, atoms__1__z=.02)
+    moved = start[0].phases[0]
+    # Zn-O is 1.95 Å along c at the answer and 2.05 Å at the start: no row at this margin
+    moved.restraints = anti_bump_restraints(moved, {("Zn", "O"): 2.0}, margin=0.0)
+    said = rx.refine_pdf(*start, data, stages=[["instrument.*"], ["phases.0.atoms.O1.dof.*"]],
+                         extension=20.0).diagnostics
+    assert "RESTRAINT_PAIRS_STALE" in [d.code for d in said]
+
+
+def test_a_stage_that_is_no_list_is_refused_by_name():
+    phase, data = _true()
+    with pytest.raises(ValueError, match="stages holds a Stage.*list of paths"):
+        rx.refine_pdf(*_start(phase), data, extension=20.0,
+                      stages=[rx.Stage(name="s", turn_on=["instrument.*"])])

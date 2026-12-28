@@ -39,15 +39,26 @@ from typing import get_args
 
 import numpy as np
 
+from . import _atom_paths
 from ._nearmiss import check_choice, did_you_mean
+from .crystallography.symmetry import TWIN_COORD_TOL
+from .crystallography.twins import keep_landed_tensors, keeps_landed_tensor
 from .model import rows
-from .model.forward_pdf import NARROWEST, CompiledPDFModel, _q_points, compile_pdf_model
+from .model.forward_pdf import (
+    NARROWEST,
+    CompiledPDFModel,
+    SiteSplit,
+    _q_points,
+    compile_pdf_model,
+    site_splits,
+)
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL, LinearInequality
 from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
 from .params.pdf import PDFParameterTable
+from .params.vector import clear_fixed_site_flags
 from .schemas.common import Diagnostic, Provenance
 from .schemas.pdf import (
     PDFData,
@@ -112,6 +123,10 @@ class PDFRefinement:
     scattering enters, the peak of one pair, and how many Å past the data the
     crystal is carried, which a G(r) with a cutoff in Q needs stated.
 
+    An atom that a fit moves onto a special position keeps the number of
+    positions it was fitted at, in later fits too, until it is moved or its
+    occupancy is changed (``SITE_MULTIPLICITY_KEPT``).
+
     A fit that raises leaves both models as they were.
     """
 
@@ -132,6 +147,27 @@ class PDFRefinement:
         self.weighting = weighting
         self.peak_shape = peak_shape
         self.extension = extension
+        #: by atom path, how the last answer placed the atom and where it left it
+        self._answer_split: dict[str, tuple] = {}
+
+    def _splits(self, structure: Structure) -> list[SiteSplit]:
+        """How each atom is put in the cell for the call starting now.
+
+        Decided from the coordinates, but for an atom still where the last
+        answer left it: it keeps the larger count it was fitted at, as a
+        ``Refinement`` keeps it.  One moved, re-occupied or put in another group
+        since is the caller's new statement.
+        """
+        from .refine import _site_of
+        phase = structure.phases[0]
+        out = site_splits(phase)
+        for j, atom in enumerate(phase.atoms):
+            was, at = self._answer_split.get(_atom_paths.base(0, phase.atoms, j), (None, None))
+            if at == _site_of(phase, atom) and len(was.rot) > len(out[j].rot):
+                out[j] = was
+            elif keeps_landed_tensor(atom):     # counted as one atom now, so its tensor
+                atom.aniso._landed_at = None    # has to be one the position allows
+        return out
 
     def fit(self, data: PDFData, *, sq: SQData | None = None,
             stages: Sequence[Sequence[str]] | None = None,
@@ -166,12 +202,22 @@ class PDFRefinement:
         transform = None if sq is None else _transform_of(sq, data)
         structure = self.structure.model_copy(deep=True)
         instrument = self.instrument.model_copy(deep=True)
+        from .refine import (
+            _anti_bump_start_phases,
+            _restraint_pairs_stale_diagnostics,
+            _split_by_site,
+        )
+        given = _input_findings(structure, instrument)
+        contacts = _anti_bump_start_phases(structure, "rietveld")
+        splits = self._splits(structure)
         table = PDFParameterTable(structure, instrument)
         if any(rec.mode == "centroid" for rec in table.origin_phases.values()):
             raise ValueError("floating_origin='centroid' is a restraint a G(r) fit does not "
                              "build. Use floating_origin='hold'")
         _refuse_stages(stages, table)
-        work = _Fit(self, structure, instrument, data, transform, table, max_nfev, max_compiles)
+        work = _Fit(self, structure, instrument, data, transform, table, max_nfev,
+                    max_compiles, splits)
+        work.given = given
         if stages is not None:
             asked = [glob for stage in stages for glob in stage]
             work.kept = [e.path for e in table.entries if table.held_by_setting(e.path)
@@ -192,9 +238,12 @@ class PDFRefinement:
                 raise ValueError(" ".join(
                     ["nothing is free: set vary=True on what should refine, or name it in "
                      "stages=[[...]].", *(d.message for d in work.asked)]))
+            work.stages.append(_stage_record(stage, n, stages is None, structure, table))
             work.solve()
         result = _result(self, work)
+        result.diagnostics += _restraint_pairs_stale_diagnostics(structure, contacts)
         self.structure, self.instrument = structure, instrument
+        self._answer_split = _split_by_site([splits], structure)
         return result
 
 
@@ -205,6 +254,11 @@ def _refuse_stages(stages, table: PDFParameterTable) -> None:
     if isinstance(stages, str) or any(isinstance(stage, str) for stage in stages):
         raise ValueError(f"stages={stages!r}: give a list of lists of paths, one list a stage, "
                          "as in [['instrument.*'], ['phases.0.cell.*']]")
+    if any(not isinstance(stage, Sequence) for stage in stages):
+        kinds = ", ".join(sorted({type(s).__name__ for s in stages if not isinstance(s, Sequence)}))
+        raise ValueError(f"stages holds a {kinds}, and a G(r) fit takes each stage as a list of "
+                         "paths, as in [['instrument.*'], ['phases.0.cell.*']]. A Stage's own list "
+                         "is its turn_on")
     if not len(stages):
         raise ValueError("stages=[] has no stage to run; leave it out to refine what is flagged "
                          "vary=True")
@@ -214,6 +268,105 @@ def _refuse_stages(stages, table: PDFParameterTable) -> None:
         raise ValueError(f"{', '.join(left)}: flagged vary=True, and no stage frees "
                          f"{'it' if len(left) == 1 else 'them'}. Name "
                          f"{'it' if len(left) == 1 else 'them'} in a stage, or set vary=None")
+
+
+def _stage_record(stage, n: int, flagged: bool, structure: Structure,
+                  table: PDFParameterTable) -> SimpleNamespace:
+    """What :func:`~rietx.refine._origin_diagnostics` reads of a stage: the rows
+    free in it, and those it asked for that the floating origin holds."""
+    def asked(path: str) -> bool:
+        if not flagged:
+            return any(fnmatch.fnmatchcase(path, glob) for glob in stage)
+        atoms = structure.phases[0].atoms
+        atom = atoms[_atom_paths.place(_atom_paths.split(path).atom, atoms)]
+        return any(getattr(atom, c).vary for c in "xyz")
+    return SimpleNamespace(name=f"stage {n}", freed=list(table.free_paths),
+                           blocked_by_hold=[p for p in table.origin_holds if asked(p)])
+
+
+def _input_findings(structure: Structure, instrument: PDFInstrument) -> list[Diagnostic]:
+    """What a powder fit says of the structure it is given, where a G(r) reads it too."""
+    from .crystallography.neutron import (
+        is_resonant_absorber,
+        normalize_species,
+        resonance_wavelengths,
+    )
+    from .refine import _species_fallback_diagnostics, _symmetry_silence_diagnostics
+
+    out = _symmetry_silence_diagnostics(structure)
+    if instrument.kind == "pdf_xray":
+        tube = SimpleNamespace(source=SimpleNamespace(kind="xray_cw"))   # all it asks
+        return out + _species_fallback_diagnostics(structure, tube)
+    where = {_atom_paths.base(ip, phase.atoms, j): normalize_species(atom.species)
+             for ip, phase in enumerate(structure.phases)
+             for j, atom in enumerate(phase.atoms) if is_resonant_absorber(atom.species)}
+    if where:
+        sits = "; ".join(f"{name} {energy:.4g} eV = {at:.3g} Å" for s in sorted(set(where.values()))
+                         for name, (energy, at) in resonance_wavelengths(s).items())
+        out.append(Diagnostic(
+            level="info", code="NEUTRON_RESONANT_ABSORBER", where=sorted(where),
+            message=(f"This structure contains a resonant absorber "
+                     f"({', '.join(sorted(set(where.values())))}). The lowest resonance is at "
+                     f"{sits}, and the data do not say at which wavelengths they were measured."),
+            suggestion="The fit uses the thermal scattering length. Near the resonance that "
+                       "value is wrong, and an occupancy or a displacement parameter on that "
+                       "site is wrong with it."))
+    return out
+
+
+def _origin_findings(table: PDFParameterTable, stages: list) -> list[Diagnostic]:
+    """A powder fit's words on a floating origin, with the cures a G(r) fit has."""
+    from .refine import _origin_diagnostics
+
+    cures = {"ORIGIN_FIXED_ON_POLAR_AXIS":
+             "Set the phase's floating_origin to None to let the whole structure slide again. The "
+             "fit then has a flat direction (FLAT_DIRECTION).",
+             "ORIGIN_NOT_FIXED": "Set vary=False on one atom's coordinate along that direction."}
+    return [d.model_copy(update={"suggestion": cures[d.code]})
+            for d in _origin_diagnostics(table, stages)]
+
+
+def _landing_findings(fit: _Fit) -> list[Diagnostic]:
+    """What to say of an atom the fit brought onto a special position.
+
+    It drops the ``vary=True`` such a position has no use for, and keeps the
+    tensor the fit ended with, as a powder fit does: the next fit would refuse both.
+    """
+    from .refine import _landed_diagnostics
+
+    phase, out = fit.structure.phases[0], []
+    for j, (atom, was, now) in enumerate(zip(phase.atoms, fit.splits, site_splits(phase),
+                                             strict=True)):
+        fitted, fresh, occ = len(was.rot), len(now.rot), atom.occ.value
+        if fresh >= fitted:
+            continue
+        whole = occ * fitted / fresh
+        out.append(Diagnostic(
+            level="warning", code="SITE_MULTIPLICITY_KEPT",
+            where=[_atom_paths.base(0, phase.atoms, j)], value=occ * (fitted - fresh),
+            message=(f"site {atom.label!r} of phase {phase.name!r} was fitted at {fitted} "
+                     f"positions in the cell, the orbit it started the fit with: {fitted} × "
+                     f"{occ:g} = {fitted * occ:g} atoms per cell. At the coordinates the fit "
+                     f"returns, {[round(a.value, 6) for a in (atom.x, atom.y, atom.z)]}, a new "
+                     f"model counts {fresh} positions: {fresh} × {occ:g} = {fresh * occ:g} atoms "
+                     f"per cell. The result uses the fitted count, and so do later fits of this "
+                     f"PDFRefinement until the site's coordinates, occupancy or space group "
+                     f"change. A new PDFRefinement and a written CIF use the fresh count."),
+            suggestion=(
+                (f"if the site is one atom on the special position, state it there at occupancy "
+                 f"{whole:g}, which keeps the fitted content; if it is a split pair the data do "
+                 f"not resolve, state" if whole <= 1.0 else
+                 f"the fitted content is {fitted * occ:g} atoms per cell, more than one atom on "
+                 f"the special position holds, so the site is a split pair or its occupancy is "
+                 f"wrong; to keep it split, state")
+                + f" it more than {TWIN_COORD_TOL:g} (fractional) from the special position, or a "
+                f"new PDFRefinement counts it at {fresh} positions.")))
+    out += [d.model_copy(update={"suggestion":
+                                 "Nothing to do: the position leaves the atom no coordinate to refine. "
+                                 "To refine them again, state the atom off it."})
+            for d in _landed_diagnostics(clear_fixed_site_flags(fit.structure, to=None))]
+    keep_landed_tensors(fit.structure)
+    return out
 
 
 def _held_by(path: str, table: PDFParameterTable) -> str:
@@ -393,7 +546,7 @@ class _Fit:
 
     def __init__(self, owner: PDFRefinement, structure: Structure, instrument: PDFInstrument,
                  data: PDFData, transform: _Transform | None, table: PDFParameterTable,
-                 max_nfev: int, max_compiles: int):
+                 max_nfev: int, max_compiles: int, splits: list[SiteSplit] | None = None):
         self.owner, self.data, self.transform, self.table = owner, data, transform, table
         self.structure, self.instrument = structure, instrument
         self.max_nfev, self.max_compiles = max_nfev, max_compiles
@@ -408,6 +561,11 @@ class _Fit:
         self.watch = False
         #: free rows no step of which, up or down, has a curve
         self.stuck: list[int] = []
+        #: how each atom is put in the cell, decided once for every compile
+        self.splits = site_splits(structure.phases[0]) if splits is None else splits
+        #: what the structure said before the fit, and what each stage had free
+        self.given: list[Diagnostic] = []
+        self.stages: list[SimpleNamespace] = []
         #: the patterns that freed nothing, of any stage
         self.asked: list[Diagnostic] = []
         #: what the last solve found: an earlier stage's is cured or repeated by it
@@ -435,7 +593,8 @@ class _Fit:
                                  values=values, weighting=self.owner.weighting,
                                  peak_shape=self.owner.peak_shape,
                                  extension=self.owner.extension,
-                                 q=None if self.transform is None else self.transform.q)
+                                 q=None if self.transform is None else self.transform.q,
+                                 splits=self.splits)
 
     def residual(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
         """The weighted misfit of every point, then of every restraint."""
@@ -895,8 +1054,8 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
     independent = None if spacing is None else _independent(r, spacing)
     structural = sum(p.startswith("phases.") for p in free)
     # both word what the table and the guards already hold
-    from .refine import _apply_esds, _guard_diagnostics, _origin_diagnostics
-    found = fit.asked + fit.found + _origin_diagnostics(table)
+    from .refine import _apply_esds, _guard_diagnostics
+    found = fit.given + fit.asked + fit.found + _origin_findings(table, fit.stages)
     own = {p for p, value, mine, given in zip(
         free, theta, fit.box[1], table.bounds()[1], strict=True) if value >= mine < given}
     listed = all(d.code != "PDF_PAIRS_UNSETTLED" for d in fit.found)
@@ -957,6 +1116,7 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         at_bound=e.path in on_bound if e.path in free else None, equations=[])
         for e in table.entries if e.path in moving]
     _apply_esds(table, parameters, fit.structure, fit.instrument)
+    found += _landing_findings(fit)
     return PDFResult(
         status="converged" if fit.outcome.status > 0 else "max_iter",
         parameters=parameters,
