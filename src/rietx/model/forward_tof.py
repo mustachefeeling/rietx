@@ -1347,7 +1347,10 @@ class CompiledTOFModel:
         correction (scale, Lorentz, absorption, extinction) divides out.
 
         A reflection with W_k = 0 (an empty window, an exactly absent |F|²) has
-        no ratio and is NaN in both arrays.  Evaluate-only: nothing is written.
+        no ratio and is NaN in both arrays.  So is a line past the margin
+        (:attr:`past_margin`): it takes its share of the counts its tail lies
+        on, and the end of a tail is no measurement of its intensity.
+        Evaluate-only: nothing is written.
         """
         if self.mode != "rietveld":
             raise RuntimeError(
@@ -1382,7 +1385,7 @@ class CompiledTOFModel:
             i_calc = (np.asarray(cp.reflections.multiplicity, dtype=np.float64)
                       * np.asarray(self._nuclear_f2(ip, d, values, cell),
                                    dtype=np.float64))
-            live = w_calc > 0.0
+            live = (w_calc > 0.0) & ~self.outside(ip)
             ratio = np.where(live, o_obs / np.where(live, w_calc, 1.0), np.nan)
             out.append((i_calc * ratio, np.where(live, i_calc, np.nan)))
         return out
@@ -2140,7 +2143,11 @@ def compile_tof_model(structure: Structure, instrument: Instrument,
         # group, the same object as before.
         refl, past = _generate_bank_reflections(
             src, phase, ip, cell, d_lo, d_hi, tof_min, tof_max,
-            None if solved_lines is None else solved_lines.hkl[ip])
+            # an extracted phase keeps the margin: a line past it would be a
+            # free intensity on the end of a tail.  One the solve listed
+            # inside the margin and the cell carried out stays
+            solved_lines.hkl[ip] if solved_lines is not None
+            else [] if mode == "pawley" else None)
         # A time-of-flight bank scatters off the same nuclei a constant-
         # wavelength neutron bank does, so the neutron scattering-length table
         # is the one that resolves — the branch T-1 already widened in

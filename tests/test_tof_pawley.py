@@ -812,6 +812,27 @@ def test_windows_sized_at_values_are_a_compiles_there(coarse):
     assert start.phases[0] is was and out.phases[0] is not was
 
 
+def test_a_line_past_the_margin_is_no_free_intensity_and_no_observation(truth):
+    """#2549 lists a line centred past the margin for the tail it puts on the
+    data.  A Pawley phase does not take it, and the partition gives it no I_obs
+    while its tail keeps its share of the counts."""
+    ones, cut = pattern(np.ones(len(GRID))), (11000.0, 33000.0)
+    wide = perovskite(strain=0.5)
+    model, _t, values = compiled(wide, bank(), ones, limits=cut)
+    far = model.outside(0)
+    assert far.any() and not far.all()
+    model.y_obs = np.asarray(model.evaluate(values))
+    (i_obs, i_calc), = model.structure_intensity_partition(values)
+    assert np.isnan(i_obs[far]).all() and np.isnan(i_calc[far]).all()
+    near = np.isfinite(i_calc)
+    assert near.sum() > 30
+    np.testing.assert_allclose(i_obs[near], i_calc[near], rtol=1e-9)
+
+    pawley, *_ = compiled(wide, bank(), ones, mode="pawley", limits=cut)
+    np.testing.assert_array_equal(pawley.phases[0].reflections.hkl,
+                                  model.phases[0].reflections.hkl[~far])
+
+
 @pytest.fixture
 def answers(monkeypatch):
     """``(solved, fresh, returned, values)`` of each compile at an answer."""
