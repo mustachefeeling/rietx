@@ -29,6 +29,7 @@ from typing import get_args
 
 import numpy as np
 
+from .. import _atom_paths
 from ..crystallography.adp import (
     U_NAMES,
     cartesian_basis,
@@ -265,6 +266,8 @@ class CompiledPDFModel:
     #: the sites' species, and the species pair of every row of ``pairs``
     species: list[str]
     species_pairs: list[tuple[int, int]]
+    #: what every path of each site starts with, in the sites' order
+    atom_bases: tuple[str, ...]
     aniso: list[bool]
     peak_shape: str
     rcut: float | None
@@ -304,8 +307,7 @@ class CompiledPDFModel:
         return tuple(float(values[f"phases.0.cell.{n}"]) for n in _CELL)
 
     def _of_atoms(self, values: dict, name: str) -> np.ndarray:
-        return np.array([values[f"phases.0.atoms.{j}.{name}"]
-                         for j in range(len(self.species))], dtype=np.float64)
+        return np.array([values[f"{base}.{name}"] for base in self.atom_bases], dtype=np.float64)
 
     def positions(self, values: dict) -> np.ndarray:
         """Fractional coordinates of the asymmetric unit, one row per atom."""
@@ -316,10 +318,10 @@ class CompiledPDFModel:
         """U* of each atom of the asymmetric unit, isotropic ones included."""
         astar, inverse = reciprocal_axis_lengths(*self._cell(values)), np.linalg.inv(m)
         return np.array([
-            ustar_from_ucif([values[f"phases.0.atoms.{j}.{n}"] for n in U_NAMES], astar)
+            ustar_from_ucif([values[f"{base}.{n}"] for n in U_NAMES], astar)
             if aniso else
-            values[f"phases.0.atoms.{j}.biso"] / (8 * np.pi**2) * inverse @ inverse.T
-            for j, aniso in enumerate(self.aniso)])
+            values[f"{base}.biso"] / (8 * np.pi**2) * inverse @ inverse.T
+            for base, aniso in zip(self.atom_bases, self.aniso, strict=True)])
 
     def distances_and_spreads(self, values: dict) -> tuple[np.ndarray, np.ndarray]:
         """Each row's distance (Å), and σ′² (Å²): the mean-square displacement of
@@ -552,6 +554,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
         pairs=PairTable(empty, empty, empty.reshape(0, 3), empty, []),
         b_coh=compiled.b_coh, species=compiled.species,
         species_pairs=[(a, b) for a in range(len(names)) for b in range(a, len(names))],
+        atom_bases=_atom_paths.bases(0, phase.atoms),
         aniso=compiled.aniso, peak_shape=peak_shape, rcut=rcut,
         inside=np.zeros(0, dtype=bool), has_terms=phase.pdf is not None,
         has_diameter=phase.pdf is not None and phase.pdf.spdiameter is not None)
