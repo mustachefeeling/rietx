@@ -10311,6 +10311,11 @@ ROWS: tuple[Row, ...] = (
                   "peak's height. tests/test_pdf_model.py::test_the_radius_reaches_the_last_tail "
                   "holds the radius to it, and ::test_g_is_the_sum_over_every_pair holds G(r) to "
                   "1e-10 relative rms of a sum with no cut on nine crystals")),
+    Row("rietx.model.forward_pdf._ROWS", "constant", tier="invariant", value=65536,
+        evidence=("pairs worked on at once, which bounds the memory of a long range. Each pair's "
+                  "distance and width is computed by itself, so no answer depends on it: "
+                  "tests/test_pdf_model.py::test_the_rows_worked_on_at_once_change_no_answer "
+                  "holds a third of the pairs at a time to the same numbers within 1e-14")),
     Row("rietx.model.pdf_transform.DEFAULT_DR", "constant", tier=2, value=0.01,
         evidence=("the step a G(r) gets when the caller gives no grid, Angstrom; decides how the "
                   "curve is sampled and no value at a point. Under pi/Q_max, the Nyquist step "
