@@ -434,6 +434,7 @@ def _api_bodies() -> str:
                                    reference_pages.api_results,
                                    reference_pages.api_indexing_export,
                                    reference_pages.api_techniques,
+                                   reference_pages.api_total_scattering,
                                    reference_pages.api_files_magnetic,
                                    reference_pages.api_everything_else,
                                    reference_pages.api_everything_else_m_z))
@@ -503,6 +504,7 @@ def test_a_name_described_twice_is_indexed_once(monkeypatch):
     tiers = [("Everyday calls", [("Reading data", ["rx.read_pattern"]), ("Refinement", []),
                                  ("Results", []), ("Peaks and indexing", [])], None),
              ("A technique", [("Its calls", ["rx.read_pattern", "rx.diagnose"])], "series"),
+             ("One alone", [("Its calls", ["rx.read_cif"])], "pdf"),
              ("Another", [("Its calls", ["rx.diagnose"])], "io"),
              ("Everything else in rx, A to L", [("", ["rx.capabilities"])], None),
              ("Everything else in rx, M to Z", [("", ["rx.refine"])], None)]
@@ -516,11 +518,14 @@ def test_a_name_described_twice_is_indexed_once(monkeypatch):
 
 def test_the_technique_pages_hold_every_technique_once():
     """`TECHNIQUE_PAGE_STARTS` cuts the technique tiers into three pages."""
-    titles = [title for title, _, key in reference_pages.api_tiers() if key]
+    tiers = {key: (title, sections) for title, sections, key in reference_pages.api_tiers() if key}
+    # a technique alone on its page gives it the sections' titles
+    alone = [title for title, _ in tiers.pop("pdf")[1]]
+    titles = [title for title, _ in tiers.values()]
     pages = [reference_pages.api_techniques(), reference_pages.api_total_scattering(),
              reference_pages.api_files_magnetic()]
     found = [re.findall(r"^## (.+)$", page, re.M) for page in pages]
-    assert sum(found, []) == titles
+    assert found[0] + found[2] == titles and found[1] == alone
     assert all(found)
 
 
