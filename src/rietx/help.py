@@ -2803,6 +2803,19 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "also gets a BOUND_HIT or FLOOR_HIT warning that names it."
         ),
     ),
+    "COORDINATES_AT_A_CENTRE": HelpEntry(
+        title="The start has a centre of symmetry the space group lacks",
+        description=(
+            "The atoms are placed about a centre of symmetry that the space group does not "
+            "have. The pattern then changes by the same amount for a step up and a step down "
+            "in the named coordinates, so the fit has no slope to follow and leaves them "
+            "where they started, with no esd. This happens when a polar structure starts at "
+            "the coordinates of its centrosymmetric parent, or a flat molecule in P 2₁ "
+            "starts at right angles to the axis. The fit can converge there with a poor "
+            "Rwp. Start again with some of the atoms moved off the centre and compare the "
+            "two fits, or use a space group that has the centre."
+        ),
+    ),
     "COVARIANCE_DIRECTION_DISCARDED": HelpEntry(
         title="A combination of parameters is not measured",
         description=(

@@ -93,6 +93,7 @@ from .optimize.least_squares import (
     _main_line_wavelength,
     _multi_closures,
     _refuse_joint_preview,
+    centred_paths,
     covariance_estimates,
     rechart_outcome,
     run_multi_least_squares,
@@ -150,6 +151,7 @@ from .refine import (
     _carry_lebail,
     _cell_runaway_diagnostic,
     _cell_runaway_withheld,
+    _centred_diagnostics,
     _charge_not_stated_diagnostics,
     _check_declaration,
     _column_separation,
@@ -516,6 +518,12 @@ DIAGNOSTIC_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
     "_occupancy_once": (
         (SPECIMEN,), "joint-only (WP-2028): _occupancy_flag_diagnostics asked "
                      "of every pattern's table"),
+    "_centred_diagnostics": (
+        (SPECIMEN,), "a coordinate is the one structure's, so one the atoms' "
+                     "centre keeps still is told once (_centred_once)"),
+    "_centred_once": (
+        (SPECIMEN,), "joint-only: _centred_diagnostics asked of every pattern's "
+                     "table"),
     "_rigid_body_unsupported": (
         (SPECIMEN,), "a body DOF is the one structure's, so a column that "
                      "measured nothing is told once, a per-pattern one in each "
@@ -4769,7 +4777,10 @@ class JointRefinement:
         # a free body DOF whose column measured nothing (WP-1805, SPECIMEN),
         # asked of every pattern as the occupancy is (WP-2332, #1988)
         if stderr is not None:
-            diagnostics = diagnostics + _rigid_body_once(mt, per_esds)
+            centred = [centred_paths(m, t, th) for m, t, th in
+                       zip(models, mt.tables, thetas, strict=True)]
+            diagnostics = (diagnostics + _centred_once(mt, per_esds, centred)
+                           + _rigid_body_once(mt, per_esds, centred))
 
         weight_note = ("unit (each point's esd governs)"
                        if all(w == 1.0 for w in weights)
@@ -5735,7 +5746,27 @@ def _occupancy_once(mtable, per_values, per_esds) -> list[Diagnostic]:
     return list(seen.values())
 
 
-def _rigid_body_once(mtable, per_esds) -> list[Diagnostic]:
+def _centred_once(mtable, per_esds, centred) -> list[Diagnostic]:
+    """``COORDINATES_AT_A_CENTRE`` for the joint fit, :func:`_occupancy_once`'s
+    shape: a shared coordinate is one finding named bare, one made per pattern
+    is named ``pattern.h.…``.  ``centred`` is each pattern's
+    :func:`~rietx.optimize.least_squares.centred_paths`."""
+    seen: dict[tuple[str, ...], Diagnostic] = {}
+    for h, table in enumerate(mtable.tables):
+        for d in _centred_diagnostics(table, per_esds[h], centred[h],
+                                      mtable.structures[h], verb="JointRefinement"):
+            where = [_specimen_path(mtable, h, p) for p in d.where]
+            if where != d.where:
+                message = d.message
+                for bare, scoped in zip(d.where, where, strict=True):
+                    message = message.replace(bare, scoped, 1)
+                d = d.model_copy(update={"where": where,
+                                         "message": f"{message} (pattern {h})"})
+            seen.setdefault(tuple(where), d)
+    return list(seen.values())
+
+
+def _rigid_body_once(mtable, per_esds, centred=None) -> list[Diagnostic]:
     """``RIGID_BODY_UNSUPPORTED`` for the joint fit, asked of every pattern
     (WP-2332, issue #1988).
 
@@ -5750,8 +5781,8 @@ def _rigid_body_once(mtable, per_esds) -> list[Diagnostic]:
     """
     seen: dict[tuple[str, ...], Diagnostic] = {}
     for h, table in enumerate(mtable.tables):
-        for d in _rigid_body_unsupported(table, per_esds[h],
-                                         verb="JointRefinement"):
+        for d in _rigid_body_unsupported(table, per_esds[h], verb="JointRefinement",
+                                         centred=centred[h] if centred else ()):
             where = [_specimen_path(mtable, h, p) for p in d.where]
             if where != d.where:
                 message = d.message

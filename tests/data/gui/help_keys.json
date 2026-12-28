@@ -70,6 +70,7 @@
   "diagnostics:CIF_SPECIES_UNREAD",
   "diagnostics:COMPARISON_UNCONVERGED",
   "diagnostics:CONSTRAINT_ACTIVE",
+  "diagnostics:COORDINATES_AT_A_CENTRE",
   "diagnostics:COVARIANCE_DIRECTION_DISCARDED",
   "diagnostics:COVARIANCE_UNAVAILABLE",
   "diagnostics:DATA_SUPPORT_BELOW_PREFERRED",

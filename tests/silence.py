@@ -2792,6 +2792,18 @@ def _flat(tt):
     return PatternData(two_theta=list(map(float, tt)), intensity=[0.0] * len(tt))
 
 
+def _centred(y: float) -> list:
+    """Three atoms of P 2₁, two at y = 0.2 and the third at ``y``, asked at
+    their placed values with no esd for the coordinates."""
+    from rietx.optimize.least_squares import centred_paths
+    from rietx.refine import _centred_diagnostics
+    from tests.test_centred_start import compiled, p21
+
+    structure, model, table = compiled(p21(0.2, y, 0.2))
+    return _centred_diagnostics(table, {}, centred_paths(model, table, table.x0()),
+                                structure)
+
+
 def _rigid_body(blind: tuple[str, ...]) -> list:
     """A body's free DOFs, of which the fit measured all but ``blind``."""
     from rietx.params.vector import ParameterTable
@@ -3323,6 +3335,8 @@ SILENCE: dict[str, Pair] = {
     "CELL_RUNAWAY": Pair(
         lambda: _cell_reset(50.0), lambda: _cell_reset(1.001) + _ordinary(),
         "tests/test_cell_runaway_safety.py"),
+    "COORDINATES_AT_A_CENTRE": Pair(
+        lambda: _centred(0.2), lambda: _centred(0.21), "tests/test_centred_start.py"),
     "COVARIANCE_DIRECTION_DISCARDED": Pair(
         lambda: _discarded(lambda j: j[:, 0] + j[:, 1]),
         lambda: _discarded(lambda j: j[:, 0] + j[:, 1] + 0.1 * j[:, 4]) + _ordinary(),

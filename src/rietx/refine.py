@@ -162,6 +162,7 @@ from .optimize.least_squares import (
     _jacobian_for,
     _main_line_wavelength,
     _make_residual,
+    centred_paths,
     covariance_estimates,
     floor_sets_esd,
     model_inequalities,
@@ -16272,7 +16273,10 @@ def _build_result(model: AnyCompiledModel, table: ParameterTable,
     # A free rigid-body DOF the data gave no gradient (WP-1805): named, never
     # left to read as a body that refined
     if stderr_internal is not None:
-        diagnostics = diagnostics + _rigid_body_unsupported(table, stderr_phys)
+        centred = centred_paths(model, table, theta)
+        diagnostics = (diagnostics
+                       + _centred_diagnostics(table, stderr_phys, centred, structure)
+                       + _rigid_body_unsupported(table, stderr_phys, centred=centred))
 
     # The width census against the answer's own widths (WP-1336, issue #249):
     # the one width check that looks at the data rather than at a refined
@@ -19166,8 +19170,60 @@ def _width_census_diagnostics(model: CompiledModel, values: dict[str, float],
     return refinement_width_diagnostics(measured, modelled, len(positions))
 
 
+#: How many of ``COORDINATES_AT_A_CENTRE``'s paths its message spells out;
+#: ``where`` holds them all.
+CENTRED_PATHS_LISTED = 5
+
+
+def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
+                         centred: Mapping[str, tuple[int, np.ndarray]],
+                         structure: Structure,
+                         verb: str = "Refinement") -> list[Diagnostic]:
+    """``COORDINATES_AT_A_CENTRE``: free coordinates the fit could not move,
+    because the atoms as placed have a centre their space group lacks.
+
+    One finding per phase, ``where`` the free paths
+    :func:`~rietx.optimize.least_squares.centred_paths` found at the answer,
+    less any that carries an esd (a restraint measured it).  The pattern is
+    even in each of them there, so its slope is zero whatever the data say, and
+    the fit converges at the start value even where the true structure is
+    elsewhere.  No number is compared: a linear body of
+    P 2₁ started in the a-c plane kept its place at Rwp 0.54 where 0.03 was to
+    be had, 25° away.  Whether the atoms belong at the centre is a question for
+    another start or another space group, and neither is chosen here.
+    """
+    by_phase: dict[int, list[str]] = {}
+    for path, (ip, _at) in centred.items():
+        if esds.get(path) is None:
+            by_phase.setdefault(ip, []).append(path)
+    out = []
+    for ip, paths in by_phase.items():
+        phase = structure.phases[ip]
+        at = ", ".join(f"{v % 1.0:.4g}" for v in centred[paths[0]][1])
+        shown = ", ".join(paths[:CENTRED_PATHS_LISTED])
+        more = len(paths) - CENTRED_PATHS_LISTED
+        # a stage refuses a turn held in part (RIGID_BODY_PARTIAL_TURN)
+        whole = (", a body's whole turn together"
+                 if any(_ROTATION_PATH.match(p) for p in paths) else "")
+        out.append(Diagnostic(
+            level="warning", code="COORDINATES_AT_A_CENTRE", where=paths,
+            message=(f"Phase {ip} ({phase.name}): the atoms are placed about a centre of "
+                     f"symmetry at ({at}), which {phase.space_group} does not have. The "
+                     f"pattern is the same for a step up and a step down in each of "
+                     f"{len(paths)} free parameter(s) ({shown}"
+                     + (f", and {more} more" if more > 0 else "")
+                     + "), so the fit has no slope to follow and left them where they "
+                     "started. A converged fit does not show that they belong there."),
+            suggestion=("To find out, start again with some of these atoms moved off the "
+                        "centre, and compare the two fits. If they do belong on it, use a "
+                        f"space group that has the centre, or {verb}.hold these "
+                        f"parameters{whole}.")))
+    return out
+
+
 def _rigid_body_unsupported(table: ParameterTable, esds: Mapping[str, float],
-                            verb: str = "Refinement") -> list[Diagnostic]:
+                            verb: str = "Refinement",
+                            centred: Collection[str] = ()) -> list[Diagnostic]:
     """``RIGID_BODY_UNSUPPORTED``: a free body DOF that measured nothing.
 
     One finding per body, ``where`` its DOFs whose column had no gradient at
@@ -19180,7 +19236,9 @@ def _rigid_body_unsupported(table: ParameterTable, esds: Mapping[str, float],
     about an axis the template is symmetric under.  Every body atom row then
     carries no esd either, which the rows already say; this says which DOF
     did it.  A body a stage *held* (an absent phase, WP-1301) is
-    ``PHASE_UNCONSTRAINED``'s, never this.
+    ``PHASE_UNCONSTRAINED``'s, never this, and a DOF in ``centred`` is
+    ``COORDINATES_AT_A_CENTRE``'s: holding it would keep a start that may be
+    wrong.
 
     The suggestion never steers into ``RIGID_BODY_PARTIAL_TURN`` (WP-1805):
     where holding just the blind DOFs would leave two free turn directions of
@@ -19197,7 +19255,8 @@ def _rigid_body_unsupported(table: ParameterTable, esds: Mapping[str, float],
     blind: dict[str, list[str]] = {}
     names: dict[str, str] = {}
     for path in (e.path for e in table.entries):
-        if path in owner and path in free and esds.get(path) is None:
+        if (path in owner and path in free and esds.get(path) is None
+                and path not in centred):
             names[bases[path]] = owner[path]
             blind.setdefault(bases[path], []).append(path)
     return [Diagnostic(

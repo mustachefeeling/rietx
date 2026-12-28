@@ -1585,6 +1585,20 @@ ROWS: tuple[Row, ...] = (
                   "(the Stephens cone, Gamma_G^2 >= 1e-8) in the final stage; fires exactly "
                   "when the count is above zero; the inequalities are physics (a variance "
                   "cannot be negative); gates nothing")),
+    Row("COORDINATES_AT_A_CENTRE", "code", tier=1, ambiguity=1,
+        response="warning",
+        responds=("do not quote the named coordinates, or a tilt or shift, as measured, and do "
+                  "not read a poor fit as the wrong composition: start again off the centre and "
+                  "compare"),
+        evidence=("theory: a powder line carries the mean |F|^2 of h and -h, the same for a "
+                  "structure and its inverse, so where the atoms as placed have a centre the "
+                  "space group lacks the pattern is even in every coordinate odd under it and "
+                  "its slope is zero there (the identity <|F|^2> = |A|^2 + |B|^2 of "
+                  "crystallography.structure_factor, WP-0504); fires "
+                  "exactly where a free column is such a one and has no esd "
+                  "(refine.py _centred_diagnostics, "
+                  "optimize.least_squares._centred_columns); moves nothing and gates nothing"),
+        scope=("structure",)),
     Row("COVARIANCE_DIRECTION_DISCARDED", "code", tier=1, ambiguity=1,
         response="warning",
         responds=("do not quote these values, whether a width, a cell or a scale: the data fix "
@@ -11806,6 +11820,13 @@ ROWS: tuple[Row, ...] = (
                  "unmeasured case was built (WP-2011, PR #1191); its evidence re-read by the "
                  "generality judge in WP-2017 (holds)."),
         approved="2026-12-20", approved_by="checked"),
+    Row("rietx.optimize.least_squares._CENTRE_EPS", "constant", tier=1, value=16.0,
+        evidence=("numerical floor: _centred_columns takes an atom for the image a centre gives "
+                  "it, and a column's slopes for odd under it, within 16 eps of the largest "
+                  "coordinate or slope. One eps was the most needed over 83 synthetic bodies "
+                  "with a centre of their own, turned at random in P 21, P 1 and Cc, beta to "
+                  "140 deg (2026-12-28). An atom 1e-6 of a cell off the centre is off it, and "
+                  "its column is kept as computed.")),
     Row("rietx.optimize.least_squares._SLIDE_EPS", "constant", tier=1, value=16.0,
         evidence=("numerical floor: _still_columns takes a column for a slide of the whole phase "
                   "only where its atoms' slopes, in A, depart from one by less than 16 eps of the "
@@ -13034,6 +13055,9 @@ ROWS: tuple[Row, ...] = (
                   "nothing; among the resonant absorbers the element cross-sections jump from Yb's "
                   "34.8 to Cd's 2520 barn, and any line from 100 to 2500 picks the same four "
                   "(tests/test_neutron_cw.py::test_the_strong_absorber_line_sits_in_a_gap_of_the_table)")),
+    Row("rietx.refine.CENTRED_PATHS_LISTED", "constant", tier="invariant", value=5,
+        evidence=("answer-invariant: shortens the spelled-out list only; where holds every "
+                  "path at any cap")),
     Row("rietx.refine.RESTRAINT_PAIRS_STALE_LISTED", "constant", tier="invariant", value=5,
         evidence=("answer-invariant: shortens the spelled-out list only; the count, value and "
                   "where are the same at any cap; tests/test_planarity_restraints.py::test_the_"
@@ -17657,6 +17681,9 @@ ROWS: tuple[Row, ...] = (
         evidence=("arithmetic: names the two other ways to fix the origin, and that letting "
                   "it slide is a flat direction; on a phase hold_floating_origin() left "
                   "declaring 'centroid', names the other declaration (WP-2029)")),
+    Row("COORDINATES_AT_A_CENTRE.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
+        evidence=("arithmetic: names the three ways on (another start, a space group with the "
+                  "centre, a hold) and picks none")),
     Row("ORIGIN_NOT_FIXED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence="arithmetic: names two ways to fix the origin; picks neither"),
     Row("PARAMETRIC_FORM_REJECTED.suggestion", "suggestion", tier=1, ambiguity=3, value=2,

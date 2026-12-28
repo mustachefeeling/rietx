@@ -3963,15 +3963,18 @@ def _still_columns(table: ParameterTable, theta: np.ndarray,
 
 #: How far rounding alone may take an atom off the image a centre gives it, or
 #: a slope off the odd one, in eps of the largest coordinate or slope
-#: (:func:`_centred_columns`).
-_CENTRE_EPS = 64.0
+#: (:func:`_centred_columns`).  One was the most needed in 83 bodies with a
+#: centre of their own, turned at random in P 1, P 2₁ and Cc, in cells as
+#: skewed as β = 140°.
+_CENTRE_EPS = 16.0
 
 
 def _centre_candidates(model, table: ParameterTable) -> list[tuple]:
     """:func:`_coordinate_columns` a centre could make still: in each phase
     they move the space group has no inversion, and the pattern is computed
     from the atoms' scattering factors alone.  A phase with moments, with
-    satellites or with a tabulated |F|² is left as it was computed."""
+    satellites or with a tabulated |F|² is left as it was computed, and so is
+    the column of a distortion-mode amplitude."""
     def plain(ip: int) -> bool:
         phase = model.phases[ip]
         if (phase.mode != "rietveld" or phase.magnetic is not None
@@ -3980,8 +3983,10 @@ def _centre_candidates(model, table: ParameterTable) -> list[tuple]:
         rot = _group_arrays(group_key(resolve_group(*table._phase_groups[ip])))[1]
         return not (rot == -np.eye(3)).all(axis=(1, 2)).any()
 
+    modes = {c for c, reach in enumerate(_column_identities(table, _column_extras(table)))
+             if any(".distortion_modes." in q for q in (reach[0], *reach[1]))}
     return [(c, phases) for c, phases in _coordinate_columns(table)
-            if all(plain(ip) for ip in phases)]
+            if c not in modes and all(plain(ip) for ip in phases)]
 
 
 def _centres(x: np.ndarray, kinds: list, u: np.ndarray, rot: np.ndarray,
@@ -4046,9 +4051,8 @@ def _centred_columns(model, table: ParameterTable, theta: np.ndarray,
     +δ·s and by -δ·s, ``s`` odd under it, gives a structure and its inverse,
     so the pattern is even in δ and its derivative along ``s`` is zero.  Atoms
     of P 2₁ all at one y have such a centre, and so has a polar perovskite
-    started at its cubic coordinates.  Least squares can not leave that point,
-    and the normal matrix is singular there (Ermer & Dunitz, 1970, *Acta
-    Cryst.* A26, 163).
+    started at its cubic coordinates.  A least-squares step follows slopes, so
+    it can not leave that point.
 
     Computed, the column is a sum that cancels to rounding, which the solver
     scales up to unit length and follows, as it does for a slide
@@ -4122,13 +4126,18 @@ def _centred_columns(model, table: ParameterTable, theta: np.ndarray,
     return out
 
 
-def centred_paths(model, table: ParameterTable, theta: np.ndarray) -> dict[str, int]:
-    """Each free path :func:`_centred_columns` finds at ``theta``, with the
-    first phase it moves: what ``COORDINATES_AT_A_CENTRE`` names."""
-    n = len(table.free_paths)
-    found = _centred_columns(model, table, np.asarray(theta, dtype=np.float64)[:n],
-                             _centre_candidates(model, table))
-    return {table.free_paths[c]: hits[0][0] for c, hits in found.items()}
+def centred_paths(model, table: ParameterTable,
+                  theta: np.ndarray) -> dict[str, tuple[int, np.ndarray]]:
+    """Each free path a centre of the atoms makes still at ``theta``
+    (:func:`_centred_columns`), with the first phase it moves and that centre's
+    position: what ``COORDINATES_AT_A_CENTRE`` names.  A column that only slides
+    the phase (:func:`_still_columns`) is left out: no start moves the data
+    along it."""
+    theta = np.asarray(theta, dtype=np.float64)[:len(table.free_paths)]
+    found = _centred_columns(model, table, theta, _centre_candidates(model, table))
+    slides = _still_columns(table, theta, _origin_shift_candidates(table)) if found else {}
+    return {table.free_paths[c]: (hits[0][0], hits[0][1] / 2.0)
+            for c, hits in found.items() if c not in slides}
 
 
 def _jacobian_for(model, table, backend: str):
