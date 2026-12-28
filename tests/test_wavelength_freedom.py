@@ -2274,6 +2274,48 @@ def test_every_lambda_set_to_refine_is_refused_before_the_first_stage(
 
 
 @pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("scale", [1e-9, 0.05])
+@pytest.mark.parametrize("route", ["instruments", "set_vary"])
+def test_every_lambda_set_to_refine_runs_beside_an_unseen_phase(
+        cu_mixture, mo_mixture, route, scale):
+    """A listed phase the data hold nothing of, its cell undecided and 1000 ppm off.
+
+    The run lets it be once its first stage has read it as unseen, so the
+    refusal before the fit reads the same thing first.  At a scale of 0.05 the
+    starting model draws it, and only refining the scales tells it is absent.
+    """
+    instruments = [_ds(1.5406), _ds(0.7107)]
+    if route == "instruments":
+        for ins in instruments:
+            ins.source.lines[0].wavelength.vary = True
+    joint = JointRefinement(
+        _with_ni(ceo2_free=None, ppm=1000.0, scale=scale), instruments)
+    if route == "set_vary":
+        joint.set_vary(WL, True)
+    result = joint.fit([cu_mixture, mo_mixture], plan=_two_stage(CEO2_A),
+                       telemetry=False)
+    rows = {p.path: p for p in result.parameters}
+    assert abs(_z(rows[f"pattern.0.{WL}"], LAM_CU)) < 4.0
+    assert abs(_z(rows[f"pattern.1.{WL}"], LAM_MO)) < 4.0
+    assert [s.name for s in result.stages] == ["scale_bkg", "lam"]
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+def test_every_lambda_set_to_refine_is_refused_beside_a_seen_phase(mo_mixture):
+    """The same call on data that hold the undecided phase: refused, unrun."""
+    joint = JointRefinement(_with_ni(ceo2_free=None, scale=0.05),
+                            [_ds(1.5406), _ds(0.7107)])
+    joint.set_vary(WL, True)
+    seen: list = []
+    before = joint.mtable.x0().copy()
+    with pytest.raises(ValueError, match="before the fit starts.*Phase 2's cell"):
+        joint.fit([_ni_synth(), mo_mixture], plan=_two_stage(CEO2_A),
+                  events=seen.append, telemetry=False)
+    assert not seen
+    np.testing.assert_array_equal(joint.mtable.x0(), before)
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
 def test_an_unseen_phase_keeps_no_wavelength_fixed(cu_mixture, mo_mixture):
     """A listed phase the data hold nothing of, its cell 1000 ppm wrong.
 

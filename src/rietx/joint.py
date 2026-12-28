@@ -1936,6 +1936,12 @@ def _hold_declared(mtable: MultiParameterTable, declare: Declaration) -> None:
     mtable._rebuild_columns()
 
 
+#: a phase scale or a background coefficient, by its joint name: the rows the
+#: pattern is linear in (:meth:`JointRefinement._read_unseen`)
+_LINEAR_ROW = re.compile(
+    r"(pattern\.\d+\.)?(phases\.\d+\.scale|instrument\.background\..+)$")
+
+
 def _compile_pattern(h: int, n: int, structure, instrument, data, **kw):
     """``refine._compile_for`` for pattern ``h`` of ``n``, a refusal named.
 
@@ -3170,7 +3176,6 @@ class JointRefinement:
         self._refuse_unhonoured_settings(plan, mode)
         if staged is False:
             plan = _all_at_once(plan)
-        self._refuse_undecided_wavelengths(plan, mode, planned=planned)
         limits = _pattern_windows(data, self.mtable.instruments,
                                   "JointRefinement.fit()",
                                   two_theta_limits=two_theta_limits,
@@ -3182,6 +3187,8 @@ class JointRefinement:
         weights = [1.0] * n if weights is None else list(weights)
         if len(weights) != n or any(w <= 0 for w in weights):
             raise ValueError("weights must be one positive number per pattern")
+        self._refuse_undecided_wavelengths(plan, mode, data, limits, weights,
+                                           planned=planned)
         # before a run is recorded or an event emitted (WP-1949)
         _refuse_joint_preview(events)
 
@@ -3330,17 +3337,20 @@ class JointRefinement:
                 "set to refine, name a plan with a stage that frees them, or "
                 f"leave them to the plan with ref.set_vary({missing[:10]!r}, None).")
 
-    def _refuse_undecided_wavelengths(self, plan: RefinementPlan, mode: str, *,
+    def _refuse_undecided_wavelengths(self, plan: RefinementPlan, mode: str,
+                                      data, limits, weights, *,
                                       planned: bool) -> None:
         """Refuse a λ set to refine that a stage of ``plan`` could not refine.
 
         ``Refinement._refuse_undecided_wavelength`` on a joint fit, before any
-        stage is solved.  The stages' frees and fixes are replayed on a copy
+        stage is run.  The stages' frees and fixes are replayed on a copy
         of the table, through the fence :meth:`_run_plan` asks of each.  The
         table asks nothing of a cell that stays put when it is built, since the
         plan that may free it is known only here (review of PR #1575, round 5).
-        No phase counts as unseen yet, as in the single fit, so an undecided
-        cell of one the data turn out not to hold is refused here too.
+
+        The run lets an undecided cell be where an earlier stage's answer could
+        not see its phase, so a refusal after a first stage is not certain
+        until that is read (:meth:`_read_unseen`).
 
         ``planned`` says the caller gave the plan, whose glob then frees a λ
         whose vary is ``None``; and only then does a stage's name mean
@@ -3355,6 +3365,7 @@ class JointRefinement:
             table.forget_stages()
         mt.set_vary(["*"], False)
         flagged = mt.rows_with_setting(True)
+        refined: set[str] = set()
         for stage in plan.run_stages(paths=mt.row_names()):
             try:
                 mt.set_vary(stage.turn_on, True)
@@ -3366,7 +3377,14 @@ class JointRefinement:
                         mt.set_vary(kept, True)
                 if mode != "rietveld" and (dead := _joint_mode_fixed(mt, mode)):
                     mt.set_vary(dead, False)
-                mt.settle_cells()
+                try:
+                    mt.settle_cells()
+                except ValueError:
+                    if mode != "rietveld" or not self._read_unseen(
+                            mt, refined, plan, data, limits, weights):
+                        raise
+                    mt.settle_cells()
+                refined |= mt.free_rows()
             except ValueError as exc:
                 head, asks, tail = str(exc).rpartition(OR_FIX_WAVELENGTH)
                 unset = "False" if planned else "None or False"
@@ -3378,6 +3396,35 @@ class JointRefinement:
                          "freed in the wavelength's own stage.  ")
                 raise ValueError(
                     f"{what} refused before the fit starts.  {freed}{said}") from exc
+
+    def _read_unseen(self, mt: MultiParameterTable, refined: set[str],
+                     plan: RefinementPlan, data, limits, weights) -> bool:
+        """Note on ``mt`` the phases the data cannot see, or say there are none.
+
+        The reading the run takes at the end of a stage, with its own test and
+        threshold, on a copy of this fit: the phase scales and backgrounds among
+        ``refined``, what the plan's stages so far leave refined, from the
+        starting model.  A wrong reading costs no wrong answer, since the run
+        asks again at the wavelength's own stage.
+        """
+        linear = sorted(p for p in refined if _LINEAR_ROW.match(p))
+        if not any(p.endswith(".scale") and "phases." in p for p in linear):
+            return False
+        ref = copy.copy(self)
+        ref.mtable = copy.deepcopy(self.mtable)
+        ref.mtable.set_fit_mode("rietveld")
+        ref._fitted_y = list(self._fitted_y)
+        ref._twin_findings = list(self._twin_findings)
+        try:
+            ref._run_plan(RefinementPlan(
+                stages=[Stage("scales", linear)],
+                phase_support_sigma=plan.phase_support_sigma),
+                "rietveld", data, limits, weights, None, None)
+        except ValueError:      # the run's to say, at its own first stage
+            return False
+        for table, read in zip(mt.tables, ref.mtable.tables, strict=True):
+            table.seat_unseen(read.unseen_phases())
+        return any(table.unseen_phases() for table in mt.tables)
 
     # -- the single fit's body verbs a joint fit does not have (WP-2332) -----
     def check_rigid_bodies(self, data: list[PatternData] | None = None, **kw):
