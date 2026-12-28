@@ -42,6 +42,45 @@ PDFRadiation = Literal["xray", "neutron"]
 class ReductionRecord(Base):
     """How a total-scattering function was made, as far as the file says.
 
+    Attributes
+    ----------
+    writer
+        The program whose header the file carries. ``None`` where the file does not say.
+    writer_version
+        That program's version, as the header gives it.
+    labels
+        The column labels of the axis and of the function, as written in the file.
+    radiation
+        ``xray`` or ``neutron``, from the header or from the caller. ``None`` is not
+        stated.
+    wavelength
+        The wavelength in Å the reduction was made with. ``None`` is not stated.
+    composition
+        The amount of each element, relative to the others. ``None`` is not stated.
+    normalisation
+        What S(Q) was divided by. ``<f>^2`` is the square of the average scattering
+        factor, the one convention rietx reads. ``None`` is not stated.
+    header_qmin, header_qmax
+        The Q limits in Å⁻¹ that the header states. They are recorded and never used,
+        because a header can name a limit past the last measured point.
+    header_qmaxinst
+        The Q in Å⁻¹ up to which PDFgetX3 used the measured pattern, from its header.
+    rpoly
+        The distance in Å below which the polynomial correction can leave false features
+        in G(r). ``None`` where no polynomial was taken off, or none is stated.
+    header_rho0
+        The number density in the header, in atoms Å⁻³. It is often a program's default,
+        so a fit takes the density from its cell instead.
+    corrections
+        PDFgetX2's correction switches by the name the file gives them, each on or off.
+    sigma_source
+        ``file`` for esds read from the file's own column. ``None`` with no esds.
+    qmin, qmax
+        The Q limits in Å⁻¹ this G(r) was transformed between, as the caller stated
+        them. ``None`` is not stated.
+
+    Notes
+    -----
     Two groups of fields, and which one a number is in says who stated it.
     ``header_*`` and the fields down to ``corrections`` are the file's own
     words: they are recorded and never applied, since a header can disagree
@@ -117,6 +156,26 @@ def _sigma_gaps(x: np.ndarray, sigma: np.ndarray | None) -> list[tuple[float, fl
 class PDFData(Base):
     """A reduced pair distribution function G(r).
 
+    Attributes
+    ----------
+    r
+        The distances in Å, starting at or above 0 and increasing.
+    g
+        G(r) at each distance, in Å⁻².
+    sigma
+        The esd of each point as the file gives it, NaN where one is missing. ``None``
+        means there are no esds, and none are guessed.
+    convention
+        Which G(r) this is. ``G_pdf`` is 4πr[ρ(r) − ρ₀], the only one rietx holds.
+    record
+        How the function was made, as far as that is known.
+    metadata
+        What else the reader kept from the file, as text.
+    diagnostics
+        What the reader found. Empty where there was nothing to say.
+
+    Notes
+    -----
     ``r`` is in Å and ``g`` in Å⁻², in the ``"G_pdf"`` convention of the module
     docstring.  ``sigma`` keeps the file's own values, a missing one as NaN;
     nothing is filled in, and :meth:`sig` answers with an array only when every
@@ -161,6 +220,27 @@ class PDFData(Base):
 class SQData(Base):
     """A reduced structure function on a Q axis: S(Q), or F(Q) = Q[S(Q) − 1].
 
+    Attributes
+    ----------
+    q
+        The scattering vectors in Å⁻¹, starting at or above 0 and increasing.
+    values
+        S(Q), or F(Q) in Å⁻¹, as ``convention`` says.
+    sigma
+        The esd of each value, NaN where one is missing. ``None`` means there are no
+        esds, and none are guessed.
+    convention
+        ``S_fz`` for S(Q) divided by the squared average scattering factor, which tends
+        to 1, or ``F_reduced`` for F(Q) = Q[S(Q) − 1].
+    record
+        How the function was made, as far as that is known.
+    metadata
+        What else the reader kept from the file, as text.
+    diagnostics
+        What the reader found. Empty where there was nothing to say.
+
+    Notes
+    -----
     ``values`` and ``sigma`` are what the file holds, in ``convention``;
     :meth:`f` and :meth:`s` give either function whichever was stored.
     """
