@@ -322,7 +322,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 | `PDFResult.n_iterations`, `PDFResult.n_compiles` | the evaluations made, and the times the pairs were listed |
 | `PDFResult.diagnostics`, `PDFResult.provenance` | what the fit found, and the version that ran it |
 | `PDFResult.statistics`, `PDFResult.support` | the `PDFStatistics` and `PDFSupport` below |
-| `PDFStatistics.rw` | √(Σw(G_obs − G_calc)²/Σw G_obs²) over every point fitted |
+| `PDFStatistics.rw` | √(Σw(`g_obs` − `g_calc`)²/Σw `g_obs`²) over every point fitted |
 | `PDFStatistics.n_points`, `PDFStatistics.n_independent`, `PDFStatistics.oversampling` | the points fitted, the independent ones among them at most, and the first over the second |
 | `PDFStatistics.n_covariance_points`, `PDFStatistics.covariance_step`, `PDFStatistics.covariance_step_over_nyquist` | the points the esds were computed on, their widest step in Å, and that over π/`qmax` |
 | `PDFStatistics.rw_nyquist` | `rw` over those points, for `"nyquist"` |

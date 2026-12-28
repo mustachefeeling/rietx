@@ -10371,6 +10371,11 @@ ROWS: tuple[Row, ...] = (
                   "peak's height. tests/test_pdf_model.py::test_the_radius_reaches_the_last_tail "
                   "holds the radius to it, and ::test_g_is_the_sum_over_every_pair holds G(r) to "
                   "1e-10 relative rms of a sum with no cut on nine crystals")),
+    Row("rietx.model.forward_pdf._ROWS", "constant", tier="invariant", value=65536,
+        evidence=("pairs worked on at once, which bounds the memory of a long range. Each pair's "
+                  "distance and width is computed by itself, so no answer depends on it: "
+                  "tests/test_pdf_model.py::test_the_rows_worked_on_at_once_change_no_answer "
+                  "holds a third of the pairs at a time to the same numbers within 1e-14")),
     Row("rietx.model.pdf_reduction.MISSING_IN_A_ROW", "constant", tier=3, value=2,
         evidence=("points missing in a row from which a hole is refused, unless gaps='bridge'; "
                   "one is joined by a line and recorded. "
@@ -17776,10 +17781,10 @@ ROWS: tuple[Row, ...] = (
         evidence=("physics: an esd is no interval where the column vanishes; the profile "
                   "interval is the likelihood statement, kept at m >= 0 where the sign is "
                   "unseen (WP-2060)")),
-    Row("NEUTRON_RESONANT_ABSORBER.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+    Row("NEUTRON_RESONANT_ABSORBER.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
         evidence=("physics: when the thermal value fails, and what it then reaches; both "
                   "wavelengths are in the message at constant wavelength, and a time-of-flight bank "
-                  "has no single one")),
+                  "and a G(r) have no single one")),
     Row("NEUTRON_STRONG_ABSORBER.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=("physics: absorption left out is a reparameterisation of scale and Biso "
                   "(model/absorption.py; exact for a capillary, Rouse 1970), so it names the two "
@@ -18174,12 +18179,13 @@ ROWS: tuple[Row, ...] = (
     Row("SITE_SNAPPED_TO_SPECIAL_POSITION.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
         evidence=('arithmetic: both sites (symmetry.py:1337, cif.py:1463) ask for the '
                   'multiplicities to be checked against the source file, ranking nothing')),
-    Row("SITE_MULTIPLICITY_KEPT.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+    Row("SITE_MULTIPLICITY_KEPT.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
         evidence=("arithmetic: names the occupancy that keeps the fitted content on the "
                   "special position (occ x fitted / fresh multiplicity), only where it is at "
                   "most 1, and TWIN_COORD_TOL, read from the constant, as the distance that "
                   "keeps the site split; for an atom a rigid body places it names the same two "
-                  "numbers, and the origin the body needs there")),
+                  "numbers, and the origin the body needs there.  A G(r) fit (pdf_fit.py) names "
+                  "the same occupancy and distance")),
     Row("SITE_TWINS_KEPT.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
         evidence=("arithmetic: names the special-position occupancy each reading implies "
                   "(occ for one atom off its position, occ x before/after for a split pair) "
