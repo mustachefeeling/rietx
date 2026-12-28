@@ -1111,6 +1111,9 @@ FIELD_PATHS = {
     "rx.Geometry": "instrument.geometry",
     "rx.ProfileTCHZ": "instrument.profile",
     "rx.BackgroundFixedPlusChebyshev": "instrument.background",
+    "rx.PDFTerms": "phases.0.pdf",
+    "rx.PDFInstrument": "instrument",
+    "rx.GaussianEnvelope": "instrument.envelope",
 }
 
 #: Models all of whose fields an arm of `rietx.help` describes under the

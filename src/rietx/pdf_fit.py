@@ -80,6 +80,27 @@ ESD_CALIBRATION = ("tested on synthetic white and Q-weighted noise only; "
 class PDFRefinement:
     """One structure and one G(r) instrument, refined together.
 
+    Parameters
+    ----------
+    structure
+        The starting structure, with one phase. It is copied.
+    instrument
+        The starting scale, damping and broadening. It is copied.
+    weighting
+        How an atom's X-ray scattering enters. ``exact`` uses its form factor at every
+        Q, and ``f0`` its value at Q = 0, as PDFgui does. It changes nothing for
+        neutrons.
+    peak_shape
+        The peak of one pair of atoms. ``debye`` is the transform of Debye's equation
+        and ``pdffit`` the peak PDFgui draws. ``None`` takes ``debye``, or ``pdffit``
+        for X-rays with ``f0``.
+    extension
+        How many Å past the data the crystal is carried before its G(r) is cut in Q.
+        Data with a Q cutoff need it stated. 20 leaves about 0.001 of the curve at a
+        ``qdamp`` of 0.05 Å⁻¹.
+
+    Notes
+    -----
     Rows flagged ``vary=True`` in the models are free, as in a powder fit with
     no plan.  :meth:`fit` returns a :class:`~rietx.schemas.pdf_result.PDFResult` and
     leaves the refined values in :attr:`structure` and :attr:`instrument`,
@@ -240,6 +261,37 @@ def refine_pdf(structure: Structure, instrument: PDFInstrument, data: PDFData, *
                peak_shape: PDFPeakShape | None = None) -> PDFResult:
     """Refine ``structure`` and ``instrument`` against a G(r), in one call.
 
+    Parameters
+    ----------
+    structure
+        The starting structure, with one phase. It is not changed.
+    instrument
+        The starting scale, damping and broadening. It is not changed.
+    data
+        The G(r) to fit.
+    sq
+        The S(Q) that ``data`` was made from. It brings the noise of the S(Q) into the
+        esds. ``None`` works the esds out from the G(r) and its cutoffs.
+    stages
+        Groups of paths or globs to free one after the other, each group staying free.
+        ``None`` refines every row flagged ``vary=True`` at once.
+    rmin, rmax
+        The distances in Å to fit between. ``None`` is the end of the data.
+    extension
+        How many Å past the data the crystal is carried before its G(r) is cut in Q.
+        Data with a Q cutoff need it stated. 20 leaves about 0.001 of the curve at a
+        ``qdamp`` of 0.05 Å⁻¹.
+    weighting
+        How an atom's X-ray scattering enters. ``exact`` uses its form factor at every
+        Q, and ``f0`` its value at Q = 0, as PDFgui does. It changes nothing for
+        neutrons.
+    peak_shape
+        The peak of one pair of atoms. ``debye`` is the transform of Debye's equation
+        and ``pdffit`` the peak PDFgui draws. ``None`` takes ``debye``, or ``pdffit``
+        for X-rays with ``f0``.
+
+    Notes
+    -----
     :class:`PDFRefinement` has the same arguments and says what they do.  The
     models passed in are left as they were; the refined ones are
     ``PDFResult.structure`` and ``PDFResult.instrument``.
