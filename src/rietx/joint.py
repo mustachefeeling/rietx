@@ -1936,11 +1936,10 @@ def _hold_declared(mtable: MultiParameterTable, declare: Declaration) -> None:
     mtable._rebuild_columns()
 
 
-#: a phase scale by its joint name (:meth:`JointRefinement._read_unseen`)
-_SCALE_ROW = re.compile(r"(pattern\.\d+\.)?phases\.\d+\.scale$")
+#: a phase scale (:meth:`JointRefinement._settle_on_reading`)
+_SCALE_ROW = re.compile(r"phases\.\d+\.scale$")
 #: and the rows the pattern is linear in: those and the background's
-_LINEAR_ROW = re.compile(
-    _SCALE_ROW.pattern + r"|(pattern\.\d+\.)?instrument\.background\..+$")
+_LINEAR_ROW = re.compile(_SCALE_ROW.pattern + r"|instrument\.background\..+$")
 
 
 def _compile_pattern(h: int, n: int, structure, instrument, data, **kw):
@@ -3189,7 +3188,7 @@ class JointRefinement:
         if len(weights) != n or any(w <= 0 for w in weights):
             raise ValueError("weights must be one positive number per pattern")
         self._refuse_undecided_wavelengths(plan, mode, data, limits, weights,
-                                           planned=planned)
+                                           cancel, planned=planned)
         # before a run is recorded or an event emitted (WP-1949)
         _refuse_joint_preview(events)
 
@@ -3339,7 +3338,7 @@ class JointRefinement:
                 f"leave them to the plan with ref.set_vary({missing[:10]!r}, None).")
 
     def _refuse_undecided_wavelengths(self, plan: RefinementPlan, mode: str,
-                                      data, limits, weights, *,
+                                      data, limits, weights, cancel, *,
                                       planned: bool) -> None:
         """Refuse a λ set to refine that a stage of ``plan`` could not refine.
 
@@ -3351,7 +3350,7 @@ class JointRefinement:
 
         The run lets an undecided cell be where an earlier stage's answer could
         not see its phase, so a refusal after a first stage is not certain
-        until that is read (:meth:`_read_unseen`).
+        until that is read (:meth:`_settle_on_reading`).
 
         ``planned`` says the caller gave the plan, whose glob then frees a λ
         whose vary is ``None``; and only then does a stage's name mean
@@ -3384,13 +3383,9 @@ class JointRefinement:
                 refusal = exc
             # outside the ``try``, so an error of the reading's own is raised
             # as itself and not as a refusal of λ
-            if (refusal is not None and mode == "rietveld"
-                    and self._read_unseen(mt, refined, plan, data, limits, weights)):
-                try:
-                    mt.settle_cells()
-                    refusal = None
-                except ValueError as exc:
-                    refusal = exc
+            if refusal is not None and mode == "rietveld":
+                refusal = self._settle_on_reading(
+                    mt, refined, refusal, plan, data, limits, weights, cancel)
             if refusal is None:
                 refined.update(_joint_column_reach(mt))
                 continue
@@ -3405,46 +3400,69 @@ class JointRefinement:
             raise ValueError(
                 f"{what} refused before the fit starts.  {freed}{said}") from refusal
 
-    def _read_unseen(self, mt: MultiParameterTable, refined: dict[str, list[str]],
-                     plan: RefinementPlan, data, limits, weights) -> bool:
-        """Note on ``mt`` the phases the data cannot see, or say there are none.
+    def _settle_on_reading(self, mt: MultiParameterTable,
+                           refined: dict[str, list[str]], refusal: ValueError,
+                           plan: RefinementPlan, data, limits, weights,
+                           cancel) -> ValueError | None:
+        """Ask ``mt`` again once the phases the data cannot see are noted on it.
 
-        The run's own test and threshold, asked of a shorter solve on a copy of
-        this fit: the scales and backgrounds, then the other instrument rows,
-        among the columns the plan's stages so far refine (``refined``, each
-        with the rows it moves).  Cells, atoms and λ stay at their start.
+        The run's own test and threshold, read on a copy of this fit after a
+        shorter solve: the scales and backgrounds among the columns the plan's
+        stages so far refine (``refined``, each with the rows it moves) and,
+        where that leaves the refusal standing, the other instrument rows
+        beside them.  Cells, atoms and λ stay at their start.  So does a
+        bank's peak shape, which is not solved for without the phases' widths.
 
         A phase read as unseen here is asked about again by the run, at λ's own
         stage.  One read as seen, which the run's fuller solve would not see,
-        is refused, and the message gives the call that settles its cell.
+        is refused, and the message gives the call that settles its cell.  An
+        error of the first solve is raised: the scales are the run's to refine
+        too.  One of the second leaves the refusal as it is.
         """
+        # a variable's own row beside what it drives says nothing
+        moved = {c: [_unscoped(r) for r in rows if not is_variable_path(_unscoped(r))]
+                 for c, rows in refined.items()}
+
         def reached(row) -> list[str]:
-            # a variable's own row beside what it drives says nothing
-            moved = {c: [r for r in rows if not is_variable_path(_unscoped(r))]
-                     for c, rows in refined.items()}
             return [c for c, rows in moved.items() if rows and all(map(row, rows))]
 
         linear = reached(_LINEAR_ROW.match)
-        if not any(_SCALE_ROW.match(r) for c in linear for r in refined[c]):
-            return False
+        if not any(_SCALE_ROW.match(r) for c in linear for r in moved[c]):
+            return refusal
         instrument = reached(lambda r: _LINEAR_ROW.match(r) or (
-            _unscoped(r).startswith("instrument.") and not _is_wavelength(_unscoped(r))))
-        stages = [Stage("scales", linear)]
-        if len(instrument) > len(linear):
-            stages.append(Stage("instrument", instrument))
-        ref = copy.copy(self)
-        ref.mtable = copy.deepcopy(self.mtable)
-        ref.mtable.set_fit_mode("rietveld")
-        ref._fitted_y = list(self._fitted_y)
-        ref._twin_findings = list(self._twin_findings)
-        with warnings.catch_warnings():     # the run says them, once
-            warnings.simplefilter("ignore")
-            ref._run_plan(RefinementPlan(
-                stages=stages, phase_support_sigma=plan.phase_support_sigma),
-                "rietveld", data, limits, weights, None, None)
-        for table, read in zip(mt.tables, ref.mtable.tables, strict=True):
-            table.seat_unseen(read.unseen_phases())
-        return any(table.unseen_phases() for table in mt.tables)
+            r.startswith("instrument.") and not r.startswith("instrument.profile_tof.")
+            and not _is_wavelength(r)))
+        stages: list[Stage] = []
+        for name, columns in (("scales", linear), ("instrument", instrument)):
+            if stages and len(columns) == len(linear):
+                break
+            stages.append(Stage(name, columns))
+            ref = copy.copy(self)
+            ref.mtable = copy.deepcopy(self.mtable)
+            ref.mtable.set_fit_mode("rietveld")
+            ref._fitted_y = list(self._fitted_y)
+            ref._twin_findings = list(self._twin_findings)
+            try:
+                with warnings.catch_warnings():     # the run says them, once
+                    warnings.simplefilter("ignore")
+                    ref._run_plan(RefinementPlan(
+                        stages=list(stages),
+                        phase_support_sigma=plan.phase_support_sigma),
+                        "rietveld", data, limits, weights, None, cancel)
+            except RefinementCancelled:
+                return None     # the run meets the same token, and records it
+            except ValueError:
+                if len(stages) == 1:
+                    raise
+                break
+            for table, read in zip(mt.tables, ref.mtable.tables, strict=True):
+                table.seat_unseen(read.unseen_phases())
+            try:
+                mt.settle_cells()
+                return None
+            except ValueError as exc:
+                refusal = exc
+        return refusal
 
     # -- the single fit's body verbs a joint fit does not have (WP-2332) -----
     def check_rigid_bodies(self, data: list[PatternData] | None = None, **kw):

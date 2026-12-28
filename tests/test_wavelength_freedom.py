@@ -2341,6 +2341,22 @@ def test_an_error_of_the_reading_is_not_a_refusal_of_the_wavelength(
 
 
 @pytest.mark.xdist_group("wavelength-mixture")
+def test_a_cancel_during_the_reading_is_the_runs(cu_mixture, mo_mixture):
+    """A cancelled fit says so, naming the plan's stage and none completed."""
+    from rietx.optimize.cancel import CancelToken, RefinementCancelled
+
+    joint = JointRefinement(_with_ni(ceo2_free=None, ppm=1000.0, scale=0.05),
+                            [_ds(1.5406), _ds(0.7107)])
+    joint.set_vary(WL, True)
+    token = CancelToken()
+    token.cancel()
+    with pytest.raises(RefinementCancelled) as said:
+        joint.fit([cu_mixture, mo_mixture], plan=_two_stage(CEO2_A), cancel=token,
+                  telemetry=False)
+    assert said.value.stage == "scale_bkg" and not said.value.completed_stages
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
 def test_every_lambda_set_to_refine_is_refused_beside_a_seen_phase(mo_mixture):
     """The same call on data that hold the undecided phase: refused, unrun."""
     joint = JointRefinement(_with_ni(ceo2_free=None, scale=0.05),

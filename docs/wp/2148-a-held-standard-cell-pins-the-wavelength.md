@@ -188,8 +188,9 @@ change.
   refused at its own stage.
 - *A phase the data do not hold.* The run lets such a phase's undecided cell be, once a stage has
   read the phase as unseen. So where the replay would refuse and an earlier stage refines a scale,
-  it first takes that reading on a copy (`_read_unseen`): it solves the scales and backgrounds, then
-  the other instrument rows, that those stages refine.
+  it first takes that reading on a copy (`_settle_on_reading`): it solves the scales and
+  backgrounds that those stages refine, then the other instrument rows too, a bank's peak shape
+  excepted.
   An absent Ni phase with its cell 1000 ppm wrong gives both λ within 0.2 ppm; the same phase in the
   data is refused. A refusal takes about 0.2 s in all there.
   An absent phase that only a refined cell or atom would show to be absent is still refused, and so
