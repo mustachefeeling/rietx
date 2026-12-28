@@ -514,22 +514,25 @@ def test_a_name_described_twice_is_indexed_once(monkeypatch):
     assert ":no-index:" in reference_pages.api_files_magnetic()
 
 
-def test_the_two_technique_pages_hold_every_technique_once():
-    """`TECHNIQUE_PAGE_START` cuts the technique tiers into two pages."""
+def test_the_technique_pages_hold_every_technique_once():
+    """`TECHNIQUE_PAGE_STARTS` cuts the technique tiers into three pages."""
     titles = [title for title, _, key in reference_pages.api_tiers() if key]
-    pages = [reference_pages.api_techniques(), reference_pages.api_files_magnetic()]
+    pages = [reference_pages.api_techniques(), reference_pages.api_total_scattering(),
+             reference_pages.api_files_magnetic()]
     found = [re.findall(r"^## (.+)$", page, re.M) for page in pages]
-    assert found[0] + found[1] == titles
+    assert sum(found, []) == titles
     assert all(found)
 
 
-@pytest.mark.parametrize("keys", [["io", "magnetic"], ["series", "magnetic"]])
+@pytest.mark.parametrize("keys", [["pdf", "io"], ["series", "io"],
+                                  ["series", "pdf"], ["series", "io", "pdf"]])
 def test_a_technique_page_start_that_is_gone_or_first_stops_the_build(monkeypatch, keys):
     monkeypatch.setattr(reference_pages, "api_tiers", lambda: [
         ("Everyday calls", [], None), *((key, [], key) for key in keys),
         ("Everything else in rx, A to L", [], None), ("Everything else in rx, M to Z", [], None)])
-    for page in (reference_pages.api_techniques, reference_pages.api_files_magnetic):
-        with pytest.raises(RuntimeError, match="TECHNIQUE_PAGE_START"):
+    for page in (reference_pages.api_techniques, reference_pages.api_total_scattering,
+                 reference_pages.api_files_magnetic):
+        with pytest.raises(RuntimeError, match="TECHNIQUE_PAGE_STARTS"):
             page()
 
 

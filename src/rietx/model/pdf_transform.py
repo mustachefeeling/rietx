@@ -127,6 +127,31 @@ def transform_sq(sq: SQData, *, qmax: float, qmin: float | None = None, r=None,
                  diagnostics: list[Diagnostic] | None = None) -> PDFData:
     """G(r) from an S(Q) or F(Q), as the sum in the module docstring.
 
+    Parameters
+    ----------
+    sq
+        The S(Q) or F(Q) to transform.
+    qmax
+        The upper limit in Å⁻¹. The last point at or below it is used.
+    qmin
+        The lower limit in Å⁻¹. ``None`` starts at the first point, and nothing is
+        extrapolated below the data.
+    r
+        The distances in Å to compute G(r) at. ``None`` is every 0.01 Å up to ``rmax``.
+    rmax
+        The last distance in Å where ``r`` is not given. ``None`` is 20.
+    rule
+        How the sum weights its end points: ``rectangle`` in full, ``trapezoid`` by
+        half.
+    window
+        What multiplies F(Q). ``none`` leaves it as it is, and ``lorch`` damps the
+        ripples a sharp cutoff makes and widens the peaks.
+    diagnostics
+        A list the call adds its findings to. Without one they are on the result's
+        ``diagnostics`` alone.
+
+    Notes
+    -----
     ``qmax`` in Å⁻¹ is yours to choose, and the last point at or under it is the
     one used; where the data end more than a step short of it,
     ``PDF_QMAX_CLIPPED`` says so.  The sum starts at ``qmin``, or at the first
@@ -213,6 +238,27 @@ def compare_transform(sq: SQData, gr: PDFData, *, qmax: float | None = None,
                       rmin: float = 0.0, rmax: float | None = None) -> TransformComparison:
     """How far a G(r) is from the transform of an S(Q).
 
+    Parameters
+    ----------
+    sq
+        The S(Q) or F(Q) the G(r) is said to come from.
+    gr
+        The G(r) to compare. It is not changed.
+    qmax
+        The upper limit of the transform in Å⁻¹. ``None`` takes the one the G(r)'s
+        record states. The header's is never used.
+    qmin
+        The lower limit in Å⁻¹. ``None`` takes the record's, or else the first point.
+    rule
+        How the sum weights its end points. ``None`` takes the record's, or else
+        ``rectangle``.
+    window
+        What multiplies F(Q). ``None`` takes the record's, or else ``none``.
+    rmin, rmax
+        The distances in Å to compare between. ``None`` for ``rmax`` is the last point.
+
+    Notes
+    -----
     Every number is a statistic and none is a verdict, and the G(r) is not
     replaced.  ``qmax``, ``qmin``, ``rule`` and ``window`` are the G(r) record's
     own where it has them, and otherwise ``"rectangle"``, ``"none"`` and the

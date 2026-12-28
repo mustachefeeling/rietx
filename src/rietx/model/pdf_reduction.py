@@ -103,6 +103,22 @@ def reduce_total_scattering(sample: PatternData | QCounts, model: ReductionModel
                             changes: Mapping[str, Any] | None = None) -> SQData:
     """S(Q) from counts, by the polynomial route of the module docstring.
 
+    Parameters
+    ----------
+    sample
+        The counts to reduce: a pattern against 2θ, or counts against Q.
+    model
+        Every number and every correction of the reduction. It is not changed. The
+        record of an earlier S(Q) can go in again.
+    blanks
+        The counts of each blank the model names, on the sample's points. ``None`` where
+        the model names none.
+    changes
+        New values for numbers of the model, by path, as ``{'blanks.capillary.scale':
+        0.12}``.
+
+    Notes
+    -----
     ``sample`` is a constant-wavelength :class:`~rietx.schemas.pattern.PatternData`
     against 2θ, or a :class:`~rietx.schemas.pdf.QCounts` against Q.  ``blanks``
     holds the counts of each name in ``model.blanks``, on the sample's points.

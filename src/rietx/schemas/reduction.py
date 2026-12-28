@@ -52,6 +52,27 @@ class _Closes(Base):
 class ReductionNumber(_Closes, Parameter):
     """One number of a reduction, and where it came from.
 
+    Attributes
+    ----------
+    value
+        The number itself, in ``unit``. Setting a new one clears ``stderr`` and makes
+        ``origin`` ``stated``.
+    vary
+        Has to stay ``None`` or ``False``. No fit refines a reduction yet, so ``True``
+        is refused.
+    min, max
+        The lowest and highest value it may take, limits included.
+    unit
+        The unit's name. No value is converted by it.
+    stderr
+        The esd of the number, where whoever gave it had one.
+    origin
+        Where the number came from: ``measured`` in an experiment of its own, ``stated``
+        by the caller, ``tuned`` to the result, ``refined`` by a fit, ``default`` from
+        rietx, or ``computed`` from the counts or other numbers.
+
+    Notes
+    -----
     ``value``, ``stderr``, ``unit``, ``min`` and ``max`` are ``Parameter``'s own.
     A bare number handed to a field is one with ``origin="stated"``.  ``vary=True``
     is refused, because no fit refines a reduction yet.  A new ``value`` is
@@ -121,6 +142,25 @@ class _Correction(_Part):
 class BlankCorrection(_Correction):
     """``scale`` times a second measurement, subtracted from the counts.
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    scale
+        What the blank's counts are multiplied by before they are subtracted. It has no
+        default, because no curve shows what it is.
+
+    Notes
+    -----
     ``scale`` has no default: it is the ratio of the two exposures times what
     the sample lets through, and no curve shows which it is.
     """
@@ -134,6 +174,26 @@ class PolarizationCorrection(_Correction):
     """The counts divided by ``fraction`` + (1 − ``fraction``)·cos²2θ, the form of
     ``Source.polarization`` (Larson & Von Dreele, 2004, GSAS manual).
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    fraction
+        The share of the beam polarised at right angles to the scattering plane. 0.5 is
+        an unpolarised beam, and also counts averaged over whole rings of an area
+        detector. It is needed where ``on`` is ``True``.
+
+    Notes
+    -----
     ``fraction`` is the share of the beam polarised at right angles to the
     scattering plane, K in ``Source.polarization``: 0.5 for an unpolarised beam.
     A pattern averaged over whole rings of an area detector sees every plane
@@ -152,6 +212,26 @@ class PolynomialCorrection(_Correction):
     """A polynomial in Q taken off F(Q) = Q[S(Q) − 1] (Juhás et al., J. Appl. Cryst.
     46, 560-566, 2013).
 
+    Attributes
+    ----------
+    on
+        Whether the correction is applied.
+    size
+        The root mean square over Q of the correction's own term in S(Q), with the rest
+        held. The reduction fills it in. ``None`` before one, and where ``on`` is
+        ``False``.
+    effect
+        The root mean square over Q of how S(Q) changes when the correction is left out
+        and the rest is worked out again. The reduction fills it in. ``None`` before
+        one, where ``on`` is ``False``, and where nothing could be worked out without
+        it.
+    r_poly
+        A distance in Å that sets how many terms the polynomial has, r_poly·(qmax −
+        qmin)/π. The polynomial takes off what a shorter distance would show in F(Q). It
+        is needed where ``on`` is ``True``.
+
+    Notes
+    -----
     ``r_poly`` (Å) sets how many terms it has: r_poly·(qmax − qmin)/π, which is
     how many independent sine waves of a distance under r_poly fit in the range.
     It takes off what varies slowly in Q, whatever that is: the background left
@@ -164,7 +244,22 @@ class PolynomialCorrection(_Correction):
 
 
 class ReductionSource(_Closes):
-    """One set of counts that went in: its file, and a fingerprint of its positions and counts."""
+    """One set of counts that went in: its file, and a fingerprint of its positions and counts.
+
+    Attributes
+    ----------
+    file
+        The name of the file the counts came from. ``None`` for counts built in Python.
+    fingerprint
+        A hash of the positions and the counts, which tells whether two reductions had
+        the same data.
+    n_points
+        How many counts there were.
+    has_esds
+        Whether they came with esds.
+    file_wavelength
+        The wavelength the file states, as text. It is recorded and never used.
+    """
 
     file: str | None = None
     fingerprint: str
@@ -176,7 +271,29 @@ class ReductionSource(_Closes):
 
 
 class ReductionOutcome(_Closes):
-    """What the reduction worked out, all of it anew on every call."""
+    """What the reduction worked out, all of it anew on every call.
+
+    Attributes
+    ----------
+    level
+        The factor on the counts that puts S(Q) on its scale.
+    terms
+        How many terms the polynomial has. Between two whole numbers, the highest term
+        counts in part. 0 with no polynomial.
+    coefficients
+        The polynomial's coefficients in S(Q), on Legendre polynomials over the Q range.
+    n_points
+        How many points the S(Q) has.
+    n_excluded
+        How many points between the limits were left out, in an excluded region or with
+        an esd that is not positive.
+    bridged
+        The gaps in Å⁻¹ that were joined by a straight line.
+    sample
+        The sample's counts that went in.
+    blanks
+        The counts of each blank that went in, by name.
+    """
 
     #: the factor on the counts that brings S(Q) nearest to 1, by least squares
     level: ReductionNumber
@@ -203,6 +320,37 @@ _ABSOLUTE = ("density", "mass", "packing", "packing_fraction", "coordination_num
 class ReductionModel(_Part):
     """How counts become an S(Q): every number, every correction, and what is on.
 
+    Attributes
+    ----------
+    radiation
+        ``xray`` or ``neutron``.
+    composition
+        The amount of each element in the sample, relative to the others, as ``{'Ce': 1,
+        'O': 2}``. A reduction needs it.
+    wavelength
+        The wavelength in Å. It is needed for counts against 2θ and for a polarisation
+        correction.
+    zero_shift
+        Degrees taken off every 2θ.
+    qmin, qmax
+        The Q range of the S(Q) in Å⁻¹. Both are needed, and neither has a default.
+    blanks
+        The runs to subtract, by a name of your choice, each with its scale.
+    polarization
+        The polarisation correction. X-ray counts need one, on or off. ``None`` for
+        neutrons.
+    polynomial
+        The polynomial taken off F(Q), which needs an ``r_poly`` while it is on.
+    excluded_regions
+        Intervals left out, each as (low, high) in the units of the counts' own axis.
+    gaps
+        What to do about two or more missing points in a row. ``refuse`` stops, and
+        ``bridge`` joins the ends by a straight line.
+    outcome
+        What the reduction worked out. ``None`` until one was made.
+
+    Notes
+    -----
     Used by :func:`rietx.reduce_total_scattering`, whose result holds a copy of
     this with the sizes and ``outcome`` filled in.  That copy can go in again.
 
