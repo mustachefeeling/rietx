@@ -1013,3 +1013,16 @@ def test_a_body_disordered_by_occupancy_alone_restrains_nothing_to_its_image():
         assert len(arm.restraints) == 3
         assert all(getattr(r, "op_index", getattr(r, "op_index_k", 0)) == 0
                    and getattr(r, "op_index_i", 0) in (0, None) for r in arm.restraints)
+
+
+def test_renaming_a_stored_label_renames_the_bonds_that_name_it():
+    """The reader of a stored project replaces a label a phase refuses
+    (``Phase._with_labels``).  The body's atoms were renamed and its bonds were
+    not, so the next anti-bump list raised ``KeyError`` on the old label."""
+    phase = _with_bonds(_chain_phase(-120.0, -120.0), CHAIN_BONDS)
+    was = {frozenset(pair) for pair in _own_pairs(phase, anti_bump_restraints(phase, 3.0))}
+    new = phase._with_labels(["Ca" if a.label == "C2" else a.label for a in phase.atoms])
+    body = new.rigid_bodies[0]
+    assert {x for pair in body.bonds for x in pair} == set(body.atoms)
+    now = {frozenset(pair) for pair in _own_pairs(new, anti_bump_restraints(new, 3.0))}
+    assert was and now == {frozenset("Ca" if x == "C2" else x for x in pair) for pair in was}
