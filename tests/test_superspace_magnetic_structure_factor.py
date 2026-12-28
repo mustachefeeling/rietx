@@ -535,7 +535,7 @@ def test_the_slope_of_every_form_factor():
         for g in (2.0, 1.2):
             f = [magnetic_form_factor(ion, s + k * h, g) for k in (-2, -1, 1, 2)]
             want = (f[0] - 8 * f[1] + 8 * f[2] - f[3]) / (12 * h)
-            assert np.abs(_d_magnetic_form_factor(ion, s, g) - want).max() < 2e-4, ion
+            assert np.abs(_d_magnetic_form_factor(ion, s, g) - want).max() < 1e-6, ion
 
 
 def test_no_derivatives_unless_asked():

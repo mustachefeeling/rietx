@@ -8321,6 +8321,8 @@ ROWS: tuple[Row, ...] = (
         evidence=('arithmetic: the exact rational 0 (zero translation component, free-axis q component)')),
     Row("rietx.crystallography.superspace.magnetic._HALF", "constant", tier=1, value=0.5,
         evidence=('arithmetic: the exact rational 1/2, the half-lattice translation of the a/b/c/A/B/C/I centring vectors and of the half-sum over the basis')),
+    Row("rietx.crystallography.superspace.magnetic_structure_factor._TWO_PI", "constant", tier=1, value=6.283185307179586,
+        evidence=('arithmetic: 2 pi')),
     Row("rietx.crystallography.superspace.operators._ZERO3", "constant", tier=1, value=(0.0, 0.0, 0.0),
         evidence=('arithmetic: the exact zero translation (Fraction(0),) x 3 of a superspace '
                   'operator (superspace/operators.py:95)')),

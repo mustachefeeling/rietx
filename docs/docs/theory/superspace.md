@@ -8,9 +8,9 @@ four-dimensional superspace instead, and its symmetry is a (3+1)D superspace
 group {cite}`dewolff1981`. This chapter is the operator algebra `rietx` builds
 those groups with: how two of them are compared, their one-line symbols, and the
 three-dimensional group of a commensurate section. It ends with the nuclear
-structure factor of a modulated structure, which is a library function. No
-refinement calls it yet: a pattern is still computed from a three-dimensional
-structure.
+and the magnetic structure factor of a modulated structure, which are library
+functions. No refinement calls them yet: a pattern is still computed from a
+three-dimensional structure.
 
 ## The operators
 
@@ -410,3 +410,78 @@ A commensurate $\mathbf{q}$ is refused here. Its cells sample a finite set of
 $\bar{x}_4$, so its structure factor depends on $t_0$. Magnetic groups,
 modulated displacement parameters, and more than one modulation vector are
 refused too.
+
+## The magnetic structure factor
+
+A moment that turns or changes size from cell to cell is a function of the same
+internal coordinate {cite}`petricek2010`,
+
+```{math}
+:label: ss-moment-wave
+
+\mathbf{M}(\bar{x}_4) \;=\; \mathbf{M}_0 + \sum_{k \ge 1}
+\bigl[\,\mathbf{C}_k\cos 2\pi k\bar{x}_4 + \mathbf{S}_k\sin 2\pi k\bar{x}_4\,\bigr] .
+```
+
+{source}`rietx.crystallography.superspace.ModulatedMoment`
+
+$\mathbf{M}_0$ is the part that is the same in every cell, as in a conical
+structure. The moment enters the structure factor linearly, so no integral is
+left and each satellite measures one Fourier coefficient. One atom contributes
+{cite}`petricek2010`
+
+```{math}
+:label: ss-moment-coefficient
+
+A(\mathbf{h}, m) \;=\; e^{2\pi i\,\mathbf{h}\cdot\mathbf{r}}\,\hat{\mathbf{M}}(m),
+\qquad
+\hat{\mathbf{M}}(0) = \mathbf{M}_0,
+\quad
+\hat{\mathbf{M}}(\pm k) = \tfrac{1}{2}(\mathbf{C}_k \pm i\,\mathbf{S}_k) .
+```
+
+{source}`rietx.crystallography.superspace.modulated_magnetic_structure_factors`
+
+A moment is an axial vector that time reversal changes the sign of. An operation
+with time-reversal sign $\theta$ therefore takes it to
+$\theta\det(R)\,R\,\mathbf{M}$ {cite}`perezmato2012`, and the sum over the group is
+
+```{math}
+:label: ss-magnetic-structure-factor
+
+\mathbf{F}(\mathbf{h}, m) \;=\; p \sum_g
+e^{2\pi i(\mathbf{h}\cdot\mathbf{v} + m\delta)}\,\theta\det(R)\,R
+\sum_a o_a f_a(|\mathbf{Q}|)\, T_a(\mathbf{Q}R)\,
+\mathbf{A}_a(\mathbf{h}R + m\mathbf{M},\, \varepsilon m),
+```
+
+{source}`rietx.crystallography.superspace.modulated_magnetic_structure_factors`
+
+with $p$ the magnetic scattering length per μ<sub>B</sub>, $o$ the occupancy, $f$ the
+magnetic form factor and $T$ the Debye-Waller factor. The row $\mathbf{M}$ in the
+last argument is the one of {eq}`ss-operator` and not a moment. A neutron sees the
+part of $\mathbf{F}$ perpendicular to $\mathbf{Q}$, as in {eq}`int-Fperp`.
+
+The square of that part is the same for all the rows the group relates to one
+another. One row times its multiplicity under the superspace group is therefore
+the powder intensity of one domain. The Laue class of the parent structure can
+be higher, and its other arms of $\mathbf{q}$ are other domains.
+
+Two conventions change a structure without an error message. The amplitudes are
+in μ<sub>B</sub> along unit vectors parallel to the cell axes. Their phase is
+counted from the atom, through $\mathbf{q}\cdot(\mathbf{r} + \mathbf{n})$, and not
+from the origin of its cell. An amplitude $\mathbf{S}$ of
+$\mathbf{S}\,e^{-2\pi i\,\mathbf{q}\cdot\mathbf{n}} + \text{c.c.}$, which other
+programs write {cite}`rodriguezcarvajal2012`, converts through
+$\mathbf{T} = \mathbf{S}\,e^{2\pi i\,\mathbf{q}\cdot\mathbf{r}}$, and then
+$\mathbf{C} = 2\,\mathrm{Re}\,\mathbf{T}$ and
+$\mathbf{S}_1 = 2\,\mathrm{Im}\,\mathbf{T}$.
+
+A group that holds $\{1'|0\,0\,0\,\tfrac12\}$ allows odd harmonics only, so a
+constant moment or a second harmonic is refused under it {cite}`petricek2010`. A
+moment on an atom whose position or occupation is modulated too is not built.
+
+The test suite compares the function with moments placed one by one in the
+magnetic supercell at a rational $\mathbf{q}$ and a given $t_0$, and its
+derivatives with finite differences. It has not been compared with a measured
+pattern.

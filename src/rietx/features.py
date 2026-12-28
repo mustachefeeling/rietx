@@ -650,5 +650,7 @@ NOT_FEATURES: dict[str, str] = {
     "superspace § The structure factor": "a library function; no modulated refinement ships",
     "superspace § Modulation functions": "a library function; no modulated refinement ships",
     "superspace § The integral": "a library function; no modulated refinement ships",
+    "superspace § The magnetic structure factor":
+        "a library function; no modulated refinement ships",
 }
 
