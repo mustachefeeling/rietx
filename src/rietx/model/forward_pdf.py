@@ -32,6 +32,7 @@ and :class:`~rietx.model.forward_tof.CompiledTOFModel`.  It answers what
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass
 from typing import get_args
@@ -58,7 +59,7 @@ from ..crystallography.symmetry import (
 from ..optimize.lapack import eigvalsh
 from ..schemas.common import check_choice
 from ..schemas.pdf import PDFData, PDFInstrument, PDFPeakShape, PDFWeighting
-from .pdf_transform import _even, _sines, _weights
+from .pdf_transform import _even, _weights
 from .restraints import (
     CompiledRestraints,
     _item_paths,
@@ -78,6 +79,8 @@ SAME_SITE = 0.7
 #: one of the stiffest bonds there is.
 NARROWEST = 0.01
 _CELL = ("a", "b", "c", "alpha", "beta", "gamma")
+#: Rows of pairs worked on at once, which bounds the memory they need and no answer.
+_ROWS = 2**16
 
 
 @dataclass
@@ -90,6 +93,9 @@ class PairTable:
     stands for: the orbit's size times the sites ``i`` has in the cell.
     ``codes`` holds, per atom ``i``, the orbits' own integer names, so a later
     list can be compared with this one.
+
+    The rows go up as the cube of the range, to millions, so each column is as
+    narrow as its numbers allow: :func:`_orbit_codes` packs a shift in 12 bits.
     """
 
     i: np.ndarray
@@ -247,9 +253,9 @@ def _build_pairs(sites: _Sites, x: np.ndarray, m: np.ndarray, radius: np.ndarray
         image, shift = _neighbours(sites, x, m, i, radius[i])
         code, first, count = np.unique(_orbit_codes(sites, x, i, image, shift),
                                        return_index=True, return_counts=True)
-        rows_i.append(np.full(len(first), i))
-        rows_k.append(image[first])
-        rows_n.append(shift[first])
+        rows_i.append(np.full(len(first), i, dtype=np.int32))
+        rows_k.append(image[first].astype(np.int32))
+        rows_n.append(shift[first].astype(np.int16))
         rows_c.append(count * mult)
         codes.append(code)
     return PairTable(np.concatenate(rows_i), np.concatenate(rows_k),
@@ -280,12 +286,60 @@ def _add_peaks(out: np.ndarray, r: np.ndarray, row: np.ndarray, area: np.ndarray
                            minlength=out.size).reshape(out.shape)
 
 
+class _Sines:
+    """The matrix sin(Qr)·w(Q), one row per r and one column per Q, held as two
+    short ones.
+
+    Written out it goes up with the range in both directions, to 0.3 GB at
+    100 Å and four times that at 200.  On an even grid each r is a coarse step
+    R and a fine one ρ, about √n of each, and sin Q(R + ρ) is
+    sin QR·cos Qρ + cos QR·sin Qρ.  So ``x @ s`` sums over r and ``f @ s.T``
+    over Q without the matrix, and give its products to their rounding.
+    """
+
+    __array_ufunc__ = None      # an array on the left leaves ``@`` to this class
+
+    def __init__(self, r: np.ndarray, q: np.ndarray, weight) -> None:
+        fine = math.ceil(math.sqrt(len(r)))
+        far, near = np.outer(r[::fine], q), np.outer(r[:fine] - r[0], q)
+        self.far, self.near = (np.sin(far), np.cos(far)), (np.sin(near), np.cos(near))
+        self.n, self.weight, self.over_q = len(r), weight, False
+
+    @property
+    def T(self) -> _Sines:      # noqa: N802 - numpy's name for it
+        out = copy.copy(self)
+        out.over_q = not self.over_q
+        return out
+
+    def __rmatmul__(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=np.float64)
+        (far, far_c), (near, near_c) = self.far, self.near
+        if self.over_q:
+            x = (x * self.weight)[..., None, :]
+            out = (x * far) @ near_c.T + (x * far_c) @ near.T
+            return out.reshape(*out.shape[:-2], -1)[..., :self.n]
+        whole = np.zeros((*x.shape[:-1], len(far) * len(near)))
+        whole[..., :self.n] = x
+        whole = whole.reshape(*x.shape[:-1], len(far), len(near))
+        return ((whole @ near_c) * far + (whole @ near) * far_c).sum(axis=-2) * self.weight
+
+
+def _sine_matrix(r: np.ndarray, q: np.ndarray, weight) -> _Sines | np.ndarray:
+    """sin(Qr)·w(Q) as :class:`_Sines` where ``r`` is even to its rounding, and
+    written out where it is not."""
+    fine = math.ceil(math.sqrt(len(r)))
+    apart = np.add.outer(r[::fine], r[:fine] - r[0]).ravel()[:len(r)] - r
+    if np.abs(apart).max() <= 4 * np.spacing(r[-1]):
+        return _Sines(r, q, weight)
+    return np.sin(np.outer(r, q)) * weight
+
+
 @dataclass
 class _QStep:
     """The passage from r to Q and back, frozen for a stage.
 
     ``r`` is the inner grid, fine enough for a peak of σ = ``finest`` (Å).
-    ``into`` holds sin(Qr) times the weights of the sum over it, one column per
+    ``into`` is sin(Qr) times the weights of the sum over it, one column per
     Q; ``back`` is (2/π)·ΔQ·M·sin(Qr), one row per Q and one column per point of
     the data; ``f`` is each species' scattering at each Q, in the order of the
     model's species.
@@ -293,10 +347,10 @@ class _QStep:
 
     q: np.ndarray
     f: np.ndarray
-    back: np.ndarray
+    back: _Sines | np.ndarray
     finest: float
     r: np.ndarray
-    into: np.ndarray
+    into: _Sines | np.ndarray
 
 
 def _inner_grid(sigma: float, end: float, qmax: float) -> tuple[float, np.ndarray]:
@@ -347,8 +401,8 @@ def _compile_q_step(model, record, weighting: str, q: np.ndarray | None,
         at = np.zeros(len(q)) if weighting == "f0" else q / (4 * math.pi)
         f = np.array([f0(s, at) for s in model.names])
     finest, r = _inner_grid(narrowest, model.end, q[-1])
-    return _QStep(q, f, (_sines(model.r, q) * w).T, finest, r,
-                  np.sin(np.outer(r, q)) * (2 * r[0]))
+    return _QStep(q, f, _sine_matrix(model.r, q, (2 / np.pi) * w).T, finest, r,
+                  _sine_matrix(r, q, 2 * r[0]))
 
 
 def _checked_points(record, q) -> np.ndarray:
@@ -493,18 +547,28 @@ class CompiledPDFModel:
     def distances_and_spreads(self, values: dict) -> tuple[np.ndarray, np.ndarray]:
         """Each row's distance (Å), and σ′² (Å²): the mean-square displacement of
         its two atoms along the line between them."""
-        cell = self._cell(values)
-        m, s, p = cartesian_basis(*cell), self.sites, self.pairs
+        m = cartesian_basis(*self._cell(values))
         x, u = self.positions(values), self._displacements(values, m)
-        end = s.of[p.image]
-        rot = s.rot[p.image]
-        line = (np.einsum("kab,kb->ka", rot, x[end]) + s.tran[p.image] + p.shift
-                - x[p.i]) @ m.T
+        d, spread = np.empty(len(self.pairs.i)), np.empty(len(self.pairs.i))
+        for k in range(0, len(d), _ROWS):    # a row's matrices take 30 times its answer
+            rows = slice(k, k + _ROWS)
+            d[rows], spread[rows] = self._distances(rows, m, x, u)
+        return d, spread
+
+    def _distances(self, rows: slice, m: np.ndarray, x: np.ndarray,
+                   u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """:meth:`distances_and_spreads` of some rows, from the positions ``x``
+        and U* ``u`` of the asymmetric unit."""
+        s, i, image = self.sites, self.pairs.i[rows], self.pairs.image[rows]
+        end = s.of[image]
+        rot = s.rot[image]
+        line = (np.einsum("kab,kb->ka", rot, x[end]) + s.tran[image] + self.pairs.shift[rows]
+                - x[i]) @ m.T
         d = np.linalg.norm(line, axis=1)
         line /= d[:, None]
         # U* transforms as a coordinate does, so an image's tensor is R U* Rᵀ
         far = line @ m
-        near = np.einsum("ka,kab,kb->k", far, u[p.i], far)
+        near = np.einsum("ka,kab,kb->k", far, u[i], far)
         far = np.einsum("kab,ka->kb", rot, far)
         return d, near + np.einsum("ka,kab,kb->k", far, u[end], far)
 
@@ -624,10 +688,10 @@ class CompiledPDFModel:
     def __post_init__(self) -> None:
         index = np.array([self.names.index(s) for s in self.species])
         a, b = index[self.pairs.i], index[self.sites.of[self.pairs.image]]
-        lookup = {pair: k for k, pair in enumerate(self.species_pairs)}
-        self._pair_of_row = np.array([lookup[min(p, q), max(p, q)]
-                                      for p, q in zip(a.tolist(), b.tolist(), strict=True)],
-                                     dtype=np.int64)
+        lookup = np.zeros((max(index) + 1,) * 2, dtype=np.int64)
+        for k, (p, q) in enumerate(self.species_pairs):
+            lookup[p, q] = lookup[q, p] = k
+        self._pair_of_row = lookup[a, b]
         self._species_of_site = index
 
     def folded(self, values: dict) -> float | None:
