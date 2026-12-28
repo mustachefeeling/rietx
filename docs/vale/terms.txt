@@ -111,6 +111,7 @@ multiplet
 nanocrystalline
 NiAsS
 Niggli
+nitride
 nonbonding
 normaliser
 nuclide
@@ -141,6 +142,7 @@ sawtooth
 scatterer
 scatterers
 Shubnikov
+sintered
 Sohncke
 spallation
 spinel
@@ -374,6 +376,7 @@ Fortran
 FullProf
 gemmi
 GSAS
+Dioptas
 Jmol
 Jupyter
 JupyterLab
