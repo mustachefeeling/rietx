@@ -587,7 +587,11 @@ ORTHO_CELL = (5.1, 6.3, 7.4, 90, 90, 90)
     ({"hklm": [[1, 0, 0]]}, ValueError, "rows"),
     ({"cell": (5.1, 6.3, 7.4, 90, 95, 90)}, ValueError, "contradict"),
     ({"moments": [dataclasses.replace(FE, ion="Fe")]}, ValueError, "states no oxidation"),
-    ({"moments": [dataclasses.replace(FE, ion="Ho3+")]}, ValueError, "Give g"),
+    ({"moments": [dataclasses.replace(FE, ion="Ho3+")]}, ValueError, "ModulatedMoment.g"),
+    ({"moments": [ModulatedMoment("Fe3+", (0.1, 0.0, 0.0), u6=(.01, .01, .01, .004, 0, 0))]},
+     ValueError, r"^moments\.0 .*changes u6"),
+    ({"group": group(((1, 0, 0),), ["x1,x2,x3,x4,-1"]), "moments": [FE]}, ValueError,
+     "no moment of any order"),
     ({"moments": [dataclasses.replace(FE, constant=(1, 0, 0))]}, ValueError,
      "odd harmonics only"),
     ({"moments": [dataclasses.replace(FE, waves=(wave(2, (1, 0, 0), (0, 0, 0)),))]},
@@ -609,8 +613,39 @@ def test_what_it_cannot_honour_is_refused_by_name(change, error, words):
     (lambda: wave(1, (1, 0), (0, 0, 0)), "3 numbers"),
     (lambda: wave(1, (np.nan, 0, 0), (0, 0, 0)), "not finite"),
     (lambda: dataclasses.replace(FE, waves=FE.waves * 2), "two waves of order 1"),
+    (lambda: MomentWave((np.nan,), (1, 0, 0), (0, 0, 0)), "MomentWave.coeff"),
+    (lambda: MomentWave("x", (1, 0, 0), (0, 0, 0)), "MomentWave.coeff"),
+    (lambda: dataclasses.replace(FE, g="large"), "ModulatedMoment.g"),
+    (lambda: dataclasses.replace(FE, g=-1.0), "ModulatedMoment.g"),
     (lambda: dataclasses.replace(FE, biso=1.0, u6=(.01,) * 6), "one displacement"),
 ])
 def test_a_moment_that_is_not_one_is_refused(make, words):
     with pytest.raises(ValueError, match=words):
         make()
+
+
+def test_an_order_may_be_a_bare_number():
+    assert MomentWave(1, (1, 0, 0), (0, 0, 0)) == MomentWave(1.0, (1, 0, 0), (0, 0, 0))
+
+
+@pytest.mark.parametrize("moments", [[], list(CONE)])
+def test_no_rows_is_an_empty_answer(moments):
+    ops = CASES["P4 (0,0,g)"]
+    got = modulated_magnetic_structure_factors(
+        ops.group, 0.2137, ops.cell, moments, np.zeros((0, 4)), derivatives=True)
+    assert got.f_squared.shape == (0,) and got.f_perpendicular.shape == (0, 3)
+    assert got.d_f_squared().shape == (len(got.derivatives.names), 0)
+
+
+@pytest.mark.parametrize("size", [1e-7, 1e-4, 1.0, 30.0])
+def test_the_amplitude_a_refusal_proposes_is_accepted(size):
+    """Also for a small starting moment."""
+    case = CASES["P3 (0,0,g)"]
+
+    def call(cos, sin):
+        modulated_magnetic_structure_factors(case.group, 0.2137, case.cell, ModulatedMoment(
+            "Fe3+", (1 / 3, 2 / 3, 0.31), wave(1, cos, sin)), [[1, 0, 1, 1]])
+    with pytest.raises(ValueError, match="nearest the site allows") as hit:
+        call(size * np.array([0.7, -0.2, 0.5]), size * np.array([0.1, 0.7, -0.4]))
+    near = re.search(r"is cos=(\[.*?\]), sin=(\[.*?\])", str(hit.value))
+    call(*(ast.literal_eval(x) for x in near.groups()))
