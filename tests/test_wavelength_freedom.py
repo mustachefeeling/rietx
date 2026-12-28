@@ -2301,6 +2301,46 @@ def test_every_lambda_set_to_refine_runs_beside_an_unseen_phase(
 
 
 @pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("case", ["driven scale", "wide start"])
+def test_the_reading_before_a_refusal_follows_the_plan(cu_mixture, mo_mixture, case):
+    """What the plan refines before λ decides whether Ni reads as absent.
+
+    Its scale follows a variable, or the widths start at twice the variance and
+    a stage before λ's refines them: neither phase nor width is Ni's.
+    """
+    instruments = [_ds(1.5406), _ds(0.7107)]
+    if case == "wide start":
+        for ins in instruments:
+            ins.profile.w.value = 0.016
+    joint = JointRefinement(_with_ni(ceo2_free=None, ppm=1000.0, scale=0.05), instruments)
+    plan = _two_stage(CEO2_A)
+    if case == "driven scale":
+        joint.add_variable("k", 0.05, min=0.0)
+        joint.tie("phases.2.scale", "vars.k")
+        plan.stages[0].turn_on.append("vars.k")
+    else:
+        plan = _two_stage(CEO2_A, before=["instrument.profile.w"])
+    joint.set_vary(WL, True)
+    rows = {p.path: p for p in joint.fit([cu_mixture, mo_mixture], plan=plan,
+                                         telemetry=False).parameters}
+    assert abs(_z(rows[f"pattern.0.{WL}"], LAM_CU)) < 4.0
+    assert abs(_z(rows[f"pattern.1.{WL}"], LAM_MO)) < 4.0
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+def test_an_error_of_the_reading_is_not_a_refusal_of_the_wavelength(
+        cu_mixture, mo_mixture):
+    """A plan the run itself refuses says its own reason, not Ni's cell."""
+    joint = JointRefinement(_with_ni(ceo2_free=None, ppm=1000.0, scale=0.05),
+                            [_ds(1.5406), _ds(0.7107)])
+    joint.set_vary(WL, True)
+    plan = _two_stage(CEO2_A)
+    plan.phase_support_sigma = -1.0
+    with pytest.raises(ValueError, match="phase_support_sigma"):
+        joint.fit([cu_mixture, mo_mixture], plan=plan, telemetry=False)
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
 def test_every_lambda_set_to_refine_is_refused_beside_a_seen_phase(mo_mixture):
     """The same call on data that hold the undecided phase: refused, unrun."""
     joint = JointRefinement(_with_ni(ceo2_free=None, scale=0.05),
