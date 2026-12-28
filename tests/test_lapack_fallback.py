@@ -227,6 +227,19 @@ def test_a_floating_origin_stays_put_under_trf():
     assert _angle_deg(body.orientation, Q_TRUE) < 0.1
 
 
+def test_a_trf_stage_with_nothing_measured_converges_where_it_is():
+    """Every column zero: the step was 0/0, and the stage ran to ``max_iter`` on
+    NaN trials.  Now it takes none, as the default solver does."""
+    start = np.array([0.3, -0.2])
+    for bounds in ((-np.inf, np.inf), ([-1.0, -1.0], [1.0, 1.0])):
+        with lapack.scipy_trf():
+            res = least_squares(lambda x: np.array([1.0, 2.0, 3.0]), start,
+                                jac=lambda x: np.zeros((3, 2)), method="trf",
+                                bounds=bounds, gtol=None, max_nfev=20)
+        assert res.nfev < 5 and res.status > 0
+        np.testing.assert_array_equal(res.x, start)
+
+
 def test_a_trf_stage_records_its_fallbacks(monkeypatch):
     data = synthesize()
     plan = rx.RefinementPlan(stages=[rx.Stage("scale", ["phases.*.scale"])])

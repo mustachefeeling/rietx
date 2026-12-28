@@ -221,9 +221,11 @@ def _svd_beside_zero_columns(a: np.ndarray, zero: np.ndarray, svd):
     in that column, the rank TRF reads is the other columns' own, and the step
     along the axis is zero.
     """
-    n = a.shape[1]
+    n, k = a.shape[1], int(zero.sum())
+    if k == n:          # nothing measured at all: no step, where 0/0 gave NaN
+        return np.zeros_like(a, dtype=np.float64), np.ones(n), np.eye(n)
     u, s, vt = svd(a[:, ~zero])
-    top, k = (s[0] if s.size and s[0] > 0.0 else 1.0), int(zero.sum())
+    top = s[0] if s[0] > 0.0 else 1.0
     vt_all = np.zeros((n, n), dtype=np.float64)
     vt_all[np.arange(k), np.flatnonzero(zero)] = 1.0
     vt_all[np.ix_(np.arange(k, n), ~zero)] = vt
@@ -235,7 +237,7 @@ def _trf_svd(a, *args, **kwargs):
     if getattr(_local, "trf", False) and kwargs.get("full_matrices") is False:
         a = np.asarray(a)
         zero = ~a.any(axis=0)
-        if zero.any() and not zero.all() and a.shape[0] >= a.shape[1]:
+        if zero.any() and a.shape[0] >= a.shape[1]:
             return _svd_beside_zero_columns(
                 a, zero, lambda live: _step_svd(live, *args, **kwargs))
     return _step_svd(a, *args, **kwargs)
