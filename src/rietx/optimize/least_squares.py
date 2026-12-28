@@ -4082,21 +4082,27 @@ def _phase_centres(model, table: ParameterTable, values: dict, ip: int) -> tuple
 
 
 def _even_maps(table: ParameterTable, slopes: sparse.csc_matrix,
-               centres: dict[int, tuple]) -> list[tuple[np.ndarray, np.ndarray]]:
-    """``(columns, M)`` for the atom columns a phase's centre exchanges: the data's
-    rows in them are ``J[:, columns] @ M``, ``M`` the mean of the identity and the
-    exchange.
+               centres: dict[int, tuple]) -> list[tuple[np.ndarray, np.ndarray, dict]]:
+    """``(columns, M, off)`` for the atom columns a phase's centre exchanges: the
+    data's rows in them are ``J[:, columns] @ M``, ``M`` the mean of the identity
+    and the exchange.  ``off`` has each column that moves an atom off the centre
+    while its image stays, with ``(phase, w)``: the pattern sees it, but not
+    against the opposite step of its image.
 
     The exchange takes the structure to its inverse, so the pattern keeps, and
     the part of the columns odd under it is zero (:func:`_centred_columns`, of
-    which this is the case of more than one column).  A step then keeps the
-    atoms exchanged, as it does in exact arithmetic.  Left to rounding the odd
+    which this is the case of more than one column).  A gradient step then keeps
+    the atoms exchanged, as it does in exact arithmetic.  The solver's shortest
+    step, in columns scaled to unit length, does too where the exchange takes
+    each axis to itself; where it mixes two (a hexagonal cell's), it can leave the
+    centre, and the columns are real from there.  Left to rounding the odd
     part grows: where the true structure is off the centre, the centre is a
     saddle, and a difference of 1e-15 between two such atoms gained two decades
     a step until the centre was lost at 1e-7, with esds of 1e5 cells.
 
-    A column that moves another phase, or anything but these atoms, is left out,
-    and so is a distortion-mode amplitude's.
+    A column that moves another phase, or anything but these atoms, is left out.
+    So is a distortion-mode amplitude's, and one that fills an atom at zero
+    occupancy: that atom scatters nothing yet, but the column's slope has it.
     """
     out = []
     kinds = {n: k for k, n in enumerate(_AT_A_CENTRE)}
@@ -4124,8 +4130,11 @@ def _even_maps(table: ParameterTable, slopes: sparse.csc_matrix,
         there = owner[block.row, 0] == ip
         moved = np.zeros((len(bases) * len(kinds), len(cols)))
         moved[owner[block.row[there], 1], block.col[there]] = block.data[there]
-        moved = moved.reshape(len(bases), len(kinds), len(cols))[lit]
-        _w, partner, operation = choices[0]
+        moved = moved.reshape(len(bases), len(kinds), len(cols))
+        empty = np.setdiff1d(np.arange(len(bases)), lit)
+        fills = moved[empty, kinds["occ"]].any(axis=0)
+        cols, moved = np.array(cols)[~fills], moved[lit][:, :, ~fills]
+        w, partner, operation = choices[0]
         turn, mate = rot[operation], moved[partner]
         image = mate.copy()
         image[:, :3] = -np.einsum("jab,jbc->jac", turn, mate[:, :3])
@@ -4135,8 +4144,9 @@ def _even_maps(table: ParameterTable, slopes: sparse.csc_matrix,
         tensor = np.einsum("jab,jbdc,jed->jaec", turn, tensor, turn)
         for k, (_name, a, b) in enumerate(_tensor_places()):
             image[:, 5 + k] = tensor[:, a, b]
-        if not np.isfinite(moved).all():
+        if len(cols) < 2 or not np.isfinite(moved).all():
             continue
+        floating = rot.mean(axis=0)
         # columns that share an atom, or have one each of two exchanged, go together
         touch = np.abs(moved).max(axis=1) > 0.0
         touch |= touch[partner]
@@ -4150,7 +4160,13 @@ def _even_maps(table: ParameterTable, slopes: sparse.csc_matrix,
             exchange = np.linalg.lstsq(moved[:, at], image[:, at], rcond=None)[0]
             size = float(np.abs(moved[:, at]).max())
             if np.abs(moved[:, at] @ exchange - image[:, at]).max() <= _CENTRE_TOL * size:
-                out.append((np.array(cols)[at], 0.5 * (np.eye(len(at)) + exchange)))
+                even = 0.5 * (np.eye(len(at)) + exchange)
+                # what the exchange turns around, less a slide of the whole phase
+                odd = (moved[:, at] - moved[:, at] @ even).reshape(len(lit), len(kinds), -1)
+                odd = odd[:, :3] - (floating @ odd[:, :3].mean(axis=0))[None]
+                off = {int(cols[c]): (ip, w) for k, c in enumerate(at)
+                       if np.abs(odd[:, :, k]).max() > _CENTRE_TOL * size}
+                out.append((cols[at], even, off))
     return out
 
 
@@ -4218,17 +4234,21 @@ def _centred_columns(model, table: ParameterTable, theta: np.ndarray,
 
 
 def centred_paths(model, table: ParameterTable,
-                  theta: np.ndarray) -> dict[str, tuple[int, np.ndarray]]:
-    """Each free path a centre of the atoms makes still at ``theta``
-    (:func:`_centred_columns`), with the first phase it moves and that centre's
-    position: what ``COORDINATES_AT_A_CENTRE`` names.  A column that only slides
-    the phase (:func:`_still_columns`) is left out: no start moves the data
-    along it."""
+                  theta: np.ndarray) -> dict[str, tuple[int, np.ndarray, bool]]:
+    """Each free path a centre of the atoms gives no slope off it at ``theta``,
+    with the first phase it moves, that centre's position, and whether its own
+    column is still (:func:`_centred_columns`) or only its difference from the
+    atom the centre exchanges (:func:`_even_maps`): what
+    ``COORDINATES_AT_A_CENTRE`` names.  A column that only slides the phase
+    (:func:`_still_columns`) is left out: no start moves the data along it."""
     theta = np.asarray(theta, dtype=np.float64)[:len(table.free_paths)]
-    found, _maps = _centred_columns(model, table, theta, _centre_candidates(model, table))
-    slides = _still_columns(table, theta, _origin_shift_candidates(table)) if found else {}
-    return {table.free_paths[c]: (hits[0][0], hits[0][1] / 2.0)
-            for c, hits in found.items() if c not in slides}
+    still, maps = _centred_columns(model, table, theta, _centre_candidates(model, table))
+    slides = _still_columns(table, theta, _origin_shift_candidates(table)) if still else {}
+    found = {c: (*hits[0], True) for c, hits in still.items() if c not in slides}
+    for _columns, _even, off in maps:
+        found.update({c: (*at, False) for c, at in off.items() if c not in still})
+    return {table.free_paths[c]: (ip, w / 2.0, alone)
+            for c, (ip, w, alone) in sorted(found.items())}
 
 
 def _jacobian_for(model, table, backend: str):
@@ -4293,7 +4313,7 @@ def _jacobian_for(model, table, backend: str):
         J = inner(theta)
         own = np.asarray(theta, dtype=np.float64)[:n_table]
         still, exchanged = _centred_columns(model, table, own, centred)
-        for columns, even in exchanged:
+        for columns, even, _off in exchanged:
             J[:n_data, columns] = J[:n_data, columns] @ even
         if at_centre := sorted(still):
             J[:n_data, at_centre] = 0.0

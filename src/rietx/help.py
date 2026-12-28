@@ -2807,9 +2807,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         title="The start has a centre of symmetry the space group lacks",
         description=(
             "The atoms are placed about a centre of symmetry that the space group does not "
-            "have. The pattern then changes by the same amount for a step up and a step down "
-            "in the named coordinates, so the fit has no slope to follow and leaves them "
-            "where they started, with no esd unless a restraint gives one. This happens when a polar structure starts at "
+            "have. The pattern then changes by the same amount for a step off the centre and "
+            "its opposite, so no slope leads off it, and the fit keeps the atoms about it. A "
+            "coordinate with no slope of its own has no esd unless a restraint gives one. This happens when a polar structure starts at "
             "the coordinates of its centrosymmetric parent, or a flat molecule in P 2₁ "
             "starts at right angles to the axis. The fit can converge there with a poor "
             "Rwp. Start again with some of the atoms moved off the centre, or a rigid body "

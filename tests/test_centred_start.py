@@ -24,7 +24,7 @@ from rietx.crystallography.bodies import add_body
 from rietx.model import rows as row_layout
 from rietx.model.forward import compile_model
 from rietx.optimize import least_squares as LS
-from rietx.params.vector import ParameterTable
+from rietx.params.vector import AffineTie, ParameterTable
 from rietx.schemas.common import Parameter as P
 from rietx.schemas.pattern import PatternData
 from rietx.schemas.structure import (
@@ -324,9 +324,9 @@ def test_the_columns_of_exchanged_atoms_keep_their_exchange(space_group, cell, w
     J = LS._make_jacobian(model, table)(theta)[:n]
     found, maps = LS._centred_columns(model, table, theta, LS._centre_candidates(model, table))
     even = np.eye(J.shape[1])
-    for columns, m in maps:
+    for columns, m, _off in maps:
         even[np.ix_(columns, columns)] = m
-    mapped = {table.free_paths[c] for columns, _m in maps for c in columns}
+    mapped = {table.free_paths[c] for columns, _m, _off in maps for c in columns}
     assert not found and mapped == set(table.free_paths) - {"phases.0.scale"}
     np.testing.assert_allclose(J @ even, J, atol=1e-12 * np.abs(J).max())
     unit = J / np.linalg.norm(J, axis=0)
@@ -410,3 +410,59 @@ def test_the_advice_for_a_body_is_to_turn_it():
     (found,) = _named(result)
     assert "the rigid body turned" in found.suggestion
     assert "atoms moved" not in found.suggestion
+
+
+def test_an_occupancy_that_fills_an_empty_atom_is_not_exchanged():
+    """S1 on O1's site at zero occupancy, S1.occ = 1 - O1.occ: O1's column has S1's
+    share in it and O2's has not, though the two O are a pair in every place that
+    scatters.  The map took them for one, and changed both by their own size."""
+    s = _pair()
+    s.phases[0].atoms.append(_atom("S1", "S", 0.3, 0.35, 0.75, occ=0.0))
+    o1, o2 = "phases.0.atoms.O1.occ", "phases.0.atoms.O2.occ"
+    tt = np.arange(8.0, 70.0, 0.02)
+    blank = PatternData(two_theta=tt.tolist(), intensity=np.ones_like(tt).tolist())
+    table = ParameterTable(s, INS)
+    table.set_tie("phases.0.atoms.S1.occ", AffineTie(terms=((o1, -1.0),), const=1.0))
+    table.set_vary([o1, o2, "phases.0.atoms.O1.dof.1", "phases.0.atoms.O2.dof.1"], True)
+    model = compile_model(s, INS, blank, mode="rietveld")
+    n, theta = row_layout.layout(model)[0].n, table.x0()
+    raw = LS._make_jacobian(model, table)(theta)[:n]
+    J = LS._jacobian_for(model, table, "numpy")(theta)[:n]
+    np.testing.assert_allclose(J, raw, atol=1e-12 * np.abs(raw).max())
+    mapped = {table.free_paths[c] for columns, _m, _off in LS._centred_columns(
+        model, table, theta, LS._centre_candidates(model, table))[1] for c in columns}
+    assert o1 not in mapped
+
+
+def _molecule(shift=0.0) -> Structure:
+    """P 2₁/c coordinates written out in P 2₁, no atom on a centre."""
+    at = [("Br", 0.12, 0.17, 0.23), ("O", 0.31, 0.08, 0.41), ("C", 0.22, 0.38, 0.09)]
+    atoms = []
+    for species, x, y, z in at:
+        atoms += [_atom(f"{species}1", species, x + shift, y, z),
+                  _atom(f"{species}2", species, 1 - x, 1 - y, 1 - z)]
+    return _structure("P 1 21 1", MONOCLINIC, atoms)
+
+
+def test_a_phase_of_exchanged_pairs_alone_is_named_too():
+    """No coordinate is still by itself, and the fit can not leave the centre all
+    the same.  Started 0.002 off, it gets there and says nothing."""
+    globs = ["phases.0.atoms.*.dof.*"]
+    _ref, result = _fit(_molecule(), _molecule(0.02), globs)
+    assert result.statistics.rwp > 1.5 * result.statistics.rexp
+    (found,) = _named(result)
+    assert "phases.0.atoms.Br1.dof.0" in found.where
+    assert "atoms the centre exchanges" in found.message
+    assert "a step up and a step down" not in found.message
+    _ref, result = _fit(_molecule(0.002), _molecule(0.02), globs)
+    assert result.statistics.rwp < 1.2 * result.statistics.rexp and not _named(result)
+
+
+def test_two_atoms_of_p1_have_no_other_start():
+    """Two like atoms of P 1 have a centre wherever they are: what the exchange
+    turns around is a slide of the phase, and there is no start off it."""
+    s = _structure("P 1", (5, 6, 7, 85, 95, 100), [
+        _atom("Fe1", "Fe", 0.1, 0.2, 0.3), _atom("Fe2", "Fe", 0.45, 0.61, 0.78)])
+    _ref, result = _fit(s, s.model_copy(deep=True), ["phases.0.atoms.Fe1.dof.*",
+                                                     "phases.0.atoms.Fe2.dof.*"])
+    assert not _named(result)

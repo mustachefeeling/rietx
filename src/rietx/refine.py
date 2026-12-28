@@ -19177,7 +19177,7 @@ CENTRED_PATHS_LISTED = 5
 
 
 def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
-                         centred: Mapping[str, tuple[int, np.ndarray]],
+                         centred: Mapping[str, tuple[int, np.ndarray, bool]],
                          structure: Structure,
                          verb: str = "Refinement") -> list[Diagnostic]:
     """``COORDINATES_AT_A_CENTRE``: free coordinates the fit could not move,
@@ -19195,14 +19195,27 @@ def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
     another start or another space group, and neither is chosen here.
     """
     by_phase: dict[int, list[str]] = {}
-    for path, (ip, _at) in centred.items():
+    for path, (ip, _at, _alone) in centred.items():
         by_phase.setdefault(ip, []).append(path)
     out = []
     for ip, paths in by_phase.items():
         phase = structure.phases[ip]
         at = ", ".join(f"{v % 1.0:.4g}" for v in centred[paths[0]][1])
-        shown = ", ".join(paths[:CENTRED_PATHS_LISTED])
-        more = len(paths) - CENTRED_PATHS_LISTED
+
+
+        def listed(alone: bool) -> tuple[int, str]:
+            of = [p for p in paths if centred[p][2] is alone]
+            more = len(of) - CENTRED_PATHS_LISTED
+            return len(of), (", ".join(of[:CENTRED_PATHS_LISTED])
+                             + (f", and {more} more" if more > 0 else ""))
+
+        (n_alone, alone), (n_pair, pair) = listed(True), listed(False)
+        same = " and ".join(
+            [t for t, n in ((f"a step up and a step down in each of {n_alone} free "
+                             f"parameter(s) ({alone})", n_alone),
+                            (f"a step off the centre and its opposite in {n_pair} free "
+                             f"parameter(s) of atoms the centre exchanges ({pair})",
+                             n_pair)) if n])
         # a stage refuses a turn held in part (RIGID_BODY_PARTIAL_TURN)
         whole = (", a body's whole turn together"
                  if any(_ROTATION_PATH.match(p) for p in paths) else "")
@@ -19216,11 +19229,8 @@ def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
             level="warning", code="COORDINATES_AT_A_CENTRE", where=paths,
             message=(f"Phase {ip} ({phase.name}): the atoms are placed about a centre of "
                      f"symmetry at ({at}), which {phase.space_group} does not have. The "
-                     f"pattern is the same for a step up and a step down in each of "
-                     f"{len(paths)} free parameter(s) ({shown}"
-                     + (f", and {more} more" if more > 0 else "")
-                     + "), so the fit has no slope to follow and left them where they "
-                     "started. A converged fit does not show that they belong there."
+                     f"pattern is the same for {same}, so no slope leads off the centre, "
+                     "and the fit kept the atoms about it. A converged fit does not show that they belong there."
                      + (" An esd on one of them comes from the restraints, not from the "
                         "pattern." if held else "")),
             suggestion=(f"To find out, start again with {moved}, and compare the two fits. "
