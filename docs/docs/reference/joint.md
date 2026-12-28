@@ -267,7 +267,6 @@ Patterns sharing a cell you did not fix need one such pin between them.
 With the default shared cell and no cell fixed, that is "exactly one held, at most N − 1 free".
 Without sharing, each pattern is back in the single-pattern degeneracy, and its λ refines only beside a fixed standard of its own.
 Each refusal names its cause, for instance "2 of 2 wavelengths are free; hold one".
-Wavelengths set to refine are checked against the whole plan before its first stage.
 
 Hold the wavelength of the pattern that determines the cell.
 On a synchrotron-plus-neutron pair that is the synchrotron.
