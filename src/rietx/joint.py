@@ -3420,7 +3420,7 @@ class JointRefinement:
         """
         def reached(row) -> list[str]:
             # a variable's own row beside what it drives says nothing
-            moved = {c: [r for r in rows if not is_variable_path(r)]
+            moved = {c: [r for r in rows if not is_variable_path(_unscoped(r))]
                      for c, rows in refined.items()}
             return [c for c, rows in moved.items() if rows and all(map(row, rows))]
 
