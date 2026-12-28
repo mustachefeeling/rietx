@@ -60,7 +60,7 @@ from ..._nearmiss import check_choice
 from ..adp import U_NAMES, VOIGT, reciprocal_axis_lengths, ustar_from_ucif
 from ..lattice import direct_metric_tensor, reciprocal_metric_tensor
 from ..neutron import b_coh
-from ..scattering import f0
+from ..scattering import f0, f0_slope
 from ..symmetry import _COINCIDENCE_TOL, SITE_TOL, _coset_images, _snapped_stabilizer
 from .operators import SuperspaceGroup
 
@@ -100,6 +100,7 @@ _BLOCK = 2_000_000
 _KINDS = ("displacive", "occupational")
 _RADIATIONS = ("xray", "neutron")
 _AXES = ("x", "y", "z")
+_CELL = ("a", "b", "c", "alpha", "beta", "gamma")
 
 #: Modulation functions the literature names and this module does not compute.
 _NOT_BUILT = {
@@ -221,7 +222,7 @@ class ModulatedAtom:
     ``xyz`` is the undisplaced position, whose q·r the waves count x̄₄ from.
     ``occupancy`` is the chemical occupancy **while the atom is there**: with a
     :class:`Crenel` the average over the crystal is ``occupancy * width``, which
-    is the number many CIFs print as ``_atom_site_occupancy``.  The displacement
+    is the number some CIFs print as ``_atom_site_occupancy``.  The displacement
     parameter is ``biso`` (Å²) or ``u6``, the CIF U^ij in the order 11, 22, 33,
     12, 13, 23; neither is a point atom.
     """
@@ -298,6 +299,12 @@ class ModulatedDerivatives:
     ``legendre.l.x``.  The orbit of each atom is held, so on a special position
     a row is the derivative along one coordinate of the constrained atom, to be
     combined as the site symmetry says.
+
+    After the atoms come ``lambdas.k``, one per free component of q, and
+    ``cell.a`` .. ``cell.gamma`` (per Å and per degree).  The six cell rows are
+    independent: where the group ties two lengths, add their rows.  Both hold
+    the indices, the fractional coordinates and amplitudes, the crenel in periods
+    of x̄₄ and the U^ij of the CIF, whose U* moves with the cell.
     """
 
     names: tuple[str, ...]
@@ -639,6 +646,37 @@ def _converged(atom: ModulatedAtom, index: int, q_rows, m, nodes: int | None,
         "amplitude is far larger than a cell: amplitudes are fractional coordinates")
 
 
+def _reciprocal_slopes(cell) -> tuple[np.ndarray, np.ndarray]:
+    """∂G*/∂p, (6, 3, 3), and ∂ln a*_i/∂p, (6, 3), for p = a, b, c, α, β, γ.
+
+    G*·G = 1 gives ∂G* = −G*·∂G·G*, and a*_i = √G*_ii.
+    """
+    lengths = np.array(cell[:3])
+    angles = np.radians(cell[3:])
+    g = np.asarray(direct_metric_tensor(*cell))
+    gstar = np.asarray(reciprocal_metric_tensor(*cell))
+    dg = np.zeros((6, 3, 3))
+    for i in range(3):
+        # G_ij = a_i a_j cos(ij): row and column i carry a_i, the diagonal twice
+        dg[i, i, :] += g[i] / lengths[i]
+        dg[i, :, i] += g[i] / lengths[i]
+        j, k = (i + 1) % 3, (i + 2) % 3
+        dg[3 + i, j, k] = dg[3 + i, k, j] = (
+            -lengths[j] * lengths[k] * math.sin(angles[i]) * math.pi / 180.0)
+    slopes = -gstar @ dg @ gstar
+    return slopes, np.einsum("pii->pi", slopes) / (2.0 * np.diag(gstar))
+
+
+def _slope_in_q(atom: ModulatedAtom, got: _Integral, dq: np.ndarray) -> np.ndarray:
+    """∂I/∂p where Q moves by ``dq`` (N, 3) per unit p and x̄₄ stays put.
+
+    Q enters the integral through Q·u alone, so this is 2πi times the integral
+    weighted by dq·u.
+    """
+    u, _ = _amplitudes(atom)
+    return 1j * _TWO_PI * np.einsum("nk,kn->n", dq @ u.T, got.wave)
+
+
 # --------------------------------------------------------------------------
 # the public call
 
@@ -747,8 +785,8 @@ def modulated_structure_factors(
         lengths).
     dispersion : {species: f′ + i·f″}, from
         :func:`~rietx.crystallography.dispersion.dispersion_map`.
-    derivatives : also return the analytic derivatives in every atom parameter.
-        q and the cell are not among them.
+    derivatives : also return the analytic derivatives in every atom parameter,
+        every free component of q and the six cell parameters.
     nodes : the quadrature count, one number or one per atom.  By default each
         atom's count is found by doubling.
 
@@ -791,6 +829,15 @@ def modulated_structure_factors(
     col_a: list[np.ndarray] = []
     col_b: list[np.ndarray] = []
     used: list[int] = []
+    if derivatives:
+        free = np.array([[float(x) for x in f] for f in group.q.free])
+        d_gstar, d_ln_astar = _reciprocal_slopes(cell)
+        # ∂s² for each free component of q, then each cell parameter
+        d_s2 = np.concatenate([
+            0.5 * m * np.einsum("ni,ij,kj->kn", q_rows, gstar, free),
+            0.25 * np.einsum("ni,pij,nj->pn", q_rows, d_gstar, q_rows)])
+        lattice_a = np.zeros((len(d_s2), n_rows), dtype=np.complex128)
+        lattice_b = np.zeros_like(lattice_a)
 
     for j, (atom, keep) in enumerate(zip(atoms, orbits)):
         if radiation == "neutron":
@@ -863,14 +910,36 @@ def modulated_structure_factors(
         for k, label in enumerate(parts):
             add(label, summed(got.p[k]))
 
+        # q and the cell move Q for every atom at once.  ∂(Σ_g T·phase·I):
+        moved = np.zeros((len(d_s2), n_rows), dtype=np.complex128)
+        for k, dq in enumerate(free):
+            dq_g = m_g[..., None] * dq
+            moved[k] = summed(_slope_in_q(atom, got, dq_g.reshape(-1, 3)))
+            if atom.u6 is not None:
+                moved[k] -= 4.0 * math.pi ** 2 * (
+                    np.einsum("gni,ij,gnj->gn", q_g, ustar, dq_g) * term).sum(axis=0)
+        if atom.u6 is not None:
+            for p, ln in enumerate(d_ln_astar):
+                d_ustar = ustar * (ln[:, None] + ln[None, :])
+                moved[len(free) + p] = -2.0 * math.pi ** 2 * (
+                    np.einsum("gni,ij,gnj->gn", q_g, d_ustar, q_g) * term).sum(axis=0)
+        elif atom.biso is not None:
+            moved -= atom.biso * d_s2 * geometric
+        lattice_a += fa * moved
+        if radiation == "xray":
+            lattice_a += f0_slope(atom.species, stol) * d_s2 * geometric
+        if fb is not None:
+            lattice_b += fb * moved
+
     with np.errstate(divide="ignore"):
         d = 1.0 / inv_d
     grads = None
     if derivatives:
-        empty = np.zeros((0, n_rows), dtype=np.complex128)
+        names += [f"lambdas.{k}" for k in range(len(free))]
+        names += [f"cell.{x}" for x in _CELL]
         grads = ModulatedDerivatives(
-            tuple(names), np.array(col_a) if col_a else empty,
-            None if total_b is None else (np.array(col_b) if col_b else empty))
+            tuple(names), np.vstack([*col_a, lattice_a]),
+            None if total_b is None else np.vstack([*col_b, lattice_b]))
     return ModulatedStructureFactors(
         hklm=rows.astype(np.int64), q=tuple(float(x) for x in qv), d=d,
         a=total_a, b=total_b, multiplicity=tuple(len(k) for k in orbits),

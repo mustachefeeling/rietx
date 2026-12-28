@@ -425,3 +425,25 @@ def f0(species: str, stol: np.ndarray) -> np.ndarray:
         neutral = _gaussians(xp, _load_table()[_ION_RE.match(key).group(1)], s2)
         f = xp.where(s2 <= _itc_handover(key) ** 2, f, neutral)
     return f
+
+
+def f0_slope(species: str, stol: np.ndarray) -> np.ndarray:
+    """∂f0/∂(s²) at ``stol`` = s (Å⁻¹), −Σ a_i b_i exp(−b_i s²), in e·Å².
+
+    The derivative of :func:`f0` (Waasmaier & Kirfel 1995, eq. (1)), piece by
+    piece where an ion hands over to its neutral atom.  It is taken in s² and not
+    in s because ds²/dp is a quadratic form in the reciprocal metric, finite at
+    s = 0 where ds/dp is not.
+    """
+    key = normalize_species(species)
+    s2 = np.asarray(stol, dtype=np.float64) ** 2
+
+    def slope(row):
+        a, b = row[0:5], row[6:11]
+        return -np.einsum("i,in->n", a * b, np.exp(-np.outer(b, s2)))
+
+    out = slope(_load_table()[key])
+    if key in _ITC_IONS:
+        neutral = slope(_load_table()[_ION_RE.match(key).group(1)])
+        out = np.where(s2 <= _itc_handover(key) ** 2, out, neutral)
+    return out

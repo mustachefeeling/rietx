@@ -14,7 +14,7 @@ planted fault that must turn it red:
 * **the unmodulated structure factor** of ``structure_factor.py``, on special
   positions, with U^ij and dispersion;
 * **the extinction rules** of ``satellites.superspace_allowed``;
-* central differences, for the derivatives.
+* central differences, for the derivatives in every atom parameter, q and the cell.
 """
 
 from __future__ import annotations
@@ -336,34 +336,94 @@ def _moved(asym, name: str, step: float):
     return [new if k == int(j) else b for k, b in enumerate(asym)]
 
 
-def _derivative_errors():
-    kw = dict(dispersion=DISPERSION, nodes=48)
+LATTICE = {"lambdas.0", "lambdas.1", "cell.a", "cell.b", "cell.c",
+           "cell.alpha", "cell.beta", "cell.gamma"}
+
+
+def _derivative_errors(group=GROUP, lam=LAM, cell=CELL, only=None, **kw):
+    kw = kw or dict(dispersion=DISPERSION)
+    kw = dict(nodes=48, **kw)
     hklm = rows(40)
-    got = modulated_structure_factors(GROUP, LAM, CELL, atoms(), hklm, derivatives=True, **kw)
+    got = modulated_structure_factors(group, lam, cell, atoms(), hklm, derivatives=True, **kw)
+
+    def at(name, step):
+        values = {"atoms": atoms(), "lambdas": list(lam), "cell": list(cell)}
+        kind, which = name.split(".")[:2]
+        if kind == "atoms":
+            values["atoms"] = _moved(atoms(), name, step)
+        else:
+            i = ("a", "b", "c", "alpha", "beta", "gamma").index(which) if kind == "cell" else int(which)
+            values[kind][i] += step
+        return modulated_structure_factors(group, values["lambdas"], values["cell"],
+                                           values["atoms"], hklm, **kw)
+
     out = {}
     for k, name in enumerate(got.derivatives.names):
+        if only is not None and name not in only:
+            continue
         # fourth-order central difference: its own error is 1e-11 here
-        near, far = [(modulated_structure_factors(GROUP, LAM, CELL, _moved(atoms(), name, s),
-                                                  hklm, **kw),
-                      modulated_structure_factors(GROUP, LAM, CELL, _moved(atoms(), name, -s),
-                                                  hklm, **kw)) for s in (1e-3, 2e-3)]
+        near, far = [(at(name, s), at(name, -s)) for s in (1e-3, 2e-3)]
+
         def slope(what):
             d1, d2 = (what(p) - what(m) for p, m in (near, far))
             return (8 * d1 - d2) / (12 * 1e-3)
+        pairs = [(got.derivatives.a[k], slope(lambda r: r.a)),
+                 (got.d_f_squared()[k], slope(lambda r: r.f_squared))]
+        if got.b is not None:
+            pairs.append((got.derivatives.b[k], slope(lambda r: r.b)))
         errors = []
-        for ours, theirs in ((got.derivatives.a[k], slope(lambda r: r.a)),
-                             (got.derivatives.b[k], slope(lambda r: r.b)),
-                             (got.d_f_squared()[k], slope(lambda r: r.f_squared))):
+        for ours, theirs in pairs:
             assert np.abs(theirs).max() > 0
             errors.append(np.abs(ours - theirs).max() / np.abs(theirs).max())
         out[name] = max(errors)
     return out
 
 
-def test_every_analytic_derivative_agrees_with_a_finite_difference():
+@pytest.fixture
+def any_cell(monkeypatch):
+    """Let a difference step α and γ of a monoclinic cell, which a call refuses."""
+    monkeypatch.setattr(mod, "_checked_cell", lambda cell, group: tuple(map(float, cell)))
+
+
+def test_every_analytic_derivative_agrees_with_a_finite_difference(any_cell):
     errors = _derivative_errors()
-    assert len(errors) == 4 + 6 + 2 + 12 + 5 + 12 + 4 + 2 + 6
+    assert len(errors) == (4 + 6 + 2 + 12 + 5 + 12 + 4 + 2 + 6) + 2 + 6
+    assert set(errors) >= LATTICE
     assert max(errors.values()) < 1e-6, max(errors, key=errors.get)
+
+
+def test_the_lattice_derivatives_of_a_neutron_triclinic_crystal():
+    """No f0 to lean on, three free components of q, and no right angle."""
+    names = {f"lambdas.{k}" for k in range(3)} | {n for n in LATTICE if n.startswith("cell")}
+    errors = _derivative_errors(P1, (0.2496, 0.1113, -0.0231), (6.2, 6.7, 10.4, 83.0, 95.0, 101.0),
+                                names, radiation="neutron")
+    assert set(errors) == names
+    assert max(errors.values()) < 1e-6, max(errors, key=errors.get)
+
+
+@pytest.mark.parametrize("fault, seen", [
+    # Q left out of the exponent: only q moves Q.u at fixed amplitudes
+    (dict(_slope_in_q=lambda atom, got, dq: np.zeros(len(dq))), {"lambdas.0", "lambdas.1"}),
+    # U^ij read as U*, which does not know the cell; α and γ are at 90°, where
+    # no reciprocal length moves
+    (dict(_reciprocal_slopes=lambda cell, right=mod._reciprocal_slopes:
+          (right(cell)[0], np.zeros((6, 3)))), {"cell.a", "cell.b", "cell.c", "cell.beta"}),
+    # a form factor that stays where it was
+    (dict(f0_slope=lambda species, stol: np.zeros(len(stol))), LATTICE),
+])
+def test_the_finite_difference_sees_a_short_lattice_derivative(any_cell, monkeypatch, fault, seen):
+    for name, wrong in fault.items():
+        monkeypatch.setattr(mod, name, wrong)
+    errors = _derivative_errors()
+    assert {k for k, v in errors.items() if v > 1e-3} == seen
+    assert max(v for k, v in errors.items() if k not in seen) < 1e-6
+
+
+def test_the_origin_row_has_finite_lattice_derivatives():
+    """1/d is zero at h = m = 0, where its own derivative has no value."""
+    got = modulated_structure_factors(GROUP, LAM, CELL, atoms(), [[0, 0, 0, 0]], derivatives=True)
+    lattice = got.derivatives.a[[n in LATTICE for n in got.derivatives.names]]
+    assert lattice.shape == (8, 1) and np.array_equal(lattice, np.zeros((8, 1)))
 
 
 def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(monkeypatch):
