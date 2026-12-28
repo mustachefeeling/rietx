@@ -53,6 +53,7 @@ are listed at each vertex over that vertex's complete bonded environment.
 from __future__ import annotations
 
 import math
+import re
 from typing import NamedTuple
 
 import gemmi
@@ -828,6 +829,10 @@ def _covariance(table, theta, ip: int, bases: tuple[str, ...], stderr_internal,
             functions, cov_kept, _slides(table, theta, ip, bases, stderr_internal))
 
 
+#: a body DOF whose atoms' slopes change with the pose
+_CURVED_PATH = re.compile(r"\.rigid_bodies\.\d+\.(?:rotation|torsions|zmatrix)\.")
+
+
 def _slides(table, theta, ip: int, bases: tuple[str, ...],
             stderr_internal) -> dict[int, set[int]]:
     """The free columns that measured nothing because they only slide phase
@@ -837,15 +842,26 @@ def _slides(table, theta, ip: int, bases: tuple[str, ...],
     The Jacobian's own question (``least_squares._still_columns``, which writes
     those columns as exact zeros), asked at the answer.  A column with no
     gradient for any other reason is not among them, and blinds every row that
-    reaches it, as before.
+    reaches it, as before.  Nor is a body's turn, twist or internal: it may slide
+    the phase at this pose and not at the next, so a distance to an image does
+    change with it.  In P 2₁ a turn about an axis its scattering atoms lie along
+    left Br-Br (2_555) 0.017 Å off, with an esd of 5e-6 Å.
     """
     blind = table.unmeasured_free(theta, stderr_internal)
     if not blind.any():
         return {}
-    from ..optimize.least_squares import _origin_shift_candidates, _still_columns
+    from ..optimize.least_squares import (
+        _column_extras,
+        _origin_shift_candidates,
+        _still_columns,
+    )
 
+    reach = _column_extras(table)
+    curved = {c for c, path in enumerate(table.free_paths)
+              if any(_CURVED_PATH.search(p) for p in (path, *reach[c]))}
     places = {_atom_paths.split(base).atom: j for j, base in enumerate(bases)}
-    candidates = [c for c in _origin_shift_candidates(table) if blind[c[0]]]
+    candidates = [c for c in _origin_shift_candidates(table)
+                  if blind[c[0]] and c[0] not in curved]
     return {c: {places[label] for label in carried[ip]}
             for c, carried in _still_columns(table, theta, candidates).items()
             if ip in carried}

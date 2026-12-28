@@ -914,3 +914,33 @@ def test_a_column_with_no_gradient_for_another_reason_still_takes_the_esd():
                     {"distances": [("Fe", "Br"), ("Br", "Zn")]})
     assert esds["('Fe', 'Br')"][0] is not None
     assert esds["('Br', 'Zn')"] == (None, None)
+
+
+def test_a_turn_that_slides_the_phase_at_one_pose_only_gives_an_image_no_esd():
+    """Br and Cl of a P 2₁ body lie along the axis of ``rotation.2``, off it, so at
+    this pose that turn moves both along b and nothing else that scatters: a slide,
+    to first order.  Turned further they leave b, and Br-Br (2_555) with them.  It
+    had an esd of 5e-6 Å, 0.017 Å off the distance the data were made from."""
+    from rietx.crystallography.bodies import add_body
+    from rietx.schemas.common import Parameter as P
+    from rietx.schemas.structure import Atom, Phase, Structure
+    from tests.test_rigid_body import _cell, synthesize
+
+    seed = Phase(name="p", space_group="P 1 21 1", cell=_cell(), scale=P(value=1e-2),
+                 atoms=[Atom(label="s", species="C", x=P(value=0), y=P(value=0), z=P(value=0))])
+    for name, v in zip(("a", "b", "c", "alpha", "beta", "gamma"), (6.1, 7.2, 8.3, 90, 90, 90),
+                       strict=True):
+        getattr(seed.cell, name).value = v
+    phase = add_body(seed, "m", ["Br", "Cl", "H1"], ["Br", "Cl", "H"],
+                     np.array([[1.5, 0, 1.0], [1.5, 0, -1.0], [0.6, 0.3, 0.2]]),
+                     (0.2, 0.3, 0.3), biso=1.0, centre=False)
+    phase.atoms = phase.atoms[1:]
+    phase.atoms[2].occ.value = 0.0
+    structure = Structure(phases=[phase])
+    turn = "phases.0.rigid_bodies.0.rotation.2"
+    request = {"distances": [("Br", ("Br", "2_555")), ("Br", ("Cl", "2_555"))]}
+    ref, esds = _esds(structure, synthesize(structure), ["phases.0.cell.a", turn], request)
+    assert next(p for p in ref.result_.parameters if p.path == turn).stderr is None
+    assert set(esds.values()) == {(None, None)}
+    _, held = _esds(structure, synthesize(structure), ["phases.0.cell.a"], request)
+    assert all(v[0] is not None for v in held.values())
