@@ -329,8 +329,9 @@ def test_friedel_opposites_average_to_f_squared():
 
 def _moved(asym, name: str, step: float):
     """The atoms with the parameter ``name`` moved by ``step``."""
-    j, *rest = name.split(".")[1:]
-    a, axis = asym[int(j)], {"x": 0, "y": 1, "z": 2}
+    head, *rest = name.split(".")
+    j = int(head[len("atoms["):-1])
+    a, axis = asym[j], {"x": 0, "y": 1, "z": 2}
 
     def bump(t, i):
         return tuple(v + step * (k == i) for k, v in enumerate(t))
@@ -359,7 +360,7 @@ def _moved(asym, name: str, step: float):
             waves.append(w)
         new = dataclasses.replace(a, waves=tuple(waves))
     assert new != a, name
-    return [new if k == int(j) else b for k, b in enumerate(asym)]
+    return [new if k == j else b for k, b in enumerate(asym)]
 
 
 LATTICE = {"lambdas.0", "lambdas.1", "cell.a", "cell.b", "cell.c",
@@ -375,7 +376,7 @@ def _derivative_errors(group=GROUP, lam=LAM, cell=CELL, only=None, **kw):
     def at(name, step):
         values = {"atoms": atoms(), "lambdas": list(lam), "cell": list(cell)}
         kind, which = name.split(".")[:2]
-        if kind == "atoms":
+        if kind.startswith("atoms["):
             values["atoms"] = _moved(atoms(), name, step)
         else:
             i = ("a", "b", "c", "alpha", "beta", "gamma").index(which) if kind == "cell" else int(which)
@@ -464,7 +465,7 @@ def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(an
 
     monkeypatch.setattr(mod, "_integrate", short)
     errors = _derivative_errors()
-    assert {k for k, v in errors.items() if v > 1e-3} == {"atoms.0.crenel.width"}
+    assert {k for k, v in errors.items() if v > 1e-3} == {"atoms[0].crenel.width"}
 
 
 # --------------------------------------------------------------------------

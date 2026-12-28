@@ -313,9 +313,9 @@ class ModulatedAtom:
 class ModulatedDerivatives:
     """∂a/∂p and ∂b/∂p, one row per parameter in ``names``, shape (P, N).
 
-    A name is ``atoms.j.`` and then ``x``, ``y``, ``z``, ``occupancy``, ``biso``
-    or ``u11``..``u23``, ``crenel.centre``, ``crenel.width``,
-    ``displacive.n.cos.x`` and its like, ``occupational.n.sin`` or
+    A name is ``atoms[j].``, with j the atom's place in the call's list, and then
+    ``x``, ``y``, ``z``, ``occupancy``, ``biso`` or ``u11``..``u23``,
+    ``crenel.centre``, ``crenel.width``, ``displacive.n.cos.x`` and its like, ``occupational.n.sin`` or
     ``legendre.l.x``.  The orbit of each atom is held, so on a special position
     a row is the derivative along one coordinate of the constrained atom, to be
     combined as the site symmetry says.  Where an operation that keeps the atom
@@ -461,7 +461,7 @@ def _warn_near_special(atom: ModulatedAtom, index: int, ops: _Ops, images: int) 
             text = f"{tuple(round(float(c), 6) for c in x[:3])}"
             return text if len(x) == 3 else f"{text} with the crenel centre {x[3]:.6g}"
         warnings.warn(
-            f"modulated_structure_factors: atoms.{index} ({atom.species!r}) at {shown(p)} is not "
+            f"modulated_structure_factors: atoms[{index}] ({atom.species!r}) at {shown(p)} is not "
             f"on the special position {shown(near)} but within {TWIN_COORD_TOL:g} of it. It was "
             f"not moved there and is summed as {images} images in the cell; on the special "
             f"position it would be {after}. If the atom sits there, give the exact "
@@ -485,7 +485,7 @@ def _warn_overlap(atom: ModulatedAtom, index: int, ops: _Ops, keep: list[int]) -
     count = int((np.abs(x - np.round(x)) < half).sum(axis=1).max())
     if count > 1 and count * atom.occupancy > 1.0 + _INVARIANCE_RTOL:
         warnings.warn(
-            f"modulated_structure_factors: atoms.{index} ({atom.species!r}) has {len(here)} "
+            f"modulated_structure_factors: atoms[{index}] ({atom.species!r}) has {len(here)} "
             f"images at one place, and their crenels of width {atom.crenel.width:.6g} overlap: "
             f"on part of the period {count} of them are there together, an occupation of "
             f"{count * atom.occupancy:.6g}. They are summed as given. An atom present all the "
@@ -542,7 +542,7 @@ def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> lis
     _, keep = _coset_images(rot, tran, snapped, _COINCIDENCE_TOL)
     if len(keep) * len(stabiliser) != len(rot):
         raise ValueError(
-            f"atoms.{index} ({atom.species!r}): {len(keep)} images against a site "
+            f"atoms[{index}] ({atom.species!r}): {len(keep)} images against a site "
             f"symmetry of order {len(stabiliser)} in a group of {len(rot)} operations; "
             "the position is not consistent with the group's setting")
     blocks = _wave_vector(atom, astar)
@@ -557,7 +557,7 @@ def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> lis
                 if name == "u6":
                     mean = np.array([mean[i, j] for i, j in VOIGT])
                 raise ValueError(
-                    f"atoms.{index} ({atom.species!r}): the operation {ops.text[g]} "
+                    f"atoms[{index}] ({atom.species!r}): the operation {ops.text[g]} "
                     f"leaves the atom in place and changes {name}, so the group "
                     f"and the amplitudes contradict each other. The nearest "
                     f"amplitudes the site allows are {_proposed(mean)}")
@@ -718,7 +718,7 @@ def _converged(atom: ModulatedAtom, index: int, q_rows, m, nodes: int | None,
         return out, np.zeros(len(m)), 0
     n = _first_nodes(atom, q_rows, m)
     if nodes is not None and nodes < 2:
-        raise ValueError(f"atoms.{index} ({atom.species!r}) is modulated and nodes gives "
+        raise ValueError(f"atoms[{index}] ({atom.species!r}) is modulated and nodes gives "
                          f"it {nodes}; it takes 2 or more")
     if nodes is not None and n <= _MAX_NODES:
         fine = _integrate(atom, q_rows, m, nodes, derivatives)
@@ -736,7 +736,7 @@ def _converged(atom: ModulatedAtom, index: int, q_rows, m, nodes: int | None,
         last, n = fine.value, 2 * n
     u, _ = _amplitudes(atom)
     raise ValueError(
-        f"atoms.{index} ({atom.species!r}): the structure-factor integral needs more "
+        f"atoms[{index}] ({atom.species!r}): the structure-factor integral needs more "
         f"than {_MAX_NODES} nodes. Its phase 2π|Q·u| reaches "
         f"{_TWO_PI * np.abs(q_rows @ u.T).max(initial=0.0):.3g} rad, so an "
         "amplitude is far larger than a cell: amplitudes are fractional coordinates")
@@ -1007,7 +1007,7 @@ def modulated_structure_factors(
             continue
 
         def add(name: str, column: np.ndarray, j=j, fa=fa, fb=fb) -> None:
-            names.append(f"atoms.{j}.{name}")
+            names.append(f"atoms[{j}].{name}")
             col_a.append(fa * column)
             if fb is not None:
                 col_b.append(fb * column)
