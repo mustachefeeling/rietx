@@ -469,6 +469,10 @@ class PDFInstrument(_InheritsDeclaredDefaults):
     ----------
     kind
         The radiation, ``pdf_xray`` or ``pdf_neutron``. It has to match the data.
+    qbroad_form
+        Which of two published numbers ``qbroad`` is. ``multiplicative`` is PDFgui's, in
+        proportion to the atoms' own displacements, and ``additive`` widens every pair
+        whatever the atoms do. ``None`` is allowed while ``qbroad`` is 0 and held.
     envelope
         How the Q resolution damps G(r) as r grows. It starts at no damping.
 
