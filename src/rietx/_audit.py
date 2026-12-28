@@ -234,6 +234,7 @@ TABLES: dict[str, tuple[str, ...]] = {
         "crystallography.wyckoff._VOIGT",
         "indexing.dichotomy._FACE_LETTERS",
         "indexing.dichotomy._OFFDIAG_PARTNERS",
+        "indexing.kline._PAIRS",
         "indexing.qspace._AF_INDEX",
         "indexing.reduce._AF_COL",
         "indexing.reduce._AF_ROW",

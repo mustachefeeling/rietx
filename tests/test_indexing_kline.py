@@ -432,8 +432,118 @@ def test_a_zero_vector_is_never_the_partner():
     fit = refine_kline(pk, PNMA, LINE, 0.031, radius=RADIUS, esd_deg=_esd(pk),
                        nuclear=KNuclearFit(CELL, 0.0, COV), partner_max_denominator=12)
     assert fit.outcome == "settled" and fit.partner.values == (F(1, 12),)
-    with pytest.raises(ValueError, match="fractions = 0 .*reciprocal-lattice vector"):
-        refine_kline(pk, PNMA, LINE, 0.031, radius=RADIUS, fractions=("0",))
+    # on a line where every value up to the denominator is k = 0 there is none
+    whole = refine_kline(pk, PNMA, LINE, 0.031, radius=RADIUS, partner_max_denominator=1)
+    assert whole.partner is None
+
+
+def _nuclear_lines(n, first=0):
+    lines = np.unique(np.round(lattice_two_theta(PNMA.group, CELL, WAVELENGTH, 140.0, 10.0), 7))
+    return lines[lines > 10.5][first:first + n]
+
+
+def test_peaks_on_the_nuclear_lines_are_said_to_fit_a_zero_vector():
+    """Satellites of ±q meet at k = 0 as at ½, so noise pushes λ off 0 there."""
+    rng = np.random.default_rng(2)
+    away, at_zero = [], []
+    for _ in range(20):
+        pk = _nuclear_lines(20) + rng.normal(0.0, SIGMA, 20)
+        fit = refine_kline(pk, PNMA, LINE, 0.003, radius=0.3, esd_deg=_esd(pk),
+                           nuclear=KNuclearFit(CELL, 0.0, COV), fractions=("0",))
+        assert fit.outcome == "settled" and "k = 0" in fit.reason
+        zero = fit.fractions[0]
+        assert zero.crossing and zero.n_esd is None and zero.n_esd_joint is None
+        away.append(abs(fit.lambdas[0]) / np.sqrt(fit.covariance_peaks[0][0]))
+        at_zero.append(zero.chi2 / 20)
+    print(f"true k = 0: median distance {np.median(away):.1f} positions-only esd, "
+          f"χ² at 0 {np.mean(at_zero):.2f} per peak")
+    # unbiased noise has a median of 0.67 esd
+    assert np.median(away) > 2.0 * 0.67 and 0.6 < np.mean(at_zero) < 1.4
+    # a vector that is not zero is not said to be, and χ² at 0 refutes it
+    pk = _planted(LINE, (0.26,), 10, 1)
+    fit = refine_kline(pk, PNMA, LINE, 0.262, radius=RADIUS, esd_deg=_esd(pk),
+                       nuclear=KNuclearFit(CELL, 0.0, COV), fractions=("0",))
+    assert "k = 0" not in fit.reason and fit.fractions[0].chi2 > 20.0 * len(pk)
+
+
+@pytest.mark.parametrize(("line", "lam", "zero"), [
+    ("(0,γ,0)", 0.97, (1,)), ("(1/2,γ,0)", 0.02, None), ("(2γ,0,0)", 0.49, (F(1, 2),)),
+    ("(α,γ,0)", (0.02, 1.03), (0, 1)), ("(α+γ,α-γ,0)", (0.51, 0.49), (F(1, 2), F(1, 2))),
+])
+def test_the_zero_vector_nearest_a_value_is_found_on_any_line(line, lam, zero):
+    q = ModulationVector.parse(line)
+    assert kline._zero_vector(PNMA, q, np.atleast_1d(lam)) == zero
+    # C centring: (1, 0, 0) is no lattice vector there
+    centred = KParent("C m m m", CELL, WAVELENGTH, 10.0, 140.0)
+    assert kline._zero_vector(centred, ModulationVector.parse("(γ,0,0)"), np.array([0.98])) is None
+
+
+def test_a_fit_that_lands_on_a_zero_vector_ends_and_says_so():
+    line = np.degrees(2.0 * np.arcsin(WAVELENGTH * 3.0 / (2.0 * CELL[1])))    # (0 3 0)
+    landed = [refine_kline([line], PNMA, LINE, s, radius=0.5)
+              for s in np.round(np.linspace(-0.026, 0.026, 40), 4)]
+    assert any(p[0][0] == 0.0 for fit in landed for p in fit.passes)
+    assert all(fit.outcome == "settled" and "k = 0" in fit.reason for fit in landed)
+
+
+#: Laue class below the symmetry of the cell: rows no operation relates share a position
+LOWER = [("R -3:H", (5.1237, 5.1237, 14.2119, 90.0, 90.0, 120.0), "(0,0,γ)"),
+         ("P m -3", (7.9133,) * 3 + (90.0,) * 3, "(0,0,γ)"),
+         ("P 4/m", (6.5432, 6.5432, 9.1234, 90.0, 90.0, 90.0), "(α,0,1/2)")]
+
+
+@pytest.mark.parametrize(("group", "cell", "line"), LOWER)
+def test_rows_that_share_every_position_do_not_keep_a_fit_from_settling(
+        group, cell, line, monkeypatch):
+    """Rounding picks between two such rows, differently at each λ.  About one fit
+    in a hundred ended as a cycle by it; here the row order decides every tie."""
+    parent = KParent(group, cell, WAVELENGTH, 8.0, 120.0)
+    d = satellite_positions(parent.group, cell, WAVELENGTH, (8.5, 119.0), line, (0.3534,))
+    x = np.unique(np.round(_two_theta(d), 7))[:25]
+    pk = x + np.random.default_rng(11).normal(0.0, 0.01, len(x))
+    plain = refine_kline(pk, parent, line, 0.3534, radius=0.08, esd_deg=[0.01] * len(pk))
+    turn = iter(range(100))
+    exact = kline._Line.two_theta
+
+    def reordered(*args):
+        rows = satellite_rows(*args)
+        return type("Rows", (), {"hklm": rows.hklm[::1 if next(turn) % 2 else -1]})
+
+    monkeypatch.setattr(kline, "satellite_rows", reordered)
+    monkeypatch.setattr(kline._Line, "two_theta",
+                        lambda self, rows, lam: np.round(exact(self, rows, lam), 9))
+    fit = refine_kline(pk, parent, line, 0.3534, radius=0.08, esd_deg=[0.01] * len(pk))
+    assert plain.outcome == fit.outcome == "settled"
+    assert [m.hklm for m in fit.matches] == [m.hklm for m in plain.matches]
+
+
+def test_a_line_counts_once_however_many_rows_share_it():
+    parent = KParent("P -3", (6.1237, 6.1237, 7.2119, 90.0, 90.0, 120.0), WAVELENGTH, 8.0, 110.0)
+    d = satellite_positions(parent.group, parent.cell, WAVELENGTH, (8.5, 109.0), "(0,0,γ)", (0.17,))
+    x = np.unique(np.round(_two_theta(d), 7))[:18]
+    fit = refine_kline(x, parent, "(0,0,γ)", 0.17, radius=1e-3, esd_deg=[0.01] * 18)
+    assert [m.rows_within_radius for m in fit.matches] == [1] * 18
+    assert "another satellite" not in fit.reason
+    # two peaks either side of one line share it, whichever row the rounding favours
+    alone = [i for i in range(18) if np.min(np.abs(np.delete(x, i) - x[i])) > 0.1]
+    assert len(alone) > 5
+    for i in alone:
+        pk = np.concatenate([np.delete(x, i), [x[i] - 0.01, x[i] + 0.01]])
+        fit = refine_kline(pk, parent, "(0,0,γ)", 0.17, radius=0.05, esd_deg=[0.01] * 19)
+        assert (17, 18) in fit.shared
+
+
+def test_rows_of_different_order_or_slope_are_different_lines():
+    """The arm of the merge that must not fire: ±q, and a cell with a near b."""
+    q = ModulationVector.parse("(0,γ,0)")
+    model = kline._Line(PNMA, q, 0.0)
+    rows = np.array([[1, 1, 0, 1], [1, 2, 0, -1], [1, -1, 0, -1]])
+    at_half = model.lines(rows)
+    assert at_half[0] == at_half[2] != at_half[1]                     # Friedel mates only
+    near = KParent("P 2/m", (5.74, 5.7401, 5.54, 90.0, 90.0, 90.0), WAVELENGTH, 10.0, 140.0)
+    got = kline._Line(near, ModulationVector.parse("(0,0,γ)"), 0.0).lines(
+        np.array([[1, 0, 0, 1], [0, 1, 0, 1], [1, 0, 0, 2]]))
+    assert len(set(got.tolist())) == 3
 
 
 def test_as_many_values_as_peaks_says_that_nothing_tests_them():
@@ -761,6 +871,10 @@ def test_the_other_likely_misuses_are_refused_by_name():
     for bad in (0, 2.5, True):
         with pytest.raises(ValueError, match="partner_max_denominator must be"):
             fit(partner_max_denominator=bad)
+    with pytest.raises(TypeError, match="start is '1/4', a text"):
+        refine_kline(pk, PNMA, LINE, "1/4", radius=RADIUS)
+    with pytest.raises(TypeError, match="lambdas holds '1/4'"):
+        score_kline(pk, PNMA, LINE, ["1/4"], radius=RADIUS, band_deg=5.0)
     with pytest.raises(ValueError, match="start=.* is a set"):
         fit(q="(α,0,γ)", start={0.17, 0.31})
     with pytest.raises(ValueError, match="lambdas=.* is a set"):

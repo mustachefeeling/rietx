@@ -175,6 +175,9 @@ def _grid(q: ModulationVector, lambdas, where: str) -> tuple[tuple, ...]:
             f"one sequence of values for each, in the order of q.free; got {lambdas!r}")
     out = []
     for values in items:
+        if isinstance(values, str):
+            raise TypeError(f"{where}: lambdas holds {values!r}, a text; pass numbers, or a "
+                            "Fraction for an exact value")
         _refuse_set(values, q, where, "lambdas")
         row = tuple(_value(x, where, "lambdas") for x in values)
         if not row:
@@ -187,6 +190,9 @@ def _grid(q: ModulationVector, lambdas, where: str) -> tuple[tuple, ...]:
 
 def _start(q: ModulationVector, start) -> np.ndarray:
     _refuse_set(start, q, "refine_kline", "start")
+    if isinstance(start, str):
+        raise TypeError(f"refine_kline: start is {start!r}, a text; pass a number, or a Fraction "
+                        "for an exact value")
     try:
         values = [start] if _is_real(start) else list(start)
     except TypeError:
@@ -203,6 +209,23 @@ def _is_lattice_point(parent: KParent, q: ModulationVector, point) -> bool:
     k = q.value(*(Fraction(x) for x in point))
     return (all(c.denominator == 1 for c in k)
             and equivalent_kvectors(parent.group, k, (0, 0, 0)))
+
+
+def _zero_vector(parent: KParent, q: ModulationVector, lam) -> tuple[Fraction, ...] | None:
+    """The λ nearest ``lam`` where q is a reciprocal-lattice vector, if that is near.
+
+    q is integral only where every λ is a multiple of 1/D, D being the
+    denominators of its rational part times the determinants of its free part.
+    So the nearest such multiple is the only one closer than 1/(2D), and
+    ``None`` means that no zero vector is.
+    """
+    free = np.asarray(q.free, dtype=np.int64)
+    n = len(free)
+    minors = [abs(round(float(np.linalg.det(free[:, list(c)]))))
+              for c in itertools.combinations(range(3), n)]
+    whole = math.lcm(*(c.denominator for c in q.rational)) * math.lcm(*(m for m in minors if m))
+    near = tuple(Fraction(round(float(x) * whole), whole) for x in lam)
+    return near if _is_lattice_point(parent, q, near) else None
 
 
 def _refuse_lattice_point(parent: KParent, q: ModulationVector, point, where: str,
@@ -227,7 +250,9 @@ class KLineScores:
     ``lambdas``, never sorted by score.  ``scores[i]``, ``n_matched[i]`` and
     ``n_positions[i]`` are what
     :func:`~rietx.indexing.kvector.score_kvector` gives there, and
-    ``positions[i]`` the satellites' 2θ.
+    ``positions[i]`` the satellites' 2θ.  ``n_positions[i]`` counts the values
+    in it, so satellites that share a line but differ in the last digit count
+    more than once.
 
     ``step_shift_deg[j]`` is the most a satellite inside the range can move, in
     ° 2θ, over the widest step of direction j: the step's change of |Q| at the
@@ -507,9 +532,10 @@ class KLineMatch:
 
     ``peak`` indexes the peak list, ``hklm`` is the satellite's (h, k, l, m),
     ``two_theta_calc`` its position at the refined λ (zero shift included) and
-    ``offset_deg`` the peak minus it.  ``rows_within_radius`` counts the
-    satellites inside the match radius of this peak: above one, the nearest was
-    taken and another was as admissible.
+    ``offset_deg`` the peak minus it.  Rows that share a position at every λ are
+    one satellite, and the last of them in the order of (h, k, l, m) stands for
+    all.  ``rows_within_radius`` counts the satellites inside the match radius of
+    this peak: above one, the nearest was taken and another was as admissible.
     """
 
     peak: int
@@ -525,7 +551,14 @@ class KFraction:
 
     ``values`` is one ``Fraction`` per free direction.  ``named`` is true for a
     value the caller gave, false for the nearest one up to the caller's
-    ``partner_max_denominator``.
+    ``partner_max_denominator``.  The distances are to the value as written.
+    One that gives the same satellites, as 3/4 does for 1/4 on (0, 0, γ) of a
+    primitive lattice, has the same ``chi2`` and another distance.
+
+    A value that makes q a reciprocal-lattice vector (k = 0) is allowed.  Its
+    ``chi2`` is that of the peaks on the parent's lattice points, all of them,
+    glide and screw absences included.  Satellites of q and −q meet there, so it
+    has no distance.
 
     ``chi2`` is χ² of the matched peaks at ``values`` instead of at λ, each
     peak on its nearest satellite there.  Its weights hold the peak esds and
@@ -599,7 +632,7 @@ class KLineFit:
 
     ``partner`` is the nearest fraction up to the caller's
     ``partner_max_denominator`` that is not k = 0 (``None`` when no denominator
-    was given) and ``fractions`` the ones the caller named.  ``passes`` is each
+    was given, or when every fraction up to it is k = 0) and ``fractions`` the ones the caller named.  ``passes`` is each
     round of matching: the λ it was made at and how many peaks it matched.
     """
 
@@ -749,6 +782,28 @@ class _Line:
         return np.degrees(2.0 * np.arcsin(np.clip(s * self.wavelength / 2.0, 0.0,
                                                   1.0 - 1e-12))) + self.zero
 
+    def lines(self, hklm) -> np.ndarray:
+        """A label per row, equal for rows with one position at every λ.
+
+        |Q|² = a + b·λ + λ·c·λ, and c depends on |m| only, so rows agree at
+        every λ when they agree in a, b and |m|.  Friedel mates do, and so do
+        rows that the metric relates and the Laue class does not, such as
+        (2 −1 6 −1) and (2 −1 −6 1) on R −3.
+        """
+        rows = np.asarray(hklm, dtype=np.float64)
+        a, b = self.squared(rows, np.zeros(len(self.free)))
+        label = np.unique(np.abs(rows[:, 3]), return_inverse=True)[1].reshape(-1)
+        # the largest slope a row can have: its Q at λ = 0 along the free direction
+        along = np.sqrt(np.einsum("ij,jk,ik->i", self.free, self.gstar, self.free))
+        top = a.max(initial=0.0)
+        steep = 2.0 * np.abs(rows[:, 3]).max(initial=0.0) * math.sqrt(top) * along
+        for column, scale in zip((a, *b.T), (top, *steep)):
+            order = np.lexsort((column, label))
+            new = np.diff(label[order]) != 0
+            new |= np.diff(column[order]) > 1e-9 * scale
+            label[order] = np.concatenate([[0], np.cumsum(new)])
+        return label
+
     def bend(self, hklm, lam) -> np.ndarray:
         """What the |m Δq|² term of |Q|² adds to 2θ, in ° per (Å⁻¹ of q)²."""
         return self._geometry(hklm, lam)[1] * hklm[:, 3] ** 2
@@ -811,7 +866,7 @@ def _meeting(model: _Line, held: np.ndarray, rows: np.ndarray, at: np.ndarray,
     """Which ``held`` satellites meet another of ``rows`` at λ = ``at``, and which are close.
 
     Two meet when |Q|² agrees there and its slope along the line does not; rows
-    that agree in both are one line of the powder pattern at every λ.  Two are
+    that agree in both move together, so the choice shifts nothing.  Two are
     close when they do not meet and lie within the peak's own esd in 2θ.
     *(Chosen: WP-1418, 2026-12-25 — one esd; it decides what is listed and
     changes no number.)*
@@ -849,7 +904,9 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     found.**  Satellites repeat along the line, and a start nearer to a
     neighbouring assignment settles on that one.  Take it from
     :func:`score_kline`, or from an independent measurement, and read
-    ``unmatched`` and ``chi2_reduced`` on the result.
+    ``unmatched`` and ``chi2_reduced`` on the result.  Peaks left on the nuclear
+    lines settle too, near λ = 0; ``reason`` says when every matched peak would
+    fit k = 0 within ``radius`` as well.
 
     ``esd_deg`` gives one esd per peak, in ° 2θ.  Without it a ``PeakList``
     that was fitted supplies its own (:class:`~rietx.schemas.indexing.ObservedPeak`
@@ -868,7 +925,7 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     are held exact; an error in either is not in the esd.
 
     ``fractions`` are rational values to measure λ against, such as
-    ``("1/4",)``, and ``partner_max_denominator`` adds the nearest one with a
+    ``("1/4",)`` or ``("0",)`` for k = 0, and ``partner_max_denominator`` adds the nearest one with a
     denominator up to that number, nearest in each free direction by itself.  Each comes back as a :class:`KFraction`.
 
     What this does **not** do: it does not choose a start, compare two, or call
@@ -898,8 +955,6 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     _refuse_lattice_point(parent, line, [float(x) for x in lam], "refine_kline", "start")
     sigma = _peak_esds(peaks, kp, esd_deg)
     named = _named_fractions(line, fractions)
-    for value in named:
-        _refuse_lattice_point(parent, line, value, "refine_kline", "fractions")
     if partner_max_denominator is not None:
         try:
             top = operator.index(partner_max_denominator)
@@ -917,9 +972,22 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     n_free = line.dimension
     began = tuple(float(x) for x in lam)
 
+    def satellites(at: np.ndarray, span) -> np.ndarray:
+        at = tuple(float(x) for x in at)
+        if _is_lattice_point(parent, line, at):
+            # q = 0 has no satellites of its own: take the rows of a q beside
+            # it, whose positions the caller computes at ``at``
+            at = tuple(x + 1e-7 for x in at)
+        return satellite_rows(parent.group, parent.cell, parent.wavelength, span, line, at,
+                              orders).hklm
+
     def assign(at: np.ndarray):
-        rows = satellite_rows(parent.group, parent.cell, parent.wavelength, window, line,
-                              tuple(float(x) for x in at), orders).hklm
+        rows = satellites(at, window)
+        if len(rows):
+            # one row for each line, the same one at every λ: between rows
+            # that share a position rounding would choose
+            rows = rows[np.lexsort(rows.T[::-1])[::-1]]
+            rows = rows[np.unique(model.lines(rows), return_index=True)[1]]
         if not len(rows) or not len(obs):
             return rows, np.full(len(obs), -1), np.zeros(len(obs), dtype=np.int64)
         gap = np.abs(obs[:, None] - model.two_theta(rows, at)[None, :])
@@ -1010,11 +1078,9 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
         # satellites that meet there as two rows
         own = model.two_theta(held, at)
         far = np.abs(own - obs[hit]) + 1e-6 + (0.0 if sigma is None else sigma[hit])
-        there = satellite_rows(
-            parent.group, parent.cell, parent.wavelength,
-            (max(float(np.min(obs[hit] - far)) - zero, 0.0),
-             min(float(np.max(obs[hit] + far)) - zero, 180.0)),
-            line, tuple(float(x) for x in at), orders).hklm.astype(np.float64)
+        there = satellites(at, (max(float(np.min(obs[hit] - far)) - zero, 0.0),
+                                min(float(np.max(obs[hit] + far)) - zero, 180.0))
+                           ).astype(np.float64)
         meet, near = _meeting(model, held, there, at, None if sigma is None else sigma[hit])
         # a satellite that reaches Q = 0 turns back there by itself
         s2 = model.squared(held, at)[0]
@@ -1063,6 +1129,16 @@ def refine_kline(peaks, parent: KParent, q, start, *, radius: float,
     if double:
         said += (f"; {double} matched peak(s) had another satellite within the radius, and "
                  "there the esd does not allow for the choice")
+    null = _zero_vector(parent, line, lam)
+    if null is not None:
+        at = np.array([float(x) for x in null])
+        rows = satellites(at, window)
+        if len(rows) and (np.abs(obs[hit][:, None] - model.two_theta(rows, at)[None, :]
+                                 ).min(axis=1) <= r).all():
+            shown = ", ".join(str(x) for x in null)
+            said += ("; every matched peak lies within the radius of a reciprocal-lattice point "
+                     f"of the parent too, which is k = 0, at λ = {shown}: name that value in "
+                     "fractions and compare its chi2")
     return ended(
         "settled", f"{len(hit)} of {len(obs)} peaks matched; {said}",
         lambdas=tuple(float(x) for x in lam),

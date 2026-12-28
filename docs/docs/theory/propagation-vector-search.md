@@ -137,7 +137,8 @@ radius, then minimises
 ```
 
 over the assigned peaks, with each $(\mathbf{H}_i, m_i)$ held and $z$ the zero shift. It assigns the
-peaks again at the new $\lambda$ and stops when the assignment repeats itself. Neither step raises
+peaks again at the new $\lambda$. Satellites that share a position at every $\lambda$ count as one, as
+$(2\,\bar1\,6\,\bar1)$ and $(2\,\bar1\,\bar6\,1)$ do on $R\bar3$: the cell relates them and the Laue class does not. The matching stops when the assignment repeats itself. Neither step raises
 the sum in which an unassigned peak counts as one match radius, so the matching ends.
 
 {source}`rietx.indexing.kline.refine_kline`
@@ -192,6 +193,14 @@ therefore gives no distance to such a fraction. It lists the peaks concerned and
 has no such bias. Satellites that pass within a peak esd of each other act the same way, as those of a
 cell with $a$ nearly equal to $b$ do. Their peaks are listed as close, and the distance beside them
 is too large where most of the matched peaks are listed.
+
+Satellites of $\mathbf{q}$ and $-\mathbf{q}$ also meet at $k = 0$, on the points of the parent's reciprocal lattice.
+Peaks that a poor nuclear model leaves on its own lines therefore settle at a small $\boldsymbol\lambda$ that looks
+several esd from zero. The result says when every matched peak would fit $k = 0$ within the match radius
+too. Name 0 as a fraction and compare its $\chi^2_f$.
+
+The distance is to the fraction as written. On $(0, 0, \gamma)$ of a primitive lattice $\tfrac14$ and
+$\tfrac34$ give the same satellites and the same $\chi^2_f$, at different distances.
 
 A satellite can also turn back along the line. Those of $(\tfrac12, \tfrac12, \gamma)$ with $l = 0$ do at
 $\gamma = 0$ where $\mathbf{c}^*$ is perpendicular to $\mathbf{a}^*$ and $\mathbf{b}^*$: the slope of 2θ is zero there. With $\mathbf{v}$ a unit vector along the line, $e$ the esd of

@@ -1293,8 +1293,13 @@ what χ² the peaks have there. Nothing chooses the start, and nothing calls a v
 - *Where satellites turn back.* The slope of 2θ is zero there, so λ is not fixed if its whole esd, with the cell
   and zero, reaches that point. The fit then ends `undetermined`, on a line with two free directions as well.
 - *What a wrong start does.* It settles on a wrong value and leaves peaks unmatched or χ² large. The esd
-  does not show it, and with as many free parameters as matched peaks nothing does; the result says so. A repeating assignment ends as `cycle`; no start of 700 tried produced one, so its
-  test plants it.
+  does not show it, and with as many free parameters as matched peaks nothing does; the result says so. A repeating assignment ends as `cycle`, which takes an exact tie; its test plants one.
+- *Rows that share a position.* Where the Laue class is lower than the symmetry of the cell (4/m, −3, m−3), two rows
+  the group does not relate share a position at every λ. They count as one satellite. Before that, rounding chose
+  between them and about 1 fit in 200 on R −3 ended as a cycle.
+- *k = 0.* Peaks on the nuclear lines settle at a small λ, a median 2.8 esd from zero in 40 draws with a
+  match radius of 0.3°. `reason` says when every matched peak would fit k = 0 within the caller's radius, and
+  `fractions=("0",)` gives χ² there, with no distance, as at ½.
 - *Not covered.* The wavelength and a sample displacement are held exact. A `Refinement` has no public
   method that returns the cell and zero covariance in the form `KNuclearFit` takes.
 - *Open.* No denominator is built in for the nearest fraction; the caller gives one. Whether a default
@@ -1315,7 +1320,7 @@ default or ranking changed.
   wording on a rare feature's code and says it is separate from *not yet validated*.
 - *Measured.* Nothing new. The cells and counts are those of the 2026-12-09 entry and of the audit
   rows of `K_SEARCH_RADIUS_FWHM` and of the `band_deg` and `exclude` defaults.
-- *Next.* As the 2026-12-24 (2nd session) entry says: K2, then K3.
+- *Next.* K2, then K3b.
 
 ### 2026-12-25 (2nd session) — a declared hump or extra peak bears on a moment (#1075)
 
