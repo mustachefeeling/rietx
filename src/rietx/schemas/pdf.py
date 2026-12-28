@@ -96,8 +96,8 @@ class ReductionRecord(Base):
     dq
         The mean spacing of those points, in Å⁻¹.
     q_even
-        Whether those points are evenly spaced, each step within a hundredth of the
-        mean.
+        Whether those points are evenly spaced, each within a hundredth of a step of
+        where an even grid has it.
     quadrature_endpoint_rms
         How far the two end-point rules differ, as a root mean square over r divided by
         that of G(r). Small means the choice of ``rule`` does not matter.
