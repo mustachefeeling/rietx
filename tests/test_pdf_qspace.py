@@ -215,9 +215,9 @@ def test_the_grid_of_r_is_frozen_and_a_peak_it_would_miss_gives_no_curve(by):
     model, values = _model(phase)
     first = model.evaluate(values)
     narrow = dict(values)
-    for j in range(2):
-        narrow[f"phases.0.atoms.{j}.biso"] /= by**2
-        phase.atoms[j].biso.value /= by**2
+    for atom in phase.atoms:
+        narrow[f"phases.0.atoms.{atom.label}.biso"] /= by**2
+        atom.biso.value /= by**2
     q, w = _panels(0.0, 25.0)
     g = (2 / np.pi) * np.sin(np.outer(R, q)) @ (w * _debye(phase, narrow, q, "xray"))
     if by < 2:
@@ -237,7 +237,7 @@ def test_an_atom_can_be_refined_away_from_an_occupancy_of_0():
     model, values = _model(phase)
     assert model.q_step.finest < .02
     here = model.evaluate(values)
-    values["phases.0.atoms.1.occ"] = 1e-6
+    values["phases.0.atoms.O1.occ"] = 1e-6
     assert _relative(model.evaluate(values), here) < 1e-4
 
 
