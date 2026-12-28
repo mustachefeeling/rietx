@@ -148,15 +148,18 @@ def test_the_bases_refuse_the_partials_they_do_not_have():
 # ----------------------------------------------------------------------
 def test_the_partition_returns_the_model_where_the_data_are_the_model(truth):
     """Data equal to the calculated curve give I_obs = I_calc = m·|F|² on every
-    reflection the window holds, and NaN in both arrays on one it does not."""
+    reflection the window holds, and NaN in both arrays on one it does not and
+    on one past the margin."""
     model, _t, values = compiled(perovskite(), bank(), pattern(truth[0]))
     # the last reflection's window emptied, as one past the data's end is
     idx, seg = model.flat_windows[0]
     inside = np.ones(len(model.phases[0].reflections), dtype=bool)
     inside[-1] = False
+    assert model.outside(0)[inside].any()
     model.flat_windows[0] = (idx[inside[seg]], seg[inside[seg]])
     model.y_obs = np.asarray(model.evaluate(values))
     (i_obs, i_calc), = model.structure_intensity_partition(values)
+    inside &= ~model.outside(0)
     np.testing.assert_allclose(i_obs[inside], i_calc[inside], rtol=1e-9)
     assert np.isnan(i_obs[~inside]).all() and np.isnan(i_calc[~inside]).all()
     # m·|F|² and not the intensity: scale, Lorentz and both channel factors out
