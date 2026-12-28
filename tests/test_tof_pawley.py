@@ -860,7 +860,9 @@ def test_a_line_that_leaves_the_list_keeps_the_solves_columns(answers, data, off
     result = ref.run_stage(data, rx.Stage("cell", SHAPE[:2]), mode="pawley", telemetry=False)
     (solved, fresh, out, values), = answers
     kept, own = windows(out), windows(fresh)
-    assert set(kept) != set(own)
+    # a compile at the answer is told of a line the cell carried out of the
+    # margin (#2549), so only one that came in makes the lists differ
+    assert (set(kept) != set(own)) == (off < 1.0)
     np.testing.assert_array_equal(out.phases[0].reflections.hkl,
                                   solved.phases[0].reflections.hkl)
     assert out.pawley.stderr is solved.pawley.stderr
