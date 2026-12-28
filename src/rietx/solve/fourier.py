@@ -67,6 +67,7 @@ from ..crystallography.lattice import cell_volume, d_spacings, direct_metric_ten
 from ..crystallography.structure_factor import structure_factors_ab
 from ..crystallography.symmetry import expand_positions, reflection_orbits, resolve_group
 from ..optimize.statistics import primary_line_measured
+from ..schemas.pattern import is_tof_model
 
 if TYPE_CHECKING:
     from ..model.forward import CompiledModel
@@ -260,8 +261,13 @@ def fourier_maps_from_model(model: CompiledModel, values: dict[str, float],
     shared = np.isfinite(i_obs) & np.isfinite(i_calc)
     if not np.any(shared):
         raise ValueError("no reflection of this phase has an observed share")
-    live = shared & primary_line_measured(model, values, phase)
-    n_off_data = int((shared & ~live).sum())
+    measured = primary_line_measured(model, values, phase)
+    live = shared & measured
+    # a bank's line past its margin has no share by rule (#2531), and is listed
+    # because its tail is on the data
+    tail = shared | (model.outside(phase) if is_tof_model(model) else False)
+    n_off_data = int((tail & ~measured).sum())
+    n_unobserved = int((~tail).sum())
     if not np.any(live):
         raise ValueError(
             f"the fitted data hold the top of none of this phase's {n_off_data} "
@@ -320,7 +326,7 @@ def fourier_maps_from_model(model: CompiledModel, values: dict[str, float],
         "look, never evidence for the fit that partitioned it",
         f"resolution: reflections to d_min = {d_min:.3f} Å, "
         f"{int(live.sum())} with an observed share and "
-        f"{int((~shared).sum())} without, which are left out of both maps "
+        f"{n_unobserved} without, which are left out of both maps "
         "(no profile in the fitted range, or a |F_calc|² this model makes "
         "exactly zero, which hides from the difference map what the model "
         f"lacks there), and {n_off_data} left out because the data hold only "
@@ -337,7 +343,7 @@ def fourier_maps_from_model(model: CompiledModel, values: dict[str, float],
         d_min=d_min,
         grid_step=spacing,
         n_reflections=int(live.sum()),
-        n_unobserved=int((~shared).sum()),
+        n_unobserved=n_unobserved,
         n_off_data=n_off_data,
         units="fm/Å³" if neutron else "e/Å³",
         phase_convention=(

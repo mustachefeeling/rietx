@@ -837,6 +837,27 @@ def test_a_line_past_the_margin_is_no_free_intensity_and_no_observation(truth):
                                   model.phases[0].reflections.hkl[~far])
 
 
+@pytest.mark.parametrize("solved, asked", [("rietveld", "pawley"), ("pawley", "rietveld")])
+def test_a_fits_far_lines_serve_its_own_mode_only(solved, asked):
+    """A Rietveld fit's lines past the margin are no free intensities of a
+    Pawley evaluation, and a Pawley fit's list, which has none, hides none from
+    a Rietveld one: both read as a new refinement at the same values does."""
+    wide, cut = perovskite(strain=0.5), (11000.0, 33000.0)
+    model, _t, values = compiled(wide, bank(), pattern(np.ones(len(GRID))))
+    data = pattern(np.random.default_rng(2).poisson(model.evaluate(values)))
+    ref = rx.Refinement(wide, bank(), history=False)
+    ref.run_stage(data, rx.Stage("bkg", ["instrument.background.c*"]), mode=solved,
+                  tof_limits=cut, telemetry=False)
+    assert ref._model.outside(0).any() == (solved == "rietveld")
+    fresh = rx.Refinement(ref.structure, ref.instrument, history=False)
+    got, want = (r.evaluate(data, mode=asked, tof_limits=cut) for r in (ref, fresh))
+    assert got.statistics.chi2 == pytest.approx(want.statistics.chi2, rel=1e-9)
+    np.testing.assert_allclose(got.y_calc, want.y_calc, rtol=1e-9)
+    rows = [[(r.h, r.k, r.l) for r in one.reflection_table(data, mode=asked, tof_limits=cut)]
+            for one in (ref, fresh)]
+    assert rows[0] == rows[1]
+
+
 @pytest.fixture
 def answers(monkeypatch):
     """``(solved, fresh, returned, values)`` of each compile at an answer."""

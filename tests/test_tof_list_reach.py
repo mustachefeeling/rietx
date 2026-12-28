@@ -526,7 +526,7 @@ def test_an_edit_that_moves_no_width_keeps_the_solved_list():
     assert off(result, ref.predict(data)) == 0.0
     # another group reflects at other lines, whatever its cell
     ref.structure.phases[0].space_group = "P 4/m m m"
-    assert ref._lines_now() is None
+    assert ref._kept_lines() is None
 
 
 def test_a_value_that_moves_no_line_keeps_the_solved_list():

@@ -4390,15 +4390,17 @@ class Refinement:
         self._sites_began: dict[str, tuple[float, float, float]] = {}
         #: the same for a rigid body, by (phase, body): the pose it is stated at
         self._bodies_began: dict[tuple[int, int], RigidBody] = {}
-        #: ``(lines, values)`` of the last solve on a time-of-flight bank: the
-        #: lines past its margin that it ran on, and the widths, cells and
-        #: calibration it left (#2549).  Read through :meth:`_lines_now`, so it
-        #: holds until one of those moves.  ``None`` on a scan.
-        self._answer_lines: tuple[SolvedLines, dict[str, object]] | None = None
-        #: the lines past the margin of the fit a trial's refits are read
-        #: against, which their stages compile with.  ``None`` on every tree a
-        #: caller holds: a caller's fit lists its own at its starting widths.
-        self._refit_lines: SolvedLines | None = None
+        #: ``(lines, values, mode)`` of the last solve on a time-of-flight bank:
+        #: the lines past its margin that it ran on, the widths, cells and
+        #: calibration it left (#2549), and its mode, since a Pawley phase takes
+        #: no such line.  Read through :meth:`_lines_now`, so it holds until one
+        #: of those moves.  ``None`` on a scan.
+        self._answer_lines: tuple[SolvedLines, dict[str, object], str] | None = None
+        #: ``(lines, mode)``: the lines past the margin of the fit a trial's
+        #: refits are read against, which their stages in that mode compile
+        #: with.  ``None`` on every tree a caller holds: a caller's fit lists
+        #: its own at its starting widths.
+        self._refit_lines: tuple[SolvedLines, str] | None = None
         #: this refinement's own constraints (WP-1070), path → the affine
         #: dependence declared for it.  The one authority for *which* ties
         #: ``untie`` can release: the symmetry ties are rederived by every
@@ -4900,7 +4902,7 @@ class Refinement:
             excluded_regions=(None if self._excluded_regions is None
                               else list(self._excluded_regions)),
             reflections=_extract_reflections(model or self._model),
-            solved_lines=self._lines_now(),
+            solved_lines=self._lines_now(self._mode),
             ties={p: s.model_copy(deep=True) for p, s in self._ties.items()},
             variables={n: v.model_copy(deep=True)
                        for n, v in self._variables.items()},
@@ -5176,7 +5178,8 @@ class Refinement:
         self._answer_split = None
         self._answer_lines = (
             None if state.solved_lines is None else
-            (state.solved_lines, _list_values(self.structure, self.instrument)))
+            (state.solved_lines, _list_values(self.structure, self.instrument),
+             state.mode))
 
     def branch(self, node_id: str | None = None) -> "Refinement":
         """A second working tree over the same history, for a rival strategy.
@@ -5259,7 +5262,7 @@ class Refinement:
         if ref._orbit_split is None and ref._answer_split is not None:
             ref._orbit_split = ref._split_now()
         # and on its far lines, a trial of a trial on the first fit's
-        ref._refit_lines = self._refit_lines or self._lines_now()
+        ref._refit_lines = self._refit_lines or self._kept_lines()
         ref._statistics_only = statistics_only
         ref._fit_holds_only = fit_holds_only
         return ref
@@ -5672,7 +5675,7 @@ class Refinement:
         self._invalidate_fit()
         # a trial's far lines go only where the edit moved what lists them
         if self._refit_lines is not None:
-            self._refit_lines = self._lines_now()
+            self._refit_lines = self._kept_lines()
         if self.history is None:
             return None
         node = self.history.add(
@@ -7820,7 +7823,7 @@ class Refinement:
                              window_area_tol=recorded_window_tol(
                                  cut.get("window_area_tol")),
                              orbit_split=self._split_now(),
-                             solved_lines=self._lines_now())
+                             solved_lines=self._lines_now(mode))
         if self._model is not None:
             self._weigh_as_fitted(model, data, self._fitted_sigma())
         # a "centroid" phase's origin rows, or the probe's covariance
@@ -8885,8 +8888,10 @@ class Refinement:
                 # a half-occupied atom onto a mirror keeps its multiplicity
                 orbit_split=self._orbit_split,
                 # a package refit's far lines are its fit's; a caller's stage
-                # lists them at the widths it starts from
-                solved_lines=self._refit_lines,
+                # lists them at the widths it starts from, as a refit in
+                # another mode does
+                solved_lines=(self._refit_lines[0] if self._refit_lines is not None
+                              and self._refit_lines[1] == mode else None),
                 # the Lorentzian window tolerance the *plan* scheduled for this
                 # stage (RefinementPlan.stage_lorentz_window_tols), passed in like
                 # ftol because only the plan knows which stage is last; a bank's
@@ -10098,22 +10103,33 @@ class Refinement:
         models now hold."""
         lines = solved_lines_of(model, self.structure, self.instrument)
         self._answer_lines = (None if lines is None else
-                              (lines, _list_values(self.structure, self.instrument)))
+                              (lines, _list_values(self.structure, self.instrument),
+                               model.mode))
 
-    def _lines_now(self) -> SolvedLines | None:
-        """The far lines for a compile at this state that solves nothing.
+    def _kept_lines(self) -> tuple[SolvedLines, str] | None:
+        """The last solve's far lines and its mode, while they hold.
 
-        The last solve's, while the widths, cells and calibration are where it
+        That is while the widths, cells and calibration are where the solve
         left them: near the edge of a line's reach the refined widths can list
         one line more or fewer than the solve had, and the curve is then not
-        the fit's (#2549).  ``None`` once one of them has moved: the compile
-        then lists its own.
+        the fit's (#2549).  ``None`` once one of them has moved.
         """
         if self._answer_lines is None:
             return None
-        lines, values = self._answer_lines
-        return lines if _same_list_values(values, _list_values(
+        lines, values, mode = self._answer_lines
+        return (lines, mode) if _same_list_values(values, _list_values(
             self.structure, self.instrument)) else None
+
+    def _lines_now(self, mode: str) -> SolvedLines | None:
+        """The far lines for a compile in ``mode`` at this state that solves
+        nothing: :meth:`_kept_lines` where the solve was in that mode.
+
+        ``None`` otherwise, and the compile lists its own.  A Pawley phase takes
+        no line past the margin for its tail, so its list hides them from a
+        Rietveld compile, and a Rietveld fit's would each be a free intensity.
+        """
+        kept = self._kept_lines()
+        return kept[0] if kept is not None and kept[1] == mode else None
 
     def _fit_lebail_alternation(self, data: PatternData, *,
                                 plan: RefinementPlan, **kw) -> RefinementResult:
@@ -11768,7 +11784,7 @@ class Refinement:
         model = _compile_for(self.structure, self.instrument, grid,
                              mode=mode, moving_paths=set(table.moving_paths),
                              orbit_split=self._split_now(),
-                             solved_lines=self._lines_now(), **self._grid_cut())
+                             solved_lines=self._lines_now(mode), **self._grid_cut())
         if structure_free:
             _carry_lebail(self._model, model, evaluate_only=True)
         return model.evaluate(table.decode(table.x0()))

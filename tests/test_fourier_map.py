@@ -473,12 +473,13 @@ def test_a_bank_reflection_centred_off_the_data_stays_out_of_the_maps():
     maps = fourier_maps_from_model(model, values, structure)
     centre = np.asarray(model.phase_peaks(0, values)[0][0])
     on_data = (centre >= model.grid[0]) & (centre <= model.grid[-1])
-    # the positive arm: the compile holds such rows, and further ones that only
-    # reach the data with a tail (#2531), which have no observed intensity
+    # the positive arm: the compile holds such rows, two inside the list's margin
+    # and further ones that only reach the data with a tail (#2531)
     far = model.outside(0)
     assert far.any() and not (far & on_data).any()
     assert (~on_data & ~far).sum() == 2
-    assert (maps.n_reflections, maps.n_off_data) == (on_data.sum(), 2)
+    assert (maps.n_reflections, maps.n_off_data) == (on_data.sum(), (~on_data).sum())
+    assert maps.n_unobserved == 0
     assert maps.difference.sigma < 0.02 * maps.observed.sigma
 
 
