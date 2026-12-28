@@ -2227,6 +2227,9 @@ class Phase(_InheritsDeclaredDefaults):
     parent_cell
         The cell stated as the parent's cell plus the strains the group allows,
         which refine in place of ``cell``. ``None`` refines the cell.
+    pdf
+        What the phase needs for a pair distribution function beyond its cell and
+        atoms. A powder pattern does not use it. ``None`` adds nothing.
     """
 
     _declared_optional: ClassVar[dict] = {"extinction": _declared_extinction}
