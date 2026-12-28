@@ -2564,6 +2564,11 @@ class MultiParameterTable:
         return {self._canonical(h, p) for h, table in enumerate(self.tables)
                 for p in table.paths_with_setting(value)}
 
+    def free_rows(self) -> set[str]:
+        """The joint rows free now, a tied row left out."""
+        return {self._canonical(h, e.path) for h, table in enumerate(self.tables)
+                for e in table.entries if e.vary and e.tie is None}
+
     def write_settings(self, path_globs: list[str], vary: bool | None, *,
                        undecided_only: bool = False) -> list[str]:
         """Write the refine setting ``vary``; returns the joint rows it changed.
@@ -2840,13 +2845,19 @@ class MultiParameterTable:
         return moved
 
     # -- combined column layout ----------------------------------------
-    def _rebuild_columns(self) -> None:
+    def _rebuild_columns(self, *, settled: bool = False) -> None:
         """Recompute the shared/per-pattern combined column layout.
 
         Shared free columns come first (in pattern 0's order, and asserted
         identical across patterns — same structure copy, same globs), then
         each pattern's per-pattern free columns in turn.  ``_col_map[h][c]``
         is the combined index of pattern ``h``'s c-th free column.
+
+        ``settled`` says a stage's free set is complete (:meth:`settle_cells`),
+        and only then is a cell that stays put held against a wavelength
+        beside a standard.  Before that the stage may still free the cell, or
+        there is no stage yet: a wavelength set to refine is free in the table
+        as it is built (review of PR #1575, round 5).
         """
         shared_order: list[str] = []
         shared_seen: set[str] = set()
@@ -2935,9 +2946,9 @@ class MultiParameterTable:
         cell_shared = all(
             self.sharing.is_shared(e.path) for t in self.tables
             for e in t.entries if ".cell." in e.path)
-        pins = self.wavelength_pins()
+        pins = self.wavelength_pin_sets(blocks=settled)
         unpinned = [p for p in combined_paths if _is_wavelength(_unscoped(p))
-                    and any(pins[h] is None for h in self._hists_of(p))]
+                    and not all(pins[h] for h in self._hists_of(p))]
         if unpinned:
             # with a standard in reach, an undecided cell is what refuses it
             reach = self.wavelength_pin_sets(blocks=False)
@@ -2946,7 +2957,7 @@ class MultiParameterTable:
                 blocked=[p for p in unpinned
                          if all(reach[h] for h in self._hists_of(p))],
                 notes=[n for h in sorted({h for p in unpinned for h in self._hists_of(p)
-                                          if pins[h] is None})
+                                          if not pins[h]})
                        for n in self.tables[h].unpinned_notes()])
         # its time-of-flight form, where a bank's DIFC is the d-scale (T-5b)
         check_calibration_freedom(self, combined_paths, cell_shared=cell_shared,
@@ -3035,10 +3046,11 @@ class MultiParameterTable:
         remember the cells it moves (:meth:`ParameterTable.note_moving_cells`).
 
         The rebuilds before this one still counted a cell the last stage's own
-        hold fixed as free, since the stage may be about to lift that hold."""
+        hold fixed as free, since the stage may be about to lift that hold, and
+        asked nothing of a cell that stays put beside a standard."""
         for table in self.tables:
             table.settle_cells()
-        self._rebuild_columns()
+        self._rebuild_columns(settled=True)
         for table in self.tables:
             table.note_moving_cells()
 

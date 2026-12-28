@@ -124,7 +124,7 @@ from .params.parametric import (
     form_tests,
     parametric_equation,
 )
-from .params.vector import clear_fixed_site_flags, is_variable_path
+from .params.vector import _is_wavelength, clear_fixed_site_flags, is_variable_path
 from .refine import (
     _DISPLACEMENT_PATH,
     _JUDGE_GROUPS,
@@ -3164,6 +3164,7 @@ class JointRefinement:
         self._refuse_unhonoured_settings(plan, mode)
         if staged is False:
             plan = _all_at_once(plan)
+        self._refuse_undecided_wavelengths(plan, mode)
         limits = _pattern_windows(data, self.mtable.instruments,
                                   "JointRefinement.fit()",
                                   two_theta_limits=two_theta_limits,
@@ -3322,6 +3323,44 @@ class JointRefinement:
                 "stage of the plan frees them. Leave out plan= to refine what is "
                 "set to refine, name a plan with a stage that frees them, or "
                 f"leave them to the plan with ref.set_vary({missing[:10]!r}, None).")
+
+    def _refuse_undecided_wavelengths(self, plan: RefinementPlan, mode: str) -> None:
+        """Refuse a λ set to refine that a stage of ``plan`` could not refine.
+
+        ``Refinement._refuse_undecided_wavelength`` on a joint fit, before any
+        stage is solved.  The stages' frees and fixes are replayed on a copy
+        of the table, through the fence :meth:`_run_plan` asks of each.  The
+        table asks nothing of a cell that stays put when it is built, since the
+        plan that may free it is known only here (review of PR #1575, round 5).
+        """
+        if not any(_is_wavelength(_unscoped(p))
+                   for p in self.mtable.rows_with_setting(True)):
+            return
+        mt = copy.deepcopy(self.mtable)
+        mt.set_fit_mode(mode)
+        for table in mt.tables:
+            table.forget_stages()
+        mt.set_vary(["*"], False)
+        flagged = mt.rows_with_setting(True)
+        for stage in plan.run_stages(paths=mt.row_names()):
+            try:
+                mt.set_vary(stage.turn_on, True)
+                if stage.turn_off:
+                    was_free = mt.free_rows()
+                    kept = [p for p in mt.set_vary(stage.turn_off, False)
+                            if p in was_free and p in flagged]
+                    if kept:
+                        mt.set_vary(kept, True)
+                if mode != "rietveld" and (dead := _joint_mode_fixed(mt, mode)):
+                    mt.set_vary(dead, False)
+                mt.settle_cells()
+            except ValueError as exc:
+                head, asks, tail = str(exc).rpartition("Or fix the wavelength")
+                said = (f"{head}{asks}{tail.rstrip('.')}: set vary to None or False."
+                        if asks else str(exc))
+                raise ValueError(
+                    f"the plan's stage {stage.name!r} is refused before the fit "
+                    f"starts.  {said}") from exc
 
     # -- the single fit's body verbs a joint fit does not have (WP-2332) -----
     def check_rigid_bodies(self, data: list[PatternData] | None = None, **kw):
@@ -3676,9 +3715,7 @@ class JointRefinement:
                 fixed: list[str] = []
                 kept_by_setting: list[str] = []
                 if stage.turn_off:
-                    was_free = {self.mtable._canonical(h, e.path)
-                                for h, tab in enumerate(self.mtable.tables)
-                                for e in tab.entries if e.vary and e.tie is None}
+                    was_free = self.mtable.free_rows()
                     fixed = [p for p in self.mtable.set_vary(stage.turn_off, False)
                              if p in was_free]
                     # a row the caller set to refine stays free, as in the

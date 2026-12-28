@@ -2212,6 +2212,58 @@ def test_a_joint_fit_refuses_every_lambda_beside_an_undecided_cell(cu_mixture, m
     assert abs(_z(rows[f"pattern.1.{WL}"], LAM_MO)) < 4.0
 
 
+def _joint_lambdas_set_to_refine():
+    instruments = [_ds(1.5406), _ds(0.7107)]
+    for ins in instruments:
+        ins.source.lines[0].wavelength.vary = True
+    return JointRefinement(_start(ceo2_free=None), instruments)
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("how", ["plan", "settings", "all at once"])
+def test_every_lambda_set_to_refine_waits_for_the_plan(cu_mixture, mo_mixture, how):
+    """Si fixed, CeO₂ undecided, both λ set to refine on the instruments.
+
+    The joint table is built before there is a plan, and refused the λ there
+    and told the caller to free CeO₂ in λ's stage.  The plan that does so, or
+    CeO₂ set to refine as well, now runs and lands on both planted λ.
+    """
+    from rietx.strategy.staged import Stage
+
+    joint = _joint_lambdas_set_to_refine()
+    kw = {"plan": _two_stage(CEO2_A)}
+    if how == "settings":
+        kw = {}
+        joint.set_vary([CEO2_A, *_SCALES], True)
+    elif how == "all at once":       # λ's stage comes first, but there is one solve
+        kw = {"plan": _plan(Stage("lam", [*_SCALES, WL]), Stage("ce", [CEO2_A])),
+              "staged": False}
+    rows = {p.path: p for p in joint.fit(
+        [cu_mixture, mo_mixture], telemetry=False, **kw).parameters}
+    assert abs(_z(rows[f"pattern.0.{WL}"], LAM_CU)) < 4.0
+    assert abs(_z(rows[f"pattern.1.{WL}"], LAM_MO)) < 4.0
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("case", ["no stage frees it", "settings", "refined then fixed"])
+def test_every_lambda_set_to_refine_is_refused_before_the_first_stage(
+        cu_mixture, mo_mixture, case):
+    """No plan frees CeO₂ in λ's stage: refused before anything is solved."""
+    joint = _joint_lambdas_set_to_refine()
+    plan = {"no stage frees it": _two_stage(before=["instrument.zero_shift"]),
+            "settings": None,
+            "refined then fixed": _two_stage(before=[CEO2_A], off=[CEO2_A])}[case]
+    seen: list = []
+    before = joint.mtable.x0().copy(), list(joint.mtable.free_paths)
+    with pytest.raises(ValueError, match="before the fit starts") as said:
+        joint.fit([cu_mixture, mo_mixture], plan=plan, events=seen.append, telemetry=False)
+    assert "Phase 1's cell" in str(said.value) and "phases.1.cell.a" in str(said.value)
+    assert str(said.value).endswith("Or fix the wavelengths: set vary to None or False.")
+    assert not seen
+    np.testing.assert_array_equal(joint.mtable.x0(), before[0])
+    assert list(joint.mtable.free_paths) == before[1]
+
+
 @pytest.mark.xdist_group("wavelength-mixture")
 def test_an_unseen_phase_keeps_no_wavelength_fixed(cu_mixture, mo_mixture):
     """A listed phase the data hold nothing of, its cell 1000 ppm wrong.
