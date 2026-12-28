@@ -227,6 +227,11 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "instrument.background.c*": 3,
   "instrument.background.h*": 3,
   "instrument.background.scale": 4,
+  // A G(r)'s Q resolution: qbroad and qdamp in Å⁻¹ and of order 0.01 to 0.1, and
+  // ΔQ/Q as a standard deviation, of order 0.001 to 0.01
+  "instrument.broadening.dq_over_q": 6,
+  "instrument.broadening.qbroad": 5,
+  "instrument.envelope.qdamp": 5,
   "instrument.extra_components.*.area": 3,
   "instrument.extra_components.*.center": 4,
   "instrument.extra_components.*.eta": 4,
@@ -253,6 +258,8 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "instrument.profile.w": 6,
   "instrument.profile.x": 6,
   "instrument.profile.y": 6,
+  // a G(r) on an arbitrary scale has no natural place count, like a phase scale
+  "instrument.scale": "exp",
   // A time-of-flight bank's calibration (µs/Å, µs/Å², µs, µs·Å): DIFC runs to
   // tens of thousands, so three places show a ppm move in it; DIFA is of order
   // one.  The profile rates and the incident-spectrum coefficients span orders
@@ -316,6 +323,12 @@ export const PLACES: Readonly<Record<string, Format>> = {
   "phases.*.microstrain.s*": 3,
   // WP-1419: a parent-cell strain is a dimensionless amplitude of 1e-4 to 1e-2
   "phases.*.parent_cell.strain.*": 5,
+  // A G(r)'s near peaks: δ₁ in Å, δ₂ in Å² and a ratio, all of order one.  A
+  // particle's diameter is tens of Å and more.
+  "phases.*.pdf.delta1": 4,
+  "phases.*.pdf.delta2": 4,
+  "phases.*.pdf.spdiameter": 2,
+  "phases.*.pdf.sratio": 4,
   // WP-2107: a peak equation's coefficient takes whatever unit its expression
   // gives it, so, like a named variable, it has no natural place count
   "phases.*.peak_equations.*.*": "exp",
