@@ -293,7 +293,8 @@ def check_wavelength_freedom(unpinned: list[str], n_wavelengths: int,
     the shared cell; freeing all of them restores the flat direction, unless a
     held standard's cell pins it (WP-2148).
 
-    **The shared cell is the whole mechanism, so it is part of the rule**:
+    **With no cell fixed by the caller, the shared cell is the whole
+    mechanism, so it is part of the rule**:
 
         a free wavelength requires its pattern's cell to be *shared* with at
         least one pattern whose wavelength is held.
@@ -304,16 +305,16 @@ def check_wavelength_freedom(unpinned: list[str], n_wavelengths: int,
     everything that is not ``instrument.*`` or ``*.scale``).  Un-share the cell — a legitimate thing to
     want, when two patterns are two preparations — and the degeneracy of a
     single-pattern fit is back inside the joint one, per pattern, which is
-    why ``cell_shared=False`` refuses every free λ rather than letting the fit
-    wander.
+    why ``cell_shared=False`` refuses every free λ with no fixed standard in
+    its own pattern rather than letting the fit wander.
 
     **Which one to hold is not arbitrary**: hold the wavelength of the
     pattern that determines the cell.  On a synchrotron-plus-neutron pair
     that is the synchrotron — its wavelength calibration is the better known
     *and* its angular resolution makes its cell the better determined — and the
-    neutron wavelengths then refine against a cell the X-ray data has pinned,
-    which is the only way their monochromator calibrations can be measured at
-    all.
+    neutron wavelengths then refine against a cell the X-ray data has pinned.
+    A standard whose cell the caller fixed is the other way to measure a
+    monochromator's calibration.
 
     This is :class:`~rietx.schemas.instrument.EmissionLine`'s weight convention
     one rank up — one member of a set pinned to fix a scale the data cannot

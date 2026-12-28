@@ -169,6 +169,27 @@ planted value in both plan shapes. The flat arms are refused. No stage drops
 
 ## Handover log
 
+### 2026-12-28 — a joint fit asks its plan before it refuses (PR #1575, review round 5)
+
+A joint fit whose instruments all have λ set to refine can be built again beside a cell nobody
+fixed. The refusal told the caller to free that cell in λ's stage, before there was a plan to
+change.
+
+- *What changed.* The joint table asks about a cell that stays put only once a stage's free set
+  settles (`MultiParameterTable.settle_cells`). `JointRefinement.fit` replays the plan through that
+  question before the first stage, where a λ is set to refine, and names the stage it refuses.
+- *Measured* on synthetic Si + CeO₂, two wavelengths, Si fixed and CeO₂ undecided: with CeO₂ freed
+  in λ's stage both λ come back within 0.3 ppm, whether λ is set on the instruments or by
+  `set_vary`. With no stage freeing CeO₂, or one that refines it before λ's stage fixes it, the fit
+  is refused with nothing solved.
+- *As on `main`.* Every λ set to refine with no cell fixed on the model is still refused when the
+  fit is built, and so is a standard fixed only through `Declaration(held=…)`, which is read after
+  the table. A λ that only a plan's glob reaches is refused at its own stage.
+- *Texts.* The joint and instrument pages, `StageResult.blocked_by_hold` and the `WAVELENGTH_HELD`
+  row no longer assume that no cell is fixed.
+- *Next.* One stage that frees and fixes the same cell with λ (`turn_on` and `turn_off` naming it)
+  refines λ against it, 479 ppm off in the maintainer's run. Few plans are written so.
+
 ### 2026-12-26 — every cell beside a standard must be decided (PR #1575, review round 4)
 
 A wavelength calibrated against a standard in a mixture is now refined only when nothing else in

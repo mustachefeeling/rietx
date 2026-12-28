@@ -150,8 +150,9 @@ An instrument built from an anode name has a fixed λ, and a plan of your own th
 To refine it anyway, free it first with `Refinement.set_vary("instrument.source.lines.0.wavelength", None)`.
 
 Patterns of one specimen fitted together share one cell, and that breaks the degeneracy too.
-Hold one wavelength and free at most N − 1 of N, holding the wavelength of the pattern that determines the cell best.
-A free wavelength also needs its pattern's cell shared with a pattern whose wavelength is held.
+With no cell fixed by you, hold one wavelength and free at most N − 1 of N, holding the wavelength of the pattern that determines the cell best.
+Each free wavelength then needs its pattern's cell shared with a pattern whose wavelength is held.
+Beside a standard whose cell you fixed, every wavelength can refine, on the condition above: every other cell free, or fixed by you too.
 [How to fit several patterns of one specimen together](../guides/joint.md) shows the procedure.
 
 Only line 0's wavelength can refine.

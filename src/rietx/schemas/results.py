@@ -2201,9 +2201,11 @@ class StageResult(Base):
     #: and a wavelength the λ–cell fence declined for want of a standard, or
     #: beside a cell that is neither free nor fixed by the caller (WP-2148,
     #: ``WAVELENGTH_NOT_FREED``; one a later stage then freed is recorded here
-    #: all the same).
-    #: The field is a record: it names what a glob reached and a hold or the fence
-    #: refused, and moves no value.  Writers: the three runners that build a
+    #: all the same).  The wavelength is the one entry no glob of this stage need
+    #: have matched: one an earlier stage refined, or one a checkout found free
+    #: and could not free again, is listed by every stage that keeps it fixed.
+    #: The field is a record: it names what a hold or the fence refused, and
+    #: moves no value.  Writers: the three runners that build a
     #: ``StageResult``, from the three sources above.
     blocked_by_hold: list[str] = Field(default_factory=list)
     #: paths this stage's ``turn_off`` fixed after its frees (WP-2208), in

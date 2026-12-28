@@ -2089,7 +2089,8 @@ def test_every_cell_beside_a_standard_must_be_decided(build, moved, pinned, join
 
     A joint fit with every λ free has the same answers, but one: with no cell
     free and one undecided, a single pattern refines λ against both cells as
-    it always has, and a joint fit refuses, as it always has.
+    it always has, and a joint fit refuses, as it always has.  The joint table
+    asks once the stage's free set settles, not while its frees are applied.
     """
     st = build()
     if not joint:
@@ -2111,9 +2112,11 @@ def test_every_cell_beside_a_standard_must_be_decided(build, moved, pinned, join
         table._stage_moved = {f"phases.{ip}.cell.a" for ip in moved}
     if pinned and st.phases[1].cell.a.vary is not None:
         assert len(mt.set_vary([WL], True)) == 2
+        mt.settle_cells()
     else:
         with pytest.raises(ValueError, match="cannot vary|hold one"):
             mt.set_vary([WL], True)
+            mt.settle_cells()
 
 
 @pytest.mark.xdist_group("wavelength-mixture")
@@ -2253,6 +2256,8 @@ def test_every_lambda_set_to_refine_is_refused_before_the_first_stage(
     plan = {"no stage frees it": _two_stage(before=["instrument.zero_shift"]),
             "settings": None,
             "refined then fixed": _two_stage(before=[CEO2_A], off=[CEO2_A])}[case]
+    if case == "settings":
+        joint.set_vary(list(_SCALES), True)
     seen: list = []
     before = joint.mtable.x0().copy(), list(joint.mtable.free_paths)
     with pytest.raises(ValueError, match="before the fit starts") as said:

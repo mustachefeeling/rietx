@@ -14302,7 +14302,7 @@ def settle_wavelength_fence(table, stage, free_before: Collection[str] = (),
 
 
 def _fence_declined(stage_results: list[StageResult], table) -> set[str]:
-    """The wavelengths a stage's glob reached and the fence declined (WP-2148).
+    """The wavelengths a stage asked for or was left, and the fence declined (WP-2148).
 
     They ride on ``StageResult.blocked_by_hold`` beside the caller's holds,
     and the table tells the two apart: a wavelength the caller holds is
