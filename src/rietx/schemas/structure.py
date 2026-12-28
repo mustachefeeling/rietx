@@ -3021,7 +3021,9 @@ class Phase(_InheritsDeclaredDefaults):
             "torsions": [t.model_copy(update={"axis": named(t.axis), "moves": named(t.moves)})
                          for t in b.torsions],
             "zmatrix": [z.model_copy(update={"atom": once.get(z.atom, z.atom)})
-                        for z in b.zmatrix]}) for b in self.rigid_bodies]
+                        for z in b.zmatrix],
+            "bonds": None if b.bonds is None else [named(pair) for pair in b.bonds]})
+            for b in self.rigid_bodies]
         return self.model_copy(update={
             "atoms": [a if a.label == new else a.model_copy(update={"label": new})
                       for a, new in zip(self.atoms, labels, strict=True)],
