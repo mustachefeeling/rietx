@@ -262,9 +262,6 @@ Holding one wavelength pins the cell's scale.
 The remaining N − 1 are then over-determined by the shared cell and measurable, each against the same lattice.
 Holding all of them forces every monochromator's calibration error into the shared cell, and freeing all of them puts the flat direction back.
 A phase whose whole cell you fixed (`vary=False`) pins it too, so a standard in the mixture lets every wavelength refine, if every other cell is free or fixed by you too.
-Patterns sharing a cell you did not fix need one such pin between them.
-
-With the default shared cell and no cell fixed, that is "exactly one held, at most N − 1 free".
 Without sharing, each pattern is back in the single-pattern degeneracy, and its λ refines only beside a fixed standard of its own.
 Each refusal names its cause, for instance "2 of 2 wavelengths are free; hold one".
 
@@ -272,8 +269,7 @@ Hold the wavelength of the pattern that determines the cell.
 On a synchrotron-plus-neutron pair that is the synchrotron.
 Its wavelength calibration is the better known, and its angular resolution makes its cell the better determined.
 What the neutron data supplies is the structural content, meaning oxygen positions, site occupancies and displacement parameters, through scattering-length contrast X-rays do not have.
-The neutron wavelengths then refine against the shared cell, whose scale the held X-ray wavelength sets, so no cell has to be fixed.
-A standard whose cell you fixed is the other way to measure a monochromator's calibration.
+The neutron wavelengths then refine against the shared cell, whose scale the held X-ray wavelength sets.
 
 A wavelength is per-pattern under the default sharing rule, so a scoped glob frees it.
 With no cell fixed, the bare path would free every pattern's copy and be refused:
