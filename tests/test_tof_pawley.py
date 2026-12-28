@@ -889,6 +889,8 @@ def test_a_line_that_leaves_the_list_keeps_the_solves_columns(answers, data, off
     assert len(answers) == 2 and set(windows(answers[1][2])) == set(kept)
     assert np.max(np.abs(np.asarray(again.y_calc) - result.y_calc) / solved.sigma) < 1e-6
     assert again.statistics.chi2 == pytest.approx(result.statistics.chi2, rel=1e-9)
+    # and the fitted range drawn again, a line carried out of the margin included
+    np.testing.assert_array_equal(ref.predict(result.tof)[:-1], result.y_calc[:-1])
 
 
 def test_a_plan_that_ends_on_a_moving_cell_reaches_the_answer(answers, data):
