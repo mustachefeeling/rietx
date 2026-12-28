@@ -27,7 +27,15 @@ from rietx.optimize import least_squares as LS
 from rietx.params.vector import ParameterTable
 from rietx.schemas.common import Parameter as P
 from rietx.schemas.pattern import PatternData
-from rietx.schemas.structure import AnisoU, Atom, BondRestraint, Cell, Phase, Structure
+from rietx.schemas.structure import (
+    AngleRestraint,
+    AnisoU,
+    Atom,
+    BondRestraint,
+    Cell,
+    Phase,
+    Structure,
+)
 from rietx.strategy.staged import RefinementPlan, Stage
 from tests.test_rigid_body import INS, _angle_deg, _turned, rotation, synthesize
 
@@ -172,8 +180,8 @@ def test_bodies_with_a_centre_of_their_own_are_found_in_any_pose():
                          biso=1.0)
         phase.atoms = phase.atoms[1:]
         _s, model, table = compiled(Structure(phases=[phase]))
-        found = LS._centred_columns(model, table, table.x0(),
-                                    LS._centre_candidates(model, table))
+        found, _maps = LS._centred_columns(model, table, table.x0(),
+                                           LS._centre_candidates(model, table))
         assert {table.free_paths[c].split(".b.")[-1].split("bodies.0.")[-1] for c in found} == {
             "origin.dof.0", "origin.dof.1", "origin.dof.2"}
 
@@ -277,3 +285,128 @@ def test_a_distance_along_the_centre_is_no_slope_either():
     assert not rows(0.2).any()
     assert math.fabs(rows(0.35)[0]) > 1.0
     assert math.fabs(rows(0.2, 0.3, 0.75)[0]) > 1.0
+
+
+# ------------------------------------------------------- two atoms it exchanges
+def _nd_fe_o(dfe=0.0, do=0.0) -> Structure:
+    """A Pnma perovskite in its polar subgroup, where the mirror's two O are two
+    sites."""
+    return _structure("P n 21 a", (5.6, 7.7, 5.35), [
+        _atom("Nd", "Nd", 0.05, 0.25, 0.99), _atom("Fe", "Fe", 0, dfe, 0.5),
+        _atom("O1", "O", 0.48, 0.25 + do, 0.08), _atom("O2a", "O", 0.29, 0.04, 0.71),
+        _atom("O2b", "O", 0.29, 0.46, 0.71)])
+
+
+@pytest.mark.parametrize("space_group, cell, w", [
+    ("P 1", (6, 7, 8, 85, 95, 100), (0.13, 0.4, 0.71)),
+    ("P 1 21 1", MONOCLINIC, (0.5, 0.37, 0.0)),
+    ("P 3", (7, 7, 8, 90, 90, 120), (0.0, 0.0, 0.37)),
+    ("P 21 21 21", (7, 8, 9), (0.5, 0.0, 0.5)),
+    ("P -6 2 m", (9, 9, 6, 90, 90, 120), (0.0, 0.0, 0.0))])
+def test_the_columns_of_exchanged_atoms_keep_their_exchange(space_group, cell, w):
+    """Three pairs of atoms at x and w - x, the second taken through one of the
+    group's operations.  The columns as computed, with nothing about symmetry in
+    them, already obey the map; and the map leaves no more columns than the
+    pattern has, but for the one an occupancy shares with the scale."""
+    from rietx.crystallography.symmetry import resolve_group
+    from rietx.optimize.least_squares import _group_arrays, group_key
+
+    rng = np.random.default_rng(5)
+    _o, rot, tran = _group_arrays(group_key(resolve_group(space_group)))
+    atoms = []
+    for k, species in enumerate(["Br", "O", "O"]):
+        x, m = rng.uniform(0.05, 0.45, 3), rng.integers(len(rot))
+        for tag, at in (("a", x), ("b", rot[m] @ (np.array(w) - x) + tran[m])):
+            atoms.append(_atom(f"{species}{k}{tag}", species, *map(float, at), 0.5 + 0.2 * k))
+    _s, model, table = compiled(_structure(space_group, cell, atoms),
+                                ["phases.0.atoms.*.biso", "phases.0.atoms.*.occ"])
+    theta, n = table.x0(), row_layout.layout(model)[0].n
+    J = LS._make_jacobian(model, table)(theta)[:n]
+    found, maps = LS._centred_columns(model, table, theta, LS._centre_candidates(model, table))
+    even = np.eye(J.shape[1])
+    for columns, m in maps:
+        even[np.ix_(columns, columns)] = m
+    mapped = {table.free_paths[c] for columns, _m in maps for c in columns}
+    assert not found and mapped == set(table.free_paths) - {"phases.0.scale"}
+    np.testing.assert_allclose(J @ even, J, atol=1e-12 * np.abs(J).max())
+    unit = J / np.linalg.norm(J, axis=0)
+    assert np.linalg.matrix_rank(even) == np.linalg.matrix_rank(unit, tol=1e-9) + 1
+
+
+def test_exchanged_atoms_stay_exchanged_with_every_parameter_free():
+    """The structural preset frees every coordinate and B.  The true structure is
+    polar, so the centre is a saddle: a difference of 1e-15 between the two O grew
+    to 1e-7 in ten steps, the finding was lost, and esds read 1e5 cells."""
+    ref = Refinement(_nd_fe_o(), INS.model_copy(deep=True), history=False)
+    result = ref.fit(synthesize(_nd_fe_o(0.02, -0.02)), plan="mccusker_structural")
+    a, b = (next(x for x in ref.fitted_structure.phases[0].atoms if x.label == k)
+            for k in ("O2a", "O2b"))
+    assert abs(a.x.value - b.x.value) < 1e-12 and abs(a.y.value + b.y.value - 0.5) < 1e-12
+    assert abs(a.biso.value - b.biso.value) < 1e-10
+    assert all(p.stderr is None or p.stderr < 0.1
+               for p in result.parameters if ".dof." in p.path)
+    (found,) = _named(result)
+    assert {"phases.0.atoms.Nd.dof.1", "phases.0.atoms.O1.dof.1"} <= set(found.where)
+
+
+# ------------------------------------------------------------- with restraints
+def test_a_restraint_does_not_silence_the_finding():
+    """Two equal bonds hold Br between its two O and give its y an esd.  The data
+    are as silent about it as without them: Rwp 0.073 against 0.029."""
+    start, truth = _pair(), _pair()
+    for s in (start, truth):
+        for a in s.phases[0].atoms[1:]:
+            a.z.value = 0.35
+    truth.phases[0].atoms[0].y.value = 0.24
+    start.phases[0].restraints = [BondRestraint(atom_i="Br", atom_j=o, target=1.9, sigma=0.02)
+                                  for o in ("O1", "O2")]
+    _ref, result = _fit(start, truth, ["phases.0.atoms.Br.dof.*"])
+    esd = {p.path: p.stderr for p in result.parameters}["phases.0.atoms.Br.dof.1"]
+    assert result.statistics.rwp > 2 * result.statistics.rexp and 0.0 < esd < 0.1
+    (found,) = _named(result)
+    assert found.where == ["phases.0.atoms.Br.dof.1"]
+    assert "comes from the restraints" in found.message
+
+
+def _restraint_rows(structure, path):
+    _s, model, table = compiled(structure)
+    block, c = row_layout.block(model, "soft_restraint"), table.free_paths.index(path)
+    raw = LS._make_jacobian(model, table)(table.x0())
+    J = LS._jacobian_for(model, table, "numpy")(table.x0())
+    assert not J[:row_layout.layout(model)[0].n, c].any()
+    return raw[block.start:block.stop, c], J[block.start:block.stop, c]
+
+
+def test_an_angle_between_exchanged_atoms_leaves_no_rounding():
+    """O1-Br-O2 is even in Br's y by the exchange of its ends, so the sum of its
+    two arms cancels: 1e-15 of rounding was the column's only entry, and gave
+    esds of 1e13 cells in 5 of 12 such fits."""
+    rng, left = np.random.default_rng(3), 0
+    for _ in range(12):
+        s = _pair()
+        s.phases[0].atoms[0].y.value = y = float(rng.uniform(0, 1))
+        for a, sign in zip(s.phases[0].atoms[1:], (1, -1), strict=True):
+            a.y.value, a.z.value = y + sign * 0.137, 0.35
+        s.phases[0].restraints = [AngleRestraint(atom_i="O1", atom_j="Br", atom_k="O2",
+                                                 target_deg=100.0, sigma=2.0)]
+        raw, row = _restraint_rows(s, "phases.0.atoms.Br.dof.1")
+        left += bool(raw.any())
+        assert not row.any()
+    assert left                 # the rounding is there to be taken out
+
+
+def test_a_distance_inside_a_body_is_no_slope_for_its_tilt():
+    """A body's own distances do not change when it turns.  Their rounding was all
+    a tilt at a centre had, and cost the turn beside it (Rwp 0.114 for 0.028)."""
+    s = _body(_turned(UPRIGHT, 17.0, (0, 1, 0)), TRIANGLE)
+    s.phases[0].restraints = [BondRestraint(atom_i="A0", atom_j="A2", target=2.0, sigma=0.02)]
+    for k in "02":
+        assert not _restraint_rows(s, TURN + k)[1].any()
+
+
+def test_the_advice_for_a_body_is_to_turn_it():
+    """A body's atom cannot be moved by itself (RIGID_BODY_TEMPLATE_DRIFT)."""
+    _ref, result = _fit(_body(), _body(), [TURN + "*"])
+    (found,) = _named(result)
+    assert "the rigid body turned" in found.suggestion
+    assert "atoms moved" not in found.suggestion

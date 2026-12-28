@@ -315,39 +315,6 @@ def relative_atoms(it) -> tuple[int, ...] | None:
     return None
 
 
-def even_at_a_centre(it, x: np.ndarray, s: np.ndarray, w: np.ndarray,
-                     rot: np.ndarray, tran: np.ndarray, slack: float) -> bool:
-    """Whether a distance or an angle keeps its value to first order when its
-    atoms, at ``x``, move along ``s``, slopes odd under the centre x → w - x of
-    the atoms (``optimize.least_squares._centred_columns``).
-
-    It does where the inversion and one operation ``(rot, tran)`` together
-    leave every atom of the item in place and turn its slope around.  The two
-    are an isometry, so the item reads the same at +δ·s and at -δ·s.  A
-    torsion or a distance to a plane is never one: an improper isometry turns
-    its sign, and its row is a real gradient.  ``slack`` is the rounding
-    allowed, in eps of the largest coordinate or slope.
-    """
-    if isinstance(it, _Bond):
-        ends = [(it.i, None, 0.0), (it.j, it.R, it.t + it.n)]
-    elif isinstance(it, _Angle):
-        ends = [(it.i, it.Ri, it.ti + it.ni), (it.j, None, 0.0),
-                (it.k, it.Rk, it.tk + it.nk)]
-    else:
-        return False
-    p = np.array([x[j] if r is None else r @ x[j] + t for j, r, t in ends])
-    v = np.array([s[j] if r is None else r @ s[j] for j, r, _t in ends])
-    eps = slack * np.finfo(np.float64).eps
-    at, along = eps * max(1.0, float(np.abs(p).max())), eps * float(np.abs(v).max())
-    for r, t in zip(rot, tran, strict=True):
-        shift = (w - p) @ r.T + t - p
-        turn = v @ r.T - v
-        if (np.abs(shift - np.rint(shift[0])).max() <= at
-                and np.abs(turn - turn[0]).max() <= along):
-            return True
-    return False
-
-
 @dataclass
 class CompiledRestraints:
     """The frozen restraint rows of a compiled model, in schema order.

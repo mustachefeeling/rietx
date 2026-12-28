@@ -19184,9 +19184,10 @@ def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
     because the atoms as placed have a centre their space group lacks.
 
     One finding per phase, ``where`` the free paths
-    :func:`~rietx.optimize.least_squares.centred_paths` found at the answer,
-    less any that carries an esd (a restraint measured it).  The pattern is
-    even in each of them there, so its slope is zero whatever the data say, and
+    :func:`~rietx.optimize.least_squares.centred_paths` found at the answer.
+    One that carries an esd is named too: a restraint gave it, and the data are
+    as silent about it (two equal bonds held a Br at the centre with an esd of
+    0.02, at Rwp 0.073 where 0.029 was to be had).  The pattern is even in each of them there, so its slope is zero whatever the data say, and
     the fit converges at the start value even where the true structure is
     elsewhere.  No number is compared: a linear body of
     P 2₁ started in the a-c plane kept its place at Rwp 0.54 where 0.03 was to
@@ -19195,8 +19196,7 @@ def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
     """
     by_phase: dict[int, list[str]] = {}
     for path, (ip, _at) in centred.items():
-        if esds.get(path) is None:
-            by_phase.setdefault(ip, []).append(path)
+        by_phase.setdefault(ip, []).append(path)
     out = []
     for ip, paths in by_phase.items():
         phase = structure.phases[ip]
@@ -19206,6 +19206,12 @@ def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
         # a stage refuses a turn held in part (RIGID_BODY_PARTIAL_TURN)
         whole = (", a body's whole turn together"
                  if any(_ROTATION_PATH.match(p) for p in paths) else "")
+        body = [".rigid_bodies." in p for p in paths]
+        moved = " and ".join(
+            [t for t, there in (("some of these atoms moved off the centre", not all(body)),
+                                ("the rigid body turned, twisted or shifted off the centre",
+                                 any(body))) if there])
+        held = any(esds.get(p) is not None for p in paths)
         out.append(Diagnostic(
             level="warning", code="COORDINATES_AT_A_CENTRE", where=paths,
             message=(f"Phase {ip} ({phase.name}): the atoms are placed about a centre of "
@@ -19214,11 +19220,13 @@ def _centred_diagnostics(table: ParameterTable, esds: Mapping[str, float],
                      f"{len(paths)} free parameter(s) ({shown}"
                      + (f", and {more} more" if more > 0 else "")
                      + "), so the fit has no slope to follow and left them where they "
-                     "started. A converged fit does not show that they belong there."),
-            suggestion=("To find out, start again with some of these atoms moved off the "
-                        "centre, and compare the two fits. If they do belong on it, use a "
-                        f"space group that has the centre, or {verb}.hold these "
-                        f"parameters{whole}.")))
+                     "started. A converged fit does not show that they belong there."
+                     + (" An esd on one of them comes from the restraints, not from the "
+                        "pattern." if held else "")),
+            suggestion=(f"To find out, start again with {moved}, and compare the two fits. "
+                        "If they do belong on it, use a space group that has the centre "
+                        "(its origin may lie elsewhere, so the coordinates may need a "
+                        f"shift), or {verb}.hold these parameters{whole}.")))
     return out
 
 

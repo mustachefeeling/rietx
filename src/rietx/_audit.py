@@ -1595,7 +1595,7 @@ ROWS: tuple[Row, ...] = (
                   "space group lacks the pattern is even in every coordinate odd under it and "
                   "its slope is zero there (the identity <|F|^2> = |A|^2 + |B|^2 of "
                   "crystallography.structure_factor, WP-0504); fires "
-                  "exactly where a free column is such a one and has no esd "
+                  "exactly where a free column is such a one, with or without a restraint's esd "
                   "(refine.py _centred_diagnostics, "
                   "optimize.least_squares._centred_columns); moves nothing and gates nothing"),
         scope=("structure",)),
@@ -11823,13 +11823,17 @@ ROWS: tuple[Row, ...] = (
                  "unmeasured case was built (WP-2011, PR #1191); its evidence re-read by the "
                  "generality judge in WP-2017 (holds)."),
         approved="2026-12-20", approved_by="checked"),
-    Row("rietx.optimize.least_squares._CENTRE_EPS", "constant", tier=1, value=16.0,
-        evidence=("numerical floor: _centred_columns takes an atom for the image a centre gives "
-                  "it, and a column's slopes for odd under it, within 16 eps of the largest "
-                  "coordinate or slope. One eps was the most needed over 83 synthetic bodies "
-                  "with a centre of their own, turned at random in P 21, P 1 and Cc, beta to "
-                  "140 deg (2026-12-28). An atom 1e-6 of a cell off the centre is off it, and "
-                  "its column is kept as computed.")),
+    Row("rietx.optimize.least_squares._CENTRE_TOL", "constant", tier=1,
+        value=1.4901161193847656e-08,
+        evidence=("numerical floor, sqrt(eps): _centred_columns takes an atom for the image a "
+                  "centre gives it, and a column's slopes for odd under it, within this, and "
+                  "_jacobian_for takes a restraint's entry in such a column for rounding under "
+                  "this share of its own terms. A column an atom this far off gives is 1e-8 of "
+                  "a live one, and its square is under the rounding of the normal matrix. "
+                  "Needed: 3e-13 at most over 15 synthetic solves that free the B or the "
+                  "occupancy of two atoms a centre swaps, 2e-16 over 83 bodies with a centre of "
+                  "their own (2026-12-28). An atom 1e-6 of a cell off the centre is off it, "
+                  "and its column is kept as computed.")),
     Row("rietx.optimize.least_squares._SLIDE_EPS", "constant", tier=1, value=16.0,
         evidence=("numerical floor: _still_columns takes a column for a slide of the whole phase "
                   "only where its atoms' slopes, in A, depart from one by less than 16 eps of the "
