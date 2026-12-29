@@ -406,10 +406,11 @@ an `info` note on `SEQUENTIAL_MOMENT_ONSET` with no value. It says how often the
 the strongest supported pattern beyond an unsupported one is, so a reader can tell noise from a real gap in the order.
 
 - **What still warns.** A supported fit among the switches that stopped early, a stopped fit at the bracket, and two chains that
-  disagree. Two switching chains have no onset to disagree about. A switching chain and a uniform one disagree only where a
-  pattern both judged got two verdicts.
+  disagree. A switching chain disagrees with one that also switches, or with a uniform one, only where a pattern both judged got
+  two verdicts, and the warning names it. Two switching chains were first left uncompared. A Cr₂O₃ ramp changed that: every fit
+  converged, one chain read 148 to 189 esd on four patterns and the other read zero there, and only a note was given.
 - **Measured** on simulated MnF₂ ramps (47 to 87 K in 2 K steps, T_N 67 K, `direction="both"`), warned before and after: clean
-  88 and 1 of 180, every fit cut to one iteration 80 and 79 of 80, no moment at 55 to 59 K 60 and 0 of 60.
+  88 and 2 of 180, every fit cut to one iteration 80 and 80 of 80, no moment at 55 to 59 K 60 and 0 of 60.
   `SEQUENTIAL_MOMENT_HOLD` warns on all 60 of the last. The number the note prints was 3.0 to 5.6 esd on the clean ramps and 9 esd
   or more on the ramps with a gap.
 - **Two later sets, fitted with the new code.** Cr₂O₃ as a second simulated compound: no warning on 10 clean ramps, a note on 10
@@ -417,7 +418,8 @@ the strongest supported pattern beyond an unsupported one is, so a reader can te
   clean ramp also reaches, so the note cannot rule a weak gap out, and the help says so.
 - **Decided** by an independent review that Mike asked for (two reviewers and a third to settle them, on #1411). Mike has not
   ruled on it himself. The 3σ cut does not move, and no constant is added: a level split at 6σ was considered and left out, since
-  the milestone keeps a threshold from choosing between two levels.
+  the milestone keeps a threshold from choosing between two levels. Two reviewers, asked separately, then agreed to compare two
+  switching chains.
 - **Two texts corrected.** Switching verdicts were called a statement about the fits, and the last supported pattern was said to
   bound the transition. Noise breaks both.
 

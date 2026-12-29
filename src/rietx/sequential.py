@@ -4669,10 +4669,9 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
     transition by one chain's warm start and not the other's is exactly what a
     single pass cannot see, and it is the failure this whole comparison is
     for.  Verdicts that switch more than once are compared as what they are
-    (#1411 item 9): against one bracket they disagree; two chains that both
-    switch have no onset to disagree about; and against a chain that reads
-    every pattern alike they disagree only where a pattern both judged got
-    different verdicts.  A stopped fit among either chain's switches warns
+    (#1411 item 9): against one bracket they disagree; against a chain that
+    also switches, or that reads every pattern alike, they disagree only where
+    a pattern both judged got different verdicts.  A stopped fit among either chain's switches warns
     beside any reading of the other chain; beside none it stays on its own
     chain's rows.  No row changes its level here (WP-2003 C8): each code raises at one.
 
@@ -4865,7 +4864,7 @@ def _fold_onset(mine_traj, other_traj) -> tuple[bool, str, str]:
     unresolved row takes)``.  The forward chain has a row, so it located a
     bracket or its verdicts switch more than once.  ``agrees`` is that the
     backward chain gives no reason of its own to warn: two chains that both
-    switch have no onset to disagree about (#1411 item 9).
+    switch disagree only on a pattern they judged differently (#1411 item 9).
     """
     mine, other = mine_traj.onset, other_traj.onset
     # (a backward chain that gave no verdict never reaches here: the fold
@@ -4877,6 +4876,9 @@ def _fold_onset(mine_traj, other_traj) -> tuple[bool, str, str]:
         if stopped:
             return (False, f"{text}, and {_stopped_text(stopped)}.",
                     _RAISE_MAX_ITER)
+        differ = _judged_differently(mine_traj, other_traj)
+        if differ:
+            return (False, f"{text}{_disagree_text(differ)}.", _COMPARE_CHAINS)
         return (True, f"{text}, and every supported fit there converged.",
                 _READ_THE_SWITCHES)
     if mine.x is None and other.x is None:

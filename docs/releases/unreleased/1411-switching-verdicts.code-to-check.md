@@ -9,6 +9,6 @@
   that row's `value` as the bracket's midpoint must allow `None`. A real gap in the
   order is a note too, with a number far above the cut, and `SEQUENTIAL_MOMENT_HOLD` still
   warns. No onset is quoted in either case.
-- Two chains whose verdicts both switch no longer count as a disagreement, and a
-  switching chain disagrees with one that reads every pattern alike only where a
-  pattern both judged got two verdicts (#1411).
+- A chain whose verdicts switch disagrees with one that also switches, or that reads
+  every pattern alike, only where a pattern both judged got two verdicts. The warning
+  names those patterns (#1411).

@@ -485,7 +485,7 @@ Two checks cover it.
 They agree when the brackets overlap, both chains read the same `sense`, and neither bracket owes a verdict to a fit that stopped early.
 `SEQUENTIAL_MOMENT_ONSET` then carries the other's bracket.
 Otherwise `SEQUENTIAL_MOMENT_ONSET_UNRESOLVED` says why.
-Two switching chains do not disagree.
+Switching chains compare by pattern.
 `MagneticOnset.bracket_verdicts_final` catches a supported verdict from a fit that stopped at its iteration cap.
 On a synthetic ramp starved to `max_iter=1`, the moment above the transition came back supported and the onset moved to a wrong bracket, with Rwp fine and no other fence firing.
 ```

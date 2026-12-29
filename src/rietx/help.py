@@ -6021,8 +6021,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "so its modulus had not finished falling. The verdicts switch back and "
             "forth and a supported one came from a fit that stopped early; the "
             "message names the patterns. Under `direction=\"both\"`, the forward and backward chains "
-            "disagree. The message says which. Disagreement means one chain's warm "
-            "start carried a moment across the transition that the other did not."
+            "disagree. The message says which. Disagreement usually means one chain's warm "
+            "start carried a moment across the transition that the other did not, or lost "
+            "one. A pattern right at the cut can also fall on either side of it."
         ),
     ),
     "SEQUENTIAL_MOMENT_ONSET_UNCHECKED": HelpEntry(

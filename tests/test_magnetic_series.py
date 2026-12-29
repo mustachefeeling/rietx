@@ -1210,13 +1210,18 @@ def test_two_chains_that_both_switch_have_no_onset_to_disagree_about():
     """#1411 item 9: the note gains the backward range and nothing warns,
     unless a supported fit among either chain's switches stopped early."""
     alone = _onset_rows(_moment_diagnostics(_switching()))[_BRACKET]
-    wider = _verdicts((True, False, True, False, True))
-    rows = _fold(_switching(), wider)
+    rows = _fold(_switching(), _switching())
     assert set(rows) == {_BRACKET}
     assert rows[_BRACKET].message == alone.message + (
-        " The backward chain's verdicts switch 4 times over T (K) 15 → 90, "
+        " The backward chain's verdicts switch 3 times over T (K) 15 → 75, "
         "and every supported fit there converged.")
     assert rows[_BRACKET].suggestion == alone.suggestion
+
+    # a backward chain that lost the moment and switches on one noise pass
+    # above it: what the two read differently is named
+    rows = _fold(_switching(), _verdicts((False, False, False, True, False)))
+    assert set(rows) == {_BRACKET, _UNRESOLVED}
+    assert "disagree on p0, p2, p3." in rows[_UNRESOLVED].message
 
     # the backward chain's stop: it is named, and the note points at the row
     rows = _fold(_switching(), _switching(2))
