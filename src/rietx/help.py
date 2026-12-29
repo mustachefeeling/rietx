@@ -5997,8 +5997,18 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "the same site, do not quote the bracket. Otherwise run both directions "
             "and compare before you quote it. Quote it as where the moment loses "
             "support: for a continuous transition the moment drops below detection "
-            "before it vanishes, so the last supported pattern bounds the ordering "
-            "temperature and does not locate it."
+            "before it vanishes, so the ordering temperature lies beyond the last "
+            "supported pattern, unless noise alone passed the cut there.\n\n"
+            "Where the yes or no answers switch more than once and every supported "
+            "fit among them converged, there is no bracket and the message is a "
+            "note. It gives the range the switches span and the strongest supported "
+            "pattern beyond an unsupported one. Noise explains a number near the "
+            "cut: with no moment there, it passes 3, 4, 5 and 6 esd in about 1 "
+            "pattern in 15, 44, 161 and 741. Far above that, open the patterns "
+            "either side of each switch: a fit may have stopped at zero moment, or "
+            "the order may be absent there. For ions that share a position the "
+            "number is the rise of chi-squared when the moment is held at zero, and "
+            "those rates do not apply."
         ),
     ),
     "SEQUENTIAL_MOMENT_ONSET_UNRESOLVED": HelpEntry(
@@ -6007,8 +6017,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "The series gives no onset to quote for this site. One of three things "
             "happened. The supported side of the bracket stopped at its iteration cap, "
             "so its modulus had not finished falling. The verdicts switch back and "
-            "forth, so there is no single bracket; the message gives the range the "
-            "switches span. Under `direction=\"both\"`, the forward and backward chains "
+            "forth and a supported one came from a fit that stopped early; the "
+            "message names the patterns. Under `direction=\"both\"`, the forward and backward chains "
             "disagree. The message says which. Disagreement means one chain's warm "
             "start carried a moment across the transition that the other did not."
         ),

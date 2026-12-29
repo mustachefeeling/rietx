@@ -98,9 +98,9 @@ On a `SeriesResult` (the series' own `diagnostics`, or a pattern's entry), from 
 | code | what you must not assume, and what to do |
 |---|---|
 | `SEQUENTIAL_MOMENT_HOLD` | Read held patterns as small moments, or plot them as zero. A held `value` is its fit's modulus, judged against its *own* esd, so the trajectory withholds the esd. It fires on `MOMENT_UNSUPPORTED` patterns; a no-verdict one is not held |
-| `SEQUENTIAL_MOMENT_ONSET` | (`info`) It is a **bracket** (`MagneticOnset`), its ± half *your pattern spacing*, not a fitted critical temperature; quote it only when no `…_UNRESOLVED` names the site, and not from one pass |
+| `SEQUENTIAL_MOMENT_ONSET` | (`info`) It is a **bracket** (`MagneticOnset`), its ± half *your pattern spacing*, not a fitted critical temperature; quote it only when no `…_UNRESOLVED` names the site, and not from one pass. With no `value` it is a note: the verdicts switch more than once, and the message prints the number to judge that by |
 | `SEQUENTIAL_MOMENT_ONSET_UNCHECKED` | (`info`, `direction="both"`) One chain gave no verdict, so the other's onset went unchecked; quote it as one pass's |
-| `SEQUENTIAL_MOMENT_ONSET_UNRESOLVED` | (**warning**) Quote no onset for that site; the message says why (stopped early: raise `max_iter`; verdicts switch more than once; chains disagree) |
+| `SEQUENTIAL_MOMENT_ONSET_UNRESOLVED` | (**warning**) Quote no onset for that site; the message says why (a supported fit stopped early: raise `max_iter`; chains disagree) |
 
 ## Candidate codes
 

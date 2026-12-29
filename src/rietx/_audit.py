@@ -5077,21 +5077,31 @@ ROWS: tuple[Row, ...] = (
                   "patterns that gave no verdict alone (sequential._moment_diagnostics). It "
                   "names what SeriesEntry.floored records; the floor itself is that row's "
                   "act, tier 3, approved 2026-11-03, so it is not audited twice here. The "
-                  "cut is MOMENT_SUPPORT_SIGMA's, and this tier reopens with WP-2004's "
-                  "ruling on it. Ruled by the magnetic-path owner under #1075 (#1411 item 1, "
+                  "cut is MOMENT_SUPPORT_SIGMA's, kept 2026-12-27, and the tier stands with it "
+                  "(#1411 item 9). Ruled by the magnetic-path owner under #1075 (#1411 item 1, "
                   "2026-11-12; tests/test_magnetic_series.py)")),
     Row("SEQUENTIAL_MOMENT_ONSET", "code", tier=1, ambiguity=3,
         response="info",
         responds=("read the bracket as where the per-pattern moment verdicts switch, its ± "
                   "half the pattern spacing and no fitted esd; quote it as where the moment "
-                  "loses support, never as the ordering temperature (for a continuous "
-                  "transition its supported end bounds it), and only when no "
-                  "SEQUENTIAL_MOMENT_ONSET_UNRESOLVED row names the same site"),
+                  "loses support, never as the ordering temperature, and only when no "
+                  "SEQUENTIAL_MOMENT_ONSET_UNRESOLVED row names the same site. With no value "
+                  "the row is a note that the verdicts switch more than once: judge from the "
+                  "number it prints whether noise explains them, and quote the range they "
+                  "span or open the patterns either side of each switch"),
         evidence=("arithmetic on the per-pattern verdicts, never on the |m| column "
                   "(schemas.sequential.locate_onset: the midpoint and half-gap of the two "
                   "patterns where the verdict switches; sequential._moment_diagnostics). It "
-                  "reports a statistic and decides nothing, so it raises at info at its one "
-                  "site; the verdicts' own threshold is MOMENT_SUPPORT_SIGMA's row (WP-2004). "
+                  "reports a statistic and decides nothing, so it raises at info at both its "
+                  "sites; the verdicts' own threshold is MOMENT_SUPPORT_SIGMA's row (WP-2004). "
+                  "The second site is the note on verdicts that switch more than once with "
+                  "every supported fit among them converged (sequential._switching_row), a "
+                  "warning until 2026-12-29: noise alone passes the cut in about 1 pattern in "
+                  "15, and the warning fired on 88 of 180 clean simulated MnF2 ramps. It has "
+                  "no threshold of its own. It prints the strongest supported pattern beyond "
+                  "an unsupported one, 3.0 to 5.6 esd on those ramps and 9 esd or more on "
+                  "each of 60 with a real gap in the order (#1411 item 9; one simulated "
+                  "compound, untested beyond it). "
                   "Split from SEQUENTIAL_MOMENT_ONSET_UNRESOLVED (WP-2003 batch C8), since the "
                   "one code used to raise at a level computed between the two "
                   "(tests/test_magnetic_series.py, the ramp and the hand-built verdict "
@@ -5100,22 +5110,23 @@ ROWS: tuple[Row, ...] = (
         response="warning",
         responds=("quote no onset temperature and no ordered moment at the bracket for the "
                   "site `where` names; the message says which of the three reasons holds, "
-                  "and the switches' envelope it gives for interleaved verdicts is the range "
-                  "one onset would lie in, not an onset"),
+                  "and names the patterns whose fit stopped early"),
         evidence=("arithmetic on the verdicts the bracket is read from, with no threshold of "
                   "its own: (1) a supported side of the bracket whose fit did not converge "
-                  "(MagneticOnset.bracket_verdicts_final, a solver status), (2) verdicts that "
-                  "switch more than once, so there is no single bracket (the message gives "
-                  "the switches' envelope), and under direction='both' (3) two chains whose "
-                  "brackets do not overlap, order opposite sides or exist on one side only "
-                  "(sequential._moment_diagnostics, _with_onset_agreement, _fold_onset). "
+                  "(MagneticOnset.bracket_verdicts_final, a solver status), (2) the same "
+                  "status on a supported pattern among verdicts that switch more than once "
+                  "(sequential._stopped_among_switches), and under direction='both' (3) two "
+                  "chains whose brackets do not overlap, order opposite sides or exist on one "
+                  "side only, or a switching chain and a uniform one that differ on a pattern "
+                  "both judged (_with_onset_agreement, _fold_onset). "
                   "Unanimity: no competent refiner quotes a transition two readings of the "
                   "same data place differently, or one whose ordered side had not finished "
                   "refining; none found. A chain that gave no verdict is "
                   "SEQUENTIAL_MOMENT_ONSET_UNCHECKED's. Ruled tier 1 by the magnetic-path "
-                  "owner under #1075 (#1411 item 8, 2026-11-12); reason 2 exists only "
-                  "through MOMENT_SUPPORT_SIGMA's cut, so its level reopens with WP-2004's "
-                  "ruling on it (#1411 item 9; tests/test_magnetic_series.py)")),
+                  "owner under #1075 (#1411 item 8, 2026-11-12). Switching verdicts were a "
+                  "reason by themselves until 2026-12-29 and are now SEQUENTIAL_MOMENT_ONSET's "
+                  "note, since noise at MOMENT_SUPPORT_SIGMA's kept cut is enough to make "
+                  "them (#1411 item 9; tests/test_magnetic_series.py)")),
     Row("SEQUENTIAL_MOMENT_ONSET_UNCHECKED", "code", tier="caller", ambiguity=1,
         response="info",
         responds=("read the other chain's onset reading on the site `where` names as "
@@ -18016,14 +18027,16 @@ ROWS: tuple[Row, ...] = (
                   "says to quote the held points as held, which is what the code counts; "
                   "picks no value (sequential._moment_diagnostics). The batch's proposal, "
                   "beside the code's tier 1 (#1411 item 1)")),
-    Row("SEQUENTIAL_MOMENT_ONSET.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
+    Row("SEQUENTIAL_MOMENT_ONSET.suggestion", "suggestion", tier=1, ambiguity=1, value=2,
         evidence=("arithmetic: names the check that compares the bracket with the reverse "
                   "chain (direction='both'), or the unresolved row when the bracket's "
                   "supported side stopped early; folded, it names the unresolved row or says "
                   "to quote the bracket with its spacing as where the moment loses support, "
                   "not as the ordering temperature, and against a chain that gave no "
                   "verdict it names the unchecked row and says to quote the bracket as one "
-                  "pass's; the reverse chain's own bracket names the forward rows, so no "
+                  "pass's; a note on switching verdicts says to quote their range near the "
+                  "cut and to open the patterns either side of each switch far above it, and "
+                  "picks neither; the reverse chain's own bracket names the forward rows, so no "
                   "advice asks for the run that just ran (sequential._moment_diagnostics, "
                   "_with_onset_agreement, _as_reverse_chain; #1411 item 8, amended "
                   "2026-11-18)")),
@@ -18035,9 +18048,9 @@ ROWS: tuple[Row, ...] = (
     Row("SEQUENTIAL_MOMENT_ONSET_UNRESOLVED.suggestion", "suggestion", tier=1, ambiguity=1,
         value=5,
         evidence=("arithmetic: each names the record to open for the reason given — the "
-                  "moment stage's max_iter, the patterns either side of each switch, or the "
-                  "two chains' magnetic rows — and picks no reading "
-                  "(sequential._moment_diagnostics, _with_onset_agreement)")),
+                  "moment stage's max_iter, or the two chains' magnetic rows — and picks no "
+                  "reading (sequential._moment_diagnostics, _switching_row, "
+                  "_with_onset_agreement)")),
     Row("SEQUENTIAL_PATH_CHECK_INCOMPLETE.suggestion", "suggestion", tier="caller", ambiguity=1,
         value=2,
         evidence=("opt-in, as its code: treat the named patterns as unchecked, or read both "

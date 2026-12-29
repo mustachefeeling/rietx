@@ -70,16 +70,19 @@ hidden:
     per-pattern verdicts and never off the |m| column, which a warm-started
     chain smooths straight through the transition.  Always ``info``: it
     states the bracket, and the reasons not to quote it are the next code's.
+    Where the verdicts switch more than once and every supported fit among
+    them converged there is no bracket, and the row carries that as a note
+    with no value: how often they switch, over what range, and how strong the
+    strongest supported pattern beyond an unsupported one is (#1411 item 9).
     Under ``direction="both"`` it carries the other chain's bracket when the
     two agree, and once the comparison has run no row of either chain asks
     for it again.
 ``SEQUENTIAL_MOMENT_ONSET_UNRESOLVED``
     every reason the onset is not quotable, at ``warning`` (WP-2003 C8 split
     it off the bracket, which used to raise at a level computed between the
-    two): the supported side of the bracket stopped early, the verdicts switch
-    back and forth so there is no single bracket (the message gives the
-    switches' envelope), or under ``direction="both"`` the two chains
-    disagree.  Disagreement is the signature of a chain that carried a moment
+    two): the supported side of the bracket stopped early, a supported fit
+    among verdicts that switch back and forth did, or under
+    ``direction="both"`` the two chains disagree.  Disagreement is the signature of a chain that carried a moment
     across the transition in one direction and not the other, which is the
     one thing a single chain cannot see.
 ``SEQUENTIAL_MOMENT_ONSET_UNCHECKED``
@@ -4388,8 +4391,9 @@ def _moment_diagnostics(series: SeriesResult) -> list[Diagnostic]:
         if onset.x is not None:
             # a support bracket, never a located transition (#1075 question 3,
             # ruled 2026-11-25): for a continuous transition the moment drops
-            # below the support cut before it vanishes, so only the supported
-            # end bounds the transition
+            # below the support cut before it vanishes, so the transition lies
+            # past the supported end, unless noise alone supported that
+            # pattern (#1411 item 9)
             supported = 0 if onset.sense == "falls" else 1
             message = (
                 f"{name}: the moment loses support between "
@@ -4403,10 +4407,10 @@ def _moment_diagnostics(series: SeriesResult) -> list[Diagnostic]:
                 message += " The bracket spans " + spans.partition(". ")[0] + "."
             message += (
                 f" It marks where the moment drops below detection, not a "
-                f"located transition: for a continuous transition the last "
-                f"supported pattern, {onset.bracket_labels[supported]} "
-                f"({onset.bracket[supported]:g}), bounds it, and the "
-                f"transition lies beyond it.")
+                f"located transition: a continuous transition lies beyond the "
+                f"last supported pattern, {onset.bracket_labels[supported]} "
+                f"({onset.bracket[supported]:g}), unless noise alone passed "
+                f"the support cut there.")
             unquotable = onset.bracket_verdicts_final is False
             # an unquotable bracket points at the row that says why, as the
             # fold does; running the reverse chain cannot finish this one's fit
@@ -4425,17 +4429,114 @@ def _moment_diagnostics(series: SeriesResult) -> list[Diagnostic]:
                         + onset.note.split(". Do not quote it: ")[-1] + "."),
                     suggestion=_RAISE_MAX_ITER))
         elif not onset.monotone:
-            # the switches' envelope (#1411 item 8, ruled 2026-11-12): where
-            # one onset would lie, never quoted as one
-            low, high = onset.boundaries[0][0], onset.boundaries[-1][1]
-            out.append(Diagnostic(
-                level="warning", code="SEQUENTIAL_MOMENT_ONSET_UNRESOLVED",
-                where=[site],
-                message=(f"{name}: {onset.note}. If the series has one onset, "
-                         f"it lies inside the envelope the switches span, "
-                         f"{series.x_label} {low:g} → {high:g}."),
-                suggestion=_OPEN_THE_SWITCHES))
+            out.append(_switching_row(series, traj, f"{name}: the verdicts"))
     return out
+
+
+def _judged(traj) -> list[int]:
+    """The points that gave a verdict, in the axis order ``locate_onset`` reads."""
+    measured = traj.measured or [True] * len(traj.supported)
+    return sorted((i for i, m in enumerate(measured) if m),
+                  key=lambda i: (traj.x[i], i))
+
+
+def _stopped_among_switches(traj) -> list[str]:
+    """The supported patterns a series' switching verdicts owe to a fit that
+    stopped early, from the pattern before the first switch to the one after
+    the last; ``[]`` where the verdicts switch once or never.
+
+    Only a *supported* verdict is suspect, for the reason
+    :attr:`~rietx.schemas.sequential.MagneticOnset.bracket_verdicts_final`
+    gives: a modulus falling to nothing need not terminate.
+    """
+    order = _judged(traj)
+    at = [k for k in range(len(order) - 1)
+          if traj.supported[order[k]] != traj.supported[order[k + 1]]]
+    if len(at) < 2:
+        return []
+    return [traj.labels[i] for i in order[at[0]:at[-1] + 2]
+            if traj.supported[i] and traj.status[i] != "converged"]
+
+
+def _switches_text(traj) -> str:
+    """``switch 3 times over T (K) 67 → 77``: the range the switches span."""
+    b = traj.onset.boundaries
+    return (f"switch {len(b)} times over {traj.x_label} "
+            f"{b[0][0]:g} → {b[-1][1]:g}")
+
+
+def _stopped_text(labels: list[str]) -> str:
+    return (f"{len(labels)} supported pattern(s) there "
+            f"({_some_labels(labels, _STATUS_MARKS_EACH)}) came from a fit "
+            f"that stopped early")
+
+
+def _strongest_beyond(series: SeriesResult, traj) -> str:
+    """How strong a moment one onset would have to explain away.
+
+    One onset leaves every supported pattern on one side of every unsupported
+    one, so of the strongest supported pattern past the first unsupported one
+    and the strongest before the last, the weaker is what stands against it.
+    The number is the one the verdict rests on: |m| over its esd, or on a
+    shared position the rise of χ² (issue #1692).  ``""`` where a pattern does
+    not carry that number.
+    """
+    from .report.schemas import COSITED_SUPPORT_DELTA_CHI2, MOMENT_SUPPORT_SIGMA
+
+    order = _judged(traj)
+    rows = {i: series.entries[traj.positions[i]].moment(traj.path)
+            for i in order if traj.supported[i]}
+    cosited = any(row.cosited_with for row in rows.values())
+    strength = {i: (row.cosited_delta_chi2_zero if cosited else
+                    row.magnitude / row.magnitude_esd if row.magnitude_esd
+                    else None)
+                for i, row in rows.items()}
+    if any(v is None for v in strength.values()):
+        return ""
+    held = [k for k, i in enumerate(order) if not traj.supported[i]]
+    past = max((i for i in order[held[0]:] if i in rows), key=strength.get)
+    before = max((i for i in order[:held[-1]] if i in rows), key=strength.get)
+    i = min(past, before, key=strength.get)
+    lead = (f" The strongest supported pattern beyond an unsupported one is "
+            f"{traj.labels[i]}, ")
+    if cosited:
+        return lead + (
+            f"where holding the position's moment at zero raises chi2 by "
+            f"{strength[i]:.3g} × chi2_red × f^2, against a cut of "
+            f"{COSITED_SUPPORT_DELTA_CHI2:g}.")
+    # The intensity goes as m², so |m| over its esd is twice the intensity
+    # over its own: at the cut, half the cut on a one-sided normal tail.
+    rate = 0.5 * math.erfc(0.5 * MOMENT_SUPPORT_SIGMA / math.sqrt(2.0))
+    return lead + (
+        f"at {strength[i]:.3g} esd. Noise alone passes "
+        f"{MOMENT_SUPPORT_SIGMA:g} esd in about 1 pattern in {1.0 / rate:.0f}.")
+
+
+def _switching_row(series: SeriesResult, traj, subject: str) -> Diagnostic:
+    """The one row for verdicts that switch more than once (#1411 item 9).
+
+    A supported verdict among them that a fit owes to stopping early is a
+    reason of its own, so it warns.  Otherwise noise is enough to explain the
+    switches, since it passes the support cut on some patterns of any long
+    ramp, and the row is a note that gives the numbers a reader judges by.
+    No onset is quoted either way.
+    """
+    stopped = _stopped_among_switches(traj)
+    if stopped:
+        return Diagnostic(
+            level="warning", code="SEQUENTIAL_MOMENT_ONSET_UNRESOLVED",
+            where=[traj.path],
+            message=(f"{subject} {_switches_text(traj)}, and "
+                     f"{_stopped_text(stopped)}, so no onset is quoted. A "
+                     f"modulus that has not finished falling reads as a small "
+                     f"supported moment."),
+            suggestion=_RAISE_MAX_ITER)
+    return Diagnostic(
+        level="info", code="SEQUENTIAL_MOMENT_ONSET", where=[traj.path],
+        message=(f"{subject} {_switches_text(traj)}, and every supported fit "
+                 f"there converged, so no single onset is quoted."
+                 f"{_strongest_beyond(series, traj)}"),
+        suggestion=_READ_THE_SWITCHES)
 
 
 def _some_labels(labels: list[str], record: str) -> str:
@@ -4453,18 +4554,29 @@ _FLOORED_NAMES_EACH = "SeriesEntry.floored names each"
 
 _MEASURED_MARKS_EACH = "series.magnetic_trajectory().measured marks each"
 
+_SUPPORTED_MARKS_EACH = ("each chain's magnetic_trajectory().supported marks "
+                         "each")
+
+_STATUS_MARKS_EACH = "series.magnetic_trajectory().status marks each"
+
 _ONSET_FAMILY = ("SEQUENTIAL_MOMENT_ONSET", "SEQUENTIAL_MOMENT_ONSET_UNRESOLVED")
 
-_OPEN_THE_SWITCHES = ("Open the patterns either side of each switch, and check "
-                      "each entry's rung and magnetic row.")
+_READ_THE_SWITCHES = (
+    "Where the strongest one is far above the cut, open the patterns either "
+    "side of each switch: a fit may have stopped at zero moment, or the order "
+    "may be absent there. Near the cut, quote the range the switches span as "
+    "where the moment loses support, not as the ordering temperature.")
 
 _SEE_UNRESOLVED = ("Read the SEQUENTIAL_MOMENT_ONSET_UNRESOLVED row on this "
                    "site before quoting the bracket.")
 
+_SEE_UNRESOLVED_RANGE = ("Read the SEQUENTIAL_MOMENT_ONSET_UNRESOLVED row on "
+                         "this site before quoting the range.")
+
 _QUOTE_THE_BRACKET = ("Quote the bracket as where the moment loses support, "
                       "with half the pattern spacing as its uncertainty, not "
-                      "as the ordering temperature: its supported end bounds "
-                      "the transition.")
+                      "as the ordering temperature, which can lie outside "
+                      "it.")
 
 
 _RAISE_MAX_ITER = "Raise the moment stage's max_iter and re-run."
@@ -4511,6 +4623,22 @@ def _supported_kind(onset) -> tuple[bool, bool]:
     return (onset.n_supported > 0, onset.n_held > 0)
 
 
+def _alike_text(onset) -> str:
+    """A chain that reads every pattern it judged the same way, in words."""
+    n = onset.n_supported + onset.n_held
+    if onset.n_supported:
+        return f"supports all {n} pattern(s) it gave a verdict on"
+    return f"supports none of the {n} pattern(s)"
+
+
+def _judged_differently(mine, other) -> list[str]:
+    """The patterns both chains gave a verdict on, and not the same one."""
+    theirs = {other.labels[i]: other.supported[i] for i in _judged(other)}
+    return [mine.labels[i] for i in _judged(mine)
+            if theirs.get(mine.labels[i], mine.supported[i])
+            != mine.supported[i]]
+
+
 def _no_verdict(onset) -> bool:
     """Not one pattern of the chain gave a verdict: nothing to compare."""
     return onset.n_supported + onset.n_held == 0
@@ -4532,14 +4660,19 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
     here when the forward pass gave none: a moment carried across the
     transition by one chain's warm start and not the other's is exactly what a
     single pass cannot see, and it is the failure this whole comparison is
-    for.  No row changes its level here (WP-2003 C8): each code raises at one.
+    for.  Verdicts that switch more than once are compared as what they are
+    (#1411 item 9): against one bracket they disagree; two chains that both
+    switch have no onset to disagree about; and against a chain that reads
+    every pattern alike they disagree only where a pattern both judged got
+    different verdicts.  A stopped fit among either chain's switches warns
+    whatever the other found.  No row changes its level here (WP-2003 C8): each code raises at one.
 
     A folded row is the *answer* to ``direction="both"``, so it never keeps the
     forward row's advice to run it — and replaces only that advice: an
     unquotable forward bracket keeps its own ("raise the moment stage's
-    max_iter"), which the comparison does not address, and so does an
-    interleaved forward verdict ("open the patterns either side of each
-    switch"), which never asked for the comparison.  A chain that gave no
+    max_iter"), which the comparison does not address, and so does a note on
+    switching verdicts the backward chain does not contradict, which never
+    asked for the comparison.  A chain that gave no
     verdict on any pattern is ``SEQUENTIAL_MOMENT_ONSET_UNCHECKED`` at
     ``info``, with no cause attached: nothing was compared, so nothing was
     found carried or floored, and the forward rows keep their own level
@@ -4560,7 +4693,8 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
     folded: dict[str, list[Diagnostic]] = {}
     for site, found in rows.items():
         other = by_site[site].onset
-        mine = forward.magnetic_trajectory(site).onset
+        mine_traj = forward.magnetic_trajectory(site)
+        mine = mine_traj.onset
         bracket = found.get("SEQUENTIAL_MOMENT_ONSET")
         unresolved = found.get("SEQUENTIAL_MOMENT_ONSET_UNRESOLVED")
         out_site: list[Diagnostic] = []
@@ -4588,24 +4722,32 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
                 suggestion=_NO_VERDICT))
             folded[site] = out_site
             continue
-        agrees, sentence, advice = _fold_onset(mine, other)
+        agrees, sentence, advice = _fold_onset(mine_traj, by_site[site])
         if bracket is not None:
-            out_site.append(bracket.model_copy(update=(
-                {"message": f"{bracket.message} {sentence}",
-                 "suggestion": _QUOTE_THE_BRACKET} if agrees else
-                {"suggestion": _SEE_UNRESOLVED})))
+            # a note on switching verdicts has no bracket to quote, so its own
+            # advice stands where nothing disagrees
+            if agrees:
+                update = {"message": f"{bracket.message} {sentence}"}
+                if mine.x is not None:
+                    update["suggestion"] = _QUOTE_THE_BRACKET
+            else:
+                update = {"suggestion": _SEE_UNRESOLVED if mine.x is not None
+                          else _SEE_UNRESOLVED_RANGE}
+            out_site.append(bracket.model_copy(update=update))
         # agreement: the bracket row says it all
-        if not agrees and unresolved is not None:
+        if unresolved is not None:
             # its own advice stands: it never asked for the comparison
             out_site.append(unresolved.model_copy(update={
                 "message": f"{unresolved.message} {sentence}"}))
         elif not agrees:
             name = by_site[site].atom or site
+            read = (f"chain brackets the onset {_bracket_text(mine)}"
+                    if mine.x is not None else
+                    f"chain's verdicts {_switches_text(mine_traj)}")
             out_site.append(Diagnostic(
                 level="warning", code="SEQUENTIAL_MOMENT_ONSET_UNRESOLVED",
                 where=[site],
-                message=(f"{name}: the forward chain brackets the onset "
-                         f"{_bracket_text(mine)}. {sentence}"),
+                message=f"{name}: the forward {read}. {sentence}",
                 suggestion=advice))
         folded[site] = out_site
     out: list[Diagnostic] = []
@@ -4615,8 +4757,8 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
             out.extend(folded.pop(site))     # the site's rows, once, in place
         elif not (d.code in _ONSET_FAMILY and site in rows):
             out.append(d)
-    # The forward pass writes an onset row only for a bracket or an interleaved
-    # verdict, so a forward chain that reads "supported everywhere" (a warm
+    # The forward pass writes an onset row only for a bracket or for switching
+    # verdicts, so a forward chain that reads "supported everywhere" (a warm
     # start carrying the moment past the transition) wrote nothing to fold the
     # backward bracket into — and that disagreement is the one this comparison
     # exists to catch.  The backward chain's reading gets a row of its own —
@@ -4629,17 +4771,12 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
         other = back_traj.onset
         if site in rows or other is None:
             continue
-        mine = forward.magnetic_trajectory(site).onset
+        mine_traj = forward.magnetic_trajectory(site)
+        mine = mine_traj.onset
         name = back_traj.atom or site
         if other.x is None and other.monotone:
             if _supported_kind(other) == _supported_kind(mine):
                 continue
-
-            def reading(o) -> str:
-                n = o.n_supported + o.n_held
-                if o.n_supported:
-                    return f"supports all {n} pattern(s) it gave a verdict on"
-                return f"supports none of the {n} pattern(s)"
 
             if _no_verdict(other) or _no_verdict(mine):
                 silent, spoke = ((("backward", other), ("forward", mine))
@@ -4651,7 +4788,7 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
                     message=(
                         f"{name}: the {silent[0]} chain gave no verdict on any "
                         f"pattern ({silent[1].note}), while the {spoke[0]} "
-                        f"chain {reading(spoke[1])}. The two passes share "
+                        f"chain {_alike_text(spoke[1])}. The two passes share "
                         f"no pattern to compare, so neither has a bracket to "
                         f"quote."),
                     suggestion=_NO_VERDICT))
@@ -4661,8 +4798,8 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
                 level="warning", code="SEQUENTIAL_MOMENT_ONSET_UNRESOLVED",
                 where=[site],
                 message=(
-                    f"{name}: the backward chain {reading(other)}, while the "
-                    f"forward chain {reading(mine)}. The two passes "
+                    f"{name}: the backward chain {_alike_text(other)}, while the "
+                    f"forward chain {_alike_text(mine)}. The two passes "
                     f"disagree on every pattern they both judged, so neither "
                     f"has a bracket to quote. Each chain's verdict followed "
                     f"its own starting value. Either one warm start carried "
@@ -4683,6 +4820,16 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
                     f"This reading has not been checked against it."),
                 suggestion=_NO_VERDICT))
             continue
+        if other.x is None and (_stopped_among_switches(back_traj)
+                                or not _judged_differently(mine_traj, back_traj)):
+            # the backward chain's own row, which warns only on a stopped fit:
+            # no pattern both chains judged got two verdicts
+            row = _switching_row(back, back_traj,
+                                 f"{name}: the backward chain's verdicts")
+            out.append(row.model_copy(update={
+                "message": f"{row.message} The forward chain "
+                           f"{_alike_text(mine)}."}))
+            continue
         out.append(Diagnostic(
             level="warning", code="SEQUENTIAL_MOMENT_ONSET_UNRESOLVED",
             where=[site],
@@ -4700,20 +4847,36 @@ def _bracket_text(onset) -> str:
             f"({onset.x:g} ± {onset.x_esd:g})")
 
 
-def _fold_onset(mine, other) -> tuple[bool, str, str]:
+def _fold_onset(mine_traj, other_traj) -> tuple[bool, str, str]:
     """The backward chain's reading of one forward onset row's site.
 
     ``(agrees, the sentence the forward row gains, the advice a new
     unresolved row takes)``.  The forward chain has a row, so it located a
-    bracket or an interleaved verdict.
+    bracket or its verdicts switch more than once.  ``agrees`` is that the
+    backward chain gives no reason of its own to warn: two chains that both
+    switch have no onset to disagree about (#1411 item 9).
     """
+    mine, other = mine_traj.onset, other_traj.onset
     # (a backward chain that gave no verdict never reaches here: the fold
     # writes it as SEQUENTIAL_MOMENT_ONSET_UNCHECKED, #1411 item 8)
-    # three ways of lacking an onset, each blaming the chain that lacks it
+    # each way of lacking an onset blames the chain that lacks it
+    stopped = _stopped_among_switches(other_traj)
+    if mine.x is None and not other.monotone:
+        text = f"The backward chain's verdicts {_switches_text(other_traj)}"
+        if stopped:
+            return (False, f"{text}, and {_stopped_text(stopped)}.",
+                    _RAISE_MAX_ITER)
+        return (True, f"{text}, and every supported fit there converged.",
+                _READ_THE_SWITCHES)
     if mine.x is None and other.x is None:
-        return (False, f"The backward chain located no single onset either "
-                       f"({other.note}), so neither pass has a bracket to "
-                       f"quote.", _COMPARE_CHAINS)
+        text = f"The backward chain {_alike_text(other)}"
+        differ = _judged_differently(mine_traj, other_traj)
+        if differ:
+            return (False, f"{text}, so the two passes disagree on "
+                           f"{_some_labels(differ, _SUPPORTED_MARKS_EACH)}.",
+                    _COMPARE_CHAINS)
+        return (True, f"{text}, and no pattern both chains judged got two "
+                      f"verdicts.", _READ_THE_SWITCHES)
     if mine.x is None:
         return (False, f"The backward chain brackets it {_bracket_text(other)}, "
                        f"so the two passes do not agree on whether there is "
@@ -4722,7 +4885,10 @@ def _fold_onset(mine, other) -> tuple[bool, str, str]:
         return (False, f"The backward chain located no "
                        f"{'onset at all' if other.monotone else 'single onset'}"
                        f" ({other.note}), so the two passes do not agree on "
-                       f"whether there is one.", _COMPARE_CHAINS)
+                       f"whether there is one."
+                + (f" In the backward chain {_stopped_text(stopped)}."
+                   if stopped else ""),
+                _RAISE_MAX_ITER if stopped else _COMPARE_CHAINS)
     overlap = (max(mine.bracket[0], other.bracket[0])
                <= min(mine.bracket[1], other.bracket[1]))
     text = f"The backward chain brackets it {_bracket_text(other)}"

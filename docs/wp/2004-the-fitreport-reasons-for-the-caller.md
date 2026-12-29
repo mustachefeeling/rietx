@@ -216,6 +216,9 @@ open under the same track; neither tiers a gate.
   settles their tiers is his to say. It is the last item open on issue #1411. WP-2003 also expected the bracket row,
   `SEQUENTIAL_MOMENT_ONSET`, to become a field and one summary line once the cut was ruled (its 2026-12-14 entry). That is not
   built, and the stored format is Yue's.
+  *Answered 2026-12-29 on #1411, built for the next free slot (the entry of that day):* every code stands except one reason of
+  `SEQUENTIAL_MOMENT_ONSET_UNRESOLVED`. The bracket as a field waits, since the agreement of two chains needs a place in the
+  stored format.
 - **From WP-2054 (2026-11-05, PR #1430, issue #1106): a noise-only t on `BasisCoefficient`, an ask that is yours to answer.** Issue #1106 stays open for it, and it is a public report field, so what a reader gets goes to the maintainer. The reporter's comment of 2026-10-29 (no code, no threshold) fits the residual per peak region on the model's own net line P and its derivatives P′, P″, P‴, each with a counting-noise t not divided by the serial-correlation factor f. The terms roll up as a coherent z, an incoherent χ² and an rms t. Synthetic, from rietx's own forward model: axial asymmetry 0.02 with FCJ off, which Layer 1 read as position (rms t 4.6-5.0), shows shift rms 5.9-6.6 and odd rms 3.4-3.8 in 3 of 3. A 5 % high-angle second line, silent in Layer 1, shows odd rms 2.83-3.51. The null over 20 clean fits has the largest per-term rms at 1.32. Dividing by f biases the null low and eats the signal: the second line falls to 1.99-2.17 against 1.18. On four public patterns with FCJ refined every term reads far above N(0,1), and the odd term is one-signed on SRM 1976a (coherent z +31.5) and FAP (+16.3) with no net sign on SRM 660c (+0.5). So an always-present odd column would report something on most lab fits. The ask: a `t_noise` field beside `stderr` and `significant`, the per-term roll-ups printed ungated on both maturity branches, and `significant` untouched until this WP rules on the gates. It costs about 1.6 ms in `report()`, plus one extra run per additive fixed component, which reads a blank mismatch (2e-4 in d gives 3/3, its control 0/3). The reporter recommends the Layer 1 seat over a Layer 0 field, and states the tiers: the statistic tier 2 (Rao 1948 score test, Ramsey 1969, Turin 1960), the null tier 1, the region rule (4 % of peak height, at least 6 points) tier 3, and a BH q per region that never gates. Checked at d87c8cc91: `BasisCoefficient` carries `kind`, `value`, `stderr`, `significant`, `share`, and no noise-only t. WP-2054 took direction (b), which needed none of this.
 
 - **From WP-1977 (2026-11-02, PR #1295, reworked to Yue's ruling of 2026-11-01): `build_report`'s `min_peak_sigma` (5.0) now sets two more levels, and Layer 2 reads them.** Layer 0 records on every `unmatched_obs` row whether the observed curve rises from it into a drawn peak (`UnmatchedPeak.flank`, measured by `report/layer0.on_drawn_flank`), using that same 5σ twice: the drawn apex's prominence and the deepest observed dip that still counts as unresolved. No row leaves the list. `layer2.layer0_actions` no longer counts a row with `flank.on_flank` toward `add_impurity_phase`, so the dip level decides which rows can buy that call. The default is at no declared seat, so the audit table cannot see it; tier it with the detection level when this WP seats `build_report`. On the twelve QPA round-robin fits and SRM 660c, 66 of 116 rows are on a flank, and the call left cpd-1b and SRM 660c with the apertures at 0. `THRESHOLDS_VERSION` went 1.13 → 1.14 for the new field and the withheld call. A bump this WP owes starts from 1.14.
@@ -394,6 +397,28 @@ split) and the version bump's diff.
   J. Appl. Cryst. 32, 36–50; Kass & Raftery (1995); Schwarz (1978).
 
 ## Handover log
+
+### 2026-12-29 — switching moment verdicts are a note, not a warning (issue #1411, item 9)
+
+A temperature series no longer warns that its onset is unresolved because the moment's verdicts switch back and forth. Above the
+ordering temperature noise alone passes the 3σ support cut in about 1 pattern in 15, so an ordinary ramp does this. The row is now
+an `info` note on `SEQUENTIAL_MOMENT_ONSET` with no value. It says how often the verdicts switch, over what range, and how strong
+the strongest supported pattern beyond an unsupported one is, so a reader can tell noise from a real gap in the order.
+
+- **What still warns.** A supported fit among the switches that stopped early, a stopped fit at the bracket, and two chains that
+  disagree. Two switching chains have no onset to disagree about. A switching chain and a uniform one disagree only where a
+  pattern both judged got two verdicts.
+- **Measured** on simulated MnF₂ ramps (47 to 87 K in 2 K steps, T_N 67 K, `direction="both"`), warned before and after: clean
+  88 and 1 of 180, every fit cut to one iteration 80 and 79 of 80, no moment at 55 to 59 K 60 and 0 of 60.
+  `SEQUENTIAL_MOMENT_HOLD` warns on all 60 of the last. The number the note prints was 3.0 to 5.6 esd on the clean ramps and 9 esd
+  or more on the ramps with a gap.
+- **Decided** by an independent review that Mike asked for (two reviewers and a third to settle them, on #1411). Mike has not
+  ruled on it himself. The 3σ cut does not move, and no constant is added: a level split at 6σ was considered and left out, since
+  the milestone keeps a threshold from choosing between two levels.
+- **Two texts corrected.** Switching verdicts were called a statement about the fits, and the last supported pattern was said to
+  bound the transition. Noise breaks both.
+
+*Next.* The bracket as a result field, together with the place it needs in the stored format.
 
 ### 2026-12-27 (last of the day) — the preferred-orientation suggestion is taken out (ghostshift runner)
 

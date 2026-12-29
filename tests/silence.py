@@ -1088,22 +1088,32 @@ def _unrecovered_silent() -> list:
 
 
 def _onset_fires() -> list:
-    """Verdicts that switch more than once: no single onset to quote."""
+    """Verdicts that switch more than once, one of them from a fit that
+    stopped early: no single onset to quote."""
     from rietx.sequential import _moment_diagnostics
-    from tests.test_magnetic_series import _INTERLEAVED, _verdicts
+    from tests.test_magnetic_series import _switching
 
-    return _moment_diagnostics(_verdicts(_INTERLEAVED))
+    return _moment_diagnostics(_switching(2))
 
 
 def _onset_silent() -> list:
-    """One clean 60 → 75 bracket, a moment supported everywhere, and that
-    bracket beside a backward chain that gave no verdict: the bracket is
-    ``info``, never the warning, and a check that could not run is not a
-    reason to withhold it (#1411 item 8)."""
+    """One clean 60 → 75 bracket, a moment supported everywhere, that
+    bracket beside a backward chain that gave no verdict, and verdicts that
+    switch with every fit converged: the bracket and the note are ``info``,
+    never the warning, and a check that could not run is not a reason to
+    withhold it (#1411 items 8 and 9)."""
     from rietx.sequential import _moment_diagnostics
-    from tests.test_magnetic_series import _BRACKETED, _EVERYWHERE, _fold_rows, _quiet, _verdicts
+    from tests.test_magnetic_series import (
+        _BRACKETED,
+        _EVERYWHERE,
+        _fold_rows,
+        _quiet,
+        _switching,
+        _verdicts,
+    )
 
     return (_moment_diagnostics(_verdicts(_BRACKETED))
+            + _moment_diagnostics(_switching())
             + _moment_diagnostics(_verdicts(_EVERYWHERE))
             + _fold_rows(_verdicts(_BRACKETED), _quiet(None)))
 

@@ -435,7 +435,6 @@ The esd is withheld because an error bar on an unsupported number reads as a sma
 
 The onset is read off the verdicts, and never off the values.
 A warm-started chain carries a smooth |m| column straight through the transition, so a threshold on the numbers finds wherever the chain relaxed.
-The first pattern whose moment is held finds where the data stops carrying one.
 
 | Member | Holds |
 |---|---|
@@ -451,14 +450,15 @@ The first pattern whose moment is held finds where the data stops carrying one.
 
 A pattern that gives no verdict is left out of the bracket rather than read as held.
 A closed-shutter frame is the plain case: the phase is invisible, its structural paths are held for the stage, and the modulus comes back with no esd.
-Counted as held, such a frame one step below T<sub>N</sub> would end the bracket at itself, a confident onset one pattern early.
+Counted as held, such a frame just below T<sub>N</sub> would end the bracket one pattern early.
 Left out, the bracket spans it and is wider, and `MagneticOnset.note` names it.
 
 `MagneticOnset.x_esd` is the spacing of the measurements, not a fitted uncertainty.
-A 50 K ramp places the loss of support to ±25 K at best, and T<sub>N</sub> only from below.
-Nothing here fits m ∝ (1 − T/T<sub>N</sub>)<sup>β</sup>.
-That form is nonlinear in its coefficients, and the exponent is yours to fit to the trajectory.
+A 50 K ramp places the loss of support to ±25 K at best.
+A continuous T<sub>N</sub> lies beyond the last supported pattern, noise aside.
+Nothing here fits m ∝ (1 − T/T<sub>N</sub>)<sup>β</sup>, and the exponent is yours to fit to the trajectory.
 [`SEQUENTIAL_MOMENT_HOLD`](diagnostics-series.md#sequential_moment_hold) counts the patterns whose moment came back unsupported, and [`SEQUENTIAL_MOMENT_ONSET`](diagnostics-series.md#sequential_moment_onset) gives the bracket.
+If the verdicts switch more than once, the row is a note with the number to judge them by.
 
 <!-- api-doc: no-exec — it needs a magnetic model and a ramp through an ordering transition -->
 ```python
@@ -480,13 +480,14 @@ A modulus with no verdict is not reseeded, so the next pattern starts from the l
 ```{warning}
 The reseed cannot protect the first pattern above the transition, which is warm-started from a supported neighbour.
 Whether that pattern comes back unsupported is a measurement.
-Two checks cover it, and you have to ask for both.
-`direction="both"` compares the chains' brackets.
+Two checks cover it.
+`direction="both"` compares the brackets.
 They agree when the brackets overlap, both chains read the same `sense`, and neither bracket owes a verdict to a fit that stopped early.
 `SEQUENTIAL_MOMENT_ONSET` then carries the other's bracket.
 Otherwise `SEQUENTIAL_MOMENT_ONSET_UNRESOLVED` says why.
+Two switching chains do not disagree.
 `MagneticOnset.bracket_verdicts_final` catches a supported verdict from a fit that stopped at its iteration cap.
-On a synthetic ramp starved to `max_iter=1`, the moment above the transition came back supported and the onset moved to a confident, wrong bracket, with Rwp fine and no other fence firing.
+On a synthetic ramp starved to `max_iter=1`, the moment above the transition came back supported and the onset moved to a wrong bracket, with Rwp fine and no other fence firing.
 ```
 
 ## Series diagnostics
@@ -502,7 +503,7 @@ These diagnostics fence that, and none of them alters a fitted value.
 | `SEQUENTIAL_PATH_CHECK_NOT_RUN` | under `direction="both"`, the comparison did not run |
 | `SEQUENTIAL_PATH_CHECK_INCOMPLETE` | under `direction="both"`, the comparison ran on fewer patterns or paths than the series has |
 | `SEQUENTIAL_MOMENT_HOLD` | how many patterns' moment came back unsupported, and which successors' modulus was reseeded to its floor |
-| `SEQUENTIAL_MOMENT_ONSET` | where along the axis the moment stops being supported, as a bracket |
+| `SEQUENTIAL_MOMENT_ONSET` | where along the axis the moment stops being supported, as a bracket, or a note that the verdicts switch |
 | `SEQUENTIAL_MOMENT_ONSET_UNCHECKED` | a chain gave no verdict, so no cross-check |
 | `SEQUENTIAL_MOMENT_ONSET_UNRESOLVED` | why the onset is not quotable |
 | `SEQUENTIAL_CANCELLED` | the series stopped before its last pattern ([Events, history and cancellation](#events-history-and-cancellation)) |

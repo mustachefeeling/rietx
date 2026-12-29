@@ -1060,17 +1060,18 @@ class MagneticOnset(Base):
     to better than ±25 K however good each fit is.  It brackets where the moment
     drops below detection, not where it vanishes: for a continuous transition
     the moment shrinks below the support cut before it reaches zero at T_N, so
-    the last supported pattern is a lower bound on the ordering temperature,
-    not a located T_N.  Quoting it as a critical temperature with a fitted esd would
+    T_N lies beyond the last supported pattern, unless noise alone passed the
+    cut there.  Quoting it as a critical temperature with a fitted esd would
     be a claim about a curve nothing here fits — the parametric form of m(T) is
     WP-1325's question and this WP's explicit non-goal.
 
     :attr:`monotone` is the check that makes the bracket meaningful.  A series
     whose ``supported`` flags switch more than once along the axis has no single
     boundary, and then :attr:`x` is ``None`` and :attr:`boundaries` lists every
-    switch: an interleaved verdict is a result about the fits (a warm start
-    carrying a stale moment, a pattern the ladder rescued) and averaging it into
-    one temperature would hide exactly that.
+    switch.  Noise alone does this on an ordinary ramp, since it passes the cut
+    on some patterns with no moment; so do a fit that stopped early, a warm
+    start carrying a stale moment, and an order that is absent part-way.  One
+    averaged temperature would hide which.
     """
 
     #: the modulus DOF the onset is about
@@ -1299,10 +1300,10 @@ def locate_onset(traj: MagneticTrajectory) -> MagneticOnset:
         onset.note = (
             f"the supported/held verdict switches {len(switches)} times along "
             f"the axis ({', '.join(f'{a:g}–{b:g}' for a, b in onset.boundaries)}"
-            f"), so the series has no single onset. An interleaved verdict is a "
-            f"statement about the fits — a warm start carrying a stale moment, "
-            f"a pattern the ladder rescued cold, a specimen that changed — and "
-            f"the bracket a monotone series would give is withheld rather than "
+            f"), so the series has no single onset. Noise alone can switch it "
+            f"near the transition; so can a fit that stopped early, a warm "
+            f"start carrying a stale moment, or a specimen that changed. The "
+            f"bracket a monotone series would give is withheld rather than "
             f"averaged over them")
         return onset
     i = switches[0]

@@ -45,7 +45,11 @@ import numpy as np
 import pytest
 
 import rietx as rx
-from rietx.report.schemas import MOMENT_SUPPORT_SIGMA, MomentEvidence
+from rietx.report.schemas import (
+    COSITED_SUPPORT_DELTA_CHI2,
+    MOMENT_SUPPORT_SIGMA,
+    MomentEvidence,
+)
 from rietx.schemas.common import Diagnostic, Parameter
 from rietx.schemas.results import Statistics
 from rietx.schemas.sequential import (
@@ -289,10 +293,11 @@ def test_a_moment_supported_nowhere_locates_no_onset():
 def test_an_interleaved_verdict_withholds_the_bracket_and_lists_the_switches():
     """Two boundaries are not one onset, and are not averaged into one.
 
-    A verdict that switches more than once along the axis is a statement about
-    the *fits* — a pattern the ladder rescued cold, a moment a warm start
-    carried across — and the honest answer is the list of switches with no
-    single number, not the mean of them.
+    A verdict that switches more than once along the axis has no single
+    boundary, and the honest answer is the list of switches with no single
+    number, not the mean of them.  The note names noise first: it called the
+    switches "a statement about the fits", which was false on every clean
+    simulated ramp that switched (#1411 item 9).
     """
     series = _hand_built([(10.0, 4.0, 0.05, True), (30.0, 0.02, 0.4, False),
                           (50.0, 3.0, 0.05, True), (70.0, 0.01, 0.4, False)])
@@ -301,6 +306,8 @@ def test_an_interleaved_verdict_withholds_the_bracket_and_lists_the_switches():
     assert onset.x is None and not onset.monotone
     assert onset.boundaries == [[10.0, 30.0], [30.0, 50.0], [50.0, 70.0]]
     assert "switches 3 times" in onset.note
+    assert "statement about the fits" not in onset.note
+    assert "Noise alone can switch it" in onset.note
 
 
 def test_no_bracket_means_no_claim_about_the_bracket_verdicts():
@@ -367,25 +374,32 @@ def test_a_rising_sense_is_recorded_as_rising():
 @pytest.mark.parametrize("flags, supported", [
     ((True, True, False, False), "p1 (35)"),
     ((False, False, True, True), "p2 (60)")], ids=["falls", "rises"])
-def test_the_bracket_row_bounds_the_transition_and_never_locates_it(
+def test_the_bracket_row_never_locates_the_transition(
         flags, supported):
     """The bracket is where the moment loses support, never a located T_N
     (#1075 question 3, ruled 2026-11-25).  For a continuous transition the
-    moment drops below the support cut before it vanishes, so the supported
-    end is a bound and the midpoint is no onset: the row used to say "so the
-    onset is x ± x_esd", and its advice "Quote the bracket"."""
+    moment drops below the support cut before it vanishes, so the transition
+    lies past the supported end and the midpoint is no onset: the row used to
+    say "so the onset is x ± x_esd", and its advice "Quote the bracket".
+    Nor is that end a bound without a condition: noise alone supports some
+    patterns above T_N, and the row said it bounds the transition there too
+    (#1411 item 9)."""
     axis = (15.0, 35.0, 60.0, 75.0)
     series = _hand_built([(x, 4.0 if ok else 0.01, 0.05 if ok else 0.4, ok)
                           for x, ok in zip(axis, flags, strict=True)])
     row = _onset_rows(_moment_diagnostics(series))[_BRACKET]
     assert "so the onset is" not in row.message
     assert "a support bracket at 47.5 ± 12.5" in row.message
-    assert f"the last supported pattern, {supported}, bounds it" in row.message
+    assert (f"a continuous transition lies beyond the last supported pattern, "
+            f"{supported}, unless noise alone passed the support cut there"
+            in row.message)
+    assert "bounds" not in row.message
     assert "not a located transition" in row.message
     # the agreeing fold's advice says the same
     rows = _onset_rows(_with_onset_agreement(_moment_diagnostics(series),
                                              series, series))
-    assert "not as the ordering temperature" in rows[_BRACKET].suggestion
+    assert ("not as the ordering temperature, which can lie outside it"
+            in rows[_BRACKET].suggestion)
 
 
 # ================================== the bracket, and a fit that stopped early
@@ -885,11 +899,12 @@ def test_the_mixed_onset_row_blames_the_chain_that_located_none():
     successful-bracket sentence as the reason.
     """
     rows = _agreement(_INTERLEAVED, _BRACKETED)
-    assert set(rows) == {_UNRESOLVED}       # no forward bracket to state
+    assert set(rows) == {_BRACKET, _UNRESOLVED}
+    assert rows[_BRACKET].value is None     # a note: no forward bracket
     row = rows[_UNRESOLVED]
     assert "located no onset" not in row.message
     assert "backward chain brackets it 60 → 75 (67.5 ± 7.5)" in row.message
-    assert "switches 3 times" in row.message
+    assert "the forward chain's verdicts switch 3 times" in row.message
 
     rows = _agreement(_BRACKETED, _EVERYWHERE)
     assert set(rows) == {_BRACKET, _UNRESOLVED}
@@ -903,8 +918,8 @@ def test_the_mixed_onset_row_blames_the_chain_that_located_none():
     assert "located no onset at all" not in row.message
     assert "backward chain located no single onset" in row.message
 
-    row = _agreement(_INTERLEAVED, _INTERLEAVED)[_UNRESOLVED]
-    assert "backward chain located no single onset either" in row.message
+    # and two interleaved chains have no onset to disagree about (#1411 item 9)
+    assert set(_agreement(_INTERLEAVED, _INTERLEAVED)) == {_BRACKET}
 
     rows = _agreement(_BRACKETED, _BRACKETED)
     assert set(rows) == {_BRACKET}
@@ -943,16 +958,17 @@ def test_a_folded_onset_row_never_asks_for_the_run_that_just_ran(
     ``direction='both'``, and only that advice.
 
     The forward row, written before the backward chain existed, says "run the
-    series direction='both'"; folded, it is the answer to that run.  An
-    interleaved forward row's advice never asked for it and is kept.
+    series direction='both'"; folded, it is the answer to that run.  A note
+    on switching verdicts never asked for it, and keeps its advice where the
+    backward chain does not contradict it.
     """
     rows = _agreement(forward_flags, backward_flags)
     for row in rows.values():
         assert "direction='both'" not in row.suggestion, row.code
     if _UNRESOLVED not in rows:
-        assert rows[_BRACKET].suggestion.startswith("Quote the bracket")
-    elif forward_flags == _INTERLEAVED:   # its own advice, which never asked
-        assert rows[_UNRESOLVED].suggestion.startswith(_OPEN_THE_SWITCHES)
+        assert rows[_BRACKET].suggestion.startswith(
+            _READ_THE_SWITCHES if forward_flags == _INTERLEAVED
+            else "Quote the bracket")
     else:
         assert ("series.backward.magnetic_trajectory()"
                 in rows[_UNRESOLVED].suggestion)
@@ -1073,13 +1089,202 @@ def test_no_advice_under_direction_both_asks_for_direction_both(forward, back):
             d.code, d.suggestion)
 
 
-def test_verdicts_that_switch_back_and_forth_give_the_switches_envelope():
-    """#1411 item 8: flickering verdicts stay a reason not to quote, with the
-    envelope the switches span in the message, never quoted as the onset."""
-    row = _onset_rows(_moment_diagnostics(_verdicts(_INTERLEAVED)))[_UNRESOLVED]
+def _strengths(points, *, statuses=None) -> SeriesResult:
+    """Patterns at ``x`` whose |m| is ``ratio`` times its esd, supported at the
+    package's own cut: ``[(x, ratio), ...]``."""
+    return _hand_built([(x, 0.2 * r, 0.2, r > MOMENT_SUPPORT_SIGMA)
+                        for x, r in points], statuses=statuses)
+
+
+#: a clean ramp above T_N = 67 K: noise passes the cut at 75 K, at 3.4 esd
+_FLICKER = [(63.0, 20.0), (65.0, 9.0), (67.0, 2.0), (71.0, 1.0), (75.0, 3.4),
+            (77.0, 0.5), (79.0, 1.5)]
+
+
+def test_switching_verdicts_from_converged_fits_are_a_note():
+    """#1411 item 9: noise alone passes 3 esd in about 1 pattern in 15, so
+    switching verdicts warned on 88 of 180 clean simulated ramps, every fit
+    converged.  They are an ``info`` note with no value: the number of
+    switches, the range they span and the strongest supported pattern beyond
+    an unsupported one, which is the number a reader judges them by."""
+    rows = _onset_rows(_moment_diagnostics(_strengths(_FLICKER)))
+    assert set(rows) == {_BRACKET}
+    row = rows[_BRACKET]
     assert row.value is None
-    assert ("If the series has one onset, it lies inside the envelope the "
-            "switches span, T (K) 15 → 75.") in row.message
+    assert row.message == (
+        "Mn: the verdicts switch 3 times over T (K) 65 → 77, and every "
+        "supported fit there converged, so no single onset is quoted. The "
+        "strongest supported pattern beyond an unsupported one is p4, at 3.4 "
+        "esd. Noise alone passes 3 esd in about 1 pattern in 15.")
+    assert row.suggestion.startswith(_READ_THE_SWITCHES)
+    assert "not as the ordering temperature" in row.suggestion
+
+
+@pytest.mark.parametrize("stopped, warns", [
+    (0, False),    # supported, below the pattern before the first switch
+    (1, True),     # the pattern before the first switch
+    (2, False),    # unsupported: a modulus falling to nothing need not end
+    (4, True),     # supported by noise, or by the stop
+    (6, False),    # past the last switch, and unsupported
+])
+def test_switching_verdicts_warn_only_where_a_supported_fit_there_stopped(
+        stopped, warns):
+    """A supported verdict a fit owes to stopping early is the one reason to
+    doubt the switches that is a fact about a fit, so it keeps the warning,
+    names the pattern and asks for ``max_iter``."""
+    statuses = ["max_iter" if i == stopped else "converged"
+                for i in range(len(_FLICKER))]
+    rows = _onset_rows(_moment_diagnostics(
+        _strengths(_FLICKER, statuses=statuses)))
+    assert set(rows) == {_UNRESOLVED if warns else _BRACKET}
+    if warns:
+        row = rows[_UNRESOLVED]
+        assert "switch 3 times over T (K) 65 → 77" in row.message
+        assert f"1 supported pattern(s) there (p{stopped})" in row.message
+        assert "stopped early, so no onset is quoted" in row.message
+        assert "max_iter" in row.suggestion
+
+
+@pytest.mark.parametrize("points, label, number", [
+    # a real gap in the order, 55-59 K: the number is far above the cut
+    ([(51, 40), (53, 30), (55, 1), (57, 2), (59, 1), (61, 25), (63, 18),
+      (69, 1)], "p5", "25"),
+    # the weaker of the two sides, here the low one: a rising ramp's noise
+    ([(10, 3.2), (20, 1), (30, 12), (40, 30)], "p0", "3.2"),
+    # a moment in the middle of the window only: both ends are unsupported, so
+    # one onset would leave the strongest of all over
+    ([(10, 1), (20, 50), (30, 1), (40, 4), (50, 1)], "p1", "50"),
+    ([(10, 1), (20, 50), (30, 1)], "p1", "50"),
+], ids=["gap", "rising", "two-islands", "one-island"])
+def test_the_note_prints_the_strongest_moment_one_onset_leaves_over(
+        points, label, number):
+    """No threshold separates noise from a gap in the order; the number does,
+    and the reader judges it (#1411 item 9).  One onset leaves every supported
+    pattern on one side of every unsupported one, so the number is the
+    strongest supported pattern on the weaker side."""
+    row = _onset_rows(_moment_diagnostics(_strengths(points)))[_BRACKET]
+    assert (f"beyond an unsupported one is {label}, at {number} esd."
+            in row.message)
+
+
+def test_the_note_on_a_shared_position_prints_the_rise_its_verdict_rests_on():
+    """On a mixed-occupancy position the verdict is a rise of χ² and not
+    |m| over its esd (issue #1692), so neither the esd ratio nor the rate at
+    which noise passes 3 esd is quoted there."""
+    series = _strengths(_FLICKER)
+    for entry, rise in zip(series.entries, (900.0, 80.0, 2.0, 0.5, 12.4, 1.0,
+                                            3.0), strict=True):
+        (row,) = entry.magnetic
+        entry.magnetic = [row.model_copy(update={
+            "cosited_with": ["phases.0.atoms.Fe.moment.dof0"],
+            "cosited_delta_chi2_zero": rise,
+            "supported": rise > COSITED_SUPPORT_DELTA_CHI2})]
+    row = _onset_rows(_moment_diagnostics(series))[_BRACKET]
+    assert ("is p4, where holding the position's moment at zero raises chi2 "
+            "by 12.4 × chi2_red × f^2, against a cut of 9." in row.message)
+    assert "esd" not in row.message and "Noise alone" not in row.message
+
+
+def _switching(*stopped) -> SeriesResult:
+    """``_INTERLEAVED``'s verdicts, the patterns at ``stopped`` cut short."""
+    return _hand_built([(x, 4.0 if ok else 0.01, 0.05 if ok else 0.4, ok)
+                        for x, ok in zip(_AXIS, _INTERLEAVED, strict=True)],
+                       statuses=["max_iter" if i in stopped else "converged"
+                                 for i in range(len(_AXIS))])
+
+
+def test_two_chains_that_both_switch_have_no_onset_to_disagree_about():
+    """#1411 item 9: the note gains the backward range and nothing warns,
+    unless a supported fit among either chain's switches stopped early."""
+    alone = _onset_rows(_moment_diagnostics(_switching()))[_BRACKET]
+    wider = _verdicts((True, False, True, False, True))
+    rows = _fold(_switching(), wider)
+    assert set(rows) == {_BRACKET}
+    assert rows[_BRACKET].message == alone.message + (
+        " The backward chain's verdicts switch 4 times over T (K) 15 → 90, "
+        "and every supported fit there converged.")
+    assert rows[_BRACKET].suggestion == alone.suggestion
+
+    # the backward chain's stop: it is named, and the note points at the row
+    rows = _fold(_switching(), _switching(2))
+    assert set(rows) == {_BRACKET, _UNRESOLVED}
+    assert _UNRESOLVED in rows[_BRACKET].suggestion
+    row = rows[_UNRESOLVED]
+    assert "the forward chain's verdicts switch 3 times" in row.message
+    assert ("The backward chain's verdicts switch 3 times over T (K) 15 → 75, "
+            "and 1 supported pattern(s) there (p2) came from a fit that "
+            "stopped early." in row.message)
+    assert "max_iter" in row.suggestion
+
+    # the forward chain's stop survives a backward chain with none
+    rows = _fold(_switching(0), _switching())
+    assert set(rows) == {_UNRESOLVED}
+    assert "1 supported pattern(s) there (p0)" in rows[_UNRESOLVED].message
+    assert ("The backward chain's verdicts switch 3 times"
+            in rows[_UNRESOLVED].message)
+    assert "max_iter" in rows[_UNRESOLVED].suggestion
+
+
+def test_a_bracket_against_switching_verdicts_stays_a_disagreement():
+    """Either way round, and a stop among the backward chain's switches is
+    named with the advice that answers it (#1411 item 9)."""
+    for forward, back in ((_switching(), _verdicts(_BRACKETED)),
+                          (_verdicts(_BRACKETED), _switching())):
+        rows = _fold(forward, back)
+        assert set(rows) == {_BRACKET, _UNRESOLVED}
+        assert "do not agree on whether there is one" in (
+            rows[_UNRESOLVED].message)
+        assert ("series.backward.magnetic_trajectory()"
+                in rows[_UNRESOLVED].suggestion)
+    row = _fold(_verdicts(_BRACKETED), _switching(0, 2))[_UNRESOLVED]
+    assert ("In the backward chain 2 supported pattern(s) there (p0, p2) came "
+            "from a fit that stopped early." in row.message)
+    assert "max_iter" in row.suggestion
+
+
+def _with_no_verdict(series: SeriesResult, *at) -> SeriesResult:
+    for i in at:
+        series.entries[i].status = "diverged"
+    return series
+
+
+@pytest.mark.parametrize("alike", [_EVERYWHERE, _NOWHERE],
+                         ids=["everywhere", "nowhere"])
+@pytest.mark.parametrize("switching_first", [True, False],
+                         ids=["forward-switches", "backward-switches"])
+def test_a_switching_chain_against_a_uniform_one_warns_on_a_shared_pattern(
+        alike, switching_first):
+    """One chain switches and the other reads every pattern alike: they
+    disagree only where a pattern both judged got two verdicts (#1411 item
+    9).  Seed 409 of the clean ramps is the case that must warn: a backward
+    chain at zero moment on every pattern, true moment up to 3.3 μ_B."""
+    def fold(uniform):
+        return (_fold(_switching(), uniform) if switching_first
+                else _fold(uniform, _switching()))
+
+    rows = fold(_verdicts(alike))
+    assert _UNRESOLVED in rows
+    assert "series.backward.magnetic_trajectory()" in rows[_UNRESOLVED].suggestion
+    if switching_first:                 # the patterns that differ are named
+        named = "p1, p3, p4" if alike == _EVERYWHERE else "p0, p2"
+        assert f"disagree on {named}." in rows[_UNRESOLVED].message
+
+    # the same uniform chain, silent wherever the two would differ
+    differ = [i for i, ok in enumerate(_INTERLEAVED) if ok != alike[i]]
+    rows = fold(_with_no_verdict(_verdicts(alike), *differ))
+    assert set(rows) == {_BRACKET}
+    assert rows[_BRACKET].value is None
+    assert "switch 3 times over T (K) 15 → 75" in rows[_BRACKET].message
+    chain = "backward" if switching_first else "forward"
+    assert f"The {chain} chain supports " in rows[_BRACKET].message
+
+    # and a stop among the switches warns whatever the uniform chain says
+    silent = _with_no_verdict(_verdicts(alike), *differ)
+    rows = (_fold(_switching(2), silent) if switching_first
+            else _fold(silent, _switching(2)))
+    assert set(rows) == {_UNRESOLVED}
+    assert "(p2) came from a fit that stopped early" in rows[_UNRESOLVED].message
+    assert "max_iter" in rows[_UNRESOLVED].suggestion
 
 
 def test_an_overlap_with_one_unquotable_bracket_names_it_and_asks_for_max_iter():
@@ -1110,20 +1315,19 @@ def test_an_overlap_with_one_unquotable_bracket_names_it_and_asks_for_max_iter()
     assert "direction='both'" not in alone[_BRACKET].suggestion
 
 
-_OPEN_THE_SWITCHES = "Open the patterns either side of each switch"
+_READ_THE_SWITCHES = "Where the strongest one is far above the cut"
 
 
 @pytest.mark.parametrize("backward_flags", [_INTERLEAVED, _BRACKETED])
-def test_an_interleaved_forward_row_keeps_its_own_advice(backward_flags):
-    """The interleaved forward row never asked for ``direction="both"``, so
-    the fold has nothing to replace there: with the same interleaved verdicts
-    on both chains, "the pattern one chain supports and the other holds" does
+def test_a_stopped_forward_row_keeps_its_own_advice(backward_flags):
+    """The row on a stopped fit never asked for ``direction="both"``, so the
+    fold has nothing to replace there: with the same interleaved verdicts on
+    both chains, "the pattern one chain supports and the other holds" does
     not exist (review round 3, item 3)."""
-    forward_rows = _onset_rows(_moment_diagnostics(_verdicts(_INTERLEAVED)))
-    assert set(forward_rows) == {_UNRESOLVED}
-    forward_row = forward_rows[_UNRESOLVED]
-    assert forward_row.suggestion.startswith(_OPEN_THE_SWITCHES)
-    row = _agreement(_INTERLEAVED, backward_flags)[_UNRESOLVED]
+    forward = _switching(2)
+    forward_row = _onset_rows(_moment_diagnostics(forward))[_UNRESOLVED]
+    assert "max_iter" in forward_row.suggestion
+    row = _fold(forward, _verdicts(backward_flags))[_UNRESOLVED]
     assert row.suggestion == forward_row.suggestion
 
 
