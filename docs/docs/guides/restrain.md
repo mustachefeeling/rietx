@@ -173,13 +173,15 @@ Build it after the scales are refined, never from placeholder scales.
 The ratio you declare is your input, and no result reports it as a measurement.
 
 Read the row in the report like any other restraint, as kind `linear` keyed `restraints.0`.
-Two cases need care:
+Three cases need care:
 
 - Where the data cannot measure the partition at all, a wrong ratio is never in tension, because nothing in the pattern disagrees with it.
   The row's `deviation_over_sigma` can only grow where the data measure the partition themselves.
 - The row reads each phase's occupancies once, when it is built.
   A stage that refines one of those occupancies reports `LINEAR_RESTRAINT_STALE`.
   Rebuild the row from the refined occupancies, or hold them while the row is on.
+- The row reads each phase's cell volume once too, and nothing reports a cell that moved later.
+  The ratio it holds is then off by at most the difference between the phases' relative volume changes, so refine the cells before you build it.
 
 (guide-restrain-formula)=
 ## Restrain a formula

@@ -1634,10 +1634,16 @@ def elemental_ratio_restraint(structure, numerator, denominator, ratio: float,
     placeholders.  Leave it out with ``phases``.  The cell volumes and the
     occupancies are read now and frozen.  The row records each occupancy it
     read (``occupancies``), and a fit whose occupancies have moved from them
-    reports ``LINEAR_RESTRAINT_STALE``; a refined cell volume moves a
-    coefficient by its own relative change and is not reported.  The
-    declared ratio is the caller's input, and no result field stores it as
-    measured.
+    reports ``LINEAR_RESTRAINT_STALE``.  A refined cell volume moves a
+    coefficient too, by its own relative change, and is not reported: a change
+    common to every phase cancels, and what is left moves the ratio the row
+    holds by at most the difference between the phases' relative volume
+    changes, as a fraction of the ratio.  Edges 0.03 % longer in one phase
+    alone put the ratio off by 0.1 % at most, small beside a ``sigma`` of a few
+    per cent.  Rebuild the row where that difference is not small beside
+    ``sigma``: cells still far from refined, or a series whose phases expand
+    differently.  The declared ratio is the caller's input, and no result field
+    stores it as measured.
 
     The coefficients assume Hill & Howard's relation as written, with no
     microabsorption correction: under Brindley's correction a phase's

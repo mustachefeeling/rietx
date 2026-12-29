@@ -40,7 +40,9 @@ denominator at the current scales, so at the declared scales $\sigma$ is a σ on
 the ratio and away from them a σ of $\sigma D_0/D$. The cell volumes and
 occupancies are frozen into $a_p$. A fit whose occupancies have moved from the
 declared ones reports so, and a refined volume moves a coefficient by its own
-relative change.
+relative change. With $\varepsilon_p$ the relative change of $V_p$, the row then
+holds a ratio within $(\varepsilon_{\max} - \varepsilon_{\min})/(1 + \varepsilon_{\min})$
+of $r$, as a fraction of $r$, so a change every phase shares cancels.
 
 ## A formula
 

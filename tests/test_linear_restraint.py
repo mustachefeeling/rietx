@@ -238,6 +238,32 @@ def test_the_ratio_row_reads_the_ratio_minus_its_target_at_the_declared_scales()
     assert row.label == "Cu/(Ni) = 1.5"
 
 
+@pytest.mark.parametrize("dv", [(1e-3, 0.0), (0.0, 1e-3), (0.01, -0.01),
+                                (0.03, 0.03), (0.03, 0.01)])
+def test_a_cell_volume_that_moves_leaves_the_ratio_within_the_stated_bound(dv):
+    """A volume change after the row is built is not reported, and
+    ``elemental_ratio_restraint``'s docstring says how far off it leaves the
+    ratio: at most the difference between the phases' relative changes.  Cu and
+    Ni are each in one phase only, the case that reaches the bound."""
+    _, ratio = _truth(SEPARATE)
+    s = _pair(SEPARATE)
+    # the scales are the truth's, so the row at the true ratio is zero there
+    row = elemental_ratio_restraint(s, "Cu", "Ni", ratio, 0.02)
+    assert sum(c * s.phases[int(p.split(".")[1])].scale.value
+               for p, c in row.terms) == pytest.approx(0.0, abs=1e-12)
+    for phase, e in zip(s.phases, dv, strict=True):
+        for edge in (phase.cell.a, phase.cell.b, phase.cell.c):
+            edge.value *= (1.0 + e) ** (1.0 / 3.0)
+    # the row built for 1.0 on the moved cells reads (ratio held) - 1.0
+    moved = elemental_ratio_restraint(s, "Cu", "Ni", 1.0, 0.02)
+    held = 1.0 + sum(c * s.phases[int(p.split(".")[1])].scale.value
+                     for p, c in moved.terms)
+    bound = (max(dv) - min(dv)) / (1.0 + min(dv))
+    assert abs(held / ratio - 1.0) <= bound + 1e-12
+    if min(dv) == dv[1]:
+        assert held / ratio - 1.0 == pytest.approx(bound, abs=1e-12)
+
+
 def test_the_ratio_row_refuses_what_it_cannot_build():
     s = _pair(SEPARATE)
     with pytest.raises(ValueError, match="both sides"):
