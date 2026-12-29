@@ -7450,12 +7450,16 @@ SEARCH_FIELD_HELP: dict[str, HelpEntry] = {
 #: rows WP-1977 put evidence on in place of a suggestion, the seat the
 #: generality record's § Demotion names for a statistic with its meaning.
 #: ``StrainAnalysis`` is here because its ratio means two things, and two of
-#: its fields say which (WP-2348).
+#: its fields say which (WP-2348).  ``AbsorptionCorrection`` and
+#: ``RestraintRow`` hold the numbers that ``ABSORPTION_THICKNESS_MATTERS``,
+#: ``ABSORPTION_PLATE_THICKNESS`` and ``RESTRAINT_TENSION`` restated until
+#: WP-2005 removed the three codes.
 #: Names rather than classes, because this module imports nothing but the
 #: standard library at its top.
 RESULT_FIELD_TYPES: tuple[str, ...] = (
     "RefinementResult", "StageResult", "SeriesEntry", "SeriesResult",
-    "ResidualPeak", "TOFResidualPeak", "FlankEvidence", "StrainAnalysis")
+    "ResidualPeak", "TOFResidualPeak", "FlankEvidence", "StrainAnalysis",
+    "AbsorptionCorrection", "RestraintRow")
 
 #: One entry per field of every type in :data:`RESULT_FIELD_TYPES`, keyed
 #: ``"<Type>.<field>"`` (WP-2037).  A number in a result field costs nothing
@@ -9233,6 +9237,200 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "reflections had intensity to read."
         ),
         anchor="reference/report.html#directional-strain",
+    ),
+    # ----------------------------------------------------- AbsorptionCorrection
+    "AbsorptionCorrection.method": HelpEntry(
+        title="Expression used",
+        description=(
+            "Which expression the fit applied: `rouse_cylinder` for a capillary, "
+            "`flat_plate_reflection` or `flat_plate_transmission` for a flat plate."
+        ),
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.mu_r": HelpEntry(
+        title="µ times a length",
+        description=(
+            "The absorption coefficient µ times a length: the capillary's radius or the "
+            "plate's thickness. It has no unit. It is 0 where the value could not be "
+            "estimated (`skipped` says why), and for a plate in transmission given no "
+            "thickness or a `mu_t` of 0."
+        ),
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.mu_r_source": HelpEntry(
+        title="Where µ times the length came from",
+        description=(
+            "`estimated` where rietx worked `mu_r` out from the composition, the "
+            "packing and the length, or tried to. `given` everywhere else, including a "
+            "plate in transmission with no thickness, and a value an earlier fit worked "
+            "out and stored on the instrument."
+        ),
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.wavelength": HelpEntry(
+        title="Wavelength used",
+        description=(
+            "The wavelength of the primary emission line. µ depends on it, so `mu_r` "
+            "does not carry over to another source."
+        ),
+        unit="Å",
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.equivalent_delta_biso": HelpEntry(
+        title="Biso the correction is worth",
+        description=(
+            "How far a Biso refined without this correction is off. Add it to that Biso "
+            "to get the corrected one. The fit you hold already has the correction in, "
+            "so its own Biso needs nothing added. For a capillary this is all the "
+            "correction does: Rwp stays the same with it and without it. For a flat "
+            "plate the true error is at least this large, and the value can be "
+            "negative. 0 where nothing was applied, and for a flat plate with fewer "
+            "than two reflections in range."
+        ),
+        unit="Å²",
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.skipped": HelpEntry(
+        title="Why µ was left out",
+        description=(
+            "Why `mu_r` could not be estimated. The fit then took no account of µ, "
+            "though a plate in transmission keeps the factor for its tilt. `None` where "
+            "nothing was skipped."
+        ),
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.out_of_range": HelpEntry(
+        title="Past the range of the expression",
+        description=(
+            "True where a capillary's µR is past the range the expression was fitted "
+            "for. The correction was applied all the same. Always false for a flat "
+            "plate."
+        ),
+        anchor="reference/result.html#absorption-correction",
+    ),
+    "AbsorptionCorrection.unabsorbed_fraction": HelpEntry(
+        title="Share a scale and a Biso cannot imitate",
+        description=(
+            "The part of a flat plate's correction that a free scale and a free Biso "
+            "cannot imitate, from 0 to 1. The larger it is, the less "
+            "`equivalent_delta_biso` tells you. `None` for a capillary, where a scale "
+            "and a Biso imitate all of it, for a plate in reflection whose thickness "
+            "could not be estimated, and where no reflection is in range."
+        ),
+        anchor="theory/corrections.html#flat-plate-absorption",
+    ),
+    "AbsorptionCorrection.identifiable_fraction": HelpEntry(
+        title="Share that would show a thickness",
+        description=(
+            "The same share for a small change in µ times the thickness. A small value "
+            "means this pattern could not refine the thickness. `None` where "
+            "`unabsorbed_fraction` is."
+        ),
+        anchor="theory/corrections.html#flat-plate-absorption",
+    ),
+    "AbsorptionCorrection.intensity_fraction_of_optimal": HelpEntry(
+        title="Intensity against the best thickness",
+        description=(
+            "The intensity a plate in transmission gives, as a fraction of what the best "
+            "thickness gives: µt·exp(1 − µt), which is 1 at µt = 1 "
+            "(`model.absorption.transmission_intensity_fraction`). With `mu_r` below 1 a "
+            "thicker specimen would count better, and above 1 a thinner one. A low value "
+            "costs counting statistics and biases nothing, so no fit statistic shows it. "
+            "It is 0 where `mu_r` is 0, and then says nothing of the specimen. `None` for a "
+            "capillary and for a plate in reflection."
+        ),
+        anchor="theory/corrections.html#flat-plate-absorption",
+    ),
+    # ------------------------------------------------------------- RestraintRow
+    "RestraintRow.phase_index": HelpEntry(
+        title="Phase",
+        description=(
+            "The phase's place in `Structure.phases`, counted from 0. `None` for a "
+            "`linear` or `expression` row, which belongs to no single phase."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.kind": HelpEntry(
+        title="Kind of restraint",
+        description=(
+            "`bond`, `angle`, `torsion` or `planarity` for a shape, `tether` for an "
+            "upper limit on a distance, `anti_bump` for a lower one, `value` for one "
+            "parameter, and `linear` or `expression` for a row of "
+            "`Structure.restraints`."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.atoms": HelpEntry(
+        title="Atoms restrained",
+        description=(
+            "The labels of the atoms, in the restraint's order. In a `planarity` row "
+            "the atom the row is about comes first. A result saved by 1.14 or earlier "
+            "holds places in the phase's atom list instead. `None` for `value`, "
+            "`linear` and `expression`."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.path": HelpEntry(
+        title="Parameter or row restrained",
+        description=(
+            "The restrained parameter's dot-path for `value`, and `restraints.<index>`, "
+            "the place in `Structure.restraints`, for `linear` and `expression`. `None` "
+            "for the other kinds."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.computed": HelpEntry(
+        title="Value at the answer",
+        description=(
+            "What the model gives at the end of the fit: in Å for a distance or a "
+            "distance from a plane, in degrees for an angle or a torsion, and in the "
+            "unit of the parameter or formula for the other kinds."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.target": HelpEntry(
+        title="Value asked for",
+        description=(
+            "What the restraint asks for, in the unit of `computed`. It is the limit "
+            "for `tether` and `anti_bump`, and 0 for `planarity`."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.sigma": HelpEntry(
+        title="σ you declared",
+        description=(
+            "The restraint's own σ, in the unit of `computed`. It is your input and not "
+            "an esd of the fit."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.weight": HelpEntry(
+        title="Weight you declared",
+        description=(
+            "The restraint's own weight. The fit multiplied it by the stage's "
+            "`RestraintReport.weight_scale`."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.deviation": HelpEntry(
+        title="Distance from the target",
+        description=(
+            "`computed` less `target`, in the same unit. It is 0 for a `tether` or an "
+            "`anti_bump` inside its limit. For a torsion it is taken the short way "
+            "round, from -180 to 180."
+        ),
+        anchor="reference/result.html#restraint-report",
+    ),
+    "RestraintRow.deviation_over_sigma": HelpEntry(
+        title="Distance from the target in σ",
+        description=(
+            "`deviation` divided by the `sigma` you declared; `weight` does not enter. A "
+            "value of many σ says the data and the restraint pull against each other, and "
+            "one of them is wrong. A value near 0 is no evidence that the target is right: "
+            "where the pattern does not measure the quantity, nothing pulls against the "
+            "restraint and any target is met. No diagnostic repeats this number."
+        ),
+        anchor="reference/result.html#restraint-report",
     ),
 }
 

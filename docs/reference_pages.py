@@ -380,6 +380,12 @@ _RESULT_TYPE_LEADS = {
     "StrainAnalysis": (
         "One phase's row of `FitReport.strain`: whether its peak widths depend on "
         "direction, and what the ratio was read from."),
+    "AbsorptionCorrection": (
+        "`RefinementResult.absorption`, and one per pattern of a joint fit: which "
+        "specimen absorption the fit applied, and what it is worth."),
+    "RestraintRow": (
+        "One row of `RefinementResult.restraints.rows`: what one restraint asked for, "
+        "and what the model gives."),
 }
 
 
@@ -389,7 +395,7 @@ _RESULT_TYPE_LEADS = {
 RESULT_FIELD_PAGES = {
     "result-fields.md": (
         "RefinementResult", "StageResult", "ResidualPeak", "TOFResidualPeak",
-        "FlankEvidence", "StrainAnalysis"),
+        "FlankEvidence", "StrainAnalysis", "AbsorptionCorrection", "RestraintRow"),
     "result-fields-series.md": ("SeriesEntry", "SeriesResult"),
 }
 
