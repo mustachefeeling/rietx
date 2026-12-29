@@ -1358,3 +1358,36 @@ def test_esds_that_were_not_used_are_said():
     said = next(d for d in result.diagnostics if d.code == "PDF_SIGMA_BANDED")
     assert said.message.startswith(f"1 of the {len(data.r)} points") and result.sigma is None
     assert f"r = {data.r[7]:.4g} Å" in said.message
+
+
+def _onto_the_twofold_axis(restraints):
+    """An oxygen that a fit brings onto the axis of P2/m, where the shorter list of its
+    operations numbers them anew, and the G(r) that brings it there."""
+    def phase(x, occ, vary=None):
+        cell = {k: P(value=v) for k, v in dict(a=5.1, b=5.6, c=4.7, alpha=90., beta=97.,
+                                               gamma=90.).items()}
+        return rx.Phase(name="p", space_group="P 1 2/m 1", cell=cell, atoms=[
+            rx.Atom(label="Ti1", species="Ti", biso=P(value=.5), x=P(value=.31), y=P(value=.22),
+                    z=P(value=.27)),
+            rx.Atom(label="O1", species="O", biso=P(value=.6), occ=P(value=occ),
+                    x=P(value=x), y=P(value=.33), z=P(value=.7 * x))])
+    r = np.arange(1.5, 10, .02)
+    model, values = _model(phase(0, 1.), "neutron", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), sigma=[.05] * len(r),
+                   record=dict(RECORD))
+    start = phase(.03, .5)
+    start.restraints = restraints(start)
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+    return rx.PDFRefinement(Structure(phases=[start]), ins, extension=20.0), data
+
+
+@pytest.mark.parametrize("op, length", [(1, 2.0001), (2, 3.6204)])
+def test_a_restraint_names_the_same_image_after_its_atom_has_landed(op, length):
+    ref, data = _onto_the_twofold_axis(lambda _: [rx.BondRestraint(
+        atom_i="Ti1", atom_j="O1", target=length, sigma=1e-4, op_index=op)])
+    first = ref.fit(data, stages=[["phases.0.atoms.*.dof.*"]])
+    assert "SITE_MULTIPLICITY_KEPT" in _codes(first)
+    again = ref.fit(data, stages=[["phases.0.atoms.Ti1.dof.*"]])
+    for c in "xyz":
+        was, now = (getattr(of.structure.phases[0].atoms[0], c).value for of in (first, again))
+        assert now == pytest.approx(was, abs=1e-4)
