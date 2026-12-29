@@ -327,7 +327,8 @@ The capillary factor is exactly a constant times exp(c·sin²θ), so applying it
 A comparison of fits would show nothing.
 `RefinementResult.absorption` is an `AbsorptionCorrection` record, and it says what the correction changed.
 
-It is `None` outside Rietveld mode, on a time-of-flight bank and where no correction applied; a plate in transmission always has one.
+It is `None` outside Rietveld mode, on a time-of-flight bank and where no correction was asked for.
+One that could not be estimated has `skipped` set; a plate in transmission always has a record.
 [Absorption](instrument.md#absorption) covers declaring one, and [Capillary (cylindrical) absorption](../theory/corrections.md#capillary-cylindrical-absorption) and [Flat-plate absorption](../theory/corrections.md#flat-plate-absorption) give the expressions.
 
 | Field | Is | Reads as |
