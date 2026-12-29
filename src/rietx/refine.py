@@ -17111,10 +17111,12 @@ def _dispersion_diagnostics(structure: Structure,
     needs saying out loud, and the two legitimate reasons for it (reproducing
     a pre-v1.0 number, or a wavelength inside an absorption-edge interval
     where the table is wrong in principle) both leave a fit whose intensities
-    are knowingly mis-scaled.  The size reported is the change in |f|² at sinθ/λ = 0,
-    ((Z + f′)² + f″²)/Z², which is the fraction by which every reflection of
-    that species' contribution is mis-scaled, for every element the table
-    holds at this wavelength, largest first; an element it does not hold there
+    are knowingly mis-scaled.  What is reported is the signed change in |f|² at
+    sinθ/λ = 0 that restoring the correction makes, ((Z + f′)² + f″²)/Z² − 1,
+    which is the fraction by which every reflection of that species'
+    contribution is mis-scaled, for every element the table holds at this
+    wavelength, largest in size first; a minus sign means the element scatters
+    less with the correction on.  An element it does not hold there
     (on an absorption edge, or off the table) is named as such, because its
     change is unknown and near an edge is the largest.  One ``info`` record with no threshold (WP-2005, settled
     2026-11-22): the 2 % and 5 % that once decided whether it fired and at
@@ -17153,14 +17155,14 @@ def _dispersion_diagnostics(structure: Structure,
             except (KeyError, ValueError):
                 unknown.append(sym)
                 continue
-            effects[sym] = abs(((z + fp) ** 2 + fpp ** 2) / z ** 2 - 1.0)
+            effects[sym] = ((z + fp) ** 2 + fpp ** 2) / z ** 2 - 1.0
     if not effects and not unknown:
         return []
     says = []
     if effects:
-        named = ", ".join(f"{s} {v:.1%}" for s, v in
-                          sorted(effects.items(), key=lambda kv: -kv[1]))
-        says.append(f"At lambda = {lam:.5f} A it would change |f|^2 at "
+        named = ", ".join(f"{s} {v:+.1%}" for s, v in
+                          sorted(effects.items(), key=lambda kv: -abs(kv[1])))
+        says.append(f"At lambda = {lam:.5f} A, turning it on would change |f|^2 at "
                     f"sin(theta)/lambda = 0 by {named}.")
     if unknown:
         says.append(f"For {', '.join(unknown)} the table has no value at "
@@ -17168,7 +17170,7 @@ def _dispersion_diagnostics(structure: Structure,
                     "wavelength off the table), so the change is not known.")
     return [Diagnostic(
         level="info", code="DISPERSION_NEGLECTED",
-        value=None if unknown else max(effects.values()),
+        value=None if unknown else max(effects.values(), key=abs),
         message="Anomalous scattering is off. " + " ".join(says),
         suggestion=("To restore it, set Dispersion()." if not unknown else
                     f"To restore it, supply f' and f'' for {', '.join(unknown)} through "

@@ -549,7 +549,7 @@ def test_the_out_of_band_refusal_names_the_way_out():
         (diag,) = _dispersion_diagnostics(tungsten, ins)
         assert diag.code == "DISPERSION_NEGLECTED"
         values[lam] = diag.value
-    assert values[0.20] > 0.0 and values[0.05] is None
+    assert values[0.20] < 0.0 and values[0.05] is None
 
 
 def test_the_fullprof_pair_check_drops_the_way_out():
@@ -824,8 +824,10 @@ def test_neglected_dispersion_is_reported():
     assert len(diags) == 1
     assert diags[0].code == "DISPERSION_NEGLECTED"
     assert diags[0].level == "info"         # no threshold between levels (WP-2005)
-    assert "Zn" in diags[0].message
-    assert diags[0].value == pytest.approx(0.1, abs=0.05)   # Zn moves |f|² by ~10 %
+    # below the Zn K edge f' = -1.6 e: turning the correction on lowers Zn's
+    # |f|² by ~10 % and raises O's, so each number carries its sign (#2136)
+    assert "by Zn -10." in diags[0].message and ", O +" in diags[0].message
+    assert diags[0].value == pytest.approx(-0.1, abs=0.05)
 
 
 def test_an_element_the_table_cannot_give_is_named_and_not_left_out():

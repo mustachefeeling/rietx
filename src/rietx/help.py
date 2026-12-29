@@ -2874,7 +2874,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
         title="Anomalous scattering is switched off",
         description=(
             "The model has anomalous scattering turned off. The message gives, element by "
-            "element, how much it would change the scattering power at this wavelength. "
+            "element, how much turning it on would change the scattering power at this "
+            "wavelength. A minus sign means the element would scatter less. "
             "The correction is a fixed constant and not a refined parameter. Leaving it out "
             "mis-scales every reflection of that element, and unequal effects between "
             "phases bias the weight fractions. Turn it back on. If the wavelength sits "
