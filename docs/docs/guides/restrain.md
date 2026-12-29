@@ -164,8 +164,8 @@ from rietx.model.restraints import elemental_ratio_restraint
 two = rx.Structure(phases=[
     rx.Structure.from_cif(examples_dir() / "fluorapatite.cif").phases[0],
     rx.Structure.from_cif(examples_dir() / "cod_1000236.cif").phases[0]])
-two.restraints = [elemental_ratio_restraint(two, "Ca", ["P", "Al"], 1.2, sigma=0.05)]
-print(two.restraints[0].label)     # Ca/(Al+P) = 1.2
+two.restraints = [elemental_ratio_restraint(two, "Ca", ["P", "Al"], 1.6, sigma=0.05)]
+print(two.restraints[0].label)     # Ca/(Al+P) = 1.6
 ```
 
 Here `sigma` is a σ on the ratio itself, at the scales the structure holds when you build the row.
