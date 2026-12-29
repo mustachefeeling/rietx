@@ -1389,6 +1389,21 @@ def test_esds_that_were_not_used_are_said():
     assert f"r = {data.r[7]:.4g} Å" in said.message
 
 
+def test_the_way_to_fit_the_points_that_have_esds_is_said_and_works():
+    phase, data = _true(sigma=.02)
+    data.sigma = [0.0 if k in (300, 900) else s for k, s in enumerate(data.sigma)]
+    said = next(d.message for d in rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+                if d.code == "PDF_SIGMA_BANDED")
+    rmin, rmax = map(float, re.search(r"rmin=([\d.]+), rmax=([\d.]+)\.$", said).groups())
+    assert (rmin, rmax) == (data.r[301], data.r[899])
+    again = rx.refine_pdf(*_start(phase), data, extension=20.0, rmin=rmin, rmax=rmax)
+    assert again.statistics.chi2_red is not None and again.statistics.n_points == 599
+    data.sigma = [0.0] * len(data.r)
+    said = next(d.message for d in rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+                if d.code == "PDF_SIGMA_BANDED")
+    assert said.startswith(f"None of the {len(data.r)} points") and "rmin" not in said
+
+
 def _onto_the_twofold_axis(restraints):
     """An oxygen that a fit brings onto the axis of P2/m, where the shorter list of its
     operations numbers them anew, and the G(r) that brings it there."""

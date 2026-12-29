@@ -363,11 +363,21 @@ def _esd_findings(data: PDFData) -> list[Diagnostic]:
         return []
     s = np.asarray(data.sigma, dtype=np.float64)
     bad = ~(np.isfinite(s) & (s > 0))
+    r, edges = data.r_values(), np.flatnonzero(np.diff(np.r_[True, bad, True].astype(int)))
+    if bad.all():
+        lacks, cure = "None of the", "This is a fit to a G(r) without esds."
+    else:
+        # the longest run of points that have one, which a next call can fit
+        a, b = max(zip(edges[::2], edges[1::2], strict=True), key=lambda run: run[1] - run[0])
+        lacks = f"{int(bad.sum())} of the"
+        cure = f"The first is at r = {r[bad][0]:.4g} Å."
+        if b - a > 1:
+            cure += (f" The longest stretch with an esd at every point is rmin={r[a]:.10g}, "
+                     f"rmax={r[b - 1]:.10g}.")
     return [Diagnostic(
         level="info", code="PDF_SIGMA_BANDED", where=[], value=float(bad.mean()),
-        message=(f"{int(bad.sum())} of the {len(s)} points fitted have no usable esd, the first "
-                 f"at r = {data.r_values()[bad][0]:.4g} Å, so the fit weighted every point alike "
-                 f"and reports no χ². Set rmin and rmax to leave them out."))]
+        message=(f"{lacks} {len(s)} points fitted {'has a' if bad.all() else 'have no'} usable esd, "
+                 f"so the fit weighted every point alike and reports no χ². {cure}"))]
 
 
 def _stage_record(stage, n: int, flagged: bool, structure: Structure,
