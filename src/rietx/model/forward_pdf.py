@@ -920,6 +920,8 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
     if structure.restraints:
         raise ValueError("structure.restraints are not read by a PDF model yet; put a bond, "
                          "angle or value restraint on the phase")
+    if phase.pdf is not None:
+        phase.pdf._one_sharpening()     # an in-place change ran no validator
 
 
 def _moved_to(phase, model: CompiledPDFModel, values: dict):
@@ -992,8 +994,11 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     if peak_shape is None:
         peak_shape = "debye" if neutron or weighting == "exact" else "pdffit"
     phase = structure.phases[0]
-    symmetry = _compile_symmetry(site_splits(phase) if splits is None else splits)
-    compiled = compile_phase_sites(phase, neutron=neutron)
+    splits = site_splits(phase) if splits is None else splits
+    symmetry = _compile_symmetry(splits)
+    # a restraint's op_index counts in the operations the atom is put in the cell with
+    compiled = compile_phase_sites(phase, neutron=neutron,
+                                   ops=[(split.rot, split.tran) for split in splits])
     names = sorted(set(compiled.species))
     empty = np.zeros(0, dtype=np.int64)
     rcut = None if phase.pdf is None else phase.pdf.rcut
