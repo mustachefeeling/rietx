@@ -579,6 +579,16 @@ def test_a_restraint_takes_the_image_nearest_at_the_values_compiled():
         assert model.restraint_residual(values)[0] == pytest.approx((short * 4.15 - 1.95) / .01)
 
 
+@pytest.mark.parametrize("terms, flagged, said", [
+    ({}, "sratio", "rcut is not set"), ({"rcut": 2.5}, "delta2", "hold both deltas")])
+def test_a_term_flagged_in_place_is_refused_as_one_built_so_is(terms, flagged, said):
+    """An assignment runs no validator, and the row is locked: the flag would do nothing."""
+    phase = _phase(*CRYSTALS["wurtzite"], pdf=PDFTerms(**terms))
+    getattr(phase.pdf, flagged).vary = True
+    with pytest.raises(ValueError, match=said):
+        _compile(phase)
+
+
 def test_no_glob_frees_a_row_the_model_cannot_read():
     for terms, free, locked in (
             (PDFTerms(), {"delta1", "delta2"}, {"sratio"}),

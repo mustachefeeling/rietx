@@ -18062,7 +18062,9 @@ ROWS: tuple[Row, ...] = (
         evidence="arithmetic: one way out for each of the three things that can be missing"),
     Row("PDF_PAIRS_UNSETTLED.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence=("arithmetic: where the rebuild was refused, going on from the refined values "
-                  "meets the same refusal, so it is the parameter that led there; otherwise "
+                  "meets the same refusal, so it is the parameter that led there; where a "
+                  "restraint's nearest image goes and comes back, it is the caller who knows which "
+                  "image is meant, and the message has the values to name either; otherwise "
                   "either way back changes the values the pairs are listed at")),
     Row("PDF_WIDTH_NONPOSITIVE.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence=("arithmetic: a pair's width is the sum of two displacements, so one held too "
