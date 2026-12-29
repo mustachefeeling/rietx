@@ -824,8 +824,11 @@ def _ds(wavelength):
     return ins
 
 
-def _synth(wavelength, lo, hi, *, seed, si_scale=0.05, step=0.02):
+def _synth(wavelength, lo, hi, *, seed, si_scale=0.05, step=0.02, scale=None):
     st = _mixture(si_scale=si_scale)
+    if scale is not None:                   # of both phases: fewer counts
+        for phase in st.phases:
+            phase.scale.value = scale
     ins = _ds(wavelength)
     tt = np.arange(lo, hi, step)
     blank = PatternData(two_theta=tt.tolist(), intensity=np.zeros_like(tt).tolist())
@@ -2304,7 +2307,8 @@ def _beside_caf2():
     """CaF₂ in Ni's place, 1000 ppm off its own cell, and CeO₂ 2000 ppm off."""
     from rietx.schemas.structure import Atom
 
-    st = _with_ni(ceo2_free=None, scale=0.05)
+    st = _with_ni(ceo2_free=None, scale=0.003)
+    st.phases[0].scale.value = st.phases[1].scale.value = 0.003
     for phase, a in ((st.phases[1], A_CEO2 * 1.002), (st.phases[2], 5.4626 * 1.001)):
         for length in ("a", "b", "c"):
             getattr(phase.cell, length).value = a
@@ -2334,8 +2338,11 @@ def test_the_reading_before_a_refusal_follows_the_plan(cu_mixture, mo_mixture, c
     plan = _two_stage(CEO2_A)
     if case == "cell refined before":
         start = _beside_caf2()
-        for ins, truth in zip(instruments, (LAM_CU, LAM_MO), strict=True):
-            ins.source.lines[0].wavelength.value = truth * (1 - 20e-6)
+        cu_mixture = _synth(LAM_CU, 15.0, 140.0, seed=11, scale=0.003)
+        mo_mixture = _synth(LAM_MO, 7.0, 70.0, seed=12, scale=0.003)
+        for ins, value in zip(instruments, (LAM_CU * (1 - 20e-6), LAM_MO * (1 + 20e-6)),
+                              strict=True):
+            ins.source.lines[0].wavelength.value = value
         plan = _two_stage(before=[CEO2_A])
     elif case == "scale fixed before":
         plan = _two_stage(CEO2_A, before=["instrument.zero_shift"])

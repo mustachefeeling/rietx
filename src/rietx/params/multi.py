@@ -3048,7 +3048,9 @@ class MultiParameterTable:
                    undecided: bool, *, freed: int | None = None) -> list[list[int]]:
         """Per pattern, the patterns whose undecided cell its λ would take on.
 
-        Its own (:meth:`ParameterTable.cell_blocks`), and any it is linked to.
+        Its own (:meth:`ParameterTable.cell_blocks`), and any bank it is linked
+        to.  A scan's undecided cell is left to that scan's own λ, which is
+        refused for it wherever it is free.
         A cell that stays put at a wrong value pulls the scale of its pattern
         where that is free: λ, or a bank's calibration constants.  The scale
         passes the error to each free cell measured with it, and a free cell to
@@ -3088,7 +3090,8 @@ class MultiParameterTable:
             while grew:
                 more = set().union(reached, *(g for g in links.values() if g & reached))
                 grew, reached = more != reached, more
-            out[h] = sorted(k for k in reached if own[k])
+            out[h] = [k for k in sorted(reached) if own[k] and (k == h or not any(
+                _is_wavelength(e.path) for e in self.tables[k].entries))]
         return out
 
     def _unpinned_notes(self, refused: Sequence[int]) -> list[str]:
@@ -3101,11 +3104,10 @@ class MultiParameterTable:
             table = self.tables[k]
             free = [e.path if self.sharing.is_shared(e.path) else f"pattern.{k}.{e.path}"
                     for e in table.entries if e.path in _BANK_SCALE and table._row_moves(e)]
-            if free:
-                out += [f"Pattern {k} is linked to it by a free cell and "
-                        f"{' and '.join(free)}, so a cell that stays put there counts "
-                        "too, unless you fix what is named here.",
-                        *table.unpinned_notes()]
+            out += [f"Pattern {k} is linked to it by a free cell and "
+                    f"{' and '.join(free)}, so a cell that stays put there counts too, "
+                    "unless you fix what is named here.",
+                    *table.unpinned_notes()]
         return out
 
     def settle_cells(self) -> None:
