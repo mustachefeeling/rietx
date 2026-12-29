@@ -129,8 +129,9 @@ def test_a_step_past_the_nyquist_one_is_said(dr, fires):
 
 def test_a_g_with_no_cutoff_gets_no_esds():
     phase, data = _true(kind="neutron", record={"qmin": None})
-    result = rx.refine_pdf(*_start(phase, "neutron"), data)
+    result = rx.refine_pdf(*_start(phase, "neutron"), data, extension=20.0)
     assert result.statistics.esd_basis is None and result.correlation is None
+    assert result.extension is None         # and nothing was carried past the data
     assert [d.message for d in result.diagnostics] == [
         "The parameters have no esds: the data state no Q_max."]
     assert all(p.stderr is None for p in result.parameters)
@@ -156,6 +157,7 @@ def test_the_s_of_q_decides_the_basis():
         data = transform_sq(sq, qmax=28.0, r=R)
         s = rx.refine_pdf(*_start(phase), data, sq=sq, extension=20.0).statistics
         assert s.esd_basis == basis
+        assert (s.rw_nyquist == s.rw) is (basis == "covariance")
     # with a hole the S(Q) is still transformed, to a grid of its own
     n = int((R[-1] - R[0]) * 28 / np.pi) + 2
     assert s.n_covariance_points == n and s.covariance_step_over_nyquist < 1
@@ -1303,3 +1305,56 @@ def test_a_pair_whose_two_places_are_one_point_keeps_its_two_widths():
                                  splits=site_splits(_pair_with_a_tensor(.27))).evaluate(values)
     on, near = curve(.25), curve(.25 + 1e-7)
     assert np.linalg.norm(on - near) < 1e-5 * np.linalg.norm(on)
+
+
+# -- one answer to each question a fit is asked -------------------------------------
+
+def test_a_restraint_follows_its_atom_to_the_near_image():
+    """Ti starts past the midpoint of its two oxygens: what is restrained is the
+    short contact at the answer, and a second fit has nothing to correct."""
+    def phase(z):
+        atoms = [rx.Atom(label=a, species=a[:-1], biso=P(value=.5),
+                         **{c: P(value=v) for c, v in zip("xyz", xyz, strict=True)})
+                 for a, xyz in (("Pb1", (0, 0, 0)), ("Ti1", (.5, .5, z)), ("O1", (.5, .5, .08)),
+                                ("O2", (.5, 0, .6)))]
+        cell = {k: P(value=v) for k, v in dict(a=3.9, b=3.9, c=4.15, alpha=90., beta=90.,
+                                               gamma=90.).items()}
+        return rx.Phase(name="p", space_group="P 4 m m", cell=cell, atoms=atoms)
+    record = dict(qmin=0.0, qmax=25.0)
+    r = np.arange(1.5, 10, .02)
+    model, values = _model(phase(.55), "neutron", r=r, qdamp=.05, record=record)
+    g = model.evaluate(values) + np.random.default_rng(4).normal(0, .05, len(r))
+    data = PDFData(r=r.tolist(), g=g.tolist(), sigma=[.05] * len(r), record=record)
+    start = phase(.59)
+    start.restraints = [rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=1.95, sigma=.01)]
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+    ref = rx.PDFRefinement(Structure(phases=[start]), ins, extension=20.0)
+    stages = [["phases.0.atoms.Ti1.dof.*"], ["instrument.scale"]]
+    first, again = (_values(ref.fit(data, stages=stages)) for _ in range(2))
+    path = next(p for p in first if p.startswith("phases.0.atoms.Ti1."))
+    assert again[path] == pytest.approx(first[path], abs=1e-6)
+
+
+@pytest.mark.parametrize("where", ["scale", "lor_size"])
+def test_a_flag_a_g_does_not_read_is_refused(where):
+    phase, data = _true()
+    structure, ins = _start(phase)
+    getattr(structure.phases[0], where).vary = True
+    with pytest.raises(ValueError, match=rf"phases\.0\.{where}: flagged vary=True, and a G"):
+        rx.refine_pdf(structure, ins, data, extension=20.0)
+
+
+def test_a_gap_in_a_fine_grid_is_not_a_coarse_one():
+    r = np.arange(1.5, 20, .02)
+    phase, data = _true(r=r[(r < 8) | (r > 9)], record={"qmin": 0.0, "qmax": 28.0})
+    found = rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+    assert "PDF_UNDERSAMPLED" not in [d.code for d in found]
+
+
+def test_esds_that_were_not_used_are_said():
+    phase, data = _true(sigma=.02)
+    data.sigma = [*data.sigma[:7], float("nan"), *data.sigma[8:]]
+    result = rx.refine_pdf(*_start(phase), data, extension=20.0)
+    said = next(d for d in result.diagnostics if d.code == "PDF_SIGMA_BANDED")
+    assert said.message.startswith(f"1 of the {len(data.r)} points") and result.sigma is None
+    assert f"r = {data.r[7]:.4g} Å" in said.message
