@@ -133,7 +133,8 @@ class PDFRefinement:
 
     An atom that a fit moves onto a special position keeps the number of
     positions it was fitted at, in later fits too, until it is moved or its
-    occupancy is changed (``SITE_MULTIPLICITY_KEPT``).
+    occupancy is changed (``SITE_MULTIPLICITY_KEPT``).  An earlier answer that is
+    put back, in :attr:`structure`, has the counts it was fitted at.
 
     A fit that raises leaves both models as they were.
     """
@@ -159,17 +160,18 @@ class PDFRefinement:
             for atom in phase.atoms:
                 if atom.aniso is not None:      # another fit's tensor is a statement here
                     atom.aniso._landed_at = None
-        #: each atom of the last answer: its site, its label, how it was put in
-        #: the cell and its tensor
+        #: the atoms of every site where a fit left one at a count it was fitted
+        #: with, newest first: the site, the label, how it was put in the cell and
+        #: its tensor
         self._answer: list[tuple] = []
 
     def _splits(self, structure: Structure) -> tuple[list[SiteSplit], set[int]]:
         """How each atom is put in the cell for the call starting now, and which
-        atoms keep that from the last answer.
+        atoms keep that from an earlier answer.
 
         This is asked once a call, and all else that is said or worked out about
         a site in it reads the answer.  It is decided from the coordinates, but
-        for a site the last answer left just so: that keeps the larger count it
+        for a site an answer of this object left just so: that keeps the larger count it
         was fitted at, and the tensor it was fitted with, as a ``Refinement``
         keeps them.  What is remembered goes by the site and not by the atom's
         label or its place in the list.  A site moved, re-occupied or put in
@@ -181,8 +183,11 @@ class PDFRefinement:
         out, kept = site_splits(phase), set()
         for j, atom in enumerate(phase.atoms):
             here = [was for was in self._answer if was[0] == _site_of(phase, atom)]
-            # two atoms on one site: its own label first, then the larger count
-            was = max(here, key=lambda w: (w[1] == atom.label, len(w[2].rot)), default=None)
+            # two atoms on one site, or two answers: its own label first, then its own
+            # tensor, then the larger count
+            tensor = None if atom.aniso is None else atom.aniso.values()
+            was = max(here, key=lambda w: (w[1] == atom.label, w[3] == tensor, len(w[2].rot)),
+                      default=None)
             keep = was is not None and len(was[2].rot) > len(out[j].rot)
             if keep:
                 out[j] = was[2]
@@ -236,7 +241,6 @@ class PDFRefinement:
         from .refine import (
             _anti_bump_start_phases,
             _restraint_pairs_stale_diagnostics,
-            _site_of,
         )
         splits, kept = self._splits(structure)
         given = _input_findings(structure, instrument, kept)
@@ -273,11 +277,24 @@ class PDFRefinement:
         result.diagnostics += _restraint_pairs_stale_diagnostics(
             structure, contacts, [SimpleNamespace(ops=[(at.rot, at.tran) for at in splits])])
         self.structure, self.instrument = structure, instrument
-        phase = structure.phases[0]
-        self._answer = [(_site_of(phase, atom), atom.label, split,
-                         None if atom.aniso is None else atom.aniso.values())
-                        for atom, split in zip(phase.atoms, splits, strict=True)]
+        self._remember(structure.phases[0], splits)
         return result
+
+    def _remember(self, phase, splits: list[SiteSplit]) -> None:
+        """Keep what the next calls need to count this answer's atoms as it did.
+
+        An earlier answer may be put back, so what those left stays beside it.
+        """
+        from .refine import _site_of
+        now = [(_site_of(phase, atom), atom.label, split,
+                None if atom.aniso is None else atom.aniso.values())
+               for atom, split in zip(phase.atoms, splits, strict=True)]
+        # a site counted as its coordinates say needs no memory, whoever sits there
+        landed = {at[0] for at, fresh in zip(now, site_splits(phase), strict=True)
+                  if len(at[2].rot) > len(fresh.rot)}
+        now = [at for at in now if at[0] in landed]
+        known = [(site, label, tensor) for site, label, _, tensor in now]
+        self._answer = now + [at for at in self._answer if (at[0], at[1], at[3]) not in known]
 
 
 def _as_lists(stages) -> list[list[str]] | None:
@@ -374,7 +391,7 @@ def _input_findings(structure: Structure, instrument: PDFInstrument,
                     kept: set[int]) -> list[Diagnostic]:
     """What a powder fit says of the structure it is given, where a G(r) reads it too.
 
-    The atoms of ``kept`` are counted as the last answer had them, so none of
+    The atoms of ``kept`` are counted as the answer they are from had them, so none of
     them is said to be put on its special position.
     """
     from .crystallography.neutron import (

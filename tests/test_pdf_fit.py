@@ -1221,6 +1221,23 @@ def test_a_landed_atom_keeps_its_count_under_another_label_and_place():
         ["phases.0.atoms.O9"]]
 
 
+@pytest.mark.parametrize("tensor", [False, True])
+def test_an_earlier_answer_put_back_has_the_count_it_was_fitted_at(tensor):
+    ref, data, first = _landed(tensor)
+    models = ref.structure, ref.instrument
+    # another G(r) takes the atom along the mirror, so the last answer has it elsewhere
+    phase = ref.structure.phases[0].model_copy(deep=True)
+    phase.atoms[2].x.value += .004
+    ref.structure = Structure(phases=[phase])
+    ref.fit(data, stages=ONTO_THE_MIRROR)
+    phase.atoms[2].occ.value = 1.0
+    ref.fit(data, stages=SCALE)
+    for structure, instrument in (models, (first.structure, first.instrument)):
+        ref.structure, ref.instrument = structure, instrument
+        again = ref.fit(data, stages=SCALE)
+        assert again.statistics.rw < 1e-6 and "SITE_MULTIPLICITY_KEPT" in _codes(again)
+
+
 def test_a_landed_tensor_is_kept_and_one_atom_there_takes_an_allowed_one():
     ref, data, first = _landed(tensor=True)
     kept = next(d for d in first.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT")
