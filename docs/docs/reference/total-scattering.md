@@ -396,6 +396,7 @@ It also stops where the tail of a peak would be longer than the data and `extens
 With a broadening free too, the two can grow past that together, and the fit ends with `PDF_PAIRS_UNSETTLED`.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
 A restraint that names no image takes the nearest one, chosen again each time the pairs are listed.
+Where its target is longer than the way to the midpoint of two images, it drives the atom from one to the other and back: `PDF_PAIRS_UNSETTLED` then names the restraint and both images, and `op_index` and `translation` say which is meant.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
 A factor on all the occupancies is a factor on the scale, so those do not refine together.
 

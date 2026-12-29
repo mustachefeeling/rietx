@@ -62,6 +62,7 @@ from .model.forward_pdf import (
 )
 from .model.pdf_reduction import polynomial_step
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
+from .model.restraints import CompiledRestraints, _Bond, _bond_value_np, restraint_residual
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL, LinearInequality
@@ -79,7 +80,7 @@ from .schemas.pdf import (
 from .schemas.pdf_result import PDFResult, PDFStatistics, PDFSupport
 from .schemas.plan import CORRELATION_GUARD
 from .schemas.results import RefinedParameter
-from .schemas.structure import Structure
+from .schemas.structure import Structure, restraint_atoms
 from .strategy.staged import (
     GuardFinding,
     GuardReport,
@@ -134,7 +135,8 @@ class PDFRefinement:
 
     An atom that a fit moves onto a special position keeps the number of
     positions it was fitted at, in later fits too, until it is moved or its
-    occupancy is changed (``SITE_MULTIPLICITY_KEPT``).
+    occupancy is changed (``SITE_MULTIPLICITY_KEPT``).  An earlier answer that is
+    put back, in :attr:`structure`, has the counts it was fitted at.
 
     A fit that raises leaves both models as they were.
     """
@@ -160,17 +162,18 @@ class PDFRefinement:
             for atom in phase.atoms:
                 if atom.aniso is not None:      # another fit's tensor is a statement here
                     atom.aniso._landed_at = None
-        #: each atom of the last answer: its site, its label, how it was put in
-        #: the cell and its tensor
+        #: the atoms of every site where a fit left one at a count it was fitted
+        #: with, newest first: the site, the label, how it was put in the cell and
+        #: its tensor
         self._answer: list[tuple] = []
 
     def _splits(self, structure: Structure) -> tuple[list[SiteSplit], set[int]]:
         """How each atom is put in the cell for the call starting now, and which
-        atoms keep that from the last answer.
+        atoms keep that from an earlier answer.
 
         This is asked once a call, and all else that is said or worked out about
         a site in it reads the answer.  It is decided from the coordinates, but
-        for a site the last answer left just so: that keeps the larger count it
+        for a site an answer of this object left just so: that keeps the larger count it
         was fitted at, and the tensor it was fitted with, as a ``Refinement``
         keeps them.  What is remembered goes by the site and not by the atom's
         label or its place in the list.  A site moved, re-occupied or put in
@@ -182,8 +185,11 @@ class PDFRefinement:
         out, kept = site_splits(phase), set()
         for j, atom in enumerate(phase.atoms):
             here = [was for was in self._answer if was[0] == _site_of(phase, atom)]
-            # two atoms on one site: its own label first, then the larger count
-            was = max(here, key=lambda w: (w[1] == atom.label, len(w[2].rot)), default=None)
+            # two atoms on one site, or two answers: its own label first, then its own
+            # tensor, then the larger count
+            tensor = None if atom.aniso is None else atom.aniso.values()
+            was = max(here, key=lambda w: (w[1] == atom.label, w[3] == tensor, len(w[2].rot)),
+                      default=None)
             keep = was is not None and len(was[2].rot) > len(out[j].rot)
             if keep:
                 out[j] = was[2]
@@ -241,7 +247,6 @@ class PDFRefinement:
         from .refine import (
             _anti_bump_start_phases,
             _restraint_pairs_stale_diagnostics,
-            _site_of,
         )
         splits, kept = self._splits(structure)
         given = _input_findings(structure, instrument, kept)
@@ -275,13 +280,27 @@ class PDFRefinement:
             work.stages.append(_stage_record(stage, n, stages is None, structure, table))
             work.solve()
         result = _result(self, work)
-        result.diagnostics += _restraint_pairs_stale_diagnostics(structure, contacts)
+        result.diagnostics += _restraint_pairs_stale_diagnostics(
+            structure, contacts, [SimpleNamespace(ops=[(at.rot, at.tran) for at in splits])])
         self.structure, self.instrument = structure, instrument
-        phase = structure.phases[0]
-        self._answer = [(_site_of(phase, atom), atom.label, split,
-                         None if atom.aniso is None else atom.aniso.values())
-                        for atom, split in zip(phase.atoms, splits, strict=True)]
+        self._remember(structure.phases[0], splits)
         return result
+
+    def _remember(self, phase, splits: list[SiteSplit]) -> None:
+        """Keep what the next calls need to count this answer's atoms as it did.
+
+        An earlier answer may be put back, so what those left stays beside it.
+        """
+        from .refine import _site_of
+        now = [(_site_of(phase, atom), atom.label, split,
+                None if atom.aniso is None else atom.aniso.values())
+               for atom, split in zip(phase.atoms, splits, strict=True)]
+        # a site counted as its coordinates say needs no memory, whoever sits there
+        landed = {at[0] for at, fresh in zip(now, site_splits(phase), strict=True)
+                  if len(at[2].rot) > len(fresh.rot)}
+        now = [at for at in now if at[0] in landed]
+        known = [(site, label, tensor) for site, label, _, tensor in now]
+        self._answer = now + [at for at in self._answer if (at[0], at[1], at[3]) not in known]
 
 
 def _as_lists(stages) -> list[list[str]] | None:
@@ -350,11 +369,21 @@ def _esd_findings(data: PDFData) -> list[Diagnostic]:
         return []
     s = np.asarray(data.sigma, dtype=np.float64)
     bad = ~(np.isfinite(s) & (s > 0))
+    r, edges = data.r_values(), np.flatnonzero(np.diff(np.r_[True, bad, True].astype(int)))
+    if bad.all():
+        lacks, cure = "None of the", "This is a fit to a G(r) without esds."
+    else:
+        # the longest run of points that have one, which a next call can fit
+        a, b = max(zip(edges[::2], edges[1::2], strict=True), key=lambda run: run[1] - run[0])
+        lacks = f"{int(bad.sum())} of the"
+        cure = f"The first is at r = {r[bad][0]:.4g} Å."
+        if b - a > 1:
+            cure += (f" The longest stretch with an esd at every point is rmin={r[a]:.10g}, "
+                     f"rmax={r[b - 1]:.10g}.")
     return [Diagnostic(
         level="info", code="PDF_SIGMA_BANDED", where=[], value=float(bad.mean()),
-        message=(f"{int(bad.sum())} of the {len(s)} points fitted have no usable esd, the first "
-                 f"at r = {data.r_values()[bad][0]:.4g} Å, so the fit weighted every point alike "
-                 f"and reports no χ². Set rmin and rmax to leave them out."))]
+        message=(f"{lacks} {len(s)} points fitted {'has a' if bad.all() else 'have no'} usable esd, "
+                 f"so the fit weighted every point alike and reports no χ². {cure}"))]
 
 
 def _stage_record(stage, n: int, flagged: bool, structure: Structure,
@@ -378,7 +407,7 @@ def _input_findings(structure: Structure, instrument: PDFInstrument,
                     kept: set[int]) -> list[Diagnostic]:
     """What a powder fit says of the structure it is given, where a G(r) reads it too.
 
-    The atoms of ``kept`` are counted as the last answer had them, so none of
+    The atoms of ``kept`` are counted as the answer they are from had them, so none of
     them is said to be put on its special position.
     """
     from .crystallography.neutron import (
@@ -969,6 +998,7 @@ class _Fit:
         """Refine what is free, listing the pairs again until that changes nothing."""
         settled = refused = None
         self.found = []
+        listed = [self.model.restraints]
         for tried in range(1, self.max_compiles + 1):
             started, self.no_curve = _cost(self.residual(self.table.x0())), 0
             self.met, self.laid, theta = set(), set(), self.table.x0()
@@ -1002,6 +1032,7 @@ class _Fit:
                     ("there are more than the memory holds",
                      "Fit a shorter range, or with a smaller extension."))
                 break
+            listed.append(self.model.restraints)
             after = _cost(self.residual(self.table.x0()))
             # a solve that met the edge of its grid of r stopped there, minimum or not
             finer = grid is not None and self.model.q_step.finest < grid.finest
@@ -1015,11 +1046,42 @@ class _Fit:
                + refused.removeprefix("PDF_WIDTH_NONPOSITIVE: ") if refused else
                f"after {tried} round{'s' * (tried > 1)} of listing the pairs of atoms and "
                f"solving again, the fit was still moving")
+        turning = [] if refused else self._turning(listed)
         self.found.append(Diagnostic(
             level="warning", code="PDF_PAIRS_UNSETTLED", where=[], value=float(tried),
-            message=f"The refined values are not final: {why}.",
+            message=" ".join([f"The refined values are not final: {why}.", *turning]),
             suggestion=(cure if refused else
+                        "Name the image each restraint named here is meant for, by its op_index and "
+                        "translation, and refit." if turning else
                         "Start from the refined values, or free fewer parameters first.")))
+
+    def _turning(self, listed: list) -> list[str]:
+        """What to say of each restraint whose nearest image went and came back over
+        the last three listings, pulling the atoms away from itself each time."""
+        if len(listed) < 3 or listed[-1] is None:
+            return []
+        values, phase, out = self.table.decode(self.table.x0()), self.structure.phases[0], []
+        for k, (first, other, now) in enumerate(zip(*(of.items for of in listed[-3:]), strict=True)):
+            rows = [restraint_residual(CompiledRestraints([item], []), values)
+                    for item in (first, other, now)]
+            # two images as far away as each other are one to the fit
+            if np.abs(rows[0] - rows[2]).max() > 1e-6 or np.abs(rows[1] - rows[2]).max() <= 1e-6:
+                continue
+            said = phase.restraints[k]
+            name = "–".join(label for _, label in restraint_atoms(said))
+            images = "" if not isinstance(now, _Bond) else ": " + " and ".join(
+                f"op_index={self._op_index(item)}, translation="
+                f"{tuple(int(v) for v in np.rint(item.n))} is at {_bond_value_np(item, values):.4g} Å"
+                for item in (now, other))
+            out.append(f"{type(said).__name__} {k} ({name}) names no image, and the nearest is "
+                       f"another one each time{images}.")
+        return out
+
+    def _op_index(self, item: _Bond) -> int:
+        """Which of the operations of its second atom a bond's image is made with."""
+        split = self.splits[item.j]
+        return next(k for k, (rot, tran) in enumerate(zip(split.rot, split.tran, strict=True))
+                    if np.array_equal(rot, item.R) and np.array_equal(tran, item.t))
 
 
 def _nyquist_points(r: np.ndarray, spacing: float) -> np.ndarray:
@@ -1225,14 +1287,13 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
             where=edge[0],
             message=edge[1], suggestion=edge[2]))
     steps = np.diff(r)
-    wide = steps >= (np.inf if spacing is None else spacing)
     # two wide steps together are a coarse grid, and one alone a gap in a fine one
-    coarse = wide & (np.append(wide[1:], len(steps) == 1) | np.insert(wide[:-1], 0, False))
-    if coarse.any():
-        step = float(steps[coarse].max())
+    pairs = np.minimum(steps[:-1], steps[1:]) if len(steps) > 1 else steps
+    step = float(pairs.max())
+    if spacing is not None and step >= spacing:
         found.append(Diagnostic(
             level="warning", code="PDF_UNDERSAMPLED", where=[], value=step,
-            message=(f"The steps of this G(r) are up to {step:.4g} Å wide, and its cutoff of "
+            message=(f"This G(r) has neighbouring steps of {step:.4g} Å or more, and its cutoff of "
                      f"{data.record.qmax:.4g} Å⁻¹ needs steps under {spacing:.4g} Å. What S(Q) "
                      f"holds above {math.pi / step:.4g} Å⁻¹ is mixed into the rest, so the "
                      f"refined values and esds may be off."),

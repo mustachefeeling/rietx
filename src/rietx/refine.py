@@ -19587,8 +19587,8 @@ def _contact_geometry(phase) -> tuple:
             phase.cell.lengths_angles())
 
 
-def _restraint_pairs_stale_diagnostics(structure: Structure,
-                                       since: list) -> list[Diagnostic]:
+def _restraint_pairs_stale_diagnostics(structure: Structure, since: list,
+                                       sites: list | None = None) -> list[Diagnostic]:
     """``RESTRAINT_PAIRS_STALE`` — a contact inside r₀ that no row restrains.
 
     The anti-bump pair list is built by the caller, once, so the plan's row
@@ -19605,15 +19605,18 @@ def _restraint_pairs_stale_diagnostics(structure: Structure,
     never named, which makes "entered" true.  A phase whose coordinates and
     cell are bit-for-bit where they started has the same contacts, so none
     entered and neither search runs.  ``run_stage`` runs it too, one stage's
-    start being its own ``since``.
+    start being its own ``since``.  ``sites`` is, per phase, what the rows'
+    images are counted in; ``None`` counts them afresh.
     """
     from .model.restraints import anti_bump_contact_keys, stale_anti_bump_pairs
 
     out: list[Diagnostic] = []
-    for phase, start in zip(structure.phases, since, strict=True):
+    for phase, start, at in zip(structure.phases, since,
+                                sites or [None] * len(since), strict=True):
         if start is None or _contact_geometry(start) == _contact_geometry(phase):
             continue
-        stale = stale_anti_bump_pairs(phase, since=anti_bump_contact_keys(start))
+        stale = stale_anti_bump_pairs(phase, since=anti_bump_contact_keys(start, sites=at),
+                                      sites=at)
         if not stale:
             continue
         shown = "; ".join(f"{i}–{j} {d:.3f} Å (r₀ {r0:.3g})"
