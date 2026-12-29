@@ -188,8 +188,10 @@ change.
   refused at its own stage.
 - *A phase the data do not hold.* The run lets such a phase's undecided cell be, once a stage has
   read the phase as unseen. So where only an undecided cell stands in the way, the plan's stages
-  before the refused one are run on a copy, and its table answers (`_table_before`). That solves no
-  stage twice before a refusal, and costs those stages once more where the fit then runs. An absent
+  before the refused one are run on a copy, and its table answers (`_table_before`). A refusal
+  then costs what the run would have cost up to that stage, and a fit that runs solves those
+  stages twice. Over 144 calls, λ set to refine and λ left to the plan got the same verdict and
+  the same numbers. An absent
   Ni phase with its cell 1000 ppm wrong gives both λ within 0.2 ppm. A single-pattern fit with λ set
   to refine still refuses it.
 - *A cell that reaches λ through another pattern.* Ni in a time-of-flight bank alone, undecided and
