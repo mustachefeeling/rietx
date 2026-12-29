@@ -238,6 +238,15 @@ def test_a_weighed_powder_has_a_scale_and_a_coordination_number():
     assert scale.value == pytest.approx(1, abs=0.03)
 
 
+def test_the_polynomial_takes_atoms_off_a_shell_and_not_off_a_fit():
+    """What the manual says of a coordination number, and why it is read without one."""
+    sq = _reduce(_runs(), _model(WEIGHED))
+    assert sq.record.reduction.polynomial.on and sq.record.scale_is == "absolute"
+    assert _neighbours(sq) == pytest.approx(9.7, abs=0.1)
+    scale = next(p for p in _refine(sq).parameters if p.path == "instrument.scale")
+    assert scale.value == pytest.approx(1, abs=0.03)
+
+
 @pytest.mark.parametrize("off, misses", [
     ("absorption", "normalisation"), ("can_shading", "normalisation"),
     ("multiple_scattering", "normalisation")])

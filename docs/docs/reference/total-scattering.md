@@ -76,6 +76,7 @@ Nothing but time-of-flight banks, which have to be merged, is resampled onto an 
 The scale of the S(Q) is arbitrary, and `ReductionRecord.scale_is` says so.
 A density, a packing fraction or a coordination number needs an absolute one, so none can be read from this S(Q) or its G(r).
 The exception is a powder that was weighed and measured by [time of flight](#correct-for-the-powder-and-its-can), where `ReductionRecord.scale_is` can be `"absolute"`.
+Read them with the polynomial off, as [that section](#correct-for-the-powder-and-its-can) says.
 The X-ray form factors carry no resonant terms, so near an absorption edge of the sample the normalisation is off.
 
 ### Choose the reach of the polynomial
@@ -254,6 +255,9 @@ It also has to be stated where the empty instrument or any other blank is not su
 A crystal scatters next to nothing coherently there, so G(r) comes out too high by $(\langle b^2\rangle/\langle b\rangle^2)\,(2/\pi)\int_0^{Q_\mathrm{min}} Q \sin(Qr)\,dQ$.
 The first factor is 1 for one element.
 Take that off before you read a coordination number: from 1 Å⁻¹ up, it added 0.66 to palladium's 12.
+Reduce with `changes={"polynomial.on": False}` for it too.
+The polynomial takes the slow part of the crystal's own G(r) with it, and with an `r_poly` of 1.9 Å the 12 read 9.7.
+A fit with `refine_pdf` needs neither, because its model starts at the same Q and goes through the same polynomial.
 
 #### What is left in
 
