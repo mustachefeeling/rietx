@@ -376,15 +376,17 @@ unit, and each other task is ticked or declined with its reason.
 ## Handover log
 
 - **2026-12-29** — Two pieces owed here by Mike's side, on branch `owed/tof-c6-20261229`.
-  *An `.xy` file of counts per µs.* With `intensity_basis="density"` and no esd column, the file now gets
+  *An `.xy` file of counts per µs.* Where the file's own y unit says so and it has no esd column, it now gets
   the σ of the count behind each channel, √max(y·W, 1)/W, as a NeXus file already did. Weights, and so
   fitted numbers, move for such a file. Values that are no plain count (a negative one, an XYDATA
   multiplier) get no σ, and `PATTERN_INTENSITY_SCALED` says why. One function serves both readers.
   *The gap and the reach of a bank's regions, on the 14 measured banks* that the 2026-12-25 entry says are
-  still owed. Nothing prefers another value to 20 channels or 2 FWHM, so both stay. From 13 channels per FWHM
-  up, gaps of 10, 20 and 40 cut the same regions. The numbers of the seven published patterns are in the
+  still owed. Nothing prefers another gap to 20 channels, and 20 and 2 FWHM stay as ruled. From 13 channels per
+  FWHM up, gaps of 10, 20 and 40 cut equally many regions. A reach of 3 FWHM would leave less misfit outside
+  the regions than 2 on the published WISH banks, at most 1 % of it on calculated peaks where 2 leaves up to 16 %, but it joins the regions until one holds 98 % of χ². The numbers of the seven published patterns are in the
   two audit rows. The other seven are not published, so the rows give their direction alone.
-  *Next:* whether the nearest line's width is right for a residual peak was not measured.
+  *Next:* a hole cut out of a file's flight times still widens W at the two channels beside it, for σ and for
+  the model alike (`channel_widths`), as on a NeXus file. Whether the nearest line's width is right for a residual peak was not measured.
 
 - **2026-12-28** — A person whose flight-time file does not say what a channel holds is now told, in the message
   itself, that the two readings differ by the channel width. It used to say `W(T)` and leave the reader to

@@ -388,6 +388,37 @@ def test_an_xy_density_that_is_no_count_withholds_sigma_and_says_so(
         assert "NXdata" not in d.message + (d.suggestion or "")
 
 
+@pytest.mark.parametrize("row", ["7040.0 n/a", "7040.0 11 1 2", "7040.0 ---",
+                                 "7040.0 nan"])
+def test_a_text_row_not_read_as_data_leaves_its_neighbours_widths(row, tmp_path):
+    """The row's flight time is still in the file, so W beside it stays 4 µs."""
+    p = tmp_path / "r.xy"
+    p.write_text("".join(f"{c}\n" for c in HEAD + ("' The Y-axis unit is: counts/us",))
+                 + "".join((row if i == 10 else f"{7000.0 + 4.0 * i} {i + 1}") + "\n"
+                           for i in range(40)), encoding="utf-8")
+    found: list = []
+    pat = rx.read_pattern(str(p), diagnostics=found)
+    y = np.array([i + 1.0 for i in range(40) if i != 10])
+    np.testing.assert_allclose(pat.sigma, np.sqrt(y * 4.0) / 4.0, rtol=1e-12)
+    note, = [d for d in found if d.code == "PATTERN_SIGMA_FROM_DENSITY"]
+    assert "4 µs in every channel" in note.message
+
+
+def test_a_derived_sigma_is_not_questioned_as_a_column(tmp_path):
+    """Below one count in every channel the derived σ is 1/W throughout.  It is
+    no column of the file's, and what the reader says is that y·W is no count."""
+    p = tmp_path / "low.xy"
+    p.write_text("".join(f"{c}\n" for c in HEAD + ("' The Y-axis unit is: counts/us",))
+                 + "".join(f"{7000.0 + 4.0 * i} {0.1 + 0.001 * i}\n" for i in range(40)),
+                 encoding="utf-8")
+    found: list = []
+    pat = rx.read_pattern(str(p), diagnostics=found)
+    assert pat.sigma == [0.25] * 40
+    assert "PATTERN_SIGMA_CONSTANT" not in [d.code for d in found]
+    note, = [d for d in found if d.code == "PATTERN_SIGMA_FROM_DENSITY"]
+    assert "At 40 of 40 points y·W is between 0 and 1" in note.message
+
+
 @pytest.mark.parametrize("fac_y, code", [
     (1, "PATTERN_SIGMA_FROM_DENSITY"), (100, "PATTERN_INTENSITY_SCALED")])
 def test_an_xydata_multiplier_leaves_a_density_no_count(fac_y, code, tmp_path):
@@ -402,7 +433,10 @@ def test_an_xydata_multiplier_leaves_a_density_no_count(fac_y, code, tmp_path):
     note, = [d for d in found if d.code in ("PATTERN_SIGMA_FROM_DENSITY",
                                             "PATTERN_INTENSITY_SCALED")]
     assert note.code == code and (pat.sigma is None) == (fac_y != 1)
-    assert fac_y == 1 or "multiplied by 100" in note.message
+    assert fac_y == 1 or ("multiplied by 100" in note.message
+                          and "no multiplier" in note.suggestion)
+    # one message says what σ is, and the multiplier's own does not contradict it
+    assert not any("Poisson value" in d.message for d in found)
 
 
 # ------------------------------------------------------- the width itself

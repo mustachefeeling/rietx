@@ -1332,8 +1332,8 @@ def channel_widths(tof: Any, every: Any = None) -> np.ndarray:
     ``CompiledTOFModel.channel_width_factor`` takes.
 
     ``every`` is the file's column before rows were dropped, so a channel the
-    reader drops for a NaN *intensity* leaves its neighbours' widths as the
-    file spaced them.  A channel with no flight time has no place and is not
+    reader drops for a NaN *intensity*, or a text row it could not read as
+    data, leaves its neighbours' widths as the file spaced them.  A channel with no flight time has no place and is not
     in it, and neither is one outside ``tof``'s range, so rows a writer padded
     with a zero flight time and no intensity widen no end channel.  ``tof``
     must be among ``every``'s finite values, at least two."""
@@ -1373,17 +1373,18 @@ def density_sigma(tof: Any, intensity: Any, sigma: Any, declared: str, *,
                "values)" if negative else
                f"but the file also has them multiplied by {scale:g}"
                if scale != 1.0 else
-               "and not a count over µs alone (a charge or a monitor may have "
-               "divided it too)")
+               "and not a count over µs alone in a spelling this reader knows (a "
+               "charge or a monitor may have divided it too)")
         diagnostics.append(Diagnostic(
             level="warning", code="PATTERN_INTENSITY_SCALED",
             message=(f"{Path(path).name} states its intensity unit as "
                      f"{declared!r}, a density per µs of flight time, {why}. So "
-                     "y·W, with W the channel width, is not the count, and no σ "
-                     "was derived. A fit then takes σ = √max(y, 1), which is not "
+                     "nothing says that y·W, with W the channel width, is the "
+                     "count, and no σ was derived. A fit then takes σ = √max(y, 1), which is not "
                      "the error of these values."),
             where=["sigma"],
-            suggestion=("Export the signal in counts, with nothing subtracted, or "
+            suggestion=("Export the signal in counts, with nothing subtracted"
+                        + (" and no multiplier" if scale != 1.0 else "") + ", or "
                         f"supply the esds: write them to {home}, or set "
                         "pattern.sigma.")))
     return sigma
@@ -1432,6 +1433,12 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
         varying = ("" if lo == hi else
                    " On a varying step W is a centred estimate, one-sided at "
                    "the two end channels.")
+        # a count is whole, so one above 0 and below 1 is no count
+        n = y * width
+        part = int(np.count_nonzero((n > 0) & (n < 1.0 - INTEGRAL_TOL)))
+        varying += ("" if not part else
+                    f" At {part} of {y.size} points y·W is between 0 and 1, "
+                    "which no count is, so the values may not be counts per µs.")
         if errors is None:
             had = f"has no {column}"
         else:

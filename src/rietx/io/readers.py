@@ -176,7 +176,9 @@ def read_pattern(path: str | Path, *, diagnostics: list[Diagnostic] | None = Non
         notes.extend(_apply_nonpositive_sigma(data, rule, p.name))
         notes.extend(_not_counts_diagnostics(data, p.name))
         notes.extend(_axis_diagnostics(data, reader, p.name))
-        notes.extend(_constant_sigma_diagnostics(data, reader, p.name))
+        # a σ the reader derived is no column of the file's to question
+        if not any(d.code == "PATTERN_SIGMA_FROM_DENSITY" for d in notes):
+            notes.extend(_constant_sigma_diagnostics(data, reader, p.name))
         notes.extend(_dead_channel_diagnostics(data, p.name))
     finally:
         if diagnostics is not None:

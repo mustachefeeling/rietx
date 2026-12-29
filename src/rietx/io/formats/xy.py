@@ -89,7 +89,9 @@ format itself names (``io/CLAUDE.md`` § Metadata).  The multipliers are
 — x times ``fac_x``, y and σ times ``fac_y`` — and a factor other than 1 says
 so (``XYDATA_INTER_APPLIED``, at ``info``), since every number the pattern
 holds is then not the number the file wrote.  A file with no σ column gets the
-Poisson fallback on the multiplied y, which is what FullProf computes too.  The
+Poisson fallback on the multiplied y, which is what FullProf computes too, but
+for a flight time's stated density (above): a ``fac_y`` other than 1 withholds
+its derived σ, since nothing says which of the two values y·W was a count in.  The
 manual does not say which comes first, so it was measured: FullProf 8.20
 (``fp2k``, run as a black box on synthetic files) refines a file of y/2 under
 ``fac_y = 2`` to the same χ² as the file of y under ``fac_y = 1``, which puts σ
@@ -508,9 +510,23 @@ def _xydata_heading(lines: list[str], path: Path
     return temperature, fac_x, fac_y
 
 
+def _first_numbers(rows: list[list[str]]) -> np.ndarray:
+    """The first field of each row that has one reading as a finite number."""
+    out = []
+    for parts in rows:
+        try:
+            out.append(float(parts[0]))
+        except (IndexError, ValueError):
+            continue
+    found = np.array(out, dtype=np.float64)
+    return found[np.isfinite(found)]
+
+
 def _inter_applied(path: Path, fac_x: float, fac_y: float, axis: AxisKind,
-                   has_sigma: bool) -> Diagnostic:
-    """``XYDATA_INTER_APPLIED`` — the record that the numbers are not the file's."""
+                   has_sigma: bool, density: bool) -> Diagnostic:
+    """``XYDATA_INTER_APPLIED`` — the record that the numbers are not the file's.
+    ``density`` is a flight time's stated density, where
+    :func:`base.density_sigma` says what σ is."""
     noun = "2θ" if axis == "two_theta" else "flight time"
     acts, where = [], []
     if fac_x != 1.0:
@@ -520,7 +536,7 @@ def _inter_applied(path: Path, fac_x: float, fac_y: float, axis: AxisKind,
         acts.append(f"every intensity{' and σ' if has_sigma else ''} "
                     f"multiplied by fac_y = {fac_y:g}")
         where.extend(["intensity", "sigma"] if has_sigma else ["intensity"])
-    tail = ("" if has_sigma or fac_y == 1.0 else
+    tail = ("" if has_sigma or density or fac_y == 1.0 else
             " The file has no σ column, so σ is the Poisson value of the "
             "multiplied intensity, as FullProf computes it.")
     return Diagnostic(
@@ -724,6 +740,9 @@ def read_xy(path: str | Path, *, axis: str | None = None,
                    diagnostics=diagnostics if (stated or hint) else None)
     declared = axis
     axis = declared or stated_axis or "two_theta"
+    y_unit = _stated_y_unit(comments)
+    basis = _stated_basis(comments)
+    density = axis == "tof" and basis == "density"
     if fac_x != 1.0 or fac_y != 1.0:
         arr[:, 0] *= fac_x
         arr[:, 1] *= fac_y
@@ -734,7 +753,7 @@ def read_xy(path: str | Path, *, axis: str | None = None,
             # so it is not a σ the multiplier reached (WP-1952)
             diagnostics.append(_inter_applied(
                 p, fac_x, fac_y, axis,
-                sigma is not None and bool(np.any(sigma > 0))))
+                sigma is not None and bool(np.any(sigma > 0)), density))
     # A wide row whose first column, read as 2θ, passes 180° is evidence that
     # the column is no angle: counts written several to a line (issue #1834).
     # Then the width is the cause of whatever the scan checks find.  A wide
@@ -744,14 +763,14 @@ def read_xy(path: str | Path, *, axis: str | None = None,
     from ..readers import TWO_THETA_MAX_DEG
     hi = float(arr[:, 0].max())
     not_angle = arity > 3 and axis == "two_theta" and hi > TWO_THETA_MAX_DEG
-    y_unit = _stated_y_unit(comments)
-    basis = _stated_basis(comments)
     try:
         x, y, sig = ascending(arr[:, 0], arr[:, 1], sigma, path=p, fmt=XY,
                               axis=axis, diagnostics=diagnostics)
-        if (axis == "tof" and basis == "density"
-                and (sig is None or not np.any(sig > 0))):
-            sig = density_sigma(x, y, sig, y_unit, path=p, every=arr[:, 0],
+        if density and (sig is None or not np.any(sig > 0)):
+            # a row that was not read as data still holds its channel's place
+            lost = [parts for _, parts in dropped] + [_fields(s) for _, s in inside]
+            every = np.concatenate([arr[:, 0], fac_x * _first_numbers(lost)])
+            sig = density_sigma(x, y, sig, y_unit, path=p, every=every,
                                 scale=fac_y, diagnostics=diagnostics,
                                 column="esd column", home="a third column")
         data = pattern_data(p, x, y, sig, axis=axis, source_file=p.name,
@@ -843,8 +862,8 @@ XY = PatternFormat(
           "Time-of-flight') reads it in microseconds, and any other stated unit "
           "is named and refused",
     sigma="the third column when present; on a flight time stated as a count "
-          "per µs without one, the Poisson σ of y·W; else the Poisson "
-          "fallback; a FullProf XYDATA heading's INTER fac_y multiplies y and "
+          "per µs without one, the Poisson σ of y·W, and withheld for any "
+          "other density; else the Poisson fallback; a FullProf XYDATA heading's INTER fac_y multiplies y and "
           "σ alike",
     options=("axis", "nonpositive_sigma"),
     # last, but no longer *total*: a file with a NUL in its first 4 kB is not

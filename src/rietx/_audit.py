@@ -4094,7 +4094,8 @@ ROWS: tuple[Row, ...] = (
         scope=('all',)),
     Row("PATTERN_SIGMA_CONSTANT", "code", tier=1, ambiguity=3,
         evidence=('warning; fires exactly when every sigma of the pattern holds one value '
-                  '(readers._constant_sigma_diagnostics), a test of equality with no threshold. It changes '
+                  '(readers._constant_sigma_diagnostics), a test of equality with no threshold, and not on a '
+                  'sigma the reader derived itself (PATTERN_SIGMA_FROM_DENSITY). It changes '
                   'nothing: the sigma is kept and the fit is unweighted, whichever reader '
                   'produced the column (readers.py hook, io/CLAUDE.md § σ). Whether the constant '
                   'is a placeholder (issue #266: xy adopted a third column of 1.0) or a real '
@@ -4152,9 +4153,9 @@ ROWS: tuple[Row, ...] = (
                   "grows with the step ratio), which puts sigma "
                   "about 11 % low and 7 % high at the pair of channels where 4 us meets "
                   "8 us. No threshold. Checked on synthetic files only: no file held "
-                  "states a count per us in NXdata. This "
-                  "reader refused every flight-time axis before #2328, so no earlier sigma "
-                  "is replaced; the Poisson fallback sqrt(y) would be sqrt(W) too large (2.0 "
+                  "states a count per us in NXdata. The NeXus "
+                  "reader refused every flight-time axis before #2328, so it replaces no earlier "
+                  "sigma; the .xy reader took the Poisson fallback sqrt(y), sqrt(W) too large (2.0 "
                   "on a 4 us bank). "
                   "tests/test_reader_hdf5.py::test_a_stated_density_on_a_constant_step_takes_the_counts_sigma, "
                   "::test_a_stated_density_on_a_log_binned_bank_is_within_the_gradients_error, "
@@ -4162,7 +4163,9 @@ ROWS: tuple[Row, ...] = (
                   "::test_a_density_whose_errors_dataset_has_no_positive_entry_takes_the_derived_sigma, "
                   "::test_a_row_with_no_intensity_leaves_its_neighbours_widths; the .xy "
                   "route in tests/test_tof_intensity_basis.py::"
-                  "test_an_xy_density_with_no_esd_column_takes_the_derived_sigma"),
+                  "test_an_xy_density_with_no_esd_column_takes_the_derived_sigma and "
+                  "::test_a_text_row_not_read_as_data_leaves_its_neighbours_widths. Rows cut out of "
+                  "the file altogether leave a hole that W spans at the two channels beside it"),
         grounds=("Arithmetic on a declared unit: a count per µs times the channel's width "
                  "is the count, and a count's sigma is Poisson (Larson & Von Dreele 2004, "
                  "GSAS manual LAUR 86-748, p. 127, for the normalisation). No refiner "
@@ -13373,11 +13376,15 @@ ROWS: tuple[Row, ...] = (
                   "cell of 12 A at 7 channels per FWHM goes from 67 regions covering 37 % to 28 "
                   "covering 67 %, and the largest from 14 % of the chi2 to 26 %. On the 14 measured "
                   "banks (2026-12-29) the share on calculated peaks fell from 84, 36, 18 and 3 % to "
-                  "16, 4, 3 and 0 % on the four published WISH banks, at 18 to 32 channels per FWHM; a "
+                  "16, 4, 3 and 0 % on the four published WISH banks (three of CoFe3O5 and one of "
+                  "MnNdMnSbO6, Edinburgh DataShare 2466 and 1408), at 18 to 32 channels per FWHM; a "
                   "reach of 1 left 81, 33, 16 and 0 %, and 3 left 1 % at most. It fell on the NPDF and "
                   "NOMAD banks with 13 or more, and it stayed within 1 % on three POWGEN patterns at "
                   "2.5 to 2.9, where the channel count reaches further. The largest region's share of "
-                  "the chi2 rose from 33 to 54 % and from 9 to 28 % on two of the WISH banks"),
+                  "the chi2 rose on three of those four, from 33 to 54, 9 to 28 and 57 to 68 %. A reach of "
+                  "3 leaves less outside, and joins the regions: 10, 10, 13 and 6 become 6, 7, 8 and "
+                  "5, covering 66 to 81 % of the channels for 61 to 75 %, and one region then holds 98 "
+                  "and 66 % of the chi2 on two of the banks, where 2 gives 54 and 28 %"),
         grounds=("Ruled by Mike in a comment on PR #2253 dated 2026-12-23: 'a floor of 2 drawn FWHM "
                  "each side of a line, which Mike has ruled, and a comparison of 10, 20 and 40 "
                  "channels on those banks'. It sets the ends of a bank's regions, how many there "
@@ -17888,8 +17895,8 @@ ROWS: tuple[Row, ...] = (
     Row("PATTERN_SIGMA_FROM_DENSITY.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence=("names each reading conditionally, channels that hold counts under a "
                   "per-µs unit (set intensity_basis to 'counts' and sigma to None) and a "
-                  "reduction that computed esds (write them to the errors dataset the "
-                  "reader takes as sigma), and a signal also divided by something its "
+                  "reduction that computed esds (write them to the errors dataset, or the .xy "
+                  "file's third column, the reader takes as sigma), and a signal also divided by something its "
                   "unit does not name or background-subtracted (set sigma from the raw "
                   "counts); prescribes none and takes no action "
                   "(base.py sigma_from_density)")),
