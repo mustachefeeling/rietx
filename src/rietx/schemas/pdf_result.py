@@ -13,7 +13,7 @@ from pydantic import Field
 
 from .common import Base, Diagnostic, Provenance
 from .pdf import PDFInstrument, PDFPeakShape, PDFWeighting, ReductionRecord
-from .results import RefinedParameter
+from .results import RefinedParameter, RestraintReport
 from .structure import Structure
 
 #: Where a PDF fit's esds come from (:mod:`rietx.pdf_fit`).
@@ -165,6 +165,10 @@ class PDFResult(Base):
         How many times the solver evaluated the model, all stages together.
     n_compiles
         How many times the pairs of atoms were listed.
+    restraints
+        What each restraint of the structure asks for and what the refined structure
+        gives, as ``RefinementResult.restraints`` lists them. A bond that names no image
+        is measured to the one the fit used. ``None`` where there are no restraints.
     diagnostics
         What the fit found. Empty where there was nothing to say.
     provenance
@@ -201,5 +205,6 @@ class PDFResult(Base):
     n_iterations: int
     #: how many times the pairs of atoms were listed.
     n_compiles: int
+    restraints: RestraintReport | None = None
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     provenance: Provenance
