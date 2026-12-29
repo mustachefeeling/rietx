@@ -413,7 +413,7 @@ the strongest supported pattern beyond an unsupported one is, so a reader can te
   `SEQUENTIAL_MOMENT_HOLD` warns on all 60 of the last. The number the note prints was 3.0 to 5.6 esd on the clean ramps and 9 esd
   or more on the ramps with a gap.
 - **Two later sets, fitted with the new code.** Cr₂O₃ as a second simulated compound: no warning on 10 clean ramps, a note on 10
-  with a strong gap. A gap with a weak moment beyond it, on 60 ramps of the two compounds: 59 notes, 29 of them with a number a
+  with a strong gap. A gap with a weak moment beyond it, on 60 ramps of the two compounds: 59 notes, 28 of them with a number a
   clean ramp also reaches, so the note cannot rule a weak gap out, and the help says so.
 - **Decided** by an independent review that Mike asked for (two reviewers and a third to settle them, on #1411). Mike has not
   ruled on it himself. The 3σ cut does not move, and no constant is added: a level split at 6σ was considered and left out, since
