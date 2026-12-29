@@ -261,6 +261,16 @@ def test_the_transform_may_use_fewer_points_than_the_reduction():
     assert _values(result)["phases.0.atoms.Zn0.biso"] == pytest.approx(.5, abs=1e-3)
 
 
+def test_a_missing_esd_past_the_cutoff_leaves_the_fit_its_esds():
+    """The polynomial was fitted to that point too, so the S(Q) no longer gives Σ."""
+    sq = _reduce("neutron")
+    holed = sq.model_copy(update={"sigma": [*sq.sigma[:-1], float("nan")]})
+    whole, result = (_refine("neutron", of, qmax=17.0, qmin=2.0) for of in (sq, holed))
+    assert whole.statistics.esd_basis == "covariance"
+    assert result.statistics.esd_basis == "nyquist"
+    assert all(p.stderr is not None for p in result.parameters if p.path in result.free_paths)
+
+
 def test_a_fit_needs_the_s_of_q_the_polynomial_was_taken_off():
     sq = _reduce("neutron")
     data = rx.transform_sq(sq, qmax=22.0, r=R)

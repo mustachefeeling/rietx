@@ -625,15 +625,17 @@ class _Transform:
         #: what the reduction of the S(Q) took off it, and so off the model
         self.polynomial = polynomial_step(sq)
         esd = sq.sig_f()
-        esd = None if esd is None else np.where(self.q == 0, 0.0, esd[used])
-        #: σ(F) at the points used, or ``None`` where one has none
+        # the polynomial was fitted to every point, so noise of all of them is in G
+        at = used if self.polynomial is None else slice(None)
+        esd = None if esd is None else np.where(sq.q_values()[at] == 0, 0.0, esd[at])
+        #: σ(F) at the points that went into G(r), or ``None`` where one has none
         self.esd = esd if esd is not None and np.isfinite(esd).all() else None
 
     def factor(self, r: np.ndarray) -> np.ndarray:
         """L with Σ = L Lᵀ, the covariance of G at ``r``."""
         if self.polynomial is None:
             return _sines(r, self.q) * (self.weights * self.esd)
-        return self.through(r) * self.sq.sig_f()
+        return self.through(r) * self.esd
 
     def through(self, r: np.ndarray) -> np.ndarray:
         """The transform after the polynomial, T·M, over every point that was reduced."""
