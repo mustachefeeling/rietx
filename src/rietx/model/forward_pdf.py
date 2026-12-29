@@ -37,6 +37,7 @@ import math
 from dataclasses import dataclass
 from typing import NamedTuple, get_args
 
+import gemmi
 import numpy as np
 
 from .. import _atom_paths
@@ -198,13 +199,23 @@ def _neighbours(sites: _Sites, x: np.ndarray, m: np.ndarray, i: int, radius: np.
     return np.concatenate(images), np.concatenate(shifts)
 
 
-def _orbit_codes(sites: _Sites, x: np.ndarray, i: int, image: np.ndarray,
-                 shift: np.ndarray) -> np.ndarray:
+def _operation_codes(rot: np.ndarray, tran: np.ndarray) -> np.ndarray:
+    """One integer per operation, the same for two that differ by a lattice vector."""
+    parts = np.column_stack([np.rint(rot).reshape(-1, 9).astype(np.int64) + 8,
+                             np.rint(tran * gemmi.Op.DEN).astype(np.int64) % gemmi.Op.DEN])
+    code = np.zeros(len(parts), dtype=np.int64)
+    for k, part in enumerate(parts.T):
+        code = code * (16 if k < 9 else gemmi.Op.DEN) + part
+    return code
+
+
+def _orbit_codes(sites: _Sites, i: int, image: np.ndarray, shift: np.ndarray) -> np.ndarray:
     """One integer per neighbour, equal for two of them exactly when an
     operation that fixes atom ``i`` takes one to the other.
 
-    The operations act on ``(image, shift)`` in integers, so no distance and no
-    tolerance on a distance decides which pairs belong together.
+    The operations act on ``(image, shift)`` in integers.  Which image one
+    takes another to is read off the operations and never off the coordinates,
+    since two images of an atom may lie on one point.
     """
     half = 2**11      # a shift of up to 2047 cells along an axis, and 2²⁷ images
     base = 2 * half
@@ -216,15 +227,22 @@ def _orbit_codes(sites: _Sites, x: np.ndarray, i: int, image: np.ndarray,
     best = pack(image, shift)
     if len(sites.fix_rot[i]) == 1:
         return best
-    home = np.einsum("kab,kb->ka", sites.rot, x[sites.of]) + sites.tran
-    blocks = [np.flatnonzero(sites.of == j) for j in range(len(sites.multiplicity))]
+    # an image after any operation that fixes its atom is that image still
+    orbits = []
+    for j, (fix_rot, fix_tran) in enumerate(zip(sites.fix_rot, sites.fix_tran, strict=True)):
+        k = np.flatnonzero(sites.of == j)
+        tran = (np.einsum("kab,sb->ksa", sites.rot[k], fix_tran)
+                + sites.tran[k][:, None]).reshape(-1, 3)
+        code = _operation_codes(np.einsum("kab,sbc->ksac", sites.rot[k], fix_rot), tran)
+        order = np.argsort(code)
+        orbits.append((k, code[order], np.repeat(k, len(fix_rot))[order], tran[order]))
     for r, t in zip(sites.fix_rot[i], sites.fix_tran[i], strict=True):
-        moved = home @ r.T + t
-        to = np.empty(len(home), dtype=np.int64)
-        for k in blocks:    # an operation takes an atom to another of its own orbit
-            gap = moved[k][:, None, :] - home[k][None, :, :]
-            to[k] = k[np.abs(gap - np.rint(gap)).max(axis=2).argmin(axis=1)]
-        step = np.rint(moved - home[to]).astype(np.int64)
+        to = np.empty(len(sites.of), dtype=np.int64)
+        step = np.empty((len(sites.of), 3), dtype=np.int64)
+        for k, code, images, tran in orbits:
+            moved = sites.tran[k] @ r.T + t
+            at = np.searchsorted(code, _operation_codes(r @ sites.rot[k], moved))
+            to[k], step[k] = images[at], np.rint(moved - tran[at])
         turn = np.rint(r).astype(np.int64)
         best = np.minimum(best, pack(to[image], step[image] + shift @ turn.T))
     return best
@@ -263,7 +281,7 @@ def _build_pairs(sites: _Sites, x: np.ndarray, m: np.ndarray, radius: np.ndarray
     rows_i, rows_k, rows_n, rows_c, codes = [], [], [], [], []
     for i, mult in enumerate(sites.multiplicity):
         image, shift = _neighbours(sites, x, m, i, radius[i])
-        code, first, count = np.unique(_orbit_codes(sites, x, i, image, shift),
+        code, first, count = np.unique(_orbit_codes(sites, i, image, shift),
                                        return_index=True, return_counts=True)
         rows_i.append(np.full(len(first), i, dtype=np.int32))
         rows_k.append(image[first].astype(np.int32))
@@ -835,7 +853,7 @@ class CompiledPDFModel:
         out = 0
         for i, known in enumerate(self.pairs.codes):
             image, shift = _neighbours(self.sites, x, m, i, self.radius(values)[i])
-            now = np.unique(_orbit_codes(self.sites, x, i, image, shift))
+            now = np.unique(_orbit_codes(self.sites, i, image, shift))
             out += len(np.setdiff1d(now, known, assume_unique=True))
         return out
 
