@@ -12801,8 +12801,8 @@ ROWS: tuple[Row, ...] = (
                   "test_a_mode_vector_its_site_does_not_allow_is_refused")),
     Row("rietx.params.vector.FLOOR_SEED_DEG", "constant", tier=3, value=0.001,
         evidence=("numerical setting (B10, ruled 2026-10-19; Q22b, settled 2026-11-17): "
-                  "FLOOR_SEEDS' size, the forward-difference typical of a width row bounded at "
-                  "0 (optimize.least_squares._fd_typicals, WP-1936), which sets how accurately "
+                  "FLOOR_SEEDS' size, the forward-difference typical of a row the table declares a "
+                  "width (optimize.least_squares._fd_typicals, WP-1936), which sets how accurately "
                   "a column is computed and decides nothing; "
                   "tests/test_cross_backend.py::test_every_fd_column_meets_a_converged_oracle "
                   "holds every column differenced at these typicals to a Richardson oracle; "
@@ -12834,8 +12834,8 @@ ROWS: tuple[Row, ...] = (
         approved="2026-11-21"),
     Row("rietx.params.vector.FLOOR_SEED_UM2", "constant", tier=3, value=0.001,
         evidence=("numerical setting (B10, ruled 2026-10-19; Q22b, settled 2026-11-17): "
-                  "FLOOR_SEEDS' size, the forward-difference typical of a width row bounded at "
-                  "0 (optimize.least_squares._fd_typicals, WP-1936), which sets how accurately "
+                  "FLOOR_SEEDS' size, the forward-difference typical of a row the table declares a "
+                  "width (optimize.least_squares._fd_typicals, WP-1936), which sets how accurately "
                   "a column is computed and decides nothing; "
                   "tests/test_cross_backend.py::test_every_fd_column_meets_a_converged_oracle "
                   "holds every column differenced at these typicals to a Richardson oracle; "

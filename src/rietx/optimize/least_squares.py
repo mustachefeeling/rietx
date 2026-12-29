@@ -1682,26 +1682,22 @@ def _fd_typicals(table: ParameterTable,
     ``FD_STEP`` = 1e-6.  At 1e-7 and 1e-8 the worst is 2e-5, and it grows as
     the step shrinks, which is rounding.
 
-    **Which rows are widths.**  A unit cannot say, because a zero shift and a
-    peak position are in degrees too.  They are offsets on a 2θ of tens of
-    degrees, and position is linear in them, so a small step removes no
-    truncation and adds rounding: at 1e-3° the zero-shift column moved from
-    2e-9 to 3e-6 against jax on every golden state.  An offset can be
-    negative and a width cannot, so a row is sized as a width when its lower
-    bound is at least 0.  A deg² row is a Caglioti term of a variance and is
-    sized whatever its bound, since ``u`` and ``v`` may go negative.  So is
-    the Lorentzian ``y`` (:data:`_SIGNED_WIDTHS`), a deg row with no floor of
-    its own since 2026-10-23 (WP-2002): read off its bound it would take the
-    offset's step of 1.  The test also admits a position or an angle a caller
-    bounded above 0.  Its step is unchanged while |θ| exceeds the size, which
-    holds for every such row the package builds.
+    **Which rows are widths.**  The table declares it where it builds the row
+    (``ParameterTable._width_rows``, WP-2017 Q41).  A unit cannot say, because a
+    zero shift and a peak position are in degrees too.  They are offsets on a
+    2θ of tens of degrees, and position is linear in them, so a small step
+    removes no truncation and adds rounding: at 1e-3° the zero-shift column
+    moved from 2e-9 to 3e-6 against jax on every golden state.  A bound cannot
+    say either.  Read as "a width cannot be negative", it gave an offset's step
+    of 1 to an ``x`` or a ``lor_strain`` whose floor the caller had lifted:
+    4e-5 into ``x``'s column at 2e-3° on 11-BM's resolution, against 9e-8.
 
     The size is in **column units**, which is what a stage's seed is in
     already (:meth:`~rietx.params.vector.ParameterTable.seed_floored`'s
     write), so a value-scaled joint column needs no factor.
 
-    **A named variable with no unit of its own is sized by what it drives.**
-    Its name says nothing, so the row read is the one
+    **A named variable is sized by what it drives.**  Its name says nothing,
+    and a unit of its own does not say it is a width, so the row read is the one
     :func:`_column_identities` names for the column, and the size is divided
     by that row's coefficient in C.  Read off the name, a ``vars.U`` driving
     ``u`` kept the step of 1, and on the ``sharp_widths`` state of
@@ -1713,8 +1709,7 @@ def _fd_typicals(table: ParameterTable,
     out = np.ones(len(table.free_paths), dtype=np.float64)
     for c, path in enumerate(table.free_paths):
         row, k = path, 1.0
-        if (table._units.get(path) is None and is_variable_path(path)
-                and identities[c][0] != path):
+        if is_variable_path(path) and identities[c][0] != path:
             row = identities[c][0]
             k = abs(float(coef[table._paths[row], c]))
         size = _row_typical(table, row)
@@ -1730,20 +1725,9 @@ def _row_typical(table: ParameterTable, row: str) -> float | None:
     widths and why.  The chained columns (WP-1964) size their step on the
     rows they move, so they read it here too.
     """
-    unit = table._units.get(row)
-    size = FLOOR_SEEDS.get(unit)
-    if size is not None and (table.entries[table._paths[row]].lo >= 0.0
-                             or unit == "deg^2"
-                             or any(row == w or row.endswith("." + w)
-                                    for w in _SIGNED_WIDTHS)):
-        return size
-    return None
-
-
-#: Width rows in deg that may go negative, so :func:`_fd_typicals` cannot read
-#: them off their lower bound.  Matched on the end of the path, which a joint
-#: fit's pattern prefix leaves in place.
-_SIGNED_WIDTHS = ("instrument.profile.y",)
+    if row not in table._width_rows:
+        return None
+    return FLOOR_SEEDS.get(table._units.get(row))
 
 
 def _peak_chain_column(model: CompiledModel, table: ParameterTable,

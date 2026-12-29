@@ -52,6 +52,9 @@ PEAK_TARGETS: dict[str, str] = {
 PeakTarget = Literal["lor_fwhm", "gauss_fwhm", "gauss_fwhm_squared", "shift",
                      "intensity_factor", "tail_extent"]
 
+#: the targets whose value adds to a peak's width
+WIDTH_TARGETS = frozenset({"lor_fwhm", "gauss_fwhm", "gauss_fwhm_squared"})
+
 #: the targets an instrument-level equation may take: it acts on every
 #: phase's peaks and reads no reflection, so a position and the line's
 #: one-sided tail are the instrument's (WP-2351, ruled 2026-12-15: the tail's

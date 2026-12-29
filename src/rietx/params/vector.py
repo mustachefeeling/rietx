@@ -87,6 +87,7 @@ from ..schemas.instrument import (
     Instrument,
     ProfileTOF,
 )
+from ..schemas.peak_equation import WIDTH_TARGETS
 from ..schemas.structure import (
     BANK_SIZE_UNITS,
     MOMENT_COMPONENTS,
@@ -1196,10 +1197,11 @@ FLOOR_SEED_UM2 = 1e-3
 
 #: A typical size for a width-like row, keyed by the unit its
 #: :class:`Parameter` declares.  One reader: the forward-difference step of a
-#: row bounded below at 0 is sized by it (``optimize.least_squares._fd_typicals``,
-#: WP-1936), so a column at exactly 0 is measured over a step the physics
-#: notices rather than an absolute one.  ``Refinement.suggest`` no longer
-#: seeds a width from it (WP-1938, ``strategy.suggest`` has the measurement).
+#: row the table declares a width is sized by it
+#: (``optimize.least_squares._fd_typicals``, WP-1936), so a column at exactly 0
+#: is measured over a step the physics notices rather than an absolute one.
+#: ``Refinement.suggest`` no longer seeds a width from it (WP-1938,
+#: ``strategy.suggest`` has the measurement).
 #:
 #: **The sizes.**  A width in deg 2θ is 1e-3°, the extinction stage's own
 #: seed.  A Gaussian variance in deg² is its square, so it adds the same 1e-3°
@@ -1538,6 +1540,12 @@ class ParameterTable:
         #: beside :class:`Entry` rather than in it, because ``Entry`` mirrors
         #: ``ParameterRow`` field for field.
         self._units: dict[str, str | None] = {}
+        #: the rows that are widths, declared where :meth:`_add` builds each
+        #: one (WP-2017 Q41).  Neither a unit nor a bound can say it: a zero
+        #: shift is in degrees too, and a caller may let any width go negative.
+        #: The extinction coefficient is among them, being sized the same way.
+        #: Read by ``optimize.least_squares._row_typical``.
+        self._width_rows: set[str] = set()
         #: atom base path (``phases.0.atoms.O3``) → the orthonormal frame of
         #: that site's allowed moment subspace, in crystal-axis rows.  Built
         #: here from the declared cell, rebuilt at every stage start by
@@ -1692,7 +1700,8 @@ class ParameterTable:
 
     # -- collection ----------------------------------------------------
     def _add(self, path: str, p: Parameter, *, force_fixed: bool = False,
-             tie: AffineTie | None = None, unit: str | None = None) -> None:
+             tie: AffineTie | None = None, unit: str | None = None,
+             width: bool = False) -> None:
         # every entry is refined in its own units (WP-1938); ``unit`` is the
         # one this table's pattern gives it where that is not the schema's
         # (a bank's size pair, #1548 review item 12)
@@ -1703,6 +1712,8 @@ class ParameterTable:
         ))
         self._settings[path] = p.vary
         self._units[path] = p.unit if unit is None else unit
+        if width:
+            self._width_rows.add(path)
 
     def _hold_fixed_settings(self) -> None:
         """Hold every row whose setting is ``False``, so no glob frees it (WP-2341).
@@ -1925,7 +1936,7 @@ class ParameterTable:
             # floor, so a merely unfree one is seeded to a non-zero value and
             # the probe's own recompile is refused mid-``summary()``.
             if phase.extinction is not None:
-                self._add(f"{base}.extinction", phase.extinction)
+                self._add(f"{base}.extinction", phase.extinction, width=True)
             if phase.preferred_orientation is not None:
                 self._add(f"{base}.preferred_orientation.r",
                           phase.preferred_orientation.r, force_fixed=tof)
@@ -1934,7 +1945,8 @@ class ParameterTable:
             # so bounds, holds, ties and esds need no new path
             for j, eq in enumerate(phase.peak_equations):
                 for name, p in eq.coefficients.items():
-                    self._add(f"{base}.peak_equations.{j}.{name}", p)
+                    self._add(f"{base}.peak_equations.{j}.{name}", p,
+                              width=eq.target in WIDTH_TARGETS)
             # **The four sample widths are refinable on both arms** (T-3c).
             # They were force-fixed on the flight-time arm until then, and the
             # reason given was that the branch could not use them; it can.  A
@@ -1956,17 +1968,17 @@ class ParameterTable:
             # fit does it (T-5c, ``params.multi.size_value_scales``).
             # registered in the unit the bank holds, never the schema's deg
             # (#1548 review, item 12): K/L in Å⁻¹ and its square in Å⁻²
-            self._add(f"{base}.lor_size", phase.lor_size,
+            self._add(f"{base}.lor_size", phase.lor_size, width=True,
                       unit=(BANK_SIZE_UNITS if tof else SCAN_SIZE_UNITS)["lor_size"])
             # a Stephens block owns the tanθ Lorentzian channel outright: its
             # isotropic direction is the same column, so lor_strain is locked
             # and the width law reads zero for it (the Atom.aniso ⇒ biso
             # bargain, one level up; CompiledModel.lor_strain_term, WP-1467)
-            self._add(f"{base}.lor_strain", phase.lor_strain,
+            self._add(f"{base}.lor_strain", phase.lor_strain, width=True,
                       force_fixed=phase.microstrain is not None)
-            self._add(f"{base}.gauss_size", phase.gauss_size,
+            self._add(f"{base}.gauss_size", phase.gauss_size, width=True,
                       unit=(BANK_SIZE_UNITS if tof else SCAN_SIZE_UNITS)["gauss_size"])
-            self._add(f"{base}.gauss_strain", phase.gauss_strain)
+            self._add(f"{base}.gauss_strain", phase.gauss_strain, width=True)
             # **The magnetic pair exists only on a phase that has a magnetic
             # component to broaden** (WP-1343).  Registering them on every
             # phase would put two rows in every table in the package for a
@@ -1987,9 +1999,10 @@ class ParameterTable:
                 off = (not self._joint
                        and not _magnetic_component_drawn(phase, instrument))
                 self._add(f"{base}.magnetic_lor_size", phase.magnetic_lor_size,
-                          force_fixed=off)
+                          force_fixed=off, width=True)
                 self._add(f"{base}.magnetic_lor_strain",
-                          phase.magnetic_lor_strain, force_fixed=off)
+                          phase.magnetic_lor_strain, force_fixed=off,
+                          width=True)
             self._collect_microstrain(base, sg, phase, tof=tof)
             owner = {label: (body.name, f"{base}.rigid_bodies.{b}",
                              f", {base}.rigid_bodies.{b}.zmatrix.*" if body.zmatrix else "")
@@ -3568,7 +3581,7 @@ class ParameterTable:
             self._add(f"instrument.geometry.surface_roughness.{sub}", cp)
         for name in ("u", "v", "w", "x", "y"):
             self._add_instrument_row(instrument, f"instrument.profile.{name}",
-                                     getattr(instrument.profile, name))
+                                     getattr(instrument.profile, name), width=True)
         # the monochromator box: skipped when undeclared, the roughness idiom
         for name, cp in box_parameters(instrument.profile):
             self._add_instrument_row(instrument, f"instrument.profile.{name}", cp)
@@ -3580,13 +3593,15 @@ class ParameterTable:
         # whole reason it lives beside ``background`` rather than inside its
         # union.
         for sub, cp in extra_component_parameters(instrument.extra_components):
-            self._add(f"instrument.extra_components.{sub}", cp)
+            self._add(f"instrument.extra_components.{sub}", cp,
+                      width=sub.endswith(".fwhm"))
         for j, eq in enumerate(instrument.peak_equations):
             for name, p in eq.coefficients.items():
                 self._add(f"instrument.peak_equations.{j}.{name}", p)
 
     def _add_instrument_row(self, instrument: Instrument, path: str,
-                            p: Parameter, *, force_fixed: bool = False) -> None:
+                            p: Parameter, *, force_fixed: bool = False,
+                            width: bool = False) -> None:
         """``_add``, except for a :data:`BANK_ABSENT_PATHS` row on a bank.
 
         That row is not registered, and a *declared* ``vary=True`` on it is
@@ -3594,7 +3609,7 @@ class ParameterTable:
         caller made about a parameter the bank does not have.
         """
         if not _bank_absent(instrument, path):
-            self._add(path, p, force_fixed=force_fixed)
+            self._add(path, p, force_fixed=force_fixed, width=width)
             return
         if p.vary:
             raise ValueError(

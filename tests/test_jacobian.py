@@ -567,10 +567,8 @@ def test_a_dead_phase_takes_the_fd_path_rather_than_dividing_by_its_scale():
 def test_a_width_is_stepped_by_its_unit_and_everything_else_by_one():
     """WP-1936: a width takes FLOOR_SEEDS' size for its unit.
 
-    ``u``, ``v`` and ``w`` are deg² terms of a variance, so they are widths
-    although ``u`` and ``v`` may go negative.  ``x`` is a deg row bounded at
-    0, so it is a width, and so is ``y``, which has no floor of its own since
-    2026-10-23 (WP-2002) and is named in ``_SIGNED_WIDTHS``.  Since WP-1938 every row is refined in
+    The table declares its width rows (WP-2017 Q41), whatever their bounds:
+    ``u``, ``v`` and ``y`` may go negative.  Since WP-1938 every row is refined in
     its own units, so ``w`` and ``y`` take their unit's size too, where under
     softplus their θ was already logarithmic and kept 1.  The zero shift is
     in degrees, but it is an offset that may go negative, so it keeps 1.  So
@@ -595,15 +593,35 @@ def test_a_width_is_stepped_by_its_unit_and_everything_else_by_one():
         "instrument.profile.y": FLOOR_SEEDS["deg"]}
 
 
-def test_a_variable_with_no_unit_is_stepped_by_the_width_it_drives():
-    """A ``vars.*`` column is sized by its reach, never by its name.
+def test_a_width_the_caller_lets_go_negative_is_still_stepped_as_a_width():
+    """WP-2017 Q41: a width is a row the table declares one, never a row whose
+    lower bound is 0.  Read off the bound, ``x``, ``lor_size`` and ``lor_strain``
+    took an offset's step of 1 once the caller lifted their floor, and an offset
+    the caller bounded at 0 took a width's."""
+    structure, ins = make_rutile(), Instrument.bragg_brentano()
+    phase = structure.phases[0]
+    widths = {"instrument.profile.x": ins.profile.x, "phases.0.lor_size": phase.lor_size,
+              "phases.0.lor_strain": phase.lor_strain}
+    for p in widths.values():
+        p.min = -1.0
+    ins.zero_shift.min = 0.0
+    table = ParameterTable(structure, ins)
+    table.set_vary(["*"], False)
+    for path in (*widths, "instrument.zero_shift"):
+        assert table.set_vary([path], True), path
+    typical = dict(zip(table.free_paths, _fd_typicals(table), strict=True))
+    assert typical == {**dict.fromkeys(widths, FLOOR_SEEDS["deg"]),
+                       "instrument.zero_shift": 1.0}
 
-    ``vars.U`` carries no unit, so read off its own row it would keep the step
-    of 1.  It drives ``u`` at coefficient 2, so its size is half of ``u``'s.
+
+@pytest.mark.parametrize("unit", [None, "deg^2"])
+def test_a_variable_is_stepped_by_the_width_it_drives(unit):
+    """A ``vars.*`` column is sized by its reach, never by its name or its own
+    unit.  It drives ``u`` at coefficient 2, so its size is half of ``u``'s.
     """
     table = ParameterTable(make_rutile(), Instrument.bragg_brentano())
     table.set_vary(["*"], False)
-    table.add_parameter(f"{VAR_PREFIX}U", 0.0, vary=True, lo=-1.0, hi=1.0)
+    table.add_parameter(f"{VAR_PREFIX}U", 0.0, vary=True, lo=-1.0, hi=1.0, unit=unit)
     table.set_tie("instrument.profile.u",
                   AffineTie(terms=((f"{VAR_PREFIX}U", 2.0),), const=0.0))
     table.refresh_ties()
