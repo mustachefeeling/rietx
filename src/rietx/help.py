@@ -4737,7 +4737,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "squared, or 11.83 times where two moments are free; the row carries "
             "that rise as `cosited_delta_chi2_zero`. A joint fit reads each pattern's rise in that pattern's own units and adds "
             "them. The cuts were measured on simulated pairs only: with no moment on the "
-            "position none of 2513 fits was supported. With 0.5 Bohr magnetons on each "
+            "position 5 of 5307 fits were supported. With 0.5 Bohr magnetons on each "
             "ion of an Fe3+/Ru5+ pair at k = (0 0 1/2), 399 of 400 were. A moment near "
             "the limit is often missed: at 0.2 Bohr magnetons per position in a weak "
             "k = 0 pattern, 41 of 200 were supported."

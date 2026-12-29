@@ -1259,10 +1259,13 @@ note and the lower end of the interval. A joint fit makes one test over its patt
 1/(χ²_red·f²) of each pattern as its weight, so what they minimise is what is read. A joint fit also reports
 `PLAN_FREES_NO_MOMENT`. A shared position's note says when its profile found a lower χ² than the fit.
 
-*Measured* on simulated patterns (Linux, Python 3.12, tree `254f4af28c`). No moment on either ion: 0 of 799 fits
-supported with one free moment, 0 of 1714 with two. 0.5 μ_B on each ion at k = (0 0 ½): Fe³⁺/Ru⁵⁺ 399 of 400 (the old
+*Measured* on simulated patterns (Linux, Python 3.12, tree `254f4af28c`). No moment on either ion: 1 of 1199 fits
+supported with one free moment, 4 of 4108 with two (23 at a cut of 9). 0.5 μ_B on each ion at k = (0 0 ½): Fe³⁺/Ru⁵⁺ 399 of 400 (the old
 test 179 of 400), Fe³⁺/Cr³⁺ 344 of 400, the rest not tested. Near the limit the higher cut costs power: 41 of 200
 against 55 at 0.2 μ_B a position, 42 against 54 at 0.1 μ_B with ten times the counts. That goes back to Mike.
+Joint fits of two patterns: 0 of 400 with no moment, 64 of 100 at 0.3 μ_B in two neutron patterns, 50 of 100 at 0.4 μ_B
+beside an X-ray pattern with a misfit. On seven measured patterns (La₀.₇Ca₀.₃MnO₃ and six of SrLnFeRuO₆) no fitted
+number and no verdict of `solve_magnetic` moved; one of its 28 candidates turned supported, at 300 K, with ΔBIC −22.
 
 *Traps.* At exactly zero a moment's angles are lost, so a null holds the modulus at machine epsilon times its value. A
 tie can bring a site along that is not a copy of the position: it is left untested with the reason, since emptying a
