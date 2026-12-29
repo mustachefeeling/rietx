@@ -472,6 +472,7 @@ A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NON
 It also stops where the tail of a peak would be longer than the data and `extension` together, and `BOUND_HIT` says so.
 With a broadening free too, the two can grow past that together, and the fit ends with `PDF_PAIRS_UNSETTLED`.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
+`PDFResult.restraints` lists what each one asks for and what the refined structure gives.
 A restraint that names no image takes the nearest one, chosen again each time the pairs are listed.
 Where its target is longer than the way to the midpoint of two images, it drives the atom from one to the other and back: `PDF_PAIRS_UNSETTLED` then names the restraint and both images, and `op_index` and `translation` say which is meant.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
@@ -499,6 +500,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 | `PDFResult.r`, `PDFResult.g_obs`, `PDFResult.g_calc`, `PDFResult.sigma` | the points fitted |
 | `PDFResult.weighting`, `PDFResult.peak_shape`, `PDFResult.extension`, `PDFResult.record` | what the model was, and what the data were |
 | `PDFResult.n_iterations`, `PDFResult.n_compiles` | the evaluations made, and the times the pairs were listed |
+| `PDFResult.restraints` | each restraint's value, target and deviation over its σ, or `None` where the structure has none |
 | `PDFResult.diagnostics`, `PDFResult.provenance` | what the fit found, and the version that ran it |
 | `PDFResult.statistics`, `PDFResult.support` | the `PDFStatistics` and `PDFSupport` below |
 | `PDFStatistics.rw` | √(Σw(`g_obs` − `g_calc`)²/Σw `g_obs`²) over every point fitted |
