@@ -1,0 +1,1 @@
+- **A joint fit says when its plan frees no moment** (#1692). `PLAN_FREES_NO_MOMENT` was asked by a single fit only, so a joint fit under `mccusker_structural` gave the start moment back with no esd and no word.
