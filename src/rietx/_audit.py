@@ -4244,15 +4244,18 @@ ROWS: tuple[Row, ...] = (
                   "PATTERN_SIGMA_NONPOSITIVE's warning because the one fit that takes them, "
                   "refine_pdf, needs all of them and names the basis it used instead"),
         response="info",
+        scope=("all",),
         responds=("use the esds only outside the listed ranges: SQData.sig_f() gives them with "
                   "the gaps as NaN, sigma_gaps() lists the gaps")),
     Row("PDF_UNDERSAMPLED", "code", tier=1, ambiguity=1,
-        evidence=("the widest step of the G(r) is pi/Q_max or more, with the data's own Q_max: "
+        evidence=("two steps of the G(r) together are pi/Q_max or more, with the data's own Q_max "
+                  "(a wide step alone is a gap between two pieces, each sampled on its own): "
                   "the sampling theorem for a curve cut there (Farrow et al. 2011, Phys. Rev. B "
                   "84, 134105, eq. 3, whose refinements at wider steps gave unreliable values, "
                   "section V). No number of ours enters. tests/test_pdf_fit.py::"
                   "test_a_step_past_the_nyquist_one_is_said fires it at 0.15 A and not at 0.10 A "
-                  "for a Q_max of 28 1/A"),
+                  "for a Q_max of 28 1/A, and test_a_gap_in_a_fine_grid_is_not_a_coarse_one keeps "
+                  "it quiet on a gap"),
         response="warning",
         scope=("all",),
         responds=("hold back the cell and the coordinates with their esds, and transform the S(Q) "

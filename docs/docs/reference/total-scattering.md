@@ -275,7 +275,7 @@ print(fit.statistics.rw, fit.statistics.esd_basis)
 | Argument | Is |
 |---|---|
 | `sq` | the S(Q) that `transform_sq` made the G(r) from, which brings its esds. Another S(Q) is refused. It is needed where `reduce_total_scattering` made the S(Q), so that the model goes through the same polynomial |
-| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free, and a row flagged `vary=True` that no stage names is refused. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and a pattern that frees nothing is a `STAGE_PATH_NOT_FREE` |
+| `stages` | the rows to free, a list of paths or globs at a time, each kept free after its stage. Nothing else is free, and a row flagged `vary=True` that no stage names is refused, as is one that a G(r) does not depend on, such as the scale of the phase. Without it, the rows flagged `vary=True` refine in one stage. A path that frees nothing is refused, and a pattern that frees nothing is a `STAGE_PATH_NOT_FREE` |
 | `rmin`, `rmax` | the distances to fit, in Å |
 | `extension` | how far past `rmax` the crystal is carried before the cut in Q, in Å. It has no default, and is needed where the data state a cutoff: [the table](../theory/pair-distribution.md#the-cutoff-and-the-form-factors) shows what each value leaves out, and 20 left 0.0012 of the curve or less at a `qdamp` of 0.05 Å⁻¹ |
 | `weighting` | `"exact"`, X-ray form factors at every Q, or `"f0"`, their value at Q = 0 |
@@ -295,6 +295,7 @@ A `biso` stops where a pair would have no width left to draw, and `PDF_WIDTH_NON
 It also stops where the tail of a peak would be longer than the data and `extension` together, and `BOUND_HIT` says so.
 With a broadening free too, the two can grow past that together, and the fit ends with `PDF_PAIRS_UNSETTLED`.
 A restraint is weighed against the esds of the data, so a G(r) without esds refuses one.
+A restraint that names no image takes the nearest one, chosen again each time the pairs are listed.
 `floating_origin="hold"` fixes the origin of a polar cell, and `"centroid"` is refused.
 A factor on all the occupancies is a factor on the scale, so those do not refine together.
 
@@ -325,7 +326,7 @@ The fit uses every point, and `PDFStatistics.esd_basis` says how its esds allow 
 | `PDFStatistics.rw` | √(Σw(`g_obs` − `g_calc`)²/Σw `g_obs`²) over every point fitted |
 | `PDFStatistics.n_points`, `PDFStatistics.n_independent`, `PDFStatistics.oversampling` | the points fitted, the independent ones among them at most, and the first over the second |
 | `PDFStatistics.n_covariance_points`, `PDFStatistics.covariance_step`, `PDFStatistics.covariance_step_over_nyquist` | the points the esds were computed on, their widest step in Å, and that over π/`qmax` |
-| `PDFStatistics.rw_nyquist` | `rw` over those points, for `"nyquist"` |
+| `PDFStatistics.rw_nyquist` | `rw` over those points |
 | `PDFStatistics.chi2_red` | χ² over its expected value, or `None` for a G(r) without esds |
 | `PDFStatistics.esd_calibration` | what the esds have been tested on |
 | `PDFStatistics.folded` | what the damping leaves of the nearest pairs that the steps of S(Q) fold into the range and the model does not reach. A larger `extension` brings them in |

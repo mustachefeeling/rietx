@@ -33,12 +33,13 @@ import fnmatch
 import math
 import re
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import get_args
 
 import numpy as np
+from pydantic import BaseModel
 
 from . import _atom_paths
 from ._nearmiss import check_choice, did_you_mean
@@ -67,7 +68,7 @@ from .optimize.lm import FTOL, LinearInequality
 from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
 from .params.pdf import PDFParameterTable
 from .params.vector import clear_fixed_site_flags
-from .schemas.common import Diagnostic, Provenance
+from .schemas.common import Diagnostic, Parameter, Provenance
 from .schemas.pdf import (
     PDFData,
     PDFInstrument,
@@ -247,9 +248,10 @@ class PDFRefinement:
         contacts = _anti_bump_start_phases(structure, "rietveld")
         table = PDFParameterTable(structure, instrument)
         _refuse_unnamed(stages, table)
+        _refuse_unread(structure, instrument, table)
         work = _Fit(self, structure, instrument, data, transform, table, max_nfev,
                     max_compiles, splits)
-        work.given = given
+        work.given = given + _esd_findings(data)
         if stages is not None:
             asked = [glob for stage in stages for glob in stage]
             work.kept = [e.path for e in table.entries if table.held_by_setting(e.path)
@@ -314,6 +316,45 @@ def _refuse_unnamed(stages, table: PDFParameterTable) -> None:
         raise ValueError(f"{', '.join(left)}: flagged vary=True, and no stage frees "
                          f"{'it' if len(left) == 1 else 'them'}. Name "
                          f"{'it' if len(left) == 1 else 'them'} in a stage, or set vary=None")
+
+
+def _flagged(node, path: str) -> Iterator[tuple[str, Parameter]]:
+    """Every parameter under ``node`` that is flagged ``vary=True``, with its path."""
+    if isinstance(node, Parameter):
+        if node.vary is True:
+            yield path, node
+    elif isinstance(node, BaseModel):
+        for name in type(node).model_fields:
+            yield from _flagged(getattr(node, name), f"{path}.{name}")
+    elif isinstance(node, (list, tuple)):
+        for k, item in enumerate(node):
+            yield from _flagged(item, f"{path}.{getattr(item, 'label', k)}")
+
+
+def _refuse_unread(structure: Structure, instrument: PDFInstrument,
+                   table: PDFParameterTable) -> None:
+    """Refuse a flag on a parameter that a G(r) does not depend on, which nothing
+    here can refine, as a flag that no stage frees is refused."""
+    read = {id(p) for p in table.model_parameters(structure, instrument).values()}
+    left = [path for path, p in (*_flagged(structure.phases[0], "phases.0"),
+                                 *_flagged(instrument, "instrument")) if id(p) not in read]
+    if left:
+        it = "it" if len(left) == 1 else "them"
+        raise ValueError(f"{', '.join(left)}: flagged vary=True, and a G(r) does not depend on "
+                         f"{it}. Set vary=None. The scale of a G(r) is instrument.scale")
+
+
+def _esd_findings(data: PDFData) -> list[Diagnostic]:
+    """What to say of data that have esds on some of their points only."""
+    if data.sigma is None or data.sig() is not None:
+        return []
+    s = np.asarray(data.sigma, dtype=np.float64)
+    bad = ~(np.isfinite(s) & (s > 0))
+    return [Diagnostic(
+        level="info", code="PDF_SIGMA_BANDED", where=[], value=float(bad.mean()),
+        message=(f"{int(bad.sum())} of the {len(s)} points fitted have no usable esd, the first "
+                 f"at r = {data.r_values()[bad][0]:.4g} Å, so the fit weighted every point alike "
+                 f"and reports no χ². Set rmin and rmax to leave them out."))]
 
 
 def _stage_record(stage, n: int, flagged: bool, structure: Structure,
@@ -1181,24 +1222,28 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
             level="warning", code="PDF_WIDTH_NONPOSITIVE",
             where=edge[0],
             message=edge[1], suggestion=edge[2]))
-    step = float(np.diff(r).max())
-    if spacing is not None and step >= spacing:
+    steps = np.diff(r)
+    wide = steps >= (np.inf if spacing is None else spacing)
+    # two wide steps together are a coarse grid, and one alone a gap in a fine one
+    coarse = wide & (np.append(wide[1:], len(steps) == 1) | np.insert(wide[:-1], 0, False))
+    if coarse.any():
+        step = float(steps[coarse].max())
         found.append(Diagnostic(
             level="warning", code="PDF_UNDERSAMPLED", where=[], value=step,
-            message=(f"The widest step of this G(r) is {step:.4g} Å, and its cutoff of "
+            message=(f"The steps of this G(r) are up to {step:.4g} Å wide, and its cutoff of "
                      f"{data.record.qmax:.4g} Å⁻¹ needs steps under {spacing:.4g} Å. What S(Q) "
                      f"holds above {math.pi / step:.4g} Å⁻¹ is mixed into the rest, so the "
                      f"refined values and esds may be off."),
             suggestion="Make the G(r) again on a finer grid: transform_sq(sq, qmax=..., r=...) "
                        "does it from the S(Q), and a reduction program can export one."))
+    rw = float(np.linalg.norm(fit.weight * (g - calc)) / np.linalg.norm(fit.weight * g))
     statistics = PDFStatistics(
         n_points=len(r), n_covariance_points=esds.n_points, covariance_step=esds.step,
         covariance_step_over_nyquist=(None if spacing is None or esds.step is None
                                       else esds.step / spacing),
         n_independent=independent,
         oversampling=None if not independent else len(r) / independent,
-        rw=float(np.linalg.norm(fit.weight * (g - calc)) / np.linalg.norm(fit.weight * g)),
-        rw_nyquist=esds.rw,
+        rw=rw, rw_nyquist=rw if esds.basis == "covariance" else esds.rw,
         chi2_red=esds.chi2_red if fit.sigma is not None else None,
         esd_basis=esds.basis,
         esd_calibration=None if esds.basis is None else ESD_CALIBRATION,
@@ -1224,7 +1269,8 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         free_paths=list(free),
         correlation=None if esds.correlation is None else esds.correlation.tolist(),
         weighting=owner.weighting, peak_shape=model.peak_shape,
-        extension=owner.extension, record=data.record,
+        # a G(r) with no cutoff is computed on the data's own range
+        extension=None if model.q_step is None else owner.extension, record=data.record,
         r=r.tolist(), g_obs=g.tolist(), g_calc=calc.tolist(),
         sigma=None if fit.sigma is None else fit.sigma.tolist(),
         n_iterations=fit.nfev, n_compiles=fit.n_compiles, diagnostics=found,
