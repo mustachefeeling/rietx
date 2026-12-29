@@ -266,11 +266,13 @@ structure = rx.Structure.from_cif("sample.cif")
 instrument = rx.PDFInstrument(kind="pdf_xray")
 fit = rx.refine_pdf(
     structure, instrument, gr, sq=sq, rmin=1.5, rmax=20.0, extension=20.0,
-    stages=[["instrument.scale", "instrument.envelope.qdamp"],
+    stages=[["instrument.scale"], ["instrument.envelope.qdamp"],
             ["phases.0.cell.*"],
             ["phases.0.atoms.*.dof.*", "phases.0.atoms.*.biso"]])
 print(fit.statistics.rw, fit.statistics.esd_basis)
 ```
+
+Free the scale first, on its own: where the scale of the S(Q) is arbitrary, it can be a hundred times off the 1 that an instrument starts with, and a damping freed beside it can then stop too soon.
 
 | Argument | Is |
 |---|---|
