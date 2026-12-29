@@ -394,7 +394,7 @@ describe("the Judge step", () => {
   it("shows a declined screen's Rwp and calls its absences not screened", async () => {
     // #1612: the fit ran; only the line screen measured nothing
     doc = { indexing: indexing() };
-    const declined = { rwp: 0.183, predicted_but_absent: null, unmatched_observed: null,
+    const declined = { rwp: 0.183, predicted_but_absent: null, unmatched_observed: 7,
       n_reflections: 200, status: "converged", mode: "pawley" as const,
       absent_source: "line_screen" as const, n_lines_screened: null };
     answer = { ...answered, result: { ...answered.result, candidates: [
@@ -405,6 +405,8 @@ describe("the Judge step", () => {
     const pane = document.querySelector(".steppane:not(.gone)")!;
     expect(text(pane)).toContain("18.3 %");
     expect(text(pane)).toContain("not screened (no usable line)");
+    // the fit counted these, so they show beside the declined absences
+    expect(text(pane)).toMatch(/Peaks no line explains\s*7/);
     expect(text(pane)).not.toContain("failed");
   });
 

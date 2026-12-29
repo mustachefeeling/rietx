@@ -522,7 +522,7 @@
       un: String(unindexedOf(c)),
       abs: ab ? String(ab.absent) : null, of: ab ? `of ${ab.of}` : null,
       // a failed check counted nothing and its Rwp is infinite (WP-2329); a
-      // declined screen counted nothing too, but its fit ran
+      // declined screen counted no absences, but its fit ran
       rwp: c.pawley && (ab || screenDeclined(c.pawley))
         ? (c.pawley.rwp * 100).toFixed(1) : "–",
     };
@@ -834,17 +834,14 @@
       <!-- the check's own mode (`PawleyValidation.mode`): a Pawley fit since WP-2011,
            a Le Bail one when asked for or in a record written before, which carries no mode -->
       <h3>{c.pawley && c.pawley.mode !== "pawley" ? "Le Bail" : "Pawley"} check</h3>
-      {#if c.pawley && ab}
+      {#if c.pawley && (ab || screenDeclined(c.pawley))}
         <dl class="kv">
           <dt>Rwp</dt><dd class="num">{(c.pawley.rwp * 100).toFixed(1)} %</dd>
           <dt>Predicted lines with no peak</dt>
-          <dd><span class="num">{ab.absent}</span> of <span class="num">{ab.of}</span></dd>
+          <!-- a declined screen counted no absences, but its fit ran and the
+               peaks no line explains were counted (#1612) -->
+          <dd>{#if ab}<span class="num">{ab.absent}</span> of <span class="num">{ab.of}</span>{:else}not screened (no usable line){/if}</dd>
           <dt>Peaks no line explains</dt><dd class="num">{c.pawley.unmatched_observed ?? "–"}</dd>
-        </dl>
-      {:else if c.pawley && screenDeclined(c.pawley)}
-        <dl class="kv">
-          <dt>Rwp</dt><dd class="num">{(c.pawley.rwp * 100).toFixed(1)} %</dd>
-          <dt>Predicted lines with no peak</dt><dd>not screened (no usable line)</dd>
         </dl>
       {:else if c.pawley}
         <!-- the fit raised, so the check counted nothing (WP-2329); why is the
