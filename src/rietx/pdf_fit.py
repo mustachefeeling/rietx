@@ -32,7 +32,8 @@ from __future__ import annotations
 import fnmatch
 import math
 import re
-from collections.abc import Sequence
+import warnings
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import get_args
@@ -41,14 +42,20 @@ import numpy as np
 
 from . import _atom_paths
 from ._nearmiss import check_choice, did_you_mean
-from .crystallography.symmetry import TWIN_COORD_TOL
-from .crystallography.twins import keep_landed_tensors, keeps_landed_tensor
+from .crystallography.symmetry import TWIN_COORD_TOL, resolve_group, snap_diagnostics
+from .crystallography.twins import (
+    _landed_here,
+    keep_landed_tensors,
+    landed_tensor_note,
+    restate_landed_tensors,
+)
 from .model import rows
 from .model.forward_pdf import (
     NARROWEST,
     CompiledPDFModel,
     SiteSplit,
     _q_points,
+    _refuse,
     compile_pdf_model,
     site_splits,
 )
@@ -148,27 +155,48 @@ class PDFRefinement:
         self.weighting = weighting
         self.peak_shape = peak_shape
         self.extension = extension
-        #: by atom path, how the last answer placed the atom and where it left it
-        self._answer_split: dict[str, tuple] = {}
+        for phase in self.structure.phases:
+            for atom in phase.atoms:
+                if atom.aniso is not None:      # another fit's tensor is a statement here
+                    atom.aniso._landed_at = None
+        #: each atom of the last answer: its site, its label, how it was put in
+        #: the cell and its tensor
+        self._answer: list[tuple] = []
 
-    def _splits(self, structure: Structure) -> list[SiteSplit]:
-        """How each atom is put in the cell for the call starting now.
+    def _splits(self, structure: Structure) -> tuple[list[SiteSplit], set[int]]:
+        """How each atom is put in the cell for the call starting now, and which
+        atoms keep that from the last answer.
 
-        Decided from the coordinates, but for an atom still where the last
-        answer left it: it keeps the larger count it was fitted at, as a
-        ``Refinement`` keeps it.  One moved, re-occupied or put in another group
-        since is the caller's new statement.
+        This is asked once a call, and all else that is said or worked out about
+        a site in it reads the answer.  It is decided from the coordinates, but
+        for a site the last answer left just so: that keeps the larger count it
+        was fitted at, and the tensor it was fitted with, as a ``Refinement``
+        keeps them.  What is remembered goes by the site and not by the atom's
+        label or its place in the list.  A site moved, re-occupied or put in
+        another group is the caller's new statement, and a tensor left there
+        becomes one its position allows.
         """
         from .refine import _site_of
         phase = structure.phases[0]
-        out = site_splits(phase)
+        out, kept = site_splits(phase), set()
         for j, atom in enumerate(phase.atoms):
-            was, at = self._answer_split.get(_atom_paths.base(0, phase.atoms, j), (None, None))
-            if at == _site_of(phase, atom) and len(was.rot) > len(out[j].rot):
-                out[j] = was
-            elif keeps_landed_tensor(atom):     # counted as one atom now, so its tensor
-                atom.aniso._landed_at = None    # has to be one the position allows
-        return out
+            here = [was for was in self._answer if was[0] == _site_of(phase, atom)]
+            # two atoms on one site: its own label first, then the larger count
+            was = max(here, key=lambda w: (w[1] == atom.label, len(w[2].rot)), default=None)
+            keep = was is not None and len(was[2].rot) > len(out[j].rot)
+            if keep:
+                out[j] = was[2]
+                kept.add(j)
+            if atom.aniso is not None:
+                if keep and atom.aniso.values() == was[3]:
+                    atom.aniso._landed_at = _landed_here(atom)
+                elif keep:
+                    atom.aniso._landed_at = None        # the caller's own tensor
+                elif atom.aniso._landed_at is not None:
+                    atom.aniso._landed_at = ()          # of a site stated anew
+        for said in restate_landed_tensors(structure):
+            warnings.warn(said, UserWarning, stacklevel=3)
+        return out, kept
 
     def fit(self, data: PDFData, *, sq: SQData | None = None,
             stages: Sequence[Sequence[str]] | None = None,
@@ -203,23 +231,22 @@ class PDFRefinement:
         if sq is None and made is not None and made.polynomial.on:
             raise ValueError("this G(r)'s reduction took a polynomial off its S(Q), and the model "
                              "has to lose the same. Pass that S(Q) as sq=")
+        stages = _as_lists(stages)
         data = _between(data, rmin, rmax)
         transform = None if sq is None else _transform_of(sq, data)
+        _refuse(self.structure, self.instrument, data)
         structure = self.structure.model_copy(deep=True)
         instrument = self.instrument.model_copy(deep=True)
         from .refine import (
             _anti_bump_start_phases,
             _restraint_pairs_stale_diagnostics,
-            _split_by_site,
+            _site_of,
         )
-        given = _input_findings(structure, instrument)
+        splits, kept = self._splits(structure)
+        given = _input_findings(structure, instrument, kept)
         contacts = _anti_bump_start_phases(structure, "rietveld")
-        splits = self._splits(structure)
         table = PDFParameterTable(structure, instrument)
-        if any(rec.mode == "centroid" for rec in table.origin_phases.values()):
-            raise ValueError("floating_origin='centroid' is a restraint a G(r) fit does not "
-                             "build. Use floating_origin='hold'")
-        _refuse_stages(stages, table)
+        _refuse_unnamed(stages, table)
         work = _Fit(self, structure, instrument, data, transform, table, max_nfev,
                     max_compiles, splits)
         work.given = given
@@ -248,25 +275,39 @@ class PDFRefinement:
         result = _result(self, work)
         result.diagnostics += _restraint_pairs_stale_diagnostics(structure, contacts)
         self.structure, self.instrument = structure, instrument
-        self._answer_split = _split_by_site([splits], structure)
+        phase = structure.phases[0]
+        self._answer = [(_site_of(phase, atom), atom.label, split,
+                         None if atom.aniso is None else atom.aniso.values())
+                        for atom, split in zip(phase.atoms, splits, strict=True)]
         return result
 
 
-def _refuse_stages(stages, table: PDFParameterTable) -> None:
-    """Refuse stages of the wrong shape, and those that leave a flagged row out."""
+def _as_lists(stages) -> list[list[str]] | None:
+    """The stages as lists, read once, or a refusal of what is no list of lists."""
     if stages is None:
-        return
+        return None
+    if not isinstance(stages, Iterable):
+        raise ValueError(f"stages= takes a list of lists of paths, as in [['instrument.*'], "
+                         f"['phases.0.cell.*']], not a {type(stages).__name__}")
+    stages = stages if isinstance(stages, str) else list(stages)
     if isinstance(stages, str) or any(isinstance(stage, str) for stage in stages):
         raise ValueError(f"stages={stages!r}: give a list of lists of paths, one list a stage, "
                          "as in [['instrument.*'], ['phases.0.cell.*']]")
-    if any(not isinstance(stage, Sequence) for stage in stages):
-        kinds = ", ".join(sorted({type(s).__name__ for s in stages if not isinstance(s, Sequence)}))
+    if any(not isinstance(stage, Iterable) for stage in stages):
+        kinds = ", ".join(sorted({type(s).__name__ for s in stages if not isinstance(s, Iterable)}))
         raise ValueError(f"stages holds a {kinds}, and a G(r) fit takes each stage as a list of "
                          "paths, as in [['instrument.*'], ['phases.0.cell.*']]. A Stage's own list "
                          "is its turn_on")
     if not len(stages):
         raise ValueError("stages=[] has no stage to run; leave it out to refine what is flagged "
                          "vary=True")
+    return [list(stage) for stage in stages]
+
+
+def _refuse_unnamed(stages, table: PDFParameterTable) -> None:
+    """Refuse stages that leave a flagged row out."""
+    if stages is None:
+        return
     left = [path for path in table.free_paths
             if not any(fnmatch.fnmatchcase(path, glob) for stage in stages for glob in stage)]
     if left:
@@ -282,15 +323,23 @@ def _stage_record(stage, n: int, flagged: bool, structure: Structure,
     def asked(path: str) -> bool:
         if not flagged:
             return any(fnmatch.fnmatchcase(path, glob) for glob in stage)
+        # the coordinates this row moves, as the table has them
         atoms = structure.phases[0].atoms
-        atom = atoms[_atom_paths.place(_atom_paths.split(path).atom, atoms)]
-        return any(getattr(atom, c).vary for c in "xyz")
+        moved = [_atom_paths.split(row) for row in reach[path]]
+        return any(getattr(atoms[_atom_paths.place(at.atom, atoms)], at.rest).vary
+                   for at in moved if at is not None and at.rest in ("x", "y", "z"))
+    reach = table.entry_reach() if flagged and table.origin_holds else {}
     return SimpleNamespace(name=f"stage {n}", freed=list(table.free_paths),
                            blocked_by_hold=[p for p in table.origin_holds if asked(p)])
 
 
-def _input_findings(structure: Structure, instrument: PDFInstrument) -> list[Diagnostic]:
-    """What a powder fit says of the structure it is given, where a G(r) reads it too."""
+def _input_findings(structure: Structure, instrument: PDFInstrument,
+                    kept: set[int]) -> list[Diagnostic]:
+    """What a powder fit says of the structure it is given, where a G(r) reads it too.
+
+    The atoms of ``kept`` are counted as the last answer had them, so none of
+    them is said to be put on its special position.
+    """
     from .crystallography.neutron import (
         is_resonant_absorber,
         normalize_species,
@@ -298,7 +347,14 @@ def _input_findings(structure: Structure, instrument: PDFInstrument) -> list[Dia
     )
     from .refine import _species_fallback_diagnostics, _symmetry_silence_diagnostics
 
-    out = _symmetry_silence_diagnostics(structure)
+    phase = structure.phases[0]
+    out = [d for d in _symmetry_silence_diagnostics(structure)
+           if d.code != "SITE_SNAPPED_TO_SPECIAL_POSITION"]
+    out += snap_diagnostics(
+        resolve_group(phase.space_group, phase.symmetry_operations),
+        [(a.label, (a.x.value, a.y.value, a.z.value))
+         for j, a in enumerate(phase.atoms) if j not in kept],
+        source=f"phase {phase.name!r}", prefix="phases.0")
     if instrument.kind == "pdf_xray":
         tube = SimpleNamespace(source=SimpleNamespace(kind="xray_cw"))   # all it asks
         return out + _species_fallback_diagnostics(structure, tube)
@@ -340,6 +396,7 @@ def _landing_findings(fit: _Fit) -> list[Diagnostic]:
     from .refine import _landed_diagnostics
 
     phase, out = fit.structure.phases[0], []
+    group = resolve_group(phase.space_group, phase.symmetry_operations)
     for j, (atom, was, now) in enumerate(zip(phase.atoms, fit.splits, site_splits(phase),
                                              strict=True)):
         fitted, fresh, occ = len(was.rot), len(now.rot), atom.occ.value
@@ -356,7 +413,8 @@ def _landing_findings(fit: _Fit) -> list[Diagnostic]:
                      f"model counts {fresh} positions: {fresh} × {occ:g} = {fresh * occ:g} atoms "
                      f"per cell. The result uses the fitted count, and so do later fits of this "
                      f"PDFRefinement until the site's coordinates, occupancy or space group "
-                     f"change. A new PDFRefinement and a written CIF use the fresh count."),
+                     f"change. A new PDFRefinement and a written CIF use the fresh count."
+                     + landed_tensor_note(group, atom)),
             suggestion=(
                 (f"if the site is one atom on the special position, state it there at occupancy "
                  f"{whole:g}, which keeps the fitted content; if it is a split pair the data do "
