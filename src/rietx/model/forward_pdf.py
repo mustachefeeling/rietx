@@ -866,6 +866,8 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
     if structure.restraints:
         raise ValueError("structure.restraints are not read by a PDF model yet; put a bond, "
                          "angle or value restraint on the phase")
+    if phase.pdf is not None:
+        phase.pdf._one_sharpening()     # an in-place change ran no validator
 
 
 def _moved_to(phase, model: CompiledPDFModel, values: dict):
