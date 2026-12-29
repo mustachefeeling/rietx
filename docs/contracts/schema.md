@@ -1440,7 +1440,8 @@ stored document holds yet.
 
 Also in 0.64 (#192): ``PDFResult`` with its ``PDFStatistics`` and ``PDFSupport``,
 what ``refine_pdf`` returns.  New classes only: no existing document gains a key,
-and a ``PDFResult`` holds the ``PDFInstrument`` it refined.
+and a ``PDFResult`` holds the ``PDFInstrument`` it refined.  Its ``restraints`` is
+the ``RestraintReport`` of a powder result, ``None`` where there are no restraints.
 
 Also in 0.64 (#192): ``ReductionRecord.reduction`` and
 ``ReductionRecord.scale_is``, defaulted to ``None``, which is every record

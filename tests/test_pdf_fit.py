@@ -11,6 +11,7 @@ import pytest
 import rietx as rx
 from rietx import pdf_fit
 from rietx.crystallography.twins import _landed_here, keep_landed_tensors
+from rietx.model.forward import CompiledPhase
 from rietx.model.forward_pdf import compile_pdf_model, site_splits
 from rietx.model.pdf_transform import transform_sq
 from rietx.params.pdf import PDFParameterTable
@@ -911,6 +912,19 @@ def test_a_resolution_that_takes_up_the_whole_range_leaves_no_u():
         model.radius(values)
 
 
+@pytest.mark.parametrize("kind", ["xray", "neutron"])
+def test_the_checks_of_a_powder_fit_are_given_the_phase_of_one(kind, monkeypatch):
+    """A check that starts to read another field of a phase finds it."""
+    seen = []
+    monkeypatch.setattr(pdf_fit, "check_biso_negative",
+                        lambda table, model: seen.extend(model.phases) or [])
+    phase, data = _true(kind=kind)
+    rx.refine_pdf(*_start(phase, kind), data, extension=20.0)
+    assert {type(p) for p in seen} == {CompiledPhase}
+    assert not len(seen[0].reflections.d) and seen[0].mode == "rietveld"
+    assert [len(rot) for rot, _ in seen[0].sites.ops] == [2, 2]
+
+
 def test_only_a_step_that_gains_something_is_stopped_at_the_edge():
     """σ = 0.012 Å is drawn, and a fit that starts at it is at its minimum."""
     def crystal(sigma):
@@ -1333,6 +1347,54 @@ def test_an_earlier_answer_put_back_has_the_count_it_was_fitted_at(tensor):
         assert again.statistics.rw < 1e-6 and "SITE_MULTIPLICITY_KEPT" in _codes(again)
 
 
+def _kept_of(result):
+    return sorted(at for d in result.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT"
+                  for at in d.where)
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["below", "above"])
+@pytest.mark.parametrize("label", ["O1", "O9"], ids=["same label", "renamed"])
+@pytest.mark.parametrize("tensor", [False, True], ids=["biso", "tensor"])
+def test_an_atom_put_on_a_landed_site_is_counted_as_one_there(tensor, label, first):
+    """Two edits with no fit between them are one of the cases: the landed atom has a new
+    label, and the one put on its site has its occupancy."""
+    ref, data, _ = _landed(tensor)
+    atoms = ref.structure.phases[0].atoms
+    second = atoms[2].model_copy(deep=True)
+    second.label, second.species, second.aniso = "F1", "F", None
+    atoms[2].label = label
+    atoms.insert(2 if first else len(atoms), second)
+    for _ in range(2):
+        again = ref.fit(data, stages=SCALE)
+        assert _kept_of(again) == [f"phases.0.atoms.{label}"]
+    # taken off again, it leaves the answer that was
+    ref.structure.phases[0].atoms = [a for a in ref.structure.phases[0].atoms if a.label != "F1"]
+    back = ref.fit(data, stages=SCALE)
+    assert back.statistics.rw < 1e-6 and _kept_of(back) == [f"phases.0.atoms.{label}"]
+
+
+def test_two_atoms_that_land_on_one_site_both_keep_their_counts():
+    ref, data = _split_pair()
+    atoms = ref.structure.phases[0].atoms
+    atoms[2].occ.value = .25
+    atoms.append(atoms[2].model_copy(deep=True, update={"label": "O3"}))
+    first = ref.fit(data, stages=[["instrument.scale", "phases.0.atoms.O1.dof.*",
+                                   "phases.0.atoms.O3.dof.*"]])
+    assert _kept_of(first) == ["phases.0.atoms.O1", "phases.0.atoms.O3"]
+    assert first.statistics.rw < 1e-6
+    # another label for one, another order, and a third atom of the same occupancy
+    atoms = ref.structure.phases[0].atoms
+    atoms[-1].label = "O9"
+    atoms.reverse()
+    again = ref.fit(data, stages=SCALE)
+    assert _kept_of(again) == ["phases.0.atoms.O1", "phases.0.atoms.O9"]
+    assert again.statistics.rw < 1e-6
+    third = atoms[0].model_copy(deep=True)
+    third.label, third.species = "F1", "F"
+    ref.structure.phases[0].atoms.insert(0, third)
+    assert _kept_of(ref.fit(data, stages=SCALE)) == ["phases.0.atoms.O1", "phases.0.atoms.O9"]
+
+
 def test_a_landed_tensor_is_kept_and_one_atom_there_takes_an_allowed_one():
     ref, data, first = _landed(tensor=True)
     kept = next(d for d in first.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT")
@@ -1530,6 +1592,42 @@ def test_a_restraint_names_the_same_image_after_its_atom_has_landed(op, length):
     for c in "xyz":
         was, now = (getattr(of.structure.phases[0].atoms[0], c).value for of in (first, again))
         assert now == pytest.approx(was, abs=1e-4)
+
+
+def test_a_result_lists_its_restraints_and_reads_back_with_them():
+    """One of each kind the phase can hold, against its own arithmetic on the refined cell."""
+    ref, data = _onto_the_twofold_axis(lambda _: [
+        rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=1.95, sigma=.02),
+        rx.TetherRestraint(atom_i="Ti1", atom_j="O1", max_distance=1.9, sigma=.05),
+        rx.AngleRestraint(atom_i="O1", atom_j="Ti1", atom_k="O1", target_deg=100., sigma=2.,
+                          op_index_i=0, op_index_k=1),
+        rx.ValueRestraint(path="phases.0.cell.b", target=5.59, sigma=.01, weight=2.)])
+    o1 = ref.structure.phases[0].atoms[1]
+    o1.x.value, o1.z.value, o1.occ.value = 0., 0., 1.
+    result = ref.fit(data, stages=[["phases.0.cell.b", "phases.0.atoms.*.dof.*"]])
+    assert [(row.kind, row.atoms, row.path) for row in result.restraints.rows] == [
+        ("bond", ["Ti1", "O1"], None), ("tether", ["Ti1", "O1"], None),
+        ("angle", ["O1", "Ti1", "O1"], None), ("value", None, "phases.0.cell.b")]
+    phase = result.structure.phases[0]
+    a, b, c, _, beta, _ = phase.cell.lengths_angles()
+    beta = np.radians(beta)
+    axes = np.array([[a, 0, 0], [0, b, 0], [c * np.cos(beta), 0, c * np.sin(beta)]])
+    ti, o = (np.array([at.x.value, at.y.value, at.z.value]) for at in phase.atoms)
+    # the axis takes O1 to itself, and the mirror takes it to -y
+    to, over = (o - ti) @ axes, (o * [1, -1, 1] - ti) @ axes
+    near = min(np.linalg.norm((o * [1, m, 1] + n - ti) @ axes)
+               for m in (1, -1) for n in np.ndindex(2, 2, 2))
+    angle = np.degrees(np.arccos(to @ over / np.linalg.norm(to) / np.linalg.norm(over)))
+    want = [(near, near - 1.95, .02), (near, max(near - 1.9, 0), .05),
+            (angle, angle - 100, 2.), (b, b - 5.59, .01)]
+    got = [(row.computed, row.deviation, row.sigma) for row in result.restraints.rows]
+    assert np.allclose(got, want, rtol=0, atol=1e-9)
+    assert result.restraints.restraint_chi2 == pytest.approx(
+        sum(w * (d / s)**2 for w, (_, d, s) in zip((1, 1, 1, 2), want, strict=True)))
+    assert rx.PDFResult.model_validate_json(result.model_dump_json()) == result
+    # and with none there is no table
+    ref.structure.phases[0].restraints = []
+    assert ref.fit(data, stages=SCALE).restraints is None
 
 
 def test_an_atom_that_lands_leaves_the_anti_bump_rows_readable():
