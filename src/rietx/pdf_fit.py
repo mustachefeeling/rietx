@@ -36,14 +36,20 @@ import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import get_args
+from typing import NamedTuple, get_args
 
 import numpy as np
 from pydantic import BaseModel
 
 from . import _atom_paths
 from ._nearmiss import check_choice, did_you_mean
-from .crystallography.symmetry import TWIN_COORD_TOL, resolve_group, snap_diagnostics
+from .crystallography.structure_factor import PhaseSites
+from .crystallography.symmetry import (
+    TWIN_COORD_TOL,
+    ReflectionSet,
+    resolve_group,
+    snap_diagnostics,
+)
 from .crystallography.twins import (
     _landed_here,
     keep_landed_tensors,
@@ -51,6 +57,7 @@ from .crystallography.twins import (
     restate_landed_tensors,
 )
 from .model import rows
+from .model.forward import CompiledPhase
 from .model.forward_pdf import (
     NARROWEST,
     CompiledPDFModel,
@@ -61,7 +68,13 @@ from .model.forward_pdf import (
     site_splits,
 )
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
-from .model.restraints import CompiledRestraints, _Bond, _bond_value_np, restraint_residual
+from .model.restraints import (
+    CompiledRestraints,
+    _Bond,
+    _bond_value_np,
+    restraint_residual,
+    summarise_restraints,
+)
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL, LinearInequality
@@ -161,10 +174,9 @@ class PDFRefinement:
             for atom in phase.atoms:
                 if atom.aniso is not None:      # another fit's tensor is a statement here
                     atom.aniso._landed_at = None
-        #: the atoms of every site where a fit left one at a count it was fitted
-        #: with, newest first: the site, the label, how it was put in the cell and
-        #: its tensor
-        self._answer: list[tuple] = []
+        #: of each answer, newest first, the atoms of every site where it left one at a
+        #: count it was fitted with
+        self._answer: list[list[_Left]] = []
 
     def _splits(self, structure: Structure) -> tuple[list[SiteSplit], set[int]]:
         """How each atom is put in the cell for the call starting now, and which
@@ -175,26 +187,23 @@ class PDFRefinement:
         for a site an answer of this object left just so: that keeps the larger count it
         was fitted at, and the tensor it was fitted with, as a ``Refinement``
         keeps them.  What is remembered goes by the site and not by the atom's
-        label or its place in the list.  A site moved, re-occupied or put in
+        label or its place in the list, and each atom of an answer is given once
+        (:func:`_left_by`), so an atom put on the site since is counted as its
+        coordinates say.  A site moved, re-occupied or put in
         another group is the caller's new statement, and a tensor left there
         becomes one its position allows.
         """
-        from .refine import _site_of
         phase = structure.phases[0]
         out, kept = site_splits(phase), set()
+        left = _left_by(self._answer, phase)
         for j, atom in enumerate(phase.atoms):
-            here = [was for was in self._answer if was[0] == _site_of(phase, atom)]
-            # two atoms on one site, or two answers: its own label first, then its own
-            # tensor, then the larger count
-            tensor = None if atom.aniso is None else atom.aniso.values()
-            was = max(here, key=lambda w: (w[1] == atom.label, w[3] == tensor, len(w[2].rot)),
-                      default=None)
-            keep = was is not None and len(was[2].rot) > len(out[j].rot)
+            was = left.get(j)
+            keep = was is not None and len(was.split.rot) > len(out[j].rot)
             if keep:
-                out[j] = was[2]
+                out[j] = was.split
                 kept.add(j)
             if atom.aniso is not None:
-                if keep and atom.aniso.values() == was[3]:
+                if keep and atom.aniso.values() == was.tensor:
                     atom.aniso._landed_at = _landed_here(atom)
                 elif keep:
                     atom.aniso._landed_at = None        # the caller's own tensor
@@ -276,7 +285,7 @@ class PDFRefinement:
             work.solve()
         result = _result(self, work)
         result.diagnostics += _restraint_pairs_stale_diagnostics(
-            structure, contacts, [SimpleNamespace(ops=[(at.rot, at.tran) for at in splits])])
+            structure, contacts, [work.phase_sites])
         self.structure, self.instrument = structure, instrument
         self._remember(structure.phases[0], splits)
         return result
@@ -286,16 +295,66 @@ class PDFRefinement:
 
         An earlier answer may be put back, so what those left stays beside it.
         """
-        from .refine import _site_of
-        now = [(_site_of(phase, atom), atom.label, split,
-                None if atom.aniso is None else atom.aniso.values())
-               for atom, split in zip(phase.atoms, splits, strict=True)]
+        now = _atoms_left(phase, splits)
         # a site counted as its coordinates say needs no memory, whoever sits there
-        landed = {at[0] for at, fresh in zip(now, site_splits(phase), strict=True)
-                  if len(at[2].rot) > len(fresh.rot)}
-        now = [at for at in now if at[0] in landed]
-        known = [(site, label, tensor) for site, label, _, tensor in now]
-        self._answer = now + [at for at in self._answer if (at[0], at[1], at[3]) not in known]
+        landed = {at.site for at, fresh in zip(now, site_splits(phase), strict=True)
+                  if len(at.split.rot) > len(fresh.rot)}
+        now = [at for at in now if at.site in landed]
+        said = [at[:-1] for at in now]
+        self._answer = [now] * bool(now) + [
+            was for was in self._answer if [at[:-1] for at in was] != said]
+
+
+class _Left(NamedTuple):
+    """An atom as an answer left it: its site, what else a G(r) reads of it, and how it
+    was put in the cell."""
+
+    site: tuple
+    label: str
+    tensor: list[float] | None
+    species: str
+    biso: float
+    split: SiteSplit
+
+
+def _atoms_left(phase, splits: list[SiteSplit]) -> list[_Left]:
+    from .refine import _site_of
+    return [_Left(_site_of(phase, atom), atom.label,
+                  None if atom.aniso is None else atom.aniso.values(),
+                  atom.species, atom.biso.value, split)
+            for atom, split in zip(phase.atoms, splits, strict=True)]
+
+
+def _left_by(answers: list[list[_Left]], phase) -> dict[int, _Left]:
+    """Which atom of an earlier answer each atom of ``phase`` is, by its place.
+
+    The atoms on one site are looked up in one answer, the one most like them,
+    and each atom of it is given once: an atom put on the site since is none of
+    them.  An atom is known by its label first, then by its tensor, species and
+    B.  Two atoms alike in all of these but the label scatter alike, so which of
+    them is which changes no curve.
+    """
+    atoms = _atoms_left(phase, site_splits(phase))
+    out: dict[int, _Left] = {}
+    for site in {now.site for now in atoms}:
+        best: tuple = ()
+        for answer in answers:
+            pairs = sorted(((tuple(a == b for a, b in zip(was[1:-1], now[1:-1], strict=True)), j, k)
+                            for j, now in enumerate(atoms) if now.site == site
+                            for k, was in enumerate(answer) if was.site == site),
+                           key=lambda pair: pair[0], reverse=True)
+            given: dict[int, int] = {}
+            alike = []
+            for like, j, k in pairs:
+                if j not in given and k not in given.values():
+                    given[j] = k
+                    alike.append(like)
+            score = tuple(map(sum, zip(*alike, strict=True)))
+            if score > best:        # of two as like, the newer
+                best, found = score, {j: answer[k] for j, k in given.items()}
+        if best:
+            out.update(found)
+    return out
 
 
 def _as_lists(stages) -> list[list[str]] | None:
@@ -713,6 +772,13 @@ class _Fit:
         self.weight = (np.ones(len(r)) if sigma is None else 1.0 / sigma)
         self.sigma = sigma
         self.model = self.compile(table.decode(table.x0()))
+
+    @property
+    def phase_sites(self) -> PhaseSites:
+        """How the atoms are put in the cell, as the functions of a powder fit read it."""
+        return PhaseSites(ops=[(at.rot, at.tran) for at in self.splits],
+                          species=self.model.species, aniso=self.model.aniso,
+                          b_coh=self.model.b_coh)
 
     def compile(self, values: dict, data: PDFData | None = None) -> CompiledPDFModel:
         if data is None:
@@ -1177,14 +1243,17 @@ class _Esds:
 
 def _guards(fit: _Fit, esds: _Esds) -> GuardReport:
     """The checks of a powder fit that a G(r) fit can fail too, by the same functions."""
-    table, sites, free = fit.table, fit.model.sites, fit.table.free_paths
+    table, free = fit.table, fit.table.free_paths
     theta, (lo, hi) = table.x0(), fit.box
     active = np.where((theta <= lo) | (theta >= hi), fit.outcome.active_mask, 0)
-    # what the two B checks read of a model: each site's operators, and whose B is live
-    phases = [SimpleNamespace(sites=SimpleNamespace(
-        ops=[(sites.rot[sites.of == j], None) for j in range(len(sites.multiplicity))],
-        aniso=fit.model.aniso), atom_bases=fit.model.atom_bases)]
-    seen = SimpleNamespace(phases=phases)
+    # The two B checks read the phase of a powder fit. This is one, without reflections, so
+    # what they come to read of it later is there, at the value it has by default.
+    phase = CompiledPhase(
+        reflections=ReflectionSet(hkl=np.zeros((0, 3), dtype=np.int64),
+                                  multiplicity=np.zeros(0, dtype=np.int64), d=np.zeros(0)),
+        sites=fit.phase_sites, atom_bases=tuple(fit.model.atom_bases),
+        win=np.zeros((0, 0, 2), dtype=np.int64), fcj_n=np.zeros((0, 0), dtype=np.int64))
+    seen = SimpleNamespace(phases=[phase])
     report = GuardReport(nonpositive_adps=check_adp_positive_definite(table),
                          large_biso=check_biso_plausible(table, seen),
                          negative_biso=check_biso_negative(table, seen))
@@ -1285,6 +1354,7 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         status="converged" if fit.outcome.status > 0 else "max_iter",
         parameters=parameters,
         statistics=statistics,
+        restraints=summarise_restraints(model.restraints, values),
         support=PDFSupport(
             n_independent=independent, n_structural_parameters=structural,
             independent_per_parameter=(None if independent is None or not structural

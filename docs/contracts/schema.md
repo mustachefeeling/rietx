@@ -1440,7 +1440,8 @@ stored document holds yet.
 
 Also in 0.64 (#192): ``PDFResult`` with its ``PDFStatistics`` and ``PDFSupport``,
 what ``refine_pdf`` returns.  New classes only: no existing document gains a key,
-and a ``PDFResult`` holds the ``PDFInstrument`` it refined.
+and a ``PDFResult`` holds the ``PDFInstrument`` it refined.  Its ``restraints`` is
+the ``RestraintReport`` of a powder result, ``None`` where there are no restraints.
 
 Also in 0.64 (WP-2018): ``CandidateGroup.delta_bic`` may be ``None``, where the
 predicted χ² is not positive, and was 0 there.  ``ParameterCandidate.delta_bic``
