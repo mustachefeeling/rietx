@@ -58,6 +58,7 @@ from rietx.crystallography.scattering import (
     _load_table,
     detect_fallback,
     f0,
+    f0_slope,
     normalize_species,
     xray_scatterer,
 )
@@ -577,6 +578,18 @@ def test_y3plus_hands_over_to_neutral_y_where_the_two_curves_meet():
     above = np.array([np.nextafter(h, 3.0), 2.5, 3.0, 3.9, 6.0])
     np.testing.assert_array_equal(f0("Y3+", above), f0("Y", above))
     assert (f0("Y3+", above) > 0.0).all()
+
+
+@pytest.mark.parametrize("species", ["O", "Ba2+", "Y3+"])
+def test_f0_slope_is_the_derivative_of_f0_in_s_squared(species):
+    """Either side of Y3+'s hand-over, and at s = 0, where df0/ds is 0 and this is not."""
+    s2 = np.array([1e-3, 0.02, 0.3, 1.5, 4.4, 4.9, 9.0])
+    step = 1e-5
+    near, far = (f0(species, np.sqrt(s2 + k * step)) - f0(species, np.sqrt(s2 - k * step))
+                 for k in (1, 2))
+    slope = f0_slope(species, np.sqrt(s2))
+    np.testing.assert_allclose(slope, (8 * near - far) / (12 * step), rtol=0, atol=1e-7)
+    assert f0_slope(species, np.array([0.0]))[0] < slope[0] < 0
 
 
 def test_the_hand_over_puts_no_step_in_f0():

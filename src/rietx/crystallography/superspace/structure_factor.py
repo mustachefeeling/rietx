@@ -25,6 +25,11 @@ Since qR = εq + M, the image's term is the parent's at transformed indices:
 taken on the atom as it was given.  An operation that maps the atom onto
 itself is counted once, as on a three-dimensional special position.
 
+**q and the cell.**  At fixed indices q moves Q = h + m·q, and with it the
+exponent, by m·∂q·u; x̄₄ is integrated over and M and ε are integers, so nothing
+else in the integral moves.  The cell leaves the integral alone, since r and u
+are fractional.  Both move |Q|, and with it f and T, through the reciprocal metric G*.
+
 **The integral** is evaluated numerically, the established method (Petříček,
 V., Eigner, V., Dušek, M. & Čejchan, A. (2016). *Z. Kristallogr.* **231**, 301;
 van Smaalen 2007, § 2.5).  A function of the whole period takes equally spaced
@@ -38,7 +43,7 @@ Not built here, refused by name where it can be asked for
 * **d > 1**, more than one modulation vector.
 * A **commensurate** q, given as an exact ``Fraction``: the cells then sample
   a finite set of x̄₄ and the section t₀ is a parameter of the model.
-* **Magnetic** superspace groups, and moments.
+* **Magnetic** superspace groups, and moments: this is the nuclear part.
 * A modulated displacement parameter, a sawtooth, orthogonalised harmonics and
   x-harmonics.
 * Composite crystals, whose subsystems have different basic cells: a
@@ -50,6 +55,7 @@ Whether two different atoms occupy one place at the same x̄₄ is not examined.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -60,8 +66,15 @@ from ..._nearmiss import check_choice
 from ..adp import U_NAMES, VOIGT, reciprocal_axis_lengths, ustar_from_ucif
 from ..lattice import direct_metric_tensor, reciprocal_metric_tensor
 from ..neutron import b_coh
-from ..scattering import f0
-from ..symmetry import _COINCIDENCE_TOL, SITE_TOL, _coset_images, _snapped_stabilizer
+from ..scattering import f0, f0_slope
+from ..symmetry import (
+    _COINCIDENCE_TOL,
+    _TWIN_SEARCH_FACTOR,
+    SITE_TOL,
+    TWIN_COORD_TOL,
+    _coset_images,
+    _snapped_stabilizer,
+)
 from .operators import SuperspaceGroup
 
 __all__ = [
@@ -100,6 +113,7 @@ _BLOCK = 2_000_000
 _KINDS = ("displacive", "occupational")
 _RADIATIONS = ("xray", "neutron")
 _AXES = ("x", "y", "z")
+_CELL = ("a", "b", "c", "alpha", "beta", "gamma")
 
 #: Modulation functions the literature names and this module does not compute.
 _NOT_BUILT = {
@@ -109,13 +123,15 @@ _NOT_BUILT = {
                 "1 is the same straight line on an interval",
     "ortho-harmonic": "harmonics orthogonalised on a crenel's interval",
     "x-harmonic": "x-harmonics on a crenel's interval",
-    "magnetic": "a modulated moment",
 }
+
+_MOMENT = ("is a modulated moment, which a nuclear structure factor has no term for; "
+           "this module takes displacive and occupational waves")
 
 
 def _finite(value, what: str, n: int) -> tuple[float, ...]:
     a = np.asarray(value, dtype=np.float64)
-    if a.shape != (() if n == 1 else (n,)):
+    if a.shape != (n,) and (n != 1 or a.shape):
         shape = "one number" if n == 1 else f"{n} numbers"
         raise ValueError(f"{what} takes {shape}, not {value!r}")
     if not np.all(np.isfinite(a)):
@@ -163,6 +179,8 @@ class FourierWave:
     sin: tuple[float, ...] | float
 
     def __post_init__(self) -> None:
+        if self.kind == "magnetic":
+            raise ValueError(f"FourierWave kind {self.kind!r} {_MOMENT}")
         if self.kind in _NOT_BUILT:
             raise ValueError(f"FourierWave kind {self.kind!r} is "
                              f"{_NOT_BUILT[self.kind]}, which is not built")
@@ -175,12 +193,13 @@ class FourierWave:
         if isinstance(c[0], bool) or int(c[0]) != c[0] or c[0] < 1:
             raise ValueError(
                 f"FourierWave.coeff={self.coeff!r} must be (n,) with n a positive "
-                "integer. The constant term is the atom's own position or "
-                "occupancy")
+                "integer. A constant occupation is the atom's occupancy. A constant "
+                "displacement u0 is the position moved by u0, with the origin of "
+                "every harmonic, and a crenel's centre, moved by q.u0")
         object.__setattr__(self, "coeff", (int(c[0]),))
         n = 3 if self.kind == "displacive" else 1
         for name in ("cos", "sin"):
-            v = _finite(getattr(self, name), f"a {self.kind} FourierWave's {name}", n)
+            v = _finite(getattr(self, name), f"FourierWave.{name} ({self.kind})", n)
             object.__setattr__(self, name, v if n == 3 else v[0])
 
 
@@ -199,6 +218,8 @@ class LegendreWave:
     coefficients: tuple[float, float, float]
 
     def __post_init__(self) -> None:
+        if self.kind == "magnetic":
+            raise ValueError(f"LegendreWave kind {self.kind!r} {_MOMENT}")
         if self.kind == "occupational" or self.kind in _NOT_BUILT:
             what = _NOT_BUILT.get(self.kind, "a Legendre series in the occupation")
             raise ValueError(f"LegendreWave kind {self.kind!r} is {what}, which "
@@ -221,7 +242,7 @@ class ModulatedAtom:
     ``xyz`` is the undisplaced position, whose q·r the waves count x̄₄ from.
     ``occupancy`` is the chemical occupancy **while the atom is there**: with a
     :class:`Crenel` the average over the crystal is ``occupancy * width``, which
-    is the number many CIFs print as ``_atom_site_occupancy``.  The displacement
+    is the number some CIFs print as ``_atom_site_occupancy``.  The displacement
     parameter is ``biso`` (Å²) or ``u6``, the CIF U^ij in the order 11, 22, 33,
     12, 13, 23; neither is a point atom.
     """
@@ -292,12 +313,21 @@ class ModulatedAtom:
 class ModulatedDerivatives:
     """∂a/∂p and ∂b/∂p, one row per parameter in ``names``, shape (P, N).
 
-    A name is ``atoms.j.`` and then ``x``, ``y``, ``z``, ``occupancy``, ``biso``
-    or ``u11``..``u23``, ``crenel.centre``, ``crenel.width``,
-    ``displacive.n.cos.x`` and its like, ``occupational.n.sin`` or
+    A name is ``atoms[j].``, with j the atom's place in the call's list, and then
+    ``x``, ``y``, ``z``, ``occupancy``, ``biso`` or ``u11``..``u23``,
+    ``crenel.centre``, ``crenel.width``, ``displacive.n.cos.x`` and its like, ``occupational.n.sin`` or
     ``legendre.l.x``.  The orbit of each atom is held, so on a special position
     a row is the derivative along one coordinate of the constrained atom, to be
-    combined as the site symmetry says.
+    combined as the site symmetry says.  Where an operation that keeps the atom
+    has M ≠ 0, or the atom has a crenel, its s = M·r + δ turns with r: the allowed
+    amplitudes and centre then move with the position, and the constrained
+    derivative has their rows too.
+
+    After the atoms come ``lambdas.k``, one per free component of q, and
+    ``cell.a`` .. ``cell.gamma`` (per Å and per degree).  The six cell rows are
+    independent: where the group ties two lengths, add their rows.  Both hold
+    the indices, the fractional coordinates and amplitudes, the crenel in periods
+    of x̄₄ and the U^ij of the CIF, whose U* moves with the cell.
     """
 
     names: tuple[str, ...]
@@ -315,8 +345,10 @@ class ModulatedStructureFactors:
 
     ``multiplicity`` counts the images of each atom in the basic cell, two images
     at one place with different crenels being two.  ``nodes`` is each atom's
-    node count, 0 where the integral is exact without one.  Passing it back as
-    ``nodes=`` freezes the arithmetic.  ``quadrature_residual`` is, per
+    node count, 0 where the integral is exact without one.  ``images`` holds, per
+    atom, the operations of ``group.all_operations()`` that make those images.
+    Passing both back, as ``nodes=`` and ``images=``, holds every discrete choice, so
+    that F is a smooth function of the parameters.  ``quadrature_residual`` is, per
     reflection and in the units of F, the change when every count is halved,
     summed over atoms without cancellation (a count of the caller's that is too
     small to halve is held against a sufficient one).  Both rules converge faster than any
@@ -330,6 +362,7 @@ class ModulatedStructureFactors:
     b: np.ndarray | None = field(repr=False)
     multiplicity: tuple[int, ...]
     nodes: tuple[int, ...]
+    images: tuple[tuple[int, ...], ...] = field(repr=False)
     quadrature_residual: np.ndarray = field(repr=False)
     derivatives: ModulatedDerivatives | None = field(default=None, repr=False)
 
@@ -394,6 +427,72 @@ def _wave_vector(atom: ModulatedAtom, astar: np.ndarray) -> list[tuple[str, np.n
     return out
 
 
+def _point(atom: ModulatedAtom, ops: _Ops) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The operations on what tells two images apart, and that point: r, or
+    (r, centre) where a crenel makes the atom a point of superspace.  A crenel of
+    the whole period does so only as the origin of a Legendre wave."""
+    r = np.array(atom.xyz)
+    if atom.crenel is None or (atom.crenel.width == 1.0 and not atom._legendre):
+        return ops.rot, ops.tran, r
+    rot = np.zeros((len(ops.rot), 4, 4))
+    rot[:, :3, :3], rot[:, 3, :3], rot[:, 3, 3] = ops.rot, ops.m_row, ops.eps
+    return rot, np.column_stack([ops.tran, ops.delta]), np.append(r, atom.crenel.centre)
+
+
+def _warn_near_special(atom: ModulatedAtom, index: int, ops: _Ops, images: int) -> bool:
+    """Warn that an atom is counted where it is, just off a special position.
+
+    0.333 for 1/3 is outside :data:`~rietx.crystallography.symmetry.SITE_TOL`, so
+    one atom is summed as the three images around it.  How far off still reads as
+    rounding is ``TWIN_COORD_TOL``, as in
+    :func:`~rietx.crystallography.symmetry.site_twin_merge`, which takes three
+    coordinates where a crenel's centre is a fourth.  Nothing is moved.  True
+    where it warned.
+    """
+    rot, tran, p = _point(atom, ops)
+    for factor in (_TWIN_SEARCH_FACTOR, 2.0, 1.0):
+        near, shift, _ = _snapped_stabilizer(rot, tran, p, factor * TWIN_COORD_TOL)
+        if not 0.0 < shift <= TWIN_COORD_TOL * (1.0 + 1e-9):
+            continue
+        after = len(_coset_images(rot, tran, near, _COINCIDENCE_TOL)[1])
+        if after >= images:
+            continue
+        def shown(x):
+            text = f"{tuple(round(float(c), 6) for c in x[:3])}"
+            return text if len(x) == 3 else f"{text} with the crenel centre {x[3]:.6g}"
+        warnings.warn(
+            f"modulated_structure_factors: atoms[{index}] ({atom.species!r}) at {shown(p)} is not "
+            f"on the special position {shown(near)} but within {TWIN_COORD_TOL:g} of it. It was "
+            f"not moved there and is summed as {images} images in the cell; on the special "
+            f"position it would be {after}. If the atom sits there, give the exact "
+            f"numbers, such as 1/3 for 0.333", UserWarning, stacklevel=3)
+        return True
+    return False
+
+
+def _warn_overlap(atom: ModulatedAtom, index: int, ops: _Ops, keep: list[int]) -> None:
+    """Warn where a crenel atom and its own images fill one place more than once."""
+    if atom.crenel is None or len(keep) < 2:
+        return
+    r, c, half = np.array(atom.xyz), atom.crenel.centre, 0.5 * atom.crenel.width
+    place = ops.rot[keep] @ r + ops.tran[keep]
+    centre = ops.m_row[keep] @ r + ops.eps[keep] * c + ops.delta[keep]
+    off = place - place[0]
+    here = centre[np.abs(off - np.round(off)).max(axis=1) <= TWIN_COORD_TOL]
+    # the count rises only where an interval opens; an overlap shorter than the
+    # tolerance is two intervals that meet
+    x = (here - half + TWIN_COORD_TOL)[:, None] - here
+    count = int((np.abs(x - np.round(x)) < half).sum(axis=1).max())
+    if count > 1 and count * atom.occupancy > 1.0 + _INVARIANCE_RTOL:
+        warnings.warn(
+            f"modulated_structure_factors: atoms[{index}] ({atom.species!r}) has {len(here)} "
+            f"images at one place, and their crenels of width {atom.crenel.width:.6g} overlap: "
+            f"on part of the period {count} of them are there together, an occupation of "
+            f"{count * atom.occupancy:.6g}. They are summed as given. An atom present all the "
+            "time takes no crenel; otherwise the width or the centre is wrong for this "
+            "site", UserWarning, stacklevel=3)
+
+
 def _transformed(atom: ModulatedAtom, blocks, r: np.ndarray, ops: _Ops, g: int):
     """The same blocks on the image under operation g, x₄′ = M·r + εx₄ + δ.
 
@@ -418,6 +517,17 @@ def _transformed(atom: ModulatedAtom, blocks, r: np.ndarray, ops: _Ops, g: int):
     return out
 
 
+def _proposed(x) -> list:
+    """Amplitudes a message proposes, to ten figures of the largest.
+
+    A fixed number of decimals would cut a small amplitude below what
+    :data:`_INVARIANCE_RTOL` asks of it, and refuse the message's own numbers.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    largest = float(np.abs(x).max(initial=0.0))
+    return np.round(x, 9 - math.floor(math.log10(largest)) if largest > 0.0 else 0).tolist()
+
+
 def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> list[int]:
     """The first operation reaching each distinct image of the atom.
 
@@ -427,20 +537,12 @@ def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> lis
     place must leave its displacement parameter and waves as they were, or the
     input describes two atoms in one place: that is refused.
     """
-    r = np.array(atom.xyz)
-    if atom.crenel is None:
-        rot, tran, p = ops.rot, ops.tran, r
-    else:
-        n = len(ops.rot)
-        rot = np.zeros((n, 4, 4))
-        rot[:, :3, :3], rot[:, 3, :3], rot[:, 3, 3] = ops.rot, ops.m_row, ops.eps
-        tran = np.column_stack([ops.tran, ops.delta])
-        p = np.append(r, atom.crenel.centre)
+    rot, tran, p = _point(atom, ops)
     snapped, _, stabiliser = _snapped_stabilizer(rot, tran, p, SITE_TOL)
     _, keep = _coset_images(rot, tran, snapped, _COINCIDENCE_TOL)
     if len(keep) * len(stabiliser) != len(rot):
         raise ValueError(
-            f"atoms.{index} ({atom.species!r}): {len(keep)} images against a site "
+            f"atoms[{index}] ({atom.species!r}): {len(keep)} images against a site "
             f"symmetry of order {len(stabiliser)} in a group of {len(rot)} operations; "
             "the position is not consistent with the group's setting")
     blocks = _wave_vector(atom, astar)
@@ -455,10 +557,10 @@ def _orbit(atom: ModulatedAtom, index: int, ops: _Ops, astar: np.ndarray) -> lis
                 if name == "u6":
                     mean = np.array([mean[i, j] for i, j in VOIGT])
                 raise ValueError(
-                    f"atoms.{index} ({atom.species!r}): the operation {ops.text[g]} "
+                    f"atoms[{index}] ({atom.species!r}): the operation {ops.text[g]} "
                     f"leaves the atom in place and changes {name}, so the group "
                     f"and the amplitudes contradict each other. The nearest "
-                    f"amplitudes the site allows are {np.round(mean, 10).tolist()}")
+                    f"amplitudes the site allows are {_proposed(mean)}")
     return keep
 
 
@@ -593,11 +695,12 @@ def _first_nodes(atom: ModulatedAtom, q_rows: np.ndarray, m: np.ndarray) -> int:
     nf = 2 * len(atom._fourier)
     zf = np.hypot(z[0:nf:2], z[1:nf:2])
     orders = np.array([w.coeff[0] for w in atom._fourier], dtype=np.float64)
+    top = max((w.coeff[0] for w in atom._occupational), default=0)
+    # the 2 also resolves the derivative in an amplitude that is still zero
+    fourier = m_max + top + float(orders @ (zf + 2.0))
     if atom.crenel is None:
-        top = max((w.coeff[0] for w in atom._occupational), default=0)
-        return 8 + math.ceil(m_max + top + float(orders @ (zf + 2.0)))
-    w = atom.crenel.width
-    half = math.pi * w * (m_max + float(orders @ zf))
+        return 8 + math.ceil(fourier)
+    half = math.pi * atom.crenel.width * fourier
     half += sum(zl * wave.order for zl, wave in zip(z[nf:], atom._legendre))
     return 8 + math.ceil(half / 2.0)
 
@@ -615,7 +718,7 @@ def _converged(atom: ModulatedAtom, index: int, q_rows, m, nodes: int | None,
         return out, np.zeros(len(m)), 0
     n = _first_nodes(atom, q_rows, m)
     if nodes is not None and nodes < 2:
-        raise ValueError(f"atoms.{index} ({atom.species!r}) is modulated and nodes gives "
+        raise ValueError(f"atoms[{index}] ({atom.species!r}) is modulated and nodes gives "
                          f"it {nodes}; it takes 2 or more")
     if nodes is not None and n <= _MAX_NODES:
         fine = _integrate(atom, q_rows, m, nodes, derivatives)
@@ -633,10 +736,41 @@ def _converged(atom: ModulatedAtom, index: int, q_rows, m, nodes: int | None,
         last, n = fine.value, 2 * n
     u, _ = _amplitudes(atom)
     raise ValueError(
-        f"atoms.{index} ({atom.species!r}): the structure-factor integral needs more "
+        f"atoms[{index}] ({atom.species!r}): the structure-factor integral needs more "
         f"than {_MAX_NODES} nodes. Its phase 2π|Q·u| reaches "
         f"{_TWO_PI * np.abs(q_rows @ u.T).max(initial=0.0):.3g} rad, so an "
         "amplitude is far larger than a cell: amplitudes are fractional coordinates")
+
+
+def _reciprocal_slopes(cell) -> tuple[np.ndarray, np.ndarray]:
+    """∂G*/∂p, (6, 3, 3), and ∂ln a*_i/∂p, (6, 3), for p = a, b, c, α, β, γ.
+
+    G*·G = 1 gives ∂G* = −G*·∂G·G*, and a*_i = √G*_ii.
+    """
+    lengths = np.array(cell[:3])
+    angles = np.radians(cell[3:])
+    g = np.asarray(direct_metric_tensor(*cell))
+    gstar = np.asarray(reciprocal_metric_tensor(*cell))
+    dg = np.zeros((6, 3, 3))
+    for i in range(3):
+        # G_ij = a_i a_j cos(ij): row and column i carry a_i, the diagonal twice
+        dg[i, i, :] += g[i] / lengths[i]
+        dg[i, :, i] += g[i] / lengths[i]
+        j, k = (i + 1) % 3, (i + 2) % 3
+        dg[3 + i, j, k] = dg[3 + i, k, j] = (
+            -lengths[j] * lengths[k] * math.sin(angles[i]) * math.pi / 180.0)
+    slopes = -gstar @ dg @ gstar
+    return slopes, np.einsum("pii->pi", slopes) / (2.0 * np.diag(gstar))
+
+
+def _slope_in_q(atom: ModulatedAtom, got: _Integral, dq: np.ndarray) -> np.ndarray:
+    """∂I/∂p where Q moves by ``dq`` (N, 3) per unit p and x̄₄ stays put.
+
+    Q enters the integral through Q·u alone, so this is 2πi times the integral
+    weighted by dq·u.
+    """
+    u, _ = _amplitudes(atom)
+    return 1j * _TWO_PI * np.einsum("nk,kn->n", dq @ u.T, got.wave)
 
 
 # --------------------------------------------------------------------------
@@ -652,8 +786,9 @@ def _checked_group(group) -> SuperspaceGroup:
     if group.is_magnetic:
         raise ValueError(
             f"{group.label()} is a magnetic superspace group (an operation carries "
-            "time reversal). This is the nuclear structure factor: pass the group "
-            "without its primed operations")
+            "time reversal). This is the nuclear structure factor, and a nucleus "
+            "does not see time reversal: pass superspace.family(group), which "
+            "keeps every operation and drops the reversal")
     return group
 
 
@@ -693,6 +828,11 @@ def _checked_cell(cell, group: SuperspaceGroup) -> tuple[float, ...]:
     cell = _finite(cell, "cell", 6)
     g = np.asarray(direct_metric_tensor(*cell))
     unit = np.sqrt(np.outer(np.diag(g), np.diag(g)))
+    if min(cell[:3]) <= 0.0 or not all(0.0 < x < 180.0 for x in cell[3:]):
+        raise ValueError(f"cell={cell}: lengths are positive and angles lie between 0 and 180")
+    if np.linalg.det(g / unit) <= _INVARIANCE_RTOL ** 2:
+        raise ValueError(f"cell={cell}: no cell has these three angles together, its "
+                         "volume would be zero or imaginary")
     for op in group.operations:
         r = np.asarray(op.rotation, dtype=np.float64)
         if np.abs((r.T @ g @ r - g) / unit).max() > _INVARIANCE_RTOL:
@@ -713,6 +853,21 @@ def _checked_nodes(nodes, n_atoms: int) -> list[int | None]:
     return [int(n) for n in given]
 
 
+def _checked_images(images, n_atoms: int, n_ops: int) -> list[list[int]] | None:
+    if images is None:
+        return None
+    given = [list(x) for x in images]
+    if len(given) != n_atoms:
+        raise ValueError(f"images has {len(given)} entries for {n_atoms} atoms")
+    for j, keep in enumerate(given):
+        if (not keep or len(set(keep)) != len(keep) or n_ops % len(keep)
+                or any(int(g) != g or not 0 <= g < n_ops for g in keep)):
+            raise ValueError(
+                f"images[{j}]={tuple(keep)!r} does not name the images of an atom in a group of "
+                f"{n_ops} operations; pass back the images of an earlier result")
+    return [[int(g) for g in keep] for keep in given]
+
+
 def modulated_structure_factors(
     group: SuperspaceGroup,
     lambdas: float | Sequence[float],
@@ -724,6 +879,7 @@ def modulated_structure_factors(
     dispersion: Mapping[str, complex] | None = None,
     derivatives: bool = False,
     nodes: int | Sequence[int] | None = None,
+    images: Sequence[Sequence[int]] | None = None,
 ) -> ModulatedStructureFactors:
     """F(h k l m) of an incommensurately modulated structure.
 
@@ -747,10 +903,18 @@ def modulated_structure_factors(
         lengths).
     dispersion : {species: f′ + i·f″}, from
         :func:`~rietx.crystallography.dispersion.dispersion_map`.
-    derivatives : also return the analytic derivatives in every atom parameter.
-        q and the cell are not among them.
+    derivatives : also return the analytic derivatives in every atom parameter,
+        every free component of q and the six cell parameters.
     nodes : the quadrature count, one number or one per atom.  By default each
         atom's count is found by doubling.
+    images : the ``images`` of an earlier result.  By default the images of each
+        atom are found from where it is, and its waves are held to its site
+        symmetry.  Given, they are taken as they are and neither is looked at
+        again, so an atom a solver moves neither splits into its images nor is refused
+        halfway through a step.  Keeping it on its site is then the caller's part.
+
+    An atom within rounding of a special position (0.333 for 1/3) is summed where
+    it is and warned about, since each of its images counts.
 
     Raises ``ValueError`` or ``TypeError`` before any work for an input it cannot
     honour, naming both sides of a contradiction.
@@ -776,7 +940,12 @@ def modulated_structure_factors(
     ops = _op_arrays(group)
     astar = np.asarray(reciprocal_axis_lengths(*cell))
     gstar = np.asarray(reciprocal_metric_tensor(*cell))
-    orbits = [_orbit(a, j, ops, astar) for j, a in enumerate(atoms)]
+    orbits = _checked_images(images, len(atoms), len(ops.rot))
+    if orbits is None:
+        orbits = [_orbit(a, j, ops, astar) for j, a in enumerate(atoms)]
+        for j, (a, keep) in enumerate(zip(atoms, orbits)):
+            if not _warn_near_special(a, j, ops, len(keep)):
+                _warn_overlap(a, j, ops, keep)
 
     h, m = rows[:, :3], rows[:, 3]
     q_rows = h + m[:, None] * qv
@@ -791,6 +960,15 @@ def modulated_structure_factors(
     col_a: list[np.ndarray] = []
     col_b: list[np.ndarray] = []
     used: list[int] = []
+    if derivatives:
+        free = np.array([[float(x) for x in f] for f in group.q.free])
+        d_gstar, d_ln_astar = _reciprocal_slopes(cell)
+        # ∂s² for each free component of q, then each cell parameter
+        d_s2 = np.concatenate([
+            0.5 * m * np.einsum("ni,ij,kj->kn", q_rows, gstar, free),
+            0.25 * np.einsum("ni,pij,nj->pn", q_rows, d_gstar, q_rows)])
+        lattice_a = np.zeros((len(d_s2), n_rows), dtype=np.complex128)
+        lattice_b = np.zeros_like(lattice_a)
 
     for j, (atom, keep) in enumerate(zip(atoms, orbits)):
         if radiation == "neutron":
@@ -829,7 +1007,7 @@ def modulated_structure_factors(
             continue
 
         def add(name: str, column: np.ndarray, j=j, fa=fa, fb=fb) -> None:
-            names.append(f"atoms.{j}.{name}")
+            names.append(f"atoms[{j}].{name}")
             col_a.append(fa * column)
             if fb is not None:
                 col_b.append(fb * column)
@@ -863,15 +1041,38 @@ def modulated_structure_factors(
         for k, label in enumerate(parts):
             add(label, summed(got.p[k]))
 
+        # q and the cell move Q for every atom at once.  ∂(Σ_g T·phase·I):
+        moved = np.zeros((len(d_s2), n_rows), dtype=np.complex128)
+        for k, dq in enumerate(free):
+            dq_g = m_g[..., None] * dq
+            moved[k] = summed(_slope_in_q(atom, got, dq_g.reshape(-1, 3)))
+            if atom.u6 is not None:
+                moved[k] -= 4.0 * math.pi ** 2 * (
+                    np.einsum("gni,ij,gnj->gn", q_g, ustar, dq_g) * term).sum(axis=0)
+        if atom.u6 is not None:
+            for p, ln in enumerate(d_ln_astar):
+                d_ustar = ustar * (ln[:, None] + ln[None, :])
+                moved[len(free) + p] = -2.0 * math.pi ** 2 * (
+                    np.einsum("gni,ij,gnj->gn", q_g, d_ustar, q_g) * term).sum(axis=0)
+        elif atom.biso is not None:
+            moved -= atom.biso * d_s2 * geometric
+        lattice_a += fa * moved
+        if radiation == "xray":
+            lattice_a += f0_slope(atom.species, stol) * d_s2 * geometric
+        if fb is not None:
+            lattice_b += fb * moved
+
     with np.errstate(divide="ignore"):
         d = 1.0 / inv_d
     grads = None
     if derivatives:
-        empty = np.zeros((0, n_rows), dtype=np.complex128)
+        names += [f"lambdas.{k}" for k in range(len(free))]
+        names += [f"cell.{x}" for x in _CELL]
         grads = ModulatedDerivatives(
-            tuple(names), np.array(col_a) if col_a else empty,
-            None if total_b is None else (np.array(col_b) if col_b else empty))
+            tuple(names), np.vstack([*col_a, lattice_a]),
+            None if total_b is None else np.vstack([*col_b, lattice_b]))
     return ModulatedStructureFactors(
         hklm=rows.astype(np.int64), q=tuple(float(x) for x in qv), d=d,
         a=total_a, b=total_b, multiplicity=tuple(len(k) for k in orbits),
-        nodes=tuple(used), quadrature_residual=residual, derivatives=grads)
+        nodes=tuple(used), images=tuple(tuple(int(g) for g in k) for k in orbits),
+        quadrature_residual=residual, derivatives=grads)

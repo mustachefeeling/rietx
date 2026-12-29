@@ -233,6 +233,7 @@ its own stabiliser gives one group.
 
 {source}`rietx.crystallography.representation.incommensurate.isotropy_superspace_groups`
 
+
 ## The waves a group allows on a site
 
 A modulation of atom $\mu$ is a Fourier series in the internal coordinate,
@@ -347,7 +348,51 @@ A_a(\mathbf{h}R + m\mathbf{M},\, \varepsilon m),
 
 with $T$ the Debye-Waller factor. An operation that maps the atom onto itself
 is counted once. A wave that the symmetry of its own site does not allow is
-refused, and the message gives the nearest allowed amplitudes.
+refused, and the message gives the nearest allowed amplitudes. An atom close to a
+special position, such as 0.333 for 1/3, is summed where it is, with a warning.
+A warning also names an atom whose crenel overlaps that of its own image at the
+same place, since the two together exceed full occupation there.
+
+Which images are distinct is decided from the coordinates, so it can change when
+an atom moves by a small step. The result carries the choice as `images`. Passed
+back with `nodes`, it makes $F$ a smooth function of the parameters, and the
+waves are then not checked against the site symmetry again. Where an operation
+that keeps the atom has $\mathbf{M} \neq 0$, the phase
+$\mathbf{M}\cdot\mathbf{r} + \delta$ turns with the position, and the
+amplitudes the site allows turn with it.
+
+A component $\lambda$ of $\mathbf{q}$ moves $\mathbf{Q}$ at fixed indices, with
+$\partial\mathbf{Q} = m\,\partial\mathbf{q}$. In the integral only the
+displacement term follows, because $\bar{x}_4$ is integrated over and
+$\mathbf{M}$ and $\varepsilon$ are integers:
+
+```{math}
+:label: ss-atom-integral-q
+
+\frac{\partial A}{\partial\lambda} \;=\; 2\pi i\,m\,
+e^{2\pi i\,\mathbf{h}\cdot\mathbf{r}} \int_0^1
+\Bigl(\frac{\partial\mathbf{q}}{\partial\lambda}\cdot\mathbf{u}\Bigr)\,
+p\, \exp\bigl\{2\pi i\,[\,m\bar{x}_4 + \mathbf{Q}\cdot\mathbf{u}\,]\bigr\}\,
+d\bar{x}_4 .
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
+
+A cell parameter $c$ leaves the integral alone, because positions and amplitudes are
+fractional. Both change $s^2 = \tfrac14\,\mathbf{Q}G^*\mathbf{Q}^T$, and so the
+form factor and the Debye-Waller factor, through
+
+```{math}
+:label: ss-metric-slopes
+
+\frac{\partial s^2}{\partial\lambda} = \tfrac12\,m\,
+\mathbf{Q}\,G^*\Bigl(\frac{\partial\mathbf{q}}{\partial\lambda}\Bigr)^{\!T},
+\qquad
+\frac{\partial s^2}{\partial c} = -\tfrac14\,
+\mathbf{Q}\,G^*\,\frac{\partial G}{\partial c}\,G^*\,\mathbf{Q}^T .
+```
+
+{source}`rietx.crystallography.superspace.modulated_structure_factors`
 
 ### Modulation functions
 
@@ -409,7 +454,7 @@ differences.
 A commensurate $\mathbf{q}$ is refused here. Its cells sample a finite set of
 $\bar{x}_4$, so its structure factor depends on $t_0$. Magnetic groups,
 modulated displacement parameters, and more than one modulation vector are
-refused too.
+refused too. The next section takes a magnetic group.
 
 ## The magnetic structure factor
 
@@ -463,9 +508,10 @@ last argument is the one of {eq}`ss-operator` and not a moment. A neutron sees t
 part of $\mathbf{F}$ perpendicular to $\mathbf{Q}$, as in {eq}`int-Fperp`.
 
 The square of that part is the same for all the rows the group relates to one
-another. One row times its multiplicity under the superspace group is therefore
-the powder intensity of one domain. The Laue class of the parent structure can
-be higher, and its other arms of $\mathbf{q}$ are other domains.
+another, and for Friedel opposites. One row times the number of rows so related is
+therefore the powder intensity of one domain. The parent structure can have a
+higher Laue class, and the rows it relates beyond these can belong to other
+domains.
 
 Two conventions change a structure without an error message. The amplitudes are
 in μ<sub>B</sub> along unit vectors parallel to the cell axes. Their phase is

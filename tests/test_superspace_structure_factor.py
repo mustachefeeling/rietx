@@ -14,7 +14,7 @@ planted fault that must turn it red:
 * **the unmodulated structure factor** of ``structure_factor.py``, on special
   positions, with U^ij and dispersion;
 * **the extinction rules** of ``satellites.superspace_allowed``;
-* central differences, for the derivatives.
+* central differences, for the derivatives in every atom parameter, q and the cell.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from __future__ import annotations
 import ast
 import dataclasses
 import re
+import warnings
+from dataclasses import replace
 from fractions import Fraction
 
 import gemmi
@@ -46,6 +48,7 @@ from rietx.crystallography.superspace import (
     ModulatedAtom,
     ModulationVector,
     SuperspaceGroup,
+    family,
     modulated_structure_factors,
     parse_symbol,
 )
@@ -90,7 +93,7 @@ def rows(n=60, m=3, seed=0) -> np.ndarray:
 # --------------------------------------------------------------------------
 # an explicit supercell
 
-def supercell_average(group, q, n_cells, cell, asym, hklm, *, sections=None):
+def supercell_average(group, q, n_cells, cell, asym, hklm, *, sections=None, along_b=1):
     """Σ over the atoms of ``n_cells`` real cells, times e^{2πi m t}, over t.
 
     Every image is an atom with a position, an interval and a displacement
@@ -130,7 +133,7 @@ def supercell_average(group, q, n_cells, cell, asym, hklm, *, sections=None):
     total = np.zeros(len(h), dtype=complex)
     for a, rot, eps, r, shift, f in images:
         for n in range(n_cells):
-            place = r + np.array([n, 0.0, 0.0])
+            place = r + np.array([n // along_b, n % along_b, 0.0])
             x4 = eps * (q @ place + t - shift)
             present, u = np.ones(len(t)), np.zeros((len(t), 3))
             xi = None
@@ -162,6 +165,29 @@ def test_the_average_over_sections_of_an_explicit_supercell(p, n):
     scale = np.abs(want).max()
     assert scale > 20.0
     assert np.abs(got.f - want).max() < 1e-10 * scale
+
+
+def test_the_supercell_average_where_q_has_a_rational_component(monkeypatch):
+    """q = (2/7, 1/2, 0): the mirror and the twofold carry M = (0, -1, 0).
+
+    Fourteen cells, 7 along a by 2 along b.  Dropping M or its sign must show."""
+    line = ModulationVector(rational=(0, Fraction(1, 2), 0), free=((1, 0, 0),))
+    group = SuperspaceGroup.from_operations(
+        line, ["x1,x2,x3,x4", "x1,-x2,x3,-x2+x4", "x1,-x2,-x3,-x2+x4", "x1,x2,-x3,x4"])
+    assert any(any(op.m) for op in group.operations)
+    cell, hklm = (6.2, 6.1, 10.4, 90.0, 90.0, 90.0), rows()
+
+    def error():
+        got = modulated_structure_factors(group, 2 / 7, cell, atoms(), hklm, nodes=64)
+        return np.abs(got.f - want).max() / np.abs(want).max()
+
+    want = supercell_average(group, np.array([2 / 7, 0.5, 0]), 14, cell, atoms(), hklm, along_b=2)
+    assert error() < 1e-10
+    right = mod._op_arrays
+    for sign in (0.0, -1.0):
+        monkeypatch.setattr(mod, "_op_arrays", lambda g, sign=sign: replace(
+            right(g), m_row=sign * right(g).m_row))
+        assert error() > (1e-2 if sign == 0.0 else 1e-10)
 
 
 def test_the_supercell_sees_a_displacement_multiplied_by_h_in_place_of_big_q(monkeypatch):
@@ -303,8 +329,9 @@ def test_friedel_opposites_average_to_f_squared():
 
 def _moved(asym, name: str, step: float):
     """The atoms with the parameter ``name`` moved by ``step``."""
-    j, *rest = name.split(".")[1:]
-    a, axis = asym[int(j)], {"x": 0, "y": 1, "z": 2}
+    head, *rest = name.split(".")
+    j = int(head[len("atoms["):-1])
+    a, axis = asym[j], {"x": 0, "y": 1, "z": 2}
 
     def bump(t, i):
         return tuple(v + step * (k == i) for k, v in enumerate(t))
@@ -333,40 +360,100 @@ def _moved(asym, name: str, step: float):
             waves.append(w)
         new = dataclasses.replace(a, waves=tuple(waves))
     assert new != a, name
-    return [new if k == int(j) else b for k, b in enumerate(asym)]
+    return [new if k == j else b for k, b in enumerate(asym)]
 
 
-def _derivative_errors():
-    kw = dict(dispersion=DISPERSION, nodes=48)
+LATTICE = {"lambdas.0", "lambdas.1", "cell.a", "cell.b", "cell.c",
+           "cell.alpha", "cell.beta", "cell.gamma"}
+
+
+def _derivative_errors(group=GROUP, lam=LAM, cell=CELL, only=None, **kw):
+    kw = kw or dict(dispersion=DISPERSION)
+    kw = dict(nodes=48, **kw)
     hklm = rows(40)
-    got = modulated_structure_factors(GROUP, LAM, CELL, atoms(), hklm, derivatives=True, **kw)
+    got = modulated_structure_factors(group, lam, cell, atoms(), hklm, derivatives=True, **kw)
+
+    def at(name, step):
+        values = {"atoms": atoms(), "lambdas": list(lam), "cell": list(cell)}
+        kind, which = name.split(".")[:2]
+        if kind.startswith("atoms["):
+            values["atoms"] = _moved(atoms(), name, step)
+        else:
+            i = ("a", "b", "c", "alpha", "beta", "gamma").index(which) if kind == "cell" else int(which)
+            values[kind][i] += step
+        return modulated_structure_factors(group, values["lambdas"], values["cell"],
+                                           values["atoms"], hklm, **kw)
+
     out = {}
     for k, name in enumerate(got.derivatives.names):
+        if only is not None and name not in only:
+            continue
         # fourth-order central difference: its own error is 1e-11 here
-        near, far = [(modulated_structure_factors(GROUP, LAM, CELL, _moved(atoms(), name, s),
-                                                  hklm, **kw),
-                      modulated_structure_factors(GROUP, LAM, CELL, _moved(atoms(), name, -s),
-                                                  hklm, **kw)) for s in (1e-3, 2e-3)]
+        near, far = [(at(name, s), at(name, -s)) for s in (1e-3, 2e-3)]
+
         def slope(what):
             d1, d2 = (what(p) - what(m) for p, m in (near, far))
             return (8 * d1 - d2) / (12 * 1e-3)
+        pairs = [(got.derivatives.a[k], slope(lambda r: r.a)),
+                 (got.d_f_squared()[k], slope(lambda r: r.f_squared))]
+        if got.b is not None:
+            pairs.append((got.derivatives.b[k], slope(lambda r: r.b)))
         errors = []
-        for ours, theirs in ((got.derivatives.a[k], slope(lambda r: r.a)),
-                             (got.derivatives.b[k], slope(lambda r: r.b)),
-                             (got.d_f_squared()[k], slope(lambda r: r.f_squared))):
+        for ours, theirs in pairs:
             assert np.abs(theirs).max() > 0
             errors.append(np.abs(ours - theirs).max() / np.abs(theirs).max())
         out[name] = max(errors)
     return out
 
 
-def test_every_analytic_derivative_agrees_with_a_finite_difference():
+@pytest.fixture
+def any_cell(monkeypatch):
+    """Let a difference step α and γ of a monoclinic cell, which a call refuses."""
+    monkeypatch.setattr(mod, "_checked_cell", lambda cell, group: tuple(map(float, cell)))
+
+
+def test_every_analytic_derivative_agrees_with_a_finite_difference(any_cell):
     errors = _derivative_errors()
-    assert len(errors) == 4 + 6 + 2 + 12 + 5 + 12 + 4 + 2 + 6
+    assert len(errors) == (4 + 6 + 2 + 12 + 5 + 12 + 4 + 2 + 6) + 2 + 6
+    assert set(errors) >= LATTICE
     assert max(errors.values()) < 1e-6, max(errors, key=errors.get)
 
 
-def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(monkeypatch):
+def test_the_lattice_derivatives_of_a_neutron_triclinic_crystal():
+    """No f0 to lean on, three free components of q, and no right angle."""
+    names = {f"lambdas.{k}" for k in range(3)} | {n for n in LATTICE if n.startswith("cell")}
+    errors = _derivative_errors(P1, (0.2496, 0.1113, -0.0231), (6.2, 6.7, 10.4, 83.0, 95.0, 101.0),
+                                names, radiation="neutron")
+    assert set(errors) == names
+    assert max(errors.values()) < 1e-6, max(errors, key=errors.get)
+
+
+@pytest.mark.parametrize("fault, seen", [
+    # Q left out of the exponent: only q moves Q.u at fixed amplitudes
+    (dict(_slope_in_q=lambda atom, got, dq: np.zeros(len(dq))), {"lambdas.0", "lambdas.1"}),
+    # U^ij read as U*, which does not know the cell; α and γ are at 90°, where
+    # no reciprocal length moves
+    (dict(_reciprocal_slopes=lambda cell, right=mod._reciprocal_slopes:
+          (right(cell)[0], np.zeros((6, 3)))), {"cell.a", "cell.b", "cell.c", "cell.beta"}),
+    # a form factor that stays where it was
+    (dict(f0_slope=lambda species, stol: np.zeros(len(stol))), LATTICE),
+])
+def test_the_finite_difference_sees_a_short_lattice_derivative(any_cell, monkeypatch, fault, seen):
+    for name, wrong in fault.items():
+        monkeypatch.setattr(mod, name, wrong)
+    errors = _derivative_errors()
+    assert {k for k, v in errors.items() if v > 1e-3} == seen
+    assert max(v for k, v in errors.items() if k not in seen) < 1e-6
+
+
+def test_the_origin_row_has_finite_lattice_derivatives():
+    """1/d is zero at h = m = 0, where its own derivative has no value."""
+    got = modulated_structure_factors(GROUP, LAM, CELL, atoms(), [[0, 0, 0, 0]], derivatives=True)
+    lattice = got.derivatives.a[[n in LATTICE for n in got.derivatives.names]]
+    assert lattice.shape == (8, 1) and np.array_equal(lattice, np.zeros((8, 1)))
+
+
+def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(any_cell, monkeypatch):
     """The planted fault: widening a crenel also adds what lies at its ends."""
     right = mod._integrate
 
@@ -378,7 +465,7 @@ def test_the_finite_difference_sees_a_width_derivative_without_its_end_points(mo
 
     monkeypatch.setattr(mod, "_integrate", short)
     errors = _derivative_errors()
-    assert {k for k, v in errors.items() if v > 1e-3} == {"atoms.0.crenel.width"}
+    assert {k for k, v in errors.items() if v > 1e-3} == {"atoms[0].crenel.width"}
 
 
 # --------------------------------------------------------------------------
@@ -494,6 +581,161 @@ def test_an_atom_on_a_mirror_is_counted_once():
     assert np.allclose(off.f[small], 2 * on.f[small], rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("amplitude", [1e-2, 1e-5, 1e-7, 1e-10])
+def test_the_proposed_amplitudes_are_accepted_back(amplitude):
+    """Inversion with an internal shift of 1/7 ties cos to sin by an irrational factor."""
+    group = SuperspaceGroup.from_operations(
+        ModulationVector(rational=(0, 0, 0), free=((1, 0, 0), (0, 0, 1))),
+        ["x1,x2,x3,x4", "-x1+1/3,-x2,-x3,-x4+1/7"])
+
+    def call(cos, sin):
+        atom = ModulatedAtom("Ti", (1 / 6, 0, 0), waves=(fourier(1, tuple(cos), tuple(sin)),))
+        return modulated_structure_factors(group, LAM, CELL, [atom], [[1, 0, 1, 1]])
+
+    with pytest.raises(ValueError, match="nearest amplitudes") as caught:
+        call([amplitude, 0.31 * amplitude, 0.7 * amplitude],
+             [amplitude / 3, 0.7 * amplitude, amplitude / 7])
+    proposed = ast.literal_eval(re.search(r"allows are (\[.*\])", str(caught.value))[1])
+    assert np.abs(proposed).max() > 0.1 * amplitude
+    call(*proposed)
+
+
+@pytest.mark.parametrize("crenel, occupancy, multiplicity, count", [
+    (Crenel(0.2, 0.5), 1.0, 4, None),       # the two images share the period out
+    (Crenel(0.2, 0.7), 1.0, 4, 2),
+    (Crenel(0.2, 0.7), 0.5, 4, None),       # two half atoms fill the place once
+    (Crenel(0.2, 1.0), 1.0, 2, None),       # present throughout: no crenel at all
+])
+def test_images_of_a_crenel_atom_that_fill_one_place_twice(crenel, occupancy, multiplicity, count):
+    """On the mirror of P2/m(α,0,γ)0s, whose δ = 1/2 moves the interval half a period."""
+    atom = ModulatedAtom("Ti", (0.2, 0, 0.3), occupancy, crenel=crenel)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = modulated_structure_factors(GROUP, LAM, CELL, [atom], rows())
+    assert got.multiplicity == (multiplicity,)
+    if count is None:
+        assert not caught
+    else:
+        (only,) = caught
+        assert f"{count} of them are there together" in str(only.message)
+        assert only.filename == __file__
+    if crenel.width == 1.0:
+        bare = modulated_structure_factors(GROUP, LAM, CELL, [replace(atom, crenel=None)], rows())
+        assert np.abs(got.f - bare.f).max() < 1e-12 * np.abs(bare.f).max()
+
+
+def test_images_passed_back_hold_what_a_moving_atom_would_change():
+    """Three things that jump or stop when a solver steps one coordinate alone."""
+    inversion = parse_symbol("P-1(α,β,γ)0")
+    lam3 = (0.21, 0.13, 0.31)
+
+    def call(group, lam, cell, atom, **held):
+        return modulated_structure_factors(group, lam, cell, [atom], [[1, 0, 1, 0], [1, 1, 0, 1]],
+                                           nodes=32, **held)
+
+    # a crenel leaving the inversion centre of superspace, in steps of 1e-4
+    crenel = [ModulatedAtom("Ti", ZERO, crenel=Crenel(c, 0.4)) for c in (0.0, 1e-4)]
+    first = call(inversion, lam3, CELL, crenel[0])
+    with pytest.warns(UserWarning, match="not on the special position"):
+        assert call(inversion, lam3, CELL, crenel[1]).multiplicity == (2,)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        held = call(inversion, lam3, CELL, crenel[1], images=first.images)
+    assert held.multiplicity == first.multiplicity == (1,)
+    assert np.abs(held.f - first.f).max() < 1e-2 * np.abs(first.f).max()
+
+    # M ≠ 0: the allowed phase is that of s = x + 1/2 and turns with x
+    line = ModulationVector(rational=(Fraction(1, 2), 0, 0), free=((0, 1, 0),))
+    group = SuperspaceGroup.from_operations(
+        line, ["x1,x2,x3,x4", "x1,-x2,-x3,x1-x4+1/2"])
+    cell = (6.2, 6.1, 10.4, 90.0, 90.0, 90.0)
+    turn = 2 * np.pi * 0.7 / 2
+    wave = fourier(1, (0.02 * np.cos(turn), 0, 0), (0.02 * np.sin(turn), 0, 0))
+    atom = ModulatedAtom("Ti", (0.2, 0, 0), waves=(wave,))
+    first = call(group, 0.23, cell, atom)
+    moved = replace(atom, xyz=(0.2 + 1e-4, 0, 0))
+    with pytest.raises(ValueError, match="contradict each other"):
+        call(group, 0.23, cell, moved)
+    held = call(group, 0.23, cell, moved, images=first.images)
+    assert 0 < np.abs(held.f - first.f).max() < 1e-2 * np.abs(first.f).max()
+    assert np.array_equal(call(group, 0.23, cell, atom, images=first.images).f, first.f)
+
+
+@pytest.mark.parametrize("images", [(), ((),), ((0, 0),), ((0, 1, 2),), ((9,),), ((0.5,),)])
+def test_images_that_no_result_returned_are_refused(images):
+    with pytest.raises(ValueError, match="images"):
+        modulated_structure_factors(GROUP, LAM, CELL, atoms()[:1], rows(), images=images)
+
+
+def test_a_magnetic_group_is_sent_to_the_family_that_scatters_the_same():
+    """Nuclei do not see θ: dropping the primed operations would lose images."""
+    line = ModulationVector(rational=(0, 0, 0), free=((1, 0, 0), (0, 0, 1)))
+    magnetic = SuperspaceGroup.from_operations(
+        line, ["x1,x2,x3,x4,+1", "-x1,x2,-x3,-x4,-1", "-x1,-x2,-x3,-x4,+1", "x1,-x2,x3,x4,-1"])
+    with pytest.raises(ValueError, match=r"pass superspace\.family\(group\)"):
+        modulated_structure_factors(magnetic, LAM, CELL, atoms(), rows())
+    plain = SuperspaceGroup.from_operations(
+        line, ["x1,x2,x3,x4", "-x1,x2,-x3,-x4", "-x1,-x2,-x3,-x4", "x1,-x2,x3,x4"])
+    got, want = (modulated_structure_factors(g, LAM, CELL, atoms(), rows()).f
+                 for g in (family(magnetic), plain))
+    assert np.abs(got - want).max() < 1e-12 * np.abs(want).max()
+
+
+@pytest.mark.parametrize("cell", [
+    (-6.0, 6, 7, 90, 90, 90), (0.0, 6, 7, 90, 90, 90), (5, 6, 7, 150, 150, 150),
+    (5, 6, 7, 30, 30, 100), (5, 6, 7, 90, 180, 90), (5, 6, 7, 60, 60, 120)])
+def test_a_cell_that_cannot_exist_is_refused(cell):
+    with pytest.raises(ValueError, match="cell="):
+        modulated_structure_factors(P1, (0.2, 0.1, 0.3), cell, atoms(), rows())
+
+
+@pytest.mark.parametrize("width", [0.8, 1.0])
+@pytest.mark.parametrize("n", [8, 12])
+def test_a_harmonic_still_at_zero_has_its_derivative_resolved(width, n):
+    """The doubling sees F alone, which such a harmonic does not enter."""
+    atom = ModulatedAtom("Ti", (0.1, 0.2, 0.3), crenel=Crenel(0.31, width),
+                         waves=(fourier(n, ZERO, ZERO),))
+    got, fine = (modulated_structure_factors(P1, (0.2, 0.1, 0.3), CELL, [atom], rows(),
+                                             derivatives=True, nodes=k).derivatives.a
+                 for k in (None, 300))
+    assert np.abs(got - fine).max() < 1e-9 * np.abs(fine).max()
+
+
+def test_allowed_waves_feed_an_occupational_wave():
+    """Its amplitudes come as arrays of one number."""
+    wave = FourierWave("occupational", (1,), np.array([0.1]), np.array([-0.2]))
+    assert (wave.cos, wave.sin) == (0.1, -0.2)
+
+
+HEXAGONAL = (5.0, 5.0, 7.0, 90.0, 90.0, 120.0)
+
+
+@pytest.mark.parametrize("site, crenel, images, warned", [
+    ((1 / 3, 2 / 3, 0.21), None, 2, None),
+    ((0.3333, 0.6667, 0.21), None, 2, None),      # within SITE_TOL: read as 1/3
+    ((0.333, 0.667, 0.21), None, 6, 2),
+    ((0.33, 0.67, 0.21), None, 6, None),          # a split atom, not rounding
+    ((0.333, 0.667, 0.21), Crenel(0.2, 0.4), 6, 2),
+    ((0.0, 0.0, 0.0), Crenel(0.4997, 0.4), 2, 1),   # the centre is a coordinate too
+    ((0.0, 0.0, 0.0), Crenel(0.25, 0.4), 2, None),
+])
+def test_an_atom_just_off_a_special_position_is_warned_about(site, crenel, images, warned):
+    group = parse_symbol("P-3m1(0,0,γ)000")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = modulated_structure_factors(group, 0.23, HEXAGONAL,
+                                          [ModulatedAtom("Ti", site, crenel=crenel)],
+                                          [[1, 0, 1, 0]])
+    assert got.multiplicity == (images,)
+    if warned is None:
+        assert not caught
+    else:
+        (only,) = caught
+        assert f"summed as {images} images" in str(only.message)
+        assert f"it would be {warned}." in str(only.message)
+        assert only.filename == __file__
+
+
 def test_a_wave_its_site_symmetry_forbids_is_refused_with_the_nearest_allowed():
     # at the origin of P2/m(α0γ)0s the inversion takes u(x4) to -u(-x4), so a
     # cosine is not allowed; the mirror adds a half period and flips y
@@ -551,7 +793,7 @@ CRENEL = Crenel(0.2, 0.5)
     (lambda: Crenel(0.2, 0.0), "lies in (0, 1]"),
     (lambda: Crenel(0.2, 1.2), "lies in (0, 1]"),
     (lambda: FourierWave("displacive", (1, 1), ZERO, ZERO), "2 modulation vectors"),
-    (lambda: FourierWave("displacive", (0,), ZERO, ZERO), "atom's own position"),
+    (lambda: FourierWave("displacive", (0,), ZERO, ZERO), "moved by q.u0"),
     (lambda: FourierWave("displacive", (1,), 0.1, 0.1), "takes 3 numbers"),
     (lambda: FourierWave("occupational", (1,), ZERO, ZERO), "takes one number"),
     (lambda: FourierWave("displacment", (1,), ZERO, ZERO), "displacive"),
