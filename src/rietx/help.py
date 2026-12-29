@@ -4735,12 +4735,12 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "test is whether holding every moment on the position at zero and refitting "
             "the rest raises chi2 by more than 9 times chi2_red times the esd factor "
             "squared, or 11.83 times where two moments are free; the row carries "
-            "that rise as `cosited_delta_chi2_zero`. The cut was measured on simulated pairs (Fe3+/Cr3+ on a P 1 cell and "
-            "four MAGNDATA k = 0 entries read by rietx) with a true moment of zero. "
-            "For a real moment it was measured on one simulated family, an Fe3+/Ru5+ "
-            "pair at 0.5 Bohr magnetons: it missed the moment in 15 of 100 fits over 8 "
-            "to 130 degrees 2theta, and in all of 171 with only the satellites below "
-            "35 degrees. It is untested beyond them."
+            "that rise as `cosited_delta_chi2_zero`. A joint fit reads each pattern's rise in that pattern's own units and adds "
+            "them. The cuts were measured on simulated pairs only: with no moment on the "
+            "position none of 2513 fits was supported. With 0.5 Bohr magnetons on each "
+            "ion of an Fe3+/Ru5+ pair at k = (0 0 1/2), 399 of 400 were. A moment near "
+            "the limit is often missed: at 0.2 Bohr magnetons per position in a weak "
+            "k = 0 pattern, 41 of 200 were supported."
         ),
     ),
     "MOMENT_PAIR_DEGENERATE": HelpEntry(

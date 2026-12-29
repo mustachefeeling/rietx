@@ -1822,14 +1822,11 @@ MOMENT_SUPPORT_SIGMA = 3.0
 #: whose weights depend on the position's moment DOFs and on what else the
 #: fit frees.  Calibrated on synthetic development data only: two co-sited
 #: atoms on one position (Fe³⁺/Cr³⁺ on a P 1 cell, and four MAGNDATA k = 0
-#: structures read by rietx), truth 0 above 9 on 0 of 1 585 and 1 of 600
-#: fits (2026-12-09, a measurement outside rietx), and 3 of 400 fits with
-#: truth 0 above 9 on a position whose moment interferes with other moments
-#: held non-collinear (the audit row's measurement).  Every one of these
-#: figures is for a true moment of zero.  How often a real moment is missed
-#: was measured on one family only: 85 of 100 fits supported at 0.5 μ_B over
-#: 8-130° 2θ, and none when only satellites below 35° 2θ are in range (the
-#: audit row has the detail).  Self & Liang's § 4 reads such a
+#: structures read by rietx).  With no moment on either ion, 0 of 799 fits
+#: with one free moment were supported and 0 of 1 714 with two.  With 0.5 μ_B
+#: on each ion of an Fe³⁺/Ru⁵⁺ pair at k = (0 0 ½), 399 of 400 were.  Two free
+#: moments near the limit are often missed: 0.2 μ_B a position in a weak k = 0
+#: pattern was supported on 41 of 200 (2026-12-29; the audit row has the rest).  Self & Liang's § 4 reads such a
 #: null by its largest component (χ²ₙ, n the position's DOFs), a dissent named
 #: here.
 COSITED_SUPPORT_DELTA_CHI2 = MOMENT_SUPPORT_SIGMA ** 2
