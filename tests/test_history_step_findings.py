@@ -463,7 +463,8 @@ def test_a_joint_fit_names_the_bare_species_on_its_x_ray_pattern_once():
     data = [_on(ins)[0] for ins in instruments]
     result = rx.refine_joint(data, _rutile_with_a_moment(), instruments,
                              plan=_plan(STAGES[:1]))
-    assert not _moment_codes(result.diagnostics)
+    # the plan frees the scales alone, which the joint fit says for the moment (#1692)
+    assert [c for c, *_ in _moment_codes(result.diagnostics)] == [UNMOVED]
     assert [[c for c, *_ in _moment_codes(p.diagnostics)] for p in result.patterns] == [
         [CHARGE], []]
 
