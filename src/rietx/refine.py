@@ -1663,7 +1663,9 @@ def _hold_scale_b_ridges(model: CompiledModel, table: ParameterTable,
 #: WP-2002 9th session).  Holding it only on the triple W, ``gauss_size`` and
 #: ``gauss_strain`` still moved the cpd-1 chain and the standards' diagnostics
 #: (WP-2219), so that flat direction is left to the covariance, where its
-#: three parameters have no esd.
+#: three parameters should have no esd.  They can still get one: rounding in the
+#: difference columns can lift the direction past the covariance's cut.  On
+#: cpd-1a W and all six Gaussian widths then read ± 218 deg² (WP-2017).
 WIDTH_TERMS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
     ("instrument.profile.u", ("gauss_strain", "gauss_size"), True),  # tan²θ in Γ_G²
     ("instrument.profile.w", ("gauss_size",), False),                # 1 in Γ_G²

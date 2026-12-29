@@ -748,3 +748,45 @@ def test_a_column_the_block_absorbs_whole_comes_back_zero(scale):
     assert not kept[:, 0].any() and kept[:, 1].any()
     esd, _ = covariance_estimates(kept, rng.normal(size=300), 2)
     assert not np.isfinite(esd[0]) and np.isfinite(esd[1])
+
+
+@pytest.mark.slow
+@pytest.mark.xdist_group("cpd-1a")
+def test_cpd1as_gaussian_esds_do_not_follow_the_step_once_w_is_held(monkeypatch):
+    """WP-2017: what moved cpd-1a's floored-width esds with the step was a flat
+    direction, not the step's accuracy.
+
+    1/cos²θ − tan²θ = 1, so W − δ with every ``gauss_size`` + δ and every
+    ``gauss_strain`` − δ leaves the pattern unchanged.  The combination of their
+    difference columns is then rounding, which the esds of all seven were read
+    from.  Without W's column the other six keep their esds under ×10 and ÷10.
+    """
+    import rietx as rx
+    from rietx.model.forward import WINDOW_AREA_TOL, compile_model
+    from rietx.params.vector import ParameterTable
+    from tests.test_window_domain import _protocol
+
+    data, st, ins, plan, kw = _protocol("cpd1a")
+    ref = rx.Refinement(st, ins, history=False)
+    ref.fit(data, plan=plan, **kw)
+    st, ins = ref.fitted_structure, ref.fitted_instrument
+    table = ParameterTable(st, ins)
+    table.set_vary(["*"], False)
+    w = "instrument.profile.w"
+    sizes = [f"phases.{i}.gauss_size" for i in range(3)]
+    strains = [f"phases.{i}.gauss_strain" for i in range(3)]
+    for path in (w, *sizes, *strains, "phases.*.scale"):
+        assert table.set_vary([path], True), path
+    model = compile_model(st, ins, data, mode="rietveld", window_area_tol=WINDOW_AREA_TOL,
+                          moving_paths=set(table.moving_paths))
+    esds = {}
+    for factor in (1.0, 10.0, 0.1):
+        jac, resid, _, _ = _esds_at_step(model, table, factor, monkeypatch)
+        col = {p: jac[:, c] for c, p in enumerate(table.free_paths)}
+        flat = sum(col[p] for p in sizes) - sum(col[p] for p in strains) - col[w]
+        assert np.linalg.norm(flat) < 1e-4 * np.linalg.norm(col[w]), factor
+        keep = [c for c, p in enumerate(table.free_paths) if p != w]
+        esds[factor], _ = covariance_estimates(jac[:, keep], resid, len(keep))
+    assert np.all(np.isfinite(esds[1.0])) and np.all(esds[1.0] > 0.0)
+    for factor in (10.0, 0.1):
+        np.testing.assert_allclose(esds[factor], esds[1.0], rtol=1e-3)
