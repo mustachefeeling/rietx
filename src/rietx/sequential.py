@@ -4478,8 +4478,9 @@ def _strongest_beyond(series: SeriesResult, traj) -> str:
     one, so of the strongest supported pattern past the first unsupported one
     and the strongest before the last, the weaker is what stands against it.
     The number is the one the verdict rests on: |m| over its esd, or on a
-    shared position the rise of χ² (issue #1692).  ``""`` where a pattern does
-    not carry that number.
+    shared position the rise of χ² (issue #1692).  It is read over the whole
+    axis, so where its fit stopped early the sentence says so.  ``""`` where a
+    pattern does not carry that number.
     """
     from .report.schemas import COSITED_SUPPORT_DELTA_CHI2, MOMENT_SUPPORT_SIGMA
 
@@ -4499,16 +4500,18 @@ def _strongest_beyond(series: SeriesResult, traj) -> str:
     i = min(past, before, key=strength.get)
     lead = (f" The strongest supported pattern beyond an unsupported one is "
             f"{traj.labels[i]}, ")
+    stop = ("" if traj.status[i] == "converged" else
+            ", from a fit that stopped early")
     if cosited:
         return lead + (
             f"where holding the position's moment at zero raises chi2 by "
             f"{strength[i]:.3g} × chi2_red × f^2, against a cut of "
-            f"{COSITED_SUPPORT_DELTA_CHI2:g}.")
+            f"{COSITED_SUPPORT_DELTA_CHI2:g}{stop}.")
     # The intensity goes as m², so |m| over its esd is twice the intensity
     # over its own: at the cut, half the cut on a one-sided normal tail.
     rate = 0.5 * math.erfc(0.5 * MOMENT_SUPPORT_SIGMA / math.sqrt(2.0))
     return lead + (
-        f"at {strength[i]:.3g} esd. Noise alone passes "
+        f"at {strength[i]:.3g} esd{stop}. Noise alone passes "
         f"{MOMENT_SUPPORT_SIGMA:g} esd in about 1 pattern in {1.0 / rate:.0f}.")
 
 
@@ -4639,6 +4642,11 @@ def _judged_differently(mine, other) -> list[str]:
             != mine.supported[i]]
 
 
+def _disagree_text(differ: list[str]) -> str:
+    return (f", so the two passes disagree on "
+            f"{_some_labels(differ, _SUPPORTED_MARKS_EACH)}")
+
+
 def _no_verdict(onset) -> bool:
     """Not one pattern of the chain gave a verdict: nothing to compare."""
     return onset.n_supported + onset.n_held == 0
@@ -4665,7 +4673,8 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
     switch have no onset to disagree about; and against a chain that reads
     every pattern alike they disagree only where a pattern both judged got
     different verdicts.  A stopped fit among either chain's switches warns
-    whatever the other found.  No row changes its level here (WP-2003 C8): each code raises at one.
+    beside any reading of the other chain; beside none it stays on its own
+    chain's rows.  No row changes its level here (WP-2003 C8): each code raises at one.
 
     A folded row is the *answer* to ``direction="both"``, so it never keeps the
     forward row's advice to run it — and replaces only that advice: an
@@ -4820,15 +4829,17 @@ def _with_onset_agreement(diagnostics: list[Diagnostic], forward: SeriesResult,
                     f"This reading has not been checked against it."),
                 suggestion=_NO_VERDICT))
             continue
+        differ = _judged_differently(mine_traj, back_traj)
         if other.x is None and (_stopped_among_switches(back_traj)
-                                or not _judged_differently(mine_traj, back_traj)):
-            # the backward chain's own row, which warns only on a stopped fit:
-            # no pattern both chains judged got two verdicts
+                                or not differ):
+            # the backward chain's own row: a warning on a stopped fit, else
+            # the note, since no pattern both chains judged got two verdicts
             row = _switching_row(back, back_traj,
                                  f"{name}: the backward chain's verdicts")
             out.append(row.model_copy(update={
                 "message": f"{row.message} The forward chain "
-                           f"{_alike_text(mine)}."}))
+                           f"{_alike_text(mine)}"
+                           f"{_disagree_text(differ) if differ else ''}."}))
             continue
         out.append(Diagnostic(
             level="warning", code="SEQUENTIAL_MOMENT_ONSET_UNRESOLVED",
@@ -4872,9 +4883,7 @@ def _fold_onset(mine_traj, other_traj) -> tuple[bool, str, str]:
         text = f"The backward chain {_alike_text(other)}"
         differ = _judged_differently(mine_traj, other_traj)
         if differ:
-            return (False, f"{text}, so the two passes disagree on "
-                           f"{_some_labels(differ, _SUPPORTED_MARKS_EACH)}.",
-                    _COMPARE_CHAINS)
+            return (False, f"{text}{_disagree_text(differ)}.", _COMPARE_CHAINS)
         return (True, f"{text}, and no pattern both chains judged got two "
                       f"verdicts.", _READ_THE_SWITCHES)
     if mine.x is None:

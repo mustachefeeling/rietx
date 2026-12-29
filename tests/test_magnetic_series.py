@@ -1167,6 +1167,19 @@ def test_the_note_prints_the_strongest_moment_one_onset_leaves_over(
             in row.message)
 
 
+def test_the_note_says_when_its_strongest_pattern_stopped_early():
+    """The level asks about the fits among the switches; the number is read
+    over the whole axis.  Where the pattern it names lies past the last switch
+    and its fit stopped early, the note says so, since it has just said that
+    every supported fit among the switches converged."""
+    points = [(5, 40), (10, 1), (15, 3.2), (20, 4), (25, 25), (30, 30)]
+    row = _onset_rows(_moment_diagnostics(_strengths(
+        points, statuses=["converged"] * 4 + ["max_iter"] * 2)))[_BRACKET]
+    assert "is p5, at 30 esd, from a fit that stopped early." in row.message
+    row = _onset_rows(_moment_diagnostics(_strengths(points)))[_BRACKET]
+    assert "is p5, at 30 esd." in row.message
+
+
 def test_the_note_on_a_shared_position_prints_the_rise_its_verdict_rests_on():
     """On a mixed-occupancy position the verdict is a rise of χ² and not
     |m| over its esd (issue #1692), so neither the esd ratio nor the rate at
@@ -1285,6 +1298,15 @@ def test_a_switching_chain_against_a_uniform_one_warns_on_a_shared_pattern(
     assert set(rows) == {_UNRESOLVED}
     assert "(p2) came from a fit that stopped early" in rows[_UNRESOLVED].message
     assert "max_iter" in rows[_UNRESOLVED].suggestion
+    assert "disagree on" not in rows[_UNRESOLVED].message
+
+    # and it does not hide that the two chains differ as well
+    rows = (_fold(_switching(2), _verdicts(alike)) if switching_first
+            else _fold(_verdicts(alike), _switching(2)))
+    assert set(rows) == {_UNRESOLVED}
+    assert "(p2) came from a fit that stopped early" in rows[_UNRESOLVED].message
+    named = "p1, p3, p4" if alike == _EVERYWHERE else "p0, p2"
+    assert f"disagree on {named}." in rows[_UNRESOLVED].message
 
 
 def test_an_overlap_with_one_unquotable_bracket_names_it_and_asks_for_max_iter():
