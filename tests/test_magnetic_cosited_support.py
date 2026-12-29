@@ -889,6 +889,92 @@ def test_a_modulus_tied_to_the_other_is_said_tied_not_unrefined(weak_fe_cr):
     assert "was not refined" in _not_pinnable(g, {paths[0]}, {paths[0]}, values)
 
 
+def _shared(truth, *, scale=1.0, how="pair", free_angles=False, others=()):
+    """The Fe/Cr position refined with one moment for both atoms, the usual
+    model of a mixed site.  ``how`` ties the oxygen's Biso to it too
+    (``"elsewhere"``) or drives both moduli from a variable (``"variable"``).
+    ``others`` are further Mn2+ moments (label, xyz, moment, whether its
+    direction follows the pair's), all along the pair's own direction, (1 0 1)."""
+    u = np.array([1.0, 0.0, 1.0]) / np.sqrt(2.0) if others else np.array([1.0, 0.0, 0.0])
+
+    def phase(m, grown=1.0):
+        out = mixed(m, scale * m, directions=(u, u))
+        for label, xyz, moment, _follows in others:
+            out.atoms.append(_atom(label, "Mn", xyz, ion="Mn2+",
+                                   moment=tuple(grown * moment * u)))
+        return out
+
+    ref = rx.Refinement(rx.Structure(phases=[phase(1.0, 0.8)]), neutron())
+    free = "phases.*.atoms.*.moment.*" if free_angles else "phases.*.atoms.*.moment.dof0"
+    if how == "variable":
+        ref.add_variable("m", 1.0, vary=True)
+        for p in PAIR:
+            ref.tie(p, "vars.m")
+    else:
+        ref.tie(PAIR[1], PAIR[0], scale=scale)
+    if how == "elsewhere":
+        ref.tie("phases.0.atoms.O1.biso", PAIR[0], scale=0.2)
+    follow = ["Cr2"] * free_angles + [o[0] for o in others if o[3]]
+    for label in follow:
+        for k in (1, 2):
+            ref.tie(f"phases.0.atoms.{label}.moment.dof{k}",
+                    f"phases.0.atoms.Fe1.moment.dof{k}")
+    ref.fit(simulate(phase(truth)), plan=rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("moment", [free, "vars.*"] if how == "variable" else [free])]))
+    return ref
+
+
+@pytest.mark.parametrize("how, scale, free_angles", [
+    ("pair", 1.0, False), ("pair", 0.5, False), ("variable", 1.0, False),
+    ("pair", 1.0, True)])
+def test_a_position_refined_with_one_moment_has_a_verdict(how, scale, free_angles):
+    """#1692's first follow-up (ruled 2026-12-23): the position's moment is zero
+    exactly where its one modulus is, so that modulus is held at zero.  Red
+    where a tied modulus reads "not tested": a moment of 1 μ_B at 40 esds then
+    had no verdict at all."""
+    row = _rows(_shared(1.0, how=how, scale=scale, free_angles=free_angles))[PAIR[0]]
+    assert row.supported is True
+    assert row.cosited_delta_chi2_zero > 10 * COSITED_SUPPORT_DELTA_CHI2
+    assert row.cosited_magnitude == pytest.approx(0.5 * (1.0 + scale), abs=0.05)
+
+
+@pytest.mark.parametrize("free_angles", [False, True])
+def test_one_moment_refined_on_an_empty_position_is_not_supported(free_angles):
+    """The negative arm, with the limit that goes with it: the profile steps the
+    one modulus, so the two atoms stay equal in every probe."""
+    ref = _shared(0.0, free_angles=free_angles)
+    assert _rows(ref)[PAIR[0]].supported is False
+    iv = {p.path: p for p in ref.result_.parameters}[PAIR[0]].interval
+    assert iv.lower == 0.0 and iv.lower_stop == "bound"
+    assert 0.1 < iv.upper < 0.5 and iv.upper_stop == "threshold"
+
+
+@pytest.mark.parametrize("free_angles", [False, True])
+def test_a_site_that_follows_the_direction_does_not_turn_with_the_zero(free_angles):
+    """The fault that withdrew two builds of this test.  A moment is stored as
+    components, so at zero its angles are lost, and a site whose direction is
+    tied to them turned with them: χ² rose for the turn, and an empty position
+    read as supported.  The last moment follows nothing, so a turned or a
+    reversed neighbour changes the pattern."""
+    others = (("Mn3", (0.25, 0.3, 0.1), 4.0, True), ("Mn4", (0.6, 0.15, 0.8), 4.0, False))
+    row = _rows(_shared(0.0, others=others, free_angles=free_angles))[PAIR[0]]
+    assert row.supported is False
+    assert abs(row.cosited_delta_chi2_zero) < COSITED_SUPPORT_DELTA_CHI2
+    row = _rows(_shared(1.0, others=others, free_angles=free_angles))[PAIR[0]]
+    assert row.supported is True
+
+
+def test_a_modulus_something_else_follows_leaves_the_position_untested():
+    """Holding a modulus that also drives the oxygen's Biso would hold that
+    too, and χ² would rise for a reason that is not the moment."""
+    ref = _shared(1.0, how="elsewhere")
+    (null,) = ref._position_nulls[1].values()
+    assert null.delta is None
+    assert "phases.0.atoms.O1.biso follows the same refined value" in null.reason
+    assert _rows(ref)[PAIR[0]].supported is None
+
+
 def test_the_profile_holds_the_directions_the_fit_held(weak_fe_cr, axis_fe_cr):
     """Round 5, finding 2 of #1725: the |M| profile's model is the fitted one.
     A fit that freed only the moduli (``PLAN``) leaves the direction angles
