@@ -58,7 +58,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..adp import U_NAMES, VOIGT, cartesian_basis, reciprocal_axis_lengths, ustar_from_ucif
-from ..lattice import direct_metric_tensor, reciprocal_metric_tensor
 from ..magnetic.form_factor import (
     _d_magnetic_form_factor,
     approximation_name,
@@ -70,14 +69,17 @@ from ..symmetry import SITE_TOL, OperatorGroup
 from .constraints import _action, _site_frame, _warn_near_special
 from .operators import SuperspaceGroup
 from .structure_factor import (
+    _CELL,
     _INVARIANCE_RTOL,
     ModulatedAtom,
     _checked_cell,
+    _checked_images,
     _checked_q,
     _checked_rows,
     _finite,
     _op_arrays,
     _orbit,
+    _reciprocal_slopes,
 )
 
 __all__ = [
@@ -90,7 +92,6 @@ __all__ = [
 
 _TWO_PI = 2.0 * math.pi
 _AXES = ("x", "y", "z")
-_CELL_NAMES = ("a", "b", "c", "alpha", "beta", "gamma")
 
 
 @dataclass(frozen=True)
@@ -190,12 +191,15 @@ class ModulatedMoment:
 class ModulatedMagneticDerivatives:
     """∂F⊥/∂p, shape (P, N, 3), one block per parameter in ``names``.
 
-    A name is ``moments.j.`` and then ``constant.x``, ``k.cos.x`` or ``k.sin.x``
+    A name is ``moments[j].`` and then ``constant.x``, ``k.cos.x`` or ``k.sin.x``
     (μ_B along a cell axis), ``x``, ``y``, ``z``, ``occupancy``, ``biso`` or
     ``u11``..``u23``; or ``lambdas.i``, a free component of q; or ``cell.a`` ..
     ``cell.gamma`` (Å and degrees).  The orbit of each atom is held, so where
     symmetry ties coordinates, amplitudes or cell lengths, a row is the
-    derivative in one of them alone, to be combined as the symmetry says.
+    derivative in one of them alone, to be combined as the symmetry says.  Where an
+    operation that keeps the atom has M ≠ 0, its phase M·r + δ turns with r and the
+    allowed amplitudes turn with the position, so the constrained derivative has
+    their rows too.
     """
 
     names: tuple[str, ...]
@@ -212,7 +216,9 @@ class ModulatedMagneticStructureFactors:
     neutron scattering length, so :attr:`f_squared` adds to a nuclear |F|² under
     one scale.  ``multiplicity`` counts the images of each **atom** in the basic
     cell; how many rows share a powder line is the ``multiplicity`` of
-    :func:`~rietx.crystallography.satellites.satellite_rows`.  ``form_factors`` names, per atom, the approximation its form factor
+    :func:`~rietx.crystallography.satellites.satellite_rows`.  ``images`` holds, per atom, the operations of
+    ``group.all_operations()`` that make those images; pass it back as ``images=``
+    and F is a smooth function of the parameters.  ``form_factors`` names, per atom, the approximation its form factor
     is and the table row it came from.
     """
 
@@ -222,6 +228,7 @@ class ModulatedMagneticStructureFactors:
     f: np.ndarray = field(repr=False)
     f_perpendicular: np.ndarray = field(repr=False)
     multiplicity: tuple[int, ...]
+    images: tuple[tuple[int, ...], ...] = field(repr=False)
     form_factors: tuple[str, ...]
     derivatives: ModulatedMagneticDerivatives | None = field(default=None, repr=False)
 
@@ -295,7 +302,7 @@ def _check_site(moment: ModulatedMoment, index: int, group: SuperspaceGroup,
                        "harmonics only and no constant part: a cone or a fan needs a "
                        "group without it")
             raise ValueError(
-                f"moments.{index} ({moment.ion!r}): the operation "
+                f"moments[{index}] ({moment.ion!r}): the operation "
                 f"{ops[g].xyz(magnetic=True)} leaves the atom in place and changes "
                 f"{name}, so the group and the amplitudes contradict each other. The "
                 f"nearest the site allows is {allowed}{why}")
@@ -304,30 +311,14 @@ def _check_site(moment: ModulatedMoment, index: int, group: SuperspaceGroup,
 # --------------------------------------------------------------------------
 # the cell's share of the derivatives
 
-def _d_cartesian_basis(cell, basis: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
-    """(∂G/∂p, ∂B/∂p) for the six cell parameters, G = BᵀB with B upper triangular.
+def _d_cartesian_basis(d_gstar: np.ndarray, basis: np.ndarray) -> np.ndarray:
+    """∂B/∂p from ∂G*/∂p, both (P, 3, 3), with G = BᵀB and B upper triangular.
 
-    ∂B·B⁻¹ is upper triangular and its symmetric part is ½B⁻ᵀ(∂G)B⁻¹, which fixes
-    it: the off-diagonal entries of B⁻ᵀ(∂G)B⁻¹ above the diagonal, and half of
-    those on it.
+    ∂B·B⁻¹ is upper triangular and its symmetric part is ½S, with
+    S = B⁻ᵀ(∂G)B⁻¹ = −B(∂G*)Bᵀ.  So it is S above the diagonal and ½S on it.
     """
-    length = np.array(cell[:3])
-    angle = np.radians(cell[3:])
-    inv = np.linalg.inv(basis)
-    g = np.asarray(direct_metric_tensor(*cell))
-    out = []
-    for p in range(6):
-        dg = np.zeros((3, 3))
-        if p < 3:
-            dg[p, :] += g[p, :] / length[p]
-            dg[:, p] += g[:, p] / length[p]
-        else:
-            i, j = [(1, 2), (0, 2), (0, 1)][p - 3]
-            dg[i, j] = dg[j, i] = (-length[i] * length[j] * math.sin(angle[p - 3])
-                                   * math.pi / 180.0)
-        s = inv.T @ dg @ inv
-        out.append((dg, (np.triu(s, 1) + 0.5 * np.diag(np.diag(s))) @ basis))
-    return out
+    s = -basis @ d_gstar @ basis.T
+    return (np.triu(s, 1) + 0.5 * np.eye(3) * s) @ basis
 
 
 def modulated_magnetic_structure_factors(
@@ -338,6 +329,7 @@ def modulated_magnetic_structure_factors(
     hklm,
     *,
     derivatives: bool = False,
+    images: Sequence[Sequence[int]] | None = None,
 ) -> ModulatedMagneticStructureFactors:
     """F_M(h k l m) of moments modulated by one incommensurate wave vector.
 
@@ -359,6 +351,12 @@ def modulated_magnetic_structure_factors(
         (0, 0, 0, 0) has no direction to be perpendicular to and is refused.
     derivatives : also return the analytic derivatives of F⊥ in every
         amplitude, atom parameter, free component of q and cell parameter.
+    images : the ``images`` of an earlier result.  By default the images of each
+        atom are found from where it is, and its amplitudes are held to its site
+        symmetry.  Given, they are taken as they are and neither is looked at
+        again, so an atom a solver moves neither splits into its images nor is
+        refused halfway through a step.  Keeping it on its site is then the
+        caller's part.
 
     Raises ``ValueError``, ``TypeError`` or ``KeyError`` before any work for an
     input it cannot honour, naming both sides of a contradiction.  A site just off
@@ -378,12 +376,11 @@ def modulated_magnetic_structure_factors(
             raise TypeError(f"moments takes ModulatedMoment, not {type(a).__name__}{extra}")
         if a.g is None and needs_explicit_g(a.ion):
             raise ValueError(
-                f"moments.{j} ({a.ion!r}): a 4f or 5f ion has an orbital moment, so its "
+                f"moments[{j}] ({a.ion!r}): a 4f or 5f ion has an orbital moment, so its "
                 "Landé factor is not 2 and has no default; give ModulatedMoment.g")
 
     lengths = np.array(cell[:3])
     astar = np.asarray(reciprocal_axis_lengths(*cell))
-    gstar = np.asarray(reciprocal_metric_tensor(*cell))
     basis = np.asarray(cartesian_basis(*cell), dtype=np.float64)
 
     h, m = rows[:, :3], rows[:, 3]
@@ -405,17 +402,19 @@ def modulated_magnetic_structure_factors(
              for a in moments]
     ops = _op_arrays(group)
     axial = _axial_matrices(group)
-    _warn_near_special(OperatorGroup("basic group", group.basic_xyz()),
-                       {f"moments.{j}": a.xyz for j, a in enumerate(moments)},
-                       caller="modulated_magnetic_structure_factors")
-    orbits = []
-    for j, a in enumerate(moments):
-        try:
-            orbits.append(_orbit(ModulatedAtom(a.ion, a.xyz, u6=a.u6), j, ops, astar))
-        except ValueError as refused:
-            # written for the nuclear function, whose argument is ``atoms``
-            raise ValueError(str(refused).replace("atoms.", "moments.", 1)) from None
-        _check_site(a, j, group, lengths)
+    orbits = _checked_images(images, len(moments), len(ops.rot))
+    if orbits is None:
+        _warn_near_special(OperatorGroup("basic group", group.basic_xyz()),
+                           {f"moments[{j}]": a.xyz for j, a in enumerate(moments)},
+                           caller="modulated_magnetic_structure_factors")
+        orbits = []
+        for j, a in enumerate(moments):
+            try:
+                orbits.append(_orbit(ModulatedAtom(a.ion, a.xyz, u6=a.u6), j, ops, astar))
+            except ValueError as refused:
+                # written for the nuclear function, whose argument is ``atoms``
+                raise ValueError(str(refused).replace("atoms[", "moments[", 1)) from None
+            _check_site(a, j, group, lengths)
 
     def perpendicular(v: np.ndarray) -> np.ndarray:
         return v - q_hat * np.einsum("nc,nc->n", q_hat, v)[:, None]
@@ -463,7 +462,7 @@ def modulated_magnetic_structure_factors(
             continue
 
         def add(name: str, column: np.ndarray, j=j) -> None:
-            labels.append(f"moments.{j}.{name}")
+            labels.append(f"moments[{j}].{name}")
             columns.append(column)
 
         same = np.einsum("gn,gab->nab", weight * plus[:, None], axial[keep]) / lengths
@@ -524,19 +523,18 @@ def modulated_magnetic_structure_factors(
                     log = -4.0 * math.pi ** 2 * m_g * (q_g @ ustar @ line)
                     d_total += np.einsum("gn,gna->na", log, term)
             add_metric(f"lambdas.{i}", d_total, d_q_cart)
-        for p, (dg, d_basis) in enumerate(_d_cartesian_basis(cell, basis)):
+        d_gstar, d_ln_astar = _reciprocal_slopes(cell)
+        for p, d_basis in enumerate(_d_cartesian_basis(d_gstar, basis)):
             d_q_cart = -q_cart @ d_basis @ np.linalg.inv(basis)
             ds = 0.5 * np.einsum("nc,nc->n", q_hat, d_q_cart)
-            d_gstar = -gstar @ dg @ gstar
-            d_astar = 0.5 * np.diag(d_gstar) / astar
             d_total = np.zeros_like(total)
             for a, keep, _, q_g, _, term, weight, amplitude, d_own_ds in kept:
                 d_total += ds[:, None] * d_own_ds
                 if a.u6 is not None:
                     # U*_ij = a*_i a*_j U_ij
-                    relative = d_astar / astar
+                    ln = d_ln_astar[p]
                     d_ustar = (np.asarray(ustar_from_ucif(a.u6, astar))
-                               * (relative[:, None] + relative[None, :]))
+                               * (ln[:, None] + ln[None, :]))
                     log = -2.0 * math.pi ** 2 * np.einsum(
                         "gni,ij,gnj->gn", q_g, d_ustar, q_g)
                     d_total += np.einsum("gn,gna->na", log, term)
@@ -544,12 +542,13 @@ def modulated_magnetic_structure_factors(
                     # a contravariant component is the one given over the axis length
                     d_total -= np.einsum("gn,ga,gn->na", weight, axial[keep][:, :, p],
                                          amplitude[..., p]) / lengths[p] ** 2
-            add_metric(f"cell.{_CELL_NAMES[p]}", d_total, d_q_cart, d_basis)
+            add_metric(f"cell.{_CELL[p]}", d_total, d_q_cart, d_basis)
         grads = ModulatedMagneticDerivatives(tuple(labels), np.array(blocks))
 
     return ModulatedMagneticStructureFactors(
         hklm=rows.astype(np.int64), q=tuple(float(x) for x in qv), d=1.0 / inv_d,
         f=f, f_perpendicular=f_perp, multiplicity=tuple(len(k) for k in orbits),
+        images=tuple(tuple(int(g) for g in k) for k in orbits),
         form_factors=tuple(names), derivatives=grads)
 
 

@@ -509,9 +509,10 @@ part of $\mathbf{F}$ perpendicular to $\mathbf{Q}$, as in {eq}`int-Fperp`.
 
 The square of that part is the same for all the rows the group relates to one
 another, and for Friedel opposites. One row times the number of rows so related is
-therefore the powder intensity of one domain. The parent structure can have a
-higher Laue class, and the rows it relates beyond these can belong to other
-domains.
+therefore the powder intensity of one domain. For a satellite that number is the
+`multiplicity` that {func}`~rietx.crystallography.satellites.satellite_rows` gives
+for the superspace group. The parent structure can have a higher Laue class, and
+the rows it relates beyond these can belong to other domains.
 
 Two conventions change a structure without an error message. The amplitudes are
 in μ<sub>B</sub> along unit vectors parallel to the cell axes. Their phase is
@@ -526,6 +527,11 @@ $\mathbf{S}_1 = 2\,\mathrm{Im}\,\mathbf{T}$.
 A group that holds $\{1'|0\,0\,0\,\tfrac12\}$ allows odd harmonics only, so a
 constant moment or a second harmonic is refused under it {cite}`petricek2010`. A
 moment on an atom whose position or occupation is modulated too is not built.
+
+Which images of an atom are distinct depends on its position, so a small step off a
+special position changes $\mathbf{F}$ at once. The result carries `images`. Passing
+it back holds that choice, and $\mathbf{F}$ is then a smooth function of the
+parameters.
 
 The test suite compares the function with moments placed one by one in the
 magnetic supercell at a rational $\mathbf{q}$ and a given $t_0$, and its

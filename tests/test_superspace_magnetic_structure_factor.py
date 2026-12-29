@@ -34,7 +34,7 @@ from rietx.crystallography.magnetic.moments import dofs_from_moment
 from rietx.crystallography.magnetic.operators import MagneticGroup, MagneticOperator
 from rietx.crystallography.magnetic.scattering import compile_magnetic_sites, magnetic_f2
 from rietx.crystallography.magnetic.supercell import magnetic_supercell
-from rietx.crystallography.satellites import superspace_allowed
+from rietx.crystallography.satellites import satellite_rows, superspace_allowed
 from rietx.crystallography.structure_factor import compile_phase_sites
 from rietx.crystallography.superspace import (
     FourierWave,
@@ -395,6 +395,21 @@ def test_one_row_stands_for_its_orbit_and_its_friedel_opposite(name):
                                atol=1e-12 * want.max())
 
 
+@pytest.mark.parametrize("name", CASES)
+def test_a_row_times_its_multiplicity_is_the_sum_over_its_orbit(name):
+    """The multiplicity ``satellite_rows`` gives counts Friedel opposites too."""
+    case, lam = CASES[name], LAM.get(name, (0.2137,))
+    # to d = 1.93 Å; no index of these cells passes 5 there
+    table = satellite_rows(case.group, case.cell, 1.0, (0.0, 30.0), lambdas=lam)
+    rows = np.array([[*h, m] for h in product(range(-6, 7), repeat=3) for m in (-1, 1)])
+    whole = at(name, rows=rows)
+    inside = whole.d >= table.d.min() * (1 - 1e-9)
+    assert np.sum(table.multiplicity) == inside.sum()
+    total = whole.f_squared[inside].sum()
+    one = at(name, rows=table.hklm).f_squared
+    assert np.isclose(one @ table.multiplicity, total, rtol=1e-10)
+
+
 @pytest.mark.parametrize("name, site", [
     ("P222 (a,0,0)", (0.13, 0.0, 0.0)), ("P4 (0,0,g)", (0.0, 0.0, 0.31)),
     ("P3 (0,0,g)", (1 / 3, 2 / 3, 0.31)), ("Pm (a,0,g)", (0.13, 0.5, 0.31)),
@@ -469,7 +484,7 @@ TRI_CELL, TRI_LAM = (5.1, 6.3, 7.4, 82.0, 97.0, 105.0), (0.2137, 0.341, -0.127)
 def moved(name: str, step: float):
     """(lambdas, cell, moments) with the parameter ``name`` moved by ``step``."""
     lam, cell, moments = list(TRI_LAM), list(TRI_CELL), list(FULL)
-    head, *rest = name.split(".")
+    head, *rest = re.sub(r"\[(\d+)\]", r".\1", name).split(".")
     if head == "lambdas":
         lam[int(rest[0])] += step
     elif head == "cell":
@@ -579,12 +594,48 @@ def test_a_site_just_off_an_axis_warns_and_a_rounded_one_does_not():
         return modulated_magnetic_structure_factors(
             case.group, 0.2137, case.cell, ModulatedMoment("Fe3+", (x, y, 0.31)),
             [[1, 0, 1, 1]]).multiplicity
-    with pytest.warns(UserWarning, match=r"moments\.0.*0\.333"):
+    with pytest.warns(UserWarning, match=r"moments\[0\].*0\.333"):
         assert call(0.333, 0.667) == (3,)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert call(0.3333, 0.6667) == call(1 / 3, 2 / 3) == (1,)
         assert call(0.13, 0.21) == (3,)
+
+
+def test_held_images_make_a_step_off_the_axis_smooth():
+    """Found again at each step, one atom on the 3-fold axis becomes three."""
+    case, (x, y, z) = CASES["P3 (0,0,g)"], (1 / 3, 2 / 3, 0.31)
+    rows = [[1, 0, 1, 1], [2, 1, 0, -1], [0, 1, 2, 3]]
+    allowed = allowed_waves(case.group, (x, y, z), space_group=OperatorGroup(
+        "basic", case.group.basic_xyz()), harmonic=1, kind="magnetic")
+    cos, sin = np.tensordot(np.arange(1.0, allowed.n_free + 1), allowed.basis, axes=1)
+
+    def call(step=0.0, bump=0.0, **kw):
+        return modulated_magnetic_structure_factors(case.group, 0.2137, case.cell, ModulatedMoment(
+            "Fe3+", (x + step, y, z), wave(1, cos + [bump, 0.0, 0.0], sin)), rows, **kw)
+    on = call(derivatives=True)
+    assert on.multiplicity == (1,) and len(on.images[0]) == 1
+    held = {"images": on.images}
+    assert np.array_equal(call(**held).f, on.f)
+    assert call(2e-3).multiplicity == (3,)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for name, change in (("x", "step"), ("1.cos.x", "bump")):
+            f = [call(**{change: k * 1e-3}, **held).f_perpendicular for k in (-2, -1, 1, 2)]
+            want = (f[0] - 8 * f[1] + 8 * f[2] - f[3]) / 12e-3
+            column = on.derivatives.f_perpendicular[on.derivatives.names.index(f"moments[0].{name}")]
+            assert np.abs(want).max() > 0.1
+            assert np.abs(column - want).max() < 1e-8 * np.abs(want).max()
+    with pytest.raises(ValueError, match="leaves the atom in place"):
+        call(bump=1e-3)
+
+
+@pytest.mark.parametrize("images, words", [
+    ([[0], [0]], "2 entries for 1 atoms"), ([[0, 0]], "does not name"), ([[99]], "does not name")])
+def test_images_of_another_call_are_refused(images, words):
+    with pytest.raises(ValueError, match=words):
+        modulated_magnetic_structure_factors(ORTHO, 0.2137, ORTHO_CELL, [FE], [[1, 0, 0, 1]],
+                                             images=images)
 
 
 def test_the_form_factor_used_is_named():
@@ -608,7 +659,7 @@ ORTHO_CELL = (5.1, 6.3, 7.4, 90, 90, 90)
     ({"moments": [dataclasses.replace(FE, ion="Fe")]}, ValueError, "states no oxidation"),
     ({"moments": [dataclasses.replace(FE, ion="Ho3+")]}, ValueError, "ModulatedMoment.g"),
     ({"moments": [ModulatedMoment("Fe3+", (0.1, 0.0, 0.0), u6=(.01, .01, .01, .004, 0, 0))]},
-     ValueError, r"^moments\.0 .*changes u6"),
+     ValueError, r"^moments\[0\] .*changes u6"),
     ({"group": group(((1, 0, 0),), ["x1,x2,x3,x4,-1"]), "moments": [FE]}, ValueError,
      "no moment of any order"),
     ({"moments": [dataclasses.replace(FE, constant=(1, 0, 0))]}, ValueError,
