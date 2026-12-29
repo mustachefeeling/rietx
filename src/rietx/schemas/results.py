@@ -1212,7 +1212,8 @@ class AbsorptionCorrection(Base):
     are measured at the *reflection* positions rather than on the fitted grid
     (WP-0502's lesson).
 
-    ``intensity_fraction_of_optimal`` is filled for transmission only.  The
+    ``intensity_fraction_of_optimal`` is filled only for a plate in
+    transmission whose µt is known and not zero.  The
     intensity-maximising plate has µt = 1 exactly, so µt *is* the thickness in
     units of the optimum and this is µt·exp(1 − µt) — the counts this specimen
     delivered as a fraction of the best it could have.  A specimen-preparation
@@ -1240,7 +1241,8 @@ class AbsorptionCorrection(Base):
     unabsorbed_fraction: float | None = None
     #: flat plate only — the share of ∂lnA/∂(µt) not reproducible by them
     identifiable_fraction: float | None = None
-    #: transmission only — counts delivered as a fraction of the µt = 1 optimum
+    #: transmission only — counts delivered as a fraction of the µt = 1 optimum,
+    #: ``None`` where no µt is known or it is zero (WP-2425)
     intensity_fraction_of_optimal: float | None = None
 
 
@@ -2494,10 +2496,11 @@ class StageResult(Base):
     #: before D8, when such a step was truncated).  A cone row counts when
     #: the step for the box alone crosses its face, and not where the step
     #: is only stopped short of it (WP-2317).  Always 0 under
-    #: TRF, which has no such vocabulary.  Nonzero in the *final* stage means
-    #: the answer sits on or near a constraint face and additionally raises a
-    #: ``CONSTRAINT_ACTIVE`` diagnostic — the only signal that a declared
-    #: constraint was active rather than merely present (WP-0601).
+    #: TRF, which has no such vocabulary.  It counts the search, never the
+    #: answer: a rejected trial counts, and so does a crossing the fit later
+    #: left.  Where the *final* stage's answer still sits on such a face, a
+    #: ``CONSTRAINT_ACTIVE`` diagnostic says so — the only signal that a
+    #: declared constraint was active rather than merely present (WP-0601).
     n_constraint_truncations: int = 0
     #: trial cells this stage's residual refused as degenerate (zero or
     #: negative volume, ``crystallography.lattice.DegenerateCellError``)
