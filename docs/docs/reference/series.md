@@ -450,7 +450,7 @@ A warm-started chain carries a smooth |m| column straight through the transition
 
 A pattern that gives no verdict is left out of the bracket rather than read as held.
 A closed-shutter frame is the plain case: the phase is invisible, its structural paths are held for the stage, and the modulus comes back with no esd.
-Counted as held, such a frame just below T<sub>N</sub> would end the bracket one pattern early.
+Counted as held, such a frame right below T<sub>N</sub> would end the bracket one pattern early.
 Left out, the bracket spans it and is wider, and `MagneticOnset.note` names it.
 
 `MagneticOnset.x_esd` is the spacing of the measurements, not a fitted uncertainty.
