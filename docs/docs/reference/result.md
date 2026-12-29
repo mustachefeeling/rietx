@@ -316,7 +316,7 @@ On a restrained refinement it is the first thing to read, before Rwp.
 
 The deviations are always reported unscaled.
 "Is this restraint satisfied?" is a question about the geometry, and c<sub>w</sub> is a choice about how hard to insist on the answer.
-A row many σ from its target says the restraint and the data are pulling against each other, and one of them is wrong.
+A row many σ from its target says the restraint and the data disagree, or that nothing refined what it restrains.
 No diagnostic restates the deviation: the row is the report.
 A joint fit reports the same object per pattern, on `PatternResult.restraints`, and its `RefinementResult.restraints` mirrors pattern 0's ([Soft restraints](joint.md#soft-restraints)).
 
@@ -327,8 +327,7 @@ The capillary factor is exactly a constant times exp(c·sin²θ), so applying it
 A comparison of fits would show nothing.
 `RefinementResult.absorption` is an `AbsorptionCorrection` record, and it says what the correction changed.
 
-It is present only for a Rietveld fit that carried a specimen dimension, and `None` otherwise.
-A fit that declared no dimension is not the same as a specimen of no thickness.
+It is `None` outside Rietveld mode, on a time-of-flight bank and where no correction applied; a plate in transmission always has one.
 [Absorption](instrument.md#absorption) covers declaring one, and [Capillary (cylindrical) absorption](../theory/corrections.md#capillary-cylindrical-absorption) and [Flat-plate absorption](../theory/corrections.md#flat-plate-absorption) give the expressions.
 
 | Field | Is | Reads as |
@@ -345,9 +344,8 @@ A fit that declared no dimension is not the same as a specimen of no thickness.
 | `AbsorptionCorrection.skipped` | why no correction ran, or `None` | the product was asked for and could not be estimated, so the correction was not applied |
 
 The flat-plate correction is not an exact reparameterisation.
-That makes its `AbsorptionCorrection.equivalent_delta_biso` a lower bound.
-The projection behind it is unweighted, while a refinement finds a weighted compromise.
-Measured against synthetic refits, the bias a fit absorbs runs 1.06 to 1.5 times the predicted one, tracking `AbsorptionCorrection.unabsorbed_fraction`.
+Its `AbsorptionCorrection.equivalent_delta_biso` comes from an unweighted projection, while a refinement finds a weighted compromise.
+Against synthetic refits, the bias a fit absorbs is 1.06 to 1.5 times the predicted one in reflection, and 0.7 to 0.9 times in transmission from µt = 1 up.
 
 ## Fit range
 

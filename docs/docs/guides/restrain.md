@@ -181,7 +181,7 @@ Three cases need care:
   A stage that refines one of those occupancies reports `LINEAR_RESTRAINT_STALE`.
   Rebuild the row from the refined occupancies, or hold them while the row is on.
 - The row reads each phase's cell volume once too, and nothing reports a cell that moved later.
-  The ratio it holds is then off by at most the difference between the phases' relative volume changes, so refine the cells before you build it.
+  The ratio it holds is then off by up to about the difference between the phases' relative volume changes, so refine the cells before you build it.
 
 (guide-restrain-formula)=
 ## Restrain a formula

@@ -824,7 +824,7 @@ def test_neglected_dispersion_is_reported():
     assert len(diags) == 1
     assert diags[0].code == "DISPERSION_NEGLECTED"
     assert diags[0].level == "info"         # no threshold between levels (WP-2005)
-    # below the Zn K edge f' = -1.6 e: turning the correction on lowers Zn's
+    # below the Zn K edge f' = -1.55 e: turning the correction on lowers Zn's
     # |f|² by ~10 % and raises O's, so each number carries its sign (#2136)
     assert "by Zn -10." in diags[0].message and ", O +" in diags[0].message
     assert diags[0].value == pytest.approx(-0.1, abs=0.05)

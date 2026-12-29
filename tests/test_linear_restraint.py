@@ -243,7 +243,7 @@ def test_the_ratio_row_reads_the_ratio_minus_its_target_at_the_declared_scales()
 def test_a_cell_volume_that_moves_leaves_the_ratio_within_the_stated_bound(dv):
     """A volume change after the row is built is not reported, and
     ``elemental_ratio_restraint``'s docstring says how far off it leaves the
-    ratio: at most the difference between the phases' relative changes.  Cu and
+    ratio: at most (ε_max − ε_min)/(1 + ε_min) of it.  Cu and
     Ni are each in one phase only, the case that reaches the bound."""
     _, ratio = _truth(SEPARATE)
     s = _pair(SEPARATE)

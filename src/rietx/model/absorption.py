@@ -311,7 +311,7 @@ def equivalent_delta_biso_from_transmission(
     weighted least-squares compromise, and the two coincide only insofar as the
     correction really is a {scale, Biso} direction.  Measured against synthetic
     refits (``tests/test_flat_plate.py``), ΔB is a **lower bound** on the bias a
-    fit actually absorbs, by a factor that tracks the residue:
+    fit actually absorbs in reflection, by a factor that tracks the residue:
 
     ====================  =====  =====  =====
     µt (ITC case 2)       0.15   0.3    0.6
@@ -320,8 +320,11 @@ def equivalent_delta_biso_from_transmission(
     ====================  =====  =====  =====
 
     For the cylinder the residue is zero and the prediction is exact — measured
-    to seven decimals on real 11-BM data.  For a flat plate, quote ΔB as "at
-    least this much", with the residue beside it.
+    to seven decimals on real 11-BM data.  For a plate in reflection, quote
+    ΔB as "at least this much", with the residue beside it.  In transmission it
+    bounds nothing: from µt = 1 up it overstates the bias (actual / predicted
+    0.7-0.9 on the synthetic refits measured), and below that it falls on
+    either side.
     """
     s = np.asarray(_sin2_theta(get_backend(), two_theta_deg), dtype=np.float64)
     ln_a = np.log(np.asarray(transmission, dtype=np.float64))

@@ -633,6 +633,61 @@ def test_a_neglected_thickness_lands_in_biso_and_the_prediction_is_a_lower_bound
     plot_result(fits[mu_t][1], path=str(out / "flat_plate_thickness_declared.png"))
 
 
+def test_the_transmission_bias_estimate_is_no_lower_bound():
+    """In transmission the unweighted projection overstates the Biso a refit
+    absorbs from µt = 1 up, where in reflection it understates it (above).
+
+    The help entry, the docstrings and the manual called ΔBiso a lower bound for
+    every flat plate; only reflection had been measured."""
+    import rietx as rx
+    from rietx.model.forward import compile_model
+    from rietx.params.vector import ParameterTable
+    from tests.test_aniso_adp import make_aniso_rutile
+
+    b_true, mu_t = 0.8, 1.5
+    grid = np.arange(15.0, 130.0, 0.02)
+    plan = rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale"]),
+        rx.Stage("biso", ["phases.*.atoms.*.biso"])])
+
+    def build(corrected, b):
+        structure = make_aniso_rutile()
+        phase = structure.phases[0]
+        phase.scale.value = 1e-3
+        for atom in phase.atoms:
+            atom.aniso = None
+            atom.biso = rx.Parameter(value=b, min=0.0, max=8.0)
+        plate = rx.Instrument.flat_plate_transmission(radiation="CuKa1", mu_t=mu_t)
+        # a thick plate in reflection has the same Lorentz-polarisation and no
+        # absorption factor at all, which is the fit that left it out
+        ins = plate if corrected else rx.Instrument.bragg_brentano(radiation="CuKa1")
+        ins.source.polarization = plate.source.polarization
+        ins.profile.w.value = 1e-2
+        return structure, ins
+
+    truth, ins_true = build(True, b_true)
+    table = ParameterTable(truth, ins_true)
+    model = compile_model(truth, ins_true,
+                          rx.PatternData(two_theta=grid.tolist(),
+                                         intensity=np.ones_like(grid).tolist()),
+                          mode="rietveld", moving_paths=set())
+    y = np.asarray(model.evaluate(table.decode(table.x0())))
+    data = rx.PatternData(two_theta=grid.tolist(), intensity=y.tolist(),
+                          sigma=np.sqrt(np.maximum(y, 1.0)).tolist())
+    fits = {}
+    for corrected in (True, False):
+        ref = rx.Refinement(*build(corrected, 0.5), history=False)
+        fits[corrected] = ref, ref.fit(data, plan=plan)
+        assert fits[corrected][1].status == "converged"
+    predicted = fits[True][1].absorption.equivalent_delta_biso
+    assert predicted < 0.0
+    for on, off in zip(fits[True][0].fitted_structure.phases[0].atoms,
+                       fits[False][0].fitted_structure.phases[0].atoms, strict=True):
+        assert on.biso.value == pytest.approx(b_true, abs=5e-4), on.label
+        ratio = (off.biso.value - on.biso.value) / -predicted
+        assert 0.5 < ratio < 0.95, f"B({on.label}) ratio {ratio:.3f}"
+
+
 def test_thick_specimen_produces_no_record_at_all():
     """No thickness ⇒ nothing was corrected ⇒ nothing to report, rather than a
     record full of zeros that reads as "we applied something"."""

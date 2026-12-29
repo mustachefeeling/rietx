@@ -1197,10 +1197,12 @@ class AbsorptionCorrection(Base):
     much (Å²) — positive means "add this to recover the unbiased value".
 
     The flat-plate cases are **not** exactly reparameterisable, and that makes
-    their ``equivalent_delta_biso`` a **lower bound** rather than the answer: the
+    their ``equivalent_delta_biso`` an estimate rather than the answer: the
     projection behind it is unweighted while a refinement finds a weighted
-    compromise, and measured against synthetic refits the bias a fit really
-    absorbs runs 1.06-1.5x the predicted one, tracking ``unabsorbed_fraction``.
+    compromise.  In reflection it is a **lower bound**: measured against
+    synthetic refits the bias a fit really absorbs runs 1.06-1.5x the predicted
+    one, tracking ``unabsorbed_fraction``.  In transmission it is not: from
+    µt = 1 up the fits measured absorbed 0.7-0.9x of it.
     Two more fields carry what the cylinder does not need:
     ``unabsorbed_fraction`` is the share of ln A that a free scale and a free
     Biso cannot reproduce (0 for the cylinder to rounding, a few per cent to

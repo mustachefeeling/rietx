@@ -9282,10 +9282,11 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
             "How far a Biso refined without this correction is off. Add it to that Biso "
             "to get the corrected one. The fit you hold already has the correction in, "
             "so its own Biso needs nothing added. For a capillary this is all the "
-            "correction does: Rwp stays the same with it and without it. For a flat "
-            "plate the true error is at least this large, and the value can be "
-            "negative. 0 where nothing was applied, and for a flat plate with fewer "
-            "than two reflections in range."
+            "correction does: with the scale and Biso free, Rwp is the same with it and "
+            "without it. For a flat plate it is an estimate and can be negative. In "
+            "reflection the true error is at least this large. In transmission it can be "
+            "smaller or larger. 0 where nothing was applied, and for a flat plate with "
+            "fewer than two reflections in range."
         ),
         unit="Å²",
         anchor="reference/result.html#absorption-correction",
@@ -9425,8 +9426,8 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
         title="Distance from the target in σ",
         description=(
             "`deviation` divided by the `sigma` you declared; `weight` does not enter. A "
-            "value of many σ says the data and the restraint pull against each other, and "
-            "one of them is wrong. A value near 0 is no evidence that the target is right: "
+            "value of many σ says the data and the restraint pull against each other and "
+            "one of them is wrong, or that no stage refined what it restrains. A value near 0 is no evidence that the target is right: "
             "where the pattern does not measure the quantity, nothing pulls against the "
             "restraint and any target is met. No diagnostic repeats this number."
         ),
