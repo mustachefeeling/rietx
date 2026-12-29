@@ -468,7 +468,7 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "`rx.refine_pdf` refines one phase and one instrument in one call, "
                 "and `rx.PDFRefinement(...).fit` is the same with the refined models "
                 "kept on it. Free rows with `vary=True`, or a group at a time with "
-                "`stages=[[\"instrument.*\"], [\"phases.0.cell.*\"], ...]`. "
+                "`stages=[[\"instrument.scale\"], [\"instrument.*\"], [\"phases.0.cell.*\"], ...]`. "
                 "`extension=` is needed where the data state a cutoff; 20 is the "
                 "manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` "
                 "made the G(r) from it: its esds then reach the parameters.",

@@ -831,8 +831,20 @@ class _Fit:
         first = first[left[first] <= 1]
         return first[left[first] + 1e-9 * np.abs(left[first]) < least[kind[first]]].tolist()
 
+    def _wide_step(self, c: int) -> float | None:
+        """The value of column ``c`` that damps the end of the range to 0.6 of its
+        height, or ``None`` where the column is no damping."""
+        return (1 / self.model.end if self.table.free_paths[c] == "instrument.envelope.qdamp"
+                else None)
+
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
-        """∂residual/∂θ by forward differences, backward where a step gives no curve."""
+        """∂residual/∂θ by forward differences, backward where a step gives no curve.
+
+        G(r) is even in ``qdamp``, so near 0 its slope is next to nothing and the
+        solver would go so far for it that no curve is left.  Where the step the
+        slope asks for is longer than :meth:`_wide_step`, the difference is taken
+        over that one instead.
+        """
         base = self.residual(theta, model, weight)
         lo, hi = self.table.bounds()
         out, self.stuck = np.empty((len(base), len(theta))), []
@@ -847,6 +859,13 @@ class _Fit:
             else:       # the step leaves the row where it is, and `stopped_by` says so
                 out[:, c] = 0.0
                 self.stuck.append(c)
+            wide = self._wide_step(c)
+            if wide is not None and abs(out[:, c] @ base) > wide * (out[:, c] @ out[:, c]):
+                moved = theta.copy()
+                moved[c] += wide
+                over = (self.residual(moved, model, weight) - base) / wide
+                if np.isfinite(over).all():
+                    out[:, c] = over
         return out
 
     def slopes(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
