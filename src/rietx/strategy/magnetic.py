@@ -73,9 +73,9 @@ nothing to solve, or an abstention when no moment has an esd to test.  A powder-
 modulus alone rides a flat direction and fails the ratio however large it is,
 so the gate reads the quadrature sum the powder does measure
 (:attr:`MomentRow.pair_supported`).  Magnetic atoms sharing one position (a
-mixed-occupancy site) are tested by the moment per position, |Σ occ·m|, against
-the same floor and by how far χ² rises when it is held at zero and the rest
-refitted, never by its esd (a co-sited :attr:`MomentRow.supported`,
+mixed-occupancy site) are tested once for the position, against the same floor
+and by how far χ² rises when every moment on it is held at zero and the rest
+refitted, never by an esd (a co-sited :attr:`MomentRow.supported`,
 :func:`~rietx.report.magnetic.position_supported`; ruled by
 Mike on issue #1692): only that linear sum scatters from one position, and each
 atom's own modulus is reported as not separately determined.

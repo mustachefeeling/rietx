@@ -1214,3 +1214,89 @@ def test_the_joint_support_refits_leave_the_answer_alone():
         fits.append(([p.value for p in result.parameters], result.statistics.chi2,
                      [r.value for r in joint.parameters()]))
     assert fits[0] == fits[1]
+
+
+@pytest.mark.parametrize("weights", [None, [1.0, 20.0]])
+def test_patterns_that_disagree_do_not_withhold_the_verdict(weights):
+    """A pattern with no moment beside a badly fitted one with 1 μ_B.  The rise
+    was read in each pattern's own χ²_red off refits that minimise another sum,
+    and came out −180: "the fit did not reach its minimum", at its minimum.  The
+    refits now minimise the sum that is read."""
+    instruments, quiet = _joint_patterns(0.0, 1)
+    ref = rx.Refinement(rx.Structure(phases=[mixed(1.0, 1.0)]), instruments[1])
+    y = (30.0 * np.asarray(ref.predict(GRID))
+         * (1.0 + 0.15 * np.sin(9.0 * np.radians(GRID))) + 40.0)
+    y = y + np.random.default_rng(5).normal(scale=np.sqrt(np.maximum(y, 1.0)))
+    data = [quiet[0], rx.PatternData(two_theta=GRID.tolist(), intensity=y.tolist())]
+    joint = rx.JointRefinement(rx.Structure(phases=[mixed(1.0, 1.0)]), instruments)
+    joint.tie(PAIR[1], PAIR[0])
+    result = joint.fit(data, plan=JOINT_PLAN, weights=weights)
+    assert result.patterns[1].statistics.chi2 > 50.0
+    (null,) = joint._position_nulls[1].values()
+    assert not null.withheld and null.delta > -0.01      # the solver's tolerance
+    assert joint.report(0).magnetic[0].supported is not None
+
+
+def test_moment_rows_partly_shared_leave_a_joint_position_untested():
+    joint = _joint_fit(1.0, 3, declare=rx.Declaration(
+        per_pattern=["phases.*.atoms.*.moment.dof0"]))
+    for h in (0, 1):
+        row = joint.report(h).magnetic[0]
+        assert row.supported is None
+        assert "share some of the position's moment rows" in row.note
+
+
+# ============================ what a tie brings along, and which way it points
+
+def _with_lone_site(m1, m2, lone, occ) -> Phase:
+    phase = mixed(m1, m2, occ=(occ, occ))
+    phase.atoms.append(_atom("Fe3", "Fe", (0.25, 0.3, 0.1), ion="Fe3+",
+                             moment=(lone, 0.0, 0.0)))
+    return phase
+
+
+@pytest.mark.parametrize("occ", [0.05, 0.5])
+def test_a_lone_site_tied_to_an_empty_position_does_not_support_it(occ):
+    """The lone site carries 4 μ_B and the shared position none.  With both at
+    zero χ² rises by 36 000, which says nothing of the position: untested, with
+    the reason.  Only an equivalent position goes to zero with this one."""
+    ref = rx.Refinement(rx.Structure(phases=[_with_lone_site(3.0, 1.0, 3.0, occ)]),
+                        neutron())
+    ref.tie("phases.0.atoms.Fe3.moment.dof0", PAIR[0])
+    ref.fit(simulate(_with_lone_site(0.0, 0.0, 4.0, occ)), plan=PLAN)
+    row = _rows(ref)[PAIR[0]]
+    assert row.supported is None and row.cosited_delta_chi2_zero is None
+    assert "Fe3.moment.dof0 follows the same refined value" in row.note
+
+
+@pytest.mark.parametrize("truth", [0.0, 3.0])
+def test_one_modulus_of_two_opposed_moments_is_its_sum(truth):
+    """Cr tied to −0.5 × Fe: Σ occ·m is a constant times the one modulus, so the
+    sum is tested with it and the position has an interval.  The answer states
+    Cr the other way round, which read as two directions."""
+    ref = rx.Refinement(rx.Structure(phases=[mixed(1.0, -0.5)]), neutron())
+    ref.tie(PAIR[1], PAIR[0], scale=-0.5)
+    ref.fit(simulate(mixed(truth, -0.5 * truth)), plan=PLAN)
+    (null,) = ref._position_nulls[1].values()
+    row = _rows(ref)[PAIR[0]]
+    assert null.chi2_sum == null.chi2_zero
+    assert row.supported is (truth > 0.0)
+    assert "their sum is not established" not in row.note
+    if not truth:
+        rows = {r.path: r for r in ref.result_.parameters}
+        assert rows[PAIR[0]].interval.upper > rows[PAIR[0]].interval.lower == 0.0
+
+
+def test_a_modulus_two_rows_sum_to_has_a_verdict_and_no_interval():
+    """Both moduli are m + d.  No one row steps the profile, so none is quoted:
+    stepping each by its size gave an upper end of 8e-6 μ_B."""
+    ref = rx.Refinement(rx.Structure(phases=[mixed(1.0, 1.0)]), neutron())
+    ref.add_variable("m", 1.5, vary=True)
+    ref.add_variable("d", -0.5, vary=True)
+    for path in PAIR:
+        ref.tie(path, {"vars.m": 1.0, "vars.d": 1.0})
+    ref.fit(simulate(mixed(0.0, 0.0)), plan=rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("moment", ["vars.m", "vars.d"])]))
+    (null,) = ref._position_nulls[1].values()
+    assert null.interval is None

@@ -216,7 +216,8 @@ class PositionNull:
     fitted as well.  ``reason`` says why nothing was measured, with ``chi2_zero``
     ``None``.  ``patterns`` is how many patterns a joint fit read it over: there
     ``chi2_fit``, ``chi2_zero`` and ``chi2_sum`` are each pattern's χ² in units of
-    that pattern's own χ²_red·f², summed, and ``scale`` is 1.  ``interval`` is the position's profile interval on |M| where the
+    that pattern's own χ²_red·f², summed, all three from refits that minimise that
+    sum, and ``scale`` is 1.  ``interval`` is the position's profile interval on |M| where the
     fit computed one, and ``interval_withheld`` the one D2 condition 2 held back.
     """
 

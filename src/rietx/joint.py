@@ -319,7 +319,6 @@ from .schemas.results import (
 from .schemas.structure import BANK_SIZE_UNITS, Structure
 from .sequential import _SeriesStream
 from .strategy.calibration import settle_joint_wavelengths
-from .strategy.fraction_profile import data_chi2
 from .strategy.pinned_start import ScanTable, rows_of
 from .strategy.refit import _all_at_once, _RestartPlan, check_staged
 from .strategy.staged import (
@@ -2307,6 +2306,8 @@ class JointRefinement:
         #: refits it read it on, keyed to the result (``Refinement``'s own, #1692)
         self._auto_support = True
         self._position_nulls: tuple | None = None
+        #: the pattern weights a trial's refits run at; ``None`` is the fit's own
+        self._refit_weights: list[float] | None = None
         #: each pattern's ``instrument.profile.y`` as the last stage that
         #: refined it left it (``Refinement._fitted_y``)
         self._fitted_y: list[float | None] = [None] * self.n_patterns
@@ -2923,14 +2924,6 @@ class JointRefinement:
             [(p.y_obs, p.y_calc, p.sigma) for p in res.patterns],
             [p.weight for p in res.patterns], res.statistics.n_free_parameters)
 
-    def _pattern_chi2(self, curves=None) -> tuple[float, ...]:
-        """Each pattern's data χ², Σ(Δ/σ)² with no fit weight, of the last fit or
-        of ``curves``, ``(y_obs, y_calc, σ)`` a pattern."""
-        if curves is None:
-            curves = [(p.y_obs, p.y_calc, p.sigma) for p in self.result_.patterns]
-        return tuple(data_chi2(compute_statistics(*(
-            np.asarray(v, dtype=np.float64) for v in c), n_free=0)) for c in curves)
-
     def _numbering_since_fit(self) -> dict:
         """None: the tables a joint fit solved on are the ones it keeps."""
         return {}
@@ -2981,18 +2974,17 @@ class JointRefinement:
         (:meth:`Refinement._run_refit <rietx.refine.Refinement._run_refit>`),
         and its statistics on the χ² the solve minimises."""
         fit = self._restart_from
-        weights = [p.weight for p in fit.patterns]
+        weights = self._refit_weights or [p.weight for p in fit.patterns]
         plan = _refit_plan(self._answer_plan, name, self._trial_free,
                            to_minimum=to_minimum)
         models, outcome, stages, *_, curves = self._run_plan(
             plan, fit.mode, data, self._fit_limits, weights, None, cancel)
         self._start_models = models
-        rows = [(m.y_obs, y, m.sigma) for m, (y, _) in zip(models, curves, strict=True)]
         return _ProfileRefit(
             status=outcome.status, stages=stages, node_id=None,
-            pattern_chi2=self._pattern_chi2(rows),
             statistics=_solved_statistics(
-                rows, weights, len(self.mtable.free_paths) + sum(_joint_aux_counts(models))))
+                [(m.y_obs, y, m.sigma) for m, (y, _) in zip(models, curves, strict=True)],
+                weights, len(self.mtable.free_paths) + sum(_joint_aux_counts(models))))
 
     # ------------------------------------------------------------------
     def fit(self, data: list[PatternData], *, mode: str = "rietveld",
