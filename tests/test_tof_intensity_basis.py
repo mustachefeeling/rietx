@@ -404,6 +404,20 @@ def test_a_text_row_not_read_as_data_leaves_its_neighbours_widths(row, tmp_path)
     assert "4 µs in every channel" in note.message
 
 
+@pytest.mark.parametrize("above", [True, False])
+def test_a_numeric_row_outside_the_data_is_no_channel(above, tmp_path):
+    """A header or footer row of other numbers whose first one falls among the
+    flight times: read as a channel, it narrowed W on both sides of it."""
+    rows = "".join(f"{7000.0 + 4.0 * i} {i + 1}\n" for i in range(40))
+    p = tmp_path / "h.xy"
+    p.write_text("".join(f"{c}\n" for c in HEAD + ("' The Y-axis unit is: counts/us",))
+                 + ("7041 1 90\n" + rows if above else rows + "7041 1 90\n"),
+                 encoding="utf-8")
+    pat = rx.read_pattern(str(p))
+    y = np.arange(1.0, 41.0)
+    np.testing.assert_allclose(pat.sigma, np.sqrt(y * 4.0) / 4.0, rtol=1e-12)
+
+
 def test_a_derived_sigma_is_not_questioned_as_a_column(tmp_path):
     """Below one count in every channel the derived σ is 1/W throughout.  It is
     no column of the file's, and what the reader says is that y·W is no count."""

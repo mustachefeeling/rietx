@@ -767,8 +767,10 @@ def read_xy(path: str | Path, *, axis: str | None = None,
         x, y, sig = ascending(arr[:, 0], arr[:, 1], sigma, path=p, fmt=XY,
                               axis=axis, diagnostics=diagnostics)
         if density and (sig is None or not np.any(sig > 0)):
-            # a row that was not read as data still holds its channel's place
-            lost = [parts for _, parts in dropped] + [_fields(s) for _, s in inside]
+            # a row among the data that was not read as data still holds its
+            # channel's place; one above or below them is no channel
+            lost = ([parts for n, parts in dropped if first < n < last]
+                    + [_fields(s) for _, s in inside])
             every = np.concatenate([arr[:, 0], fac_x * _first_numbers(lost)])
             sig = density_sigma(x, y, sig, y_unit, path=p, every=every,
                                 scale=fac_y, diagnostics=diagnostics,
