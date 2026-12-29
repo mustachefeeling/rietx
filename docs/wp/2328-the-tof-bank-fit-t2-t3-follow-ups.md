@@ -328,7 +328,7 @@ pull `alpha1` down.
 - [x] A floor under a bank's region width: 2 drawn FWHM each side of a line, in its own PR with
       its own audit row, comparing gaps of 10, 20 and 40 channels. Ruled by Mike on PR #2253,
       2026-12-23. On a fine grid a region could be narrower than the line in it. *(Built
-      2026-12-25, compared on synthetic banks. Mike's 14 fitted banks were not run again.)*
+      2026-12-25, compared on synthetic banks; Mike's 14 fitted banks were run again on 2026-12-29.)*
 - [ ] The GUI's Report tab reads a bank's regions and peaks. `gui/src/next/Report.svelte` reads
       `regions` and `residual_peaks`, which stay empty on a bank. The tab would show the summary's
       count with no rows under it. Read `tof_regions` and `tof_residual_peaks` in µs. A row's click
@@ -374,6 +374,17 @@ unit, and each other task is ticked or declined with its reason.
   WP-2318 (absorption on a bank).
 
 ## Handover log
+
+- **2026-12-29** — Two pieces owed here by Mike's side, on branch `owed/tof-c6-20261229`.
+  *An `.xy` file of counts per µs.* With `intensity_basis="density"` and no esd column, the file now gets
+  the σ of the count behind each channel, √max(y·W, 1)/W, as a NeXus file already did. Weights, and so
+  fitted numbers, move for such a file. Values that are no plain count (a negative one, an XYDATA
+  multiplier) get no σ, and `PATTERN_INTENSITY_SCALED` says why. One function serves both readers.
+  *The gap and the reach of a bank's regions, on the 14 measured banks* that the 2026-12-25 entry says are
+  still owed. Nothing prefers another value to 20 channels or 2 FWHM, so both stay. From 13 channels per FWHM
+  up, gaps of 10, 20 and 40 cut the same regions. The numbers of the seven published patterns are in the
+  two audit rows. The other seven are not published, so the rows give their direction alone.
+  *Next:* whether the nearest line's width is right for a residual peak was not measured.
 
 - **2026-12-28** — A person whose flight-time file does not say what a channel holds is now told, in the message
   itself, that the two readings differ by the channel width. It used to say `W(T)` and leave the reader to

@@ -13342,8 +13342,13 @@ ROWS: tuple[Row, ...] = (
                   "with about 20 channels per FWHM or more the three cut the same regions, and at 8 "
                   "equally many. At 2 channels per FWHM with a phase left out they cut 26, 16 and 8, "
                   "since a wider gap joins separate lines, 20 included. Nothing here prefers 20 to "
-                  "10. The comparison on the 14 measured banks, which PR #2253 promised, is still "
-                  "owed"),
+                  "10. On the 14 measured banks, fitted again on 2026-12-29 under that reach, the "
+                  "three cut equally many regions wherever a line has 13 channels per FWHM or more "
+                  "(13, 10, 10 and 6 on four published WISH banks at 18 to 32, whatever the gap). On "
+                  "the coarse banks 40 joins separate lines, and 10 differs from 20 mostly below 3 "
+                  "channels per FWHM: 33, 27 and 14 regions, 48, 29 and 11, and 30, 22 and 11 on three "
+                  "POWGEN Mn3O4 patterns (GSAS-II tutorial) at 2.5 to 2.9. There 10 left up to 14 % of the chi2 outside "
+                  "the regions on calculated peaks, 20 and 40 at most 1 %"),
         grounds=("It sets where a bank's regions end, how many there are, each one's statistics and "
                  "rank, and which channels the off-region numbers of BackgroundEvidence read, so it "
                  "moves the summary's count of regions and can decide whether its sentence on misfit "
@@ -13366,8 +13371,13 @@ ROWS: tuple[Row, ...] = (
                   "FWHM 2 FWHM is what the channel count reaches. The cost: the regions cover more, "
                   "10 % of the channels for 2 % (silicon) and 28 % for 6 % (TOPAS). A primitive cubic "
                   "cell of 12 A at 7 channels per FWHM goes from 67 regions covering 37 % to 28 "
-                  "covering 67 %, and the largest from 14 % of the chi2 to 26 %. No measured bank was "
-                  "run with it"),
+                  "covering 67 %, and the largest from 14 % of the chi2 to 26 %. On the 14 measured "
+                  "banks (2026-12-29) the share on calculated peaks fell from 84, 36, 18 and 3 % to "
+                  "16, 4, 3 and 0 % on the four published WISH banks, at 18 to 32 channels per FWHM; a "
+                  "reach of 1 left 81, 33, 16 and 0 %, and 3 left 1 % at most. It fell on the NPDF and "
+                  "NOMAD banks with 13 or more, and it stayed within 1 % on three POWGEN patterns at "
+                  "2.5 to 2.9, where the channel count reaches further. The largest region's share of "
+                  "the chi2 rose from 33 to 54 % and from 9 to 28 % on two of the WISH banks"),
         grounds=("Ruled by Mike in a comment on PR #2253 dated 2026-12-23: 'a floor of 2 drawn FWHM "
                  "each side of a line, which Mike has ruled, and a comparison of 10, 20 and 40 "
                  "channels on those banks'. It sets the ends of a bank's regions, how many there "
