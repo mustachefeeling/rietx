@@ -71,6 +71,7 @@ which is why the cut is not called an exact 3σ point
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 
 import numpy as np
 
@@ -122,6 +123,23 @@ def _groups(model) -> list[_Group]:
 
 def _site(g: _Group, k: int) -> str:
     return g.sites[k]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Yardstick:
+    """The data χ² a position's refits are read on, less the fit's, in ``scale``.
+
+    ``read`` gives it for one refit, ``chi2_fit`` for the fit.  A joint fit's is
+    Σ_h S_h/(χ²_red,h·f_h²): each pattern's own χ² in that pattern's own scale,
+    with ``scale`` 1 (:func:`_joint_yardstick`).  ``settled`` is the fall of the
+    χ² the solve minimises under which a refit has settled.
+    """
+
+    chi2_fit: float
+    scale: float
+    settled: float
+    read: Callable[[object], float]
+    patterns: int = 1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -319,6 +337,9 @@ def _not_pinnable(g: _Group, moving: set[str], values,
         return (f"{len(g.atoms)} atoms share the position; the zero-moment refit "
                 f"tests two")
     for site in g.sites:
+        if f"{site}.occ" not in values:
+            return (f"{site}.occ is a row of each pattern where the moment is shared "
+                    f"by the patterns")
         if f"{site}.occ" in moving:
             return (f"{site}.occ moves in the fit (refined or tied), and the "
                     f"refit tests a position at held occupancies only")
@@ -353,7 +374,7 @@ def _settle(trial, data, label: str, cancel, settled: float):
 
 
 def _zero_refit(refinement, data, g: _Group, held: _Held, values, frozen,
-                settled, cancel):
+                yard: _Yardstick, cancel):
     """Every moment on the position held at zero, the rest refitted, from one
     start since no moment is left to start: (χ², runs, why not)."""
     try:
@@ -367,14 +388,15 @@ def _zero_refit(refinement, data, g: _Group, held: _Held, values, frozen,
             raise ValueError(f"{moved} would move with it")
     except (ValueError, KeyError) as exc:
         return None, 0, f"the position could not be pinned at zero ({exc})"
-    chi2, _r, runs, error = _settle(trial, data, f"cosited_zero:{_site(g, 0)}",
-                                    cancel, settled)
-    return chi2, runs, (None if chi2 is not None else
-                        f"the zero-moment refit failed ({error})")
+    _chi2, r, runs, error = _settle(trial, data, f"cosited_zero:{_site(g, 0)}",
+                                    cancel, yard.settled)
+    if r is None:
+        return None, runs, f"the zero-moment refit failed ({error})"
+    return yard.read(r), runs, None
 
 
 def _zero_sum_refit(refinement, data, g: _Group, held: _Held, values, frozen,
-                    settled, cancel):
+                    yard: _Yardstick, cancel):
     """Σ occ·m held at zero with both moments free, the rest refitted from two
     starts: (χ² or ``None``, the first atom's moment there, runs)."""
     a0, a1 = _site(g, 0), _site(g, 1)
@@ -394,33 +416,34 @@ def _zero_sum_refit(refinement, data, g: _Group, held: _Held, values, frozen,
                 continue
         except (ValueError, KeyError):
             continue
-        chi2, r, runs, _error = _settle(trial, data, f"cosited_zero_sum:{a0}",
-                                        cancel, settled)
+        _chi2, r, runs, _error = _settle(trial, data, f"cosited_zero_sum:{a0}",
+                                         cancel, yard.settled)
         refits += runs
-        if chi2 is not None and (best is None or chi2 < best):
-            best = chi2
-            rows = {p.path: p.value for p in r.parameters}
+        if r is not None and (best is None or yard.read(r) < best):
+            best = yard.read(r)
+            # a joint refit gives its statistics, and its tables hold the values
+            rows = {p.path: p.value
+                    for p in getattr(r, "parameters", None) or trial.parameters()}
             start = {f"{a0}.moment.dof{k}": float(rows[f"{a0}.moment.dof{k}"])
                      for k in range(g.n) if f"{a0}.moment.dof{k}" in rows}
     return best, start, refits
 
 
 def _position_null(refinement, data, g: _Group, held: _Held, fitted, free, values,
-                   frozen, chi2_fit, scale, cut, cancel):
+                   frozen, yard: _Yardstick, cut, cancel):
     """One position's record: every moment at zero, and the sum at zero."""
     from ..report.magnetic import PositionNull
 
-    settled = PARAMETER_INTERVAL_CHI2_TOL * cut * scale
     chi2, runs, why = _zero_refit(refinement, data, g, held, values, frozen,
-                                  settled, cancel)
-    null = PositionNull(paths=g.dof0, chi2_fit=chi2_fit, scale=scale, cut=cut,
-                        chi2_zero=chi2, n_refits=runs, reason=why,
-                        moments=held.moments)
+                                  yard, cancel)
+    null = PositionNull(paths=g.dof0, chi2_fit=yard.chi2_fit, scale=yard.scale,
+                        cut=cut, chi2_zero=chi2, n_refits=runs, reason=why,
+                        moments=held.moments, patterns=yard.patterns)
     if chi2 is None:
         return null
     if set(g.dof0) <= free:
         summed, start, more = _zero_sum_refit(refinement, data, g, held, values,
-                                              frozen, settled, cancel)
+                                              frozen, yard, cancel)
         if summed is None:
             return dataclasses.replace(null, n_refits=runs + more)
         # every moment at zero is one way to have the sum at zero
@@ -459,30 +482,136 @@ def attach_position_support(refinement, data, *, cancel=None) -> None:
     groups = _groups(model)
     if result is None or not groups or refinement._answer is None:
         return
-    values = refinement._answer["values"]
-    free = {p.path for p in result.parameters if p.vary}
-    fitted = {p.path: p.value for p in result.parameters}
-    moving = set(fitted)
-    frozen = tuple(result.stages[-1].held) if result.stages else ()
-    chi2_fit, scale, cut = data_chi2(result.statistics), _scale(result), _cut_quantile()
+    scale = _scale(result)
+    yard = _Yardstick(data_chi2(result.statistics), scale,
+                      PARAMETER_INTERVAL_CHI2_TOL * _cut_quantile() * scale,
+                      lambda r: data_chi2(r.statistics))
+    nulls = _position_nulls(refinement, data, result, groups,
+                            refinement._answer["values"],
+                            {p.path for p in result.parameters}, yard, cancel)
+    refinement._position_nulls = (result, nulls)
+    _rebuild_unsupported(refinement, result, nulls)
+
+
+def _position_nulls(refinement, data, result, groups, values, moving, yard,
+                    cancel) -> dict:
+    """Each group's :class:`~rietx.report.magnetic.PositionNull`, by its ``dof0``
+    paths; a cancelled run gives the ones it finished."""
     from ..report.magnetic import PositionNull
 
+    free = {p.path for p in result.parameters if p.vary}
+    fitted = {p.path: p.value for p in result.parameters}
+    frozen = tuple(result.stages[-1].held) if result.stages else ()
+    cut = _cut_quantile()
     nulls: dict = {}
     for g in groups:
         held = _every_modulus(refinement, g, free, fitted, values)
         why = _not_pinnable(g, moving, values, held)
         if why is not None:
-            nulls[g.dof0] = PositionNull(paths=g.dof0, chi2_fit=chi2_fit,
-                                         scale=scale, cut=cut, reason=why)
+            nulls[g.dof0] = PositionNull(paths=g.dof0, chi2_fit=yard.chi2_fit,
+                                         scale=yard.scale, cut=cut, reason=why,
+                                         patterns=yard.patterns)
             continue
         try:
             nulls[g.dof0] = _position_null(
                 refinement, data, g, held, fitted, free, values, frozen,
-                chi2_fit, scale, cut, cancel)
+                yard, cut, cancel)
         except RefinementCancelled:
             break
-    refinement._position_nulls = (result, nulls)
-    _rebuild_unsupported(refinement, result, nulls)
+    return nulls
+
+
+def _joint_groups(joint) -> list[_Group]:
+    """Every pattern's co-sited positions under the joint fit's names, one for a
+    position whose moments the patterns share."""
+    mt = joint.mtable
+    out: dict[tuple[str, ...], _Group] = {}
+    for h, model in enumerate(joint._models):
+        for g in _groups(model):
+            rows = [f"{site}.moment.dof{k}" for site in g.sites for k in range(g.n)]
+            shared = {mt._canonical(h, p) == p for p in rows}
+            sites = g.sites if shared == {True} else tuple(
+                f"pattern.{h}.{site}" for site in g.sites)
+            out.setdefault(tuple(f"{s}.moment.dof0" for s in sites),
+                           dataclasses.replace(g, sites=sites, dof0=tuple(
+                               f"{s}.moment.dof0" for s in sites)))
+    return list(out.values())
+
+
+def _joint_yardstick(joint) -> _Yardstick:
+    """A joint fit's :class:`_Yardstick`.
+
+    Each pattern's rise of χ² is read in that pattern's own χ²_red·f², the scale
+    a fit of it alone would use, and summed.  A single χ²_red pooled over the
+    patterns lets one the model fits badly hide a moment another one sees: an
+    X-ray pattern at χ²_red 4.4 beside a neutron one hid 0.3 μ_B in 3 fits of 3.
+    A pattern's fit weight multiplies both and drops out.
+    """
+    result = joint.result_
+    scales = [_scale(p) for p in result.patterns]
+    weights = [p.weight for p in result.patterns]
+
+    def read(refit) -> float:
+        return sum(c / s for c, s in zip(refit.pattern_chi2, scales, strict=True))
+
+    return _Yardstick(
+        sum(c / s for c, s in zip(joint._pattern_chi2(), scales, strict=True)), 1.0,
+        PARAMETER_INTERVAL_CHI2_TOL * _cut_quantile() * min(
+            w * s for w, s in zip(weights, scales, strict=True)),
+        read, patterns=len(scales))
+
+
+def attach_joint_position_support(joint, data, *, cancel=None) -> None:
+    """:func:`attach_position_support` for a joint fit (issue #1692).
+
+    One test a position, over every pattern, read on :func:`_joint_yardstick`.
+    The records are kept under the joint fit's names, and
+    :meth:`JointRefinement.report <rietx.joint.JointRefinement.report>` hands each
+    pattern's report the ones it holds.  A failed position is named in
+    ``MOMENT_UNSUPPORTED``.  A joint fit computes no profile interval.
+    """
+    result, mt = joint.result_, joint.mtable
+    groups = _joint_groups(joint)
+    if not groups:
+        return
+    # every row under its joint name, and under its own pattern's as well
+    values, moving = {}, {p.path for p in result.parameters}
+    for h, (table, answer) in enumerate(zip(mt.tables, joint._answer, strict=True)):
+        for e in table.entries:
+            scoped, name = f"pattern.{h}.{e.path}", mt._canonical(h, e.path)
+            values[scoped] = values[name] = answer["values"][e.path]
+            if {name, mt.row_path(h, e)} & moving:
+                moving.add(scoped)
+    values.update({p.path: p.value for p in joint.parameters()})
+    nulls = _position_nulls(joint, data, result, groups, values, moving,
+                            _joint_yardstick(joint), cancel)
+    joint._position_nulls = (result, nulls)
+
+    from ..report.magnetic import cosited_moments, moment_unsupported_diagnostics
+
+    found: dict = {}
+    for h, model in enumerate(joint._models):
+        for c in cosited_moments(model, joint._answer[h]["values"], {},
+                                 nulls=joint_pattern_nulls(joint, h)):
+            if c.null is not None:
+                paths = next(k for k in nulls
+                             if tuple(mt._unscope(h, p) for p in k) == c.paths)
+                found.setdefault(paths, dataclasses.replace(c, paths=paths))
+    result.diagnostics = [*result.diagnostics,
+                          *moment_unsupported_diagnostics([], list(found.values()))]
+
+
+def joint_pattern_nulls(joint, h: int) -> dict | None:
+    """The joint fit's records pattern ``h`` holds, under that pattern's names."""
+    kept = live_position_nulls(joint, joint.result_)
+    if kept is None:
+        return None
+    out = {}
+    for paths, null in kept.items():
+        own = tuple(joint.mtable._unscope(h, p) for p in paths)
+        if None not in own:
+            out[own] = dataclasses.replace(null, paths=own)
+    return out
 
 
 def _cosited(refinement, result, nulls):

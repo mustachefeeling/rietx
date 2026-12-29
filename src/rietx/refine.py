@@ -15874,7 +15874,8 @@ class _ProfileRefit:
 
     A fraction profile reads the weight fractions too, so ``fractions()``
     forms them, without esds, when asked (WP-2017).  A joint fit has no
-    fraction profile, and gives ``None``.
+    fraction profile, and gives ``None``.  ``pattern_chi2`` is a joint refit's
+    data χ² pattern by pattern, without the fit weights.
     """
 
     status: str
@@ -15882,6 +15883,7 @@ class _ProfileRefit:
     stages: list[StageResult]
     node_id: str | None
     fractions: Callable[[], QuantitativePhaseAnalysis | None] | None = None
+    pattern_chi2: tuple[float, ...] | None = None
 
 
 def _fractions_alone(model: AnyCompiledModel, table: ParameterTable,

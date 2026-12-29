@@ -1083,3 +1083,110 @@ def test_the_profile_holds_the_directions_the_fit_held(weak_fe_cr, axis_fe_cr):
     g, vary, _ = refinable(axis_fe_cr)
     for name in (_T, _P, f"{_U}0", f"{_U}1", f"{_U}2"):
         assert vary[f"vars.{name}"] is True, name
+
+
+# ============================================== the joint fit (#1692)
+
+def _joint_patterns(moment, seed, *, misfit=False):
+    """A neutron pattern and a second one of the Fe/Cr position: neutrons at
+    1.8 Å, or with ``misfit`` an X-ray pattern the model cannot fit."""
+    second = (rx.Instrument.debye_scherrer(1.5406) if misfit else
+              rx.Instrument.constant_wavelength_neutron(1.8, fwhm_deg=0.35))
+    instruments = [neutron(), second]
+    data = []
+    for h, ins in enumerate(instruments):
+        ref = rx.Refinement(rx.Structure(phases=[mixed(1.2 * moment, 0.8 * moment)]), ins)
+        y = np.asarray(ref.predict(GRID))
+        if misfit and h == 1:
+            y = y * (2e4 / y.max()) * (1.0 + 0.35 * np.sin(9.0 * np.radians(GRID)))
+        y = y + 40.0
+        y = y + np.random.default_rng(10 * seed + h).normal(scale=np.sqrt(np.maximum(y, 1.0)))
+        data.append(rx.PatternData(two_theta=GRID.tolist(), intensity=y.tolist()))
+    return instruments, data
+
+
+JOINT_PLAN = rx.RefinementPlan(stages=[
+    rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+    rx.Stage("moment", ["phases.*.atoms.*.moment.dof0"])])
+
+
+def _joint_fit(moment, seed, *, misfit=False, shared=False, **kw):
+    instruments, data = _joint_patterns(moment, seed, misfit=misfit)
+    joint = rx.JointRefinement(rx.Structure(phases=[mixed(2.0, 1.0)]), instruments, **kw)
+    if shared:
+        joint.tie(PAIR[1], PAIR[0])
+    joint.fit(data, plan=JOINT_PLAN)
+    return joint
+
+
+def _joint_unsupported(joint):
+    return [d for d in joint.result_.diagnostics if d.code == "MOMENT_UNSUPPORTED"]
+
+
+def test_a_joint_fit_tests_a_mixed_position():
+    """A joint fit gave 1 μ_B and no moment alike ``supported`` ``None``, with
+    no finding.  Each pattern's report gives the one verdict."""
+    real, empty = _joint_fit(1.0, 1), _joint_fit(0.0, 1)
+    for h in (0, 1):
+        rows = {r.path: r for r in real.report(h).magnetic}
+        assert rows[PAIR[0]].supported is True and rows[PAIR[1]].supported is True
+        assert "each pattern by its own and summed" in rows[PAIR[0]].note
+        assert {r.supported for r in empty.report(h).magnetic} == {False}
+    assert _joint_unsupported(real) == []
+    (d,) = _joint_unsupported(empty)
+    assert d.where == list(PAIR) and d.level == "warning"
+
+
+def test_a_pattern_the_model_fits_badly_does_not_hide_a_joint_moment():
+    """Each pattern's rise is read in its own χ²_red.  In one χ²_red pooled over
+    both, the X-ray pattern at 4.3 takes the neutron pattern's 17 down to 7."""
+    from rietx.strategy.fraction_profile import data_chi2
+
+    joint = _joint_fit(0.4, 7, misfit=True)
+    (null,) = joint._position_nulls[1].values()
+    assert null.delta > null.support_cut and joint.report(0).magnetic[0].supported is True
+    assert joint.report(1).magnetic == []      # X-rays see no moment
+    trial = joint._trial()
+    trial.set_values({p: 1e-16 for p in PAIR})
+    trial._pin(PAIR)
+    at_zero = trial._run_refit(joint._fit_data, "zero", to_minimum=True).statistics
+    stats = joint.result_.statistics
+    pooled = ((data_chi2(at_zero) - data_chi2(stats))
+              / (stats.chi2 * (stats.esd_inflation or 1.0) ** 2))
+    assert pooled < COSITED_SUPPORT_DELTA_CHI2
+
+
+def test_a_joint_position_with_one_moment_is_tested_at_the_cut_for_one():
+    joint = _joint_fit(1.0, 3, shared=True)
+    (null,) = joint._position_nulls[1].values()
+    assert null.moments == 1 and null.support_cut == 9.0
+    assert joint.report(0).magnetic[0].supported is True
+
+
+def test_per_pattern_moments_are_a_position_of_each_pattern():
+    """Declared per pattern, each pattern's moments are tested under its name."""
+    joint = _joint_fit(0.0, 3, declare=rx.Declaration(
+        per_pattern=["phases.*.atoms.*.moment.*"]))
+    assert set(joint._position_nulls[1]) == {
+        tuple(f"pattern.{h}.{p}" for p in PAIR) for h in (0, 1)}
+    (d,) = _joint_unsupported(joint)
+    assert sorted(d.where) == sorted(f"pattern.{h}.{p}" for h in (0, 1) for p in PAIR)
+
+
+def test_a_per_pattern_occupancy_leaves_a_shared_position_untested():
+    joint = _joint_fit(1.0, 3, declare=rx.Declaration(per_pattern=["phases.*.atoms.*.occ"]))
+    row = joint.report(0).magnetic[0]
+    assert row.supported is None and "occ is a row of each pattern" in row.note
+
+
+def test_the_joint_support_refits_leave_the_answer_alone():
+    """On copies: the values, statistics and tables are the fit's."""
+    instruments, data = _joint_patterns(0.0, 1)
+    fits = []
+    for on in (True, False):
+        joint = rx.JointRefinement(rx.Structure(phases=[mixed(2.0, 1.0)]), instruments)
+        joint._auto_support = on
+        result = joint.fit(data, plan=JOINT_PLAN)
+        fits.append(([p.value for p in result.parameters], result.statistics.chi2,
+                     [r.value for r in joint.parameters()]))
+    assert fits[0] == fits[1]

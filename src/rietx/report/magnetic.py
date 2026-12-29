@@ -214,7 +214,9 @@ class PositionNull:
     of the group's first atom where the sum's refit ended (the second follows by
     the constraint), which the pointer quotes; empty where every moment at zero
     fitted as well.  ``reason`` says why nothing was measured, with ``chi2_zero``
-    ``None``.  ``interval`` is the position's profile interval on |M| where the
+    ``None``.  ``patterns`` is how many patterns a joint fit read it over: there
+    ``chi2_fit``, ``chi2_zero`` and ``chi2_sum`` are each pattern's χ² in units of
+    that pattern's own χ²_red·f², summed, and ``scale`` is 1.  ``interval`` is the position's profile interval on |M| where the
     fit computed one, and ``interval_withheld`` the one D2 condition 2 held back.
     """
 
@@ -230,6 +232,13 @@ class PositionNull:
     interval_withheld: object = None
     moments: int = 1
     chi2_sum: float | None = None
+    patterns: int = 1
+
+    @property
+    def unit(self) -> str:
+        """What the rises are in, as the messages write it."""
+        return "x chi2_red x f^2" + (
+            "" if self.patterns == 1 else ", each pattern by its own and summed")
 
     @property
     def delta(self) -> float | None:
@@ -552,21 +561,21 @@ def _position_note(c: CositedMoment) -> str:
         return f" The moment per position is at the floor of {MOMENT_FLOOR_MU_B:g} μ_B."
     if null is None:
         return (" No zero-moment refit was run for this position (a reopened "
-                "result, a joint or cancelled fit, or a fit the package ran for "
+                "result, a cancelled fit, or a fit the package ran for "
                 "itself), so its support is not tested.")
     if null.delta is None:
         return f" Its support is not tested: {null.reason}."
     if null.withheld:
         start = ", ".join(f"{p} = {v:.4g}" for p, v in null.start.items())
         return (f" Holding the position's moment at zero and refitting the rest "
-                f"found the data chi2 {-null.lowest:.3g} x chi2_red x f^2 below "
+                f"found the data chi2 {-null.lowest:.3g} {null.unit} below "
                 f"the fit, a full cut of {null.cut:.3g} or more: the fit did not "
                 f"reach its minimum, so neither the moment nor its support is "
                 f"measured here (supported is None). Refit from "
                 + (f"that point ({start})" if start else "moments near zero")
                 + " before reading either.")
     line = (f" Holding every moment on the position at zero and refitting the "
-            f"rest changes the data chi2 by {null.delta:+.3g} x chi2_red x f^2 "
+            f"rest changes the data chi2 by {null.delta:+.3g} {null.unit} "
             f"(cut {null.support_cut:.4g} for {_free_moments(null.moments)}), so "
             f"the moment is {'supported' if c.supported else 'not supported'}.")
     if c.supported and null.sum_established is not True:
@@ -1407,7 +1416,7 @@ def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
             why = f"at the floor of {MOMENT_FLOOR_MU_B:g} μ_B"
         elif c.null is not None and c.null.delta is not None:
             why = (f"and holding every moment there at zero changes chi2 by "
-                   f"{c.null.delta:+.3g} × chi2_red × f^2, not past "
+                   f"{c.null.delta:+.3g} {c.null.unit.replace('x ', '× ')}, not past "
                    f"{c.null.support_cut:.4g}")
         else:   # a verdict not read on a refit (none is built so); say what it is
             why = "not supported"

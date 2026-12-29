@@ -319,6 +319,7 @@ from .schemas.results import (
 from .schemas.structure import BANK_SIZE_UNITS, Structure
 from .sequential import _SeriesStream
 from .strategy.calibration import settle_joint_wavelengths
+from .strategy.fraction_profile import data_chi2
 from .strategy.pinned_start import ScanTable, rows_of
 from .strategy.refit import _all_at_once, _RestartPlan, check_staged
 from .strategy.staged import (
@@ -2302,6 +2303,10 @@ class JointRefinement:
         #: what :meth:`report` reads besides the models, per pattern, taken
         #: with the result it reports on (:meth:`_freeze_answer`)
         self._answer: list[dict] | None = None
+        #: whether a fit reads each mixed-occupancy position's support, and the
+        #: refits it read it on, keyed to the result (``Refinement``'s own, #1692)
+        self._auto_support = True
+        self._position_nulls: tuple | None = None
         #: each pattern's ``instrument.profile.y`` as the last stage that
         #: refined it left it (``Refinement._fitted_y``)
         self._fitted_y: list[float | None] = [None] * self.n_patterns
@@ -2467,6 +2472,7 @@ class JointRefinement:
         self.result_ = None
         self._models = None
         self._answer = None
+        self._position_nulls = None
 
     def hold(self, path_globs: list[str] | str) -> list[str]:
         """Fix these rows, whatever a plan asks: :meth:`set_vary` with ``False``.
@@ -2917,6 +2923,14 @@ class JointRefinement:
             [(p.y_obs, p.y_calc, p.sigma) for p in res.patterns],
             [p.weight for p in res.patterns], res.statistics.n_free_parameters)
 
+    def _pattern_chi2(self, curves=None) -> tuple[float, ...]:
+        """Each pattern's data χ², Σ(Δ/σ)² with no fit weight, of the last fit or
+        of ``curves``, ``(y_obs, y_calc, σ)`` a pattern."""
+        if curves is None:
+            curves = [(p.y_obs, p.y_calc, p.sigma) for p in self.result_.patterns]
+        return tuple(data_chi2(compute_statistics(*(
+            np.asarray(v, dtype=np.float64) for v in c), n_free=0)) for c in curves)
+
     def _numbering_since_fit(self) -> dict:
         """None: the tables a joint fit solved on are the ones it keeps."""
         return {}
@@ -2973,11 +2987,12 @@ class JointRefinement:
         models, outcome, stages, *_, curves = self._run_plan(
             plan, fit.mode, data, self._fit_limits, weights, None, cancel)
         self._start_models = models
+        rows = [(m.y_obs, y, m.sigma) for m, (y, _) in zip(models, curves, strict=True)]
         return _ProfileRefit(
             status=outcome.status, stages=stages, node_id=None,
+            pattern_chi2=self._pattern_chi2(rows),
             statistics=_solved_statistics(
-                [(m.y_obs, y, m.sigma) for m, (y, _) in zip(models, curves, strict=True)],
-                weights, len(self.mtable.free_paths) + sum(_joint_aux_counts(models))))
+                rows, weights, len(self.mtable.free_paths) + sum(_joint_aux_counts(models))))
 
     # ------------------------------------------------------------------
     def fit(self, data: list[PatternData], *, mode: str = "rietveld",
@@ -3238,6 +3253,12 @@ class JointRefinement:
                                           plan)})
             self._restart_from = self.result_
             self._answer = self._freeze_answer()
+            if self._auto_support:
+                # #1692: a mixed-occupancy position's support, on copies, as the
+                # single fit reads it after its answer
+                from .strategy.cosited_support import attach_joint_position_support
+
+                attach_joint_position_support(self, data, cancel=cancel)
             if stream is not None:
                 stream.emit("fit_end", status=self.result_.status,
                             rwp=self.result_.statistics.rwp,
@@ -3439,6 +3460,7 @@ class JointRefinement:
         started, and Layer 0 read the cut as residual peaks (WP-1341).
         """
         from .report import build_report
+        from .strategy.cosited_support import joint_pattern_nulls
 
         if self._models is None or self.result_ is None:
             raise RuntimeError("call fit() first")
@@ -3457,7 +3479,8 @@ class JointRefinement:
             plan=plan, structure=answer["structure"],
             instrument=answer["instrument"], held=answer["held"],
             free_paths=answer["free_paths"],
-            instrument_y_refined=answer["instrument_y_refined"], **kw)
+            instrument_y_refined=answer["instrument_y_refined"],
+            position_nulls=joint_pattern_nulls(self, pattern), **kw)
 
     def _freeze_answer(self) -> list[dict]:
         """What :meth:`report` reads, per pattern, beside the models.
@@ -5069,6 +5092,7 @@ class JointRefinement:
             # else, so a row set to refine that the answer held (an unseen
             # phase's) does not refuse the refit (WP-2341)
             sub.mtable.write_settings(["*"], None)
+            sub._auto_support = False      # its shifts are read, not its moments
             # the answer's one-number axial pair, or H/L would stay put while
             # its S/L moved (WP-2012); the dropped pattern's goes with it
             ties = {}
