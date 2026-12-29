@@ -1252,6 +1252,54 @@ def test_an_earlier_answer_put_back_has_the_count_it_was_fitted_at(tensor):
         assert again.statistics.rw < 1e-6 and "SITE_MULTIPLICITY_KEPT" in _codes(again)
 
 
+def _kept_of(result):
+    return sorted(at for d in result.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT"
+                  for at in d.where)
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["below", "above"])
+@pytest.mark.parametrize("label", ["O1", "O9"], ids=["same label", "renamed"])
+@pytest.mark.parametrize("tensor", [False, True], ids=["biso", "tensor"])
+def test_an_atom_put_on_a_landed_site_is_counted_as_one_there(tensor, label, first):
+    """Two edits with no fit between them are one of the cases: the landed atom has a new
+    label, and the one put on its site has its occupancy."""
+    ref, data, _ = _landed(tensor)
+    atoms = ref.structure.phases[0].atoms
+    second = atoms[2].model_copy(deep=True)
+    second.label, second.species, second.aniso = "F1", "F", None
+    atoms[2].label = label
+    atoms.insert(2 if first else len(atoms), second)
+    for _ in range(2):
+        again = ref.fit(data, stages=SCALE)
+        assert _kept_of(again) == [f"phases.0.atoms.{label}"]
+    # taken off again, it leaves the answer that was
+    ref.structure.phases[0].atoms = [a for a in ref.structure.phases[0].atoms if a.label != "F1"]
+    back = ref.fit(data, stages=SCALE)
+    assert back.statistics.rw < 1e-6 and _kept_of(back) == [f"phases.0.atoms.{label}"]
+
+
+def test_two_atoms_that_land_on_one_site_both_keep_their_counts():
+    ref, data = _split_pair()
+    atoms = ref.structure.phases[0].atoms
+    atoms[2].occ.value = .25
+    atoms.append(atoms[2].model_copy(deep=True, update={"label": "O3"}))
+    first = ref.fit(data, stages=[["instrument.scale", "phases.0.atoms.O1.dof.*",
+                                   "phases.0.atoms.O3.dof.*"]])
+    assert _kept_of(first) == ["phases.0.atoms.O1", "phases.0.atoms.O3"]
+    assert first.statistics.rw < 1e-6
+    # another label for one, another order, and a third atom of the same occupancy
+    atoms = ref.structure.phases[0].atoms
+    atoms[-1].label = "O9"
+    atoms.reverse()
+    again = ref.fit(data, stages=SCALE)
+    assert _kept_of(again) == ["phases.0.atoms.O1", "phases.0.atoms.O9"]
+    assert again.statistics.rw < 1e-6
+    third = atoms[0].model_copy(deep=True)
+    third.label, third.species = "F1", "F"
+    ref.structure.phases[0].atoms.insert(0, third)
+    assert _kept_of(ref.fit(data, stages=SCALE)) == ["phases.0.atoms.O1", "phases.0.atoms.O9"]
+
+
 def test_a_landed_tensor_is_kept_and_one_atom_there_takes_an_allowed_one():
     ref, data, first = _landed(tensor=True)
     kept = next(d for d in first.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT")

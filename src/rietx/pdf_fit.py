@@ -36,7 +36,7 @@ import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import get_args
+from typing import NamedTuple, get_args
 
 import numpy as np
 from pydantic import BaseModel
@@ -167,10 +167,9 @@ class PDFRefinement:
             for atom in phase.atoms:
                 if atom.aniso is not None:      # another fit's tensor is a statement here
                     atom.aniso._landed_at = None
-        #: the atoms of every site where a fit left one at a count it was fitted
-        #: with, newest first: the site, the label, how it was put in the cell and
-        #: its tensor
-        self._answer: list[tuple] = []
+        #: of each answer, newest first, the atoms of every site where it left one at a
+        #: count it was fitted with
+        self._answer: list[list[_Left]] = []
 
     def _splits(self, structure: Structure) -> tuple[list[SiteSplit], set[int]]:
         """How each atom is put in the cell for the call starting now, and which
@@ -181,26 +180,23 @@ class PDFRefinement:
         for a site an answer of this object left just so: that keeps the larger count it
         was fitted at, and the tensor it was fitted with, as a ``Refinement``
         keeps them.  What is remembered goes by the site and not by the atom's
-        label or its place in the list.  A site moved, re-occupied or put in
+        label or its place in the list, and each atom of an answer is given once
+        (:func:`_left_by`), so an atom put on the site since is counted as its
+        coordinates say.  A site moved, re-occupied or put in
         another group is the caller's new statement, and a tensor left there
         becomes one its position allows.
         """
-        from .refine import _site_of
         phase = structure.phases[0]
         out, kept = site_splits(phase), set()
+        left = _left_by(self._answer, phase)
         for j, atom in enumerate(phase.atoms):
-            here = [was for was in self._answer if was[0] == _site_of(phase, atom)]
-            # two atoms on one site, or two answers: its own label first, then its own
-            # tensor, then the larger count
-            tensor = None if atom.aniso is None else atom.aniso.values()
-            was = max(here, key=lambda w: (w[1] == atom.label, w[3] == tensor, len(w[2].rot)),
-                      default=None)
-            keep = was is not None and len(was[2].rot) > len(out[j].rot)
+            was = left.get(j)
+            keep = was is not None and len(was.split.rot) > len(out[j].rot)
             if keep:
-                out[j] = was[2]
+                out[j] = was.split
                 kept.add(j)
             if atom.aniso is not None:
-                if keep and atom.aniso.values() == was[3]:
+                if keep and atom.aniso.values() == was.tensor:
                     atom.aniso._landed_at = _landed_here(atom)
                 elif keep:
                     atom.aniso._landed_at = None        # the caller's own tensor
@@ -292,16 +288,66 @@ class PDFRefinement:
 
         An earlier answer may be put back, so what those left stays beside it.
         """
-        from .refine import _site_of
-        now = [(_site_of(phase, atom), atom.label, split,
-                None if atom.aniso is None else atom.aniso.values())
-               for atom, split in zip(phase.atoms, splits, strict=True)]
+        now = _atoms_left(phase, splits)
         # a site counted as its coordinates say needs no memory, whoever sits there
-        landed = {at[0] for at, fresh in zip(now, site_splits(phase), strict=True)
-                  if len(at[2].rot) > len(fresh.rot)}
-        now = [at for at in now if at[0] in landed]
-        known = [(site, label, tensor) for site, label, _, tensor in now]
-        self._answer = now + [at for at in self._answer if (at[0], at[1], at[3]) not in known]
+        landed = {at.site for at, fresh in zip(now, site_splits(phase), strict=True)
+                  if len(at.split.rot) > len(fresh.rot)}
+        now = [at for at in now if at.site in landed]
+        said = [at[:-1] for at in now]
+        self._answer = [now] * bool(now) + [
+            was for was in self._answer if [at[:-1] for at in was] != said]
+
+
+class _Left(NamedTuple):
+    """An atom as an answer left it: its site, what else a G(r) reads of it, and how it
+    was put in the cell."""
+
+    site: tuple
+    label: str
+    tensor: list[float] | None
+    species: str
+    biso: float
+    split: SiteSplit
+
+
+def _atoms_left(phase, splits: list[SiteSplit]) -> list[_Left]:
+    from .refine import _site_of
+    return [_Left(_site_of(phase, atom), atom.label,
+                  None if atom.aniso is None else atom.aniso.values(),
+                  atom.species, atom.biso.value, split)
+            for atom, split in zip(phase.atoms, splits, strict=True)]
+
+
+def _left_by(answers: list[list[_Left]], phase) -> dict[int, _Left]:
+    """Which atom of an earlier answer each atom of ``phase`` is, by its place.
+
+    The atoms on one site are looked up in one answer, the one most like them,
+    and each atom of it is given once: an atom put on the site since is none of
+    them.  An atom is known by its label first, then by its tensor, species and
+    B.  Two atoms alike in all of these but the label scatter alike, so which of
+    them is which changes no curve.
+    """
+    atoms = _atoms_left(phase, site_splits(phase))
+    out: dict[int, _Left] = {}
+    for site in {now.site for now in atoms}:
+        best: tuple = ()
+        for answer in answers:
+            pairs = sorted(((tuple(a == b for a, b in zip(was[1:-1], now[1:-1], strict=True)), j, k)
+                            for j, now in enumerate(atoms) if now.site == site
+                            for k, was in enumerate(answer) if was.site == site),
+                           key=lambda pair: pair[0], reverse=True)
+            given: dict[int, int] = {}
+            alike = []
+            for like, j, k in pairs:
+                if j not in given and k not in given.values():
+                    given[j] = k
+                    alike.append(like)
+            score = tuple(map(sum, zip(*alike, strict=True)))
+            if score > best:        # of two as like, the newer
+                best, found = score, {j: answer[k] for j, k in given.items()}
+        if best:
+            out.update(found)
+    return out
 
 
 def _as_lists(stages) -> list[list[str]] | None:
