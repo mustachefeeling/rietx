@@ -1343,10 +1343,58 @@ def channel_widths(tof: Any, every: Any = None) -> np.ndarray:
     return np.gradient(grid)[np.searchsorted(grid, t)]
 
 
+def density_sigma(tof: Any, intensity: Any, sigma: Any, declared: str, *,
+                  path: str | Path, every: Any, scale: float = 1.0,
+                  diagnostics: list[Diagnostic] | None = None,
+                  column: str = "errors dataset",
+                  home: str = "the NXdata group's errors dataset",
+                  ) -> np.ndarray | None:
+    """σ for a flight-time pattern stated as a density and holding no usable esd.
+
+    The one rule for the ``hdf5`` and ``xy`` readers, which call it only where
+    ``sigma`` (the file's column, as read) is ``None`` or has no positive
+    entry.  y·W is the count, and σ is :func:`sigma_from_density`'s, only where
+    the unit is a count over µs and nothing else (:func:`is_count_per_us`), no
+    value is negative, and the reader did not multiply the values (``scale``).
+    Otherwise σ is withheld with ``PATTERN_INTENSITY_SCALED`` and ``sigma`` is
+    returned as it came, so a column of zeros still meets ``read_pattern``'s
+    σ ≤ 0 rule, which says it was not read.  ``column`` and ``home`` are the
+    format's words for its esds and for where a caller would write them.
+    """
+    y = np.asarray(intensity, dtype=np.float64)
+    negative = int(np.count_nonzero(y < 0))
+    if is_count_per_us(declared) and not negative and scale == 1.0:
+        return sigma_from_density(tof, y, declared, path=path, every=every,
+                                  diagnostics=diagnostics, errors=sigma,
+                                  column=column, home=home)
+    if diagnostics is not None:
+        why = (f"but {negative} of its {y.size} values are negative, which no "
+               "count over a width can be (a subtracted background leaves such "
+               "values)" if negative else
+               f"but the file also has them multiplied by {scale:g}"
+               if scale != 1.0 else
+               "and not a count over µs alone (a charge or a monitor may have "
+               "divided it too)")
+        diagnostics.append(Diagnostic(
+            level="warning", code="PATTERN_INTENSITY_SCALED",
+            message=(f"{Path(path).name} states its intensity unit as "
+                     f"{declared!r}, a density per µs of flight time, {why}. So "
+                     "y·W, with W the channel width, is not the count, and no σ "
+                     "was derived. A fit then takes σ = √max(y, 1), which is not "
+                     "the error of these values."),
+            where=["sigma"],
+            suggestion=("Export the signal in counts, with nothing subtracted, or "
+                        f"supply the esds: write them to {home}, or set "
+                        "pattern.sigma.")))
+    return sigma
+
+
 def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
                        path: str | Path,
                        diagnostics: list[Diagnostic] | None = None,
                        every: Any = None, errors: Any = None,
+                       column: str = "errors dataset",
+                       home: str = "the NXdata group's errors dataset",
                        ) -> np.ndarray | None:
     """σ for a flight-time pattern whose **stated** unit is a count per µs.
 
@@ -1356,8 +1404,7 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
     the counted quantity is y·W and σ is :func:`sigma_from_scaled` at the
     scale 1/W: √max(y·W, 1)/W.  The precedent is ``uxd``'s ``_2THETACPS``,
     where a declared rate sets σ through the step time.  The caller derives
-    it only where y·W is a count: the unit is a count over µs and nothing
-    else (:func:`is_count_per_us`) and no value is negative.
+    it only where y·W is a count (:func:`density_sigma`).
 
     W is :func:`channel_widths`: ``numpy.gradient`` of the flight times, the
     forward model's widths, exact on a constant step and a centred estimate on
@@ -1368,6 +1415,8 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
     file spaced them.  The file states no width, so the reader says what it
     derived (``PATTERN_SIGMA_FROM_DENSITY``), and whether the file had no
     errors dataset or one with no positive entry (``errors``, as read).
+    ``column`` and ``home`` are the format's words for where its esds are and
+    where a caller would write them.
     ``None`` for fewer than two points, which :func:`pattern_data` refuses.
     """
     t = np.asarray(tof, dtype=np.float64)
@@ -1384,13 +1433,13 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
                    " On a varying step W is a centred estimate, one-sided at "
                    "the two end channels.")
         if errors is None:
-            had = "has no errors dataset"
+            had = f"has no {column}"
         else:
             e = np.asarray(errors, dtype=np.float64)
             n_zero, n_neg = int((e == 0).sum()), int((e < 0).sum())
             what = " and ".join(([f"{n_zero} zero"] if n_zero else [])
                                 + ([f"{n_neg} negative"] if n_neg else []))
-            had = (f"its errors dataset has no positive entry ({what}), which "
+            had = (f"its {column} has no positive entry ({what}), which "
                    "states no weight, so it was not read")
         diagnostics.append(Diagnostic(
             level="info", code="PATTERN_SIGMA_FROM_DENSITY",
@@ -1405,7 +1454,7 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
             suggestion=("If the channels hold counts and only the unit says per "
                         "µs, set pattern.intensity_basis to 'counts' and "
                         "pattern.sigma to None. If the reduction computed esds, "
-                        "write them to the NXdata group's errors dataset, which "
+                        f"write them to {home}, which "
                         "the reader takes as σ. If the signal was also divided "
                         "by something its unit does not name, or had a "
                         "background subtracted, set pattern.sigma from the raw "

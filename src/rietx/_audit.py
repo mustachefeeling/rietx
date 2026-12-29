@@ -3986,10 +3986,10 @@ ROWS: tuple[Row, ...] = (
                   'uxd.py (cps with no usable _STEPTIME), xrdml.py (cps with no '
                   'counting time, or an unrecognised unit), formats/gsas.py (an STD bank with '
                   'counter number above 1, whose value the manual does not say is a total or a '
-                  'mean), hdf5.py _withhold_density_sigma (a flight-time signal stated as a '
+                  'mean), base.py density_sigma, for the hdf5 and xy readers (a flight-time signal stated as a '
                   'density per us that is not a count over us alone, counts/us/uAh or 1/us, or '
                   'holds a negative value: y*W is then not the count, for an unnamed or extra divisor '
-                  'or a subtraction, and the Poisson fallback on y is wrong by sqrt(W), which '
+                  'or a subtraction or an XYDATA multiplier, and the Poisson fallback on y is wrong by sqrt(W), which '
                   'varies along a logarithmic bank, besides that divisor or subtraction, #2328). '
                   "base.py report_varying_monitor is a site too: a pdCIF whose _pd_meas_counts_monitor "
                   "or _pd_meas_intensity_monitor changes between points beside a _pd_meas "
@@ -4126,7 +4126,10 @@ ROWS: tuple[Row, ...] = (
                   "read the file with nonpositive_sigma='poisson'; RefinementResult.sigma_rule "
                   "counts what the fit weighted by which rule")),
     Row("PATTERN_SIGMA_FROM_DENSITY", "code", tier=1, ambiguity=1,
-        evidence=("info; the NeXus/HDF5 reader raises it on a flight-time scan whose "
+        evidence=("info; the .xy reader raises it on a flight-time file whose y unit states "
+                  "a count over µs and nothing else, with no positive esd column, no negative "
+                  "value and no INTER multiplier, and the NeXus/HDF5 reader "
+                  "raises it on a flight-time scan whose "
                   "signal states a count over µs and nothing else (intensity_basis "
                   "'density', base.is_count_per_us), holds no negative value, and whose "
                   "NXdata group has no errors dataset, or one with no positive entry, which "
@@ -4157,7 +4160,9 @@ ROWS: tuple[Row, ...] = (
                   "::test_a_stated_density_on_a_log_binned_bank_is_within_the_gradients_error, "
                   "::test_a_density_with_errors_or_a_stated_count_takes_no_derived_sigma, "
                   "::test_a_density_whose_errors_dataset_has_no_positive_entry_takes_the_derived_sigma, "
-                  "::test_a_row_with_no_intensity_leaves_its_neighbours_widths"),
+                  "::test_a_row_with_no_intensity_leaves_its_neighbours_widths; the .xy "
+                  "route in tests/test_tof_intensity_basis.py::"
+                  "test_an_xy_density_with_no_esd_column_takes_the_derived_sigma"),
         grounds=("Arithmetic on a declared unit: a count per µs times the channel's width "
                  "is the count, and a count's sigma is Poisson (Larson & Von Dreele 2004, "
                  "GSAS manual LAUR 86-748, p. 127, for the normalisation). No refiner "
@@ -17842,7 +17847,7 @@ ROWS: tuple[Row, ...] = (
     Row("PATTERN_INTENSITY_SCALED.suggestion", "suggestion", tier=1, ambiguity=1, value=10,
         evidence=('ten sites. Seven share one advice, to export the scan in counts or supply the '
                   'esds (base.py sigma_by_arithmetic, brml.py, gsas.py, uxd.py, xrdml.py twice, and '
-                  'hdf5.py _withhold_density_sigma, which adds that nothing be subtracted). '
+                  'base.py density_sigma, which adds that nothing be subtracted). '
                   'fullprof_ins0.py says to read the original file. base.py report_varying_time '
                   'says to divide raw counts by the point time, or to export a rate with esds. '
                   'report_varying_monitor says to divide each intensity and σ by its monitor count '

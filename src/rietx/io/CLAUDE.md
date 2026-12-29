@@ -136,7 +136,7 @@ makes**; the first that applies wins:
 
 1. **The file's own esds**, with a positive entry.
 2. **A structural unit**, trusted, whole or not: `.uxd`'s block token and
-   `.xrdml`'s attribute (counts: none; cps: √(yt)/t); NeXus TOF counts/µs alone,
+   `.xrdml`'s attribute (counts: none; cps: √(yt)/t); NeXus and `.xy` TOF counts/µs alone,
    no y < 0, even beside a `count_time` (√max(yW, 1)/W). Another density → 5.
 3. **A rate**, every y·t whole at the stated time: √(y·t)/t. Free text (often
    wrong, v1.0 record) is measured by `base.sigma_by_arithmetic`; before 4, as

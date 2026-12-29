@@ -93,7 +93,7 @@ and ``xy`` have.
 group declares one with a positive entry (structural, trusted); on a
 flight-time pattern whose signal states a count over µs and nothing else and
 holds no negative value, the Poisson σ of the count y·W, W the channel width
-(:func:`base.sigma_from_density`, ``PATTERN_SIGMA_FROM_DENSITY``), because the
+(:func:`base.density_sigma`, ``PATTERN_SIGMA_FROM_DENSITY``), because the
 unit that declares the basis declares the count too, whole numbers or not;
 any other density (``counts/us/uAh``, ``1/us``, a negative value) has no
 count to take a σ from and is withheld with ``PATTERN_INTENSITY_SCALED``,
@@ -147,14 +147,13 @@ from .base import (
     ascending,
     basis_from_unit,
     check_axis,
+    density_sigma,
     head,
     integral,
-    is_count_per_us,
     pattern_data,
     report_varying_time,
     require_scan,
     sigma_by_arithmetic,
-    sigma_from_density,
     varies,
 )
 
@@ -1318,19 +1317,10 @@ def read_hdf5(path: str | Path, *, scan: int | None = None,
         # errors", as it is for the counts check below
         no_esd = sig is None or not np.any(sig > 0)
         if density and no_esd:
-            # y·W is the count only where the unit is a count over µs and
-            # nothing else and no value is negative; the widths are the file's
-            # finite flight times, before rows with no intensity were dropped
-            negative = int(np.count_nonzero(y < 0))
-            if is_count_per_us(units or "") and not negative:
-                sig = sigma_from_density(xs, y, units or "", path=p,
-                                         diagnostics=diagnostics, every=x,
-                                         errors=sig)
-            else:
-                # an errors dataset with no positive entry still meets
-                # read_pattern's σ ≤ 0 rule, which says it was not read
-                _withhold_density_sigma(p, units or "", negative, y.size,
-                                        diagnostics)
+            # the widths are the file's finite flight times, before rows with
+            # no intensity were dropped
+            sig = density_sigma(xs, y, sig, units or "", path=p, every=x,
+                                diagnostics=diagnostics)
         # read_pattern's σ ≤ 0 rule then applies the Poisson σ, so a block
         # with such a dataset is checked as a block with no errors dataset is
         elif sig is not None and no_esd:
@@ -1345,31 +1335,6 @@ def read_hdf5(path: str | Path, *, scan: int | None = None,
                             probe=probe)
 
     return _guarded(p, work)
-
-
-def _withhold_density_sigma(p: Path, units: str, negative: int, n: int,
-                            diagnostics: list[Diagnostic] | None) -> None:
-    """Say that a flight-time signal stated as a density gets no σ: its y·W
-    is not a count, because the unit divides by more than µs (a charge, a
-    monitor) or names no count, or because a value is negative."""
-    if diagnostics is None:
-        return
-    why = (f"but {negative} of its {n} values are negative, which no count over "
-           "a width can be (a subtracted background leaves such values)"
-           if negative else
-           "and not a count over µs alone (a charge or a monitor may have "
-           "divided it too)")
-    diagnostics.append(Diagnostic(
-        level="warning", code="PATTERN_INTENSITY_SCALED",
-        message=(f"{p.name} states its intensity unit as {units!r}, a density "
-                 f"per µs of flight time, {why}. So y·W, with W the channel "
-                 "width, is not the count, and no σ was derived. A fit then "
-                 "takes σ = √max(y, 1), which is not the error of these "
-                 "values."),
-        where=["sigma"],
-        suggestion=("Export the signal in counts, with nothing subtracted, or "
-                    "supply the esds: write them to the NXdata group's errors "
-                    "dataset, or set pattern.sigma.")))
 
 
 def _no_basis_diagnostic(p: Path, reel: _Reel, units: str | None,

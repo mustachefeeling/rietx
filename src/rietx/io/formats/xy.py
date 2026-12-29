@@ -59,7 +59,11 @@ is a count per channel.  The POWGEN export above states ``Counts per
 microAmp.hour``, a count divided by an integrated proton charge, which settles
 neither: the field stays ``None`` and ``PATTERN_INTENSITY_BASIS_UNKNOWN`` names
 the unit, so a Mantid header is evidence of neither basis.  A file stating
-nothing leaves the field ``None``.
+nothing leaves the field ``None``.  A stated density with no usable third
+column takes its σ from :func:`base.density_sigma`, as the ``hdf5`` reader's
+does: the Poisson σ of the count y·W for a count over µs and nothing else
+(``PATTERN_SIGMA_FROM_DENSITY``), withheld for any other
+(``PATTERN_INTENSITY_SCALED``).
 
 **FullProf's** ``XYDATA`` **header is read where the file opens with it.**  The
 FullProf manual (J. Rodríguez-Carvajal, *An Introduction to the Program
@@ -120,6 +124,7 @@ from .base import (
     axis_label,
     basis_from_unit,
     check_axis,
+    density_sigma,
     head,
     looks_binary,
     pattern_data,
@@ -739,12 +744,19 @@ def read_xy(path: str | Path, *, axis: str | None = None,
     from ..readers import TWO_THETA_MAX_DEG
     hi = float(arr[:, 0].max())
     not_angle = arity > 3 and axis == "two_theta" and hi > TWO_THETA_MAX_DEG
+    y_unit = _stated_y_unit(comments)
+    basis = _stated_basis(comments)
     try:
         x, y, sig = ascending(arr[:, 0], arr[:, 1], sigma, path=p, fmt=XY,
                               axis=axis, diagnostics=diagnostics)
+        if (axis == "tof" and basis == "density"
+                and (sig is None or not np.any(sig > 0))):
+            sig = density_sigma(x, y, sig, y_unit, path=p, every=arr[:, 0],
+                                scale=fac_y, diagnostics=diagnostics,
+                                column="esd column", home="a third column")
         data = pattern_data(p, x, y, sig, axis=axis, source_file=p.name,
                             format="xy",
-                            intensity_basis=_stated_basis(comments),
+                            intensity_basis=basis,
                             x_label=stated,
                             temperature_k=(temperature if heading
                                            else stated_temperature(comments)),
@@ -759,10 +771,9 @@ def read_xy(path: str | Path, *, axis: str | None = None,
         # column past 180° is left to that check, whose message offers the
         # flight-time and centidegree readings.
         raise ValueError(_too_wide(p, arity, kept[0], lines, hi))
-    unit = _stated_y_unit(comments)
     if (diagnostics is not None and data.axis == "tof"
-            and data.intensity_basis is None and unit is not None):
-        diagnostics.append(_basis_unread(p, unit))
+            and data.intensity_basis is None and y_unit is not None):
+        diagnostics.append(_basis_unread(p, y_unit))
     # not_angle here is a rising column past 180°, which read_pattern refuses
     # next, so no read took the first three columns
     if arity > 3 and not not_angle and diagnostics is not None:
@@ -831,7 +842,8 @@ XY = PatternFormat(
           "x-axis unit: a flight time (Mantid's 'The X-axis unit is: "
           "Time-of-flight') reads it in microseconds, and any other stated unit "
           "is named and refused",
-    sigma="the third column when present, else the Poisson "
+    sigma="the third column when present; on a flight time stated as a count "
+          "per µs without one, the Poisson σ of y·W; else the Poisson "
           "fallback; a FullProf XYDATA heading's INTER fac_y multiplies y and "
           "σ alike",
     options=("axis", "nonpositive_sigma"),
