@@ -9,7 +9,10 @@ import pytest
 
 import rietx as rx
 from rietx import pdf_fit
+from rietx.crystallography.twins import _landed_here, keep_landed_tensors
+from rietx.model.forward_pdf import compile_pdf_model, site_splits
 from rietx.model.pdf_transform import transform_sq
+from rietx.params.pdf import PDFParameterTable
 from rietx.pdf_fit import _nyquist_points
 from rietx.schemas.common import Parameter
 from rietx.schemas.pdf import GaussianEnvelope, PDFData, PDFInstrument, PDFTerms, SQData
@@ -1166,3 +1169,137 @@ def test_a_stage_that_is_no_list_is_refused_by_name():
     with pytest.raises(ValueError, match="stages holds a Stage.*list of paths"):
         rx.refine_pdf(*_start(phase), data, extension=20.0,
                       stages=[rx.Stage(name="s", turn_on=["instrument.*"])])
+
+
+# -- what one PDFRefinement keeps between fits goes by the site -----------------------
+
+FORBIDDEN = (.008, .012, .007, .003, .0005, .002)      # U12 and U23: not on the mirror
+
+
+def _pair_with_a_tensor(y):
+    phase = _split_pair()[0].structure.phases[0]
+    phase.atoms[2].y.value = y
+    phase.atoms[2].aniso = AnisoU.from_values(FORBIDDEN)
+    return phase
+
+
+def _landed(tensor=False):
+    """A PDFRefinement whose oxygen ended on the mirror, and the G(r) that brought it there."""
+    ref, data = _split_pair()
+    if tensor:
+        true = _pair_with_a_tensor(.25003)
+        splits = site_splits(_pair_with_a_tensor(.27))
+        true.atoms[2].aniso._landed_at = _landed_here(true.atoms[2])
+        table = PDFParameterTable(Structure(phases=[true]), ref.instrument)
+        values = table.decode(table.x0())
+        model = compile_pdf_model(Structure(phases=[true]), ref.instrument, data, values=values,
+                                  extension=20.0, splits=splits)
+        data = data.model_copy(update={"g": model.evaluate(values).tolist()})
+        ref = rx.PDFRefinement(Structure(phases=[_pair_with_a_tensor(.253)]), ref.instrument,
+                               extension=20.0)
+    return ref, data, ref.fit(data, stages=ONTO_THE_MIRROR)
+
+
+def _codes(result):
+    return [d.code for d in result.diagnostics]
+
+
+SCALE = [["instrument.scale"]]
+
+
+def test_a_landed_atom_keeps_its_count_under_another_label_and_place():
+    ref, data, _ = _landed()
+    atoms = ref.structure.phases[0].atoms
+    atoms[2].label = "O9"
+    atoms.reverse()
+    again = ref.fit(data, stages=SCALE)
+    assert again.statistics.rw < 1e-6
+    assert [d.where for d in again.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT"] == [
+        ["phases.0.atoms.O9"]]
+
+
+def test_a_landed_tensor_is_kept_and_one_atom_there_takes_an_allowed_one():
+    ref, data, first = _landed(tensor=True)
+    kept = next(d for d in first.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT")
+    assert "One atom there takes" in kept.message
+    assert ref.fit(data, stages=SCALE).statistics.rw < 1e-6
+    # what the message advises: one atom there, at occupancy 1
+    ref.structure.phases[0].atoms[2].occ.value = 1.0
+    with pytest.warns(UserWarning, match="the average over the position's symmetry"):
+        one = ref.fit(data, stages=SCALE)
+    assert one.structure.phases[0].atoms[2].aniso.values()[3:] == pytest.approx([0, .0005, 0])
+    assert "SITE_MULTIPLICITY_KEPT" not in _codes(one)
+
+
+def test_a_landed_tensor_is_its_site_s_after_a_file_and_not_once_edited():
+    ref, data, _ = _landed(tensor=True)
+    ref.structure = Structure.model_validate_json(ref.structure.model_dump_json())
+    assert ref.fit(data, stages=SCALE).statistics.rw < 1e-6
+    ref.structure.phases[0].atoms[2].aniso.u12.value = .002
+    with pytest.raises(ValueError, match="not compatible with the site symmetry"):
+        ref.fit(data, stages=SCALE)
+
+
+def test_a_tensor_another_fit_left_is_a_statement_in_a_new_object():
+    ref, data, first = _landed(tensor=True)
+    with pytest.raises(ValueError, match="not compatible with the site symmetry"):
+        rx.PDFRefinement(first.structure, ref.instrument, extension=20.0).fit(data, stages=SCALE)
+
+
+def test_a_site_whose_count_is_kept_is_not_said_to_be_put_on_its_position():
+    ref, data, _ = _landed()
+    assert "SITE_SNAPPED_TO_SPECIAL_POSITION" not in _codes(ref.fit(data, stages=SCALE))
+    # stated anew, it is
+    ref.structure.phases[0].atoms[2].occ.value = 1.0
+    assert "SITE_SNAPPED_TO_SPECIAL_POSITION" in _codes(ref.fit(data, stages=SCALE))
+
+
+@pytest.mark.parametrize("flagged, held", [("x", False), ("z", True)])
+def test_a_flag_on_another_axis_does_not_ask_for_the_held_one(flagged, held):
+    cell = {k: P(value=v) for k, v in dict(a=5.1, b=6.2, c=4.8, alpha=90., beta=90.,
+                                           gamma=90.).items()}
+    atoms = [rx.Atom(label=label, species=label[:-1], biso=P(value=.5),
+                     **{c: P(value=v, vary=True if c == flagged else None)
+                        for c, v in zip("xyz", xyz, strict=True)})
+             for label, xyz in (("Zn1", (.1, .12, 0.)), ("O1", (.31, .37, .38)))]
+    phase = rx.Phase(name="p", space_group="P n a 21", cell=cell, atoms=atoms,
+                     floating_origin="hold")
+    model, values = _model(phase, "neutron", r=R, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=R.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+    result = rx.refine_pdf(Structure(phases=[phase]), ins, data, extension=20.0)
+    assert ("ORIGIN_FIXED_ON_POLAR_AXIS" in _codes(result)) is held
+
+
+def test_a_structure_with_no_phase_is_refused_by_name():
+    _, data = _true()
+    with pytest.raises(ValueError, match="takes one phase, and the structure has 0"):
+        rx.refine_pdf(Structure(phases=[]), _start(_true()[0])[1], data, extension=20.0)
+
+
+def test_any_list_of_paths_is_a_stage_and_is_read_once():
+    phase, data = _true()
+    asked = [["instrument.*", "phases.0.cell.*"]]
+    said = [_values(rx.refine_pdf(*_start(phase, cell__a=.01), data, extension=20.0, stages=given))
+            for given in (asked, [set(asked[0])], [np.array(asked[0])],
+                          (iter(stage) for stage in asked))]
+    assert said[0] == said[2] == said[3] and said[1] == pytest.approx(said[0], rel=1e-9)
+    with pytest.raises(ValueError, match="list of lists of paths.*not a Stage"):
+        rx.refine_pdf(*_start(phase), data, extension=20.0,
+                      stages=rx.Stage(name="s", turn_on=["instrument.*"]))
+
+
+def test_a_pair_whose_two_places_are_one_point_keeps_its_two_widths():
+    """The images of a kept site may coincide, and no coordinate tells them apart."""
+    def curve(y):
+        phase = _pair_with_a_tensor(y)
+        keep_landed_tensors(Structure(phases=[phase]))
+        structure = Structure(phases=[phase])
+        ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+        table = PDFParameterTable(structure, ins)
+        values = table.decode(table.x0())
+        blank = PDFData(r=R.tolist(), g=[0.0] * len(R), record=dict(RECORD))
+        return compile_pdf_model(structure, ins, blank, values=values, extension=20.0,
+                                 splits=site_splits(_pair_with_a_tensor(.27))).evaluate(values)
+    on, near = curve(.25), curve(.25 + 1e-7)
+    assert np.linalg.norm(on - near) < 1e-5 * np.linalg.norm(on)
