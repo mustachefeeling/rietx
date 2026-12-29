@@ -1391,3 +1391,15 @@ def test_a_restraint_names_the_same_image_after_its_atom_has_landed(op, length):
     for c in "xyz":
         was, now = (getattr(of.structure.phases[0].atoms[0], c).value for of in (first, again))
         assert now == pytest.approx(was, abs=1e-4)
+
+
+def test_an_atom_that_lands_leaves_the_anti_bump_rows_readable():
+    """The rows name images in the list the fit began with, and the search for a new
+    contact at its end has to read them there."""
+    from rietx.model.restraints import anti_bump_restraints
+    ref, data = _onto_the_twofold_axis(
+        lambda phase: anti_bump_restraints(phase, {("Ti", "O"): 2.1}, margin=1.8))
+    assert max(row.op_index for row in ref.structure.phases[0].restraints) == 3
+    for _ in range(2):
+        said = _codes(ref.fit(data, stages=[["phases.0.atoms.*.dof.*"]]))
+        assert "SITE_MULTIPLICITY_KEPT" in said and "RESTRAINT_PAIRS_STALE" not in said

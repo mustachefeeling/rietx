@@ -269,7 +269,8 @@ class PDFRefinement:
             work.stages.append(_stage_record(stage, n, stages is None, structure, table))
             work.solve()
         result = _result(self, work)
-        result.diagnostics += _restraint_pairs_stale_diagnostics(structure, contacts)
+        result.diagnostics += _restraint_pairs_stale_diagnostics(
+            structure, contacts, [SimpleNamespace(ops=[(at.rot, at.tran) for at in splits])])
         self.structure, self.instrument = structure, instrument
         phase = structure.phases[0]
         self._answer = [(_site_of(phase, atom), atom.label, split,
