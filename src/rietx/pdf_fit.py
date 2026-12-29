@@ -847,25 +847,26 @@ class _Fit:
         first = first[left[first] <= 1]
         return first[left[first] + 1e-9 * np.abs(left[first]) < least[kind[first]]].tolist()
 
-    def _broadening_step(self, theta: np.ndarray, c: int) -> float | None:
-        """The value of column ``c`` that adds as much to the variance of a pair at
-        the end of the range as the atoms give it, or ``None`` where the column is
-        no broadening."""
+    def _wide_step(self, theta: np.ndarray, c: int) -> float | None:
+        """How far column ``c`` goes for a clear effect at the end of the range, or
+        ``None`` where the column is no damping or broadening.  It damps that end
+        to 0.6 of its height, or adds as much to the variance of a pair there as
+        the atoms give it."""
         path = self.table.free_paths[c]
+        if path in ("instrument.envelope.qdamp", "instrument.broadening.qbroad"):
+            return 1 / self.model.end
         if not path.startswith("instrument.broadening."):
             return None
-        if path.endswith(".qbroad"):
-            return 1 / self.model.end
         return math.sqrt(max(float(self._variances(theta).mean()), 1.0)) * (
             self._least() / self.model.end)
 
     def jacobian(self, theta: np.ndarray, model=None, weight=None) -> np.ndarray:
         """∂residual/∂θ by forward differences, backward where a step gives no curve.
 
-        G(r) is even in a broadening, so near 0 its slope is next to nothing and
-        the solver would go a thousand times too far for it.  Where the step the
-        slope asks for is longer than :meth:`_broadening_step`, the difference is
-        taken over that one instead.
+        G(r) is even in ``qdamp`` and in a broadening, so near 0 its slope is next
+        to nothing and the solver would go a thousand times too far for it.  Where
+        the step the slope asks for is longer than :meth:`_wide_step`, the
+        difference is taken over that one instead.
         """
         base = self.residual(theta, model, weight)
         lo, hi = self.table.bounds()
@@ -881,7 +882,7 @@ class _Fit:
             else:       # the step leaves the row where it is, and `stopped_by` says so
                 out[:, c] = 0.0
                 self.stuck.append(c)
-            wide = self._broadening_step(theta, c)
+            wide = self._wide_step(theta, c)
             if wide is not None and abs(out[:, c] @ base) > wide * (out[:, c] @ out[:, c]):
                 moved = theta.copy()
                 moved[c] += wide
