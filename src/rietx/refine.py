@@ -13388,8 +13388,9 @@ def _left_free(freed: list[str], stage: Stage) -> list[str]:
             if not any(fnmatch.fnmatchcase(p, g) for g in stage.turn_off)]
 
 
-def _held_moment_diagnostics(plan, table, structure: Structure,
-                             mode: Mode) -> list[Diagnostic]:
+def _held_moment_diagnostics(plan, table, structure: Structure, mode: Mode,
+                             *, freed: list[str] | None = None
+                             ) -> list[Diagnostic]:
     """``PLAN_FREES_NO_MOMENT`` — a plan that never frees a moment the
     structure carries, read before the first stage (WP-1418, issue #1082).
 
@@ -13421,6 +13422,10 @@ def _held_moment_diagnostics(plan, table, structure: Structure,
     holds, since no stage can free one.  Rietveld mode only, since Le Bail and
     Pawley force-fix every ``.atoms.`` path and compute no magnetic
     structure factor to hold.
+
+    ``freed`` is the paths of this table the plan leaves free, for a joint fit
+    (``joint._joint_held_moments``), whose globs match a row by its joint name
+    too; ``None`` reads them off this table.
     """
     if mode != "rietveld" or not any(_MOMENT_DOF.match(e.path)
                                      for e in table.entries):
@@ -13450,8 +13455,9 @@ def _held_moment_diagnostics(plan, table, structure: Structure,
         return []
     # what some stage leaves free, its own fixes taken out (WP-2208): a moment
     # a stage frees and fixes again never moves
-    freed = [p for stage in plan.run_stages()
-             for p in _left_free(table.would_free(stage.turn_on), stage)]
+    if freed is None:
+        freed = [p for stage in plan.run_stages()
+                 for p in _left_free(table.would_free(stage.turn_on), stage)]
     moving = {q.split(".")[1] for p in freed for q in reach.get(p, [p])
               if _MOMENT_DOF.match(q)}
     start = table.decode(table.x0())

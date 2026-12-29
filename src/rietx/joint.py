@@ -177,6 +177,7 @@ from .refine import (
     _geometry_unstated_diagnostics,
     _guard_diagnostics,
     _harmonic_diagnostics,
+    _held_moment_diagnostics,
     _held_scale_phases,
     _hold_diagnostics,
     _hump_width_ratios,
@@ -188,6 +189,7 @@ from .refine import (
     _judge_magnetic_groups,
     _kept_split,
     _landed_diagnostics,
+    _left_free,
     _lift_user_holds,
     _linear_stale_diagnostics,
     _lineless_phases,
@@ -549,6 +551,9 @@ DIAGNOSTIC_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
     "_joint_site_globs": (
         (FIT,), "joint-only (WP-2028): _site_glob_diagnostics under the joint "
                 "matching rule, below"),
+    "_joint_held_moments": (
+        (FIT,), "joint-only (#1692): _held_moment_diagnostics under the joint "
+                "matching rule, below"),
     "_lebail_cap_diagnostics": (
         (ABSENT,), "a joint fit refuses lebail, so it runs no partition"),
     "_lebail_at_cap": (
@@ -673,9 +678,10 @@ DIAGNOSTIC_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
                     "whose occupancies moved is told in its own list "
                     "(WP-1942, WP-1995)"),
     "_held_moment_diagnostics": (
-        (ABSENT,), "not called from joint.py: the plan read that names a moment no "
-                   "stage frees (WP-1418) is asked by Refinement.fit, and the joint "
-                   "path has no plan check for it"),
+        (FIT,), "a plan read (WP-1418), asked of each neutron pattern's table "
+                "through _joint_held_moments under the joint matching rule, so "
+                "a moment the patterns share is one finding and a moment of one "
+                "pattern is named with its pattern"),
     "_warm_refit_rejected": (
         (ABSENT,), "a joint fit has no one-stage repeat to fall "
                    "back from (WP-2224): JointRefinement.refit runs its one "
@@ -3574,7 +3580,8 @@ class JointRefinement:
             self._drain_twin_findings()
             + _symmetry_silence_diagnostics(self.mtable.structures[0], mode)
             + _joint_fixed_literals(plan.stages, self.mtable)
-            + _joint_site_globs(plan.stages, self.mtable))
+            + _joint_site_globs(plan.stages, self.mtable)
+            + _joint_held_moments(plan, self.mtable, mode))
         # the anti-bump phases as the run starts, which the stale-pair search
         # at the answer reads against (the single runner's ``stale_since``)
         stale_since = _anti_bump_start_phases(self.mtable.structures[0], mode)
@@ -6750,6 +6757,50 @@ def _joint_site_globs(stages, mtable) -> list[Diagnostic]:
             "message": f"{head}, so nothing was freed for it in {scope}.{why}"
             if dot else f"{d.message.rstrip('.')} in {scope}."}))
     return out
+
+
+def _joint_held_moments(plan, mtable, mode) -> list[Diagnostic]:
+    """``PLAN_FREES_NO_MOMENT`` for a joint fit (#1692).
+
+    ``refine._held_moment_diagnostics`` asked of each pattern's table, with what
+    the plan leaves free read by :meth:`~rietx.params.multi.MultiParameterTable.would_free`,
+    the joint fit's own matching.  A moment the patterns share is one finding.
+    One a sharing map makes per pattern is a finding of its pattern, its rows
+    named as the joint result names them.  An X-ray pattern sees no moment, so
+    it is asked only where the fit has no neutron pattern, as the single fit
+    asks it.
+    """
+    if mode != "rietveld":
+        return []
+    neutron = [h for h, ins in enumerate(mtable.instruments)
+               if ins.source.kind.startswith("neutron")]
+    freed: list[set[str]] = [set() for _ in mtable.tables]
+    for stage in plan.run_stages():
+        names = set(mtable.would_free(stage.turn_on))
+        for h, table in enumerate(mtable.tables):
+            on = [e.path for e in table.entries
+                  if mtable._canonical(h, e.path) in names]
+            fixed = {p for p in on if any(
+                fnmatch.fnmatchcase(mtable._canonical(h, p), g)
+                for g in stage.turn_off)}
+            freed[h].update(p for p in _left_free(on, stage) if p not in fixed)
+    found: dict[tuple[str, ...], Diagnostic] = {}
+    for h in neutron or range(mtable.n_patterns):
+        table = mtable.tables[h]
+        for d in _held_moment_diagnostics(plan, table, mtable.structures[h], mode,
+                                          freed=sorted(freed[h])):
+            where = [_row_name(mtable, h, table, p) for p in d.where]
+            own = any(p.startswith("pattern.") and ".moment." in p for p in where)
+            key = tuple(p for p in where if ".moment." in p)
+            if key in found:
+                # one moment, each pattern's own phase scale beside it
+                found[key].where.extend(p for p in where if p not in found[key].where)
+                continue
+            found[key] = d.model_copy(update={
+                "where": where,
+                "message": f"In pattern {h}, {d.message[0].lower()}{d.message[1:]}"
+                if own else d.message})
+    return list(found.values())
 
 
 def _joint_origin_findings(stage_results, mtable, origins=()) -> list[Diagnostic]:

@@ -294,6 +294,79 @@ def test_a_moment_whose_variable_the_caller_holds_is_the_callers(how):
     assert found() == []
 
 
+# ------------------------------------------------------------- the joint fit
+
+def _per_pattern_moments(instruments):
+    return rx.JointRefinement(
+        rx.Structure(phases=[_start()]), instruments,
+        declare=rx.Declaration(per_pattern=["phases.*.atoms.*.moment.*"])).mtable
+
+
+def _joint(plan, *, hold=()):
+    """Two patterns of one magnetic phase, one short fit."""
+    joint = rx.JointRefinement(rx.Structure(phases=[_start()]),
+                               [_instrument(), _instrument()])
+    for target, source, scale, offset in anti_translation_ties(
+            joint.mtable.structures[0].phases[0]):
+        joint.tie(target, source, scale=scale, offset=offset)
+    if hold:
+        joint.hold(list(hold))
+    return joint.fit([_simulate(seed) for seed in (1, 2)], plan=plan, telemetry=False)
+
+
+SCALE = rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"], max_iter=2)
+
+
+def test_a_joint_plan_that_frees_no_moment_says_so_once():
+    """#1692: the single fit names a moment no stage frees; the joint fit gave
+    the same start value with no word.  The patterns share the moment, so it is
+    one finding, beside each pattern's own phase scale."""
+    result = _joint(RefinementPlan(stages=[SCALE]))
+    (diag,) = _codes(result)
+    assert diag.level == "warning"
+    assert diag.where[:2] == MODULI
+    assert set(diag.where[2:]) == {"pattern.0.phases.0.scale", "pattern.1.phases.0.scale"}
+    assert "In pattern" not in diag.message
+
+
+@pytest.mark.parametrize("glob", ["phases.*.atoms.*.moment.dof0", MODULI[0]])
+def test_a_joint_plan_that_frees_the_moment_says_nothing(glob):
+    plan = RefinementPlan(stages=[SCALE, rx.Stage("moment", [glob], max_iter=2)])
+    assert not _codes(_joint(plan))
+
+
+def test_a_moment_held_on_a_joint_fit_is_the_callers():
+    plan = RefinementPlan(stages=[SCALE])
+    assert not _codes(_joint(plan, hold=["phases.*.atoms.*.moment.dof*"]))
+
+
+def test_a_moment_of_one_pattern_the_joint_plan_leaves_held_is_named_with_it():
+    """Per-pattern moments, and a plan that frees the first pattern's only."""
+    from rietx.joint import _joint_held_moments
+
+    table = _per_pattern_moments([_instrument(), _instrument()])
+
+    def found(glob):
+        plan = RefinementPlan(stages=[rx.Stage("moment", [glob])])
+        return _joint_held_moments(plan, table, "rietveld")
+
+    (one,) = found("pattern.0.phases.0.atoms.*.moment.dof0")
+    assert one.where[:2] == [f"pattern.1.{p}" for p in MODULI]
+    assert one.message.startswith("In pattern 1, this plan frees no moment")
+    assert found("phases.0.atoms.*.moment.dof0") == []
+    assert len(found("phases.0.scale")) == 2
+
+
+def test_an_x_ray_pattern_is_not_asked_for_its_moment():
+    """X-rays see no moment, so a plan owes that pattern none."""
+    from rietx.joint import _joint_held_moments
+
+    table = _per_pattern_moments([rx.Instrument.debye_scherrer(0.7), _instrument()])
+    (one,) = _joint_held_moments(
+        RefinementPlan(stages=[rx.Stage("scale", ["phases.*.scale"])]), table, "rietveld")
+    assert all(p.startswith("pattern.1.") for p in one.where)
+
+
 # ----------------------------------------------------------------- the series
 
 def test_a_series_whose_plan_frees_no_moment_names_the_plan_and_writes_no_hold():
