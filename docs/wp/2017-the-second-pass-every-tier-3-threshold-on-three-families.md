@@ -927,16 +927,18 @@ the Pnma walk at two growth factors, with `PARAMETER_INTERVAL_MAX_REFITS` at tie
 
 *Done.*
 - Q33: `refine._window_loss_diagnostics` reads every stage, and its message says when later stages went on from the
-  answer. `sequential._same_objective` keeps reading the last stages alone, since an earlier stage's windows do not
-  enter the cost it compares.
+  answer. `sequential._same_objective` keeps its rule in `_cost_stages`, the last stage and the one before a closing stage,
+  since an earlier stage's windows do not enter the cost it compares.
 - Q41: `ParameterTable._width_rows` is filled where each row is built. `_row_typical` reads it instead of a lower
-  bound of 0, and `_SIGNED_WIDTHS` is gone. A named variable is sized by the row it drives, whatever its own unit.
+  bound of 0, and `_SIGNED_WIDTHS` is gone. A named variable is sized by the row it drives, whatever its own unit,
+  and through a formula by the formula's slope: such a column's error falls from 5.8e-5 to 1.2e-7 where the variable
+  declared no unit.
 
 *Measured.*
 - Q33 (Linux x86_64, `2017-batch/stale_stages_summary.md`). From their own starts, 7 of the suite's 2298 distinct fits
-  were named before and 14 are now; of the 236 acceptance fits, none and 4, on answers that are right. With every cell
+  were named before and 14 are now; of the 214 acceptance fits, none and 4, whose tests pass. With every cell
   3 % long, 69 fits end more than 2 % above their own start's Rwp: 4 were named and 28 are. Of the 27 that came back,
-  12 are named too. At 1 %: none and 7 of 28, and 23 of 68.
+  12 are named too, and 41 of the 69 are still silent. At 1 %: none and 7 of 28, and 23 of 68.
 - Q41 (macOS arm64). On 11-BM's resolution with X at 2e-3°, the column error against a Richardson reference was 4.3e-5
   for `profile.x` and `lor_size` and 5.6e-6 for `lor_strain` once their floor was lifted. It is 8.7e-8, 4.3e-8 and
   6.1e-9 now, as with the floor.

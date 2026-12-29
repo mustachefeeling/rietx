@@ -4322,6 +4322,28 @@ def test_an_earlier_stale_stage_leaves_the_last_ones_cost_comparable():
                                     code="STAGE_WINDOWS_STALE")]
     assert _same_objective(low_s, low_rwp)
     assert _better(low_s, low_rwp) is True
+    # nor does a stage a later turn_off left the owner of a reported value
+    low_s.stages[0].freed = ["phases.0.scale"]
+    low_s.stages[-1].fixed = ["phases.0.scale"]
+    assert _same_objective(low_s, low_rwp)
+
+
+def test_a_stale_stage_before_the_closing_one_bars_the_cost():
+    """The closing stage refits the stage before it once, which did not repair
+    the runaway, so a stale one there bars the comparison too."""
+    from rietx.schemas.results import StageResult
+    from rietx.sequential import _better, _same_objective
+
+    low_s = _attempt(rwp=0.101, cost=50.0)
+    low_rwp = _attempt(rwp=0.100, cost=51.0)
+    for attempt in (low_s, low_rwp):
+        attempt.stages.append(StageResult(
+            name="closing", status="converged", n_iterations=2, cost_initial=60.0,
+            cost_final=attempt.stages[-1].cost_final, window_loss=0.0, window_area_tol=1e-3))
+    assert _same_objective(low_s, low_rwp)
+    low_s.stages[-2].window_loss = 0.73
+    assert not _same_objective(low_s, low_rwp)
+    assert _better(low_s, low_rwp) is False
 
 
 def test_two_attempts_whose_sigma_differ_rank_under_the_patterns_own_sigma():

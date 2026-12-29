@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rietx import Instrument, PatternData
+from rietx import Instrument, PatternData, Refinement
 from rietx.model.forward import compile_model
 from rietx.optimize.least_squares import (
     _column_extras,
@@ -612,6 +612,20 @@ def test_a_width_the_caller_lets_go_negative_is_still_stepped_as_a_width():
     typical = dict(zip(table.free_paths, _fd_typicals(table), strict=True))
     assert typical == {**dict.fromkeys(widths, FLOOR_SEEDS["deg"]),
                        "instrument.zero_shift": 1.0}
+
+
+@pytest.mark.parametrize("expression, slope", [("s", 1.0), ("2*s", 2.0), ("500*s**2", 2.0)])
+@pytest.mark.parametrize("unit", [None, "deg"])
+def test_a_variable_in_a_formula_is_stepped_by_the_width_it_drives(unit, expression, slope):
+    """A formula's row has no coefficient in C, so the size is divided by its
+    slope at the stage's values.  Read as 0, the step fell back to an offset's."""
+    ref = Refinement(make_rutile(), Instrument.bragg_brentano(), history=False)
+    ref.add_variable("s", 2e-3, min=0.0, unit=unit)
+    ref.tie("phases.0.lor_size", expression=expression)
+    table = ref._working_table()
+    table.set_vary(["*"], False)
+    assert table.set_vary(["vars.s"], True) == ["vars.s"]
+    assert _fd_typicals(table) == pytest.approx([FLOOR_SEEDS["deg"] / slope])
 
 
 @pytest.mark.parametrize("unit", [None, "deg^2"])

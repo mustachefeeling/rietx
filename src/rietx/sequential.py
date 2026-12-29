@@ -239,7 +239,6 @@ from .params.vector import VAR_PREFIX, ParameterTable, is_variable_path
 from .refine import (
     _VERSION,
     Refinement,
-    _answer_stages,
     _check_declaration,
     _counts_follow_bodies,
     _declared_wavelengths,
@@ -3326,6 +3325,19 @@ def _link_history(ref: Refinement, position: int, label: str,
     tree.annotate(tree.root.id, notes=notes)
 
 
+def _cost_stages(stage_results: list) -> list:
+    """The stages whose windows bear on the cost :func:`_same_objective` ranks:
+    the last one, and the one before it when the last is the plan's closing
+    stage, which refits it once."""
+    # the closing stage is the one a plan appended: its name, and a recorded
+    # fraction, which no declared stage of a plan carries (``None``); the name
+    # alone would take a user's own last stage called "closing" for it
+    if (len(stage_results) > 1 and stage_results[-1].name == CLOSING_STAGE_NAME
+            and stage_results[-1].window_area_tol is not None):
+        return stage_results[-2:]
+    return stage_results[-1:]
+
+
 def _same_objective(a: RefinementResult, b: RefinementResult) -> bool:
     """Did two attempts' last stages minimise one objective, row for row?
 
@@ -3350,7 +3362,7 @@ def _same_objective(a: RefinementResult, b: RefinementResult) -> bool:
     """
     if not (a.stages and b.stages and a.sigma and b.sigma):
         return False
-    if any(_on_stale_windows(s) for r in (a, b) for s in _answer_stages(r.stages)):
+    if any(_on_stale_windows(s) for r in (a, b) for s in _cost_stages(r.stages)):
         return False
     if a.stages[-1].cell_reset or b.stages[-1].cell_reset:
         return False

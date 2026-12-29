@@ -87,7 +87,6 @@ from ..schemas.instrument import (
     Instrument,
     ProfileTOF,
 )
-from ..schemas.peak_equation import WIDTH_TARGETS
 from ..schemas.structure import (
     BANK_SIZE_UNITS,
     MOMENT_COMPONENTS,
@@ -1543,7 +1542,8 @@ class ParameterTable:
         #: the rows that are widths, declared where :meth:`_add` builds each
         #: one (WP-2017 Q41).  Neither a unit nor a bound can say it: a zero
         #: shift is in degrees too, and a caller may let any width go negative.
-        #: The extinction coefficient is among them, being sized the same way.
+        #: The extinction coefficient is among them, being sized the same way.  A
+        #: peak equation's coefficient is not: its column has a closed form.
         #: Read by ``optimize.least_squares._row_typical``.
         self._width_rows: set[str] = set()
         #: atom base path (``phases.0.atoms.O3``) → the orthonormal frame of
@@ -1945,8 +1945,7 @@ class ParameterTable:
             # so bounds, holds, ties and esds need no new path
             for j, eq in enumerate(phase.peak_equations):
                 for name, p in eq.coefficients.items():
-                    self._add(f"{base}.peak_equations.{j}.{name}", p,
-                              width=eq.target in WIDTH_TARGETS)
+                    self._add(f"{base}.peak_equations.{j}.{name}", p)
             # **The four sample widths are refinable on both arms** (T-3c).
             # They were force-fixed on the flight-time arm until then, and the
             # reason given was that the branch could not use them; it can.  A
@@ -4102,6 +4101,7 @@ class ParameterTable:
         del self.entries[self._paths[path]]
         for record in (self._settings, self._units):
             record.pop(path, None)
+        self._width_rows.discard(path)
         for marks in (self._caller_held, self._setting_held, self._verb_held,
                       self._caller_tied):
             marks.discard(path)

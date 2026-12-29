@@ -327,7 +327,6 @@ from .strategy.refit import (
 )
 from .strategy.staged import (
     BOUND_HIT_RTOL,
-    CLOSING_STAGE_NAME,
     CORRELATION_GUARD,
     PLAN_INFO,
     PLAN_PRESETS,
@@ -14884,18 +14883,6 @@ def _site_glob_diagnostics(stages, table: ParameterTable, user_ties, *,
     return out
 
 
-def _answer_stages(stage_results: list[StageResult]) -> list[StageResult]:
-    """The stages whose answer reaches the result with at most one refit: the
-    last one, and the one before it when the last is the plan's closing stage."""
-    # the closing stage is the one a plan appended: its name, and a recorded
-    # fraction, which no declared stage of a plan carries (``None``); the name
-    # alone would take a user's own last stage called "closing" for it
-    if (len(stage_results) > 1 and stage_results[-1].name == CLOSING_STAGE_NAME
-            and stage_results[-1].window_area_tol is not None):
-        return stage_results[-2:]
-    return stage_results[-1:]
-
-
 def _on_stale_windows(stage: StageResult) -> bool:
     """Whether a stage's frozen windows dropped more of the Bragg intensity at
     its answer than its compile allows each peak."""
@@ -14919,10 +14906,10 @@ def _window_loss_diagnostics(stage_results: list[StageResult]) -> list[Diagnosti
     2026-11-21, WP-2017 Q33).  Until then only the last stages were read, on
     the ground that every later stage refits an earlier one on fresh windows.
     From cells 3 % too large that repairs some of the acceptance suite's fits
-    and leaves others at a wrong cell (``docs/wp/2017-batch/stale_stages.py``).
+    and leaves others at a higher Rwp (``docs/wp/2017-batch/stale_stages.py``).
     Nothing in the record tells the two apart, so the message says that later stages went on
-    from the answer and leaves the verdict to the reader.  A caller that
-    needs the published answer's stages alone reads :func:`_answer_stages`.
+    from the answer and leaves the verdict to the reader.  A series
+    ranks attempts on the last stages alone (``sequential._cost_stages``).
     One per stage, since each compiled its own windows.  The gap between the
     last stage's χ² and the result's misses half of the runaway, where frozen
     and fresh fit equally badly.

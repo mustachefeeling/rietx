@@ -108,10 +108,11 @@ def summary(folder: str) -> None:
     out = ["# STAGE_WINDOWS_STALE on every stage, over the suite's own fits", "",
            "Written by stale_stages.py. `last` is the rule until Q33, `every` the shipped one. A fit "
            "counts once however many tests share it. `worse` ends more than 2 % above its own start's "
-           "Rwp, `back` within it; only fits with a counterpart from their own start are in those "
+           "Rwp, `back` within it. `acceptance`: the fits of tests/test_acceptance_*.py alone; only fits with a counterpart from their own start are in those "
            "columns.", "",
-           "| Cells | Fits | Stages | last | every | worse: fits, last, every | back: fits, last, every |",
-           "|---|---|---|---|---|---|---|"]
+           "| Cells | Fits | Stages | last | every | acceptance: fits, last, every | "
+           "worse: fits, last, every | back: fits, last, every |",
+           "|---|---|---|---|---|---|---|---|"]
     where = []
     for factor in sorted({r["factor"] for r in rows}):
         calls = {json.dumps([s[:3] for s in r["stages"]]): r for r in rows
@@ -122,8 +123,10 @@ def summary(folder: str) -> None:
         for worse in (True, False):
             g = [r for r in fits if (r["rwp"] > 1.02 * base[r["key"]]) is worse]
             cols.append(f"{len(g)}, {sum(map(last, g))}, {sum(map(every, g))}" if g else "-")
+        acc = [r for r in calls if "test_acceptance_" in r["test"]]
         out.append(f"| x{factor:g} | {len(calls)} | {sum(len(r['stages']) for r in calls)} | "
-                   f"{sum(map(last, calls))} | {sum(map(every, calls))} | {cols[0]} | {cols[1]} |")
+                   f"{sum(map(last, calls))} | {sum(map(every, calls))} | "
+                   f"{len(acc)}, {sum(map(last, acc))}, {sum(map(every, acc))} | {cols[0]} | {cols[1]} |")
         for (name), n in sorted(collections.Counter(
                 re.sub(r"tests/test_|\.py.*", "", r["test"]) for r in calls if every(r)).items()):
             m = sum(last(r) for r in calls if name == re.sub(r"tests/test_|\.py.*", "", r["test"]))

@@ -1699,13 +1699,15 @@ def _fd_typicals(table: ParameterTable,
     **A named variable is sized by what it drives.**  Its name says nothing,
     and a unit of its own does not say it is a width, so the row read is the one
     :func:`_column_identities` names for the column, and the size is divided
-    by that row's coefficient in C.  Read off the name, a ``vars.U`` driving
+    by that row's coefficient in C, or by its slope at the table's values where a
+    formula drives it.  Read off the name, a ``vars.U`` driving
     ``u`` kept the step of 1, and on the ``sharp_widths`` state of
     ``tests/test_cross_backend.py`` its column kept the old 1.8e-3 error.
     """
     if identities is None:
         identities = _column_identities(table, _column_extras(table))
-    coef = table.constraint_block()[0].tocsc()
+    # C itself on a table with no derived row
+    coef = table.finite_slopes(table.x0()).tocsc()
     out = np.ones(len(table.free_paths), dtype=np.float64)
     for c, path in enumerate(table.free_paths):
         row, k = path, 1.0
