@@ -103,8 +103,8 @@ A weaker damping needs more: the row for 20 Å becomes 0.0045 and 0.0018 at 0.03
 Under `window="lorch"` 20 Å leaves 0.00005 or less in every case.
 
 The pairs of two atoms are listed as far out as the displacements of those two need, which costs memory when a B runs up.
-With 20 independent atoms in P-1, data to 30 Å and an `extension` of 20 Å, a fit takes 0.6 GB.
-It takes 0.8 GB with one atom at the largest B the fit allows, and 3.3 GB with all of them there.
+With 20 independent atoms in P-1, data to 30 Å and an `extension` of 20 Å, a fit takes 0.4 GB.
+It takes 0.5 GB with one atom at the largest B the fit allows, and 1.1 GB with all of them there.
 A shorter range or `extension` takes less.
 
 An $S(Q)$ in steps $\Delta Q$ repeats itself in $r$, so a pair at $2\pi/\Delta Q - r$ shows at $r$ in the data.
