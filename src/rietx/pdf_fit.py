@@ -68,7 +68,13 @@ from .model.forward_pdf import (
     site_splits,
 )
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
-from .model.restraints import CompiledRestraints, _Bond, _bond_value_np, restraint_residual
+from .model.restraints import (
+    CompiledRestraints,
+    _Bond,
+    _bond_value_np,
+    restraint_residual,
+    summarise_restraints,
+)
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL, LinearInequality
@@ -1303,6 +1309,7 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
         status="converged" if fit.outcome.status > 0 else "max_iter",
         parameters=parameters,
         statistics=statistics,
+        restraints=summarise_restraints(model.restraints, values),
         support=PDFSupport(
             n_independent=independent, n_structural_parameters=structural,
             independent_per_parameter=(None if independent is None or not structural

@@ -972,7 +972,8 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
         if unknown:
             raise ValueError(f"a restraint reads {unknown[0]}, which a G(r) does not depend "
                              f"on and a PDF fit has no row for; drop the restraint")
-    model.restraints = CompiledRestraints(items, []) if items else None
+    model.restraints = CompiledRestraints(
+        items, labels={0: tuple(a.label for a in phase.atoms)}) if items else None
     content, share = model._concentrations(values)
     if not content > 0:
         raise ValueError("every atom of phases.0 has an occupancy of 0, so the cell is empty "

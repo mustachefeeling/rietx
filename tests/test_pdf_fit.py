@@ -1499,6 +1499,42 @@ def test_a_restraint_names_the_same_image_after_its_atom_has_landed(op, length):
         assert now == pytest.approx(was, abs=1e-4)
 
 
+def test_a_result_lists_its_restraints_and_reads_back_with_them():
+    """One of each kind the phase can hold, against its own arithmetic on the refined cell."""
+    ref, data = _onto_the_twofold_axis(lambda _: [
+        rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=1.95, sigma=.02),
+        rx.TetherRestraint(atom_i="Ti1", atom_j="O1", max_distance=1.9, sigma=.05),
+        rx.AngleRestraint(atom_i="O1", atom_j="Ti1", atom_k="O1", target_deg=100., sigma=2.,
+                          op_index_i=0, op_index_k=1),
+        rx.ValueRestraint(path="phases.0.cell.b", target=5.59, sigma=.01, weight=2.)])
+    o1 = ref.structure.phases[0].atoms[1]
+    o1.x.value, o1.z.value, o1.occ.value = 0., 0., 1.
+    result = ref.fit(data, stages=[["phases.0.cell.b", "phases.0.atoms.*.dof.*"]])
+    assert [(row.kind, row.atoms, row.path) for row in result.restraints.rows] == [
+        ("bond", ["Ti1", "O1"], None), ("tether", ["Ti1", "O1"], None),
+        ("angle", ["O1", "Ti1", "O1"], None), ("value", None, "phases.0.cell.b")]
+    phase = result.structure.phases[0]
+    a, b, c, _, beta, _ = phase.cell.lengths_angles()
+    beta = np.radians(beta)
+    axes = np.array([[a, 0, 0], [0, b, 0], [c * np.cos(beta), 0, c * np.sin(beta)]])
+    ti, o = (np.array([at.x.value, at.y.value, at.z.value]) for at in phase.atoms)
+    # the axis takes O1 to itself, and the mirror takes it to -y
+    to, over = (o - ti) @ axes, (o * [1, -1, 1] - ti) @ axes
+    near = min(np.linalg.norm((o * [1, m, 1] + n - ti) @ axes)
+               for m in (1, -1) for n in np.ndindex(2, 2, 2))
+    angle = np.degrees(np.arccos(to @ over / np.linalg.norm(to) / np.linalg.norm(over)))
+    want = [(near, near - 1.95, .02), (near, max(near - 1.9, 0), .05),
+            (angle, angle - 100, 2.), (b, b - 5.59, .01)]
+    got = [(row.computed, row.deviation, row.sigma) for row in result.restraints.rows]
+    assert np.allclose(got, want, rtol=0, atol=1e-9)
+    assert result.restraints.restraint_chi2 == pytest.approx(
+        sum(w * (d / s)**2 for w, (_, d, s) in zip((1, 1, 1, 2), want, strict=True)))
+    assert rx.PDFResult.model_validate_json(result.model_dump_json()) == result
+    # and with none there is no table
+    ref.structure.phases[0].restraints = []
+    assert ref.fit(data, stages=SCALE).restraints is None
+
+
 def test_an_atom_that_lands_leaves_the_anti_bump_rows_readable():
     """The rows name images in the list the fit began with, and the search for a new
     contact at its end has to read them there."""
