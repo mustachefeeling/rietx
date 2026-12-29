@@ -150,7 +150,8 @@ class PDFResult(Base):
     peak_shape
         The shape used for the peak of one pair.
     extension
-        How many Å past the data the crystal was carried. ``None`` where none was given.
+        How many Å past the data the crystal was carried. ``None`` where none was given,
+        and for a G(r) with no cutoff, whose range needs no crystal past it.
     record
         How the fitted G(r) was made, copied from the data.
     r

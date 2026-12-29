@@ -901,6 +901,18 @@ def _refuse(structure, instrument: PDFInstrument, data: PDFData) -> None:
                          "angle or value restraint on the phase")
 
 
+def _moved_to(phase, model: CompiledPDFModel, values: dict):
+    """The phase with its atoms where ``values`` has them, for a restraint to find
+    its nearest images from."""
+    if not phase.restraints:
+        return phase
+    at = {c: model._of_atoms(values, c) for c in "xyz"}
+    return phase.model_copy(update={"atoms": [
+        atom.model_copy(update={c: getattr(atom, c).model_copy(update={"value": float(at[c][j])})
+                                for c in "xyz"})
+        for j, atom in enumerate(phase.atoms)]})
+
+
 def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
                       values: dict, weighting: PDFWeighting = "exact",
                       peak_shape: PDFPeakShape | None = None,
@@ -982,7 +994,7 @@ def compile_pdf_model(structure, instrument: PDFInstrument, data: PDFData, *,
     d, spread = model.distances_and_spreads(values)
     if rcut is not None:
         model.inside = d < rcut
-    items = resolve_phase_restraints(phase, 0, compiled, cell)
+    items = resolve_phase_restraints(_moved_to(phase, model, values), 0, compiled, cell)
     for item in items:
         unknown = [p for p in _item_paths(item) if p not in values]
         if unknown:
