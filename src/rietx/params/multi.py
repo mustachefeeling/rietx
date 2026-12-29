@@ -2956,9 +2956,8 @@ class MultiParameterTable:
                 unpinned, n_wavelengths, len(self.tables), cell_shared=cell_shared,
                 blocked=[p for p in unpinned
                          if all(reach[h] for h in self._hists_of(p))],
-                notes=[n for h in sorted({h for p in unpinned for h in self._hists_of(p)
-                                          if not pins[h]})
-                       for n in self.tables[h].unpinned_notes()])
+                notes=self._unpinned_notes(sorted(
+                    {h for p in unpinned for h in self._hists_of(p) if not pins[h]})))
         # its time-of-flight form, where a bank's DIFC is the d-scale (T-5b)
         check_calibration_freedom(self, combined_paths, cell_shared=cell_shared,
                                   moving=set(self._moving_scoped()))
@@ -3007,7 +3006,7 @@ class MultiParameterTable:
         the last stage names the pin the fence admitted λ against and not a
         phase the run froze (review of PR #1575, item 2).
 
-        ``blocks=False`` leaves out :meth:`ParameterTable.cell_blocks`, to ask
+        ``blocks=False`` leaves out :meth:`blocked_by`, to ask
         whether an undecided cell is all that keeps a standard from pinning.
         """
         held: list[bool] = []
@@ -3037,9 +3036,68 @@ class MultiParameterTable:
                     None if path is None
                     else path if shared else f"pattern.{h}.{path}")
             cells.append(own)
-        blocked = [blocks and bool(table.cell_blocks(moving=own, undecided_pins=undecided))
-                   for table, own in zip(self.tables, owned, strict=True)]
-        return wavelength_pin_sets(held, cells, columns, blocked)
+        blocked = (self.blocked_by(columns, owned, undecided, freed=freed) if blocks
+                   else [])
+        return wavelength_pin_sets(held, cells, columns, [bool(b) for b in blocked])
+
+    def blocked_by(self, columns: Sequence[object], owned: Sequence[Collection[str]],
+                   undecided: bool, *, freed: int | None = None) -> list[list[int]]:
+        """Per pattern, the patterns whose undecided cell its λ would take on.
+
+        Its own (:meth:`ParameterTable.cell_blocks`), and any it is linked to.
+        A cell that stays put at a wrong value pulls the scale of its pattern,
+        λ or a bank's DIFC, where that is free.  The scale passes the error to
+        each free cell measured with it, and a free cell to the free scale of
+        every pattern it is in.  A scale or a cell that is fixed ends the chain.
+
+        On synthetic data a bank with a free DIFC held an undecided Ni cell
+        1000 ppm off.  A λ of another pattern, with no Ni in it, came out 264
+        ppm off at an esd of 17, through the CeO₂ cell the two shared.
+
+        ``columns``, ``owned``, ``undecided`` and ``freed`` are
+        :meth:`wavelength_pin_sets`' own.
+        """
+        own = [bool(table.cell_blocks(moving=mv, undecided_pins=undecided))
+               for table, mv in zip(self.tables, owned, strict=True)]
+        out = [[h] if b else [] for h, b in enumerate(own)]
+        if not any(own):
+            return out
+        links: dict[object, set[int]] = {}      # a free cell column or one scale
+        for h, table in enumerate(self.tables):
+            asked = freed is not None and columns[h] == columns[freed]
+            scale = [e for e in table.entries if e.path == DIFC_PATH
+                     or _is_wavelength(e.path) and not e.locked]
+            if not asked and not any(map(table._row_moves, scale)):
+                continue
+            shared = bool(scale) and self.sharing.is_shared(scale[0].path)
+            links.setdefault(("scale", scale[0].path if shared else h), set()).add(h)
+            for ip in table._whole_cells():
+                if not table._adds_nothing(ip, moving=owned[h]):
+                    for column in _driving_columns(self, h, int(ip)):
+                        links.setdefault(column, set()).add(h)
+        for h in range(len(self.tables)):
+            reached, grew = {h}, True
+            while grew:
+                more = set().union(reached, *(g for g in links.values() if g & reached))
+                grew, reached = more != reached, more
+            out[h] = sorted(k for k in reached if own[k])
+        return out
+
+    def _unpinned_notes(self, refused: Sequence[int]) -> list[str]:
+        """The sentences of the cells that keep the λ of ``refused`` fixed: each
+        pattern's own, then those of a bank linked to one of them."""
+        out = [n for h in refused for n in self.tables[h].unpinned_notes()]
+        none: list[Collection[str]] = [()] * len(self.tables)
+        reach = self.blocked_by(list(range(len(self.tables))), none, False)
+        for k in sorted({k for h in refused for k in reach[h]} - set(refused)):
+            if DIFC_PATH in self.tables[k]._paths:
+                name = DIFC_PATH if self.sharing.is_shared(DIFC_PATH) else (
+                    f"pattern.{k}.{DIFC_PATH}")
+                out += [f"Pattern {k} is linked to it by a free cell and its own free DIFC, "
+                        "so a cell that stays put there counts too, unless you fix that "
+                        f'DIFC: set_vary("{name}", False).',
+                        *self.tables[k].unpinned_notes()]
+        return out
 
     def settle_cells(self) -> None:
         """A stage's free set is settled: ask the wavelength fence of it, and
