@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import numpy as np
 import pytest
@@ -1309,23 +1310,26 @@ def test_a_pair_whose_two_places_are_one_point_keeps_its_two_widths():
 
 # -- one answer to each question a fit is asked -------------------------------------
 
+def _off_centre(z):
+    """A perovskite with Ti at ``z``, between an oxygen at 0.08 and the next one up."""
+    atoms = [rx.Atom(label=a, species=a[:-1], biso=P(value=.5),
+                     **{c: P(value=v) for c, v in zip("xyz", xyz, strict=True)})
+             for a, xyz in (("Pb1", (0, 0, 0)), ("Ti1", (.5, .5, z)), ("O1", (.5, .5, .08)),
+                            ("O2", (.5, 0, .6)))]
+    cell = {k: P(value=v) for k, v in dict(a=3.9, b=3.9, c=4.15, alpha=90., beta=90.,
+                                           gamma=90.).items()}
+    return rx.Phase(name="p", space_group="P 4 m m", cell=cell, atoms=atoms)
+
+
 def test_a_restraint_follows_its_atom_to_the_near_image():
     """Ti starts past the midpoint of its two oxygens: what is restrained is the
     short contact at the answer, and a second fit has nothing to correct."""
-    def phase(z):
-        atoms = [rx.Atom(label=a, species=a[:-1], biso=P(value=.5),
-                         **{c: P(value=v) for c, v in zip("xyz", xyz, strict=True)})
-                 for a, xyz in (("Pb1", (0, 0, 0)), ("Ti1", (.5, .5, z)), ("O1", (.5, .5, .08)),
-                                ("O2", (.5, 0, .6)))]
-        cell = {k: P(value=v) for k, v in dict(a=3.9, b=3.9, c=4.15, alpha=90., beta=90.,
-                                               gamma=90.).items()}
-        return rx.Phase(name="p", space_group="P 4 m m", cell=cell, atoms=atoms)
     record = dict(qmin=0.0, qmax=25.0)
     r = np.arange(1.5, 10, .02)
-    model, values = _model(phase(.55), "neutron", r=r, qdamp=.05, record=record)
+    model, values = _model(_off_centre(.55), "neutron", r=r, qdamp=.05, record=record)
     g = model.evaluate(values) + np.random.default_rng(4).normal(0, .05, len(r))
     data = PDFData(r=r.tolist(), g=g.tolist(), sigma=[.05] * len(r), record=record)
-    start = phase(.59)
+    start = _off_centre(.59)
     start.restraints = [rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=1.95, sigma=.01)]
     ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
     ref = rx.PDFRefinement(Structure(phases=[start]), ins, extension=20.0)
@@ -1403,3 +1407,31 @@ def test_an_atom_that_lands_leaves_the_anti_bump_rows_readable():
     for _ in range(2):
         said = _codes(ref.fit(data, stages=[["phases.0.atoms.*.dof.*"]]))
         assert "SITE_MULTIPLICITY_KEPT" in said and "RESTRAINT_PAIRS_STALE" not in said
+
+
+def test_a_restraint_that_drives_its_own_image_away_is_named():
+    """2.2 Å is past the midpoint of the two oxygens, 4.15 Å apart: held to the nearer one,
+    Ti is pushed until the other is nearer, and so on."""
+    record, r = dict(qmin=0.0, qmax=25.0), np.arange(1.5, 8, .05)
+    model, values = _model(_off_centre(.55), "neutron", r=r, qdamp=.05, record=record)
+    g = model.evaluate(values) + np.random.default_rng(4).normal(0, 1., len(r))
+    data = PDFData(r=r.tolist(), g=g.tolist(), sigma=[1.] * len(r), record=record)
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+
+    def fit(**image):
+        start = _off_centre(.55)
+        start.atoms[1].z.vary = True
+        start.restraints = [rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=2.2, sigma=.01,
+                                             **image)]
+        return rx.refine_pdf(Structure(phases=[start]), ins, data, extension=20.0)
+
+    said, = fit().diagnostics
+    assert said.code == "PDF_PAIRS_UNSETTLED" and "op_index" in said.suggestion
+    images = re.findall(r"op_index=(\d+), translation=\((\d), (\d), (\d)\) is at ([\d.]+) Å",
+                        said.message)
+    assert "BondRestraint 0 (Ti1–O1) names no image" in said.message and len(images) == 2
+    assert sum(float(at[-1]) for at in images) == pytest.approx(4.15, abs=2e-3)
+    # what it says to do settles it, for either image
+    for op, *cells, _ in images:
+        done = fit(op_index=int(op), translation=tuple(map(int, cells)))
+        assert not done.diagnostics and done.n_compiles < 4

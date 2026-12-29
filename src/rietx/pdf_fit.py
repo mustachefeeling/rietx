@@ -61,6 +61,7 @@ from .model.forward_pdf import (
     site_splits,
 )
 from .model.pdf_transform import _sines, _used, _weights, transform_sq
+from .model.restraints import CompiledRestraints, _Bond, _bond_value_np, restraint_residual
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
 from .optimize.lm import FTOL, LinearInequality
@@ -78,7 +79,7 @@ from .schemas.pdf import (
 from .schemas.pdf_result import PDFResult, PDFStatistics, PDFSupport
 from .schemas.plan import CORRELATION_GUARD
 from .schemas.results import RefinedParameter
-from .schemas.structure import Structure
+from .schemas.structure import Structure, restraint_atoms
 from .strategy.staged import (
     GuardFinding,
     GuardReport,
@@ -894,6 +895,7 @@ class _Fit:
         """Refine what is free, listing the pairs again until that changes nothing."""
         settled = refused = None
         self.found = []
+        listed = [self.model.restraints]
         for tried in range(1, self.max_compiles + 1):
             started, self.no_curve = _cost(self.residual(self.table.x0())), 0
             self.met, self.laid, theta = set(), set(), self.table.x0()
@@ -927,6 +929,7 @@ class _Fit:
                     ("there are more than the memory holds",
                      "Fit a shorter range, or with a smaller extension."))
                 break
+            listed.append(self.model.restraints)
             after = _cost(self.residual(self.table.x0()))
             # a solve that met the edge of its grid of r stopped there, minimum or not
             finer = grid is not None and self.model.q_step.finest < grid.finest
@@ -940,11 +943,42 @@ class _Fit:
                + refused.removeprefix("PDF_WIDTH_NONPOSITIVE: ") if refused else
                f"after {tried} round{'s' * (tried > 1)} of listing the pairs of atoms and "
                f"solving again, the fit was still moving")
+        turning = [] if refused else self._turning(listed)
         self.found.append(Diagnostic(
             level="warning", code="PDF_PAIRS_UNSETTLED", where=[], value=float(tried),
-            message=f"The refined values are not final: {why}.",
+            message=" ".join([f"The refined values are not final: {why}.", *turning]),
             suggestion=(cure if refused else
+                        "Name the image each restraint named here is meant for, by its op_index and "
+                        "translation, and refit." if turning else
                         "Start from the refined values, or free fewer parameters first.")))
+
+    def _turning(self, listed: list) -> list[str]:
+        """What to say of each restraint whose nearest image went and came back over
+        the last three listings, pulling the atoms away from itself each time."""
+        if len(listed) < 3 or listed[-1] is None:
+            return []
+        values, phase, out = self.table.decode(self.table.x0()), self.structure.phases[0], []
+        for k, (first, other, now) in enumerate(zip(*(of.items for of in listed[-3:]), strict=True)):
+            rows = [restraint_residual(CompiledRestraints([item], []), values)
+                    for item in (first, other, now)]
+            # two images as far away as each other are one to the fit
+            if np.abs(rows[0] - rows[2]).max() > 1e-6 or np.abs(rows[1] - rows[2]).max() <= 1e-6:
+                continue
+            said = phase.restraints[k]
+            name = "–".join(label for _, label in restraint_atoms(said))
+            images = "" if not isinstance(now, _Bond) else ": " + " and ".join(
+                f"op_index={self._op_index(item)}, translation="
+                f"{tuple(int(v) for v in np.rint(item.n))} is at {_bond_value_np(item, values):.4g} Å"
+                for item in (now, other))
+            out.append(f"{type(said).__name__} {k} ({name}) names no image, and the nearest is "
+                       f"another one each time{images}.")
+        return out
+
+    def _op_index(self, item: _Bond) -> int:
+        """Which of the operations of its second atom a bond's image is made with."""
+        split = self.splits[item.j]
+        return next(k for k, (rot, tran) in enumerate(zip(split.rot, split.tran, strict=True))
+                    if np.array_equal(rot, item.R) and np.array_equal(tran, item.t))
 
 
 def _nyquist_points(r: np.ndarray, spacing: float) -> np.ndarray:
