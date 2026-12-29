@@ -914,6 +914,50 @@ No row this WP lists still names the second pass as owed.
 
 ## Handover log
 
+### 2026-12-29 — the follow-ups of PR #1577's review: a stale stage is named wherever it is, and a width is a width whatever its bound
+
+A fit started from a cell a few per cent off could end wrong with nothing said, because only its last stages were
+checked for peaks that had left their windows. Every stage is now checked and named, as Yue ruled on 2026-11-21. The
+derivative of a width no longer loses accuracy when a caller lets that width go negative. Two of the review's
+questions are answered by measurement and change no code. By an agent for Michael Gaultois.
+
+*State of the settled questions.* Q28 was built in `1dd604f899`, Q30 in `57ed209834`, Q31 and Q32 in `fe23b999a7`,
+all before this session. Q29's domain test landed with Q28 in another form: closed-form domains for five profile shapes and
+the Pnma walk at two growth factors, with `PARAMETER_INTERVAL_MAX_REFITS` at tier 1 where the settlement said 3.
+
+*Done.*
+- Q33: `refine._window_loss_diagnostics` reads every stage, and its message says when later stages went on from the
+  answer. `sequential._same_objective` keeps reading the last stages alone, since an earlier stage's windows do not
+  enter the cost it compares.
+- Q41: `ParameterTable._width_rows` is filled where each row is built. `_row_typical` reads it instead of a lower
+  bound of 0, and `_SIGNED_WIDTHS` is gone. A named variable is sized by the row it drives, whatever its own unit.
+
+*Measured.*
+- Q33 (Linux x86_64, `2017-batch/stale_stages_summary.md`). From their own starts, 7 of the suite's 2298 distinct fits
+  were named before and 14 are now; of the 236 acceptance fits, none and 4, on answers that are right. With every cell
+  3 % long, 69 fits end more than 2 % above their own start's Rwp: 4 were named and 28 are. Of the 27 that came back,
+  12 are named too. At 1 %: none and 7 of 28, and 23 of 68.
+- Q41 (macOS arm64). On 11-BM's resolution with X at 2e-3°, the column error against a Richardson reference was 4.3e-5
+  for `profile.x` and `lor_size` and 5.6e-6 for `lor_strain` once their floor was lifted. It is 8.7e-8, 4.3e-8 and
+  6.1e-9 now, as with the floor.
+- Q41's second half: `lorentzian_width_inequalities` has a block for every phase on cpd-1a, NAC + CaF₂, LaB₆ + cBN and
+  the CuCr₂O₄ ramp's coldest frame, and Γ_L is positive over the whole range on each shipped fit.
+- Q39 (`2017-batch/group_r4_summary.md`): the floor hold comes nearer the unheld Rwp on all four families. It removes the
+  dependence on the Biso start on LaB₆ + cBN (6.15 to 0.045 esd), lowers it on NAC (11.9 to 3.71) and hardly on cpd-1a
+  (17.2 to 14.7). The ramp frame moves 41 esd in every arm, on its scale.
+- The floor seeds: cpd-1a's Gaussian width esds followed the step because W, every `gauss_size` and every `gauss_strain` are
+  one flat direction. With W held they are the same at ×1, ×10 and ÷10.
+
+*Open, for the maintainer.*
+- That flat direction should give its seven parameters no esd (WP-2219). At the shipped step they read ± 218 deg²,
+  because rounding lifts it past the covariance's cut. The table knows the direction exactly, so the covariance could
+  take it from there instead of from the size of an eigenvalue.
+- `FLOOR_SEED_*` stay at tier 3. The test his grounds ask for now exists, with W held.
+- Whether the floor hold replaces the instrument hold.
+- An inequality row that binds at the end of one stage can start the next one 1e-5° below its face, and is then
+  dropped. In cpd-1a's unheld arm Γ_L then fell to −7.5e-4° at two reflections. No shipped fit measured does this.
+  All seven builders drop such rows.
+
 ### 2026-12-27 — auto_background picks nothing for a P-spline (ghostshift runner)
 
 Yue, 2026-12-27, of the list of judgements rietx could drop: "10-13: drop them." Item 12.
