@@ -118,6 +118,8 @@ A cell nobody fixed, or one an earlier stage refined and a later one fixed, stay
 Beside such a cell a plan's stage leaves λ fixed, and `WAVELENGTH_NOT_FREED` names the cell and the call that decides it.
 `WAVELENGTH_CALIBRATION` names every fixed cell λ was measured against, with its value.
 A fit with λ set to refine is refused before the first stage if its plan would leave λ beside such a cell, or beside a free cell with no whole cell fixed by you.
+A joint fit lets such a cell be where the plan's earlier stages find its phase absent from the data; a single-pattern fit refuses it there too.
+In a joint fit the cell counts for every wavelength it reaches through free cells and free wavelengths or calibration constants, also from a time-of-flight bank.
 A solve that finds both free refuses, naming the degeneracy:
 
 ```python

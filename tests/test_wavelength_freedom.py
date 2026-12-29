@@ -2300,25 +2300,52 @@ def test_every_lambda_set_to_refine_runs_beside_an_unseen_phase(
     assert [s.name for s in result.stages] == ["scale_bkg", "lam"]
 
 
-@pytest.mark.xdist_group("wavelength-mixture")
-@pytest.mark.parametrize("case", ["driven scale", "wide start"])
-def test_the_reading_before_a_refusal_follows_the_plan(cu_mixture, mo_mixture, case):
-    """What the plan refines before λ decides whether Ni reads as absent.
+def _beside_caf2():
+    """CaF₂ in Ni's place, 1000 ppm off its own cell, and CeO₂ 2000 ppm off."""
+    from rietx.schemas.structure import Atom
 
-    Its scale follows a variable, or the widths start at twice the variance and
-    a stage before λ's refines them: neither phase nor width is Ni's.
+    st = _with_ni(ceo2_free=None, scale=0.05)
+    for phase, a in ((st.phases[1], A_CEO2 * 1.002), (st.phases[2], 5.4626 * 1.001)):
+        for length in ("a", "b", "c"):
+            getattr(phase.cell, length).value = a
+    st.phases[2].name = "CaF2"
+    st.phases[2].atoms = [
+        Atom(label=el, species=el, x=Parameter(value=x), y=Parameter(value=x),
+             z=Parameter(value=x), biso=Parameter(value=b))
+        for el, x, b in (("Ca", 0.0, 0.6), ("F", 0.25, 0.8))]
+    return st
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("case", [
+    "driven scale", "wide start", "cell refined before", "scale fixed before"])
+def test_the_reading_before_a_refusal_follows_the_plan(cu_mixture, mo_mixture, case):
+    """What the plan refines before λ decides whether a phase reads as absent.
+
+    Its scale follows a variable; the widths start at twice the variance and a
+    stage before λ's refines them; CaF₂'s peaks, near CeO₂'s, are cleared only
+    once CeO₂'s cell has refined; or the scale has come to 0 and is then fixed.
     """
     instruments = [_ds(1.5406), _ds(0.7107)]
     if case == "wide start":
         for ins in instruments:
             ins.profile.w.value = 0.016
-    joint = JointRefinement(_with_ni(ceo2_free=None, ppm=1000.0, scale=0.05), instruments)
+    start = _with_ni(ceo2_free=None, ppm=1000.0, scale=0.05)
     plan = _two_stage(CEO2_A)
+    if case == "cell refined before":
+        start = _beside_caf2()
+        for ins, truth in zip(instruments, (LAM_CU, LAM_MO), strict=True):
+            ins.source.lines[0].wavelength.value = truth * (1 - 20e-6)
+        plan = _two_stage(before=[CEO2_A])
+    elif case == "scale fixed before":
+        plan = _two_stage(CEO2_A, before=["instrument.zero_shift"])
+        plan.stages[1].turn_off = ["phases.2.scale"]
+    joint = JointRefinement(start, instruments)
     if case == "driven scale":
         joint.add_variable("k", 0.05, min=0.0)
         joint.tie("phases.2.scale", "vars.k")
         plan.stages[0].turn_on.append("vars.k")
-    else:
+    elif case == "wide start":
         plan = _two_stage(CEO2_A, before=["instrument.profile.w"])
     joint.set_vary(WL, True)
     rows = {p.path: p for p in joint.fit([cu_mixture, mo_mixture], plan=plan,
@@ -2338,6 +2365,122 @@ def test_an_error_of_the_reading_is_not_a_refusal_of_the_wavelength(
     plan.phase_support_sigma = -1.0
     with pytest.raises(ValueError, match="phase_support_sigma"):
         joint.fit([cu_mixture, mo_mixture], plan=plan, telemetry=False)
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("error", [FloatingPointError, RuntimeError, np.linalg.LinAlgError])
+def test_a_reading_that_breaks_down_leaves_the_refusal(
+        cu_mixture, mo_mixture, monkeypatch, error):
+    """A numerical failure on the copy says nothing of Ni, so its cell still blocks."""
+    joint = JointRefinement(_with_ni(ceo2_free=None, ppm=1000.0, scale=0.05),
+                            [_ds(1.5406), _ds(0.7107)])
+    joint.set_vary(WL, True)
+
+    def breaks(*args, **kw):
+        raise error("the solve broke down")
+
+    monkeypatch.setattr(JointRefinement, "_run_plan", breaks)
+    with pytest.raises(ValueError, match="before the fit starts.*Phase 2's cell"):
+        joint.fit([cu_mixture, mo_mixture], plan=_two_stage(CEO2_A), telemetry=False)
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+def test_a_refusal_no_reading_could_change_solves_nothing(
+        cu_mixture, mo_mixture, monkeypatch):
+    """λ in the plan's first stage: no stage before it could read a phase as absent."""
+    from rietx.strategy.staged import Stage
+
+    joint = _joint_lambdas_set_to_refine()
+    monkeypatch.setattr(JointRefinement, "_run_plan",
+                        lambda *a, **kw: pytest.fail("a stage was solved"))
+    with pytest.raises(ValueError, match="before the fit starts.*Phase 1's cell"):
+        joint.fit([cu_mixture, mo_mixture],
+                  plan=_plan(Stage("lam", [*_SCALES, WL])), telemetry=False)
+
+
+def _bank():
+    """A time-of-flight bank, its calibration constants undecided."""
+    from rietx.schemas.instrument import BackgroundChebyshev, ProfileTOF
+
+    ins = Instrument.tof_neutron_bank(
+        difc=15500.0, tzero=3.0, two_theta_bank_deg=150.0,
+        profile=ProfileTOF(alpha1=Parameter(value=0.35), beta0=Parameter(value=0.04),
+                           beta1=Parameter(value=0.003), sig1=Parameter(value=180.0)))
+    ins.background = BackgroundChebyshev(
+        coefficients=[Parameter(value=40.0), Parameter(value=-8.0)])
+    return ins
+
+
+def _in_the_bank(*, ni_ppm=1000.0):
+    st = _with_ni(ceo2_free=None, ppm=ni_ppm, scale=2.0)
+    for phase in st.phases:
+        phase.scale.value = 2.0
+    return st
+
+
+@pytest.fixture(scope="module")
+def bank_data():
+    """The bank's pattern of Si and CeO₂, without Ni and with as much of it."""
+    from rietx.model.forward_tof import compile_tof_model
+
+    out = {}
+    for ni in (False, True):
+        st, ins = _in_the_bank(ni_ppm=0.0), _bank()
+        st.phases[1].cell = _mixture().phases[1].cell
+        st.phases[2].scale.value = 2.0 * ni
+        t = np.arange(10000.0, 45000.0, 6.0)
+        blank = PatternData(tof=t.tolist(), intensity=[1.0] * len(t),
+                            intensity_basis="counts")
+        table = ParameterTable(st, ins)
+        y = compile_tof_model(st, ins, blank).evaluate(table.decode(table.x0()))
+        y = np.random.default_rng(21).poisson(np.maximum(y, 0.0)).astype(float)
+        out[ni] = PatternData(tof=t.tolist(), intensity=y.tolist(),
+                              sigma=np.sqrt(np.maximum(y, 1.0)).tolist(),
+                              intensity_basis="counts")
+    return out
+
+
+def _scan_and_bank(data, *free, ni=True, route="set_vary"):
+    """λ of a scan without Ni, beside a bank that has it."""
+    from rietx.strategy.staged import Stage
+
+    cu, bank = data
+    joint = JointRefinement([_with_ni(ceo2_free=None, ppm=1000.0, scale=0.05),
+                             _in_the_bank()], [_ds(1.5406), _bank()])
+    lam = f"pattern.0.{WL}"
+    if route == "set_vary":
+        joint.set_vary(lam, True)
+    plan = _plan(Stage("scale_bkg", list(_SCALES)), Stage("lam", [CEO2_A, *free, lam]))
+    return joint.fit([cu, bank[ni]], plan=plan, telemetry=False)
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("route", ["set_vary", "plan"])
+@pytest.mark.parametrize("constant", ["difc", "difa", "tzero", "difb"])
+def test_an_undecided_cell_blocks_a_wavelength_it_is_linked_to(
+        cu_mixture, bank_data, constant, route):
+    """Ni is in the bank alone, its cell undecided and 1000 ppm off.
+
+    The bank's free constant takes up the error and hands it to CeO₂'s cell,
+    which the scan's λ is refined with.
+    """
+    row = f"pattern.1.instrument.source.{constant}"
+    with pytest.raises(ValueError, match="cannot vary: beside a cell you fixed") as said:
+        _scan_and_bank((cu_mixture, bank_data), row, route=route)
+    assert f"Pattern 1 is linked to it by a free cell and {row}" in str(said.value)
+    assert "Phase 2's cell" in str(said.value)
+    assert ("before the fit starts" in str(said.value)) == (route == "set_vary")
+
+
+@pytest.mark.xdist_group("wavelength-mixture")
+@pytest.mark.parametrize("case", ["Ni freed", "constants fixed", "Ni absent"])
+def test_a_wavelength_beside_a_bank_refines_where_nothing_is_passed_on(
+        cu_mixture, bank_data, case):
+    difc = "pattern.1.instrument.source.difc"
+    free = {"Ni freed": [difc, "phases.2.cell.a"], "constants fixed": [],
+            "Ni absent": [difc]}[case]
+    result = _scan_and_bank((cu_mixture, bank_data), *free, ni=case != "Ni absent")
+    assert abs(_z(result.parameter(f"pattern.0.{WL}"), LAM_CU)) < 4.0
 
 
 @pytest.mark.xdist_group("wavelength-mixture")

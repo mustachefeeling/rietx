@@ -187,14 +187,18 @@ change.
   `Declaration(held=…)`, which is read after the table. A λ that only a plan's glob reaches is
   refused at its own stage.
 - *A phase the data do not hold.* The run lets such a phase's undecided cell be, once a stage has
-  read the phase as unseen. So where the replay would refuse and an earlier stage refines a scale,
-  it first takes that reading on a copy (`_settle_on_reading`): it solves the scales and
-  backgrounds that those stages refine, then the other instrument rows too, a bank's peak shape
-  excepted.
-  An absent Ni phase with its cell 1000 ppm wrong gives both λ within 0.2 ppm; the same phase in the
-  data is refused. A refusal takes about 0.2 s in all there.
-  An absent phase that only a refined cell or atom would show to be absent is still refused, and so
-  is one in a single-pattern fit with λ set to refine. The message gives the call.
+  read the phase as unseen. So where only an undecided cell stands in the way, the plan's stages
+  before the refused one are run on a copy, and its table answers (`_table_before`). That solves no
+  stage twice before a refusal, and costs those stages once more where the fit then runs. An absent
+  Ni phase with its cell 1000 ppm wrong gives both λ within 0.2 ppm. A single-pattern fit with λ set
+  to refine still refuses it.
+- *A cell that reaches λ through another pattern.* Ni in a time-of-flight bank alone, undecided and
+  1000 ppm wrong, gave the λ of a scan without Ni 264 ppm off at an esd of 17, with no word: the
+  bank's free DIFC took up the error and passed it on through CeO₂'s shared cell. DIFA, TZERO and
+  DIFB do the same. Such a cell now blocks every λ it is linked to by free cells and free scales
+  (`MultiParameterTable.blocked_by`). With the constants fixed, Ni freed or Ni absent, λ refines.
+- *Not covered.* The bank's own constants still take on such an error: with λ fixed, DIFC came out
+  157 ppm off at an esd of 14, on `main` too.
 - *Left as on `main`.* Where the lines are doublets and no cell is free, the old count takes the
   locked Kα2 rows for held wavelengths. With Si fixed and CeO₂ undecided, 500 ppm wrong, the joint
   fit then runs and gives λ 409 and 426 ppm wrong at esds of 14 and 12, on `main` too.

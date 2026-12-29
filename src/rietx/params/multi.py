@@ -40,7 +40,7 @@ from pydantic import BaseModel
 
 from .. import _atom_paths
 from ..schemas.common import Parameter, refuse_retired_scope
-from ..schemas.instrument import Instrument
+from ..schemas.instrument import TOF_CONSTANTS, Instrument
 from ..schemas.parametric import CoordinateTable, ParametricEquation
 from ..schemas.params import TieSpec
 from ..schemas.structure import (
@@ -158,6 +158,10 @@ def _main_wavelength(source) -> float | None:
 #: The bank calibration term whose scale is the cell's: TOF = DIFC·d + …,
 #: so DIFC·(1 + ε) against d/(1 + ε) leaves every DIFC·d position unchanged.
 DIFC_PATH = "instrument.source.difc"
+
+#: a bank's calibration constants, each of which takes up a wrong d spacing
+#: (:meth:`MultiParameterTable.blocked_by`)
+_BANK_SCALE = frozenset(f"instrument.source.{name}" for name in TOF_CONSTANTS)
 
 
 def _is_cell_length(path: str) -> bool:
@@ -3045,14 +3049,17 @@ class MultiParameterTable:
         """Per pattern, the patterns whose undecided cell its λ would take on.
 
         Its own (:meth:`ParameterTable.cell_blocks`), and any it is linked to.
-        A cell that stays put at a wrong value pulls the scale of its pattern,
-        λ or a bank's DIFC, where that is free.  The scale passes the error to
-        each free cell measured with it, and a free cell to the free scale of
-        every pattern it is in.  A scale or a cell that is fixed ends the chain.
+        A cell that stays put at a wrong value pulls the scale of its pattern
+        where that is free: λ, or a bank's calibration constants.  The scale
+        passes the error to each free cell measured with it, and a free cell to
+        the free scale of every pattern it is in.  A scale or a cell that is
+        fixed ends the chain.
 
-        On synthetic data a bank with a free DIFC held an undecided Ni cell
-        1000 ppm off.  A λ of another pattern, with no Ni in it, came out 264
-        ppm off at an esd of 17, through the CeO₂ cell the two shared.
+        On synthetic data a bank held an undecided Ni cell 1000 ppm off.  A λ of
+        another pattern, with no Ni in it, came out 264 ppm off at an esd of 17
+        through the CeO₂ cell the two shared, with DIFC free; 208 with DIFA,
+        163 with TZERO and 63 with DIFB, one of them free at a time; and 0.3
+        with all four fixed.
 
         ``columns``, ``owned``, ``undecided`` and ``freed`` are
         :meth:`wavelength_pin_sets`' own.
@@ -3065,12 +3072,13 @@ class MultiParameterTable:
         links: dict[object, set[int]] = {}      # a free cell column or one scale
         for h, table in enumerate(self.tables):
             asked = freed is not None and columns[h] == columns[freed]
-            scale = [e for e in table.entries if e.path == DIFC_PATH
-                     or _is_wavelength(e.path) and not e.locked]
-            if not asked and not any(map(table._row_moves, scale)):
+            scale = [e.path for e in table.entries if not e.locked
+                     and (e.path in _BANK_SCALE or _is_wavelength(e.path))
+                     and (asked or table._row_moves(e))]
+            if not scale:
                 continue
-            shared = bool(scale) and self.sharing.is_shared(scale[0].path)
-            links.setdefault(("scale", scale[0].path if shared else h), set()).add(h)
+            for path in filter(self.sharing.is_shared, scale):
+                links.setdefault(path, set()).add(h)
             for ip in table._whole_cells():
                 if not table._adds_nothing(ip, moving=owned[h]):
                     for column in _driving_columns(self, h, int(ip)):
@@ -3090,13 +3098,14 @@ class MultiParameterTable:
         none: list[Collection[str]] = [()] * len(self.tables)
         reach = self.blocked_by(list(range(len(self.tables))), none, False)
         for k in sorted({k for h in refused for k in reach[h]} - set(refused)):
-            if DIFC_PATH in self.tables[k]._paths:
-                name = DIFC_PATH if self.sharing.is_shared(DIFC_PATH) else (
-                    f"pattern.{k}.{DIFC_PATH}")
-                out += [f"Pattern {k} is linked to it by a free cell and its own free DIFC, "
-                        "so a cell that stays put there counts too, unless you fix that "
-                        f'DIFC: set_vary("{name}", False).',
-                        *self.tables[k].unpinned_notes()]
+            table = self.tables[k]
+            free = [e.path if self.sharing.is_shared(e.path) else f"pattern.{k}.{e.path}"
+                    for e in table.entries if e.path in _BANK_SCALE and table._row_moves(e)]
+            if free:
+                out += [f"Pattern {k} is linked to it by a free cell and "
+                        f"{' and '.join(free)}, so a cell that stays put there counts "
+                        "too, unless you fix what is named here.",
+                        *table.unpinned_notes()]
         return out
 
     def settle_cells(self) -> None:
