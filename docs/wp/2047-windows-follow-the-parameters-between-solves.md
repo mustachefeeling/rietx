@@ -235,8 +235,9 @@ the warm stage's `stage_end` reads 73.4 %. The fit cannot run to its result
 there, since the closing compile at `axial_sl` 558 runs for tens of minutes;
 the slow test reads the event and stops at that compile.
 
-**Which stages the code reports** (a session judgement, 2026-10-25, for the
-maintainer to reverse). The fast suite found a sixth fit: the calibrate
+**Which stages the code reports** (a session judgement, 2026-10-25, which the
+maintainer reversed on 2026-11-21: every stage is reported and named since
+WP-2017 Q33, 2026-12-29. What follows is the rule until then). The fast suite found a sixth fit: the calibrate
 guide (`examples/guides/calibrate.py`), whose `sample_profile` stage frees
 the sample broadening from zero and ends with its windows dropping 12.1 %.
 The three stages after it refit from that answer on fresh windows, and the

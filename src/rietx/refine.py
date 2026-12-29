@@ -989,7 +989,7 @@ def _improved_on_fresh_windows(model: CompiledModel, found: dict[str, float],
     re-solved profile stage widened its peaks until the closing stage's
     partition ran for minutes (WP-2036).
     Such a stage keeps its first answer and its window loss, and
-    ``STAGE_WINDOWS_STALE`` reports it on the last stages.  A Rietveld stage
+    ``STAGE_WINDOWS_STALE`` reports it.  A Rietveld stage
     on a sized slack starts over instead (:meth:`Refinement._run_stage`).
     """
     def rwp(m: CompiledModel, values: dict[str, float]) -> float:
@@ -14882,6 +14882,25 @@ def _site_glob_diagnostics(stages, table: ParameterTable, user_ties, *,
     return out
 
 
+def _answer_stages(stage_results: list[StageResult]) -> list[StageResult]:
+    """The stages whose answer reaches the result with at most one refit: the
+    last one, and the one before it when the last is the plan's closing stage."""
+    # the closing stage is the one a plan appended: its name, and a recorded
+    # fraction, which no declared stage of a plan carries (``None``); the name
+    # alone would take a user's own last stage called "closing" for it
+    if (len(stage_results) > 1 and stage_results[-1].name == CLOSING_STAGE_NAME
+            and stage_results[-1].window_area_tol is not None):
+        return stage_results[-2:]
+    return stage_results[-1:]
+
+
+def _on_stale_windows(stage: StageResult) -> bool:
+    """Whether a stage's frozen windows dropped more of the Bragg intensity at
+    its answer than its compile allows each peak."""
+    return (stage.window_loss is not None
+            and stage.window_loss > recorded_window_tol(stage.window_area_tol))
+
+
 def _window_loss_diagnostics(stage_results: list[StageResult]) -> list[Diagnostic]:
     """``STAGE_WINDOWS_STALE``: a stage ended on frozen windows dropping more
     of the Bragg intensity than its compile allows each peak.
@@ -14894,18 +14913,17 @@ def _window_loss_diagnostics(stage_results: list[StageResult]) -> list[Diagnosti
     threshold is the stage's own window tolerance, so no number is new; the
     four acceptance protocols' stages stay at or under 1.73 % against 2 %.
 
-    ``warning``, and only on the stages whose answer reaches the result with
-    at most one refit: the last stage, and the one before it when the last is
-    the plan's closing stage.  Every stage records its loss, but an earlier
-    one is refitted from its answer on fresh windows by every stage after it,
-    and that repaired the one stale earlier stage measured: the calibrate
-    guide's ``sample_profile`` stage frees the sample broadening from zero and
-    ends at 12 %, and the guide's size lands within its esd of the truth.  The
-    runaway above was the last declared stage, which only the closing stage
-    refits, and that did not repair it.  One per stage, since each compiled
-    its own windows.  The gap between the last stage's χ² and
-    the result's misses half of the runaway, where frozen and fresh fit
-    equally badly.
+    ``warning``, on **every** stage past its tolerance, each named (ruled
+    2026-11-21, WP-2017 Q33).  Until then only the last stages were read, on
+    the ground that every later stage refits an earlier one on fresh windows.
+    From cells 3 % too large that repairs some of the acceptance suite's fits
+    and leaves others at a wrong cell (``docs/wp/2017-batch/stale_stages.py``).
+    Nothing in the record tells the two apart, so the message says that later stages went on
+    from the answer and leaves the verdict to the reader.  A caller that
+    needs the published answer's stages alone reads :func:`_answer_stages`.
+    One per stage, since each compiled its own windows.  The gap between the
+    last stage's χ² and the result's misses half of the runaway, where frozen
+    and fresh fit equally badly.
 
     Since WP-2317 (R7) a stage of ``Refinement``'s runners that ends past its
     fraction solves once more on windows sized at its answer, so this reads
@@ -14914,18 +14932,14 @@ def _window_loss_diagnostics(stage_results: list[StageResult]) -> list[Diagnosti
     that hold its peaks: its record is ``StageResult.window_refit_loss``
     (73 %), and this stays silent.  A joint fit never refits.
     """
-    # the closing stage is the one a plan appended: its name, and a recorded
-    # fraction, which no declared stage of a plan carries (``None``); the name
-    # alone would take a user's own last stage called "closing" for it
-    reach = stage_results[-1:]
-    if (len(stage_results) > 1 and stage_results[-1].name == CLOSING_STAGE_NAME
-            and stage_results[-1].window_area_tol is not None):
-        reach = stage_results[-2:]
     out = []
-    for sr in reach:
-        tol = recorded_window_tol(sr.window_area_tol)
-        if sr.window_loss is None or not sr.window_loss > tol:
+    for i, sr in enumerate(stage_results):
+        if not _on_stale_windows(sr):
             continue
+        tol = recorded_window_tol(sr.window_area_tol)
+        went_on = ("" if i == len(stage_results) - 1 else
+                   " The stages after it went on from that answer on fresh windows, "
+                   "which repairs some such fits and not others.")
         out.append(Diagnostic(
             level="warning", code="STAGE_WINDOWS_STALE",
             message=(f"Stage {sr.name!r} ended with its peak windows, sized "
@@ -14934,7 +14948,7 @@ def _window_loss_diagnostics(stage_results: list[StageResult]) -> list[Diagnosti
                      f"hold, against the {100 * tol:.3g} % each window may "
                      "drop. Its peaks moved or broadened past the windows it "
                      "was solved on, so its answer may fit that loss rather "
-                     "than the data."),
+                     f"than the data.{went_on}"),
             value=sr.window_loss,
             suggestion=("Refit from starting values nearer the data, and do "
                         "not polish this answer: on the case measured, a "

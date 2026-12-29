@@ -2479,9 +2479,7 @@ class StageResult(Base):
     #: fitted that loss rather than the data.  Negative where the peaks
     #: narrowed.  Past ``recorded_window_tol(window_area_tol)`` the frozen
     #: windows drop more than the compile allows each peak, and
-    #: ``STAGE_WINDOWS_STALE`` reports the stage when its answer reaches the
-    #: result (the last stage, and the one before a closing stage); an
-    #: earlier stage is refitted by every later one.  At most 1.73 % at the 2 %
+    #: ``STAGE_WINDOWS_STALE`` names the stage, whichever it is (WP-2017 Q33).  At most 1.73 % at the 2 %
     #: tolerance on the four acceptance protocols, and 73 % on the QPA
     #: round-robin chain's runaway before WP-2045.
     #:

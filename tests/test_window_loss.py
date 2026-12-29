@@ -103,18 +103,19 @@ def test_the_code_fires_past_the_stages_own_tolerance(loss, tol, fires):
                and d.suggestion for d in fired)
 
 
-def test_only_the_stages_whose_answer_reaches_the_result_are_reported():
-    """An earlier stage is refitted on fresh windows by every stage after it,
-    so its loss is recorded and not reported; the last declared stage, which
-    only the closing stage refits, is."""
+def test_every_stale_stage_is_reported_by_name():
+    """Ruled 2026-11-21 (WP-2017 Q33): an earlier stage is reported too, since
+    the stages after it do not always repair it.  Its message says they went on
+    from its answer, and the last stage's does not."""
     closing = _stage(0.0, CLOSING_WINDOW_TOL, name=CLOSING_STAGE_NAME)
     early = [_stage(0.12, name="sample_profile"), _stage(0.0, name="biso")]
-    assert _window_loss_diagnostics([*early, closing]) == []
-    last = [_stage(0.0, name="profile"), _stage(0.73, name="warm")]
-    assert [d.value for d in _window_loss_diagnostics([*last, closing])] == [0.73]
-    # without a closing stage, the last stage alone
-    assert [d.value for d in _window_loss_diagnostics(last)] == [0.73]
-    assert _window_loss_diagnostics(early) == []
+    for stages in (early, [*early, closing]):
+        fired, = _window_loss_diagnostics(stages)
+        assert fired.value == 0.12 and "'sample_profile'" in fired.message
+        assert "went on from that answer" in fired.message
+    both = _window_loss_diagnostics([_stage(0.3, name="cell"), _stage(0.73, name="warm")])
+    assert [d.value for d in both] == [0.3, 0.73]
+    assert ["went on from that answer" in d.message for d in both] == [True, False]
 
 
 def test_a_fit_records_each_stages_loss_and_its_node_carries_it(pattern):
@@ -137,10 +138,12 @@ def test_a_fit_records_each_stages_loss_and_its_node_carries_it(pattern):
     assert ref.history[out.node_id].metrics.window_loss == out.stages[-1].window_loss
 
 
-def test_a_fit_whose_last_stage_outgrew_its_windows_reports_them(pattern):
-    """The code fires from a real fit, not only from a hand-built record.
+@pytest.mark.parametrize("then", [False, True])
+def test_a_fit_whose_stage_outgrew_its_windows_reports_it(pattern, then):
+    """The code fires from a real fit, not only from a hand-built record, and
+    with ``then`` a later stage that ends on fresh windows does not hide it.
 
-    The last stage moves the cell, the zero and the width together, from a
+    The stage moves the cell, the zero and the width together, from a
     start whose peaks are half their true width.  It declares
     ``window_slack_deg`` 0, so its windows have no room for that movement, and
     a declared slack also declines the stage's re-solve on fresh windows
@@ -156,20 +159,23 @@ def test_a_fit_whose_last_stage_outgrew_its_windows_reports_them(pattern):
             rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.*"]),
             rx.Stage("all", ["phases.*.scale", "instrument.background.*",
                              "phases.*.cell.*", "instrument.zero_shift",
-                             "instrument.profile.w"], window_slack_deg=slack)])
+                             "instrument.profile.w"], window_slack_deg=slack),
+            *([rx.Stage("then", ["phases.*.scale"])] if then else [])])
         return rx.Refinement(structure, ins, history=False).fit(
             pattern, plan=plan, telemetry=False)
 
     stale = fit(0.0)
-    last = stale.stages[-1]
-    assert last.window_loss > 10 * WINDOW_AREA_TOL
-    assert last.window_refit_loss is None    # the declared slack declined it
+    outgrown = stale.stages[1]
+    assert outgrown.window_loss > 10 * WINDOW_AREA_TOL
+    assert outgrown.window_refit_loss is None    # the declared slack declined it
+    if then:
+        assert abs(stale.stages[-1].window_loss) < WINDOW_AREA_TOL
     fired = [d for d in stale.diagnostics if d.code == "STAGE_WINDOWS_STALE"]
-    assert [(d.level, d.value) for d in fired] == [("warning", last.window_loss)]
+    assert [(d.level, d.value) for d in fired] == [("warning", outgrown.window_loss)]
     assert "'all'" in fired[0].message
 
     held = fit(None)
-    assert abs(held.stages[-1].window_loss) < WINDOW_AREA_TOL
+    assert all(abs(s.window_loss) < WINDOW_AREA_TOL for s in held.stages)
     assert "STAGE_WINDOWS_STALE" not in {d.code for d in held.diagnostics}
 
 

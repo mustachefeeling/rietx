@@ -239,12 +239,14 @@ from .params.vector import VAR_PREFIX, ParameterTable, is_variable_path
 from .refine import (
     _VERSION,
     Refinement,
+    _answer_stages,
     _check_declaration,
     _counts_follow_bodies,
     _declared_wavelengths,
     _empty_match_findings,
     _extract_reflections,
     _judge_magnetic_groups,
+    _on_stale_windows,
     _refined_state,
     _refuse_unstated_texture,
     _refuse_without_atoms,
@@ -3337,7 +3339,8 @@ def _same_objective(a: RefinementResult, b: RefinementResult) -> bool:
     A Pawley block's restraint rows are counted on the overlaps at compile,
     which the result does not record, so a Pawley pair is never compared on S.
 
-    A last stage that outgrew its frozen windows (``STAGE_WINDOWS_STALE``)
+    A last stage that outgrew its frozen windows (``STAGE_WINDOWS_STALE``,
+    which reports earlier stages too; the cost ranked here is the last one's)
     minimised the cost of a curve cut short, and the result publishes the whole
     curve.  On a cell-cycling series such a rung had the lowest S of three and
     a published Rwp of 3.21 against 0.14, and the ladder kept it.  A last stage
@@ -3347,7 +3350,7 @@ def _same_objective(a: RefinementResult, b: RefinementResult) -> bool:
     """
     if not (a.stages and b.stages and a.sigma and b.sigma):
         return False
-    if any(d.code == "STAGE_WINDOWS_STALE" for r in (a, b) for d in r.diagnostics):
+    if any(_on_stale_windows(s) for r in (a, b) for s in _answer_stages(r.stages)):
         return False
     if a.stages[-1].cell_reset or b.stages[-1].cell_reset:
         return False

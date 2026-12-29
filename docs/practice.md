@@ -75,7 +75,7 @@ tapers a peak at its cut is not checked.
   peaks 0.68° (FAP), 0.87° (cpd-1a) and 1.15° (SRM 660c) within one stage, past the
   0.3°. The protocols' answers were unchanged, since later stages recompile.
 - *What guards it now.* WP-2047 records `StageResult.window_loss` per stage, and
-  `STAGE_WINDOWS_STALE` warns on the last stages.
+  `STAGE_WINDOWS_STALE` names each stage past its fraction.
 - *Cost.* About 30 of a window's ~122 points are slack at a 0.02° step, roughly
   25 %. The share grows as 1/step on synchrotron data.
 - *Alternatives on record.*

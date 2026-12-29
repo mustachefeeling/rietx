@@ -4296,8 +4296,7 @@ def test_two_attempts_of_different_objectives_fall_back_to_rwp(change):
                                              n_restraints=2, weight_scale=0.5)
     elif change == "stale_windows":
         # its S is of the curve the frozen windows cut, not the published one
-        low_s.diagnostics = [Diagnostic(level="warning", message="cut",
-                                        code="STAGE_WINDOWS_STALE")]
+        low_s.stages[-1].window_loss = 0.5
     elif change == "cell_put_back":
         # its S is of the cell that left, and it publishes the one put back
         low_s.stages[-1].cell_reset = ["phases.0.cell.a"]
@@ -4306,6 +4305,23 @@ def test_two_attempts_of_different_objectives_fall_back_to_rwp(change):
     assert not _same_objective(low_s, low_rwp)
     assert _better(low_s, low_rwp) is False
     assert _better(low_rwp, low_s) is True
+
+
+def test_an_earlier_stale_stage_leaves_the_last_ones_cost_comparable():
+    """``STAGE_WINDOWS_STALE`` reports every stage (WP-2017 Q33), and the cost
+    ranked is the last stage's, solved on windows of its own."""
+    from rietx.schemas.results import StageResult
+    from rietx.sequential import _better, _same_objective
+
+    low_s = _attempt(rwp=0.101, cost=50.0)
+    low_rwp = _attempt(rwp=0.100, cost=51.0)
+    low_s.stages.insert(0, StageResult(name="cell", status="converged", n_iterations=4,
+                                       cost_initial=200.0, cost_final=100.0,
+                                       window_loss=0.5))
+    low_s.diagnostics = [Diagnostic(level="warning", message="cut",
+                                    code="STAGE_WINDOWS_STALE")]
+    assert _same_objective(low_s, low_rwp)
+    assert _better(low_s, low_rwp) is True
 
 
 def test_two_attempts_whose_sigma_differ_rank_under_the_patterns_own_sigma():
