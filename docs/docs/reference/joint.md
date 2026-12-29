@@ -452,8 +452,7 @@ The same holds for `SPECIES_FALLBACK_NEUTRAL`, and the two neutron absorber code
 
 A structural path can belong to one pattern (preferred orientation by default, `Declaration(per_pattern=...)`, or a parametric target).
 So the structure's guards, `ADP_NOT_POSITIVE_DEFINITE`, `BISO_NEGATIVE`, `BISO_UNUSUALLY_LARGE`, `OCCUPANCY_ABOVE_ONE` and `TEXTURE_NOT_POSITIVE`, read every pattern's values.
-`RIGID_BODY_UNSUPPORTED`, a free body DOF whose column measured nothing, reads every pattern's table the same way.
-`COORDINATES_AT_A_CENTRE`, a free coordinate the atoms' own centre of symmetry keeps still, does too.
+`RIGID_BODY_UNSUPPORTED`, a free body DOF whose column measured nothing, and `COORDINATES_AT_A_CENTRE` do too.
 A shared path is named once, bare, and a per-pattern one by its `pattern.<h>.` path in each pattern that holds the value.
 `CELL_RUNAWAY` names a cell that a free `vars.` coefficient drives out of its window, with the coefficient, as a single fit does.
 `PHASE_HELD_IN_PATTERNS` (info) names a phase whose per-pattern structure or scale the last stage held in the patterns that cannot see it, with their count.

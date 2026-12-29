@@ -4157,7 +4157,7 @@ def _even_maps(table: ParameterTable, slopes: sparse.csc_matrix,
             at = np.flatnonzero(group == g)
             if len(at) < 2:
                 continue
-            exchange = np.linalg.lstsq(moved[:, at], image[:, at], rcond=None)[0]
+            exchange = lapack.lstsq(moved[:, at], image[:, at])[0]
             size = float(np.abs(moved[:, at]).max())
             if np.abs(moved[:, at] @ exchange - image[:, at]).max() <= _CENTRE_TOL * size:
                 even = 0.5 * (np.eye(len(at)) + exchange)
