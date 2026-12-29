@@ -13347,8 +13347,8 @@ ROWS: tuple[Row, ...] = (
                   "(13, 10, 10 and 6 on four published WISH banks at 18 to 32, whatever the gap). On "
                   "the coarse banks 40 joins separate lines, and 10 differs from 20 mostly below 3 "
                   "channels per FWHM: 33, 27 and 14 regions, 48, 29 and 11, and 30, 22 and 11 on three "
-                  "POWGEN Mn3O4 patterns (GSAS-II tutorial) at 2.5 to 2.9. There 10 left up to 14 % of the chi2 outside "
-                  "the regions on calculated peaks, 20 and 40 at most 1 %"),
+                  "POWGEN Mn3O4 patterns (GSAS-II tutorial) at 2.5 to 2.9. There 10 left up to 14 % "
+                  "of the chi2 outside the regions on calculated peaks, 20 and 40 at most 1 %"),
         grounds=("It sets where a bank's regions end, how many there are, each one's statistics and "
                  "rank, and which channels the off-region numbers of BackgroundEvidence read, so it "
                  "moves the summary's count of regions and can decide whether its sentence on misfit "
@@ -13358,7 +13358,7 @@ ROWS: tuple[Row, ...] = (
                  "Ruled by Mike on PR #2253."),
         approved="2026-12-23"),
     Row("rietx.report.layer0.TOF_REGION_REACH_FWHM", "constant", tier=3, value=2.0,
-        evidence=("the ruling's number; no measurement behind it is recorded. By the channel count "
+        evidence=("the ruling's number, measured only after the ruling. By the channel count "
                   "alone a lone line's region spanned only 0.6 to 1.5 FWHM on the 7 of 14 fitted "
                   "banks with 13 to 32 channels per FWHM (NPDF, NOMAD, POWGEN and WISH, development "
                   "data, 2026-12-22), and 5 to 84 % of the chi2 outside the regions lay where the "
