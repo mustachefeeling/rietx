@@ -1355,6 +1355,14 @@ def test_a_gap_in_a_fine_grid_is_not_a_coarse_one():
     assert "PDF_UNDERSAMPLED" not in [d.code for d in found]
 
 
+def test_a_gap_in_a_coarse_grid_is_not_its_step():
+    r = np.arange(1.5, 20, .15)
+    phase, data = _true(r=r[(r < 8) | (r > 11)], record={"qmin": 0.0, "qmax": 28.0})
+    found = rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+    said, = (d for d in found if d.code == "PDF_UNDERSAMPLED")
+    assert said.value == pytest.approx(.15) and "above 20.94 Å⁻¹" in said.message
+
+
 def test_esds_that_were_not_used_are_said():
     phase, data = _true(sigma=.02)
     data.sigma = [*data.sigma[:7], float("nan"), *data.sigma[8:]]

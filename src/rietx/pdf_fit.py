@@ -1178,14 +1178,13 @@ def _result(owner: PDFRefinement, fit: _Fit) -> PDFResult:
             where=edge[0],
             message=edge[1], suggestion=edge[2]))
     steps = np.diff(r)
-    wide = steps >= (np.inf if spacing is None else spacing)
     # two wide steps together are a coarse grid, and one alone a gap in a fine one
-    coarse = wide & (np.append(wide[1:], len(steps) == 1) | np.insert(wide[:-1], 0, False))
-    if coarse.any():
-        step = float(steps[coarse].max())
+    pairs = np.minimum(steps[:-1], steps[1:]) if len(steps) > 1 else steps
+    step = float(pairs.max())
+    if spacing is not None and step >= spacing:
         found.append(Diagnostic(
             level="warning", code="PDF_UNDERSAMPLED", where=[], value=step,
-            message=(f"The steps of this G(r) are up to {step:.4g} Å wide, and its cutoff of "
+            message=(f"This G(r) has neighbouring steps of {step:.4g} Å or more, and its cutoff of "
                      f"{data.record.qmax:.4g} Å⁻¹ needs steps under {spacing:.4g} Å. What S(Q) "
                      f"holds above {math.pi / step:.4g} Å⁻¹ is mixed into the rest, so the "
                      f"refined values and esds may be off."),
