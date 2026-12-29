@@ -453,6 +453,20 @@ def test_a_bond_restraint_adds_its_row_and_a_foreign_one_is_refused():
         _compile(phase)
 
 
+def test_a_restraint_takes_the_image_nearest_at_the_values_compiled():
+    """Ti goes past the midpoint of its two oxygens, and the near one is the other."""
+    phase = _phase("P 4 m m", (3.9, 3.9, 4.15, 90, 90, 90),
+                   [("Pb", (0, 0, 0), 1, .6, None), ("Ti", (.5, .5, .59), 1, .4, None),
+                    ("O", (.5, .5, .08), 1, .6, None)],
+                   restraints=[BondRestraint(atom_i="Ti1", atom_j="O2", target=1.95, sigma=.01)])
+    values = _compile(phase)[1]
+    for z, short in ((.59, 1.08 - .59), (.55, .55 - .08)):
+        values = values | {"phases.0.atoms.Ti1.z": z}
+        model = compile_pdf_model(Structure(phases=[phase]), PDFInstrument(kind="pdf_neutron"),
+                                  _data(_grid()), values=values)
+        assert model.restraint_residual(values)[0] == pytest.approx((short * 4.15 - 1.95) / .01)
+
+
 def test_no_glob_frees_a_row_the_model_cannot_read():
     for terms, free, locked in (
             (PDFTerms(), {"delta1", "delta2"}, {"sratio"}),
