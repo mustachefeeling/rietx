@@ -628,6 +628,18 @@ def test_a_variable_in_a_formula_is_stepped_by_the_width_it_drives(unit, express
     assert _fd_typicals(table) == pytest.approx([FLOOR_SEEDS["deg"] / slope])
 
 
+def test_a_formula_flat_at_its_start_does_not_lengthen_the_step():
+    """``exp(s)`` has slope 3e-10 at s = -22.  Dividing by it gave a step of 3.6
+    in s, and a column many times the true one, kept for the whole stage."""
+    ref = Refinement(make_rutile(), Instrument.bragg_brentano(), history=False)
+    ref.add_variable("s", -22.0)
+    ref.tie("phases.0.lor_size", expression="exp(s)")
+    table = ref._working_table()
+    table.set_vary(["*"], False)
+    assert table.set_vary(["vars.s"], True) == ["vars.s"]
+    assert _fd_typicals(table) == pytest.approx([1.0])
+
+
 @pytest.mark.parametrize("unit", [None, "deg^2"])
 def test_a_variable_is_stepped_by_the_width_it_drives(unit):
     """A ``vars.*`` column is sized by its reach, never by its name or its own

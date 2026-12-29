@@ -1708,11 +1708,15 @@ def _fd_typicals(table: ParameterTable,
     formula drives it.  Read off the name, a ``vars.U`` driving
     ``u`` kept the step of 1, and on the ``sharp_widths`` state of
     ``tests/test_cross_backend.py`` its column kept the old 1.8e-3 error.
+    A formula's slope holds only where it is read, and the step is kept for the
+    stage, so a formula never lengthens it past 1: ``exp(s)`` read at s = -22
+    asked for a step of 3.6 in s, and the fit stopped there as converged.
     """
     if identities is None:
         identities = _column_identities(table, _column_extras(table))
     # C itself on a table with no derived row
     coef = table.finite_slopes(table.x0()).tocsc()
+    by_formula = table.derived_paths()
     out = np.ones(len(table.free_paths), dtype=np.float64)
     for c, path in enumerate(table.free_paths):
         row, k = path, 1.0
@@ -1722,6 +1726,8 @@ def _fd_typicals(table: ParameterTable,
         size = _row_typical(table, row)
         if size is not None and k > 0.0:
             out[c] = size / k
+            if row in by_formula:
+                out[c] = min(out[c], 1.0)
     return out
 
 
