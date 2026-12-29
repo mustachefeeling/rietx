@@ -84,7 +84,7 @@ this; everything in `rx.` is `import rietx as rx`.*
 
 ## Refining against G(r)
 
-`rx.refine_pdf` refines one phase and one instrument in one call, and `rx.PDFRefinement(...).fit` is the same with the refined models kept on it. Free rows with `vary=True`, or a group at a time with `stages=[["instrument.*"], ["phases.0.cell.*"], ...]`. `extension=` is needed where the data state a cutoff; 20 is the manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` made the G(r) from it: its esds then reach the parameters.
+`rx.refine_pdf` refines one phase and one instrument in one call, and `rx.PDFRefinement(...).fit` is the same with the refined models kept on it. Free rows with `vary=True`, or a group at a time with `stages=[["instrument.scale"], ["instrument.*"], ["phases.0.cell.*"], ...]`. `extension=` is needed where the data state a cutoff; 20 is the manual's measured value. Pass the S(Q) as `sq=` when `transform_sq` made the G(r) from it: its esds then reach the parameters.
 
 - `rx.refine_pdf(structure: Structure, instrument: PDFInstrument, data: PDFData, *, sq: SQData | None = None, stages: Sequence[Sequence[str]] | None = None, rmin: float | None = None, rmax: float | None = None, extension: float | None = None, weighting: PDFWeighting = 'exact', peak_shape: PDFPeakShape | None = None) -> PDFResult` — Refine `structure` and `instrument` against a G(r), in one call.
 - `rx.PDFRefinement(structure: Structure, instrument: PDFInstrument, *, weighting: PDFWeighting = 'exact', peak_shape: PDFPeakShape | None = None, extension: float | None = None)` — One structure and one G(r) instrument, refined together.

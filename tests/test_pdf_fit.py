@@ -85,6 +85,22 @@ def test_a_structure_comes_back(kind):
     assert rx.PDFResult.model_validate_json(result.model_dump_json()) == result
 
 
+@pytest.mark.parametrize("scale", [.3, .5])
+@pytest.mark.parametrize("qdamp", [.0136, .05])
+def test_a_new_instrument_finds_its_scale_and_damping_together(qdamp, scale):
+    """It starts at a damping of 0, where G(r) is even in it: the slope alone sent it so far
+    that the curve was gone, and the fit called that converged."""
+    r = np.arange(180, 1501, 2) * 0.01
+    phase = _phase(*CRYSTALS["corundum"])
+    model, values = _model(phase, "neutron", r=r, qdamp=qdamp, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=(scale * model.evaluate(values)).tolist(), record=dict(RECORD))
+    result = rx.refine_pdf(Structure(phases=[phase]), PDFInstrument(kind="pdf_neutron"), data,
+                           stages=[["instrument.scale", "instrument.envelope.qdamp"]],
+                           extension=20.0)
+    assert _values(result)["instrument.scale"] == pytest.approx(scale, rel=1e-5)
+    assert _values(result)["instrument.envelope.qdamp"] == pytest.approx(qdamp, rel=1e-4)
+
+
 def test_correlated_motion_leaves_its_bound_at_zero():
     phase, data = _true(pdf=PDFTerms(delta2=P(value=1.2)))
     start = _start(phase, pdf__delta2=-1.2)
