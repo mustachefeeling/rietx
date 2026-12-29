@@ -11,6 +11,7 @@ import pytest
 import rietx as rx
 from rietx import pdf_fit
 from rietx.crystallography.twins import _landed_here, keep_landed_tensors
+from rietx.model.forward import CompiledPhase
 from rietx.model.forward_pdf import compile_pdf_model, site_splits
 from rietx.model.pdf_transform import transform_sq
 from rietx.params.pdf import PDFParameterTable
@@ -860,6 +861,19 @@ def test_the_largest_u_is_the_one_the_pairs_of_can_be_listed(qbroad, sratio):
     assert model.radius(at).max() == pytest.approx(model.end + model.longest)
     with pytest.raises(ValueError, match="larger extension"):
         model.radius({**at, "phases.0.atoms.Zn0.biso": largest * 1.001})
+
+
+@pytest.mark.parametrize("kind", ["xray", "neutron"])
+def test_the_checks_of_a_powder_fit_are_given_the_phase_of_one(kind, monkeypatch):
+    """A check that starts to read another field of a phase finds it."""
+    seen = []
+    monkeypatch.setattr(pdf_fit, "check_biso_negative",
+                        lambda table, model: seen.extend(model.phases) or [])
+    phase, data = _true(kind=kind)
+    rx.refine_pdf(*_start(phase, kind), data, extension=20.0)
+    assert {type(p) for p in seen} == {CompiledPhase}
+    assert not len(seen[0].reflections.d) and seen[0].mode == "rietveld"
+    assert [len(rot) for rot, _ in seen[0].sites.ops] == [2, 2]
 
 
 def test_only_a_step_that_gains_something_is_stopped_at_the_edge():

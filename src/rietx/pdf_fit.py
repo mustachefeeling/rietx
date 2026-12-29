@@ -43,7 +43,13 @@ from pydantic import BaseModel
 
 from . import _atom_paths
 from ._nearmiss import check_choice, did_you_mean
-from .crystallography.symmetry import TWIN_COORD_TOL, resolve_group, snap_diagnostics
+from .crystallography.structure_factor import PhaseSites
+from .crystallography.symmetry import (
+    TWIN_COORD_TOL,
+    ReflectionSet,
+    resolve_group,
+    snap_diagnostics,
+)
 from .crystallography.twins import (
     _landed_here,
     keep_landed_tensors,
@@ -51,6 +57,7 @@ from .crystallography.twins import (
     restate_landed_tensors,
 )
 from .model import rows
+from .model.forward import CompiledPhase
 from .model.forward_pdf import (
     NARROWEST,
     CompiledPDFModel,
@@ -275,7 +282,7 @@ class PDFRefinement:
             work.solve()
         result = _result(self, work)
         result.diagnostics += _restraint_pairs_stale_diagnostics(
-            structure, contacts, [SimpleNamespace(ops=[(at.rot, at.tran) for at in splits])])
+            structure, contacts, [work.phase_sites])
         self.structure, self.instrument = structure, instrument
         self._remember(structure.phases[0], splits)
         return result
@@ -701,6 +708,13 @@ class _Fit:
         self.weight = (np.ones(len(r)) if sigma is None else 1.0 / sigma)
         self.sigma = sigma
         self.model = self.compile(table.decode(table.x0()))
+
+    @property
+    def phase_sites(self) -> PhaseSites:
+        """How the atoms are put in the cell, as the functions of a powder fit read it."""
+        return PhaseSites(ops=[(at.rot, at.tran) for at in self.splits],
+                          species=self.model.species, aniso=self.model.aniso,
+                          b_coh=self.model.b_coh)
 
     def compile(self, values: dict, data: PDFData | None = None) -> CompiledPDFModel:
         if data is None:
@@ -1132,14 +1146,17 @@ class _Esds:
 
 def _guards(fit: _Fit, esds: _Esds) -> GuardReport:
     """The checks of a powder fit that a G(r) fit can fail too, by the same functions."""
-    table, sites, free = fit.table, fit.model.sites, fit.table.free_paths
+    table, free = fit.table, fit.table.free_paths
     theta, (lo, hi) = table.x0(), fit.box
     active = np.where((theta <= lo) | (theta >= hi), fit.outcome.active_mask, 0)
-    # what the two B checks read of a model: each site's operators, and whose B is live
-    phases = [SimpleNamespace(sites=SimpleNamespace(
-        ops=[(sites.rot[sites.of == j], None) for j in range(len(sites.multiplicity))],
-        aniso=fit.model.aniso), atom_bases=fit.model.atom_bases)]
-    seen = SimpleNamespace(phases=phases)
+    # The two B checks read the phase of a powder fit. This is one, without reflections, so
+    # what they come to read of it later is there, at the value it has by default.
+    phase = CompiledPhase(
+        reflections=ReflectionSet(hkl=np.zeros((0, 3), dtype=np.int64),
+                                  multiplicity=np.zeros(0, dtype=np.int64), d=np.zeros(0)),
+        sites=fit.phase_sites, atom_bases=tuple(fit.model.atom_bases),
+        win=np.zeros((0, 0, 2), dtype=np.int64), fcj_n=np.zeros((0, 0), dtype=np.int64))
+    seen = SimpleNamespace(phases=[phase])
     report = GuardReport(nonpositive_adps=check_adp_positive_definite(table),
                          large_biso=check_biso_plausible(table, seen),
                          negative_biso=check_biso_negative(table, seen))
