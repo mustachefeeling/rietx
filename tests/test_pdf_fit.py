@@ -1316,6 +1316,23 @@ def test_a_landed_atom_keeps_its_count_under_another_label_and_place():
         ["phases.0.atoms.O9"]]
 
 
+@pytest.mark.parametrize("tensor", [False, True])
+def test_an_earlier_answer_put_back_has_the_count_it_was_fitted_at(tensor):
+    ref, data, first = _landed(tensor)
+    models = ref.structure, ref.instrument
+    # another G(r) takes the atom along the mirror, so the last answer has it elsewhere
+    phase = ref.structure.phases[0].model_copy(deep=True)
+    phase.atoms[2].x.value += .004
+    ref.structure = Structure(phases=[phase])
+    ref.fit(data, stages=ONTO_THE_MIRROR)
+    phase.atoms[2].occ.value = 1.0
+    ref.fit(data, stages=SCALE)
+    for structure, instrument in (models, (first.structure, first.instrument)):
+        ref.structure, ref.instrument = structure, instrument
+        again = ref.fit(data, stages=SCALE)
+        assert again.statistics.rw < 1e-6 and "SITE_MULTIPLICITY_KEPT" in _codes(again)
+
+
 def test_a_landed_tensor_is_kept_and_one_atom_there_takes_an_allowed_one():
     ref, data, first = _landed(tensor=True)
     kept = next(d for d in first.diagnostics if d.code == "SITE_MULTIPLICITY_KEPT")
@@ -1405,23 +1422,26 @@ def test_a_pair_whose_two_places_are_one_point_keeps_its_two_widths():
 
 # -- one answer to each question a fit is asked -------------------------------------
 
+def _off_centre(z):
+    """A perovskite with Ti at ``z``, between an oxygen at 0.08 and the next one up."""
+    atoms = [rx.Atom(label=a, species=a[:-1], biso=P(value=.5),
+                     **{c: P(value=v) for c, v in zip("xyz", xyz, strict=True)})
+             for a, xyz in (("Pb1", (0, 0, 0)), ("Ti1", (.5, .5, z)), ("O1", (.5, .5, .08)),
+                            ("O2", (.5, 0, .6)))]
+    cell = {k: P(value=v) for k, v in dict(a=3.9, b=3.9, c=4.15, alpha=90., beta=90.,
+                                           gamma=90.).items()}
+    return rx.Phase(name="p", space_group="P 4 m m", cell=cell, atoms=atoms)
+
+
 def test_a_restraint_follows_its_atom_to_the_near_image():
     """Ti starts past the midpoint of its two oxygens: what is restrained is the
     short contact at the answer, and a second fit has nothing to correct."""
-    def phase(z):
-        atoms = [rx.Atom(label=a, species=a[:-1], biso=P(value=.5),
-                         **{c: P(value=v) for c, v in zip("xyz", xyz, strict=True)})
-                 for a, xyz in (("Pb1", (0, 0, 0)), ("Ti1", (.5, .5, z)), ("O1", (.5, .5, .08)),
-                                ("O2", (.5, 0, .6)))]
-        cell = {k: P(value=v) for k, v in dict(a=3.9, b=3.9, c=4.15, alpha=90., beta=90.,
-                                               gamma=90.).items()}
-        return rx.Phase(name="p", space_group="P 4 m m", cell=cell, atoms=atoms)
     record = dict(qmin=0.0, qmax=25.0)
     r = np.arange(1.5, 10, .02)
-    model, values = _model(phase(.55), "neutron", r=r, qdamp=.05, record=record)
+    model, values = _model(_off_centre(.55), "neutron", r=r, qdamp=.05, record=record)
     g = model.evaluate(values) + np.random.default_rng(4).normal(0, .05, len(r))
     data = PDFData(r=r.tolist(), g=g.tolist(), sigma=[.05] * len(r), record=record)
-    start = phase(.59)
+    start = _off_centre(.59)
     start.restraints = [rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=1.95, sigma=.01)]
     ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
     ref = rx.PDFRefinement(Structure(phases=[start]), ins, extension=20.0)
@@ -1447,6 +1467,14 @@ def test_a_gap_in_a_fine_grid_is_not_a_coarse_one():
     assert "PDF_UNDERSAMPLED" not in [d.code for d in found]
 
 
+def test_a_gap_in_a_coarse_grid_is_not_its_step():
+    r = np.arange(1.5, 20, .15)
+    phase, data = _true(r=r[(r < 8) | (r > 11)], record={"qmin": 0.0, "qmax": 28.0})
+    found = rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+    said, = (d for d in found if d.code == "PDF_UNDERSAMPLED")
+    assert said.value == pytest.approx(.15) and "above 20.94 Å⁻¹" in said.message
+
+
 def test_esds_that_were_not_used_are_said():
     phase, data = _true(sigma=.02)
     data.sigma = [*data.sigma[:7], float("nan"), *data.sigma[8:]]
@@ -1454,3 +1482,91 @@ def test_esds_that_were_not_used_are_said():
     said = next(d for d in result.diagnostics if d.code == "PDF_SIGMA_BANDED")
     assert said.message.startswith(f"1 of the {len(data.r)} points") and result.sigma is None
     assert f"r = {data.r[7]:.4g} Å" in said.message
+
+
+def test_the_way_to_fit_the_points_that_have_esds_is_said_and_works():
+    phase, data = _true(sigma=.02)
+    data.sigma = [0.0 if k in (300, 900) else s for k, s in enumerate(data.sigma)]
+    said = next(d.message for d in rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+                if d.code == "PDF_SIGMA_BANDED")
+    rmin, rmax = map(float, re.search(r"rmin=([\d.]+), rmax=([\d.]+)\.$", said).groups())
+    assert (rmin, rmax) == (data.r[301], data.r[899])
+    again = rx.refine_pdf(*_start(phase), data, extension=20.0, rmin=rmin, rmax=rmax)
+    assert again.statistics.chi2_red is not None and again.statistics.n_points == 599
+    data.sigma = [0.0] * len(data.r)
+    said = next(d.message for d in rx.refine_pdf(*_start(phase), data, extension=20.0).diagnostics
+                if d.code == "PDF_SIGMA_BANDED")
+    assert said.startswith(f"None of the {len(data.r)} points") and "rmin" not in said
+
+
+def _onto_the_twofold_axis(restraints):
+    """An oxygen that a fit brings onto the axis of P2/m, where the shorter list of its
+    operations numbers them anew, and the G(r) that brings it there."""
+    def phase(x, occ, vary=None):
+        cell = {k: P(value=v) for k, v in dict(a=5.1, b=5.6, c=4.7, alpha=90., beta=97.,
+                                               gamma=90.).items()}
+        return rx.Phase(name="p", space_group="P 1 2/m 1", cell=cell, atoms=[
+            rx.Atom(label="Ti1", species="Ti", biso=P(value=.5), x=P(value=.31), y=P(value=.22),
+                    z=P(value=.27)),
+            rx.Atom(label="O1", species="O", biso=P(value=.6), occ=P(value=occ),
+                    x=P(value=x), y=P(value=.33), z=P(value=.7 * x))])
+    r = np.arange(1.5, 10, .02)
+    model, values = _model(phase(0, 1.), "neutron", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), sigma=[.05] * len(r),
+                   record=dict(RECORD))
+    start = phase(.03, .5)
+    start.restraints = restraints(start)
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+    return rx.PDFRefinement(Structure(phases=[start]), ins, extension=20.0), data
+
+
+@pytest.mark.parametrize("op, length", [(1, 2.0001), (2, 3.6204)])
+def test_a_restraint_names_the_same_image_after_its_atom_has_landed(op, length):
+    ref, data = _onto_the_twofold_axis(lambda _: [rx.BondRestraint(
+        atom_i="Ti1", atom_j="O1", target=length, sigma=1e-4, op_index=op)])
+    first = ref.fit(data, stages=[["phases.0.atoms.*.dof.*"]])
+    assert "SITE_MULTIPLICITY_KEPT" in _codes(first)
+    again = ref.fit(data, stages=[["phases.0.atoms.Ti1.dof.*"]])
+    for c in "xyz":
+        was, now = (getattr(of.structure.phases[0].atoms[0], c).value for of in (first, again))
+        assert now == pytest.approx(was, abs=1e-4)
+
+
+def test_an_atom_that_lands_leaves_the_anti_bump_rows_readable():
+    """The rows name images in the list the fit began with, and the search for a new
+    contact at its end has to read them there."""
+    from rietx.model.restraints import anti_bump_restraints
+    ref, data = _onto_the_twofold_axis(
+        lambda phase: anti_bump_restraints(phase, {("Ti", "O"): 2.1}, margin=1.8))
+    assert max(row.op_index for row in ref.structure.phases[0].restraints) == 3
+    for _ in range(2):
+        said = _codes(ref.fit(data, stages=[["phases.0.atoms.*.dof.*"]]))
+        assert "SITE_MULTIPLICITY_KEPT" in said and "RESTRAINT_PAIRS_STALE" not in said
+
+
+def test_a_restraint_that_drives_its_own_image_away_is_named():
+    """2.2 Å is past the midpoint of the two oxygens, 4.15 Å apart: held to the nearer one,
+    Ti is pushed until the other is nearer, and so on."""
+    record, r = dict(qmin=0.0, qmax=25.0), np.arange(1.5, 8, .05)
+    model, values = _model(_off_centre(.55), "neutron", r=r, qdamp=.05, record=record)
+    g = model.evaluate(values) + np.random.default_rng(4).normal(0, 1., len(r))
+    data = PDFData(r=r.tolist(), g=g.tolist(), sigma=[1.] * len(r), record=record)
+    ins = PDFInstrument(kind="pdf_neutron", envelope=GaussianEnvelope(qdamp=P(value=.05)))
+
+    def fit(**image):
+        start = _off_centre(.55)
+        start.atoms[1].z.vary = True
+        start.restraints = [rx.BondRestraint(atom_i="Ti1", atom_j="O1", target=2.2, sigma=.01,
+                                             **image)]
+        return rx.refine_pdf(Structure(phases=[start]), ins, data, extension=20.0)
+
+    said, = fit().diagnostics
+    assert said.code == "PDF_PAIRS_UNSETTLED" and "op_index" in said.suggestion
+    images = re.findall(r"op_index=(\d+), translation=\((\d), (\d), (\d)\) is at ([\d.]+) Å",
+                        said.message)
+    assert "BondRestraint 0 (Ti1–O1) names no image" in said.message and len(images) == 2
+    assert sum(float(at[-1]) for at in images) == pytest.approx(4.15, abs=2e-3)
+    # what it says to do settles it, for either image
+    for op, *cells, _ in images:
+        done = fit(op_index=int(op), translation=tuple(map(int, cells)))
+        assert not done.diagnostics and done.n_compiles < 4
