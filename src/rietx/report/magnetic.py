@@ -602,6 +602,7 @@ def _position_note(c: CositedMoment) -> str:
                      + (" (its lower end is 0, a bound: quote the upper end as a "
                         "limit)" if interval.lower_stop == "bound" else "")
                      + "; quote it rather than the esd.")
+        line += _below_the_fit(interval)
     return line
 
 
@@ -893,12 +894,18 @@ def _modulus_line(path: str, row, withheld) -> str | None:
             other = "upper" if bounded[0] == "lower" else "lower"
             line += (f" Its {bounded[0]} end is a bound, so the interval is "
                      f"one-sided: quote its {other} end as a limit.")
-    if not interval.fit_is_minimum:
-        line += (f" The profile found the data chi2 "
-                 f"{interval.chi2_fit - interval.chi2_lowest:.3g} below the fit, under "
-                 f"the cut of {interval.delta_chi2_cut:.3g}, so the interval is "
-                 f"measured from the fit.")
-    return line
+    return line + _below_the_fit(interval)
+
+
+def _below_the_fit(interval) -> str:
+    """The sentence of a quoted interval whose profile found a χ² below the
+    fit's, short of the cut that withholds it; empty where it found none."""
+    if interval.fit_is_minimum:
+        return ""
+    return (f" The profile found the data chi2 "
+            f"{interval.chi2_fit - interval.chi2_lowest:.3g} below the fit, under "
+            f"the cut of {interval.delta_chi2_cut:.3g}, so the interval is "
+            f"measured from the fit.")
 
 
 def _conditional_note(check, axis: str) -> str:

@@ -530,6 +530,30 @@ def test_a_withheld_interval_leaves_the_verdict():
     assert "no interval is quoted" in note and "0.27" in note
 
 
+@pytest.mark.parametrize("lower", [0.2, None])
+def test_a_position_interval_says_the_profile_found_a_lower_point(lower):
+    """A lone modulus's finding says so (``_modulus_line``); a shared position's
+    note quoted the same interval with no word of it.  Silent at a minimum."""
+    from rietx.report.magnetic import CositedMoment, _position_note
+    from rietx.schemas.interval import ParameterInterval
+
+    def note(minimum):
+        interval = ParameterInterval(
+            path=PAIR[0], value=0.25, stderr=0.01, at_bound=None, level=0.95,
+            one_sided=False, quantile=3.841, delta_chi2_cut=7.68, lower=lower,
+            upper=0.3, lower_stop="threshold" if lower else "error",
+            upper_stop="threshold", chi2_fit=1000.0,
+            chi2_lowest=1000.0 if minimum else 998.0, fit_is_minimum=minimum,
+            points=[], n_refits=0)
+        return _position_note(CositedMoment(PAIR, 0.25, 0.01,
+                                            _null(150.0, interval=interval)))
+
+    said = ("The profile found the data chi2 2 below the fit, under the cut of "
+            "7.68, so the interval is measured from the fit.")
+    assert said in note(False)
+    assert "below the fit" not in note(True)
+
+
 def test_a_cosited_pair_is_not_quadrature_paired_even_at_rho_one():
     model, values = compiled(mixed(3.0, 2.0))
     corr = [CorrelationPair(path_a=PAIR[0], path_b=PAIR[1], rho=-0.999)]
