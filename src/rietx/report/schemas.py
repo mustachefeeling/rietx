@@ -1810,10 +1810,13 @@ MOMENT_SUPPORT_SIGMA = 3.0
 
 #: The rise of the data χ², in units of the fit's own χ²_red·f², above which a
 #: mixed-occupancy position's moment is supported (issue #1692, the #1725
-#: review's card 3, ruled 2026-12-10): holding the position's moment at zero and
-#: refitting everything else must raise χ² by more than this
+#: review's card 3, ruled 2026-12-10): holding every moment on the position at
+#: zero and refitting everything else must raise χ² by more than this
 #: (:func:`rietx.report.magnetic.position_supported`).  ``MOMENT_SUPPORT_SIGMA``
 #: squared, the likelihood-ratio statistic at the 3σ the esd ratio stands for.
+#: This is the cut for one free moment on the position.  Two free moments are
+#: read at 11.83, the χ² value of the same size with two degrees of freedom
+#: (:func:`rietx.report.magnetic.position_cut`, ruled 2026-12-23).
 #: **Not an exact 3σ point**: on the boundary |M| = 0 the null is a χ̄²
 #: mixture (Self & Liang, 1987, J. Am. Statist. Assoc. 82, 605, Cases 4-5),
 #: whose weights depend on the position's moment DOFs and on what else the
@@ -1952,10 +1955,12 @@ class MomentEvidence(Base):
     #: group was left out, where the esd is ``None``, and for a lone atom.
     cosited_esd_excludes: list[str] = Field(default_factory=list)
     #: the statistic a co-sited row's :attr:`supported` is read on: how far the
-    #: data χ² rises when the position's moment is held at zero and everything
-    #: else the fit freed is refitted (from a fresh copy of the fitted model,
-    #: two starts), in units of the fit's χ²_red·f², measured from the fit's
-    #: own χ².  Negative where that refit found a lower χ² than the fit.
+    #: data χ² rises when every moment on the position is held at zero and
+    #: everything else the fit freed is refitted (from a fresh copy of the
+    #: fitted model), in units of the fit's χ²_red·f², measured from the fit's
+    #: own χ².  Negative where that refit found a lower χ² than the fit.  Zero
+    #: moments, not a zero sum: two unlike ions can cancel in the sum and still
+    #: scatter, and :attr:`note` says where the sum itself is not established.
     #: ``None`` for an atom alone on its position, and where the refit was not
     #: run (a reopened result, a fit the package runs for itself, a group the
     #: refit cannot pin, which :attr:`note` names).

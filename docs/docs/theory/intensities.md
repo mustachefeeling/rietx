@@ -500,12 +500,15 @@ On the Cr<sub>2</sub>WO<sub>6</sub> tutorial pattern at 150 K, refined from the 
 At 4 K the same model gives 2.125 ± 0.045 μ<sub>B</sub>, a ratio of 47, and `supported` is true.
 
 On a position two magnetic atoms share it is a likelihood ratio.
-After the fit, rietx refits a copy with Σ occ·m held at 0 and reads
+After the fit, rietx refits a copy with every moment on the position held at 0 and reads
 
-Δχ²(0) = [χ²(M = 0) − χ²<sub>fit</sub>] / (χ²<sub>red</sub>·f²) > 9 = `MOMENT_SUPPORT_SIGMA`²
+Δχ²(0) = [χ²(m = 0) − χ²<sub>fit</sub>] / (χ²<sub>red</sub>·f²) > 9 = `MOMENT_SUPPORT_SIGMA`²
 
 (`COSITED_SUPPORT_DELTA_CHI2`; {cite}`hamilton1965`), with f the Bérar-Lelann factor.
-It is not an exact 3σ point: on |M| = 0 the null is a χ̄² mixture {cite}`self1987`. Calibrated on synthetic positions only; not yet validated.
+With two free moments the cut is 11.83, the χ² value of the same size for two.
+A zero sum is not the same as no moment: Fe<sup>3+</sup> and Ru<sup>5+</sup> have different form factors, so opposed moments with Σ occ·m = 0 still scatter.
+Where only the sum is in doubt, the note says so.
+It is not an exact 3σ point: at zero moment the null is a χ̄² mixture {cite}`self1987`. Calibrated on synthetic positions only; not yet validated.
 A refit a full profile cut below the fit withholds the verdict; the note says where to refit from.
 A flagged position's profile interval is on |Σ occ·m|, not on either modulus.
 

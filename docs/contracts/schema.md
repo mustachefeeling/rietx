@@ -1363,8 +1363,8 @@ the moment per position of a mixed-occupancy magnetic site and its esd.
 both carry the fields.  Additive and defaulted (empty, or ``None``), the 0.25 → 0.26
 rule; an older build refuses a record carrying the keys.
 ``MomentEvidence.cosited_delta_chi2_zero`` (the build on #1725, ruled
-2026-12-10) joins them: the rise of the data χ² when the position's moment is
-held at zero, which a co-sited ``supported`` is read on.  Same rule.
+2026-12-10) joins them: the rise of the data χ² when every moment on the
+position is held at zero, which a co-sited ``supported`` is read on.  Same rule.
 ``MomentEvidence.cosited_esd_excludes`` joins them too: the dot-paths of the
 group's moment angles that ``cosited_magnitude_esd`` leaves out at their fitted
 values (``MOMENT_ANGLE_STATIONARY``'s).  Same rule.  On a

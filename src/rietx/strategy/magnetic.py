@@ -406,7 +406,7 @@ class MomentRow:
     #: the moment angles that esd leaves out at their fitted values
     #: (``MomentEvidence.cosited_esd_excludes``); empty where none was
     cosited_esd_excludes: tuple[str, ...] = ()
-    #: the rise of χ² when the position's moment is held at zero, in units of
+    #: the rise of χ² when every moment on the position is held at zero, in units of
     #: χ²_red·f², which a co-sited :attr:`supported` is read on
     #: (``MomentEvidence.cosited_delta_chi2_zero``)
     cosited_delta_chi2_zero: float | None = None

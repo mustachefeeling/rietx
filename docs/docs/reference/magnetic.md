@@ -203,8 +203,8 @@ print(row.magnitude, row.magnitude_esd, row.supported, row.unmeasured_directions
 | `MomentEvidence.paired_magnitude`, `MomentEvidence.paired_magnitude_esd` | the pair's quadrature sum √(Σm²) and its esd from the fit's covariance | the number the powder measures for a degenerate pair; `None` otherwise |
 | `MomentEvidence.cosited_with` | the other atoms on its position (mixed occupancy) | empty for a lone atom |
 | `MomentEvidence.cosited_magnitude`, `MomentEvidence.cosited_magnitude_esd`, `MomentEvidence.cosited_esd_excludes` | the moment per position \|Σ occ·m\|, μ<sub>B</sub>, its esd, and the stationary angles the esd omits | form factors at Q → 0; esd `None` without the covariance |
-| `MomentEvidence.cosited_delta_chi2_zero` | the rise of χ² with that moment held at zero, the rest refitted, in χ²<sub>red</sub>·f² | `None` for a lone atom or no refit |
-| `MomentEvidence.supported` | whether the modulus is above 0.001 μ<sub>B</sub> and above three of its own esds; co-sited: whether `cosited_delta_chi2_zero` is above 9 | false: no supported moment; `None`: untested |
+| `MomentEvidence.cosited_delta_chi2_zero` | the rise of χ² with every moment on the position at zero, the rest refitted, in χ²<sub>red</sub>·f² | `None` for a lone atom or no refit |
+| `MomentEvidence.supported` | whether the modulus is above 0.001 μ<sub>B</sub> and above three of its own esds; co-sited: whether `cosited_delta_chi2_zero` is above 9 (one free moment) or 11.83 (two) | false: no supported moment; `None`: untested |
 | `MomentEvidence.note` | a sentence for whichever case applies | empty when there is nothing to add |
 
 [When the data support a moment](../theory/intensities.md#when-the-data-support-a-moment) gives both tests.
