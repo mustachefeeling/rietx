@@ -1216,53 +1216,6 @@ class AbsorptionCorrection(Base):
     delivered as a fraction of the best it could have.  A specimen-preparation
     number no fit statistic can express, since a badly chosen thickness costs
     counting statistics and not accuracy.
-
-    Attributes
-    ----------
-    method
-        The expression used. ``rouse_cylinder`` is a capillary, and the other two
-        are a flat plate in reflection and in transmission.
-    mu_r
-        µ times a length, with no unit. The length is the radius of a capillary or
-        the thickness of a flat plate. 0 where the value could not be estimated, and
-        for a plate in transmission given no thickness or a ``Geometry.mu_t`` of 0,
-        which is a plate that absorbs nothing.
-    mu_r_source
-        ``estimated`` where rietx worked ``mu_r`` out from the composition, the
-        packing and the length, or tried to. ``given`` everywhere else, a plate in
-        transmission with no thickness included. Also ``given`` for a value that an
-        earlier fit worked out and stored on the instrument, as in a history step
-        drawn again.
-    wavelength
-        The wavelength of the primary emission line, in Å.
-    equivalent_delta_biso
-        How much a Biso refined without the correction is off, in Å². Add it to that
-        Biso. It can be negative for a flat plate, and there the true size of the
-        error is at least this much. 0 where nothing was applied, and for a flat
-        plate with fewer than two reflections in range.
-    skipped
-        Why ``mu_r`` could not be estimated. The fit then took no account of µ,
-        though a plate in transmission keeps the factor for its tilt. ``None`` where
-        nothing was skipped.
-    out_of_range
-        ``True`` where a capillary's µR is past the range the expression was fitted
-        for. The correction is applied all the same. Always ``False`` for a flat
-        plate.
-    unabsorbed_fraction
-        The part of a flat plate's correction that a free scale and a free Biso
-        cannot imitate, from 0 to 1. The larger it is, the less
-        ``equivalent_delta_biso`` says. ``None`` for a capillary, where a scale and
-        a Biso imitate all of it. Also ``None`` for a plate in reflection whose
-        thickness could not be estimated, and where no reflection is in range.
-    identifiable_fraction
-        The same share for a small change in µ times the thickness. A small value
-        means the pattern could not refine the thickness. ``None`` where
-        ``unabsorbed_fraction`` is.
-    intensity_fraction_of_optimal
-        The intensity a plate in transmission gives, as a fraction of what the best
-        thickness gives. The best is ``mu_r`` = 1. ``None`` for the other two
-        methods. It is 0 where ``mu_r`` is 0. That says nothing of the specimen: the
-        thickness is not known, or the plate was declared to absorb nothing.
     """
 
     method: Literal["rouse_cylinder", "flat_plate_reflection",
@@ -1535,41 +1488,6 @@ class RestraintRow(Base):
     formula's value.  A planarity restraint gives one row per atom: its
     signed distance to the plane (target 0), ``atoms`` listing that atom first
     and then the rest of the plane in restraint order.
-
-    Attributes
-    ----------
-    phase_index
-        The phase's place in ``Structure.phases``, counted from 0. ``None`` for
-        ``linear`` and ``expression``, which belong to no single phase.
-    kind
-        The kind of restraint. ``tether`` is an upper limit on a distance and
-        ``anti_bump`` a lower one.
-    atoms
-        The labels of the atoms, in the restraint's order. In a ``planarity`` row
-        the atom that the row is about comes first. A result saved before schema
-        0.64 gives places in the phase's atom list. ``None`` for ``value``,
-        ``linear`` and ``expression``.
-    path
-        The restrained parameter's dot-path for ``value``. For ``linear`` and
-        ``expression`` it is ``restraints.<index>``, the place in
-        ``Structure.restraints``. ``None`` for the other kinds.
-    computed
-        What the model gives at the end of the fit. It is in Å for a distance or a
-        distance from a plane, and in degrees for an angle or a torsion. The other
-        kinds have the unit of the parameter or formula.
-    target
-        What the restraint asks for, in the same unit. It is the limit for
-        ``tether`` and ``anti_bump``, and 0 for ``planarity``.
-    sigma
-        The restraint's own σ, in the same unit.
-    weight
-        The restraint's own weight.
-    deviation
-        ``computed`` less ``target``. It is 0 for a ``tether`` or an ``anti_bump``
-        inside its limit. For a torsion it is taken the short way round, from -180
-        to 180.
-    deviation_over_sigma
-        ``deviation`` over ``sigma``. ``weight`` does not enter.
     """
 
     phase_index: int | None = None

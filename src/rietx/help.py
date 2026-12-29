@@ -9417,7 +9417,7 @@ RESULT_FIELD_HELP: dict[str, HelpEntry] = {
         description=(
             "`computed` less `target`, in the same unit. It is 0 for a `tether` or an "
             "`anti_bump` inside its limit. For a torsion it is taken the short way "
-            "round, from -180 to 180."
+            "round, so it is never more than 180° either way."
         ),
         anchor="reference/result.html#restraint-report",
     ),

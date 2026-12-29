@@ -390,13 +390,15 @@ _RESULT_TYPE_LEADS = {
 
 
 #: Which page each result type is on.  One page held them all until it met
-#: the page cap; a fit's own types stay together, and a series' go beside
-#: `diagnostics-series.md`'s naming.
+#: the page cap; a fit's own types stay together, a series' go beside
+#: `diagnostics-series.md`'s naming, and the records a result carries only when
+#: the fit had them go on a third page, since the first is at the cap.
 RESULT_FIELD_PAGES = {
     "result-fields.md": (
         "RefinementResult", "StageResult", "ResidualPeak", "TOFResidualPeak",
-        "FlankEvidence", "StrainAnalysis", "AbsorptionCorrection", "RestraintRow"),
+        "FlankEvidence", "StrainAnalysis"),
     "result-fields-series.md": ("SeriesEntry", "SeriesResult"),
+    "result-fields-records.md": ("AbsorptionCorrection", "RestraintRow"),
 }
 
 

@@ -44,6 +44,7 @@ Most of them are built from the code that owns their facts, so they match the ve
 - [The fit range record](fit-range.md) gives the `FitRange` a result carries: what the file held, what the limits and excluded regions cut, and the spans, with the reflections each one holds.
 - [Result fields](result-fields.md) says what each field of a `RefinementResult`, a `StageResult` and the report's residual-peak rows holds, and what it means when it is empty.
 - [Series result fields](result-fields-series.md) says the same for each field of a `SeriesResult` and a `SeriesEntry`.
+- [Absorption and restraint fields](result-fields-records.md) says the same for each field of an `AbsorptionCorrection` and a `RestraintRow`.
 - [Derived quantities](derived.md) gives the distances, angles, cell volumes, crystallite sizes and microstrain a fit computes, with their esds.
 - [Phase fractions](qpa.md) gives the weight fractions a Rietveld fit reports, the width profile that tests whether a fraction is determined, and the Brindley microabsorption correction.
 - [The fit report](report.md) gives the fields of a `FitReport`: the misfit regions and residual peaks, the attribution and its gates, the trends, texture and strain readings, the suggested actions and the report at each stage.
@@ -119,6 +120,7 @@ result
 fit-range
 result-fields
 result-fields-series
+result-fields-records
 derived
 qpa
 report
