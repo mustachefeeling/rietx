@@ -170,7 +170,8 @@ class CositedMoment:
     none was run.  ``excludes`` are the group's moment angles that ``esd``
     leaves out, at their fitted values: those the stage's covariance left out
     at a symmetry-fixed direction (``MOMENT_ANGLE_STATIONARY``); empty where
-    there is no ``esd`` or no such angle.
+    there is no ``esd`` or no such angle.  ``largest`` is the largest modulus of
+    the group, which the floor is read on; ``None`` reads it on ``magnitude``.
     """
 
     paths: tuple[str, ...]
@@ -178,33 +179,43 @@ class CositedMoment:
     esd: float | None
     null: PositionNull | None = None
     excludes: tuple[str, ...] = ()
+    largest: float | None = None
+
+    @property
+    def at_floor(self) -> bool:
+        """Whether no atom of the position carries a moment above the floor."""
+        size = self.magnitude if self.largest is None else self.largest
+        return size <= MOMENT_FLOOR_MU_B
 
     @property
     def supported(self) -> bool | None:
         """The position's verdict, :func:`position_supported`: read on the
-        rise of χ² when its moment is held at zero, never on the esd ratio."""
-        return position_supported(self.magnitude, self.null)
+        rise of χ² when its moments are held at zero, never on the esd ratio."""
+        return position_supported(
+            self.magnitude if self.largest is None else self.largest, self.null)
 
 
 @dataclass(frozen=True)
 class PositionNull:
-    """One co-sited position's moment held at zero, everything else refitted.
+    """One co-sited position's moments held at zero, everything else refitted.
 
     Written by :func:`~rietx.strategy.cosited_support.attach_position_support`
-    after the fit, on copies of the fitted model (the #1725 review's card 1,
-    issue #1692).  ``chi2_fit`` is the fit's data χ² and ``scale`` its
-    χ²_red·f², the scale every esd and every profile cut is read in;
-    ``chi2_zero`` the lowest data χ² the zero-moment refits reached and
-    ``delta`` = (``chi2_zero`` − ``chi2_fit``)/``scale``, negative where the
-    refit found a lower χ² than the fit.  ``cut`` is the profile interval's
-    two-sided χ²₁ point (3.84 at 95 %): a refit ``cut`` or more below the fit
-    says the fit did not reach its minimum (D2 condition 2), and the verdict is
-    withheld (:attr:`withheld`).  ``start`` is the moment DOFs of the group's
-    first atom where that refit ended (the second follows by the constraint),
-    which the pointer quotes.  ``reason`` says why nothing was measured, with
-    ``chi2_zero`` ``None``.  ``interval`` is the position's profile interval
-    on |M| where the fit computed one (card 2), and ``interval_withheld`` the
-    one D2 condition 2 held back.
+    after the fit, on copies of the fitted model (issue #1692).  ``chi2_fit`` is
+    the fit's data χ² and ``scale`` its χ²_red·f², the scale every esd and every
+    profile cut is read in.  ``chi2_zero`` is the data χ² with **every moment on
+    the position** at zero, and ``delta`` = (``chi2_zero`` − ``chi2_fit``)/``scale``
+    decides the verdict at :func:`position_cut` of ``moments``, how many of them
+    the fit moved independently.  ``chi2_sum`` is the lowest data χ² with only
+    their sum Σ occ·m at zero, which decides no verdict
+    (:attr:`sum_established`); ``None`` where it was not refitted.  ``cut`` is the
+    profile interval's two-sided χ²₁ point (3.84 at 95 %): either refit ``cut`` or
+    more below the fit says the fit did not reach its minimum (D2 condition 2),
+    and the verdict is withheld (:attr:`withheld`).  ``start`` is the moment DOFs
+    of the group's first atom where the sum's refit ended (the second follows by
+    the constraint), which the pointer quotes; empty where every moment at zero
+    fitted as well.  ``reason`` says why nothing was measured, with ``chi2_zero``
+    ``None``.  ``interval`` is the position's profile interval on |M| where the
+    fit computed one, and ``interval_withheld`` the one D2 condition 2 held back.
     """
 
     paths: tuple[str, ...]
@@ -217,6 +228,8 @@ class PositionNull:
     reason: str | None = None
     interval: object = None
     interval_withheld: object = None
+    moments: int = 1
+    chi2_sum: float | None = None
 
     @property
     def delta(self) -> float | None:
@@ -226,25 +239,69 @@ class PositionNull:
         return (self.chi2_zero - self.chi2_fit) / self.scale
 
     @property
+    def delta_sum(self) -> float | None:
+        """:attr:`delta` with the sum alone at zero, ``None`` if not refitted."""
+        if self.chi2_sum is None:
+            return None
+        return (self.chi2_sum - self.chi2_fit) / self.scale
+
+    @property
+    def lowest(self) -> float | None:
+        """The lower of the two rises: what says the fit missed its minimum."""
+        return min((d for d in (self.delta, self.delta_sum) if d is not None),
+                   default=None)
+
+    @property
+    def support_cut(self) -> float:
+        """The rise :attr:`delta` has to pass, :func:`position_cut`."""
+        return position_cut(self.moments)
+
+    @property
+    def sum_established(self) -> bool | None:
+        """Whether Σ occ·m itself is away from zero, one constraint and so at the
+        cut for one moment; ``None`` where that was not refitted."""
+        return None if self.delta_sum is None else self.delta_sum > position_cut(1)
+
+    @property
     def withheld(self) -> bool:
-        """Whether the zero-moment refit landed a full ``cut`` below the fit."""
-        d = self.delta
-        return d is not None and d <= -self.cut
+        """Whether a refit landed a full ``cut`` below the fit."""
+        d = self.lowest
+        return self.delta is not None and d is not None and d <= -self.cut
+
+
+def position_cut(moments: int) -> float:
+    """The rise of χ² that supports a position with ``moments`` free moments.
+
+    :data:`~rietx.report.schemas.COSITED_SUPPORT_DELTA_CHI2` (9) for one.  For
+    more, the χ² value with that many degrees of freedom at the size 9 has for
+    one, 0.27 %, so 11.83 for two (ruled by Mike on issue #1692, 2026-12-23).
+    Holding two moments at zero raises χ² by more than 9 by chance more often
+    than holding one does: 7 of 300 simulated Gd³⁺/Mn²⁺ positions with no moment
+    passed 9.  The largest component of the null's mixture (Self & Liang, 1987,
+    J. Am. Statist. Assoc. 82, 605), which the module's one-moment cut is too.
+    """
+    from scipy.stats import chi2
+
+    if moments <= 1:
+        return COSITED_SUPPORT_DELTA_CHI2
+    return float(chi2.isf(chi2.sf(COSITED_SUPPORT_DELTA_CHI2, 1), moments))
 
 
 def position_supported(magnitude: float, null: PositionNull | None) -> bool | None:
     """Whether the data support a moment on a mixed-occupancy position.
 
-    The verdict for every co-sited position (issue #1692; the #1725 review's
-    cards 1 and 4, ruled 2026-12-10; a single site keeps the esd ratio
-    for now, a follow-up): ``True`` where holding the
-    position's moment at zero and refitting everything else raises the data
-    χ² by more than :data:`~rietx.report.schemas.COSITED_SUPPORT_DELTA_CHI2`
-    times the fit's χ²_red·f², measured from the fit's own χ²
-    (:attr:`PositionNull.delta`).  ``False`` at
+    The verdict for every co-sited position (issue #1692; a single site keeps the
+    esd ratio for now): ``True`` where holding every moment on the position at
+    zero and refitting everything else raises the data χ² by more than
+    :func:`position_cut` times the fit's χ²_red·f², measured from the fit's own χ²
+    (:attr:`PositionNull.delta`).  Every moment, not their sum: two unlike ions
+    meet Σ occ·m = 0 with large opposed moments that still scatter (ruled
+    2026-12-23).  So it can be ``True`` beside a sum of zero, which the row's note
+    says (:attr:`PositionNull.sum_established`).  ``magnitude`` is the largest
+    modulus of the group: ``False`` at
     :data:`~rietx.schemas.structure.MOMENT_FLOOR_MU_B` or under that rise.
     ``None``, not tested, where no zero-moment refit was run or it could not
-    be, and where it landed a full profile cut below the fit, which says the
+    be, and where a refit landed a full profile cut below the fit, which says the
     fit stopped above its minimum (D2 condition 2): then the verdict is
     withheld and the row points to a refit, and nothing here re-minimises.
 
@@ -265,7 +322,7 @@ def position_supported(magnitude: float, null: PositionNull | None) -> bool | No
         return False
     if null is None or null.delta is None or null.withheld:
         return None
-    return null.delta > COSITED_SUPPORT_DELTA_CHI2
+    return null.delta > null.support_cut
 
 
 def cosited_moments(model, values, esd: dict[str, float],
@@ -366,7 +423,8 @@ def cosited_moments(model, values, esd: dict[str, float],
                                        np.asarray(grad))
             out.append(CositedMoment(tuple(dof0), magnitude, sigma,
                                      (nulls or {}).get(tuple(dof0)),
-                                     tuple(excluded) if sigma is not None else ()))
+                                     tuple(excluded) if sigma is not None else (),
+                                     max(abs(float(d[0])) for _, d, *_ in parts)))
     return out
 
 
@@ -483,10 +541,14 @@ def _fold_cosited(rows: list[MomentEvidence],
     return updated
 
 
+def _free_moments(n: int) -> str:
+    return "one free moment" if n == 1 else f"{n} free moments"
+
+
 def _position_note(c: CositedMoment) -> str:
     """The sentences a co-sited row's note adds about its verdict."""
     null = c.null
-    if c.magnitude <= MOMENT_FLOOR_MU_B:
+    if c.at_floor:
         return f" The moment per position is at the floor of {MOMENT_FLOOR_MU_B:g} μ_B."
     if null is None:
         return (" No zero-moment refit was run for this position (a reopened "
@@ -497,16 +559,22 @@ def _position_note(c: CositedMoment) -> str:
     if null.withheld:
         start = ", ".join(f"{p} = {v:.4g}" for p, v in null.start.items())
         return (f" Holding the position's moment at zero and refitting the rest "
-                f"found the data chi2 {-null.delta:.3g} x chi2_red x f^2 below "
+                f"found the data chi2 {-null.lowest:.3g} x chi2_red x f^2 below "
                 f"the fit, a full cut of {null.cut:.3g} or more: the fit did not "
                 f"reach its minimum, so neither the moment nor its support is "
-                f"measured here (supported is None). Refit from that point"
-                + (f" ({start})" if start else "") + " before reading either.")
-    verdict = ("supported" if null.delta > COSITED_SUPPORT_DELTA_CHI2
-               else "not supported")
-    line = (f" Holding the position's moment at zero and refitting the rest "
-            f"raises the data chi2 by {null.delta:.3g} x chi2_red x f^2 "
-            f"(cut {COSITED_SUPPORT_DELTA_CHI2:g}), so the moment is {verdict}.")
+                f"measured here (supported is None). Refit from "
+                + (f"that point ({start})" if start else "moments near zero")
+                + " before reading either.")
+    line = (f" Holding every moment on the position at zero and refitting the "
+            f"rest changes the data chi2 by {null.delta:+.3g} x chi2_red x f^2 "
+            f"(cut {null.support_cut:.4g} for {_free_moments(null.moments)}), so "
+            f"the moment is {'supported' if c.supported else 'not supported'}.")
+    if c.supported and null.sum_established is not True:
+        line += (" The atoms carry moments, but their sum is not established: "
+                 + (f"holding only sum occ*m at zero changes chi2 by "
+                    f"{null.delta_sum:+.3g} (cut {position_cut(1):g})."
+                    if null.delta_sum is not None else
+                    "it was not tested on its own."))
     interval, withheld = null.interval, null.interval_withheld
     if withheld is not None:
         low = _lowest_point(withheld)
@@ -1335,12 +1403,12 @@ def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
     for c in groups:
         number = (f"{c.magnitude:.3g} ± {c.esd:.3g} μ_B" if c.esd is not None
                   else f"{c.magnitude:.3g} μ_B")
-        if c.magnitude <= MOMENT_FLOOR_MU_B:
+        if c.at_floor:
             why = f"at the floor of {MOMENT_FLOOR_MU_B:g} μ_B"
         elif c.null is not None and c.null.delta is not None:
-            why = (f"and holding it at zero raises chi2 by only "
-                   f"{c.null.delta:.3g} × chi2_red × f^2, not past "
-                   f"{COSITED_SUPPORT_DELTA_CHI2:g}")
+            why = (f"and holding every moment there at zero changes chi2 by "
+                   f"{c.null.delta:+.3g} × chi2_red × f^2, not past "
+                   f"{c.null.support_cut:.4g}")
         else:   # a verdict not read on a refit (none is built so); say what it is
             why = "not supported"
         parts.append(f"{' and '.join(c.paths)} share one position, whose moment "
@@ -1357,8 +1425,8 @@ def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
                  + (f"under {MOMENT_SUPPORT_SIGMA:g} esd or at the floor"
                     if rows else "")
                  + (" and " if rows and groups else "")
-                 + (f"holding the position's moment at zero raises chi2 by no more than "
-                    f"{COSITED_SUPPORT_DELTA_CHI2:g} × chi2_red × f^2"
+                 + ("holding the position's moments at zero raises chi2 by no more than "
+                    "its cut"
                     if groups else "")
                  + ". The magnetic "
                  "intensity goes as m², so where the moment's sign changes no "

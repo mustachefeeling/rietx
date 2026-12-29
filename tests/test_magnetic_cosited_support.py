@@ -377,7 +377,7 @@ def test_a_position_with_no_moment_fails_and_no_atom_carries_an_esd(null_mn_mn):
     assert not _trial(null_mn_mn).supported
     _o, _t, verdict, reason = _rank([_trial(null_mn_mn)], 6.0)
     assert verdict == "nothing to solve"
-    assert "mixed-occupancy position's moment" in reason
+    assert "tested mixed-occupancy position has its moments at the floor" in reason
     (d,) = [d for d in null_mn_mn.result_.diagnostics if d.code == "MOMENT_UNSUPPORTED"]
     assert set(d.where) == set(MN_PAIR)
     assert "share one position" in d.message
@@ -420,7 +420,7 @@ def test_the_diagnostic_names_the_group_and_its_numbers():
     assert d.where == list(PAIR)
     assert d.value == pytest.approx(0.09 / 0.13)
     assert "0.09 ± 0.13" in d.message and "this moment" in d.message
-    assert "raises chi2 by only 2.5" in d.message
+    assert "at zero changes chi2 by +2.5" in d.message
     assert moment_unsupported_diagnostics([], [good, untested]) == []
 
 
@@ -657,13 +657,14 @@ def test_the_ranking_names_the_test_a_position_failed():
 
     alone = reason(_failed_row())
     assert "MOMENT_SUPPORT_SIGMA" not in alone
-    assert "no more than 9 × chi2_red × f^2" in alone and "held at zero" in alone
+    cut = "no more than the cut (9 × chi2_red × f^2 for one free moment, 11.83 for two)"
+    assert cut in alone and "holding them at zero" in alone
     single = _failed_row(label="Mn1", cosited_with=(), cosited_magnitude=None,
                          cosited_magnitude_esd=None, cosited_delta_chi2_zero=None,
                          esd=1.1)
     both = reason(_failed_row(), single)
     assert "alone on its position" in both and "MOMENT_SUPPORT_SIGMA" in both
-    assert "no more than 9 × chi2_red × f^2" in both
+    assert cut in both
     # no mixed position: the sentence every other solve prints
     assert ("every modulus (and every degenerate pair's quadrature sum) is at its "
             "floor or below MOMENT_SUPPORT_SIGMA of its own esd") in reason(single)
@@ -732,13 +733,14 @@ def _axis_null_fit(seed: int, *, max_iter: int | None = None):
 
 def test_a_position_with_no_moment_the_esd_ratio_supports_is_not_supported():
     """The positive arm of card 1: a seed of the synthetic B0 cell on which the
-    as-built test read a moment of zero as supported (|M|/esd 5.7 on the
-    workstation) and the zero-moment refit raises χ² by under 9 (2.7).  Red if
-    the verdict goes back to the esd ratio."""
+    as-built test read a site moment of zero as supported (|M|/esd 5.7 on the
+    workstation) and every moment at zero raises χ² by 10.9, under the 11.83 of two
+    free moments.  Red if the verdict goes back to the esd ratio, or the cut to 9."""
+    from rietx.report.magnetic import position_cut
     ref, _ = _axis_null_fit(35091)
     row = _rows(ref)[PAIR[0]]
     assert row.cosited_magnitude / row.cosited_magnitude_esd > MOMENT_SUPPORT_SIGMA
-    assert row.cosited_delta_chi2_zero < COSITED_SUPPORT_DELTA_CHI2
+    assert row.cosited_delta_chi2_zero < position_cut(2)
     assert row.supported is False
     assert not _trial(ref).supported
     (d,) = [d for d in ref.result_.diagnostics if d.code == "MOMENT_UNSUPPORTED"]
@@ -876,17 +878,97 @@ def test_an_occupancy_tied_to_a_variable_leaves_the_position_untested():
     assert not [d for d in ref.result_.diagnostics if d.code == "MOMENT_UNSUPPORTED"]
 
 
-def test_a_modulus_tied_to_the_other_is_said_tied_not_unrefined(weak_fe_cr):
-    """Round 5, finding 1, second half: a second modulus tied to the first is
-    a row with ``vary=False``; the reason says it is tied, not "was not
-    refined", which is untrue."""
-    from rietx.strategy.cosited_support import _groups, _not_pinnable
+def test_a_modulus_the_plan_never_freed_leaves_the_position_untested():
+    """A moment the caller stated and held is not one the fit can put to zero."""
+    ref = rx.Refinement(rx.Structure(phases=[mixed(2.0, 0.8)]), neutron())
+    ref.fit(simulate(mixed(1.2, 0.8)), plan=rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("moment", [PAIR[0]])]))
+    (null,) = ref._position_nulls[1].values()
+    assert null.delta is None and null.reason == f"{PAIR[1]} was not refined"
 
-    (g,) = _groups(weak_fe_cr._model)
-    paths = [f"phases.0.atoms.{k}.moment.dof0" for k in ("Fe1", "Cr2")]
-    values = {"phases.0.atoms.Fe1.occ": 0.5, "phases.0.atoms.Cr2.occ": 0.5, **{p: 1.0 for p in paths}}
-    assert "tied" in _not_pinnable(g, {paths[0]}, set(paths), values)
-    assert "was not refined" in _not_pinnable(g, {paths[0]}, {paths[0]}, values)
+
+# ================== every moment at zero, not their sum (#1692, 2026-12-23)
+
+def _doubled(m1, m2, ions) -> Phase:
+    """Two ions on one position of a cell doubled along c, its moments reversed
+    in the second half, so that every magnetic line is a satellite and none
+    sits on a nuclear one."""
+    atoms = []
+    for n, (z, sign) in enumerate(((0.0, 1.0), (0.5, -1.0))):
+        for name, ion, m in zip("ab", ions, (m1, m2), strict=True):
+            atoms.append(_atom(f"{name}{n}", ion.rstrip("0123456789+-"), (0.0, 0.0, z),
+                               ion=ion, occ=0.5, moment=(sign * m, 0.0, 0.0)))
+        atoms.append(_atom(f"O{n}", "O", (0.5, 0.5, z + 0.25)))
+    cell = _cell()
+    cell.a.value = cell.b.value = 4.0
+    cell.c.value = 9.0
+    return Phase(name="doubled", space_group="P 1", cell=cell, atoms=atoms,
+                 magnetic_symmetry=MagneticSymmetry(operations=["x,y,z,+1"]))
+
+
+def _doubled_fit(truth, ions, top, seed):
+    """The doubled cell refined with one moment per ion, as ``solve_magnetic``'s
+    ``tie_to_parent`` refines it."""
+    grid = np.arange(8.0, top, 0.05)
+    source = rx.Refinement(rx.Structure(phases=[_doubled(*truth, ions)]), neutron())
+    y = 0.05 * np.asarray(source.predict(grid)) + 60.0
+    y = y + np.random.default_rng(seed).normal(scale=np.sqrt(np.maximum(y, 1.0)))
+    ref = rx.Refinement(rx.Structure(phases=[_doubled(1.5, 1.5, ions)]), neutron())
+    for name in "ab":
+        ref.tie(f"phases.0.atoms.{name}1.moment.dof0", f"phases.0.atoms.{name}0.moment.dof0")
+    ref.fit(rx.PatternData(two_theta=grid.tolist(), intensity=y.tolist()), plan=PLAN)
+    return [r for r in ref.report().magnetic if r.cosited_with]
+
+
+def test_a_moment_seen_only_in_low_angle_satellites_is_supported():
+    """The case the 2026-12-23 ruling rests on.  Held at Σ occ·m = 0, Fe3+ and
+    Cr3+ grow large opposed moments that draw the same satellites, so the sum's
+    refit fits as well as the fit and a real 0.5 μ_B read as unsupported.  Red
+    if the verdict goes back to the sum.  Both halves of the cell carry it."""
+    rows = _doubled_fit((0.5, 0.5), ("Fe3+", "Cr3+"), 35.0, 1)
+    assert len(rows) == 4 and all(r.supported is True for r in rows)
+    assert rows[0].cosited_delta_chi2_zero > 100.0
+    assert "11.83 for 2 free moments" in rows[0].note
+    assert "their sum is not established" in rows[0].note
+
+
+def test_an_empty_position_seen_only_in_satellites_is_not_supported():
+    """The negative arm of the same geometry."""
+    rows = _doubled_fit((0.0, 0.0), ("Fe3+", "Ru5+"), 45.0, 1)
+    assert all(r.supported is False for r in rows)
+    assert rows[0].cosited_delta_chi2_zero < COSITED_SUPPORT_DELTA_CHI2
+
+
+def test_moments_that_cancel_are_supported_and_said_to_cancel():
+    """Fe3+ 3 and Ru5+ -3 μ_B: the ions carry moments and their sum does not.
+    "Supported" beside a site moment of zero is explained on the row."""
+    rows = _doubled_fit((3.0, -3.0), ("Fe3+", "Ru5+"), 130.0, 0)
+    assert rows[0].supported is True and rows[0].cosited_magnitude < 0.3
+    assert "The atoms carry moments, but their sum is not established" in rows[0].note
+
+
+def test_the_cut_follows_the_number_of_free_moments():
+    """9 for one, and for two the χ² value at the size 9 has for one."""
+    from rietx.report.magnetic import position_cut
+
+    assert position_cut(1) == COSITED_SUPPORT_DELTA_CHI2 == 9.0
+    # two degrees of freedom in closed form: the size is exp(-cut/2)
+    assert position_cut(2) == pytest.approx(-2.0 * math.log(math.erfc(3.0 / math.sqrt(2.0))))
+    assert position_supported(0.5, _null(10.0)) is True
+    assert position_supported(0.5, _null(10.0, moments=2)) is False
+    assert position_supported(0.5, _null(12.0, moments=2)) is True
+
+
+def test_a_sum_at_the_floor_does_not_put_the_position_there():
+    """The floor is read on the largest modulus: opposed moments can sum to
+    nothing on a position whose atoms carry them."""
+    model, values = compiled(mixed(3.0, -3.0))
+    (c,) = cosited_moments(model, values, {}, None, nulls={PAIR: _null(50.0, moments=2)})
+    assert c.magnitude < 1e-6 and c.supported is True
+    model, values = compiled(mixed(0.0, 0.0))
+    (c,) = cosited_moments(model, values, {}, None, nulls={PAIR: _null(50.0, moments=2)})
+    assert c.supported is False
 
 
 def _shared(truth, *, scale=1.0, how="pair", free_angles=False, others=()):

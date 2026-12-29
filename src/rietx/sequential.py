@@ -4113,7 +4113,8 @@ def _moment_diagnostics(series: SeriesResult) -> list[Diagnostic]:
     Empty for every series whose entries carry no moment row — which is every
     non-magnetic one, and is absence for cause rather than "no moment found".
     """
-    from .report.schemas import COSITED_SUPPORT_DELTA_CHI2, MOMENT_SUPPORT_SIGMA
+    from .report.magnetic import position_cut
+    from .report.schemas import MOMENT_SUPPORT_SIGMA
 
     out: list[Diagnostic] = []
     for site in series.magnetic_sites():
@@ -4148,9 +4149,10 @@ def _moment_diagnostics(series: SeriesResult) -> list[Diagnostic]:
             message = (
                 f"{name}: the moment is unsupported on {n_held} of {n} pattern(s) "
                 f"({100.0 * n_held / n:.0f}% of the series), with "
-                + (f"the moment per position at its floor, or chi2 raised by no "
-                   f"more than {COSITED_SUPPORT_DELTA_CHI2:g} × chi2_red × f^2 "
-                   f"when it is held at zero."
+                + (f"the moments there at their floor, or chi2 raised by no more "
+                   f"than the cut when they are held at zero ({position_cut(1):g} "
+                   f"× chi2_red × f^2 for one free moment, {position_cut(2):.4g} "
+                   f"for two)."
                    if cosited else
                    f"|m| at or below {MOMENT_SUPPORT_SIGMA:g}× its own esd."))
             by_plan = [lab for lab in blind if lab in unfreed]

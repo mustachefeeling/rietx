@@ -8,30 +8,39 @@ of zero the ratio |M|/esd passed 3 on 2.5-7 % of synthetic fits, and on 197 of
 200 fits that stopped in a flat valley.  So the verdict is read on a
 likelihood ratio instead, measured by refits rather than by curvature.
 
-**The zero-moment refit** (:func:`attach_position_support`, card 1).  After
-the fit, on a fresh copy of the fitted model (``Refinement._trial``, never a
-residual closure kept from the solve: a closure reused across solves stopped
-matching the answer it was captured from on 21 of 4 800 fits), the group's
-second atom is tied to the first so that Σ occ·c = 0 exactly
-(c₂ = −(occ₁/occ₂)·c₁: its modulus scaled by −occ₁/occ₂, its angles equal),
-and everything else the fit freed is refitted from two starts, the first
-atom's fitted moment and half of it, each refitted until its χ² stops falling
-as a profile point is (:data:`~rietx.schemas.interval.PARAMETER_INTERVAL_SETTLE_RUNS`).
-Δχ²(0) is the lowest data χ² reached less the fit's own, in units of the
-fit's χ²_red·f² (the scale every esd and profile cut is read in), and the
-verdict is :func:`~rietx.report.magnetic.position_supported`.  A refit that
-lands a full profile cut below the fit says the fit stopped above its minimum
-(D2 condition 2): the verdict is withheld with a pointer, and nothing here
-re-minimises (card 5).  Every co-sited position is refitted, zeroed or not
-(card 4).  Only a group of two atoms with held occupancies can be pinned this
-way; any other says so on its rows and is not tested.
+**The zero-moment refit** (:func:`attach_position_support`).  After the fit, on
+a fresh copy of the fitted model (``Refinement._trial``, never a residual
+closure kept from the solve: a closure reused across solves stopped matching the
+answer it was captured from on 21 of 4 800 fits), every moment on the position
+is held at zero and everything else the fit freed is refitted until its χ² stops
+falling as a profile point is
+(:data:`~rietx.schemas.interval.PARAMETER_INTERVAL_SETTLE_RUNS`).  Δχ²(0) is the
+data χ² reached less the fit's own, in units of the fit's χ²_red·f² (the scale
+every esd and profile cut is read in), and the verdict is
+:func:`~rietx.report.magnetic.position_supported`, at a cut that follows how many
+moments were held (:func:`~rietx.report.magnetic.position_cut`).  The null was
+Σ occ·m = 0 until 2026-12-23 (ruled on #1692): two unlike ions meet that with
+large opposed moments, which still scatter, so it missed a real moment seen only
+at low angle in all of 171 simulated fits, where every moment at zero found all
+171.
 
-**A position refined with one moment for both atoms** (ruled on #1692,
-2026-12-23): its moment is zero exactly where that moment is, so the refit holds
-the one modulus at zero instead (:func:`_every_modulus`).  Zero is written as
-rounding on the fitted value, which leaves the direction where the fit left it
-(:class:`_Held`).  A modulus that something outside the position follows is
-not tested, since holding it would change more than the position.
+Zero is written as rounding on the fitted value, which leaves the direction
+where the fit left it (:class:`_Held`).  A modulus that something outside the
+position follows is not tested, since holding it would change more than the
+position.  One modulus for both atoms, the usual model of a mixed site, is one
+moment held.  Only a group of two atoms with held occupancies is tested; any
+other says so on its rows.
+
+**The sum held at zero** (:func:`_zero_sum_refit`) is a second refit, where the
+two moduli are free: the second atom is tied to the first so that Σ occ·c = 0
+exactly (c₂ = −(occ₁/occ₂)·c₁), from two starts, the first atom's fitted moment
+and half of it.  It decides no verdict.  Under its cut on a supported position
+the note says the atoms carry moments whose sum is not established, and it is
+the |M| = 0 point of the profile interval below.
+
+A refit that lands a full profile cut below the fit says the fit stopped above
+its minimum (D2 condition 2): the verdict is withheld with a pointer, and
+nothing here re-minimises.
 
 **The position's profile interval** (:func:`attach_position_intervals`, card
 2).  Where D2 flags the position (an angle of the group left out at a
@@ -46,7 +55,8 @@ fit (the landing direction and the frame axis nearest it), the lower kept, so
 the profile is a function of |M| alone and not of the path the walk took.
 The ends are bracketed by doubling steps from the fit and solved with Brent's
 method, as :func:`~rietx.strategy.parameter_interval.profile_interval`'s are;
-the lower end is 0, a bound, where the zero-moment refit sits under the cut.
+the lower end is 0, a bound, where the refit with the sum at zero sits under the
+cut.
 D2 condition 2 withholds the interval, never the verdict.
 
 The refits are the package's own: every one runs on a copy (``record=False``),
@@ -131,13 +141,16 @@ class _Held:
     can end at a modulus below zero, which the answer states as the same moment
     the other way round, at a positive modulus (``canonical_dofs``).  A site
     whose direction follows these angles keeps the fit's, so a refit starts there.
-    ``moments`` is how many moduli move independently.
+    ``moments`` is how many moduli move independently, and ``sites`` every site
+    whose moment is then at zero: the position's own, and an equivalent position
+    refined with the same two moments, as in a doubled cell.
     """
 
     rows: dict[str, float]
     angles: tuple[str, ...]
     directions: dict[str, float]
     moments: int
+    sites: tuple[str, ...]
 
     def zero(self) -> dict[str, float]:
         """The values that hold every modulus of the position at zero."""
@@ -174,32 +187,34 @@ def _followers(refinement, row: str) -> set[str]:
             for q in t.table.entry_reach()[e.path] if not is_variable_path(q)}
 
 
-def _fitted_directions(refinement, g: _Group, fitted, values) -> dict[str, float]:
-    """The group's own angles in the chart the fit solved in (:class:`_Held`)."""
+def _fitted_directions(refinement, sites, fitted, values) -> dict[str, float]:
+    """The sites' own angles in the chart the fit solved in (:class:`_Held`)."""
     out: dict[str, float] = {}
-    for site in g.sites:
+    for site in sites:
         turned = float(fitted.get(f"{site}.moment.dof0", 0.0)) \
             * float(values[f"{site}.moment.dof0"]) < 0.0
-        for k in range(1, g.n):
+        for k in (1, 2):
             p = f"{site}.moment.dof{k}"
+            if p not in values:
+                break
             if _sources(refinement, p) != ({p: 1.0}, 0.0):
                 continue
             v = float(values[p])
             if p in fitted:
                 v = float(fitted[p])
             elif turned:      # the same direction reversed: θ → π − θ, φ → φ + π
-                v = np.pi - v if k < g.n - 1 else v + np.pi
+                v = np.pi - v if f"{site}.moment.dof{k + 1}" in values else v + np.pi
             out[p] = v
     return out
 
 
-def _moved_elsewhere(trial, g: _Group, values) -> str | None:
-    """A row outside the position that a trial's pin moved off the fitted value,
+def _moved_elsewhere(trial, sites, values) -> str | None:
+    """A row outside ``sites``' moments that a trial's pin moved off the fitted value,
     or ``None``.  A moment is compared as a vector, since two sets of numbers
     can state one moment."""
     from ..crystallography.magnetic.moments import _coefficients
 
-    own = {f"{site}.moment" for site in g.sites}
+    own = {f"{site}.moment" for site in sites}
     now: dict[str, dict[str, float]] = {}
     for r in trial.parameters():
         if r.path not in values or is_variable_path(r.path):
@@ -240,22 +255,29 @@ def _every_modulus(refinement, g: _Group, free: set[str], fitted, values
             return f"{p} was not refined"
         coefficients.append(terms)
         rows.update({q: float(fitted[q]) for q in terms})
-    outside = sorted(set().union(*(_followers(refinement, q) for q in rows))
-                     - set(g.dof0))
-    if outside:
-        return (f"{outside[0]} follows the same refined value as the position's "
-                f"moment, and holding that at zero would change both")
-    own = {f"{site}.moment.dof{k}" for site in g.sites for k in range(g.n)}
+    names = list(rows)
+    moments = int(np.linalg.matrix_rank(
+        np.array([[c.get(q, 0.0) for q in names] for c in coefficients])))
+    sites = list(g.sites)
+    for p in sorted(set().union(*(_followers(refinement, q) for q in rows))
+                    - set(g.dof0)):
+        # with one moment refined for the position, whatever else follows it
+        # leaves it untested (ruled on #1692).  Two free moments may be those of
+        # an equivalent position too, which then goes to zero with this one
+        found = _sources(refinement, p) if p.endswith(".moment.dof0") else None
+        if moments == 1 or found is None or found[1] != 0.0 or set(found[0]) - set(rows):
+            return (f"{p} follows the same refined value as the position's "
+                    f"moment, and holding that at zero would change both")
+        sites.append(p.removesuffix(".moment.dof0"))
+    own = {f"{site}.moment.dof{k}" for site in sites for k in range(3)}
     angles: list[str] = []
-    for p in sorted(own - set(g.dof0)):
+    for p in sorted(q for q in own if q in values and not q.endswith(".dof0")):
         found = _sources(refinement, p)
         angles += [q for q in (found[0] if found else ())
                    if q in free and _followers(refinement, q) <= own]
-    names = list(rows)
-    matrix = np.array([[c.get(q, 0.0) for q in names] for c in coefficients])
     return _Held(rows, tuple(dict.fromkeys(angles)),
-                 _fitted_directions(refinement, g, fitted, values),
-                 int(np.linalg.matrix_rank(matrix)))
+                 _fitted_directions(refinement, sites, fitted, values),
+                 moments, tuple(sites))
 
 
 def _one_direction(refinement, g: _Group, moving: set[str], values) -> bool:
@@ -284,65 +306,25 @@ def _cut_quantile() -> float:
     return interval_quantile(PARAMETER_INTERVAL_LEVEL, False)
 
 
-def _not_pinnable(g: _Group, free: set[str], moving: set[str], values,
-                  held: _Held | str | None = None) -> str | None:
-    """Why the zero-moment refit cannot pin this group, or ``None``.
+def _not_pinnable(g: _Group, moving: set[str], values,
+                  held: _Held | str) -> str | None:
+    """Why the zero-moment refit cannot test this group, or ``None``.
 
-    ``held`` is :func:`_every_modulus`'s answer: with one moment for the whole
-    position the refit holds that one, and a text says why it cannot.
-
-    ``free`` is the rows the fit freed, ``moving`` every row of the result: a
-    row appears iff the fit could move it (``RefinedParameter``), so an
-    occupancy that is tied to a free variable is in ``moving`` and not in
-    ``free``, and the refit, which fixes it at the fitted value, would let it
-    trade against the moment.
+    ``moving`` is every row of the result: a row appears iff the fit could move
+    it (``RefinedParameter``), so an occupancy that is tied to a free variable is
+    in it, and the test reads held occupancies only.  ``held`` is
+    :func:`_every_modulus`'s answer, a text where it found no way to hold them.
     """
     if len(g.atoms) != 2:
         return (f"{len(g.atoms)} atoms share the position; the zero-moment refit "
-                f"pins two")
-    for k in range(2):
-        site = _site(g, k)
+                f"tests two")
+    for site in g.sites:
         if f"{site}.occ" in moving:
             return (f"{site}.occ moves in the fit (refined or tied), and the "
-                    f"refit pins the moment at the fitted occupancies only")
+                    f"refit tests a position at held occupancies only")
         if not float(values[f"{site}.occ"]) > 0.0:
             return f"{site}.occ is not positive"
-        if f"{site}.moment.dof0" not in moving:
-            return f"{site}.moment.dof0 was not refined"
-    if set(g.dof0) <= free:
-        return None
-    if isinstance(held, str):
-        return held
-    if held is None or held.moments != 1:
-        tied = next(p for p in g.dof0 if p not in free)
-        return (f"{tied} is tied, not refined on its own; the refit pins two free "
-                f"moduli, or one that both follow")
-    return None
-
-
-def _one_modulus_refit(refinement, data, g: _Group, held: _Held, values, frozen,
-                       chi2_fit, scale, cut, cancel):
-    """The position's one modulus held at zero, the rest refitted, from one
-    start: no moment is left to start from two."""
-    from ..report.magnetic import PositionNull
-
-    try:
-        trial = refinement._trial(record=False)
-        trial.set_values(held.zero())
-        trial._pin([*held.rows, *held.angles, *frozen])
-        moved = _moved_elsewhere(trial, g, values)
-        if moved is not None:
-            raise ValueError(f"{moved} would move with it")
-    except (ValueError, KeyError) as exc:
-        return PositionNull(
-            paths=g.dof0, chi2_fit=chi2_fit, scale=scale, cut=cut,
-            reason=f"the position could not be pinned at zero ({exc})")
-    chi2, _r, runs, error = _settle(trial, data, f"cosited_zero:{_site(g, 0)}",
-                                    cancel, PARAMETER_INTERVAL_CHI2_TOL * cut * scale)
-    return PositionNull(
-        paths=g.dof0, chi2_fit=chi2_fit, scale=scale, cut=cut, chi2_zero=chi2,
-        n_refits=runs, reason=(None if chi2 is not None else
-                               f"the zero-moment refit failed ({error})"))
+    return held if isinstance(held, str) else None
 
 
 def _settle(trial, data, label: str, cancel, settled: float):
@@ -370,43 +352,84 @@ def _settle(trial, data, label: str, cancel, settled: float):
     return best[0], best[1], runs, error
 
 
-def _zero_refit(refinement, data, g: _Group, values, frozen, chi2_fit, scale,
-                cut, cancel):
-    """The group's moment held at zero, the rest refitted from two starts."""
-    from ..report.magnetic import PositionNull
+def _zero_refit(refinement, data, g: _Group, held: _Held, values, frozen,
+                settled, cancel):
+    """Every moment on the position held at zero, the rest refitted, from one
+    start since no moment is left to start: (χ², runs, why not)."""
+    try:
+        trial = refinement._trial(record=False)
+        trial.set_values(held.zero())
+        # pinned row by row (``Refinement._pin``), never by the setting, which a
+        # moment's modulus shares with its angles
+        trial._pin([*held.rows, *held.angles, *frozen])
+        moved = _moved_elsewhere(trial, held.sites, values)
+        if moved is not None:
+            raise ValueError(f"{moved} would move with it")
+    except (ValueError, KeyError) as exc:
+        return None, 0, f"the position could not be pinned at zero ({exc})"
+    chi2, _r, runs, error = _settle(trial, data, f"cosited_zero:{_site(g, 0)}",
+                                    cancel, settled)
+    return chi2, runs, (None if chi2 is not None else
+                        f"the zero-moment refit failed ({error})")
 
+
+def _zero_sum_refit(refinement, data, g: _Group, held: _Held, values, frozen,
+                    settled, cancel):
+    """Σ occ·m held at zero with both moments free, the rest refitted from two
+    starts: (χ² or ``None``, the first atom's moment there, runs)."""
     a0, a1 = _site(g, 0), _site(g, 1)
     o0, o1 = float(values[f"{a0}.occ"]), float(values[f"{a1}.occ"])
     mu = float(values[f"{a0}.moment.dof0"])
-    best, start, refits, errors = None, {}, 0, []
+    best, start, refits = None, {}, 0
     for fraction in (1.0, 0.5):
         try:
             trial = refinement._trial(record=False)
             if frozen:
-                # pinned row by row (``Refinement._pin``), never by the setting,
-                # which a moment's modulus shares with its angles
                 trial._pin(list(frozen))
             trial.set_values({f"{a0}.moment.dof0": fraction * mu})
             trial.tie(f"{a1}.moment.dof0", f"{a0}.moment.dof0", scale=-o0 / o1)
             for k in range(1, g.n):
                 trial.tie(f"{a1}.moment.dof{k}", f"{a0}.moment.dof{k}")
-        except (ValueError, KeyError) as exc:
-            errors.append(f"the position could not be pinned at zero ({exc})")
+            if _moved_elsewhere(trial, held.sites, values) is not None:
+                continue
+        except (ValueError, KeyError):
             continue
-        chi2, r, runs, error = _settle(trial, data, f"cosited_zero:{a0}", cancel,
-                                       PARAMETER_INTERVAL_CHI2_TOL * cut * scale)
+        chi2, r, runs, _error = _settle(trial, data, f"cosited_zero_sum:{a0}",
+                                        cancel, settled)
         refits += runs
-        if error is not None and chi2 is None:
-            errors.append(f"the zero-moment refit failed ({error})")
-            continue
-        if best is None or chi2 < best:
+        if chi2 is not None and (best is None or chi2 < best):
             best = chi2
             rows = {p.path: p.value for p in r.parameters}
             start = {f"{a0}.moment.dof{k}": float(rows[f"{a0}.moment.dof{k}"])
                      for k in range(g.n) if f"{a0}.moment.dof{k}" in rows}
-    return PositionNull(paths=g.dof0, chi2_fit=chi2_fit, scale=scale, cut=cut,
-                        chi2_zero=best, start=start, n_refits=refits,
-                        reason=None if best is not None else "; ".join(errors))
+    return best, start, refits
+
+
+def _position_null(refinement, data, g: _Group, held: _Held, fitted, free, values,
+                   frozen, chi2_fit, scale, cut, cancel):
+    """One position's record: every moment at zero, and the sum at zero."""
+    from ..report.magnetic import PositionNull
+
+    settled = PARAMETER_INTERVAL_CHI2_TOL * cut * scale
+    chi2, runs, why = _zero_refit(refinement, data, g, held, values, frozen,
+                                  settled, cancel)
+    null = PositionNull(paths=g.dof0, chi2_fit=chi2_fit, scale=scale, cut=cut,
+                        chi2_zero=chi2, n_refits=runs, reason=why,
+                        moments=held.moments)
+    if chi2 is None:
+        return null
+    if set(g.dof0) <= free:
+        summed, start, more = _zero_sum_refit(refinement, data, g, held, values,
+                                              frozen, settled, cancel)
+        if summed is None:
+            return dataclasses.replace(null, n_refits=runs + more)
+        # every moment at zero is one way to have the sum at zero
+        return dataclasses.replace(
+            null, n_refits=runs + more, chi2_sum=min(summed, chi2),
+            start=start if summed < chi2 else {})
+    if held.moments == 1 and _one_direction(refinement, g, set(fitted), values):
+        return dataclasses.replace(null, chi2_sum=chi2)
+    return null
 
 
 def live_position_nulls(refinement, result) -> dict | None:
@@ -418,7 +441,7 @@ def live_position_nulls(refinement, result) -> dict | None:
 
 
 def attach_position_support(refinement, data, *, cancel=None) -> None:
-    """Refit every co-sited position with its moment held at zero (card 1).
+    """Refit every co-sited position with its moments held at zero.
 
     Stores the :class:`~rietx.report.magnetic.PositionNull` of each group on
     the refinement, keyed to the result (``Refinement._position_nulls``, read
@@ -428,8 +451,8 @@ def attach_position_support(refinement, data, *, cancel=None) -> None:
     with no co-sited group, and nothing is refitted there.  ``cancel`` reaches
     every refit; a cancelled run keeps the records it finished.
 
-    Measured (Linux, one core, the Fe/Cr P 1 fixture at ×1 counts): two refits
-    of 0.2 s each beside a 0.5 s fit.
+    Measured (Linux, one core, the Fe/Cr P 1 fixture at ×1 counts): 0.2 s a
+    refit beside a 0.5 s fit, three refits a position with two free moduli.
     """
     result = refinement.result_
     model = getattr(refinement, "_model", None)
@@ -447,19 +470,15 @@ def attach_position_support(refinement, data, *, cancel=None) -> None:
     nulls: dict = {}
     for g in groups:
         held = _every_modulus(refinement, g, free, fitted, values)
-        why = _not_pinnable(g, free, moving, values, held)
+        why = _not_pinnable(g, moving, values, held)
         if why is not None:
             nulls[g.dof0] = PositionNull(paths=g.dof0, chi2_fit=chi2_fit,
                                          scale=scale, cut=cut, reason=why)
             continue
         try:
-            if not set(g.dof0) <= free:
-                nulls[g.dof0] = _one_modulus_refit(
-                    refinement, data, g, held, values, frozen, chi2_fit, scale,
-                    cut, cancel)
-                continue
-            nulls[g.dof0] = _zero_refit(refinement, data, g, values, frozen,
-                                        chi2_fit, scale, cut, cancel)
+            nulls[g.dof0] = _position_null(
+                refinement, data, g, held, fitted, free, values, frozen,
+                chi2_fit, scale, cut, cancel)
         except RefinementCancelled:
             break
     refinement._position_nulls = (result, nulls)
@@ -537,7 +556,7 @@ def attach_position_intervals(refinement, data, *, cancel=None) -> dict:
     rows = {r.path: r for r in result.parameters}
     for c in flagged_positions(result, _cosited(refinement, result, nulls)):
         null = c.null
-        if null is None or null.delta is None:
+        if null is None or null.chi2_sum is None:
             continue
         try:
             interval = _position_profile(refinement, data, c, cancel=cancel)
@@ -559,8 +578,8 @@ def _position_profile(refinement, data, c, *, cancel=None):
     """The 95 % profile interval of one position's |M|, or ``None``.
 
     The profile-likelihood interval of Venzon & Moolgavkar (1988, Appl.
-    Statist. 37, 87), whose lower end is the bound |M| = 0 where the zero-moment
-    refit sits under the cut (Hamilton, 1965, Acta Cryst. 18, 502; Self &
+    Statist. 37, 87), whose lower end is the bound |M| = 0 where the refit with
+    the sum at zero sits under the cut (Hamilton, 1965, Acta Cryst. 18, 502; Self &
     Liang, 1987, J. Am. Statist. Assoc. 82, 605).
     """
     result = refinement.result_
@@ -608,7 +627,7 @@ def _position_profile(refinement, data, c, *, cancel=None):
 
         probe = refinement._trial(record=False)
         probe.set_values(at(v0))
-        if _moved_elsewhere(probe, g, values) is not None:
+        if _moved_elsewhere(probe, held.sites, values) is not None:
             return None
     null = c.null
     scale = null.scale
@@ -618,9 +637,9 @@ def _position_profile(refinement, data, c, *, cancel=None):
     esd = c.esd
     step = esd if (esd is not None and 0.0 < esd <= v0) else 0.5 * v0
     points: list[ParameterIntervalPoint] = [ParameterIntervalPoint(
-        value=0.0, runs=null.n_refits, chi2=null.chi2_zero,
-        delta_chi2=null.chi2_zero - chi2_fit, status="converged")]
-    measured = {v0: 0.0, 0.0: null.chi2_zero - chi2_fit}
+        value=0.0, runs=null.n_refits, chi2=null.chi2_sum,
+        delta_chi2=null.chi2_sum - chi2_fit, status="converged")]
+    measured = {v0: 0.0, 0.0: null.chi2_sum - chi2_fit}
     spent = {"n": 0}
 
     class _Stopped(Exception):

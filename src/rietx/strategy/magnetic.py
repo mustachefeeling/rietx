@@ -2929,8 +2929,7 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
                    f"solver stopped: "
                    + ", ".join(f"class {t.class_index}" for t in short) + ")")
         if refined and not any(t.supported for t in refined):
-            from ..report.schemas import COSITED_SUPPORT_DELTA_CHI2
-            from ..schemas.structure import MOMENT_FLOOR_MU_B
+            from ..report.magnetic import position_cut
 
             # each moment by the number the gate reads: a position's zero-moment
             # refit (a co-sited row), a degenerate pair's quadrature sum, else
@@ -2952,16 +2951,15 @@ def _rank(trials: list[MagneticTrial], tie_width: float):
                     "floor or below MOMENT_SUPPORT_SIGMA of its own esd")
             if failed:
                 tests.append(
-                    "every tested mixed-occupancy position's moment is at its "
-                    "floor or raises chi2 by no more than "
-                    f"{COSITED_SUPPORT_DELTA_CHI2:g} × chi2_red × f^2 when it "
-                    "is held at zero")
-            # a position above the floor with no verdict was never tested (the
+                    "every tested mixed-occupancy position has its moments at "
+                    "the floor, or holding them at zero raises chi2 by no more "
+                    f"than the cut ({position_cut(1):g} × chi2_red × f^2 for one "
+                    f"free moment, {position_cut(2):.4g} for two)")
+            # a position with no verdict was never tested (the
             # ruling on #1692), which is not the same as failing the test
             untested = sorted({
                 m.label for m in rows
-                if m.cosited_with and m.supported is None
-                and (m.cosited_magnitude or 0.0) > MOMENT_FLOOR_MU_B})
+                if m.cosited_with and m.supported is None})
             # a modulus (or pair) with no esd was never tested either; with
             # one, or such a position, "an unmagnetised pattern" claims more
             # than was measured
