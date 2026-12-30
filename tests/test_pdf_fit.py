@@ -101,6 +101,23 @@ def test_a_new_instrument_finds_its_scale_and_damping_together(qdamp, scale):
     assert _values(result)["instrument.envelope.qdamp"] == pytest.approx(qdamp, rel=1e-4)
 
 
+@pytest.mark.parametrize("off", [100, 1e4])
+@pytest.mark.parametrize("name", ["corundum", "wurtzite"])
+def test_a_damping_freed_beside_a_scale_far_too_high_is_found(name, off):
+    """The solver keeps the longest a column has been, and the damping's is as long as the
+    scale is high.  It crawled from there, and three short steps read as convergence."""
+    r = np.arange(180, 1501, 2) * 0.01
+    phase = _phase(*CRYSTALS[name])
+    model, values = _model(phase, "neutron", r=r, qdamp=.05, record=dict(RECORD))
+    data = PDFData(r=r.tolist(), g=model.evaluate(values).tolist(), record=dict(RECORD))
+    start = PDFInstrument(kind="pdf_neutron", scale=P(value=off))
+    result = rx.refine_pdf(Structure(phases=[phase]), start, data,
+                           stages=[["instrument.scale", "instrument.envelope.qdamp"]],
+                           extension=20.0)
+    assert _values(result)["instrument.scale"] == pytest.approx(1, rel=1e-5)
+    assert _values(result)["instrument.envelope.qdamp"] == pytest.approx(.05, rel=1e-4)
+
+
 def test_correlated_motion_leaves_its_bound_at_zero():
     phase, data = _true(pdf=PDFTerms(delta2=P(value=1.2)))
     start = _start(phase, pdf__delta2=-1.2)

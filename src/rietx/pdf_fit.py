@@ -77,7 +77,7 @@ from .model.restraints import (
 )
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
-from .optimize.lm import FTOL, LinearInequality
+from .optimize.lm import _CURVATURE_GATE, FTOL, LinearInequality
 from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
 from .params.pdf import PDFParameterTable
 from .params.vector import clear_fixed_site_flags
@@ -1028,7 +1028,9 @@ class _Fit:
                 finally:
                     self.watch = False
             self.nfev += self.outcome.nfev
-            pressed = self.outcome.n_truncated + self.no_curve > 0
+            # a solve still this damped was crawling, and its last steps were short for that
+            pressed = (self.outcome.n_truncated + self.no_curve > 0
+                       or self.outcome.lambda_final >= _CURVATURE_GATE)
             self.table.commit(self.outcome.x)
             before = _cost(self.residual(self.table.x0()))
             grid = self.model.q_step
@@ -1045,7 +1047,7 @@ class _Fit:
             after = _cost(self.residual(self.table.x0()))
             # a solve that met the edge of its grid of r stopped there, minimum or not
             finer = grid is not None and self.model.q_step.finest < grid.finest
-            # and one that met the edge of what has a width went along its tangent
+            # and one that met the edge of what has a width went along its tangent, or crawled
             further = pressed and started - before > FTOL * started + self.rounding
             settled = (not finer and not further
                        and abs(after - before) <= FTOL * before)
