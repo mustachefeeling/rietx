@@ -757,7 +757,9 @@ class _Fit:
         #: the share of an independent point one point of the data is, so a
         #: restraint meets as many observations as were made
         self.share = 1.0 if spacing is None else min(1.0, float(np.diff(r).mean()) / spacing)
-        self.weight = (np.ones(len(r)) if sigma is None else 1.0 / sigma)
+        # without esds every point weighs alike, and by the size of G(r): its unit is anybody's
+        size = float(np.sqrt(np.mean(data.g_values()**2))) or 1.0
+        self.weight = np.full(len(r), 1.0 / size) if sigma is None else 1.0 / sigma
         self.sigma = sigma
         self.model = self.compile(table.decode(table.x0()))
 
