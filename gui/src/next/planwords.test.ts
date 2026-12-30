@@ -25,8 +25,8 @@ const rows = [
   { path: "phases.0.cell.a", help_key: "phases.*.cell.a", refinable: true },
   { path: "phases.0.cell.c", help_key: "phases.*.cell.c", refinable: true },
   { path: "phases.0.cell.b", help_key: "phases.*.cell.b", refinable: false },
-  { path: "phases.0.atoms.0.biso", help_key: "phases.*.atoms.*.biso", refinable: true },
-  { path: "phases.0.atoms.1.biso", help_key: "phases.*.atoms.*.biso", refinable: true },
+  { path: "phases.0.atoms.Ca1.biso", help_key: "phases.*.atoms.*.biso", refinable: true },
+  { path: "phases.0.atoms.O1.biso", help_key: "phases.*.atoms.*.biso", refinable: true },
   { path: "instrument.zero_shift", help_key: "instrument.zero_shift", refinable: true },
   { path: "instrument.background.c0", help_key: "instrument.background.c*", refinable: true },
   { path: "instrument.background.c1", help_key: "instrument.background.c*", refinable: true },
@@ -69,6 +69,14 @@ describe("the picker", () => {
     expect(names).toContain("Quartz: Cell");
     expect(names).toContain("Calcite: Cell");
     expect(names).not.toContain("Calcite: Biso");
+  });
+
+  it("keeps each phase's own groups when two phases share a name (WP-2378)", () => {
+    const two = [...rows, { path: "phases.1.cell.a", help_key: "phases.*.cell.a", refinable: true },
+                 { path: "phases.1.cell.c", help_key: "phases.*.cell.c", refinable: true }];
+    const globs = pickOptions(two, corpus, ["Quartz", "Quartz"]).groups.map((g) => g.glob);
+    expect(globs).toContain("phases.0.cell.*");
+    expect(globs).toContain("phases.1.cell.*");
   });
 
   it("narrows to a pool, and a search reads words and glob alike", () => {

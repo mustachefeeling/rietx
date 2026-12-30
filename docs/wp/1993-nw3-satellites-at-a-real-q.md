@@ -1,9 +1,8 @@
 # WP-1993 — N-W3: satellites at a real q, to order m, with (h k l m) rows
 
-Milestone: unscheduled · Status: 🔄 2026-12-07 — N-W3a (`satellite_positions`, positions at a real q) merged as PR #1871, under A2 as ruled; N-W3b (the (h k l m) rows) remains
+Milestone: unscheduled · Status: ✅ 2026-12-27 — satellite positions and (h k l m) rows at a real q are on `main` (PRs #1871, #2254, #2300, #2498, #2605); issue #678 stays open for its other chunks
 Track: Data and metadata in, a structure out
 Depends on: — (N-W1 landed as PR #682; 1992 soft, the same package)
-Priority: P3 2026-10-16 — library code with a contributor ready to build it; the k-search (#795, WP-1418) and both future forward models read it
 
 ## Goal
 
@@ -53,27 +52,6 @@ The ruling is posted on #678. This paragraph records the decision the first
 task asks for. The task boxes are left as Mike's branch has them, so that
 branch merges clean.
 
-### Inherited
-
-- **2026-12-01, from the issue triage (#1452, a proposal): a profile-only rung reads this
-  WP's rows.** Mike proposes a Le Bail/Pawley fit whose satellite rows come from N-W3a at a
-  real q, to a stated order cap |m| ≤ m_max, with q refined and no structure factor. It
-  would return the cell and q with esds, intensities per (hklm), and the residual per
-  order. The order cap follows JANA's powder module (Dušek et al. 2001, *J. Appl. Cryst.*
-  34, 398, p. 399). The issue's evidence is four public modulated sets run on `a84379aac`;
-  its numbers are the reporter's and are not reproduced here. Mike ruled the two
-  magnetic-path questions on the thread (2026-11-13, under #1075): the rung may land before
-  N-W4's full schema only as N-W4's own `Modulation.q`, the A3 door, with no precursor
-  field; and the real-q path sits beside `Phase.propagation_vector`, every rational
-  first-order fixture bit-identical. Two calls stay the maintainer's: whether the rung is
-  scheduled under the v2+ fence at all, and the stored form of `Modulation.q` if it lands
-  before N-W4 (a stored format). Questions 2 (default m_max) and 3 (per-order widths, N-W8)
-  are open. Checked against the tree at `adc4fcd79`: `K_MAX_DENOMINATOR` is 64
-  (`representation/irreps.py`); `superspace/operators.ModulationVector` (q as a rational part
-  plus free directions) exists, but no `Phase` field carries a real q. This WP's N-W3a
-  positions are the rung's first piece either way, so nothing here changes until the
-  scheduling call is made.
-
 ## Non-goals
 
 - The structure factor at a satellite (N-W5, N-W6) and satellite widths (N-W8).
@@ -84,9 +62,10 @@ branch merges clean.
 - [x] Decide A2 with the maintainer and record it here as `Decided YYYY-MM-DD`.
       *(Decided 2026-12-05, in Context; ticked 2026-12-07.)*
 - [x] Satellite positions at a real q (N-W3a).
-- [ ] The (h k l m) rows, dedup, absences and coincidence merge.
-- [ ] Tests: the 1326 fixtures bit-identical at m = ±1; the three de Wolff conditions; the negative control
-- [ ] Skill: none expected while the package stays unexported; say why at handover
+- [x] The (h k l m) rows, dedup, absences and coincidence merge.
+- [x] Tests: the 1326 fixtures bit-identical at m = ±1; the three de Wolff conditions; the negative control
+- [x] Skill: none. `rietx` does not export the call and no fit reads it, so an agent
+      driving a refinement has no field, verb or code to learn from it yet.
 
 ## Acceptance
 
@@ -102,6 +81,164 @@ branch merges clean.
 - Issues #678, #258, #795.
 
 ## Handover log
+
+- **2026-12-27, closed** (PR #2658, docs only, by a ghostshift runner) — rietx can list where the satellites of a modulated
+  structure fall when the modulation does not repeat with the lattice, and which of them the symmetry forbids. Every task was done by 2026-12-16
+  and its follow-ups by 2026-12-24, so nothing was left to build.
+  - *Settled by Claude* under Yue's instruction that a rule naming him as approver no longer sends a call to him where the
+    answer is clear. No entry here records a question for him about the close. A blind `decision-check` agreed.
+    Alternative: leave it open for him.
+  - *Where the Inherited notes went.* The profile-only rung (#1452) is WP-2420, built in PR #2528. The ruling of 2026-12-22 below
+    keeps a second modulation vector (#2330) refused by name. The wrong parent index of `satellite_reflections`
+    (#2304) waits for the first structure factor of a satellite. ROADMAP § v2+ names #2330 and #2304, and both
+    issues stay open with their evidence.
+  - *Next.* Nothing here. Issue #678 stays open for N-W4 onwards.
+
+- **2026-12-24** — A refused call now names the function the caller wrote, and an argument that
+  function takes. Three calls used to advise a value they have no argument for. The two
+  follow-ups the 2026-12-22 entry left had already landed, so this session looked for the same
+  fault nearby (a ghostshift runner, PR #2605).
+  - *Already done.* PR #2498 (Michael Gaultois, merged 2026-12-23 as `4895ed56f`) gave the shared
+    readers a caller's name and deleted `_as_named`. `satellite_rows`' refusals name it, and each
+    keeps its cause. That PR wrote no entry here, so the 2026-12-22 *Next* below is out of date.
+  - *Done: siblings of the first follow-up.* `line_irreps` refused in the name of
+    `little_group_on_line`, and `indexing.kvector.score_kvector` in the name of
+    `satellite_d_spacings`. Each now names itself. `satellite_reflections`,
+    `satellite_d_spacings` and `score_kvector` take `k`. For a denominator too large to code they
+    spoke of `q` and advised a float λ, which none of them takes. They now name `k` and ask for a
+    shorter ratio. `_check_code_width` and `_row_orbits` had `satellite_positions` as a default
+    caller, and now require the name.
+  - *Changed with them.* `satellite_d_spacings` checks every k before it builds the parent grid.
+    No number changed, and no exported name.
+  - *Not generalised.* `little_group_on_line` and the other line calls read a bare vector through
+    the superspace parser, whose refusal says "a superspace group needs at least one
+    incommensurate component in q". It names `q`, and no function. A scan of `src/` for refusals
+    that open with another name gave 51 hits outside these modules, some of them field names.
+    The ones in the magnetic modules are mostly private helpers naming the public call they
+    serve. The rest were not read.
+  - *Measured* (Windows 11, Python 3.12, `[dev]`): the satellite, superspace,
+    incommensurate, magnetic-irrep, k-vector and k-search files, slow rows included, gave 792
+    passed and 1 xfailed. The fast suite (`-n 4`, 1 h 4 min, beside other runs) gave 22393
+    passed, 633 skipped, 36 xfailed and 2 failed. Both failures were in
+    `tests/test_validation_matrix.py`: no feature claimed the new manual page's headings. With
+    the feature registered that file gives 1432 passed. The fast suite was not run again after
+    that fix and the merge of `main` that followed it. On the merged tree 15 files (satellite,
+    k-search, manual, audit, help, skill, API-choice and matrix) gave 2416 passed and 1 skipped.
+  - *Next.* Nothing to build here. Issue #2304 waits for the first code that reads a parent index
+    for a structure factor. Closing this WP and issue #678's N-W3 part is the maintainer's.
+
+- **2026-12-22 (2nd entry)** — Fitting an incommensurate structure's cell and repeat vector is
+  now approved work. A full modulated structure is not (docs only, PR #2521).
+  - **Ruled by Yue, 2026-12-22:** "Go with your leans", his answer to a brief on issue #678
+    whose lean was the first step only. The step is N-W4a in the issue's table of 2026-12-17:
+    a profile-only `Phase.modulation`, the cell and the modulation vector refined with esds,
+    Pawley rows at a real q (#1452), and no structural model.
+  - Its stored form holds a list of vectors and refuses more than one by name for now.
+  - Not approved: the waves on `Atom` and what follows them (N-W4b, N-W5, N-W6, N-W10). Mike's
+    correction of 2026-12-22 on #678 says that format still lacks crenel sites, Legendre
+    displacement terms and the stored superspace group. N-W4a stores none of these.
+  - *Next.* N-W4a needs its own WP, cut with its build. No open WP owns it. PR #2333 cuts the
+    forward seam (WP-2380) and the subspace builder (WP-2381), and neither is this step.
+
+- **2026-12-22** — A caller can now give the harmonic orders and the modulation value of a
+  satellite call as a Python set. Before, `harmonics={1, 2}` was refused with a message that
+  asked for a set. PR #2254 is on `main`, and it answers the first follow-up of #1871's review.
+  Entry by a ghostshift runner, docs only, in PR #2468.
+  - *Done* (PR #2254, Michael Gaultois, merged as `38dcdb93e`): `irreps._declared_items` turns
+    a tuple, list, array, set or generator into its items. A scalar, a string or a mapping
+    stays one item, so `main`'s refusals of those still fire. `irreps._declared_lambdas`
+    accepts a set of one λ. It refuses a set of several, because a set has no order to pair
+    its values with `q.free`. `satellite_positions`, `little_group_on_line` and
+    `extended_little_group_on_line` read their arguments through these.
+  - *Checked for this entry* on `main` at `2b8410c57` (Windows 11, Python 3.12, `[dev,jax]`):
+    `satellite_rows` shares the readers and gains the same behaviour. On `P 4/m m m` at
+    (0, 0, 0.3), sets and tuples give the same 97 rows.
+  - *Not built by #2254:* a warning for a float λ on a low-denominator rational. It needs a
+    threshold and so an audit row.
+  - *Why the WP stays open.* Every task is ticked, but two follow-ups have no other owner. The
+    shared readers still write `satellite_positions` into their refusals, and
+    `satellite_rows` renames it through `_as_named`. That wrapper also hides the original
+    exception (`from exc.__cause__`). The Inherited section holds issue #2304 and the
+    scope questions of #2330 and #1452 as well.
+  - *Next.* One small PR: a caller argument for the shared readers, which removes `_as_named`
+    and the lost exception with it. Issue #2304 waits for the first code that reads a parent
+    index for a structure factor. Then the maintainer closes the WP or moves what is left.
+
+- **2026-12-20** — PR #2300 merged (a ghostshift runner, bookkeeping-only PR #2443).
+  N-W3b is on `main`: `satellites.satellite_rows` gives satellite reflections as integer
+  (h k l m) rows with their multiplicities, d-spacings and what the superspace operators
+  allow at each row. Both halves of N-W3 are now on `main`, so every task here is ticked.
+  The package does not export the call, so no user-facing call changed.
+  *Done.* Merged on 2026-12-20 as `3df347175`. No task box changed in this PR: the
+  2026-12-16 entry had ticked them all. Status line dated and set to "tasks done".
+  The WP stays 🔄 and issue #678 stays open: closing both is the maintainer's call.
+  *Measured* (the reviewer, independent of the PR's own tests): an FFT oracle that
+  symmetrises random noise in 4D agreed with the allowed/absent answers over 28 superspace
+  groups, 625 rows each, 0 mismatches; a brute-force enumeration matched counts,
+  multiplicities and d-spacings on I, C and F lattices, 16 of 16; the full suite, fast and
+  slow, on the merged tree: 20 447 passed, 0 failed (macOS arm64, `[dev,jax]`).
+  *Next* (the follow-ups #2300 names, none built here): give the refusals shared with
+  `satellite_positions` a caller argument (#2254 landed 2026-12-22, so this is ready); fix
+  `satellite_reflections`' off-lattice parent index (issue #2304) before any forward model
+  reads it; `_as_named` drops the original exception from the chain, also ready
+  now. Then the maintainer closes the WP, or files these as a follow-up WP.
+
+- **2026-12-16** — N-W3b built: `satellites.satellite_rows(space_group, cell,
+  wavelength, two_theta_range, q=None, lambdas=None, harmonics=(1,))` gives the
+  satellites as integer (h k l m) rows (`SatelliteRows`: `hklm`, `multiplicity`
+  by enumeration, `d`, `members`), so the forward models and the k-search have
+  rows to read. *Done:* one orbit engine (`_row_orbits`) serves positions and
+  rows, and `_position_orbits` is its d column; `space_group` is a
+  `SuperspaceGroup` (orbits under its (3+1)D point group, H over its
+  reciprocal superspace lattice, what its operations allow at each row) or a
+  3D group with a declared `q` (orbits under its Laue group, as
+  `satellite_reflections`; the `*_allowed` fields are `None`);
+  `superspace_allowed(group, hklm)` derives, in integer arithmetic, whether a
+  density, a magnetic structure factor and its part perpendicular to Q may be
+  non-zero, and `kind` labels a row nuclear, magnetic, mixed or absent; no row
+  is dropped for an absence; a `Fraction` λ merges the indices on one Q into
+  one row whose `members` lists them (m = 0 for a main reflection), a float
+  merges nothing; `_satellite_orbits` takes its orders as an argument whose
+  default is `_ORDERS`; the Theory tab has the condition h·v + mδ ∈ ℤ.
+  *Measured* (`tests/test_satellite_rows.py`, 31 tests, macOS arm64, `[dev]`):
+  on the 133 WP-1326 cases d and multiplicity are `satellite_reflections`'s
+  bit for bit and in order; de Wolff's (c/s) L + m = 2n and (6₃/h)
+  3L + m = 6n (Table 3, p. 634) and H + K + m = 4n at H = K for the element
+  (5.13) of W^{P4bm}_{qq1̄} (p. 635) come out of the operators on a grid of
+  4 374 rows, and the catalogued groups holding those elements obey them;
+  the three answers agree with a numerical projector on 9 catalogued groups
+  and the same 9 with {1′|000½}; NbTe₄ P4/mcc(½,½,0.691), Cu Kα₁, 5-140°: 156
+  rows (2 080 Q) at m = ±1 and 356 rows (4 230 Q) to m = ±2, each row's
+  multiplicity and d equal to a brute force over the integer grid, on both
+  entries; P m m m at γ = ½: 32 merged rows against 64 for a float 0.5; the
+  P b c a control is still 41 against 51. Twelve planted faults (R for Rᵀ,
+  M dropped, δ dropped, no merge, glides on the parents, a wrong
+  multiplicity, tr(R) for tr(R) − 1, θ ignored, centrings ignored, the
+  off-lattice index passed through, the main-reflection member dropped, no
+  Friedel merge) each turn 1 to 10 of the 31 red. *Gotchas:* on a centred
+  lattice `satellite_reflections` can name a parent outside the reciprocal
+  lattice: it writes Q = H − k as (H − 2k, +1) whenever 2k is integral,
+  without the centring test (1 061 of 41 709 rows, 18 of the 133 cases, I, F
+  and R lattices). The position, d and multiplicity are right and nothing
+  reads the index for intensity today. `satellite_rows` returns those rows as
+  (H, −1); `satellite_reflections` is unchanged, and the fix belongs with
+  whatever first reads its parents for a structure factor. At a commensurate
+  section the Q of one orbit are equivalent only under the operations the
+  section keeps, so a forward model at one t₀ passes the group it works in;
+  the phase each member carries there is the structure factor's. The refusals
+  shared with `satellite_positions` are renamed by a wrapper so that #2254,
+  which edits those readers, merges clean; give them a caller argument after
+  it lands. Two rows of NbTe₄ at m = ±2 have d one ulp apart on Linux and
+  equal on macOS, and `_order_by_d` keeps such a pair in input order
+  (WP-2315), so a test asserts the order under `_D_TIE_REL`, never bit-strict.
+  *Suite* (Linux x86-64, Python 3.12, `[dev]` venv whose metadata still says
+  1.14.0.dev0, `-n 8 --dist loadgroup`): `-m "not slow"` 18 810 passed, 376
+  skipped, 31 xfailed, 9 failed; the 9 (`test_skill`'s version test and the 8
+  tutorials) fail the same way on `main` at `23130f555` in that venv. This
+  WP's acceptance selection: 365 passed, 17 skipped, 1 xfailed, 0 failed.
+  *Next:* the forward seam, then N-W5 and N-W6 read these rows. A
+  warning for a float λ on a low-denominator rational is a threshold and is
+  not built here.
 
 - **2026-12-07** — PR #1871 merged (a ghostshift runner, close-only PR #2065). N-W3a is
   on `main`: `satellites.satellite_positions` gives the satellite positions of a phase at

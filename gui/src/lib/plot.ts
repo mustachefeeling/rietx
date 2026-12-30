@@ -48,8 +48,8 @@ export function curveColors(read: (name: string) => string): {
     diff: pick("--plot-diff", "#6b6259"),
     // the last fit while a preview is drawn over it (WP-2218)
     last: pick("--plot-last", "#849499"),
-    // a node the History tab compares, dashed (WP-2211)
-    compare: pick("--plot-compare", "#403a35"),
+    // another fit than the last one: a compared step, or an agent's (WP-2398)
+    compare: pick("--plot-compare", "#7a3fc9"),
     zero: pick("--plot-zero", "#cfcfcf"),
     // The peak layer's two (WP-1210).  It had none: the markers took `--accent`
     // and the fitted curve `--bad`, which on the light theme *are* `--plot-diff`
@@ -106,12 +106,26 @@ export interface Window {
    *  in the result at all, which is why the payload's `kept` sets them apart */
   excluded?: { two_theta: ArrayLike<number>; y_obs: ArrayLike<number> };
   n_excluded?: number;
+  /** every channel of the pattern, once each. The two arms above are no
+   *  partition of it: `two_theta` is what the last fit kept and `excluded` is
+   *  what the next one leaves out, so a region drawn since is in both and one
+   *  deleted since is in neither. */
+  channels?: ArrayLike<number>;
   /** the curves on screen were fitted over a different channel set */
   stale?: boolean;
   /** every emission line's reflection positions, per phase */
   ticks?: Record<string, number[]>;
   /** which reflection each entry of `ticks` is, pinned to it by index */
   tick_hkl?: Record<string, number[][]>;
+}
+
+/** How many of the pattern's channels lie in [lo, hi], ends included as the
+ *  server's mask takes them. */
+export function channelsIn(w: Window | null, lo: number, hi: number): number {
+  const xs = w?.channels ?? [];
+  let n = 0;
+  for (let i = 0; i < xs.length; i++) if (xs[i] >= lo && xs[i] <= hi) n++;
+  return n;
 }
 
 /**

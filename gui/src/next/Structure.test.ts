@@ -18,6 +18,7 @@ const RUTILE = JSON.parse(readFileSync(resolve(process.cwd(), "../tests/data/gui
 const calls: Array<{ values: Record<string, number> | null | undefined }> = [];
 let refuse: Error | null = null;
 let broken: Error | null = null;
+let atomless = false;
 vi.mock("../api", async (original) => ({
   ...(await original<typeof import("../api")>()),
   api: {
@@ -26,11 +27,15 @@ vi.mock("../api", async (original) => ({
       calls.push({ values });
       if (broken) return Promise.reject(broken);
       if (values && refuse) return Promise.reject(refuse);
-      return Promise.resolve(structuredClone(RUTILE));
+      return Promise.resolve({ ...structuredClone(RUTILE),
+        ...(atomless ? { sites: [], atoms: [], n_cell: 0, bonds: [], polyhedra: [],
+                         polyhedra_dropped: [], note: "No atoms" } : {}) });
     },
   },
 }));
 
+import { frames } from "../test-gl3d";
+import { GUARD } from "../test-guard";
 import { structureReadout, structureValues } from "./structure";
 import Structure from "./Structure.svelte";
 
@@ -39,7 +44,7 @@ const titleText = () => document.querySelector(".gtitle")!.textContent!.replace(
 
 async function settle(ready: () => boolean) {
   await vi.waitFor(() => { flushSync(); if (!ready()) throw new Error("not yet"); },
-                   { timeout: 15000, interval: 20 });
+                   GUARD);
   await tick();
   flushSync();
 }
@@ -50,6 +55,7 @@ afterEach(() => {
   calls.length = 0;
   refuse = null;
   broken = null;
+  atomless = false;
   document.body.innerHTML = "";
 });
 
@@ -113,6 +119,66 @@ describe("the Structure graph", () => {
     flushSync();
     expect(ti.getAttribute("aria-pressed")).toBe("false");
   });
+
+  it("sets the polyhedra apart from the species, their switch a box (round 3, item 8)", async () => {
+    show({});
+    await settle(() => !!document.querySelector(".key .polys"));
+    const group = document.querySelector<HTMLElement>('.key [role="group"][aria-label="Polyhedra"]')!;
+    // the species stay outside the group, and the group holds the box and
+    // one switch per formula
+    const outside = [...document.querySelectorAll('.key [aria-label="Atoms"] > .entry')]
+      .map((b) => b.textContent!.trim());
+    expect(outside).toEqual(expect.arrayContaining(["Ti", "O"]));
+    expect(outside).not.toContain("Polyhedra");
+    const box = group.querySelector<HTMLInputElement>('label input[type="checkbox"]')!;
+    expect(box.closest("label")!.textContent!.trim()).toBe("Polyhedra");
+    expect(box.checked).toBe(true);
+    const formulas = [...group.querySelectorAll<HTMLButtonElement>("button.entry")];
+    expect(formulas.length).toBeGreaterThan(0);
+    expect(formulas.every((b) => !b.disabled)).toBe(true);
+    // unticking the box greys every formula's switch, and ticking brings them back
+    box.click();
+    flushSync();
+    expect(box.checked).toBe(false);
+    expect(formulas.every((b) => b.disabled)).toBe(true);
+    box.click();
+    flushSync();
+    expect(formulas.every((b) => !b.disabled)).toBe(true);
+  });
+
+  it("draws a phase with no atoms as its cell, with no Atoms box", async () => {
+    atomless = true;
+    show({});
+    await settle(() => titleText() === "Structure at the current values No atoms" && frames.length > 0);
+    expect(document.querySelector(".key")).toBeNull();
+    expect(frames.at(-1)!.scene.lines.length).toBeGreaterThan(0);
+  });
+
+  it("switches the atoms off and leaves the bonds and polyhedra drawn (Yue, 2026-12-18)", async () => {
+    // "structure viewer: are the atoms toggle-able? aside from balls or
+    // ellipsoids, we should also be able to switch them on/off."
+    show({});
+    await settle(() => !!document.querySelector(".key") && frames.length > 0);
+    const group = document.querySelector<HTMLElement>('.key [role="group"][aria-label="Atoms"]')!;
+    const box = group.querySelector<HTMLInputElement>('label input[type="checkbox"]')!;
+    // the box heads the species, as Polyhedra heads its group
+    expect(group.firstElementChild!.textContent!.trim()).toBe("Atoms");
+    expect([...group.querySelectorAll("button.entry")].map((b) => b.textContent!.trim()))
+      .toEqual(expect.arrayContaining(["Ti", "O"]));
+    expect(box.checked).toBe(true);
+    const before = frames.at(-1)!.scene;
+    expect(before.atoms.length).toBeGreaterThan(0);
+    // rutile draws its TiO₆ polyhedra by default, so they stand for what stays
+    expect(before.faces.length).toBeGreaterThan(0);
+    box.click();
+    await settle(() => frames.at(-1)!.scene.atoms.length === 0);
+    const after = frames.at(-1)!.scene;
+    expect(after.halves).toEqual(before.halves);
+    expect(after.faces).toEqual(before.faces);
+    expect(after.lines).toEqual(before.lines);
+    box.click();
+    await settle(() => frames.at(-1)!.scene.atoms.length === before.atoms.length);
+  });
 });
 
 describe("the helpers", () => {
@@ -131,8 +197,8 @@ describe("the helpers", () => {
     expect(structureValues(null)).toBeNull();
     expect(structureValues({ "phases.0.scale": 2, "phases.1.lor_size": 0.1,
                              "phases.0.texture.dof.0": 1 })).toBeNull();
-    expect(structureValues({ "phases.0.atoms.1.biso": 0.5, "vars.t": 1,
+    expect(structureValues({ "phases.0.atoms.O1.biso": 0.5, "vars.t": 1,
                              "phases.0.rigid_bodies.0.rot": 3 }))
-      .toEqual({ "phases.0.atoms.1.biso": 0.5, "vars.t": 1, "phases.0.rigid_bodies.0.rot": 3 });
+      .toEqual({ "phases.0.atoms.O1.biso": 0.5, "vars.t": 1, "phases.0.rigid_bodies.0.rot": 3 });
   });
 });

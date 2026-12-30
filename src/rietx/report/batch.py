@@ -31,6 +31,7 @@ from ..schemas.results import (
     RefinementResult,
     _check_deliverable,
     _check_levels,
+    _refused_text,
     diagnostic_view,
 )
 
@@ -38,12 +39,23 @@ from ..schemas.results import (
 class CodeTally(Base):
     """One code's firing over a batch.
 
-    ``n_results`` counts the results it fired on (one row or more), and
-    ``rate`` is that over the batch's size.  ``n_rows`` counts every row of the
-    code, and ``n_error``, ``n_warning`` and ``n_info`` split them by the level
-    :func:`~rietx.schemas.results.diagnostic_view` gives each: under the
+    The three counts by level read the level
+    :func:`~rietx.schemas.results.diagnostic_view` gives each row: under the
     summary's deliverable when it has one, else the level the row was raised
     at, with a caller's ``levels=`` word applied either way.
+
+    Attributes
+    ----------
+    code
+        The diagnostic code.
+    n_results
+        How many results it appeared in, once or more.
+    rate
+        That number as a share of the batch, from 0 to 1.
+    n_rows
+        How many times it appeared in all.
+    n_error, n_warning, n_info
+        How many of those were errors, warnings and information.
     """
 
     code: str
@@ -58,9 +70,16 @@ class CodeTally(Base):
 class ParetoRow(Base):
     """One code's share of a batch's warning rows, in Pareto order.
 
-    ``share`` is ``n_warning`` over every warning row in the batch, and
-    ``cumulative`` the running sum of the shares down the ranking, so the last
-    row reads 1.0.
+    Attributes
+    ----------
+    code
+        The diagnostic code.
+    n_warning
+        How many warnings it raised in the batch.
+    share
+        Its share of all the batch's warnings, from 0 to 1.
+    cumulative
+        The share of this code and every code above it. The last row reads 1.
     """
 
     code: str
@@ -82,12 +101,37 @@ class DiagnosticsSummary(Base):
     level each row was raised at.  A code that fired only as ``info`` or
     ``error`` is in ``codes`` and not in ``pareto``.  ``levels`` is the
     caller's override map the counts were taken under, empty when none was
-    given.  An empty batch gives empty tallies.
+    given.  ``refused`` maps a code to that map's ``allow`` or ``warn`` where
+    the code was raised at ``error`` in the batch: the word did not lower
+    those rows, as :attr:`~rietx.schemas.results.DiagnosticRow.refused` says
+    of one row.  An empty batch gives empty tallies.
+
+    Attributes
+    ----------
+    n_results
+        How many results were counted.
+    deliverable
+        The purpose the warnings were counted for, such as ``qpa``. ``None`` where
+        none was given, and each message then counts at the level it was raised at.
+    levels
+        The levels you set per code. Empty where you set none.
+    refused
+        Codes that still count as errors in places, because an error is never lowered,
+        each with the level you asked for. Empty where there are none.
+    codes
+        One row per code that appeared, the one in most results first.
+    warnings_per_result
+        The mean number of warnings a result has, for each purpose. Empty for an
+        empty batch.
+    pareto
+        The codes that raised warnings, the most frequent first. Empty where none
+        did.
     """
 
     n_results: int
     deliverable: str | None = None
     levels: dict[str, str] = Field(default_factory=dict)
+    refused: dict[str, str] = Field(default_factory=dict)
     codes: list[CodeTally] = Field(default_factory=list)
     warnings_per_result: dict[str, float] = Field(default_factory=dict)
     pareto: list[ParetoRow] = Field(default_factory=list)
@@ -99,9 +143,14 @@ class DiagnosticsSummary(Base):
 
         under = (f"under {self.deliverable}" if self.deliverable
                  else "no deliverable, rows at their raised level")
-        set_by = f", {len(self.levels)} code(s) set by levels=" if self.levels else ""
-        lines = [f"DiagnosticsSummary: {self.n_results} result(s), {under}{set_by}"]
         fired = {t.code: t for t in self.codes}
+        # a code refused on every row it raised was not set by the map; one
+        # raised at error and below it was set on the rows below
+        n_set = sum(code not in self.refused or fired[code].n_rows > fired[code].n_error
+                    for code in self.levels)
+        set_by = f", {n_set} code(s) set by levels=" if n_set else ""
+        lines = [f"DiagnosticsSummary: {self.n_results} result(s), {under}{set_by}"
+                 f"{_refused_text(list(self.refused.values()))}"]
         if self.pareto:
             rows = [(p.code, f"{fired[p.code].n_results}/{self.n_results}",
                      str(p.n_warning), f"{p.cumulative:.0%}") for p in self.pareto]
@@ -125,12 +174,31 @@ def diagnostics_summary(results: Iterable[RefinementResult],
     rate, the warning rows a result carries per purpose, and the codes ranked
     by their share of the warnings (WP-2037).
 
+    Parameters
+    ----------
+    results
+        The results to count over, such as a list of :class:`RefinementResult`. A
+        ``SeriesResult`` counts as one result with its series diagnostics only, and a
+        joint result as one with every pattern's.
+    deliverable
+        The purpose the warnings are counted for, one of :data:`rietx.purposes.PURPOSES`
+        such as ``"qpa"``. ``None`` counts each code at the level it was raised at, and
+        the warnings per result for every purpose but ``"series"``.
+    levels
+        Per-code overrides, ``{code: "allow" | "warn" | "deny"}``, which replace the
+        audited level but never lower an error. ``None`` overrides nothing.
+
+    Notes
+    -----
     ``results`` is any iterable of objects carrying ``.diagnostics``, such as
     a list of :class:`~rietx.schemas.results.RefinementResult`.  A
     :class:`~rietx.schemas.sequential.SeriesResult` counts as one result, with
-    its own series rows.  ``deliverable`` and ``levels`` mean what they mean
+    its own series rows.  A joint result counts as one too, with the fit's own
+    rows and every pattern's, so its warnings are summed over its patterns.  ``deliverable`` and ``levels`` mean what they mean
     to ``summary()``, and an unknown deliverable, code or level word is
-    refused the same way, even on an empty batch.  The counts are a prompt:
+    refused the same way, even on an empty batch.  An ``allow`` or ``warn``
+    that would lower an error is refused too, and
+    :attr:`DiagnosticsSummary.refused` names its code.  The counts are a prompt:
     a code that fires on most of a batch is a statement about the model or
     the plan the batch shares, which the batch's own data cannot settle.
     """
@@ -144,10 +212,15 @@ def diagnostics_summary(results: Iterable[RefinementResult],
     fired: Counter[str] = Counter()
     by_level: dict[str, Counter[str]] = {}
     warnings: Counter[str] = Counter()
+    refused: dict[str, str] = {}
     for result in batch:
-        rows = diagnostic_view(result.diagnostics, deliverable, levels)
+        found = [*result.diagnostics,
+                 *(d for p in getattr(result, "patterns", ()) for d in p.diagnostics)]
+        rows = diagnostic_view(found, deliverable, levels)
         for row in rows:
             by_level.setdefault(row.diagnostic.code, Counter())[row.level] += 1
+            if row.refused is not None:
+                refused[row.diagnostic.code] = row.refused
         fired.update({row.diagnostic.code for row in rows})
         if deliverable is not None:
             warnings[deliverable] += sum(row.level == "warning" for row in rows)
@@ -174,4 +247,4 @@ def diagnostics_summary(results: Iterable[RefinementResult],
 
     per_result = {p: warnings[p] / n for p in purposes} if n else {}
     return DiagnosticsSummary(n_results=n, deliverable=deliverable, levels=levels,
-                              codes=codes, warnings_per_result=per_result, pareto=pareto)
+                              refused=refused, codes=codes, warnings_per_result=per_result, pareto=pareto)

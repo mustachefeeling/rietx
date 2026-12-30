@@ -53,6 +53,7 @@ import os
 from pathlib import Path
 
 from .._about import STATE_DIR_ENV, STATE_DIR_NAME
+from .._writer import _once_closed, turn
 
 #: The three-way choice (WP-1029).  "Follow the system" is a *choice* and not
 #: the absence of one, so it is a member rather than a null: a user on a machine
@@ -60,12 +61,12 @@ from .._about import STATE_DIR_ENV, STATE_DIR_NAME
 #: decided wants it to stay decided through that switch.
 THEME_CHOICES = ("system", "light", "dark")
 
-#: The glyph each choice wears, and what it promises.  Here rather than in
-#: each page for the reason the colours are (WP-1429): three surfaces, one
-#: set of values.  The GUI cannot import them — `gui/src` is a build input the
-#: wheel does not ship — so `tests/test_gui_palette.py` holds `App.svelte`
-#: equal to these instead, the same way it holds `tokens.css` equal to the
-#: emitter.
+#: The glyph each choice wears, and what it promises, on the pages that draw
+#: the control as glyphs (`rietx watch`, `rietx compare`).  Here rather than in
+#: each page for the reason the colours are (WP-1429).  The GUI names each
+#: choice in words in its Settings since the swap (WP-2378), and
+#: `tests/test_gui_palette.py` holds its choices equal to
+#: :data:`THEME_CHOICES`.
 THEME_GLYPHS: dict[str, str] = {
     "system": "\u25d0", "light": "\u2600", "dark": "\u263e",
 }
@@ -138,7 +139,7 @@ TOKENS: dict[str, dict[str, str]] = {
         "--plot-bkg": "#b5793a",
         "--plot-diff": "#6b6259",
         "--plot-last": "#849499",
-        "--plot-compare": "#403a35",
+        "--plot-compare": "#7a3fc9",
         "--plot-zero": "#cfcfcf",
         "--plot-peak": "#0072b2",
         "--plot-peakfit": "#6f83e6",
@@ -174,7 +175,7 @@ TOKENS: dict[str, dict[str, str]] = {
         "--plot-bkg": "#c99a6a",
         "--plot-diff": "#8f8f8f",
         "--plot-last": "#7f8f94",
-        "--plot-compare": "#f5f5f5",
+        "--plot-compare": "#a974ff",
         "--plot-zero": "#4a4a4a",
         "--plot-peak": "#008ad5",
         "--plot-peakfit": "#516494",
@@ -272,12 +273,12 @@ the difference curve, which draws in its own strip below the pattern, and
 region, where no model curve draws.  It is at least 0.131 from every other
 plot colour and 5.25:1 on `--panel`.  `tests/test_gui_palette.py` names both
 pairs.""",
-    "--plot-compare": """A node the History tab compares, drawn dashed over the
-pattern (WP-2211).  The design rounds drew it in the site's second ink,
-`#403a35` light and `#d2c9bd` dark.  The dark one is the observed points'
-colour exactly, so the dark value here is the nearest neutral that clears the
-0.13 floor from every curve (0.132 from the observed points).  Both are the
-design's choice to confirm with the maintainer.""",
+    "--plot-compare": """Another fit than the last one, drawn over the pattern: a
+compared step, an agent's proposal, or the fit running in its copy (WP-2211,
+WP-2398).  It was a dashed neutral, which the maintainer found "quite difficult
+to view against the data" (2026-12-19).  The violet is at least 0.156 (light)
+and 0.179 (dark) in OKLab from every other curve and from both inks, so it needs
+no named pair.  His to confirm.""",
     "--plot-peak": """The picked-peak layer (WP-1210, recoloured by WP-2200).
 The marks take Okabe-Ito blue, the complement of the orange fits, which the
 maintainer chose in the design rounds of 2026-11-08 (`#0072b2`).  Its dark
@@ -480,6 +481,38 @@ def theme_choice() -> str:
     return value if value in THEME_CHOICES else "system"
 
 
+def _stored(directory: Path) -> dict:
+    """``settings.json`` as it stands; empty where it does not read."""
+    try:
+        stored = json.loads((directory / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def store_ui(directory: Path, ui: dict) -> None:
+    """Write ``ui`` into ``settings.json``, keeping whatever else the file holds.
+
+    The one writer of that file, for the GUI and :func:`set_theme_choice`.  A
+    caller read ``ui`` before it changed it, so it holds
+    ``_writer.turn(directory)`` over the read and this write.  Without it, two
+    choices made together kept only one (WP-2378).
+    """
+    path = directory / "settings.json"
+    text = json.dumps({**_stored(directory), "ui": ui}, indent=2) + "\n"
+    # written whole and moved into place: a reader of this file is a page
+    # being drawn, and a half-written settings file would draw as `system`;
+    # tried again while a watcher reads it, which Windows refuses to replace.
+    # The name carries the process, since Windows has no lock between two.
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        _once_closed(lambda: temporary.replace(path))
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def set_theme_choice(value: str) -> str:
     """Store the person's theme choice, and answer with what is now stored.
 
@@ -518,24 +551,18 @@ def set_theme_choice(value: str) -> str:
             f"{value!r} is not a theme; expected one of "
             + ", ".join(repr(c) for c in THEME_CHOICES))
     directory = state_dir()
-    path = directory / "settings.json"
-    try:
-        stored = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(stored, dict):
-            stored = {}
-    except (OSError, ValueError):
-        stored = {}
-    ui = stored.get("ui")
-    stored["ui"] = {**ui, "theme": value} if isinstance(ui, dict) \
-        else {"theme": value}
     directory.mkdir(parents=True, exist_ok=True)
-    # written whole and moved into place: a reader of this file is a page
-    # being drawn, and a half-written settings file would draw as `system`
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    with turn(directory):
+        ui = _stored(directory).get("ui")
+        store_ui(directory, {**(ui if isinstance(ui, dict) else {}), "theme": value})
     return value
 
 
 if __name__ == "__main__":  # pragma: no cover - the regeneration command
+    import sys
+
+    # The output is committed as UTF-8 with LF, and a redirected stdout on
+    # Windows writes cp1252 with CRLF (WP-2385).  A PowerShell 5.1 ``>``
+    # re-encodes it whatever this says; use Git Bash.
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     print(tokens_css(), end="")

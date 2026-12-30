@@ -45,6 +45,13 @@ export function axisParts(label: string): [string, string | null] {
   return m && m[1] ? [m[1], m[2].trim() || null] : [label.trim(), null];
 }
 
+/** A coordinate where a line names it, with the unit its axis states: "46.97 K"
+ *  on "Temperature (K)", the number alone where the axis states none. */
+export function coordText(x: number | string, axis: string): string {
+  const unit = axisParts(axis)[1];
+  return unit ? `${x} ${unit}` : String(x);
+}
+
 /** A column of coordinates pasted into one row's cell: one value per line,
  *  filling that row and the ones after it, as a spreadsheet pastes a column.
  *  A blank line inside the column clears its row; blank lines at its end
@@ -102,11 +109,13 @@ export const ORDER: readonly { id: string; words: string; title: string }[] = [
 export const walksOf = (direction: string) => (direction === "both" ? 2 : 1);
 
 /** Where a pattern's fit started, in the Run and Results tables' words
- *  (round 12): the first pattern of a walk from the model, a later one from
+ *  (round 12): the first pattern of a walk from the project's own values, the
+ *  field's starting model (asked 2026-12-16: "not sure what starts from the
+ *  model means"), a later one from
  *  its neighbour, and from its neighbour with the whole plan on the ladder's
  *  second rung. */
 export function startedFrom(rung: Rung | string | null): string {
-  if (rung === "cold") return "model";
+  if (rung === "cold") return "starting model";
   if (rung === "warm_staged") return "previous, whole plan";
   if (rung === "warm") return "previous";
   return "";
@@ -131,6 +140,12 @@ export interface RunProgress {
   /** the fit that started last, kept between fits, so the status line still
    *  names a pattern while the next one starts */
   last: { index: number; label: string; pass: string } | null;
+  /** the finished fit the run last moved on from, whose curves the server
+   *  holds by then (WP-2430): what the graph draws while following. A fit a
+   *  restart is about to replace is not one, since its pattern is still on.
+   *  The server holds the first walk's curves alone, so a second walk's fit
+   *  counts only where the first walk fitted that pattern too. */
+  landed: { index: number; label: string; pass: string } | null;
   /** each walk's finished fits by series index */
   fits: Record<string, Record<number, RunFit>>;
   /** the rung each pattern's fit is on now, per walk */
@@ -138,7 +153,7 @@ export interface RunProgress {
 }
 
 export const emptyProgress = (): RunProgress =>
-  ({ n: null, passes: [], current: null, last: null, fits: {}, rungs: {} });
+  ({ n: null, passes: [], current: null, last: null, landed: null, fits: {}, rungs: {} });
 
 /**
  * Fold one event into the progress. An event with no `series_index` is not a
@@ -160,7 +175,10 @@ export function fold(p: RunProgress, event: EngineEvent): RunProgress {
     const rung: Rung = d.series_rung ?? known[index]
       ?? (Object.keys(known).length === 0 ? "cold" : "warm");
     const current = { index, label, pass };
-    return { ...p, n, passes, current, last: current,
+    const was = p.last;
+    const landed = was && (was.index !== index || was.pass !== pass)
+      && p.fits[was.pass]?.[was.index] && p.fits[p.passes[0]]?.[was.index] ? was : p.landed;
+    return { ...p, n, passes, current, last: current, landed,
              rungs: { ...p.rungs, [pass]: { ...p.rungs[pass], [index]: rung } } };
   }
   if (event.kind === "fit_end") {
@@ -182,13 +200,13 @@ export function fold(p: RunProgress, event: EngineEvent): RunProgress {
  *  fits it names the pattern that started last. `xOf` is the coordinate a
  *  pattern's row prints, `firstPass` the walk that ran first. */
 export function fittingText(p: RunProgress, walks: number, firstPass: string,
-                            xOf: (index: number) => number | null | undefined): string {
+                            xOf: (index: number) => number | null | undefined, axis = ""): string {
   const c = p.current ?? p.last;
   if (!c) return "Fitting";
   const x = xOf(c.index);
   const walk = walks > 1 ? `, ${c.pass === firstPass ? "first walk" : "second walk"}` : "";
   const n = p.n ? `, ${c.index + 1} of ${p.n}` : "";
-  return `Fitting ${c.label}${x == null ? "" : ` at ${x}`}${walk}${n}`;
+  return `Fitting ${c.label}${x == null ? "" : ` at ${coordText(x, axis)}`}${walk}${n}`;
 }
 
 /** How many fits have finished, across the walks. */
@@ -208,22 +226,6 @@ export function merged(p: RunProgress, entries: readonly SeriesEntry[] | null,
   }
   const passes = p.passes.includes(first) ? p.passes : [first, ...p.passes];
   return { ...p, passes, current: null, fits: { ...p.fits, [first]: fits } };
-}
-
-/** The patterns the second walk fitted, by series index, read off the
- *  record's first trajectory for a page that did not follow the run: the
- *  record keeps the second walk's values, never its per-pattern fits. */
-export function secondWalkDone(
-  entries: readonly SeriesEntry[],
-  trajectory: { labels: string[]; backward: number[] | null } | null | undefined,
-): Set<number> {
-  const index = new Map(entries.map((e) => [e.label, e.index]));
-  const done = new Set<number>();
-  trajectory?.labels.forEach((label, k) => {
-    const i = index.get(label);
-    if (i !== undefined && Number.isFinite(trajectory.backward?.[k])) done.add(i);
-  });
-  return done;
 }
 
 /** An Rwp as the tables print it: a percentage at two places. */
@@ -271,4 +273,15 @@ export function agreementLines(a: SeriesAgreement | null | undefined): string[] 
 export function excludedText(regions: readonly (readonly [number, number])[] | null | undefined): string {
   if (!regions?.length) return "none";
   return regions.map(([lo, hi]) => `${deg(lo)}–${deg(hi)}°`).join(", ");
+}
+
+/**
+ * How many `ch` of room each number of a right-aligned column needs after it
+ * so the decimal points line up (`gui/STYLE.md` § Numbers: "Numbers are
+ * aligned on the decimal point"). The digits are the mono face's.
+ */
+export function pointPads(texts: readonly string[]): number[] {
+  const tail = texts.map((t) => (t.includes(".") ? t.length - t.indexOf(".") : 0));
+  const most = Math.max(0, ...tail);
+  return texts.map((t, i) => (t ? most - tail[i] : 0));
 }

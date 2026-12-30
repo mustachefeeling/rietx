@@ -21,8 +21,8 @@ reasons make a row un-refinable and they are distinguishable on purpose:
   DOFs);
 * ``mode_fixed`` — refinable in principle, but force-fixed by the intensity
   mode currently in force;
-* ``held`` — the caller declared it does not move, with ``Refinement.hold``
-  (WP-1435), or through ``Phase.floating_origin``, which holds one
+* ``held`` — the caller fixed it with its refine setting, ``vary=False``
+  (WP-1435, WP-2341), or through ``Phase.floating_origin``, which holds one
   coordinate per floating-origin direction (WP-1912; ``origin_axis`` says
   which).  The only one a caller both created and can lift;
 * ``needs_held_cell`` — a wavelength this pattern's free cell makes
@@ -116,7 +116,7 @@ class TieSpec(Base):
         return [p for p, _ in self.terms]
 
     def describe(self) -> str:
-        """Human-readable right-hand side, e.g. ``0.1993 + 1·phases.0.atoms.1.dof.0``.
+        """Human-readable right-hand side, e.g. ``0.1993 + 1·phases.0.atoms.O2.dof.0``.
 
         A formula reads as the text it was declared with.
         """
@@ -131,8 +131,59 @@ class TieSpec(Base):
 class ParameterRow(Base):
     """One row of the parameter table, mirroring ``params.vector.Entry``.
 
+    Attributes
+    ----------
+    path
+        The parameter's name, such as ``phases.0.cell.a``. Every method that takes a
+        path takes this one.
+    value
+        The value now, in the parameter's own unit.
+    vary
+        Your setting: ``True`` refines it in every fit, ``False`` fixes it, and
+        ``None`` leaves it to the plan.
+    lo, hi
+        The lowest and highest value a fit may give it. Infinite where there is no
+        limit.
+    tie
+        What the value follows, from the symmetry or from a tie you declared.
+        ``None`` for a value of its own.
+    locked
+        ``True`` where the structure fixes the value, such as a 90° angle. No call
+        can free it.
+    held
+        ``True`` where ``vary=False`` fixes the value, or where it holds a polar
+        structure's origin.
+    free
+        ``True`` where the parameter would refine if a fit ran now. A plan's stages
+        change it.
+    esd
+        The esd from the last fit. ``None`` where that fit measured none, and before
+        any fit.
+    mode_fixed
+        ``True`` where a Le Bail or Pawley fit fixes the row, as it does an atom or
+        a scale.
+    needs_held_cell
+        ``True`` for a wavelength that cannot refine while the cell is free, because
+        the pattern measures only their ratio. Hold the cell first.
+    body
+        The rigid body whose motion sets this row. ``None`` where no body does.
+    origin_axis
+        The polar direction along which this row fixes the origin, as three whole
+        numbers. ``None`` on every other row.
+    carried_by
+        On the cell of a phase with a ``parent_cell``, the paths to refine instead
+        of this row. ``()`` means nothing moves it, and ``None`` is any other row.
+    help_key
+        The name of the parameter's family in :mod:`rietx.help`, which describes it.
+        ``None`` where there is no entry.
+
+    Notes
+    -----
     ``.value``/``.esd`` are the numbers; the whole table, held rows included,
     comes from ``Refinement.parameters()``, never from re-deriving one here.
+
+    ``vary`` is the row's refine setting (WP-2341): ``True``, ``False`` or
+    ``None``, as the models carry it; a derived row's is its sources'.
 
     The first eight fields are ``Entry``'s, name for name;
     ``tests/test_params_surface.py`` asserts that against
@@ -146,6 +197,8 @@ class ParameterRow(Base):
         ``Entry`` is what the residual reads; an esd is a property of a
         *completed* fit, and merging it here is what lets one listing answer
         "what is this worth, and how well is it known".
+    ``free``
+        whether the row is free in the working table now (``Entry.vary``).
     ``mode_fixed``
         ``True`` when ``lebail``/``pawley`` mode force-fixes this path (every
         ``.atoms.`` path, the phase scale, a texture coefficient — see
@@ -158,22 +211,22 @@ class ParameterRow(Base):
 
     path: str
     value: float
-    vary: bool = False
+    #: the refine setting; ``Entry.vary`` is the free state (WP-2341, D4(a))
+    vary: bool | None = None
     lo: float = float("-inf")
     hi: float = float("inf")
     tie: TieSpec | None = None
     locked: bool = False
-    #: The caller declared that this parameter does not move (WP-1435),
-    #: through ``Refinement.hold``.  An ``Entry`` field rather than one of the
-    #: extras below, because a hold behaves exactly as ``locked`` does inside
+    #: The caller fixed this parameter with its refine setting, ``vary=False``
+    #: (WP-1435, WP-2341).  An ``Entry`` field rather than one of the extras
+    #: below, because a fixed row behaves exactly as ``locked`` does inside
     #: ``ParameterTable.set_vary`` and the table has to carry it to enforce it.
     #:
-    #: It is the one held-reason a caller can lift, with ``unhold``.  That is
-    #: also what it is *for*: a stage's ``turn_on`` glob frees whatever it
-    #: matches, so ``vary=False`` alone survives no plan, and before this a
-    #: certified cell pinned for a calibration was refined anyway while the
-    #: model still read ``vary=False``.
+    #: It is the one held-reason a caller can lift, with ``set_vary``.  Before
+    #: WP-2341 a stage's ``turn_on`` glob freed a ``vary=False`` row, and a
+    #: certified cell pinned for a calibration was refined anyway.
     held: bool = False
+    free: bool = False
     esd: float | None = None
     mode_fixed: bool = False
     #: A wavelength that cannot be freed **right now** because this pattern's
@@ -230,9 +283,14 @@ class ParameterRow(Base):
 
     @property
     def refinable(self) -> bool:
-        """Whether ``set_vary`` could free this row in the current mode."""
+        """Whether ``set_vary`` could free this row in the current mode.
+
+        A row fixed by its own setting is: ``set_vary(path, True)`` replaces
+        the setting.  One the floating-origin fix holds is not.
+        """
         return (not self.locked and self.tie is None and not self.mode_fixed
-                and not self.held and not self.needs_held_cell)
+                and not (self.held and self.vary is not False)
+                and not self.needs_held_cell)
 
     def __str__(self) -> str:
         """``path  value(esd)  state`` on one line, so a list of rows reads as
@@ -245,8 +303,8 @@ class ParameterRow(Base):
         """Why this row cannot be freed, or ``""`` when it can be.
 
         Ordered by what a caller can do about it.  The three structural
-        reasons come first, because no verb lifts them.  A hold comes next,
-        being the caller's own and liftable with ``unhold``; it is reported
+        reasons come first, because no verb lifts them.  A fix comes next,
+        being the caller's own and liftable with ``set_vary``; it is reported
         after ``mode_fixed`` so that a Le Bail phase's held atom names the
         mode, which is the reason that would still hold if the hold went.  The
         same rule puts the mode before a body: under Le Bail or Pawley the
@@ -283,6 +341,10 @@ class ParameterRow(Base):
                     f"{list(self.origin_axis)}: shifting every atom that way "
                     "changes no intensity, so one coordinate is held "
                     "(Phase.floating_origin); unhold() releases it")
+        if self.held and self.vary is False:
+            return ("fixed by its refine setting (vary=False), so no stage's "
+                    "turn_on frees it; set_vary(path, None) returns it to the "
+                    "plan and set_vary(path, True) refines it")
         if self.held:
             return ("held by this refinement: declared with hold(), so no "
                     "stage's turn_on frees it until unhold()")

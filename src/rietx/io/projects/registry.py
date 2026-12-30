@@ -61,15 +61,6 @@ from .gsas import RECORD_BYTES
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ...schemas import Diagnostic, Structure
 
-#: How much of a ``.inp`` a sniff may read.  Bounded for ``head()``'s reason (an
-#: O(N) decode per dispatch) but larger than the pattern readers' ``HEAD_BYTES``,
-#: because the evidence differs in *kind*: a pattern format and a ``.pcr`` are
-#: recognised by a first line, while a ``.inp`` has no required opening at all
-#: and its first block opener sits behind whatever macro-and-comment preamble
-#: the author wrote.  Every format that can be claimed on a first line uses
-#: ``HEAD_BYTES``; this budget is asked for by name, once, and the reason is the
-#: format's grammar rather than a value that looked safe.
-INP_SNIFF_BYTES = 65_536
 
 
 @dataclass(frozen=True)
@@ -82,6 +73,30 @@ class ProjectFormat:
     this build can actually open — WP-1007's rule, and its meta-test fails on a
     member missing from its arm), and the agent skill's routing row, which
     names the situation and lists the formats.
+
+    Attributes
+    ----------
+    name
+        The short name rietx uses for the format, such as ``topas_inp``.
+    title
+        The name to show a person, such as ``TOPAS .inp``.
+    extensions
+        The file extensions the format usually has. rietx does not go by them.
+    sniff
+        What in the file's content identifies the format, in words.
+    carries
+        What the file holds besides a structure, in words.
+    reports_at
+        When the format's reader reports what it repaired. ``build`` means only when
+        ``to_structure`` runs. ``both`` means when the file is read as well.
+    matches
+        The function that says whether a file is in this format.
+    read
+        The function that reads the file. It returns the format's own model.
+    to_structure
+        The function that turns that model into a ``Structure``.
+    write
+        The function that writes the format. ``None`` where rietx only reads it.
     """
 
     #: registry key, and what ``capabilities()`` publishes
@@ -144,6 +159,20 @@ class ProjectModel:
         model.format.name          # 'fullprof_pcr'
         model.stated.chi2          # the run's own figure, this format's field
         structure = model.to_structure()
+
+    Attributes
+    ----------
+    format
+        The format the file was in.
+    path
+        The file that was read.
+    stated
+        What the file says, as the format's own model. The fields differ from format
+        to format.
+    diagnostics
+        What reading the file repaired or assumed. Where ``format.reports_at`` is
+        ``build`` it is always empty, and ``to_structure(diagnostics=...)`` gives
+        the messages instead.
     """
 
     format: ProjectFormat
@@ -195,9 +224,9 @@ class ProjectModel:
 def _matches_fullprof_pcr(path: Path) -> bool:
     """A ``.pcr`` opens with a title line, then ``NPATT`` or the control line.
 
-    The title is "any 80 characters" (manual p. 66), and ``COMM`` at its start
-    is a keyword FullProf reserves, not a requirement, so a title line opening
-    with it claims the file at once and any other title claims it only when the
+    The title is "any 80 characters" (manual p. 66), and the word ``COMM`` at
+    its start is a keyword FullProf reserves, not a requirement, so a title line
+    opening with it (:func:`~.fullprof._title_keyword`) claims the file at once and any other title claims it only when the
     data line after it is what follows a title in the format: the ``NPATT``
     keyword, or the single-pattern control line of exactly
     ``len(fullprof._CONTROL_FIELDS)`` integers.  Either is evidence no other
@@ -205,17 +234,19 @@ def _matches_fullprof_pcr(path: Path) -> bool:
     be refused by name, as ``topas`` claims ``STR(``: "no format claims this"
     would be the worse message.  The comments are cut by the reader's own
     :func:`~.fullprof._strip`, so the sniff and the parser agree on which line
-    is the second.
+    is the second; the keyword is read on the title as written, as the parser
+    reads it.
     """
-    lines = [t for t in (fullprof._strip(line) for line in
-                         head(path, HEAD_BYTES).text.splitlines()) if t]
+    lines = [(line, cut) for line, cut in
+             ((line, fullprof._strip(line))
+              for line in head(path, HEAD_BYTES).text.splitlines()) if cut]
     if not lines:
         return False
-    if lines[0].upper().startswith("COMM"):
+    if fullprof._title_keyword(lines[0][0]) == "COMM":
         return True
     if len(lines) < 2:
         return False
-    second = lines[1].split()
+    second = lines[1][1].split()
     if second and second[0].upper() == "NPATT":
         return True
     return (len(second) == len(fullprof._CONTROL_FIELDS)
@@ -292,7 +323,9 @@ def _matches_gsas_exp(path: Path) -> bool:
     if b"\n" in raw or b"\r" in raw:
         lines = [ln for ln in raw.splitlines() if ln.strip()]
         # the last line of a bounded head read is usually truncated
-        lines = lines[:-1] or lines
+        # and the first 50 cards decide: a hand-edited card further down is the
+        # reader's to read or refuse, never a reason to call this no .EXP
+        lines = (lines[:-1] or lines)[:50]
         if not lines or any(len(ln) != RECORD_BYTES for ln in lines):
             return False
     else:
@@ -325,7 +358,7 @@ def _matches_topas_inp(path: Path) -> bool:
     be a second grammar to keep in step.
     """
     return bool(_TOPAS_LINE.search(
-        topas.strip_comments(head(path, INP_SNIFF_BYTES).text)))
+        topas.strip_comments(head(path).text)))
 
 
 #: The registry, **ordered**, and the order is behaviour: the first format whose
@@ -351,7 +384,9 @@ PROJECT_FORMATS: tuple[ProjectFormat, ...] = (
                      "which variables the run refined", "the instrument "
                      "coefficients and their flags", "the range fitted and any "
                      "excluded regions", "the sample broadening per phase and "
-                     "histogram", "the run's own Rwp and goodness of fit"),
+                     "histogram", "the run's own Rwp and goodness of fit",
+                     "a constant-wavelength histogram's instrument, built by "
+                     "gsas2.to_instrument"),
             reports_at="both",
             matches=_matches_gsas2_gpx,
             read=gsas2.read_gsas2_gpx,
@@ -361,14 +396,20 @@ PROJECT_FORMATS: tuple[ProjectFormat, ...] = (
             name="fullprof_pcr",
             title="FullProf .pcr",
             extensions=(".pcr",),
-            sniff=("a title line opening with COMM, or any title line followed by "
-                   "NPATT or the 19-integer control line"),
+            sniff=("a title line opening with the word COMM, or any title line "
+                   "followed by NPATT or the "
+                   f"{len(fullprof._CONTROL_FIELDS)}-integer control line"),
             carries=("phases", "sites", "refine flags and their ties",
                      "a Jbt = ±1 phase's moments and magnetic group, where it "
                      "restates a nuclear phase in that phase's cell with k = 0",
                      "instrument resolution function", "a neutron file's "
                      "LINE-12 user scattering lengths, read as isotopes",
                      "the run's own chi2 and per-phase R_Bragg",
+                     "a constant-wavelength multi-pattern (NPATT) file's "
+                     "patterns, each built alone with dataset=N, or together "
+                     "by fullprof.to_joint_refinement",
+                     "the wavelengths, zero and Npr = 7 widths, read by "
+                     "fullprof.to_instrument",
                      "the data file it points at"),
             reports_at="build",
             matches=_matches_fullprof_pcr,
@@ -424,6 +465,14 @@ PROJECT_FORMATS: tuple[ProjectFormat, ...] = (
 def identify_project_format(path: str | Path) -> ProjectFormat:
     """Name the registered project format that claims ``path``.  Dispatch happens once, here.
 
+    Parameters
+    ----------
+    path
+        The file to identify, by its content. One that no reader claims raises
+        ``ValueError``.
+
+    Notes
+    -----
     Raises ``ValueError`` naming the formats this build does read.  Saying
     **which** is the whole difference between a message and a traceback, and it
     is built from the registry rather than written out, so a format added
@@ -453,6 +502,18 @@ def read_project_model(path: str | Path, *,
                        diagnostics: list[Diagnostic] | None = None) -> ProjectModel:
     """Read a refinement another program wrote, dispatching on *content*.
 
+    Parameters
+    ----------
+    path
+        The other program's project file. Its content decides which reader opens it.
+    diagnostics
+        A list that gains a :class:`Diagnostic` for each repair or assumption made while
+        reading. Pass the same list to ``ProjectModel.to_structure``, where some formats
+        report theirs. ``None`` collects none here, and the model returned carries its
+        own.
+
+    Notes
+    -----
     The one door for "someone handed me a file and I do not know what wrote it".
     Returns what the file stated, tagged with the format that claimed it; call
     :meth:`ProjectModel.to_structure` for a :class:`~rietx.schemas.Structure`.

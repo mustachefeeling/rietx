@@ -1,6 +1,6 @@
 # WP-2238 — The decision funnel: fewer calls reach the maintainer, and each ruling is reused
 
-Milestone: unscheduled · Status: 🔄 2026-12-08 — every part built or settled (parts 3 and 4 settled unbuilt, PR #2099); the month-on acceptance figures fall due about 2026-12-22
+Milestone: unscheduled · Status: 🔄 2026-12-25 — every part built or settled, and the month-on figures are in (§ The month-on figures); the two questions of issue #2285 on `CONTRIBUTING.md` wait on the maintainer
 Track: The repo's own process
 Depends on: 2009 soft (owns the rulebook cleanup this plan feeds)
 Priority: P2 2026-11-21 — the maintainer's attention is the scarcest resource in the workflow, and 11 settled calls were reversed in three weeks
@@ -63,6 +63,31 @@ triggers stay in rietx's records: the reversal log's escalated areas, the tier-3
 above, and printed-output changes, now settled per PR with a blind check and read by
 him once per release (`docs/RELEASING.md` step 2; `/pr-review` 6c and `/wp-handover`
 step 11 changed to match).
+
+### Inherited
+
+- **2026-12-20, from the issue triage (#2285), moved here from WP-2064: two questions to Yue
+  on `CONTRIBUTING.md`'s "Land the machinery first".** The triage first folded it into
+  WP-2064, whose last task edits the section before that paragraph. PR #1601 closes WP-2064,
+  and a closed WP holds no Inherited item. This WP owns it because its 2026-11-22 work wrote
+  the approval clauses both questions read, and (a) is a sentence that work left stale.
+  Settled by Claude under the issue-review fold-first rule, checked blind (the checker picked
+  this WP too). (a) The sentence "A pull request that adds a tier-3 row waits on that
+  ruling, so a machinery pull request adds none" was written on 2026-10-30. Since 2026-11-22
+  a tier-3 constant or suggestion row can take the generality judge's `holds` and wait on no
+  one. Mike reads the sentence as "adds no tier-3 row that waits on the maintainer". (b)
+  Where a refusal needs a bound and the strict refusal would refuse valid input, may a dated
+  bound ride in the machinery PR, or does it follow in its own? Both read Yue's rule, so both
+  are his. Checked against the tree at `a9c8dc2bb`: the sentence is unchanged at
+  `CONTRIBUTING.md:116-117`, and the threshold clause at `:103-104` names warnings and
+  automatic actions but not refusals. Mike's 2026-12-17 answer on PR #1636 treats a refusal
+  threshold as an action on the magnetic path. Mike's PR #2335, which dates three
+  refusal-threshold rows, cites #2285 for its breadth. Since Yue's 2026-12-20 ruling on
+  #2335 ("mike signs off magnetic", `docs/rulings.md` § Triggers), Mike approves the
+  magnetic rows, so (b) stays open for the other paths only. WP-2006's handover asks the
+  sibling question for `INVARIANCE_*` and `K_MAX_DENOMINATOR`. Whatever Yue rules is one
+  sentence in `CONTRIBUTING.md`: bring both with the month-on figures, and land the
+  sentence in the closing PR.
 
 ## Plan
 
@@ -157,6 +182,17 @@ subagent starts at about 100k of auto-loaded context.
 The hindcast cannot answer the plan's main question, whether fewer calls reach him: every
 case was one he had ruled, so bringing it was correct, and no arm changed the routing rules.
 
+*Superseded in part, 2026-12-19:* the hindcast no longer runs blind on the live tree. An
+agent that can read the tree finds all six clean cases' answers there. Five are in
+`docs/rulings.md` (cases 1, 3, 7, 8 and 9). Case 12's is in `tests/test_gui_palette.py`,
+in the comment on the dark last-fit pair. The decision-funnel check of 2026-12-19 met
+this when its checker flagged cases 7 and 12. A tree from before 2026-11-19 still leaks
+cases 1 and 3, through `docs/wp/2003-batch/batch.md` and WP-1944's file. So a rerun
+checks out `62724a30f` (2026-11-02), the last merge on main before the earliest of the
+six rulings, and gives the checker its prompt as text. That tree has no
+`docs/rulings.md` and no `docs/DESIGN-RULES.md`; its design rules are `docs/DESIGN.md`
+§ Rules, so the rerun's prompt names that file in their place.
+
 ## The routing test (2026-11-22)
 
 Twenty-four real items brought to him between 2026-10-19 and 2026-11-17, gathered from the
@@ -241,6 +277,61 @@ The same reading covers the other tier-3 rows dated by a delegation
 (`VALIDATION_RESERVE_FRACTION`, `PAWLEY_SPARSE_DENSITY`), which already read
 `"maintainer"`.
 
+## The month-on figures (2026-12-25)
+
+Fewer calls reach the maintainer, and Claude settles more. His reversals did not fall.
+The before weeks are 2026-11-01 to 11-21 and the after weeks 11-22 to 12-19.
+
+| | Before, 3 weeks | After, 4 weeks |
+|---|---|---|
+| Rulings of his on record, a week | 72 (94, 52, 69) | 38 (23, 47, 35, 45) |
+| The same per 100 merged pull requests | 67 | 30 |
+| Settlements by Claude on record, a week | 28 (38, 12, 35) | 38 (33, 29, 58, 32) |
+| Calls of Claude's he reversed | 11, 3.7 a week | 18, 4.5 a week |
+| Reversals per 100 settlements on record | 13 | 12 |
+
+The next five days, 2026-12-20 to 12-24, broke the trend: 69 rulings, 70 settlements and
+200 merged pull requests, or 35 rulings per 100. That week is incomplete.
+
+**What was counted.** No count of brought items was taken before the change, and § Acceptance
+gives no baseline for it. So both periods were counted afresh with one script,
+`2238-hindcast/month_on.py`, run on `main` at `4b5beef1d`. A ruling is one record (a WP file
+or a milestone) that dates a ruling of his to one day, and a settlement is one record with a
+dated "settled by Claude". Each week is read from the tree five days after it ended, so an
+older week gains nothing from later citations.
+
+**Reversals.** The count is the reversal log's, by the rule that gave the first 11: each
+case counts, and an entry logging two counts twice. The 11 include one lean he turned down
+before anything was settled. The 18 leave out two such leans of 2026-12-22, which fall after
+the four weeks. Eleven of the 18 concern the GUI (its look, its wording or a control left
+out), against 3 of the first 11. The other calls fell from 2.7 a week to 1.8.
+
+**The blind check.** 47 checks state how many calls they judged and how many picks agreed:
+236 of 253 agreed and 17 differed (7 %). In 11 of the 17 the author took the checker's
+pick, and some of the rest went to him. He later reversed one call the check had passed, the
+special-position tolerance (WP-2006, Ruling 18).
+
+**The one-in-ten sample.** The records and the shift logs name 14 calls shown to him. No
+reversal of any is logged. Silence is not agreement, and 0 of 14 is compatible with a true
+rate of up to 19 % (95 % bound). So the sample cannot show that the rate fell.
+
+**The other baselines.** Consent lines went from 47 pending to none, because the form was
+retired. Of 19 Status lines that name him as a party still to act, 2 are stale, against 5 of
+12 and then 2 of 16: WP-1949 (PR #1623 merged) and WP-2317 (PR #2532 merged). A third,
+WP-2221, is answered, and draft PR #2625 carries the correction. Three of the 19 wait only
+for a WP to be closed. The root `CLAUDE.md` went from 995 lines to 915.
+
+**What the figures cannot show.**
+- A ruling on record is not a call brought. It includes what he volunteered, such as a GUI
+  review, and it misses an answer nobody wrote down.
+- In a random 45 of the matches, one was no ruling of his and six cited a ruling another
+  record holds. The noise is similar on both sides, but the levels are rough.
+- The fall has other causes. November's first week held the audit's batch rulings, and
+  time-of-flight, indexing and distortion-mode calls went to Mike in December.
+- Whether he answered without asking for background was never logged a call at a time, before
+  or after. That acceptance figure cannot be given.
+- Settlements are also written down more often since the change, which raises their count.
+
 ## Tasks
 
 - [x] Hindcast test (above).
@@ -265,6 +356,9 @@ The same reading covers the other tier-3 rows dated by a delegation
 - [x] Log the two 2026-11-21 reversals in memory.
 - [x] Tier-3 approval eased for constants and suggestions (ruled 2026-11-22).
 - [x] A search heuristic closes on a benchmark, approved by the judge (ruled 2026-11-29).
+- [x] The month-on figures (§ The month-on figures, 2026-12-25).
+- [ ] Issue #2285's two questions on `CONTRIBUTING.md` (§ Inherited), once ruled: one
+      sentence, in the PR that closes this WP.
 
 ## Acceptance
 
@@ -275,6 +369,74 @@ rises; the reversal rate on the audit sample stays under the pre-change rate. Th
 count is re-measured by hand: no signal a script can read caught a stale line (2026-12-08).
 
 ## Handover log
+
+- **2026-12-25** — The month-on figures are in. About half as many rulings of the maintainer's
+  are on record each week as before the change (38 against 72), while a fifth more pull
+  requests merged. Claude settled a third more calls. He reversed Claude's calls about as
+  often as before, 12 for every 100 settled against 13, and most of the later reversals are
+  about the GUI. The last five days ran high again, at 69 rulings.
+
+  *Done.* § The month-on figures, and the script that counts both periods the same way. The
+  maintainer's shift logs from 2026-10-31 to 12-24 were on this machine, from three machines,
+  and gave the sample count alone. The MacBook's session transcripts are not here, nor are
+  Mike's logs, so replies given only in those are not counted. No rule or process text was
+  changed.
+
+  *Not done.* The Status lines of WP-1949 and WP-2317 are stale and were left alone, since
+  another session holds WP-2317. This was docs only, so no suite ran and no code review.
+
+  Next: the maintainer's answers to issue #2285's two questions, then the sentence in
+  `CONTRIBUTING.md`, then close.
+
+- **2026-12-19** — A check of the funnel earlier today found four places where a call
+  could skip it, and they are now closed. A checker started outside the repository read
+  rules it had never loaded; it now reads them itself. The handover and the PR steward had
+  no step that sends a settled call to the blind check; each now points at funnel step 3.
+  The hindcast can no longer be rerun blind on today's tree, and its section now names the
+  tree a rerun uses. The fifth finding needed no edit: carrying a ruling onto a sibling case
+  is already a trigger.
+
+  *Done.* `.claude/agents/decision-check.md` opens by reading `docs/rulings.md` whole, and
+  the root `CLAUDE.md` and `docs/DESIGN-RULES.md` where they are not in context; its
+  question no longer says they are loaded. `docs/rulings.md` is unchanged (19,997 of its
+  20,000 bytes): step 3's "follows `.claude/agents/decision-check.md`" carries that paragraph
+  to the fallback checker. `/wp-handover` step 3c sends the session's settled calls through
+  funnel step 3 and lists them under **Settled for you** in step 12's report. `/steward`
+  § 3 sends a design call met in a review thread through the funnel. § The hindcast gains a
+  *superseded in part* note: all six clean cases leak on the live tree, a tree from before
+  2026-11-19 still leaks cases 1 and 3, and `62724a30f` leaks none.
+
+  *Settled by Claude, checked blind.* A general-purpose Opus checker following
+  `decision-check.md` (about 129k tokens) saw the evidence and options without the picks.
+  (A) The read instruction lives in `decision-check.md` alone. Rejected: a clause in
+  `rulings.md` step 3 as well, or instead, paid by a cut in a file every settling session
+  reads. Ground: his 2026-11-21 ruling that text a step needs lives where only that step
+  reads it. (B) No new trigger for carrying a ruling onto a sibling case. The 2026-11-22
+  entry already says "a ruling of his applies to the case it was given for, and widening
+  one goes to him". Both carry-overs (WP-2006's multi-scan files, 2026-11-21; the start
+  screen's wordmark, recorded at `2214-the-gui-rebuild-plan-and-inventory.md:421`) predate
+  that sentence, added 2026-12-02. Rejected: a sentence naming the two cases, or a new
+  entry, each paid by a cut. The checker added the option of recording this here, adopted.
+  It would switch to naming the cases if a session carries a ruling onto a sibling case
+  with the 2026-12-02 sentence in place. (C) The rerun tree is `62724a30f`, before the
+  earliest of the six rulings (2026-11-03). Rejected: a tree from before 2026-11-19 as
+  briefed, which leaks two answers; one tree per case. The checker added a fact: that tree
+  has neither `rulings.md` nor `DESIGN-RULES.md`, so the note says the rerun names
+  `docs/DESIGN.md` § Rules. (D) The handover's funnel step is 3c, before the entry records a
+  settlement. Rejected: step 9 or step 12 alone, or no step. All four agree. The
+  one-in-ten draw (0.18) sampled none.
+
+  *Review.* Prose-only branch, so no `/code-review`. Generality not dispatched: `_audit.py`
+  untouched and no heuristic added. No `DESIGN-RULES.md` edit, so no rules review was owed.
+
+  *Measured.* `test_docs_consistency.py` and `test_workflow_hooks.py`: 201 passed, 2 skipped
+  (worktree .venv `[dev]`, Windows 11). Ruff, `ruff format --check examples/tutorials`,
+  `skill_caps`, `rulebook_limits` and `audit_delta` clean. No test added.
+
+  PR #2400.
+
+  Next: the month-on acceptance figures, due about 2026-12-22. Count brought items a week,
+  the reversal rate on the audit sample, and stale waits by hand. Then close the WP.
 
 - **2026-12-08** — The last two parts of the plan are closed without building anything.
   Part 3 would have changed one word in Rule 1. The ruling it served already sits in Rule 1's

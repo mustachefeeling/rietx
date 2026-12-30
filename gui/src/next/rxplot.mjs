@@ -16,7 +16,11 @@
 //   tick label, in room each pane keeps above its plot (`MARK_ROOM`);
 // - intensity tick labels abbreviate thousands (20k), and a √ or log axis
 //   takes 1, 2 and 5 times a power of ten, 22 px apart at least, over a 0 at
-//   the foot of a √ axis.
+//   the foot of a √ axis;
+// - a PNG and a copied image redraw the panes from their spec, as the SVG does,
+//   so they carry the axis titles the screen does not;
+// - the tick labels' mono face is a web font, so every finished font load
+//   repaints the panes (WP-2253).
 //
 // rxplot: the chart module rietx's browser pages draw with (WP-1461, D3).
 //
@@ -685,6 +689,14 @@ export function panes(uPlot, host, spec) {
   const observer = new ResizeObserver(fit);
   observer.observe(host);
 
+  // The tick labels' face is a web font here. A face still loading draws in a
+  // fallback, and nothing repaints a canvas when it arrives, so on a fresh load
+  // the numbers kept the fallback until a resize (WP-2253). Each finished load
+  // repaints every pane.
+  const fonts = globalThis.document?.fonts;
+  const refont = () => group.redraw();
+  fonts?.addEventListener?.("loadingdone", refont);
+
   // ------------------------------------------------------------ exports (D6)
 
   /** The indices of `spec.x` in view, as [i0, i1). Both ends are in the view. */
@@ -694,25 +706,50 @@ export function panes(uPlot, host, spec) {
   };
 
   /**
-   * The panes as one canvas, top to bottom, at the device's resolution. uPlot
-   * leaves its canvas transparent (finding 8), so the ground is filled first.
+   * The panes as one canvas, top to bottom, at the device's resolution. Each
+   * is redrawn once from its spec, as `svg` does, since the panes on screen
+   * leave no strip for a title (`titled`). The titles go on the whole figure:
+   * one longer than its pane runs on beside the next, where a pane's own
+   * canvas would cut it. uPlot leaves its canvas transparent (finding 8), so
+   * the ground is filled first.
    */
-  group.image = () => {
-    const canvases = Object.values(group.panes).map((u) => u.ctx.canvas);
+  group.image = async () => {
+    const r = devicePixelRatio, live = Object.entries(group.panes);
     const out = document.createElement("canvas");
-    out.width = Math.max(...canvases.map((c) => c.width));
-    out.height = canvases.reduce((sum, c) => sum + c.height, 0);
+    out.width = Math.max(...live.map(([, u]) => u.ctx.canvas.width));
+    out.height = live.reduce((sum, [, u]) => sum + u.ctx.canvas.height, 0);
     const g = out.getContext("2d");
     g.fillStyle = groundOf(host);
     g.fillRect(0, 0, out.width, out.height);
+    const titles = [];
     let y = 0;
-    for (const c of canvases) { g.drawImage(c, 0, y); y += c.height; }
+    for (const [key, u] of live) {
+      const made = options(specs[key], u), [, axis] = made.axes;
+      const title = axis.labelSize ? (typeof axis.label === "function" ? axis.label() : axis.label) : "";
+      axis.label = "";
+      await offscreen((div) => new uPlot(made, u.data, div), ({ ctx, bbox }) => {
+        g.drawImage(ctx.canvas, 0, y);
+        titles.push({ title, x: bbox.left - gutter * r, y: y + bbox.top + bbox.height / 2, ink: axis.stroke() });
+      });
+      y += u.ctx.canvas.height;
+    }
+    g.font = FONT.replace("11px", `${11 * r}px`);
+    g.textAlign = "center";
+    g.textBaseline = "bottom";
+    for (const t of titles) {
+      g.setTransform(0, -1, 1, 0, t.x, t.y);
+      g.fillStyle = t.ink;
+      g.fillText(t.title, 0, 0);
+    }
     return out;
   };
 
   /** The panes as a PNG blob. */
-  group.png = () => new Promise((resolve, reject) => group.image().toBlob(
-    (blob) => (blob ? resolve(blob) : reject(new Error("the browser made no PNG"))), "image/png"));
+  group.png = async () => {
+    const image = await group.image();
+    return new Promise((resolve, reject) => image.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("the browser made no PNG"))), "image/png"));
+  };
 
   /**
    * The panes as a PNG on the clipboard. The item takes the blob's promise,
@@ -730,7 +767,8 @@ export function panes(uPlot, host, spec) {
    * (finding 6). `load` resolves to the svgcanvas module, so a page that never
    * exports never loads it. Each pane is a nested `<svg>` in device pixels,
    * scaled to its CSS size by its `viewBox`, as uPlot draws at the device's
-   * resolution and the module's hooks do too.
+   * resolution and the module's hooks do too. A title longer than its pane
+   * shows past it, as in the PNG.
    */
   group.svg = async (load) => {
     const { Context } = await load();
@@ -741,7 +779,7 @@ export function panes(uPlot, host, spec) {
       const el = await record(Context, w * r, h * r,
                               (div) => new uPlot(options(specs[key], live), live.data, div));
       for (const [name, value] of [["x", 0], ["y", top], ["width", w], ["height", h],
-                                   ["viewBox", `0 0 ${w * r} ${h * r}`]]) el.setAttribute(name, value);
+                                   ["overflow", "visible"], ["viewBox", `0 0 ${w * r} ${h * r}`]]) el.setAttribute(name, value);
       parts.push(new XMLSerializer().serializeToString(el));
       top += h;
       width = Math.max(width, w);
@@ -764,6 +802,7 @@ export function panes(uPlot, host, spec) {
 
   group.destroy = () => {
     observer.disconnect();
+    fonts?.removeEventListener?.("loadingdone", refont);
     for (const u of Object.values(group.panes)) u.destroy();
     for (const d of Object.values(divs)) d.remove();
   };
@@ -794,6 +833,25 @@ for (const op of ["moveTo", "lineTo", "rect", "arc", "arcTo", "ellipse", "bezier
 }
 
 /**
+ * One chart built by `make` off the screen and handed to `use` once uPlot has
+ * drawn it, a microtask after construction.
+ */
+async function offscreen(make, use = () => {}) {
+  const div = document.body.appendChild(document.createElement("div"));
+  div.style.cssText = "position:fixed;left:-100000px;top:0";
+  let u = null;
+  try {
+    u = make(div);
+    await Promise.resolve();
+    await Promise.resolve();
+    use(u);
+  } finally {
+    u?.destroy();
+    div.remove();
+  }
+}
+
+/**
  * One chart built by `make` into svgcanvas's context, as that context's SVG
  * element. For the draw uPlot commits a microtask after construction,
  * `Path2D` is the recording class and the first 2D context asked for is
@@ -801,7 +859,7 @@ for (const op of ["moveTo", "lineTo", "rect", "arc", "arcTo", "ellipse", "bezier
  */
 async function record(Context, width, height, make) {
   const native = window.Path2D, get = HTMLCanvasElement.prototype.getContext;
-  let svg = null, u = null, taken = false;
+  let svg = null, taken = false;
   HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
     // taken before the context is made: svgcanvas's constructor asks for a
     // native 2D context of its own, which re-entered here without end
@@ -819,18 +877,12 @@ async function record(Context, width, height, make) {
     }
     return svg;
   };
-  const div = document.body.appendChild(document.createElement("div"));
-  div.style.cssText = "position:fixed;left:-100000px;top:0";
   window.Path2D = Recorded;
   try {
-    u = make(div);
-    await Promise.resolve();
-    await Promise.resolve();
+    await offscreen(make);
   } finally {
     HTMLCanvasElement.prototype.getContext = get;
     window.Path2D = native;
-    u?.destroy();
-    div.remove();
   }
   return svg.getSvg();
 }
@@ -1042,6 +1094,13 @@ function zeroLine(u, color) {
  * WebKit, where this made none in chromium at either size. Which points a
  * payload carries is still the server's to decide; this decides which of them
  * are painted, and a hit test or the readout still reads every one.
+ *
+ * Between a column's extremes one marker is painted per cell of a marker's
+ * own size, which fills the band without stacking thousands on one place.
+ * An extreme is skipped where a neighbouring column's stands within a quarter
+ * of a marker of it, which pays for the fill.
+ * The extremes alone left a noisy background hollow, and one pattern read as
+ * two (the maintainer's look, 2026-12-16; WP-2243).
  */
 function thinMarkers(size) {
   return (u, si, i0, i1) => {
@@ -1050,17 +1109,25 @@ function thinMarkers(size) {
     // the width so the curve stays readable (the prototype's 1.6, 2.2, 2.8 px)
     const dens = (i1 - i0) / Math.max(1, u.bbox.width / devicePixelRatio);
     const h = (dens > 2 ? 1.6 : dens > 0.6 ? 2.2 : 2.8) * (size / 4) * devicePixelRatio;
-    const cross = (x, y) => { p.moveTo(x - h, y - h); p.lineTo(x + h, y + h); p.moveTo(x - h, y + h); p.lineTo(x + h, y - h); };
-    let col = NaN, lo = 0, hi = 0, loY = 0, hiY = 0;
+    const draw = (x, y) => { p.moveTo(x - h, y - h); p.lineTo(x + h, y + h); p.moveTo(x - h, y + h); p.lineTo(x + h, y - h); };
+    let col = NaN, lo = 0, hi = 0, loY = 0, hiY = 0, strip = NaN, edge = NaN;
+    const filled = new Set(), ends = new Set();
     const flush = () => {
       if (Number.isNaN(col)) return;
-      cross(col, loY);
-      if (hiY !== loY) cross(col, hiY);
+      const e = Math.floor(col / h);
+      if (e !== edge) { edge = e; ends.clear(); }
+      for (const y of hiY === loY ? [loY] : [loY, hiY]) {
+        const at = Math.round(2 * y / h);
+        if (!ends.has(at)) { ends.add(at); draw(col, y); }
+      }
     };
     for (let i = i0; i <= i1; i++) {
       const y = ys[i];
       if (y == null) continue;
       const X = Math.round(u.valToPos(xs[i], "x", true)), Y = u.valToPos(y, "y", true);
+      const s = Math.floor(X / (2 * h)), cell = Math.floor(Y / (2 * h));
+      if (s !== strip) { strip = s; filled.clear(); }
+      if (!filled.has(cell)) { filled.add(cell); draw(X, Y); }
       if (X !== col) { flush(); col = X; lo = hi = y; loY = hiY = Y; }
       else if (y < lo) { lo = y; loY = Y; }
       else if (y > hi) { hi = y; hiY = Y; }
@@ -1095,7 +1162,7 @@ const RESIDUAL_COLUMNS = { weighted: "delta_over_sigma", delta: "obs_minus_calc"
  * - `colors()`: `{ obs, masked, calc, bkg, diff, zero, phase }`, read at every
  *   draw, so a theme switch is a `redraw`. `phase` is one ink per tick row.
  * - The observed points are painted as each pixel column's lowest and
- *   highest (D5, `thinMarkers`).
+ *   highest, with markers filling the band between (D5, `thinMarkers`).
  * - `y`: the intensity scale, "lin", "sqrt" or "log". `residual`: "weighted",
  *   "delta" or "cumulative".
  * - `hidden`: the curves not drawn, as "obs", "masked", "calc", "bkg", "diff"

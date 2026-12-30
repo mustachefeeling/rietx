@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { SeriesEntry, SeriesPattern } from "../lib/series";
 import type { EngineEvent } from "../lib/stream";
 import {
-  agreementLines, axisParts, axisWord, emptyProgress, excludedText, fitsDone, fittingText, fold, inOrder, merged,
-  pastedColumn, rwpText, secondWalkDone, spanOf,
+  agreementLines, axisParts, axisWord, coordText, emptyProgress, excludedText, fitsDone, fittingText, fold, inOrder, merged,
+  pastedColumn, pointPads, rwpText, spanOf,
   startedFrom, withheldLine,
 } from "./seriesrun";
 
@@ -93,6 +93,24 @@ describe("the Run step's fold", () => {
     expect(fitsDone(p)).toBe(3);
   });
 
+  it("lands a second walk's fit only where the first walk's curves are held", () => {
+    // the first walk failed on T1, so the server has no curve for it
+    let p = emptyProgress();
+    const fit = (i: number, pass: string) => {
+      p = fold(p, ev("fit_start", stamp(i, pass)));
+      p = fold(p, ev("fit_end", stamp(i, pass, { rwp: 0.2, gof: 2, status: "converged" })));
+    };
+    fit(0, "forward");
+    p = fold(p, ev("fit_start", stamp(1)));
+    fit(2, "forward");
+    expect(p.landed?.index).toBe(0);
+    fit(2, "backward");
+    expect(p.landed).toMatchObject({ index: 2, pass: "forward" });
+    fit(1, "backward");
+    p = fold(p, ev("fit_start", stamp(0, "backward")));
+    expect(p.landed).toMatchObject({ index: 2, pass: "backward" });
+  });
+
   it("ignores an event that is not a series pattern's, and a verify refit", () => {
     const p = emptyProgress();
     expect(fold(p, ev("fit_start", {}))).toBe(p);
@@ -109,17 +127,16 @@ describe("the Run step's fold", () => {
     expect(merged(p, null, "forward")).toBe(p);
   });
 
-  it("reads the second walk's patterns off the record, by label, for a page that did not follow", () => {
-    const entries = [{ index: 0, label: "T0" }, { index: 2, label: "T2" }] as SeriesEntry[];
-    // pattern 1 failed and has no entry; the second walk left T2 without a value
-    expect([...secondWalkDone(entries, { labels: ["T0", "T2"], backward: [4.1, NaN] })]).toEqual([0]);
-    expect(secondWalkDone(entries, { labels: ["T0", "T2"], backward: null }).size).toBe(0);
-    expect(secondWalkDone(entries, null).size).toBe(0);
+  it("names a coordinate with the unit its axis states", () => {
+    expect(coordText(46.97, "Temperature (K)")).toBe("46.97 K");
+    expect(coordText(0.25, "Composition")).toBe("0.25");
+    const p = fold(emptyProgress(), ev("fit_start", stamp(0)));
+    expect(fittingText(p, 1, "forward", () => 300, "Temperature (K)")).toContain("at 300 K");
   });
 
   it("words the rungs and the Rwp as the tables print them", () => {
     expect(["cold", "warm", "warm_staged", null].map(startedFrom))
-      .toEqual(["model", "previous", "previous, whole plan", ""]);
+      .toEqual(["starting model", "previous", "previous, whole plan", ""]);
     expect(rwpText(0.22414)).toBe("22.41");
     expect(rwpText(null)).toBe("");
   });
@@ -170,5 +187,12 @@ describe("the check before the run (task 11)", () => {
     expect(excludedText([[30.02, 30.04]])).toBe("30.02–30.04°");
     expect(excludedText([])).toBe("none");
     expect(excludedText(undefined)).toBe("none");
+  });
+});
+
+describe("a right-aligned column of numbers", () => {
+  it("pads each number so the decimal points line up", () => {
+    expect(pointPads(["6.778", "46.97", "203", ""])).toEqual([0, 1, 4, 0]);
+    expect(pointPads(["300", "400"])).toEqual([0, 0]);
   });
 });

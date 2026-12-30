@@ -10,10 +10,10 @@ import { describe, expect, it } from "vitest";
 
 import SpaceGroup from "./SpaceGroup.svelte";
 
-// a jsdom test's module URL is vite's `/@fs/…`, so drop that prefix
+// a jsdom test's module URL is vite's `/@fs/…`, `/@fs/C:/…` on Windows, so drop that prefix
 const CORPUS: { space_groups: string[]; extinction_symbols: string[] } = JSON.parse(readFileSync(
   decodeURIComponent(new URL("../../tests/data/gui/space_group_symbols.json", import.meta.url).pathname)
-    .replace(/^\/@fs/, ""), "utf8"));
+    .replace(/^\/@fs(?:\/(?=[A-Za-z]:\/))?/, ""), "utf8"));
 
 function markup(symbol: string): string {
   const target = document.createElement("div");
@@ -41,6 +41,13 @@ describe("SpaceGroup.svelte, the one drawing of a symbol (WP-2250)", () => {
   it("subscripts a screw axis and dashes an extinction symbol's empty position", () => {
     expect(markup("P 63/m")).toBe('<span class="sg" aria-label="P 63/m"><i>P</i>6<sub>3</sub>/<i>m</i></span>');
     expect(markup("P n - a")).toBe('<span class="sg" aria-label="P n - a"><i>Pn</i>–<i>a</i></span>');
+  });
+
+  it("draws a label for an unnamed group as its symbol, then the bracket upright (WP-2221)", () => {
+    expect(markup("R-3m [unnamed in 2a,a+b,a+c]")).toBe(
+      '<span class="sg" aria-label="R-3m [unnamed in 2a,a+b,a+c]"><i>R</i><span class="bar">3</span>'
+      + '<i>m</i> [unnamed in 2a,a+b,a+c]</span>');
+    expect(markup("62")).toBe('<span class="sg" aria-label="62">62</span>');
   });
 
   it("writes no space and no split italic run for any symbol the package spells", () => {

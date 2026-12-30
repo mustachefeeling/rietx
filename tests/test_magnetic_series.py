@@ -186,7 +186,7 @@ RAMP_T = [15.0, 35.0, 55.0, 60.0, 75.0, 95.0]
 RAMP_BRACKET = (60.0, 75.0)
 
 
-def _row(path="phases.0.atoms.0.moment.dof0", *, magnitude, esd, supported,
+def _row(path="phases.0.atoms.Mn.moment.dof0", *, magnitude, esd, supported,
          atom="Mn") -> MomentEvidence:
     return MomentEvidence(phase="MnF2", atom=atom, ion="Mn2+", path=path,
                           magnitude=magnitude, magnitude_esd=esd,
@@ -364,6 +364,30 @@ def test_a_rising_sense_is_recorded_as_rising():
     assert onset.bracket == [2.0, 4.0]
 
 
+@pytest.mark.parametrize("flags, supported", [
+    ((True, True, False, False), "p1 (35)"),
+    ((False, False, True, True), "p2 (60)")], ids=["falls", "rises"])
+def test_the_bracket_row_bounds_the_transition_and_never_locates_it(
+        flags, supported):
+    """The bracket is where the moment loses support, never a located T_N
+    (#1075 question 3, ruled 2026-11-25).  For a continuous transition the
+    moment drops below the support cut before it vanishes, so the supported
+    end is a bound and the midpoint is no onset: the row used to say "so the
+    onset is x ± x_esd", and its advice "Quote the bracket"."""
+    axis = (15.0, 35.0, 60.0, 75.0)
+    series = _hand_built([(x, 4.0 if ok else 0.01, 0.05 if ok else 0.4, ok)
+                          for x, ok in zip(axis, flags, strict=True)])
+    row = _onset_rows(_moment_diagnostics(series))[_BRACKET]
+    assert "so the onset is" not in row.message
+    assert "a support bracket at 47.5 ± 12.5" in row.message
+    assert f"the last supported pattern, {supported}, bounds it" in row.message
+    assert "not a located transition" in row.message
+    # the agreeing fold's advice says the same
+    rows = _onset_rows(_with_onset_agreement(_moment_diagnostics(series),
+                                             series, series))
+    assert "not as the ordering temperature" in rows[_BRACKET].suggestion
+
+
 # ================================== the bracket, and a fit that stopped early
 
 def test_a_supported_verdict_from_a_truncated_fit_makes_the_bracket_unquotable():
@@ -481,14 +505,14 @@ def test_a_pattern_without_the_site_is_skipped_rather_than_filled():
     traj = series.magnetic_trajectory()
 
     assert len(traj.value) == 1 and traj.x == [10.0]
-    assert series.magnetic_sites() == ["phases.0.atoms.0.moment.dof0"]
+    assert series.magnetic_sites() == ["phases.0.atoms.Mn.moment.dof0"]
 
 
 def test_two_magnetic_sites_must_be_named_and_are_not_silently_picked():
     """"The moment" is not well defined on a two-sublattice structure."""
     series = _hand_built([(10.0, 4.0, 0.05, True)])
     series.entries[0].magnetic.append(
-        _row(path="phases.0.atoms.1.moment.dof0", magnitude=1.0, esd=0.05,
+        _row(path="phases.0.atoms.Mn2.moment.dof0", magnitude=1.0, esd=0.05,
              supported=True, atom="Mn2"))
 
     assert len(series.magnetic_sites()) == 2
@@ -499,7 +523,7 @@ def test_two_magnetic_sites_must_be_named_and_are_not_silently_picked():
     # named, either way round, it resolves
     assert series.magnetic_trajectory("Mn2").value == [1.0]
     assert series.entries[0].moment(
-        "phases.0.atoms.1.moment.dof0").atom == "Mn2"
+        "phases.0.atoms.Mn2.moment.dof0").atom == "Mn2"
 
 
 def test_a_magnetic_display_path_resolves_through_the_one_dispatch():
@@ -514,7 +538,7 @@ def test_a_magnetic_display_path_resolves_through_the_one_dispatch():
     series = _hand_built([(10.0, 4.0, 0.05, True), (70.0, 0.02, 0.4, False)])
 
     for name in ("magnetic.", "magnetic.Mn",
-                 "magnetic.phases.0.atoms.0.moment.dof0"):
+                 "magnetic.phases.0.atoms.Mn.moment.dof0"):
         traj = series.resolve_trajectory(name)
         assert isinstance(traj, MagneticTrajectory), name
         assert traj.supported == [True, False], name
@@ -550,7 +574,7 @@ def test_a_magnetic_path_exports_through_to_table_and_write_csv(tmp_path):
 
     with pytest.raises(ValueError, match="no magnetic site 'Fe'") as err:
         series.to_table(paths=["magnetic.Fe"])
-    assert "phases.0.atoms.0.moment.dof0" in str(err.value)
+    assert "phases.0.atoms.Mn.moment.dof0" in str(err.value)
     assert "agreement index" not in str(err.value)
 
 
@@ -604,7 +628,7 @@ def test_the_floor_carry_scales_an_unsupported_modulus_and_keeps_its_direction()
 
     out, floored = _floor_unsupported_moments(structure, [row])
 
-    assert floored == ["phases.0.atoms.0.moment.dof0"]
+    assert floored == ["phases.0.atoms.Mn.moment.dof0"]
     components = out.phases[0].atoms[0].moment.values()
     assert components[2] == pytest.approx(MOMENT_FLOOR_MU_B)
     assert components[0] == components[1] == 0.0
@@ -690,7 +714,7 @@ def test_the_ramp_reports_both_codes_with_the_counts_and_the_bracket(ramp):
     assert hold.level == "warning"
     assert hold.value == pytest.approx(2.0), "two patterns above T_N"
     assert "2 of 6 pattern(s)" in hold.message and "33%" in hold.message
-    assert hold.where == ["phases.0.atoms.0.moment.dof0"]
+    assert hold.where == ["phases.0.atoms.Mn.moment.dof0"]
     assert "at or below" in hold.message
 
     onset = codes["SEQUENTIAL_MOMENT_ONSET"]
@@ -743,7 +767,7 @@ def test_both_directions_agree_on_the_onset_and_the_row_says_so():
                if d.code == "SEQUENTIAL_MOMENT_ONSET")
     assert row.level == "info"
     assert "backward chain brackets it 60 → 75" in row.message
-    assert "the onset is the data's" in row.message
+    assert "both chains place the loss of support in the same place" in row.message
     # the comparison has been made, so the row no longer asks for it
     assert "direction='both'" not in row.suggestion
     assert "Quote the bracket" in row.suggestion
@@ -884,7 +908,7 @@ def test_the_mixed_onset_row_blames_the_chain_that_located_none():
 
     rows = _agreement(_BRACKETED, _BRACKETED)
     assert set(rows) == {_BRACKET}
-    assert "the onset is the data's" in rows[_BRACKET].message
+    assert "both chains place the loss of support in the same place" in rows[_BRACKET].message
 
 
 _RISES = (False, False, False, True, True)          # 60 → 75, other side
@@ -901,7 +925,7 @@ def test_brackets_in_one_place_agree_only_when_they_order_the_same_side(
     assert (_UNRESOLVED not in rows) is agrees
     row = rows[_BRACKET] if agrees else rows[_UNRESOLVED]
     assert "backward chain brackets it 60 → 75" in row.message
-    assert ("the onset is the data's" in row.message) is agrees
+    assert ("both chains place the loss of support in the same place" in row.message) is agrees
     assert ("disagree about which side is ordered" in row.message) is not agrees
     # the bracket row keeps its level whatever the fold found (WP-2003 C8)
     assert rows[_BRACKET].level == "info"
@@ -995,10 +1019,12 @@ def test_a_check_that_could_not_run_leaves_the_forward_rows_as_they_were(forward
     """#1411 item 8, ruled 2026-11-12: a check that could not run must not
     leave the reader worse off than not asking for it.  Against a backward
     chain that gave no verdict, every forward row keeps its level and its
-    advice; the bracket only gains that it was not cross-checked, and the
-    reason is one ``info`` row of its own.  Amended 2026-11-18: a quotable
-    bracket's advice was to run ``direction='both'``, which had just run, so
-    that one advice points at the ``…_UNCHECKED`` row instead."""
+    advice, and the reason is one ``info`` row of its own.  Amended
+    2026-11-18: a quotable bracket's advice was to run ``direction='both'``,
+    which had just run, so that one advice points at the ``…_UNCHECKED`` row
+    instead.  The bracket's message is left as it was: it used to add that
+    the backward chain gave no verdict, which the ``…_UNCHECKED`` row and the
+    amended advice already say (#1410 review, follow-up 2)."""
     series = forward()
     alone = _onset_rows(_moment_diagnostics(series))
     rows = _fold(series, _quiet(None))
@@ -1013,9 +1039,7 @@ def test_a_check_that_could_not_run_leaves_the_forward_rows_as_they_were(forward
         else:
             assert rows[code].suggestion == row.suggestion, code
     if _BRACKET in alone:
-        assert rows[_BRACKET].message == (
-            f"{alone[_BRACKET].message} The backward chain gave no verdict, so "
-            f"this bracket was not cross-checked against it.")
+        assert rows[_BRACKET].message == alone[_BRACKET].message
     if _UNRESOLVED in alone:
         assert rows[_UNRESOLVED].message == alone[_UNRESOLVED].message
     assert "backward chain gave no verdict on any pattern" in (
@@ -1676,7 +1700,7 @@ def _ba2fesbse5_ramp_fits():
     # 3 deg knots), seeded; asymmetry stays at its default 0 (see the PR)
     inst.background = rx.auto_background(
         first, two_theta_limits=(BA_LOW, float(first.two_theta[-1])),
-        wavelength=BA_LAMBDA, seed=True).background
+        seed=True).background
 
     bkg = ["phases.0.scale", "instrument.background.c*"]
     width = [f"instrument.profile.{k}" for k in "uvwx"]
@@ -1703,12 +1727,13 @@ def _ba2fesbse5_ramp_fits():
     child = rx.Structure(phases=[statement.phase])
     moment_atoms = [j for j, a in enumerate(statement.phase.atoms)
                     if a.moment is not None]
+    labels = [a.label for a in statement.phase.atoms]
     first_child: dict[int, int] = {}
     biso_ties = []
     for j, (parent_atom, _coset) in enumerate(statement.site_map):
         if parent_atom in first_child:
-            biso_ties.append((f"phases.0.atoms.{j}.biso",
-                              f"phases.0.atoms.{first_child[parent_atom]}.biso"))
+            biso_ties.append((f"phases.0.atoms.{labels[j]}.biso",
+                              f"phases.0.atoms.{labels[first_child[parent_atom]]}.biso"))
         else:
             first_child[parent_atom] = j
 
@@ -1719,10 +1744,10 @@ def _ba2fesbse5_ramp_fits():
             r.tie(target, source, scale=scale, offset=offset)
         followers = {t for t, *_ in ties}
         free = [j for j in moment_atoms
-                if f"phases.0.atoms.{j}.moment.dof0" not in followers]
+                if f"phases.0.atoms.{labels[j]}.moment.dof0" not in followers]
         for j in free[1:]:
-            r.tie(f"phases.0.atoms.{j}.moment.dof0",
-                  f"phases.0.atoms.{free[0]}.moment.dof0", scale=1.0)
+            r.tie(f"phases.0.atoms.{labels[j]}.moment.dof0",
+                  f"phases.0.atoms.{labels[free[0]]}.moment.dof0", scale=1.0)
         # one Biso per parent site: every child of a parent atom follows the
         # first (``site_map``), as tie_to_parent does; freed one by one, the 28
         # child Biso ran to -8..+24 A^2 on the Fe children alone
@@ -1835,7 +1860,7 @@ def test_ba2fesbse5_the_report_names_the_low_angle_shift_the_protocol_holds(
     assert -0.060 < d.value < -0.035, d.value
     assert "lies below 21.67 deg, where 3 magnetic-only lines of phase 0 do" in d.message
     assert "at 9.38 deg (1 0 1)/(1 0 0)" in d.message
-    assert "not determinable from this sample's nuclear lines" in d.message
+    assert "not determinable from this sample's nuclear-only lines" in d.message
     assert "held at 0" in d.message
     for entry, t in zip(series.entries, BA_TEMPS, strict=True):
         if t >= 100.0:

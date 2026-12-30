@@ -6,8 +6,6 @@ answer does not move with it.  The observation channels of ``fit``,
 token nobody sets, a label, the run recorder, the per-stage reports, a
 history tree) are that class: each is switched on here against a fit with
 every channel at its default, and the answer is asserted equal to the bit.
-So are ``auto_background``'s ``wavelength`` and ``source``, which reach only
-the contamination screen of ``diagnose``, a finding the verb does not read.
 WP-2003 adds the series seat: ``refine_sequential`` and
 ``SequentialRefinement.fit``'s channels, ``on_result`` and ``history``, each
 switched on against a three-pattern chain, and the axis and pattern names
@@ -23,7 +21,6 @@ unchanged otherwise), so the recorded run is the test that reaches them.
 from __future__ import annotations
 
 import io
-import warnings
 
 import numpy as np
 import pytest
@@ -122,33 +119,6 @@ def test_refine_observed_with_a_history_tree_is_refine_without(pattern, baseline
     assert _recorded(tmp_path) == 1
 
 
-@pytest.mark.parametrize("kind", ["pspline", "chebyshev"])
-def test_auto_background_chooses_alike_with_the_beam_declared(kind):
-    """The model and every score beside it are the same with ``wavelength``
-    and ``source`` as without them (WP-2002, B12).  The pattern carries a Kβ
-    leak the screen finds, so the two calls' diagnostics do differ."""
-    from rietx.background import diagnose
-    from tests.test_background_auto import (
-        WAVELENGTH,
-        _dope_ghost,
-        _flat_bkg,
-        _peaky_pattern,
-    )
-
-    data, _ = _dope_ghost(_peaky_pattern(background=_flat_bkg, scale=3e-3),
-                          WAVELENGTH, 1.3922340)
-    assert diagnose(data, wavelength=WAVELENGTH).contamination
-    assert not diagnose(data).contamination
-    source = rx.Instrument.bragg_brentano(radiation="CuKa").source
-    with warnings.catch_warnings():
-        # a Chebyshev scan that reaches its cap says so on each call
-        warnings.simplefilter("ignore", UserWarning)
-        bare = rx.auto_background(data, kind=kind)
-        declared = rx.auto_background(data, kind=kind, source=source,
-                                      wavelength=WAVELENGTH)
-    assert declared.model_dump() == bare.model_dump()
-
-
 # -- the series seat (WP-2003) ------------------------------------------------
 #
 # ``refine_sequential`` and ``SequentialRefinement.fit`` carry the same
@@ -201,6 +171,41 @@ def test_a_series_observed_is_the_series_unobserved(ramp, series_baseline, tmp_p
         assert [e.x for e in series.entries] == kw["x"]
     if channel == "x_label":
         assert series.x_label == kw["x_label"]
+
+
+def test_a_magnetic_series_on_an_axis_is_the_series_on_its_index():
+    """``x`` has one reader, the magnetic onset, which sorts the verdicts by
+    it (``schemas.sequential.locate_onset``), so the three-pattern chain above
+    never reaches it (#1410 review, follow-up 1).  On a magnetic ramp whose
+    ``x`` is monotone in the list order, every fitted value, esd, rung, code
+    and step is the same with the axis given and without it, the onset codes
+    and their levels are the same, and the bracket is read on the axis given:
+    its patterns are the same, its numbers the given ``x``'s."""
+    from rietx.schemas.structure import Structure
+    from tests.test_magnetic_series import RAMP_T, mnf2, moment_at, moment_plan, neutron, simulate
+    from tests.test_sequential import chain_answer
+
+    patterns = [simulate(moment_at(t), 1329 + i) for i, t in enumerate(RAMP_T)]
+
+    def run(**kw):
+        return rx.refine_sequential(patterns, Structure(phases=[mnf2(3.0)]),
+                                    neutron(), plan=moment_plan(), **kw)
+
+    on_axis, on_index = run(x=RAMP_T, x_label="T (K)"), run()
+    assert chain_answer(on_axis) == chain_answer(on_index)
+    assert ([(d.code, d.level, d.where) for d in on_axis.diagnostics]
+            == [(d.code, d.level, d.where) for d in on_index.diagnostics])
+    given = on_axis.magnetic_trajectory().onset
+    index = on_index.magnetic_trajectory().onset
+    assert given.bracket_labels == index.bracket_labels
+    assert given.sense == index.sense and given.monotone and index.monotone
+    i = [e.label for e in on_axis.entries].index(given.bracket_labels[0])
+    assert given.bracket == [RAMP_T[i], RAMP_T[i + 1]]
+    assert index.bracket == [float(i), float(i + 1)]
+    assert given.x == pytest.approx((RAMP_T[i] + RAMP_T[i + 1]) / 2)
+    row = next(d for d in on_axis.diagnostics
+               if d.code == "SEQUENTIAL_MOMENT_ONSET")
+    assert row.value == pytest.approx(given.x), "the row reads the given axis"
 
 
 def _label_blind(answer):

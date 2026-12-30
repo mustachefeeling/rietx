@@ -6,9 +6,8 @@ for the GUI's empty state.
 
 Nothing here fits anything: a build is a :meth:`Project.create`, so the whole
 suite is milliseconds and carries no ``slow`` mark.  What it asserts is that
-each project records the protocol its standard declares — a project whose plan
-or excluded regions quietly differed would put a user's first refinement on a
-protocol no acceptance suite measures.
+each project records the model, limits and exclusions its standard declares, and
+that it opens on a preset, as a new project does (WP-2341).
 """
 
 from __future__ import annotations
@@ -21,16 +20,19 @@ import pytest
 import rietx as rx
 from rietx.examples import (
     DESCRIPTIONS,
+    REMOTE_FILES,
+    SERIES,
     ExampleInfo,
     build_example,
     examples_dir,
     list_examples,
 )
-from rietx.schemas.plan import CLOSING_WINDOW_TOL, PlanSpec
 from rietx.viz.compare import STANDARD_BY_KEY
 
 EXAMPLES = list_examples()
-NAMES = [e.name for e in EXAMPLES]
+#: the examples the wheel carries; a downloaded one has its own section below
+SERIES_NAMES = [s.key for s in SERIES]
+NAMES = [e.name for e in EXAMPLES if e.name not in SERIES_NAMES]
 
 #: Why every shipped file may be redistributed, quoted from
 #: ``tests/data/README.md``.  A hand-written table on purpose, and the one
@@ -103,15 +105,18 @@ def test_every_shipped_file_has_a_stated_licence():
 def test_every_example_has_a_description_and_every_description_an_example():
     """``DESCRIPTIONS`` is the one hand-written half of ``ExampleInfo``, so it
     is the half that can drift."""
-    assert set(DESCRIPTIONS) == set(NAMES)
+    assert set(DESCRIPTIONS) == set(NAMES) | set(SERIES_NAMES)
+    titles = {s.key: s.title for s in SERIES}
     for e in EXAMPLES:
         assert e.description == DESCRIPTIONS[e.name]
-        assert e.title == STANDARD_BY_KEY[e.name].title
+        assert e.title == (titles.get(e.name) or STANDARD_BY_KEY[e.name].title)
         assert e.bytes > 0
 
 
 def test_example_info_says_what_the_files_actually_weigh():
     for e in EXAMPLES:
+        if e.name in SERIES_NAMES:
+            continue    # test_the_series_example_is_listed_with_its_download_size
         want = sum((examples_dir() / f).stat().st_size
                    for f in STANDARD_BY_KEY[e.name].files)
         assert e.bytes == want
@@ -130,19 +135,27 @@ def test_an_example_records_the_protocol_its_standard_declares(name, tmp_path):
     assert project.doc.two_theta_limits == inputs.two_theta_limits
     assert [tuple(r) for r in project.doc.excluded_regions] == \
            [tuple(r) for r in inputs.data.excluded_regions]
-    # every plan field the standard's, bar the closing stage: a first fit runs
-    # the package default there, and the standard declares its suite's (WP-2036)
-    got = project.doc.plan.model_dump()
-    want = PlanSpec.from_plan(inputs.plan).model_dump()
-    assert want["closing_window_tol"] == CLOSING_WINDOW_TOL
-    assert got.pop("closing_window_tol") == rx.RefinementPlan(stages=[]).closing_window_tol
-    want.pop("closing_window_tol")
-    assert got == want
-
     # the reader *call*, not merely the bytes: a pdCIF with a _meas and a _calc
     # block is a different pattern depending on `block`
     assert dict(project.data_ref.options) == dict(
         STANDARD_BY_KEY[name].reader_options)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_an_example_opens_on_a_preset(name, tmp_path):
+    """Nobody has planned a project on its first open, so the window names a
+    preset and never "this project's plan" (the maintainer, 2026-12-23)."""
+    from rietx.gui.session import GuiSession
+
+    path = build_example(name, tmp_path).path
+    session = GuiSession(state_dir=tmp_path / "state")
+    try:
+        session.project_open({"path": str(path)})
+        plan = session.plan()
+        assert not plan["selected"]
+        assert plan["preset"] == "mccusker_default"
+    finally:
+        session.close()
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -228,8 +241,6 @@ def test_every_remote_file_is_the_test_data_file_it_names():
     download that always fails."""
     import hashlib
 
-    from rietx.examples import REMOTE_FILES
-
     for name, remote in REMOTE_FILES.items():
         assert hashlib.sha256((DATA / name).read_bytes()).hexdigest() == \
                remote.sha256, name
@@ -304,3 +315,138 @@ def test_fetch_refuses_bytes_that_are_not_the_published_file(tmp_path, monkeypat
         fetch("11BM_Kapton.xy")
     with pytest.raises(KeyError, match="unknown data file"):
         fetch("nope.xy")
+
+
+# --- the series example (WP-2433) ---------------------------------------
+
+RAMP = DATA / "seqrefine_cucr2o4"
+
+
+def _header_kelvin(path):
+    """The temperature the scan's own header states."""
+    for line in path.read_text(encoding="ascii").splitlines()[:40]:
+        if "Temp (K)" in line:
+            return float(line.split("=", 1)[1])
+    raise AssertionError(f"{path.name}: no temperature in its header")
+
+
+@pytest.fixture
+def downloads(tmp_path, monkeypatch):
+    """`fetch`'s network replaced by the repository's own files."""
+    import urllib.request
+
+    from rietx._about import STATE_DIR_ENV
+
+    monkeypatch.setenv(STATE_DIR_ENV, str(tmp_path / "state"))
+    asked = []
+
+    def urlopen(url, timeout):
+        asked.append(url.split("/tests/data/", 1)[1])
+        return _Response((DATA / asked[-1]).read_bytes())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return asked
+
+
+def test_the_series_example_is_listed_with_its_download_size():
+    listed = {e.name: e for e in EXAMPLES}
+    used = [n for n in REMOTE_FILES if not n.startswith("11BM_")]
+    assert listed["cucr2o4"].bytes == sum((DATA / n).stat().st_size for n in used)
+    assert f"{listed['cucr2o4'].bytes / 1e6:.0f} MB" in listed["cucr2o4"].description
+
+
+def test_the_series_example_holds_the_ramp_ready_to_run(tmp_path, downloads):
+    """What the window opens on: 17 patterns coldest first at the temperatures
+    their headers state, two named phases and the measured wavelength."""
+    from rietx.gui.session import GuiSession
+
+    session = GuiSession(state_dir=tmp_path / "state")
+    try:
+        session.example_open({"name": "cucr2o4"})
+        project = session.project
+        series = session.series()
+
+        scans = sorted(RAMP.glob("OH_*.fxye"))
+        assert [m["label"] for m in series["patterns"]] == [p.stem for p in scans]
+        assert len(scans) == 17
+        kelvin = [m["x"] for m in series["patterns"]]
+        assert kelvin == [_header_kelvin(p) for p in scans] == sorted(kelvin)
+        assert series["settings"]["x_label"] == "Temperature (K)"
+        assert series["saved_note"] is None and not series["held_unmatched"]
+        # a preset, so the window names it; the default one leaves b and c
+        # apart above the transition (WP-2433)
+        assert session.plan()["preset"] == "series_sample_refine"
+
+        structure = project.refinement.structure
+        assert [ph.name for ph in structure.phases] == ["CuCr2O4", "CuO"]
+        assert all(a.biso.value > 0 for ph in structure.phases for a in ph.atoms)
+        instrument = project.refinement.instrument
+        assert instrument.source.lines[0].wavelength.value == pytest.approx(0.413263)
+        assert len(project.history) == 1 and project.refinement.result_ is None
+        # the notice the licence asks each copy to carry is in the copy
+        notice = "gsas2_tutorials_LICENSE"
+        assert (project.path / notice).read_bytes() == (DATA / notice).read_bytes()
+
+        # a fresh copy reads the kept files and downloads nothing
+        assert len(downloads) == 21
+        session.example_reset({"name": "cucr2o4"})
+        assert len(downloads) == 21 and len(session.series()["patterns"]) == 17
+    finally:
+        session.close()
+
+
+def test_the_series_example_without_a_network_says_so(tmp_path, monkeypatch):
+    import urllib.request
+
+    from rietx._about import STATE_DIR_ENV
+    from rietx.gui.session import GuiError, GuiSession
+
+    def offline(url, timeout):
+        raise OSError("no network")
+
+    monkeypatch.setenv(STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    session = GuiSession(state_dir=tmp_path / "state")
+    try:
+        with pytest.raises(GuiError, match="could not download .*no network.*save it as"):
+            session.example_open({"name": "cucr2o4"})
+        # nothing half built is left to open next time
+        assert not session.examples()["examples"][-1]["built"]
+        assert not (tmp_path / "state" / "examples" / "cucr2o4.rex").exists()
+    finally:
+        session.close()
+
+
+def test_a_reset_that_cannot_download_keeps_the_copy(tmp_path, downloads, monkeypatch):
+    import shutil
+    import urllib.request
+
+    from rietx.gui.session import GuiError, GuiSession
+
+    def offline(url, timeout):
+        raise OSError("no network")
+
+    session = GuiSession(state_dir=tmp_path / "state")
+    try:
+        session.example_open({"name": "cucr2o4"})
+        root = session.project.path
+        shutil.rmtree(tmp_path / "state" / "data")
+        monkeypatch.setattr(urllib.request, "urlopen", offline)
+        with pytest.raises(GuiError, match="could not download"):
+            session.example_reset({"name": "cucr2o4"})
+        assert (root / "project.json").is_file()
+        assert session.project is not None and session.project.path == root
+    finally:
+        session.close()
+
+
+def test_a_series_that_cannot_be_saved_leaves_no_project(tmp_path, downloads, monkeypatch):
+    from rietx.gui import series_store
+
+    def full(root, files):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(series_store, "store_files", full)
+    with pytest.raises(OSError, match="disk full"):
+        build_example("cucr2o4", tmp_path)
+    assert not (tmp_path / "cucr2o4.rex").exists()

@@ -123,6 +123,51 @@ background. Tasks 7 and 8 are outside that ruling.
 
 ### Inherited
 
+- **2026-12-26, from hunt 13: the default P-spline against a Chebyshev on 24 deposits of the COD.** Each
+  pattern was fitted twice by the same recipe, with `auto_background(kind='chebyshev')` (9 to 16 terms) and with
+  `kind='pspline'` at its default λ = 1. The spline's Rwp is higher by more than 0.005 in eight and lower
+  by that much in one.
+
+  | COD | Chebyshev | P-spline | published |
+  |---|---|---|---|
+  | 7043162 | 0.020 | 0.080 | 0.025 |
+  | 2242869 | 0.148 | 0.183 | 0.125 |
+  | 2242872 | 0.078 | 0.100 | 0.050 |
+  | 2022377 | 0.084 | 0.104 | 0.076 |
+  | 4000724 | 0.111 | 0.128 | 0.079 |
+  | 4341500 | 0.069 | 0.076 | 0.036 |
+  | 4000894 | 0.066 | 0.072 | 0.067 |
+
+  (The eighth, 2300558, is a bad fit both ways, from a cause of its own.) In 7043162 the background is a
+  straight line under a hump, its B values move by 10 Å², and that of calcium by 47 esd. In 4000894 the B of
+  iron and sodium move by 3.7 and 3.5 esd. The report lists the regions, abstains, and does not name the
+  background. Neither choice fits 2240592, whose hump at 18 to 24° leaves Rwp at 0.18 against 0.060. The
+  Chebyshev scan stopped at 9 terms there. The authors who state a count used 9 to 36. This is evidence for the
+  goal. It proposes no criterion, so the parking stands.
+
+- **2026-12-20, from the issue triage (#833): three of the reporter's later
+  comments are recorded nowhere, and none has a reply.** Not re-run here.
+  (a) 2026-11-12 17:30: the absolute `worst_absorption` level follows peak
+  breadth rather than background error (a truth-form background reads 0.23
+  at X = 0.3° and fires at X = 1.0°), and knot spacing mattered more than λ
+  (1° knots sent a Biso negative, 3° knots at λ = 0.01 fitted the hump with
+  χ² 0.99-1.04). Proposed: state the stiffness as the narrowest background
+  feature in peak FWHM and derive knots and λ from it; make the absorption
+  flag relative to a two-term fit; meanwhile a skill rule, `lambda_smooth=0.01`
+  at knots of 3° or wider under a broad hump. (b) 2026-11-12 17:30: the order
+  scan returns its cap because the mask leaves peak tails, and the 11-BM Si
+  640c and NAC files have positively correlated noise (lag-1 −0.56 against
+  white noise's −0.67), which floors the Durbin-Watson statistic at 0.44.
+  Proposed: widen the mask by a FWHM multiple and report the fraction kept;
+  check the noise before trusting the DW stop. (c) 2026-11-16: a relative
+  flag's denominator moves with non-background misfit (on SRM 1976a the ratio
+  goes 1.64 to 2.03 between polarisation K = 1.0 and 0.5), so: report the
+  ratio and the denominator's χ² with no threshold, or keep a threshold with
+  a fixed reference form and a floor? The 2026-11-12 15:24 comment was
+  withdrawn by its author. These change a background default and a report
+  verdict, so they wait on the maintainer with this WP's parking. Checked at
+  `286820c77`.
+
 - **From WP-2368, 2026-12-11.** In Pawley, the esd of the `auto_background` P-spline from the
   data rows alone (penalty rows left out) reads 7.5 to 29 % of the background at the end of three
   real overlapped patterns (PbSO₄ X-ray and neutron, Ba₂FeSbSe₅), against 1.4 to 4.6 %

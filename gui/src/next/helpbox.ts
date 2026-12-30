@@ -16,9 +16,23 @@ export type HelpBoxEntry = {
   lead?: string;
   items: string[];
   anchor: string;
+  /** the manual page it is on, where that is not the GUI chapter */
+  page?: string;
 };
 
 export const MODEL_HELP: Record<ModelTab, HelpBoxEntry> = {
+  history: {
+    title: "History",
+    lead: "What you and your coding agent did. Click a row to see its steps, and a step to see its details.",
+    items: [
+      "Timeline is in the order things were done. Graph draws what came from what. Table lists every step, and a click on a heading sorts it.",
+      "Compare overlays a fit on the pattern. Press it again to take it off.",
+      "Restore goes back to that step: its model, plan and fitted range. Every later step stays in the list.",
+      "Right-click a row to branch from it, name it or write a note on it.",
+      "Your coding agent joins this window with rietx.gui.attach(). Its offers land here, and you can send it notes.",
+    ],
+    anchor: "history",
+  },
   params: {
     title: "Parameters",
     items: [
@@ -42,7 +56,7 @@ export const MODEL_HELP: Record<ModelTab, HelpBoxEntry> = {
     items: [
       "Drag the handle to reorder, or focus it and use the arrow keys.",
       "Fix offers only what is free by that stage.",
-      "Refine runs this plan when Staged plan is chosen.",
+      "Run plan runs this. Refine ticked does not.",
     ],
     anchor: "plan",
   },
@@ -78,14 +92,16 @@ export const GRAPH_HELP: Record<GraphTab, HelpBoxEntry> = {
       "‹ and › step to the next one.",
       "The scale stays at the last fit, so a preview that grows a peak runs off the top.",
     ],
-    anchor: "single-peaks",
+    anchor: "the-peaks-graph",
   },
   background: {
     title: "Background",
-    lead: "The shaded band shows where the curve may move in the next fit, given what else is free. “Band drawn” only exaggerates it.",
+    lead: "The shaded band shows where the curve may move in the next fit, given what else is free. A band wider than ±3 esd only exaggerates it.",
     items: [
       "Chebyshev: a held term keeps its value from the last fit.",
       "P-spline: stiffness sets how smooth the curve must be.",
+      "Manual background: click to add a point and drag to move one. Option-click or Delete removes one. A filled point is held at its height.",
+      "Drag from empty space to zoom, and scroll to zoom in 2θ. Double-click, or press Show all, to zoom out.",
     ],
     anchor: "the-background",
   },
@@ -96,7 +112,7 @@ export const GRAPH_HELP: Record<GraphTab, HelpBoxEntry> = {
       "a, b and c look down that axis.",
       "It draws the last fit, or the preview while you move a position or the cell in Interactive.",
     ],
-    anchor: "the-3d-view",
+    anchor: "the-structure-graph",
   },
   trends: {
     title: "Trends",
@@ -123,24 +139,10 @@ export const GRAPH_HELP: Record<GraphTab, HelpBoxEntry> = {
   },
 };
 
-/** The bottom panel's History tab (WP-2211), in the design's words, with the
- *  node's menu named where the screen cannot say it. */
-export const HISTORY_HELP: HelpBoxEntry = {
-  title: "History",
-  lead: "Each refinement adds a row, the newest at the bottom.",
-  items: [
-    "Compare overlays that fit on the pattern. Press it again to take it off.",
-    "Restore loads its values as pending edits. Nothing changes until Apply.",
-    "Click a row to read its details at the right: the call that made it, how it ended, its note and its diagnostics.",
-    "Right-click a row to compare its values with the current state, make it current, branch from it, name it or write a note on it.",
-  ],
-  anchor: "history",
-};
-
 /** What the Report tab's `?` box says (WP-2247). */
 export const REPORT_HELP: HelpBoxEntry = {
   title: "Report",
-  lead: "What the last fit leaves unexplained, and what might explain it.",
+  lead: "What the fit leaves unexplained, and what might explain it.",
   items: [
     "The count in the status bar is the fit's errors and warnings. It opens this tab.",
     "Apply runs one stage for a suggestion. Undo puts the project back where it stood.",
@@ -160,7 +162,7 @@ export const WORKFLOW_HELP: Partial<Record<WorkflowId, HelpBoxEntry>> = {
       "Pick peaks: tick a line to use it in the search, untick it to leave it out. Click a row to frame its line on the pattern.",
       "Picking again replaces the list, and says first how many of your edits it replaces.",
     ],
-    anchor: "peaks",
+    anchor: "peaks-and-indexing",
   },
   series: {
     title: "Series",

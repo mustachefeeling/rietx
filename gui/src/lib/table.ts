@@ -14,10 +14,20 @@
  * sent as N globs and would bury the history log under N nodes.
  */
 
+import { put } from "./pending";
+
 export interface TieSpec {
-  sources: string[];
+  sources?: string[];
   coefficients?: number[];
   offset?: number;
+  /** `schemas.params.TieSpec` as the server sends it: value = Σ c·path +
+   *  const, or `expression` over user variables (WP-2118) */
+  terms?: [string, number][];
+  const?: number;
+  /** declared by `Refinement.tie`, so `untie` can release it; a symmetry
+   *  tie is not */
+  user?: boolean;
+  expression?: string | null;
 }
 
 /** One row of `GET /api/params` — `ParameterRow` plus the two properties the
@@ -76,6 +86,14 @@ export function normalize(rows: readonly any[]): ParamRow[] {
     hi: num(row.hi),
     esd: row.esd == null ? null : num(row.esd),
   }));
+}
+
+/** The rows as a panel of refine boxes draws them: one the method holds is not
+ * free, whatever its stored tick says. A switch to Pawley keeps the ticks of
+ * the atoms and the scale for the switch back (WP-2393), and drawn as they are
+ * stored they read as parameters the next run refines. */
+export function panelRows(rows: readonly any[]): ParamRow[] {
+  return normalize(rows).map((row) => (row.mode_fixed && row.vary ? { ...row, vary: false } : row));
 }
 
 /** Which reason holds this row, as a class name — or "" if free.
@@ -141,11 +159,9 @@ export function varyOf(row: ParamRow, edits: ReadonlyMap<string, boolean>): bool
  * box clicked twice has nothing to apply — `set_vary` would record a node
  * saying nothing. */
 export function varyEdit(edits: ReadonlyMap<string, boolean>, row: ParamRow,
-                         checked: boolean): Map<string, boolean> {
-  const next = new Map(edits);
-  if (checked === row.vary) next.delete(row.path);
-  else next.set(row.path, checked);
-  return next;
+                         checked: boolean,
+                         sent?: ReadonlyMap<string, boolean>): Map<string, boolean> {
+  return put(edits, row.path, checked, checked === row.vary, sent);
 }
 
 /**
@@ -154,7 +170,7 @@ export function varyEdit(edits: ReadonlyMap<string, boolean>, row: ParamRow,
  * A vary edit has been one path per box since WP-1214, and an atom's position
  * broke that (WP-1215): the site's DOFs are freed **together** — "per-axis
  * intent does not map onto rows such as [1,1,0]", `ParameterTable` says — so one
- * box is about N rows and `phases.0.atoms.1.dof.*` is what `set_vary` should be
+ * box is about N rows and `phases.0.atoms.O1.dof.*` is what `set_vary` should be
  * told, in one node, with the glob the structural plans already use.
  */
 export function varyTargets(rows: readonly ParamRow[],
@@ -213,8 +229,8 @@ export function varyStillPending(rows: readonly ParamRow[], key: string,
  * the leaf is a bare index.
  *
  * That second clause is what puts an atom's coordinate DOFs, its `biso` and its
- * ADP components under one heading — `phases.0.atoms.3.dof.1` and
- * `phases.0.atoms.3.biso` both group as `phases.0.atoms.3` — rather than
+ * ADP components under one heading — `phases.0.atoms.O3.dof.1` and
+ * `phases.0.atoms.O3.biso` both group as `phases.0.atoms.O3` — rather than
  * scattering one atom across three headings named `dof`, `adp` and the atom.
  */
 export function groupOf(path: string): string {
@@ -442,7 +458,7 @@ export function formatValue(value: number, esd: number | null | undefined): stri
  * The part of a dot-path a group heading has not already shown.
  *
  * The last segment alone is enough for `…cell.a` and useless for
- * `phases.0.atoms.0.adp.0`, which renders as **`0`** — measured in a browser on
+ * `phases.0.atoms.O1.adp.0`, which renders as **`0`** — measured in a browser on
  * NAC, where the parameter table listed five rows called `0`, `1`, `2`, `3` and
  * `occ` under one heading (WP-1029). A purely numeric leaf is an index into
  * something, so it keeps the thing it indexes.

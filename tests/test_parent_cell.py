@@ -727,26 +727,12 @@ def _cm_table(**edits) -> ParameterTable:
 def test_the_cell_parser_reads_the_parents_five_part_path():
     from rietx.params.vector import _cell_parameter_name
 
-    assert _cell_parameter_name(PARENT_A, phases=None) == "a"
-    assert _cell_parameter_name("phases.0.parent_cell.cell.gamma", phases={0}) == "gamma"
-    assert _cell_parameter_name(PARENT_A, phases={1}) is None
+    assert _cell_parameter_name(PARENT_A) == "a"
+    assert _cell_parameter_name("phases.0.parent_cell.cell.gamma") == "gamma"
     # neither the strain nor a made-up cell name is a cell parameter
-    assert _cell_parameter_name(STRAIN_0, phases=None) is None
-    assert _cell_parameter_name("phases.0.parent_cell.cell.z", phases=None) is None
-    assert _cell_parameter_name("phases.0.cell.b", phases=None) == "b"
-
-
-def test_an_unseen_phases_parent_cell_gets_the_stage_window():
-    """WP-1301's window reached the child's six locked outputs and none of the
-    parent's edges, so a floored-scale child could walk its cell unbounded."""
-    table = _cm_table()
-    table.set_vary(["phases.*.cell.*"], True)
-    table.freeze_cell_windows({0})
-    lo, hi = table.bounds()
-    i = table.free_paths.index(PARENT_A)
-    a = table.entries[table._paths[PARENT_A]].value
-    assert np.isfinite(lo[i]) and np.isfinite(hi[i])
-    assert lo[i] < a < hi[i] and hi[i] < 1.1 * a
+    assert _cell_parameter_name(STRAIN_0) is None
+    assert _cell_parameter_name("phases.0.parent_cell.cell.z") is None
+    assert _cell_parameter_name("phases.0.cell.b") == "b"
 
 
 def test_a_parent_cell_runaway_is_reset_and_named():
@@ -1027,6 +1013,76 @@ def test_a_basis_mixing_b1g_and_b2g_is_caught():
     (b2g,) = [e for e in strains if _irreps_in(e, "4/mmm") == {"B2g"}]
     for turned in ((b1g + b2g) / np.sqrt(2), (b1g - b2g) / np.sqrt(2)):
         assert _irreps_in(turned, "4/mmm") == {"B1g", "B2g"}
+
+
+# ---------------------------------------------------------------------------
+# review of #1533, follow-up 4: the inverse of child_metric is public
+# ---------------------------------------------------------------------------
+_STRAIN_PARENT_CELLS = {"m-3m": (4.0, 4.0, 4.0, 90.0, 90.0, 90.0),
+                        "4/mmm": (4.0, 4.0, 6.0, 90.0, 90.0, 90.0),
+                        "6/mmm": (3.2, 3.2, 5.2, 90.0, 90.0, 120.0)}
+
+
+def _strain_case(parent, child, p):
+    fixed = sym.cell_constraints(sym.get_spacegroup(parent)).fixed_angles
+    basis = metric.strain_basis(
+        metric.rotations_of(sym.get_spacegroup(parent)),
+        metric.in_parent_basis(np.array(p), metric.rotations_of(sym.get_spacegroup(child))),
+        fixed)
+    return basis, fixed
+
+
+@pytest.mark.parametrize("parent, point_group, child, p, n_strain", STRAIN_CHILDREN,
+                         ids=[f"{c[1]}>{c[2].replace(' ', '')}:{_P_NAME[str(c[3])]}"
+                              for c in STRAIN_CHILDREN])
+def test_strain_amplitudes_inverts_child_metric(parent, point_group, child, p, n_strain):
+    """``metric.strain_amplitudes`` reads back the amplitudes ``child_metric`` was given.
+
+    Yue's review of #1533, follow-up 4: one public inverse, so no builder of a
+    ``ParentCell`` reaches ``metric``'s private frame.  Amplitudes of ±1 % to
+    ±5 % on the thirteen children of three parents (the hexagonal ones through
+    the fixed γ = 120°), back to 1e-15, with a residual at rounding.
+    """
+    basis, fixed = _strain_case(parent, child, p)
+    assert len(basis) == n_strain
+    cell = _STRAIN_PARENT_CELLS[point_group]
+    stated = 0.01 * (np.arange(n_strain) + 1) * (-1.0) ** np.arange(n_strain)
+    amplitudes, residual = metric.strain_amplitudes(
+        cell, p, metric.child_metric(cell, p, stated, basis), basis, fixed)
+    np.testing.assert_allclose(amplitudes, stated, rtol=0, atol=1e-15)
+    assert residual < 1e-15
+
+
+def test_strain_amplitudes_reports_what_its_basis_cannot_reach():
+    """The likeliest misuse, reading the amplitudes and not the residual.
+
+    Each arm still returns amplitudes, and the residual is what says they do not
+    reproduce the child: a shear the tetragonal child forbids (1e-3), the
+    hexagonal parent's γ = 120° left out of ``fixed_angles`` (the basis is then
+    projected in the wrong frame), and a parent cell other than the child's.
+    The positive arm is the round trip above, residual under 1e-15.  A singular
+    P is refused before any work.
+    """
+    cube = (4.0, 4.0, 4.0, 90.0, 90.0, 90.0)
+    basis, fixed = _strain_case("P m -3 m", "P 4/m m m", _SAME)
+    g = metric.child_metric(cube, _SAME, [0.01], basis)
+    sheared = g.copy()
+    sheared[0, 1] = sheared[1, 0] = 16.0 * 0.002
+    amplitudes, residual = metric.strain_amplitudes(cube, _SAME, sheared, basis, fixed)
+    assert amplitudes == pytest.approx([0.01]) and residual == pytest.approx(1e-3)
+    _, residual = metric.strain_amplitudes((4.04, *cube[1:]), _SAME, g, basis, fixed)
+    assert residual > 1e-3
+
+    hexagonal = _STRAIN_PARENT_CELLS["6/mmm"]
+    basis, fixed = _strain_case("P 6/m m m", "C m m m", _ORTHOHEX)
+    g = metric.child_metric(hexagonal, _ORTHOHEX, [0.01], basis)
+    amplitudes, residual = metric.strain_amplitudes(hexagonal, _ORTHOHEX, g, basis)
+    assert residual > 1e-4 and abs(amplitudes[0] - 0.01) > 1e-4
+    _, residual = metric.strain_amplitudes(hexagonal, _ORTHOHEX, g, basis, fixed)
+    assert residual < 1e-15
+
+    with pytest.raises(ValueError, match="p_matrix must be a non-singular 3x3"):
+        metric.strain_amplitudes(cube, np.zeros((3, 3)), g, basis, fixed)
 
 
 def _closure(generators):
@@ -1311,4 +1367,4 @@ def test_zero_is_stationary_only_while_the_atoms_keep_the_parents_symmetry():
                 / pattern(0.0, extra).max())
 
     assert odd({}) < 1e-10
-    assert odd({"phases.0.atoms.2.dof.2": 0.01}) > 1e-4
+    assert odd({"phases.0.atoms.La1_3.dof.2": 0.01}) > 1e-4

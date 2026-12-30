@@ -24,17 +24,24 @@
   import { instrumentScript, type Say } from "./console";
   import { ApiError, api, type InstrumentEdit } from "../api";
   import Help from "../Help.svelte";
-  import { py } from "../lib/py";
+  import { py, warned } from "../lib/py";
   import { GEOMETRIES, applyFields, axialWarning, editableValue, fieldParam, fieldText,
            endedBy, registerEcho, splitEdits, type InstrumentField } from "../lib/model";
   import type { ParamRow } from "../lib/table";
-  import { PRESET_TITLES, anodeLabel } from "../lib/wizard";
+  import { CUSTOM_WAVELENGTH, PRESET_TITLES, UNSTATED, anodeLabel, radiationChoices } from "../lib/wizard";
+  import type { HelpCorpus } from "../lib/help";
+  import { refusalOf, type Refusal } from "../lib/refusal";
+  import FileNotes from "../panels/FileNotes.svelte";
+  import FileRefusal from "../panels/FileRefusal.svelte";
   import { SHAPE_LABELS, anodeChoices, anodeOf, clearForGeometry, dialogFields, dialogRows,
            draftOf, geometryRefusal, withAnode, type Anode } from "./instrument";
+  import { tip } from "../lib/keys";
+  import { put, unsent } from "../lib/pending";
 
   let {
     rows,
     anodes = [],
+    corpus = null,
     busy = false,
     say = () => {},
     onlanded = () => {},
@@ -46,6 +53,7 @@
     rows: readonly ParamRow[];
     /** `GET /api/capabilities`'s anodes */
     anodes?: readonly Anode[];
+    corpus?: HelpCorpus | null;
     busy?: boolean;
     say?: Say;
     /** an edit landed: the head moved */
@@ -61,7 +69,7 @@
    *  the pending edits on the paths it ended. Returns the test for those
    *  paths, or `null` when it ended none. */
   function landedEdit(answer: InstrumentEdit, echo: string,
-                      script: string | null): ((path: string) => boolean) | null {
+                      script: string): ((path: string) => boolean) | null {
     for (const line of registerEcho(answer, echo))
       say("call", line, line === echo ? script : undefined);
     const ended = endedBy(answer);
@@ -73,10 +81,16 @@
   let loadError = $state("");
   /** the typed text, by model path */
   let edits = $state(new Map<string, string>());
+  /** the text an Apply on its way carries (`lib/pending.ts`), else null */
+  let sent: ReadonlyMap<string, string> | null = null;
   /** a verb's refusal, in its own words: its own field, apart from the load's
    *  (gui/CLAUDE.md, WP-1014) */
   let refusal = $state("");
   let loaded = $state("");
+  /** what the reader of the file just loaded changed or left out */
+  let notes = $state<any[]>([]);
+  /** a file that was not loaded, said under the picker it was chosen in */
+  let fileRefused = $state.raw<Refusal | null>(null);
   let sending = $state(false);
   let dlg: HTMLElement | undefined = $state();
   let focused = false;
@@ -153,10 +167,7 @@
   }
 
   function type(path: string, value: string) {
-    const next = new Map(edits);
-    if (value.trim() === shown(path)) next.delete(path);
-    else next.set(path, value);
-    edits = next;
+    edits = put(edits, path, value, value.trim() === shown(path), sent ?? undefined);
     refusal = "";
     loaded = "";
   }
@@ -164,7 +175,7 @@
   function chooseAnode(name: string) {
     const hit = choices.find((a) => a.name === name);
     if (!hit) return;
-    edits = withAnode(edits, hit, shown);
+    edits = withAnode(edits, hit, shown, sent ?? undefined);
     refusal = "";
     loaded = "";
   }
@@ -182,6 +193,8 @@
     const d = delta;
     if (!d || !d.touched || d.invalid.length || busy || sending) return;
     sending = true;
+    const went = edits;
+    sent = went;
     let moved = false;
     let ended: ((path: string) => boolean) | null = null;
     try {
@@ -189,16 +202,14 @@
       // so values set before it would be written back by it
       if (d.fields.length) {
         const fresh = (await api.instrument()).instrument;
-        const next = clearForGeometry(applyFields(fresh, d.fields, edits));
+        const next = clearForGeometry(applyFields(fresh, d.fields, went));
         ended = landedEdit(await api.patchInstrument(next, "instrument edited"),
-                           "ref.edit(instrument=…)", instrumentScript(next));
+                           "ref.edit(instrument=...)", instrumentScript(next));
         moved = true;
         // what landed is no longer an edit: kept, it would compare unequal to
         // the reloaded rendering and send the same model again
-        const rest = new Map(edits);
-        for (const f of d.fields) rest.delete(f.path);
-        rest.delete("geometry.kind");
-        edits = rest;
+        edits = unsent(edits, new Map([...went].filter(([path]) =>
+          path === "geometry.kind" || d.fields.some((f) => f.path === path))));
       }
       // a value typed against a parameter the model edit ended would be
       // refused once the model had landed, or set the new model's parameter
@@ -207,12 +218,19 @@
       const gone = Object.keys(d.values).filter((path) => ended?.(path));
       if (gone.length) say("comment", `# typed values dropped: ${gone.sort().join(", ")}`);
       if (values.length) {
-        await api.patchParams({ values: Object.fromEntries(values) });
+        const landed = await api.patchParams({ values: Object.fromEntries(values) });
         say("call", `ref.set_values(${py(Object.fromEntries(values))})`);
+        for (const line of warned(landed)) say("output", line);
         moved = true;
       }
       onlanded();
-      onclose();
+      edits = unsent(edits, went);
+      // a field typed into since Apply was pressed is a new edit: the dialog
+      // stays open on it, over the settings as they now stand
+      if (edits.size) {
+        refusal = "";
+        await load();
+      } else onclose();
     } catch (exc) {
       refusal = busyWords(exc);
       if (moved) {
@@ -221,6 +239,7 @@
       }
     } finally {
       sending = false;
+      sent = null;
     }
   }
 
@@ -229,19 +248,28 @@
     const file = input.files?.[0];
     if (!file) return;
     sending = true;
+    // the profile replaces what was typed before it, never what is typed after
+    const went = edits;
+    fileRefused = null;
+    refusal = "";
     try {
       const preview = await api.uploadFile("instrument", file);
-      landedEdit(await api.patchInstrument({ upload: preview.upload }, `instrument from ${file.name}`),
-                 `ref.edit(instrument=load_instrument_profile("${file.name}"))`, null);
-      edits = new Map();
+      const answer: any = await api.patchInstrument({ upload: preview.upload }, `instrument from ${file.name}`);
+      // the browser gives the file's name and no folder, so the script carries
+      // the instrument it held
+      landedEdit(answer, `ref.edit(instrument=${preview.reader}(${py(file.name)}))`,
+                 instrumentScript(answer.instrument));
+      edits = unsent(edits, went);
       refusal = "";
       onlanded();
       await load();
       // only once the fields show what was loaded, so "Loaded" never names a
       // file over the values it replaced
       loaded = `Loaded ${file.name}`;
+      notes = preview.diagnostics ?? [];
     } catch (exc) {
-      refusal = busyWords(exc);
+      if (exc instanceof ApiError && exc.busy) refusal = busyWords(exc);
+      else fileRefused = refusalOf(exc);
     } finally {
       sending = false;
       input.value = "";
@@ -272,10 +300,11 @@
       {:else if f.help}<Help for={f.help}>{named(f.label)}</Help>
       {:else}{named(f.label)}{/if}
     </span>
-    <input class="num" class:edited={edited(f)} data-field={f.path} value={text(f)}
+    <input class="textfield num" class:edited={edited(f)} data-field={f.path} value={text(f)}
       disabled={!!row} autocomplete="off" spellcheck="false" inputmode="decimal"
       placeholder={f.kind === "optnumber" ? "unset" : ""}
-      oninput={(e) => type(f.path, (e.currentTarget as HTMLInputElement).value)} />
+      oninput={(e) => type(f.path, (e.currentTarget as HTMLInputElement).value)}
+      title={row ? "Edit this one in the Parameters table" : "Type a new value. Apply writes it."} />
     <span class="u">{f.unit ?? ""}</span>
   </label>
 {/snippet}
@@ -297,14 +326,20 @@
         <div class="nbody">
           {#if xray && choices.length}
             <label class="fld">
-              <span>Anode</span>
+              <span>Radiation</span>
               <select value={anode}
-                onchange={(e) => chooseAnode((e.currentTarget as HTMLSelectElement).value)}>
-                {#if !anode}<option value="" disabled>Other</option>{/if}
-                {#each choices as a (a.name)}
-                  <option value={a.name}>
-                    {anodeLabel(a.name)} ({a.wavelengths.map((w) => w.toFixed(5)).join(", ")} Å)
-                  </option>
+                onchange={(e) => chooseAnode((e.currentTarget as HTMLSelectElement).value)}
+                title="Choose the X-ray tube's anode">
+                <!-- a custom wavelength is typed in its own box below, so it is
+                     listed only while it is the answer -->
+                {#each radiationChoices(choices, !anode) as a (a?.name ?? "")}
+                  {#if a}
+                    <option value={a.name}>
+                      {anodeLabel(a.name)} ({a.wavelengths.map((w) => w.toFixed(5)).join(", ")} Å)
+                    </option>
+                  {:else}
+                    <option value="">{CUSTOM_WAVELENGTH}</option>
+                  {/if}
                 {/each}
               </select>
             </label>
@@ -319,16 +354,20 @@
           <!-- the row names it, so the choice takes the label's column too -->
           <label class="fld wide">
             <select aria-label="Geometry" class:edited={edits.has("geometry.kind")} value={draft.geometry.kind}
-              onchange={(e) => type("geometry.kind", (e.currentTarget as HTMLSelectElement).value)}>
+              onchange={(e) => type("geometry.kind", (e.currentTarget as HTMLSelectElement).value)}
+              title="Choose how the specimen was measured">
               {#each GEOMETRIES as kind (kind)}
-                <option value={kind}>{PRESET_TITLES[kind] ?? kind}</option>
+                <option value={kind}>{PRESET_TITLES[kind] ?? UNSTATED}</option>
               {/each}
             </select>
           </label>
+          {#if draft.geometry.kind === "unstated"}
+            <p class="warn" role="note">{loaded ? "The file states no geometry" : "No geometry is stated"}. Choose it here.</p>
+          {/if}
           {#each geometry as f (f.path)}{@render field(f)}{/each}
           {#if advanced.length}
             <details class="more">
-              <summary class="muted">Advanced</summary>
+              <summary class="muted" title="Show or hide the advanced settings">Advanced</summary>
               <div class="nbody">
                 {#each advanced as f (f.path)}{@render field(f)}{/each}
               </div>
@@ -346,12 +385,13 @@
               <!-- a model choice, never a refined value: it applies with the
                    dialog's Apply, in the whole-model edit -->
               <details class="more">
-                <summary class="muted">Advanced</summary>
+                <summary class="muted" title="Show or hide the advanced settings">Advanced</summary>
                 <div class="nbody">
                   <label class="fld">
                     <span>{named(shape.label)}</span>
                     <select class:edited={edited(shape)} data-field={shape.path} value={text(shape)}
-                      onchange={(e) => type(shape.path, (e.currentTarget as HTMLSelectElement).value)}>
+                      onchange={(e) => type(shape.path, (e.currentTarget as HTMLSelectElement).value)}
+                      title="Choose the peak shape">
                       {#each shape.choices ?? [] as c (c)}
                         <option value={c}>{SHAPE_LABELS[c] ?? c}</option>
                       {/each}
@@ -368,17 +408,21 @@
         <span class="nl"></span>
         <div class="nbody">
           <label class="file" class:off={busy || sending || !!delta?.touched}>
-            <input type="file" accept=".json" disabled={busy || sending || !!delta?.touched}
-              onchange={loadProfile} />
+            <input type="file" accept=".json,.prm,.instprm" disabled={busy || sending || !!delta?.touched}
+              onchange={loadProfile} title="Read a rietx .json, a GSAS .prm or a GSAS-II .instprm" />
             <span>Load an instrument profile…</span>
           </label>
+          {#if fileRefused}<FileRefusal refusal={fileRefused} />
+          {:else}<FileNotes {notes} {corpus} />{/if}
         </div>
       </div>
     {/if}
     <div class="foot">
       <span class="reason" class:bad={!!refusal} role="status">{refusal || why || loaded}</span>
-      <button type="button" class="ghost" disabled={sending} onclick={onclose}>Cancel</button>
-      <button type="submit" disabled={!delta?.touched || !!why || sending}>Apply</button>
+      <button type="button" class="ghost" disabled={sending} onclick={onclose}
+        title={tip("Close without changing anything", "close")}>Cancel</button>
+      <button type="submit" disabled={!delta?.touched || !!why || sending}
+        title={tip("Write these settings into the project", "enter")}>Apply</button>
     </div>
   </form>
   </div>
@@ -465,7 +509,13 @@
     align-self: flex-start;
   }
 
-  .fld input,
+  /* a field is drawn as every dialog field is (`textfield`, next.css); a
+     choice keeps the control's own box */
+  .fld input {
+    min-width: 0;
+    width: 100%;
+  }
+
   .fld select {
     min-width: 0;
     width: 100%;

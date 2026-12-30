@@ -38,7 +38,7 @@ const trend = (path: string, unit: string | null, values: number[], group = "pha
 describe("a value across the series", () => {
   it("reads the fit statistics off the entries, Rwp in percent", () => {
     const t = trendOf(answerOf([]), "rwp", null)!;
-    expect(t.points.map((p) => Number(p.value.toFixed(9)))).toEqual([5, 6, 7]);
+    expect(t.points.map((p) => Number(p.value!.toFixed(9)))).toEqual([5, 6, 7]);
     expect([t.name, t.unit, t.groupTitle, t.count, t.n]).toEqual(["Rwp", "%", "Fit", 3, 3]);
     expect(trendOf(answerOf([]), "gof", null)!.unit).toBeNull();
   });
@@ -52,6 +52,23 @@ describe("a value across the series", () => {
     expect([t.count, t.n, t.unit, t.groupTitle, t.name, t.gap]).toEqual([2, 3, "Å", "CuO", "cell.a", 3.1]);
   });
 
+  it("draws the second walk of a statistic and of a derived curve, on its own patterns", () => {
+    const a = answerOf([traj("qpa.CuO", ["T0", "T1"], [11, 40],
+                             { backward: [0, null], backward_only: [{ index: 3, value: 55 }], n_sigma: 27.5 })]);
+    a.backEntries = [entry(0, 100, 0.21), entry(2, 300, 0.07), entry(3, 400, 0.08)] as any;
+    const w = trendOf(a, "qpa.CuO", corpus)!;
+    expect(w.points.map((p) => [p.index, p.value, p.back])).toEqual([[0, 11, 0], [1, 40, null], [3, null, 55]]);
+    expect(w.gap).toBe(27.5);
+    const r = trendOf(a, "rwp", null)!;
+    expect(r.points.map((p) => [p.index, p.value === null ? null : Math.round(p.value), p.back && Math.round(p.back)]))
+      .toEqual([[0, 5, 21], [1, 6, null], [2, 7, 7], [3, null, 8]]);
+    // the count is the first walk's, and no size in esds is made up for it
+    expect([r.count, r.n, r.gap]).toEqual([3, 3, null]);
+    // the second walk's own pattern has a place on the axis, and the span takes both walks
+    expect([...xValues(a, "x")]).toEqual([[0, 100], [1, 200], [2, 300], [3, 400]]);
+    expect(spanOf([r])![1]).toBeGreaterThan(21);
+  });
+
   it("matches a label two files share to each in turn", () => {
     const a = answerOf([traj("phases.0.scale", ["T0", "T0"], [1, 2])]);
     a.entries[1] = { ...a.entries[1], label: "T0" };
@@ -63,7 +80,7 @@ describe("a value across the series", () => {
     expect(unitOf("instrument.zero_shift", corpus)).toBe("deg 2θ");
     expect(unitOf("phases.0.scale", corpus)).toBeNull();
     expect(unitOf("qpa.CuO", corpus)).toBe("%");
-    expect(unitOf("r_bragg.CuO", corpus)).toBeNull();
+    expect(unitOf("r_bragg.CuO", corpus)).toBe("%");
     expect(unitOf("phases.0.cell.a", null)).toBeNull();
   });
 

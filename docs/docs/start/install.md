@@ -212,7 +212,7 @@ the same picture to the bit.
 ## Checking an install
 
 Ask the package rather than a table that goes stale. `capabilities()` reports
-the versions, the backends, the plans, the modes, the anodes, the pattern
+the versions, the backends, the plans, the modes, the anodes, the certified standards, the pattern
 formats it can open, and the feature flags. For each backend it reports whether
 the optional dependency imports *here*:
 
@@ -228,7 +228,7 @@ caps.package_version
 `Capabilities.backends` is the field that answers "did the `jax` extra take?".
 Each `BackendCapability` carries `BackendCapability.available` (does it import
 here), `BackendCapability.requires` (the distribution to install) and
-`BackendCapability.experimental`. [API: everything else](../reference/api-types.md) lists the
+`BackendCapability.experimental`. [Calling rietx from a program](../reference/programs.md) lists the
 rest of the object's fields.
 
 `rietx.__version__` is the version of the installed distribution, the same

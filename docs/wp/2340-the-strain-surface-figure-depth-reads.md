@@ -3,7 +3,7 @@
 Milestone: unscheduled · Status: ⬜
 Track: Render what the fit already knows
 Depends on: 1318 (the figure, PR #1620)
-Priority: P4 2026-12-07 — was P3 (a view over what the fit already knows): down a rung while WP-1318's PR #1620 is unmerged; lifts when it merges
+Priority: P3 2026-12-23 — was P4: WP-1318 closed, so the figure this improves is there; a view over what the fit already knows
 
 ## Goal
 
@@ -25,7 +25,8 @@ through a `LightSource(azdeg=225, altdeg=35)`. The facets come from WP-1960's `s
 Colour is the FWHM of ΔM/M on viridis, and a direction outside the physical cone is drawn in the
 `--bad` colour at √|σ²|. The a\*, b\*, c\* axes are `ax.plot` lines from the origin to 1.2 times
 the largest radius, so they start inside the surface. Matplotlib also draws the colour bar and
-the guard's one-line message (cut to one line by the same ruling).
+one line of text, the share of directions that are outside the cone (cut to one line by the
+same ruling). `annotate=False` leaves the line out. The guard's own message is not on the figure.
 
 **Why depth can read wrong there.** mplot3d has no per-pixel depth test. It sorts each polygon by
 one depth (`zsort`: average, min or max of its corners) and paints back to front, and it orders
@@ -100,8 +101,8 @@ the renderer's look is Yue's call.
 - [ ] Measure each: render time at the default size on numpy and compiled tiers (as a range),
       added install size, whether it runs on Linux CI headless, macOS and Pyodide, and which
       output formats survive (PNG, SVG, PDF, a notebook's inline figure).
-- [ ] Bring the pick to Yue as a review page, `docs/wp/2340-screenshots/README.md`, pinned to the
-      commit sha: `## What to decide` first, then A/B(/C) pairs at three views, light and dark,
+- [ ] Bring the pick to Yue as a review page in `yue-here/rietx-review`
+      (`docs/wp/TEMPLATE-screenshots.md`), pinned to the commit sha: `## What to decide` first, then A/B(/C) pairs at three views, light and dark,
       with the measurements in one table. Commit, push, and stop at the question.
 - [ ] Build the picked renderer, with tests: the surface's radius along each hkl unchanged
       against `directional_sigma2` (WP-1318's pin), the out-of-cone colour unchanged, and the

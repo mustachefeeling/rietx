@@ -156,6 +156,38 @@ Claude's picks for both cases).
 
 ### Inherited
 
+- **2026-12-17, from [2374](2374-the-agent-written-tests-measured.md) (the planted-error
+  measurement of the agent-written tests): three results of the origin-hold code no fast
+  test checks, and one message (PR #2218, PR #2251).** WP-2374 planted small errors, one at
+  a time, in the lines PR #2218 and PR #2251 wrote and ran every fast test that executes
+  each line. Each error below changes a result or a message, and no test fails. These are
+  missing tests: no defect was found in the code. The judge's reading of each, and the test
+  that would catch it, are in `2374-measure/rulings/rulings-*.json` under the fault id. Line
+  numbers are those of `4e4e190eb`. Checked on main at `28b7054f2` (2026-12-17): every
+  faulted line is still there and none is caught by a test changed since (how: WP-2374's
+  handover entry of that date).
+  - `_origin_held_now` (`refine.py`, 2218-02). No test has one edit both withdraw a phase's
+    `floating_origin` and insert or remove an atom ahead of the held atom. The held paths
+    are then released under their old numbers: the atom that was held comes back free, and
+    another atom's DOF may leave the free set. Missing:
+    `test_an_edit_that_moves_the_origin_hold_gives_the_old_atom_back` with
+    `floating_origin=None` in the same edit.
+  - `_run_stage`'s merged `lebail_settled` (`refine.py`, 2218-03). On a stage solved twice
+    (stale windows, or a Pawley regroup) the flag should be `None` when no Le Bail partition
+    ran. Negated, a Rietveld or Pawley refit stage reports `True`, and an unsettled Le Bail
+    refit loses `LEBAIL_CYCLES_AT_CAP`. No test reads the flag on a refitted stage. PR #2218
+    wrote the line; the flag is WP-1542's, which is closed. Missing: a Rietveld fit whose
+    stage triggers the window refit, asserting every `StageResult.lebail_settled is None`.
+  - `unhold` (`refine.py`, 2251-03, medium confidence). No test releases, in one call, a
+    caller's coordinate hold and the partner's origin hold of a tied `centroid` pair. The
+    early refusal is then missed, the hold leaves `_user_holds`, and `edit()` refuses
+    afterwards in its own wording. Missing: a variant of
+    `test_an_unhold_ending_a_partners_fix_is_refused_whole` whose hold is a phase-1
+    coordinate DOF along the polar axis, asserting `_user_holds` is unchanged.
+  - Message text (2251-01, -02). `check_origin_ties` (`model/origin.py`) writes "phase 1"
+    for one partner and "phases 1, 2" for several, and `_refused_fix` checks other
+    fragments.
+
 - **2026-12-15, from [1986](1986-guides-and-theory-move-over-and-the-old-tree-retires.md)
   (closed): no polar-origin guide exists, and WP-1986 can no longer be told.** The manual
   task's "tell WP-1986" has no reader now. The polar-origin guide was a candidate outside
@@ -281,6 +313,15 @@ bit-identically. The fast suite is green, with each moved number named.
   `tests/test_floating_origin.py`.
 
 ## Handover log
+
+- **2026-12-29** — the advice for a flat direction that is a sliding origin names the hold (ghostshift runner,
+  branch `night-1228-trials`). The default on #727 is untouched and still waits on the maintainer.
+  On COD 4001054 (P m n 2₁, neutron) nothing fixed the origin along z, and `FLAT_DIRECTION` and
+  `COVARIANCE_DIRECTION_DISCARDED` advised holding one of a long list of parameters. They now say which phase slides, and
+  to declare `floating_origin` or hold one coordinate (`ParameterTable.undeclared_slides`, `staged.name_floating_origins`; the
+  joint fit too). Two tests in `tests/test_floating_origin.py` fail on main. No code, level or trigger changed.
+  Second round (draft PR #2703): the advice names both values, `'hold'` and `'centroid'`, and picks neither, since practice is
+  split (`docs/practice.md` § A floating origin along a polar axis). It names the field alone, which a joint fit has too. *Settled by Claude* on that survey.
 
 - **2026-12-15** — task 3's centroid question, ruled by the maintainer and built by a ghostshift
   runner (PR #2251).

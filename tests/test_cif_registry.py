@@ -9,9 +9,7 @@ parsed back with gemmi.  The registry may not carry a tag no writer emits, so a
 row cannot outlive the code that wrote it.
 
 The dictionary side is ``tests/cif_dictionary.py``, because gemmi cannot read a
-CIF 2.0 dictionary.  The magCIF private tags and the two
-:data:`~rietx.io.cif.registry.KNOWN_VIOLATIONS` are the only exemptions, and
-the second set may only shrink.
+CIF 2.0 dictionary.  The magCIF private tags are the only exemption.
 """
 
 from __future__ import annotations
@@ -27,7 +25,6 @@ from rietx.crystallography.cif import structure_to_cif
 from rietx.crystallography.magnetic.operators import identify
 from rietx.io.cif.registry import (
     _TAGS,
-    KNOWN_VIOLATIONS,
     OUTPUT_KINDS,
     PRIVATE_TAGS,
     TAGS,
@@ -42,9 +39,6 @@ DATA = Path(__file__).parent / "data"
 
 # one worker builds the module's fits and dictionaries once (tests/CLAUDE.md)
 pytestmark = pytest.mark.xdist_group("cif-registry")
-
-#: The allow-list as C-a found it.  It may lose members, never gain one.
-_FOUND_AT_C_A = {"_pd_proc_intensity_total_su", "_symmetry_space_group_name_H-M"}
 
 
 @pytest.fixture(scope="module")
@@ -100,6 +94,13 @@ def _bodied_structure() -> rx.Structure:
         phase.model_copy(update={"rigid_bodies": [body]}))])
 
 
+def _child_structure() -> rx.Structure:
+    """A displacive child with no moment, whose block states its parent (#2466)."""
+    from tests.test_parent_cell import REFUSED_FIVE, _child
+
+    return rx.Structure(phases=[_child(*REFUSED_FIVE[1][0]).phase])
+
+
 def _no_su_rows(structure: rx.Structure) -> list:
     """A row with no esd for every cell and site value of phase 0."""
     from rietx.crystallography.adp import U_NAMES
@@ -107,10 +108,10 @@ def _no_su_rows(structure: rx.Structure) -> list:
 
     phase = structure.phases[0]
     paths = [f"cell.{n}" for n in ("a", "b", "c", "alpha", "beta", "gamma")]
-    for j, a in enumerate(phase.atoms):
-        paths += [f"atoms.{j}.{n}" for n in ("x", "y", "z", "occ")]
-        paths += ([f"atoms.{j}.biso"] if a.aniso is None
-                  else [f"atoms.{j}.{n}" for n in U_NAMES])
+    for a in phase.atoms:
+        paths += [f"atoms.{a.label}.{n}" for n in ("x", "y", "z", "occ")]
+        paths += ([f"atoms.{a.label}.biso"] if a.aniso is None
+                  else [f"atoms.{a.label}.{n}" for n in U_NAMES])
     return [RefinedParameter(path=f"phases.0.{p}", value=0.0) for p in paths]
 
 
@@ -147,7 +148,7 @@ def written(fitted_lab6, tmp_path_factory) -> dict[str, set[str]]:  # noqa: F811
                                          (14.0, 6.0, 8.0, 90.0, 97.0, 90.0))])
 
     out = {kind: set() for kind in OUTPUT_KINDS}
-    for structure in [*plain, listed, _bodied_structure()]:
+    for structure in [*plain, listed, _bodied_structure(), _child_structure()]:
         structure_to_cif(structure, tmp / "s.cif")
         out["structure"] |= _read_tags(tmp / "s.cif")
         out["refinement"] |= _tags(refinement_cif_doc(no_geometry, structure,
@@ -254,14 +255,11 @@ def test_the_registry_has_one_row_per_tag():
 # ---------------------------------------------------------------------------
 
 def test_every_registry_tag_is_defined_and_current(dictionaries):
-    found = dictionary_violations(TAGS, dictionaries)
-    assert set(found) - KNOWN_VIOLATIONS == set(), {
-        tag: why for tag, why in found.items() if tag not in KNOWN_VIOLATIONS}
+    assert dictionary_violations(TAGS, dictionaries) == {}
 
 
 def test_every_written_tag_is_defined_and_current(written, dictionaries):
-    found = dictionary_violations(set().union(*written.values()), dictionaries)
-    assert set(found) - KNOWN_VIOLATIONS == set(), found
+    assert dictionary_violations(set().union(*written.values()), dictionaries) == {}
 
 
 def test_each_row_states_the_dictionarys_definition_id_and_purpose(dictionaries):
@@ -281,23 +279,6 @@ def test_each_row_states_the_dictionarys_definition_id_and_purpose(dictionaries)
 def test_a_private_tag_is_one_no_dictionary_defines(dictionaries):
     assert PRIVATE_TAGS <= set(TAGS)
     assert all(dictionaries.lookup(tag) is None for tag in PRIVATE_TAGS)
-
-
-# ---------------------------------------------------------------------------
-# the allow-list only shrinks
-# ---------------------------------------------------------------------------
-
-def test_the_known_violations_only_shrink():
-    assert KNOWN_VIOLATIONS <= _FOUND_AT_C_A
-
-
-def test_each_known_violation_is_still_written_and_still_a_violation(
-        dictionaries):
-    """A fixed tag leaves the list: one kept after its writer stopped, or
-    after the dictionary came to define it, would excuse the next one."""
-    assert KNOWN_VIOLATIONS <= set(TAGS)
-    assert set(dictionary_violations(KNOWN_VIOLATIONS, dictionaries)) == \
-        KNOWN_VIOLATIONS
 
 
 # ---------------------------------------------------------------------------

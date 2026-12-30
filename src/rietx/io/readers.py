@@ -53,15 +53,31 @@ def read_pattern(path: str | Path, *, diagnostics: list[Diagnostic] | None = Non
                  **options: Any) -> PatternData:
     """Read any supported pattern file, dispatching on *content* first.
 
+    Parameters
+    ----------
+    path
+        The pattern file. Its content decides the format, and its suffix only where the
+        content does not. A file no reader claims raises ``ValueError``.
+    diagnostics
+        A list that collects what the reader repaired, assumed or found suspect. The
+        same notes are on the returned pattern's ``diagnostics`` whether or not a list
+        is passed.
+    **options
+        Reader options, such as ``scan=`` or ``block=`` ([reader
+        options](settings.md#reader-options)). An option this file's format does not
+        take is ignored and noted as ``READER_OPTION_IGNORED``. A name no format takes
+        raises ``ValueError``.
+
+    Notes
+    -----
     GSAS raw files are recognised by their ``BANK`` record rather than by
     suffix — the format is written with a zoo of extensions (``.fxye``,
     ``.gsas``, ``.gda``, ``.xra``, ``.raw``, …) and the record is unambiguous.
 
     ``options`` are the reader keywords in :data:`READER_OPTIONS` — ``block``
-    for a pdCIF's data block, and later the ``scan`` a multi-scan vendor file
-    holds several of.  They are named rather than positional precisely so a
-    caller (or a project reopening its own pattern) need not know which reader
-    will claim the file: an option this format does not take is dropped, while
+    for a pdCIF's data block, ``scan`` for a vendor file that holds several.
+    They are named rather than positional precisely so a caller (or a project
+    reopening its own pattern) need not know which reader will claim the file: an option this format does not take is dropped, while
     an option *no* format takes is a typo and raises.  See
     :func:`~rietx.io.formats.base.reader_options_for` for that distinction.
 
@@ -208,7 +224,7 @@ def _apply_nonpositive_sigma(data: PatternData, rule: str,
         return []
     unit = "°" if data.axis == "two_theta" else " µs"
     label = "2θ" if data.axis == "two_theta" else "flight time"
-    spans, shown = _point_runs(data.x(), np.flatnonzero(bad), unit)
+    named, shown = _point_runs(data.x(), np.flatnonzero(bad), unit)
     n = int(bad.sum())
     has = "has" if n == 1 else "have"
     n_y0 = int((data.y()[bad] == 0).sum())
@@ -218,7 +234,7 @@ def _apply_nonpositive_sigma(data: PatternData, rule: str,
                  f"below ({what}), at {label} {shown}. {n_y0} of them "
                  f"record an intensity of zero. Such a σ states no weight, so "
                  f"these points are left out of the fit."),
-        where=[f"{lo:.3f}-{hi:.3f}" for lo, hi in spans],
+        where=named,
         value=float(n),
         suggestion=("If these are channels that counted zero and the file "
                     "wrote σ = √0, read it with nonpositive_sigma='poisson' "
@@ -231,6 +247,9 @@ def _not_counts_diagnostics(data: PatternData, name: str) -> list[Diagnostic]:
     if data.sigma is not None:
         return []
     y = np.asarray(data.y(), dtype=np.float64)
+    # every point, the ones a reader excluded too (a FullProf Ins = 0 count
+    # below zero): one such value already shows the column is not raw counts,
+    # which is what a background-subtracted file needs to hear (WP-2337)
     frac = np.isfinite(y) & (y > 0) & (y < 1)
     neg = np.isfinite(y) & (y < 0)
     bad = frac | neg
@@ -241,16 +260,16 @@ def _not_counts_diagnostics(data: PatternData, name: str) -> list[Diagnostic]:
         [f"{n_neg} below 0"] if n_neg else [])
     unit = "°" if data.axis == "two_theta" else " µs"
     label = "2θ" if data.axis == "two_theta" else "flight time"
-    spans, shown = _point_runs(data.x(), np.flatnonzero(bad), unit)
+    named, shown = _point_runs(data.x(), np.flatnonzero(bad), unit)
     n = int(bad.sum())
     has = "has" if n == 1 else "have"
     return [Diagnostic(
         level="warning", code="PATTERN_INTENSITY_NOT_COUNTS",
-        message=(f"{name}: the pattern carries no usable σ, so each point is "
+        message=(f"{name}: the pattern carries no usable σ, so each fitted point is "
                  f"weighted by the Poisson σ = √max(y, 1). "
                  f"{n} of {y.size} points {has} an intensity no count can "
                  f"take ({' and '.join(parts)}), at {label} {shown}."),
-        where=[f"{lo:.3f}-{hi:.3f}" for lo, hi in spans],
+        where=named,
         value=float(n),
         suggestion=("If the intensities were scaled or had a background "
                     "subtracted, supply σ carried from the raw counts, or quote "
@@ -291,8 +310,9 @@ def _axis_diagnostics(data: PatternData, fmt: PatternFormat,
     A statement about **an angle**, so it abstains on a time-of-flight axis: a
     flight time in µs violates the [0, 180] bound by construction, and the
     reader that put it on ``pattern.tof`` did so off a declaration (a GSAS
-    bintype, a Mantid unit line), which is the evidence this range check
-    exists to stand in for when a format gives none."""
+    bintype, a Mantid unit line, an NXdata axis declared a flight time), which
+    is the evidence this range check exists to stand in for when a
+    format gives none."""
     if data.axis != "two_theta":
         return []
     tt = data.tt()

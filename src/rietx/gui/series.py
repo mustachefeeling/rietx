@@ -5,17 +5,14 @@ A series is N *separate* refinements chained by a warm start
 that shape meets a session that owns exactly one project.  Three decisions carry
 it, and each is a refusal to grow something.
 
-**A series lives beside the project, not inside it.**  ``ProjectDoc.patterns``
-stays length 1 and ``Project.open`` still refuses more, so the series' patterns
-are staged uploads (WP-1014) held in the session, its per-pattern histories are
-**in memory**, and its answer is session-scoped like ``Refinement.result_``.
-That is not a shortcut: an upload token dies with the session
-(``UploadStore.close``), so a *persisted* series would need a document to name
-its files, which is exactly the schema growth the v1.0 GUI plan told this WP to
-record for WP-1003 rather than perform.  What the project *does* supply is the
-protocol — mode, plan, 2θ limits and excluded regions all come from
-``project.json``, so one protocol is applied to N specimens and the series cannot
-disagree with the single-pattern fit beside it about what is being fitted.
+**A series lives beside the project's own pattern, not in ``project.json``.**
+``ProjectDoc.patterns`` stays length 1 and ``Project.open`` still refuses more,
+so the series' patterns are staged uploads (WP-1014) in the session, and the
+series is saved in the project's ``series/`` folder, a document of its own
+(:mod:`rietx.gui.series_store`, WP-2376).  What ``project.json`` supplies is the
+protocol — mode, plan, 2θ limits and excluded regions all come from it, so one
+protocol is applied to N specimens and the series cannot disagree with the
+single-pattern fit beside it about what is being fitted.
 
 **The models come from the working state, and the settings from here.**  The
 starting structure and instrument are the project's head — a series warm-starts
@@ -24,7 +21,9 @@ from whatever the user has already got right — while ``carry``/``refit``/
 live.  ``carry`` is a *control*, not a tuning knob (WP-0505 measured that
 carrying everything costs 838 iterations against 904 for a narrower glob, with
 identical Rwp), and :data:`CARRY_HELP` is that sentence where the editor can
-show it.
+show it.  The series is built from the ``Refinement`` itself, so the
+user's ties and variables, which no model holds, reach every pattern
+(:func:`rietx.sequential._constraints_of`, WP-2430).
 
 **The disagreement between the two chains is read off the series' record.**
 ``SeriesResult.direction_gaps`` holds every path's gap at every pattern in
@@ -35,17 +34,20 @@ path-dependent: the 3σ verdict that once set ``path_dependent`` is gone.
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from .._filename import why_not
 from ..schemas.pattern import PatternData
 from ..schemas.sequential import SeriesResult, _pattern_name, _rejected
 from ..sequential import (
     DIRECTIONS,
-    REFIT_MODES,
+    RUNGS,
     unique_labels,
 )
 from ..viz.packed import Packed, curve_arrays
@@ -63,6 +65,12 @@ CARRY_HELP = (
     "fractions, so this is a control for a parameter that provably must not "
     "chain, not a knob to tune."
 )
+
+#: What a later pattern runs, as ``series.json`` and the page's menu say it,
+#: and the call's ``staged=`` for each.  The stored words are older than the
+#: argument (WP-2341), and a saved series keeps them.
+STAGED_OF: dict[str, bool | None] = {"single": None, "stages": True}
+REFIT_MODES = tuple(STAGED_OF)
 
 #: The setting defaults, in one place so the GET before any PUT and the run agree.
 #: They are WP-0505's measured results and are deliberately not re-litigated in
@@ -85,12 +93,24 @@ DEFAULTS: dict[str, Any] = {
 #: order it lists them (round 12, call 27: a series frees or holds a whole
 #: cell or background, never one value of it).  ``{i}`` is a phase's place,
 #: and each glob is what an unticked group puts in ``Declaration.held``.
+#: A path a plan frees that no group here names has a row of its own
+#: (:func:`refined_groups`), so the list leaves nothing out.
 REFINED_GROUPS: tuple[tuple[str, str], ...] = (
     ("phases.{i}.scale", "{phase} scale"),
     ("phases.{i}.cell.*", "{phase} cell"),
+    ("phases.{i}.atoms.*", "{phase} atoms"),
+    ("phases.{i}.rigid_bodies.*", "{phase} rigid bodies"),
+    ("phases.{i}.distortion_modes.*", "{phase} distortion modes"),
+    ("phases.{i}.*_size", "{phase} size"),
+    ("phases.{i}.*_strain", "{phase} strain"),
+    ("phases.{i}.microstrain.*", "{phase} anisotropic strain"),
+    ("phases.{i}.texture.*", "{phase} texture"),
     ("instrument.background.*", "Background"),
     ("instrument.zero_shift", "Zero shift"),
     ("instrument.profile.*", "Profile"),
+    ("instrument.geometry.axial_*", "Axial divergence"),
+    ("instrument.geometry.surface_roughness.*", "Surface roughness"),
+    ("vars.*", "User variables"),
 )
 
 
@@ -131,13 +151,21 @@ class SeriesMember:
     #: files disagree is a weighting inconsistency (CLAUDE.md, Weights) that is
     #: invisible once every pattern is read — see :func:`setup_payload`.
     has_sigma: bool
+    #: the sha256 of the file's bytes, the upload's own: what a saved series
+    #: names the file by (``DataRef.sha256``, WP-2376) and what "changed
+    #: since this run" compares (:func:`walk_key`)
+    sha256: str
+    #: what the reader repaired or assumed, as :func:`preview_pattern` sends it.
+    #: A saved series does not store it, so a restored member has none until
+    #: the run, whose result carries each pattern's own.
+    diagnostics: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {"upload": self.token, "filename": self.filename,
                 "label": self.label, "x": self.x, "reader": self.reader,
                 "reader_options": dict(self.options), "n_points": self.n_points,
                 "two_theta_range": list(self.two_theta_range),
-                "has_sigma": self.has_sigma}
+                "has_sigma": self.has_sigma, "diagnostics": self.diagnostics}
 
 
 @dataclass
@@ -184,9 +212,28 @@ class SeriesSetup:
         return self.x_label if self.x is not None else "index"
 
 
+def walk_key(setup: SeriesSetup) -> tuple:
+    """The list and the walk as one comparable value (WP-2376).
+
+    "Changed since this run" is this value staged now against the one the
+    run took.  A member is the same when it names the same bytes read the same
+    way, under the same label and coordinate, so a saved series compares equal
+    across a reopen, where every member has a new upload token.  The project
+    protocol is not part of it: the series quotes ``project.json``'s.
+    """
+    return ([(m.label, m.x, m.sha256, sorted(m.options.items()))
+             for m in setup.members],
+            setup.x_label, list(setup.carry), setup.refit, setup.direction,
+            list(setup.held))
+
+
 # ----------------------------------------------------------------------
 # the setup
 # ----------------------------------------------------------------------
+#: the suffixes a pattern's other logs take (``SequentialRefinement._history_spec``)
+_LOG_SUFFIXES = frozenset({"backward", "verify", *RUNGS})
+
+
 def members_from(entries: Any, uploads: UploadStore,
                  known: list[SeriesMember] | None = None) -> list[SeriesMember]:
     """Resolve ``[{upload, label?, x?}, …]`` against the session's staged files.
@@ -247,8 +294,9 @@ def members_from(entries: Any, uploads: UploadStore,
         if seen is None:
             preview = preview_pattern(staged, reader_options=requested)
             if preview["scan_required"]:
-                # a member reads one scan, and this list has no control to
-                # name it, so the file is refused rather than read as scan 0
+                # a member reads one scan, named by its ``scan`` option (the
+                # page's scan list sends one member a scan, WP-2243 Q12), so
+                # none named is refused rather than read as scan 0
                 raise SeriesRefused(
                     f"patterns[{i}]: {staged.filename} holds "
                     f"{len(preview['scans'])} scans and none was named; a "
@@ -260,10 +308,34 @@ def members_from(entries: Any, uploads: UploadStore,
                 options=dict(preview["reader_options"]),
                 n_points=int(preview["n_points"]),
                 two_theta_range=tuple(preview["two_theta_range"]),
-                has_sigma=bool(preview["has_sigma"]))
+                has_sigma=bool(preview["has_sigma"]), sha256=staged.sha256,
+                diagnostics=preview["diagnostics"])
         out.append(replace(seen, label=label, x=x))
     # the names the run will use, shown before it runs (``unique_labels``)
-    for member, label in zip(out, unique_labels(raw_labels), strict=True):
+    folded: dict[str, int] = {}
+    for i, (member, label) in enumerate(zip(out, unique_labels(raw_labels),
+                                            strict=True)):
+        if reason := why_not(label):
+            # a label names the pattern's history log in the saved series
+            # (``SequentialRefinement._history_spec``, WP-2376), and the
+            # project must open on every system it is copied to
+            raise SeriesRefused(f"patterns[{i}].label={label!r} cannot name the "
+                                f"pattern's history file: {reason}.",
+                                f"patterns.{i}.label")
+        if label.rsplit(".", 1)[-1] in _LOG_SUFFIXES and "." in label:
+            # ``<label>.cold.jsonl`` is also pattern ``<label>``'s cold rung
+            raise SeriesRefused(f"patterns[{i}].label={label!r} ends in a reserved "
+                                "suffix. The series names its own logs with "
+                                f"{', '.join('.' + x for x in sorted(_LOG_SUFFIXES))}.",
+                                f"patterns.{i}.label")
+        # and a case-insensitive volume (the macOS and Windows default) holds
+        # ``A.jsonl`` and ``a.jsonl`` as one file, two trees in one log
+        j = folded.setdefault(label.casefold(), i)
+        if j != i:
+            raise SeriesRefused(f"patterns[{i}].label={label!r} differs from "
+                                f"patterns[{j}]'s only in case. A label names the "
+                                "pattern's history file. Some systems ignore case "
+                                "in file names.", f"patterns.{i}.label")
         member.label = label
     return out
 
@@ -272,8 +344,9 @@ def check_settings(carry: Any, refit: Any, direction: Any,
                    held: Any = ()) -> None:
     """Refuse a setting the chain would refuse, in the same words.
 
-    ``REFIT_MODES``/``DIRECTIONS`` are :mod:`rietx.sequential`'s own tuples, so
-    a menu offering a value the validator rejects is not expressible.  The
+    ``DIRECTIONS`` is :mod:`rietx.sequential`'s own tuple and :data:`STAGED_OF`
+    maps every word the menu offers, so a menu offering a value the call
+    rejects is not expressible.  The
     held globs go through :class:`~rietx.schemas.declaration.Declaration`'s
     own validator, so a scoped glob is refused here in the call's words.
     """
@@ -302,8 +375,9 @@ def check_settings(carry: Any, refit: Any, direction: Any,
         raise SeriesRefused(f"direction must be one of {DIRECTIONS}", "direction")
 
 
-def read_members(setup: SeriesSetup,
-                 excluded_regions: list[tuple[float, float]]) -> list[PatternData]:
+def read_members(setup: SeriesSetup, excluded_regions: list[tuple[float, float]],
+                 read: Callable[[SeriesMember], PatternData] | None = None,
+                 ) -> list[PatternData]:
     """Read the staged files as the chain will fit them.
 
     The project's excluded regions are applied to **every** member: a series is
@@ -312,13 +386,15 @@ def read_members(setup: SeriesSetup,
     other half and travel as ``fit``'s own argument, since that is where the
     library takes them.  A member's own exclusions (a pdCIF's zero-weight
     points) stay: the project's regions are added to them, never put in place
-    of them.
+    of them.  ``read`` hands over a member's pattern already read; the regions
+    go on a copy, so what it keeps stays the file's.
     """
     from ..io.readers import read_pattern
 
     out = []
     for member in setup.members:
-        data = read_pattern(member.path, **member.options)
+        data = (read(member).model_copy() if read
+                else read_pattern(member.path, **member.options))
         data.excluded_regions = list(data.excluded_regions) + [
             tuple(r) for r in excluded_regions
             if tuple(r) not in data.excluded_regions]
@@ -326,37 +402,95 @@ def read_members(setup: SeriesSetup,
     return out
 
 
-def refined_groups(rows: list, phase_names: list[str], frees: list[str],
+def refined_groups(rows: list, phase_names: list[str], frees: set[str],
                    held: list[str]) -> list[dict]:
     """The Patterns step's "Refined in each pattern" list (WP-2243 task 10).
 
-    One row per :data:`REFINED_GROUPS` entry, phases expanded, that the plan
-    frees: a group none of whose refinable parameters a stage's ``turn_on``
-    names (``frees``) is left out, since its tick could change nothing.
-    ``members`` are those parameters' last words (``a``, ``c``, ``u``), and
-    ``held`` says every member is matched by a glob of the setup's held list,
-    which is what an unticked row means and what the run will hold, whether
-    the glob is the group's own or a wider one a client sent.  ``rows`` are
-    :class:`~rietx.refine.ParameterRow`\\ s, so a locked, tied or mode-fixed
-    parameter (a Le Bail phase's scale) is no member.
+    One row per :data:`REFINED_GROUPS` entry, phases expanded, that the run
+    moves, then a row for each freed parameter no group names.  ``frees`` are
+    the paths the plan's stages free, as ``GuiSession.plan_resolve`` finds them
+    with the table's own verb, so a fixed, locked, tied or mode-fixed parameter
+    (a Le Bail phase's scale) is no member, and a group with nothing in it has
+    no row, since its tick could change nothing.
+
+    ``members`` are the freed parameters by the last words of their paths
+    (``a``, ``c``, ``u``), and ``held`` says every one is matched by a glob of
+    the setup's held list, which is what an unticked row means and what the
+    run will hold, whether the glob is the group's own or a wider one a client
+    sent.  ``follows`` are the group's values tied by the user to something the
+    run frees: they move with it, so they are listed, and a group of nothing
+    else has nothing to tick.
     """
     from fnmatch import fnmatchcase
 
-    free = [row.path for row in rows if row.refinable
-            and any(fnmatchcase(row.path, g) for g in frees)]
-    # each phase's groups together, then the instrument's (the prototype's order)
+    from ..help import help_for
+
+    by_path = {row.path: row for row in rows}
     named = [(glob.format(i=i), label.format(phase=name))
              for i, name in enumerate(phase_names)
              for glob, label in REFINED_GROUPS if "{i}" in glob]
     named += [(glob, label) for glob, label in REFINED_GROUPS if "{i}" not in glob]
+
+    def moves(path: str) -> bool:
+        row = by_path.get(path)
+        if row is None or row.tie is None:
+            return path in frees
+        return any(moves(source) for source in row.tie.sources)
+
+    moving = [row.path for row in rows if row.path in frees
+              or (row.tie is not None and row.tie.user and moves(row.path))]
+
+    def alone(path: str) -> tuple[str, str]:
+        """The row of a freed path no group names, by its help title."""
+        entry = help_for(path)
+        title = path if entry is None else entry.title
+        i = path.split(".")[1] if path.startswith("phases.") else None
+        return path, title if i is None else f"{phase_names[int(i)]} {title.lower()}"
+
+    group_of = {path: next((g for g in named if fnmatchcase(path, g[0])), None)
+                or alone(path) for path in moving}
+    # two background peaks have one help title between them, so a title that
+    # repeats says which parameter each row is by its path
+    labels = Counter(label for _, label in set(group_of.values()))
+    group_of = {path: (glob, f"{label} ({path})" if glob == path and labels[label] > 1
+                       else label)
+                for path, (glob, label) in group_of.items()}
+    # each phase's groups together, then the instrument's (the prototype's order)
+    order = {g: k for k, g in enumerate(named)}
+    groups = sorted(dict.fromkeys(group_of.values()), key=lambda g: order.get(g, len(order)))
+
+    def leaf(path: str) -> str:
+        """``a`` of a cell, ``Cu biso`` of the atoms: what the group adds."""
+        stem = group_of[path][0].partition("*")[0]
+        rest = path[len(stem):] if stem.endswith(".") else path.rsplit(".", 1)[-1]
+        return rest.replace(".", " ")
+
+    def called(path: str) -> str:
+        """A tie's source as a reader knows it: ``CuCr2O4 scale``."""
+        if path.startswith("vars."):
+            return path.removeprefix("vars.")
+        if path not in group_of:
+            return path
+        glob, label = group_of[path]
+        return f"{label} {leaf(path)}" if "*" in glob else label
+
+    def rule(tie) -> str:
+        """The right-hand side of a user's tie, ``0.1 × CuCr2O4 scale``."""
+        if tie.expression is not None:
+            return tie.expression
+        terms = [called(p) if c == 1 else f"{c:g} × {called(p)}" for p, c in tie.terms]
+        return " + ".join(terms + ([f"{tie.const:g}"] if tie.const else []))
+
     out = []
-    for glob, label in named:
-        members = [path for path in free if fnmatchcase(path, glob)]
-        if members:
-            out.append({"glob": glob, "label": label,
-                        "members": [path.rsplit(".", 1)[-1] for path in members],
-                        "held": all(any(fnmatchcase(path, h) for h in held)
-                                    for path in members)})
+    for group in groups:
+        paths = [path for path in moving if group_of[path] == group]
+        free = [path for path in paths if path in frees]
+        out.append({
+            "glob": group[0], "label": group[1], "members": [leaf(p) for p in free],
+            "held": bool(free) and all(any(fnmatchcase(p, h) for h in held) for p in free),
+            "follows": [{"member": leaf(p), "rule": rule(by_path[p].tie),
+                         "sources": [called(q) for q in by_path[p].tie.sources]}
+                        for p in paths if p not in frees]})
     return out
 
 
@@ -453,12 +587,12 @@ def trace(series: SeriesResult,
           coordinates: list[float | None] | None = None) -> dict:
     """The series on its own axis: one point per pattern, with its marks.
 
-    Every pattern the chain was given is a point, a failed one included, in
+    Every pattern the chain reached is a point, a failed one included, in
     index order — the order the chain is numbered in, which is the scrubber's
     axis.  ``x`` is the pattern's series coordinate, the entry's own
-    (``SeriesEntry.x``), and for a failed pattern, which has no entry, the
-    one ``coordinates`` (the staged members' ``x``) gives at its index, or
-    ``None``.  ``marks`` are the codes of the series verdicts naming the
+    (``SeriesEntry.x``, or ``SeriesFailure.x`` for one that failed).  A failure
+    stored before it had that field takes the one ``coordinates`` (the staged
+    members' ``x``) gives at its index, or ``None``.  ``marks`` are the codes of the series verdicts naming the
     pattern, and ``findings`` its own fit's codes with their worst level,
     both as :data:`TRACE_VOCABULARY` says.
 
@@ -482,9 +616,9 @@ def trace(series: SeriesResult,
             "findings": [{"code": c, "level": v} for c, v in sorted(levels.items())]}
         names[_pattern_name(entry.index, entry.label)] = entry.index
     for failure in series.failures:
-        at = (coordinates[failure.index]
-              if coordinates is not None and failure.index < len(coordinates)
-              else None)
+        at = failure.x
+        if at is None and coordinates is not None and failure.index < len(coordinates):
+            at = coordinates[failure.index]
         points.setdefault(failure.index, {
             "index": failure.index, "label": failure.label, "x": at,
             "status": "failed", "rwp": None, "marks": [], "findings": []})
@@ -521,6 +655,20 @@ _LEVEL_RANK = {"info": 0, "warning": 1, "error": 2}
 # ----------------------------------------------------------------------
 # the answer
 # ----------------------------------------------------------------------
+def shown_paths(series: SeriesResult) -> list[str]:
+    """Every path the Results step plots, as :meth:`SeriesResult.to_table` takes
+    them: the refined ones, then each phase's weight fraction, then its R_Bragg.
+
+    One list, so the saved table holds what the step shows.  A derived curve
+    with no point on any pattern is left out, since ``to_table`` refuses it.
+    """
+    # R_Bragg is gathered apart from the fractions: QPA needs Z and a molar
+    # mass, a structure R does not, so a phase can carry one without the other
+    derived = [f"qpa.{name}" for name in series._qpa_phases()]
+    derived += [f"r_bragg.{name}" for name in series.agreement_phases()]
+    return series.paths() + [p for p in derived if len(series.resolve_trajectory(p))]
+
+
 def trajectories(series: SeriesResult,
                  backward: SeriesResult | None = None,
                  relative: frozenset[str] = frozenset(),
@@ -535,7 +683,12 @@ def trajectories(series: SeriesResult,
     pattern that gap sits at and the rung each chain kept there, so a panel
     can say when the two chains kept different attempts and the gap measures
     the ladder as well as the order.  It is ``None`` exactly where
-    ``n_sigma`` is.  The steps between neighbouring patterns are not repeated
+    ``n_sigma`` is.  ``backward`` is the second walk's value at each of the
+    curve's patterns, ``None`` where that walk has none, and
+    ``backward_only`` its points on the patterns the first walk has no value
+    for.  Both are served for every curve: an agreement index has no esd, which
+    leaves its gap without a size and says nothing against its values.  The
+    steps between neighbouring patterns are not repeated
     here: they are ``SeriesResult.steps``, served whole in ``result``.
 
     ``relative`` paths keep their backward values and get no ``n_sigma``,
@@ -549,37 +702,28 @@ def trajectories(series: SeriesResult,
     for g in series.direction_gaps or []:
         if g.gap_esd is not None:
             largest.setdefault(g.path, g)
-    names = list(series.paths(varied_only=False))
-    phases = []
-    for entry in series.entries:
-        for row in (entry.qpa.phases if entry.qpa is not None else []):
-            if row.name not in phases:
-                phases.append(row.name)
-
-    # R_Bragg per phase, beside the QPA rows.  A phase can carry one without
-    # carrying a QPA — QPA needs Z and a molar mass, a structure R does not —
-    # so this is gathered separately rather than reusing ``phases`` above.
-    agreement = [f"r_bragg.{name}" for name in series.agreement_phases()]
-
     out = []
-    for path in names + [f"qpa.{name}" for name in phases] + agreement:
+    for path in shown_paths(series):
         traj = series.resolve_trajectory(path)
         if not len(traj):
             continue
         row = {"path": path, "x": list(traj.x), "x_label": traj.x_label,
                "value": list(traj.value), "stderr": list(traj.stderr),
                "labels": list(traj.labels),
-               "backward": None, "n_sigma": None, "gap_at": None}
-        # Only an ordinary parameter path gets a forward/backward comparison.
-        # A prefixed one is derived, not refined: a QPA's esd is a propagated
-        # one while an agreement index has none at all, so a gap would be a
-        # different question wearing the same answer's shape.
-        if backward is not None and not series.is_derived_path(path):
-            other = backward.trajectory(path)
-            # the drawn curve needs the two walks point for point; the gap
-            # does not, the record having paired them by label
-            if len(other) == len(traj):
-                row["backward"] = list(other.value)
+               "backward": None, "backward_only": [], "n_sigma": None,
+               "gap_at": None}
+        if backward is not None:
+            other = (backward.resolve_trajectory(path) if series.is_derived_path(path)
+                     else backward._points(path))
+            # paired by the pattern, never by position: a walk skips a pattern
+            # on which the value was held or the fit failed
+            second = {backward.entries[p].index: v
+                      for p, v in zip(other.positions, other.value, strict=True)}
+            if second:
+                first = [series.entries[p].index for p in traj.positions]
+                row["backward"] = [second.pop(i, None) for i in first]
+                row["backward_only"] = [{"index": i, "value": second[i]}
+                                        for i in sorted(second)]
             top = largest.get(path)
             if path not in relative and top is not None:
                 row["n_sigma"] = abs(top.gap_esd)
@@ -613,7 +757,9 @@ def result_payload(series: SeriesResult, backward: SeriesResult | None, *,
     the solver diverged, or the fit carries an ``error``-level code), so the
     panel marks what the library marked and re-derives nothing.  A rejected
     entry is the one ``SEQUENTIAL_UNRECOVERED`` names: it seeded no successor
-    and joined no median.
+    and joined no median.  A pattern stepped over because it fits no better
+    than the background alone is not marked; its entry's ``carried`` is
+    ``False``.
 
     ``relative`` is the runner's ``sequential._relative_paths``, and
     ``angles`` its ``sequential._angle_paths``, both passed on to
@@ -643,6 +789,13 @@ def result_payload(series: SeriesResult, backward: SeriesResult | None, *,
 #: ``viz.packed.CURVES_CEILING``, so the largest answer is 24 MB over loopback
 #: and the browser's binning per row stays a loop over 1.5 M floats.)*
 MAP_CELLS = 1_500_000
+
+#: How long one map answer spends recomputing a saved series' fits before it
+#: answers with the rest counted as pending (WP-2376 task 3). A replay costs
+#: about 0.1 s a pattern, so 200 patterns arrive in about 20 answers.
+#: *(Chosen: WP-2376, 2026-12-17 — the counts draw within about a second of
+#: opening, and each answer after shows the fill moving.)*
+MAP_REPLAY_SECONDS = 1.0
 
 
 def map_grid(grids: list[np.ndarray], n_rows: int,
@@ -694,7 +847,8 @@ def binned(tt: np.ndarray, values: np.ndarray, edges: np.ndarray) -> np.ndarray:
 
 def map_payload(setup: SeriesSetup, data: list[PatternData],
                 fits: dict[int, Any], *, running: bool,
-                rwp: dict[int, float | None]) -> Packed:
+                rwp: dict[int, float | None], pending: int = 0,
+                failed: frozenset[int] = frozenset()) -> Packed:
     """Every staged member's counts, and each fitted one's difference, on one grid.
 
     The Map graph draws each pattern as a row (WP-2243 task 7), and before a
@@ -710,7 +864,11 @@ def map_payload(setup: SeriesSetup, data: list[PatternData],
     none does.
 
     ``fits`` maps a member's position to its result. ``rwp`` maps it to the
-    Rwp its entry records, for the hover readout.
+    Rwp its entry records, for the hover readout. ``pending`` counts the
+    fitted rows whose fit a saved series has not yet recomputed (WP-2376),
+    so the page asks again while it is above zero.  ``failed`` holds the
+    members on which every attempt raised, so the page never calls one
+    unfitted "yet".
     """
     tts = [d.tt() for d in data]
     grid, edges = map_grid(tts, len(data))
@@ -729,7 +887,9 @@ def map_payload(setup: SeriesSetup, data: list[PatternData],
         "labels": setup.labels, "x": [m.x for m in setup.members],
         "axis": setup.axis_label,
         "fitted": [i in fits for i in range(len(data))],
+        "failed": [i in failed for i in range(len(data))],
         "rwp": [rwp.get(i) for i in range(len(data))],
         "channels": [len(tt) for tt in tts],
         "running": running,
+        "pending": pending,
     }, arrays)

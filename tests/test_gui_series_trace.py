@@ -27,7 +27,7 @@ from rietx.schemas.sequential import (
 )
 
 REPO = Path(__file__).resolve().parents[1]
-GUIDE = REPO / "docs" / "docs" / "start" / "gui-quickstart.md"
+GUIDE = REPO / "docs" / "docs" / "reference" / "gui-workflows.md"
 SEQUENTIAL = REPO / "src" / "rietx" / "sequential.py"
 
 CODES = [row["key"] for row in TRACE_VOCABULARY if row["key"].isupper()]
@@ -94,6 +94,10 @@ def test_every_pattern_is_a_point_in_index_order_a_failure_included():
                       "findings": []}
     # without the members' coordinates it still has its place, and no x
     assert trace(_series())["points"][2]["x"] is None
+    # the record's own coordinate, where it carries one, over the staged list's
+    series = _series()
+    series.failures[0].x = 321.5
+    assert trace(series, coordinates=[0.0] * 5)["points"][2]["x"] == 321.5
 
 
 def test_a_series_verdict_marks_the_pattern_its_where_names():
@@ -176,7 +180,7 @@ def test_the_vocabulary_names_codes_the_library_writes_and_explains():
 
 
 def _guide_rows() -> dict[str, str]:
-    """The GUI quickstart's trace table, as key → label."""
+    """The GUI workflows chapter's trace table, as key → label."""
     text = GUIDE.read_text(encoding="utf-8")
     start = text.index("### The trace")
     end = text.find("\n## ", start)
@@ -191,7 +195,7 @@ def _guide_rows() -> dict[str, str]:
 def test_the_guide_lists_the_vocabulary_both_ways():
     rows = _guide_rows()
     assert set(rows) == {row["key"] for row in TRACE_VOCABULARY}, (
-        "the GUI quickstart's trace table and rietx.gui.series.TRACE_VOCABULARY "
+        "the GUI workflows chapter's trace table and rietx.gui.series.TRACE_VOCABULARY "
         "disagree")
     for row in TRACE_VOCABULARY:
         assert rows[row["key"]] == row["label"], row["key"]

@@ -22,24 +22,40 @@
    * is staged and read before anything is created, and only its token travels
    * in the create body.
    */
+  import { py } from "../lib/py";
   import Help from "../Help.svelte";
   import SpaceGroup from "../SpaceGroup.svelte";
   import { api } from "../api";
   import Browse from "./Browse.svelte";
+  import FileNotes from "./FileNotes.svelte";
+  import FileRefusal from "./FileRefusal.svelte";
+  import ReaderSaid from "./ReaderSaid.svelte";
+  import ReadNotes from "./ReadNotes.svelte";
   import {
+    CUSTOM_WAVELENGTH,
     PRESET_FIELDS,
     PRESET_TITLES,
+    UNSTATED,
     absorbPattern,
+    addCif,
     addTypedCell,
+    anodeChoice,
+    anodeLabel,
     basicField,
     blocked,
     cellBlocked,
+    chooseAnode,
+    radiationChoices,
     createBody,
     emptyWizard,
     freeCellFields,
     instrumentSummary,
     modeFor,
+    namePhase,
+    nameProblems,
+    needsRadius,
     patternFacts,
+    presetFields,
     presetHelp,
     projectPath,
     scanCount,
@@ -48,17 +64,26 @@
     seedPreset,
     sourceTag,
     sparkline,
+    statesNoGeometry,
+    takeInstrument,
+    takesWavelength,
     type NewPhase,
   } from "../lib/wizard";
+  import { tip } from "../lib/keys";
+  import type { HelpCorpus } from "../lib/help";
+  import { shortNotes } from "../lib/readnotes";
+  import { refusalOf, type Refusal } from "../lib/refusal";
 
   let {
     capabilities = null,
+    corpus = null,
     busy = false,
     say = (_line: string) => {},
     onclose = () => {},
     onopened = async (_doc: any) => {},
   }: {
     capabilities?: any;
+    corpus?: HelpCorpus | null;
     busy?: boolean;
     say?: (line: string) => void;
     onclose?: () => void;
@@ -68,7 +93,9 @@
   let wiz = $state(emptyWizard());
   /** which upload is being read: "pattern", "cif", "instrument", or "" */
   let staging = $state("");
-  let error = $state("");
+  /** a file that was not loaded, said in the row it was chosen in, or a
+   *  project that was not created, said above Create */
+  let refused = $state.raw<(Refusal & { row: string }) | null>(null);
   let creating = $state(false);
   /** the pattern's scans, labelled, fetched as soon as a multi-scan file stages */
   let scanChoices = $state<any[]>([]);
@@ -81,6 +108,11 @@
   const anodes = $derived<any[]>(capabilities?.anodes ?? []);
   const readerOptions = $derived<any[]>(capabilities?.reader_options ?? []);
   const reason = $derived(blocked(wiz));
+  const naming = $derived(nameProblems(wiz));
+  /** The footer's line: why Create is off, unless the row at fault says it
+   *  already, so the dialog never says it twice (Yue, 2026-12-18: "choose a
+   *  pattern file is written twice"). Create's hover still gives the reason. */
+  const footReason = $derived(wiz.pattern && !naming.includes(reason) ? reason : "");
   const cellReason = $derived(cellBlocked(wiz.cellDraft));
   const CELL_GLYPH: Record<string, string> = { alpha: "α", beta: "β", gamma: "γ" };
 
@@ -94,24 +126,31 @@
     const file = input.files?.[0];
     if (!file) return;
     staging = kind;
-    error = "";
+    refused = null;
     try {
       const preview = await api.uploadFile(kind, file);
       if (kind === "pattern") takePattern(preview, true);
       else if (kind === "cif") {
-        wiz.phases = [...wiz.phases, { kind: "cif", preview, aniso: false }];
-        say(`structure_from_cif("${preview.filename}")`);
+        wiz = addCif(wiz, preview);
+        sayPhase(wiz.phases.length - 1);
       } else {
-        wiz.instrument = preview;
+        wiz = takeInstrument(wiz, preview);
         instrumentOpen = false;
-        say(`load_instrument_profile("${preview.filename}")`);
+        say(`${preview.reader}(${py(preview.filename)})`);
       }
     } catch (err) {
-      error = (err as Error).message;   // the reader's own complaint
+      refused = { ...refusalOf(err), row: kind };
     } finally {
       staging = "";
       input.value = "";   // choosing the same file again re-reads it
     }
+  }
+
+  /** The Python that reads phase `index` under the name in its box. */
+  function sayPhase(index: number) {
+    const phase = wiz.phases[index];
+    if (phase?.kind !== "cif" || naming[index]) return;
+    say(`structure_from_cif(${py(phase.preview.filename)}, phase_name=${py(phase.name.trim())})`);
   }
 
   function takePattern(preview: any, fresh: boolean) {
@@ -124,7 +163,7 @@
         // several scans and none named: the reader read nothing, and the
         // listing it refused with is the picker's (WP-2006)
         scanChoices = preview.scans;
-        say(`list_scans("${preview.filename}")  # ${preview.scans.length} scans; `
+        say(`list_scans(${py(preview.filename)})  # ${preview.scans.length} scans; `
           + "choose one to read");
         return;
       }
@@ -133,7 +172,7 @@
     }
     if (firstRead) {
       const scan = preview.reader_options?.scan;
-      say(`read_pattern("${preview.filename}"${scan === undefined ? "" : `, scan=${scan}`})`
+      say(`rx.read_pattern(${py(preview.filename)}${scan === undefined ? "" : `, scan=${py(scan)}`})`
         + `  # ${preview.format.name}, ${preview.n_points} points`);
     }
   }
@@ -154,9 +193,9 @@
       Object.entries(wiz.readerOptions).filter(([, v]) => v !== ""));
     try {
       takePattern(await api.restage("pattern", wiz.pattern.upload, options), false);
-      error = "";
+      refused = null;
     } catch (err) {
-      error = (err as Error).message;
+      refused = { ...refusalOf(err), row: "pattern" };
       // a scan that did not read is not the scan read: the picker goes back
       // to the one the pattern holds, or to none chosen
       if (name === "scan") {
@@ -171,10 +210,10 @@
     if (phase.kind !== "cif") return;
     try {
       const preview = await api.restage("cif", phase.preview.upload, aniso ? { aniso: "1" } : {});
-      wiz.phases = wiz.phases.map((p, i) => (i === index ? { kind: "cif", preview, aniso } : p));
-      error = "";
+      wiz.phases = wiz.phases.map((p, i) => (i === index ? { ...p, preview, aniso } as NewPhase : p));
+      refused = null;
     } catch (err) {
-      error = (err as Error).message;
+      refused = { ...refusalOf(err), row: "cif" };
     }
   }
 
@@ -204,7 +243,7 @@
       if (draft.symbol.trim() !== symbol) return;
       draft.facts = facts;
       draft.error = "";
-      say(`get_spacegroup("${symbol}")  # ${facts.constraints}`);
+      say(`get_spacegroup(${py(symbol)})  # ${facts.constraints}`);
     } catch (err) {
       if (draft.symbol.trim() !== symbol) return;
       draft.facts = null;
@@ -221,6 +260,10 @@
     wiz.source = "user";
   }
 
+  function setAnode(name: string) {
+    wiz = { ...chooseAnode(wiz, name), source: "user" };
+  }
+
   function pickWhere(dir: string) {
     wiz.where = dir;
     wiz.whereSet = true;
@@ -228,14 +271,14 @@
   }
 
   async function create() {
-    error = "";
+    refused = null;
     creating = true;
     try {
       const doc = await api.newProject(createBody(wiz));
-      say(`Project.create("${projectPath(wiz)}", mode="${modeFor(wiz)}", …)`);
+      say(`rx.Project.create(${py(projectPath(wiz))}, ..., mode=${py(modeFor(wiz))})`);
       await onopened(doc);
     } catch (err) {
-      error = (err as Error).message;
+      refused = { ...refusalOf(err), row: "create" };
     } finally {
       creating = false;
     }
@@ -264,6 +307,10 @@
 
 <svelte:window onkeydown={keydown} onclick={away} />
 
+{#snippet refusal(row: string)}
+  {#if refused?.row === row}<FileRefusal refusal={refused} />{/if}
+{/snippet}
+
 <div class="backdrop">
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="np-title"
     bind:this={dialog}>
@@ -273,17 +320,20 @@
       <div class="nlabel">Pattern</div>
       <div class="nbody">
         {#if !wiz.pattern}
-          <div class="slot">
-            <label class="file">
-              <input type="file" onchange={(e) => upload("pattern", e)} />
-              <span>{staging === "pattern" ? "Reading…" : "Choose a pattern file…"}</span>
-            </label>
-          </div>
+          <!-- the dashed box is the one control, as the prototype draws it: a
+               button inside it was a second box saying the same thing (Yue,
+               2026-12-18: "Choose a pattern file button is a button within a
+               box. Do we need both?") -->
+          <label class="slot">
+            <input type="file" onchange={(e) => upload("pattern", e)}
+              title="Choose the measured pattern to fit" />
+            <span>{staging === "pattern" ? "Reading…" : "Choose a pattern file…"}</span>
+          </label>
         {:else}
           <div class="line">
             <span class="mono fname">{wiz.pattern.filename}</span>
             <label class="file">
-              <input type="file" onchange={(e) => upload("pattern", e)} />
+              <input type="file" onchange={(e) => upload("pattern", e)} title="Choose another pattern" />
               <span>{staging === "pattern" ? "Reading…" : "Replace…"}</span>
             </label>
           </div>
@@ -302,7 +352,8 @@
             <label class="inline">
               <span class="muted">Scan</span>
               <select value={wiz.readerOptions.scan ?? ""}
-                onchange={(e) => rereadPattern("scan", (e.currentTarget as HTMLSelectElement).value)}>
+                onchange={(e) => rereadPattern("scan", (e.currentTarget as HTMLSelectElement).value)}
+                title="Choose which scan in the file to fit">
                 {#if scanRequired(wiz.pattern)}
                   <option value="" disabled>Choose a scan…</option>
                 {/if}
@@ -313,8 +364,9 @@
               <span class="muted">of {scanCount(wiz.pattern)} in this file</span>
             </label>
           {/if}
+          <ReadNotes lines={shortNotes(wiz.pattern.diagnostics, corpus)} />
           <details>
-            <summary class="muted">How the file was read</summary>
+            <summary class="muted" title="Show or hide the reader's settings">How the file was read</summary>
             <p class="muted">
               Read as {wiz.pattern.format.title} by the
               <Help text="{wiz.pattern.format.sniff} σ: {wiz.pattern.format.sigma}"
@@ -324,19 +376,17 @@
                 && wiz.pattern.format.options.includes(o.name)) as opt (opt.name)}
               <label class="inline">
                 <Help for="reader_options:{opt.name}">{opt.name}</Help>
-                <input class="mono" value={wiz.readerOptions[opt.name] ?? ""}
+                <input class="textfield mono" value={wiz.readerOptions[opt.name] ?? ""}
                   inputmode={opt.kind === "int" ? "numeric" : undefined}
                   onchange={(e) => rereadPattern(opt.name,
-                    (e.currentTarget as HTMLInputElement).value.trim())} />
+                    (e.currentTarget as HTMLInputElement).value.trim())}
+                    title="Set this for the reader. The file is read again." />
               </label>
             {/each}
-            {#each wiz.pattern.diagnostics ?? [] as note (note.code + note.message)}
-              <p class={note.level === "error" ? "bad" : note.level === "warning" ? "warn" : "muted"}>
-                <span class="mono">{note.code}</span> {note.message}
-              </p>
-            {/each}
+            <ReaderSaid notes={wiz.pattern.diagnostics ?? []} />
           </details>
         {/if}
+        {@render refusal("pattern")}
       </div>
     </section>
 
@@ -346,22 +396,32 @@
         {#each wiz.phases as phase, i (i)}
           {@const first = phase.kind === "cif" ? phase.preview.phases?.[0] : null}
           <div class="phl">
-            <span class="pname">{phase.kind === "cif" ? first?.name ?? "phase" : "typed cell"}</span>
-            <SpaceGroup symbol={phase.kind === "cif" ? first?.space_group ?? ""
-              : phase.facts?.xhm || phase.symbol} />
-            <span class="mono muted">{phaseCell(phase)}</span>
-            <span class="muted">{phase.kind === "cif" ? `${first?.n_atoms ?? 0} sites` : "cell only"}</span>
+            <input class="textfield pname" value={phase.name} aria-label="Phase name"
+              aria-invalid={!!naming[i]} autocomplete="off" spellcheck="false"
+              oninput={(e) => (wiz = namePhase(wiz, i, (e.currentTarget as HTMLInputElement).value))}
+              onchange={() => sayPhase(i)} title="Type the phase's name" />
             <span class="muted src">{phase.kind === "cif" ? phase.preview.filename : ""}</span>
             <button class="ghost" aria-label="Remove this phase"
-              onclick={() => removePhase(i)}>×</button>
+              onclick={() => removePhase(i)} title="Take this phase out">×</button>
+            <div class="phfacts">
+              <SpaceGroup symbol={phase.kind === "cif" ? first?.space_group ?? ""
+                : phase.facts?.xhm || phase.symbol} />
+              <span class="mono muted">{phaseCell(phase)}</span>
+              <span class="muted">{phase.kind === "cif" ? `${first?.n_atoms ?? 0} sites` : "cell only"}</span>
+            </div>
           </div>
+          {#if naming[i]}<p class="bad">{naming[i]}</p>{/if}
           {#if phase.kind === "cif" && (phase.preview.phases?.length ?? 0) > 1}
             <p class="muted">and {phase.preview.phases.length - 1} more phase(s) in this file</p>
+          {/if}
+          {#if phase.kind === "cif"}
+            <FileNotes notes={phase.preview.diagnostics} {corpus} structure={phase.preview.structure} />
           {/if}
           {#if phase.kind === "cif" && phase.preview.aniso_available}
             <label class="inline">
               <input type="checkbox" checked={phase.aniso}
-                onchange={(e) => setAniso(i, (e.currentTarget as HTMLInputElement).checked)} />
+                onchange={(e) => setAniso(i, (e.currentTarget as HTMLInputElement).checked)}
+                title={phase.aniso ? "Read each atom's displacement as one number" : "Keep each atom's six displacement values"} />
               <span class="muted">Keep the file's anisotropic ADPs</span>
             </label>
           {/if}
@@ -377,7 +437,8 @@
           <div class="tc">
             <label class="inline">
               <span class="muted">Space group</span>
-              <input class="mono" bind:value={wiz.cellDraft.symbol} onchange={lookupSymbol} />
+              <input class="textfield mono" bind:value={wiz.cellDraft.symbol} onchange={lookupSymbol}
+                title="Type the space group's symbol" />
             </label>
             {#if wiz.cellDraft.facts}
               <p class="muted">{wiz.cellDraft.facts.setting}; {wiz.cellDraft.facts.constraints}</p>
@@ -386,7 +447,8 @@
                   <label class="fld">
                     <span class="muted"><Help for="parameters:phases.*.cell.{name}"
                       >{CELL_GLYPH[name] ?? name}</Help>{name in CELL_GLYPH ? " (°)" : " (Å)"}</span>
-                    <input class="mono" bind:value={wiz.cellDraft.cell[name]} />
+                    <input class="textfield mono" bind:value={wiz.cellDraft.cell[name]}
+                      title={`Type the cell's ${name}`} />
                   </label>
                 {/each}
               </div>
@@ -395,9 +457,9 @@
             <div class="line">
               <span class="muted">{cellReason}</span>
               <span class="grow"></span>
-              <button class="ghost" onclick={() => (wiz.cellDraft = null)}>Cancel</button>
+              <button class="ghost" onclick={() => (wiz.cellDraft = null)} title="Add no cell">Cancel</button>
               <button class="ghost" disabled={!!cellReason}
-                onclick={() => (wiz = addTypedCell(wiz))}>Add</button>
+                onclick={() => (wiz = addTypedCell(wiz))} title="Add a phase with this space group and cell">Add</button>
             </div>
           </div>
         {/if}
@@ -406,12 +468,13 @@
           <p class="muted">Optional</p>
         {/if}
 
+        {@render refusal("cif")}
         <input type="file" accept=".cif" class="hiddenfile" bind:this={cifInput}
           onchange={(e) => upload("cif", e)} />
         <div class="addphase">
           <button class="ghost" aria-haspopup="menu" aria-expanded={addOpen}
             disabled={staging === "cif"}
-            onclick={() => (addOpen = !addOpen)}
+            onclick={() => (addOpen = !addOpen)} title="Add a phase from a CIF or a cell"
             >{staging === "cif" ? "Reading…" : "Add phase"}</button>
           {#if addOpen}
             <div class="menu" role="menu">
@@ -434,13 +497,37 @@
           {/if}
           <span class="grow"></span>
           {#if wiz.instrument}
-            <button class="ghost" onclick={() => (wiz.instrument = null)}>Use the form</button>
+            <button class="ghost" onclick={() => (wiz.instrument = null)}
+              title="Set the instrument here instead of from the file">Use the form</button>
           {:else}
             <button class="ghost" aria-expanded={instrumentOpen}
-              onclick={() => (instrumentOpen = !instrumentOpen)}
+              onclick={() => (instrumentOpen = !instrumentOpen)} title={instrumentOpen ? "Fold the instrument's settings" : "Set the instrument"}
               >{instrumentOpen ? "Done" : "Change…"}</button>
           {/if}
         </div>
+        {#if wiz.instrument}
+          {#if statesNoGeometry(wiz)}
+            <!-- a GSAS .prm states none, and the fit's corrections follow it -->
+            <p class="warn" role="note">{wiz.instrument.filename} states no geometry. Choose it here.</p>
+            <label class="fld">
+              <span class="muted">Geometry</span>
+              <select bind:value={wiz.fileGeometry} title="Choose how the specimen was measured">
+                <option value="">{UNSTATED}</option>
+                {#each Object.keys(PRESET_FIELDS) as name (name)}
+                  <option value={name}>{PRESET_TITLES[name]}</option>
+                {/each}
+              </select>
+            </label>
+            {#if needsRadius(wiz)}
+              <label class="fld">
+                <span class="muted"><Help for="instrument_fields:goniometer_radius_mm">Radius</Help> (mm)</span>
+                <input class="textfield mono" bind:value={wiz.fileRadius} inputmode="decimal"
+                  title="Type the goniometer's radius" />
+              </label>
+            {/if}
+          {/if}
+          <FileNotes notes={wiz.instrument.diagnostics} {corpus} />
+        {/if}
         {#if wiz.source === "header" && !wiz.instrument && wiz.pattern?.instrument_hint?.why}
           <p class="muted">{wiz.pattern.instrument_hint.why}</p>
         {/if}
@@ -449,7 +536,8 @@
             <label class="fld">
               <span class="muted">Geometry</span>
               <select value={wiz.preset}
-                onchange={(e) => setPreset((e.currentTarget as HTMLSelectElement).value)}>
+                onchange={(e) => setPreset((e.currentTarget as HTMLSelectElement).value)}
+                title="Choose the kind of instrument">
                 {#each Object.keys(PRESET_FIELDS) as name (name)}
                   <option value={name}>{PRESET_TITLES[name]}</option>
                 {/each}
@@ -459,37 +547,45 @@
               <label class="fld">
                 <span class="muted" class:cap={/^[a-z]{2}/.test(f.label)}><Help for={presetHelp(f)}>{f.label}</Help>{f.unit ? ` (${f.unit})` : ""}</span>
                 {#if f.kind === "anode"}
-                  <select value={wiz.values[f.name] ?? f.initial ?? ""}
-                    onchange={(e) => setValue(f.name, (e.currentTarget as HTMLSelectElement).value)}>
-                    {#each anodes as anode (anode.name)}
-                      <option value={anode.name}>
-                        {anode.name} ({anode.wavelengths.map((w: number) => w.toFixed(5)).join(", ")} Å)
-                      </option>
+                  <select value={anodeChoice(wiz)}
+                    onchange={(e) => setAnode((e.currentTarget as HTMLSelectElement).value)}
+                    title="Choose the X-ray tube's anode">
+                    {#each radiationChoices(anodes, takesWavelength(wiz.preset)) as anode (anode?.name ?? "")}
+                      {#if anode}
+                        <option value={anode.name}>
+                          {anodeLabel(anode.name)} ({anode.wavelengths.map((w: number) => w.toFixed(5)).join(", ")} Å)
+                        </option>
+                      {:else}
+                        <option value="">{CUSTOM_WAVELENGTH}</option>
+                      {/if}
                     {/each}
                   </select>
                 {:else}
-                  <input class="mono" value={wiz.values[f.name] ?? ""}
+                  <input class="textfield mono" value={wiz.values[f.name] ?? ""}
                     placeholder={f.kind === "optnumber" ? "default" : ""}
-                    oninput={(e) => setValue(f.name, (e.currentTarget as HTMLInputElement).value)} />
+                    oninput={(e) => setValue(f.name, (e.currentTarget as HTMLInputElement).value)}
+                    title="Type a value. Empty uses the default." />
                 {/if}
               </label>
             {/snippet}
-            {#each PRESET_FIELDS[wiz.preset].filter(basicField) as f (f.name)}
+            {#each presetFields(wiz).filter(basicField) as f (f.name)}
               {@render field(f)}
             {/each}
             <details class="more">
-              <summary class="muted">Advanced</summary>
+              <summary class="muted" title="Show or hide the advanced settings">Advanced</summary>
               <div class="iform">
-                {#each PRESET_FIELDS[wiz.preset].filter((f) => !basicField(f)) as f (f.name)}
+                {#each presetFields(wiz).filter((f) => !basicField(f)) as f (f.name)}
                   {@render field(f)}
                 {/each}
               </div>
             </details>
             <label class="file">
-              <input type="file" onchange={(e) => upload("instrument", e)} />
+              <input type="file" accept=".json,.prm,.instprm" onchange={(e) => upload("instrument", e)}
+                title="Read a rietx .json, a GSAS .prm or a GSAS-II .instprm" />
               <span>{staging === "instrument" ? "Reading…" : "Load an instrument profile…"}</span>
             </label>
           </div>
+          {@render refusal("instrument")}
         {/if}
       </div>
     </section>
@@ -500,27 +596,30 @@
         <label class="fld">
           <span class="muted">Name</span>
           <span class="pjn">
-            <input class="mono" value={wiz.name}
-              oninput={(e) => { wiz.name = (e.currentTarget as HTMLInputElement).value; wiz.nameSet = true; }} />
-            <span class="muted mono">.rex</span>
+            <input class="textfield" value={wiz.name}
+              oninput={(e) => { wiz.name = (e.currentTarget as HTMLInputElement).value; wiz.nameSet = true; }}
+              title="Name the project's directory" />
+            <span class="muted">.rex</span>
           </span>
         </label>
         <label class="fld">
           <span class="muted">Where</span>
           <span class="pjn">
-            <input class="mono" value={wiz.where}
-              oninput={(e) => { wiz.where = (e.currentTarget as HTMLInputElement).value; wiz.whereSet = true; }} />
-            <button class="ghost" onclick={() => (picking = true)}>Browse…</button>
+            <input class="textfield" value={wiz.where}
+              oninput={(e) => { wiz.where = (e.currentTarget as HTMLInputElement).value; wiz.whereSet = true; }}
+              title="Type the directory to keep the project in" />
+            <button class="ghost" onclick={() => (picking = true)} title="Choose the directory from a list">Browse…</button>
           </span>
         </label>
       </div>
     </section>
 
-    {#if error}<p class="bad">{error}</p>{/if}
+    {@render refusal("create")}
     <footer class="npf">
-      <span class="muted reason">{reason}</span>
-      <button class="ghost" onclick={onclose}>Cancel</button>
-      <button disabled={!!reason || busy || creating} onclick={create}>Create project</button>
+      <span class="muted reason">{footReason}</span>
+      <button class="ghost" onclick={onclose} title={tip("Close without making a project", "close")}>Cancel</button>
+      <button disabled={!!reason || busy || creating} title={reason || "Make the project and open it"}
+        onclick={create}>Create project</button>
     </footer>
   </div>
 </div>
@@ -589,13 +688,36 @@
     margin: 0;
   }
 
+  /* the dashed box is the control: the whole box takes the click, the hover
+     ground and the focus ring, and its words are the ink */
   .slot {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
     min-height: 52px;
     border: 1px dashed var(--line);
     border-radius: 8px;
+    color: var(--fg);
+    cursor: pointer;
+  }
+
+  .slot > input[type="file"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+
+  .slot:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  @media (hover: hover) {
+    .slot:hover {
+      background: var(--hover);
+    }
   }
 
   .line {
@@ -666,8 +788,22 @@
     flex-wrap: wrap;
   }
 
+  .phl:not(:first-child) {
+    margin-top: 6px;
+  }
+
+  /* what the file holds, on a line of its own under the name */
+  .phfacts {
+    flex: 1 0 100%;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
   .pname {
-    font-weight: 500;
+    flex: 0 1 18em;
+    min-width: 7em;
   }
 
   .src {

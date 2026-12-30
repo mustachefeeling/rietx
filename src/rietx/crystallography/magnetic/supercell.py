@@ -98,6 +98,7 @@ from math import lcm
 
 import numpy as np
 
+from ... import _atom_paths
 from ..._nearmiss import check_choice
 from ...schemas.common import Diagnostic, Parameter
 from ...schemas.structure import (
@@ -821,7 +822,7 @@ def lattice_cosets(basis) -> tuple[tuple[int, int, int], ...]:
     counts every atom of a centred parent twice, and the child cell's volume
     ratio is the arithmetic that says so.
 
-    **h classes, which is |det P| only for an integer P** (D104, the #1937
+    **h classes, which is |det P| only for an integer P** (the #1937
     follow-up).  The classes are those of ℤ³ modulo ℤ³ ∩ L_child, and there are
     h = |det P| · [ℤ³ + L_child : ℤ³] of them: the second factor is the order of
     P's columns modulo ℤ³, 1 for an integer P, and 2 to 4 for a centred
@@ -844,7 +845,7 @@ def lattice_cosets(basis) -> tuple[tuple[int, int, int], ...]:
     to 1/720 cannot tell two classes apart once |det P| is large, and a key
     built from :func:`~.isotropy._fraction_inverse`'s floats is not exact).
 
-    **The order is kept, and it decides the child cell** (D94, issue #1826).
+    **The order is kept, and it decides the child cell** (issue #1826).
     (0, 0, 0) comes first, then each class's first vector in a shortest-first
     walk: cubes of half-width 1, 2, … up to 8, each in (|v|², v) order.  The
     child positions are wrapped mod 1, so a representative never moves an atom,
@@ -963,7 +964,7 @@ def _child_positions(parent_phase, basis, shift, cosets):
     ``x_child = P⁻¹·(x_parent + n − p)`` with ``n`` a coset of ℤ³/L_child and
     ``p`` the origin shift of the transform.
 
-    **A coinciding position is dropped, and today's entries come first** (D104).
+    **A coinciding position is dropped, and today's entries come first**.
     For an integer P :func:`lattice_cosets` lists |det P| classes, no two
     entries coincide, and this is the list it always was.  For a centred
     parent's fractional P it lists h > |det P| classes, and a site's centring
@@ -1215,8 +1216,8 @@ def anti_translation_ties(phase, ip: int = 0):
             n_dof = dims[j]
             if dims[target] != n_dof:                  # pragma: no cover - symmetry
                 continue
-            base = f"phases.{ip}.atoms.{target}.moment.dof"
-            src = f"phases.{ip}.atoms.{j}.moment.dof"
+            base = f"{_atom_paths.base(ip, phase.atoms, target)}.moment.dof"
+            src = f"{_atom_paths.base(ip, phase.atoms, j)}.moment.dof"
             sign = float(op.time_reversal)
             if n_dof == 1:
                 out.append((f"{base}0", f"{src}0", sign, 0.0))
@@ -1274,11 +1275,60 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
                        ion: str | dict[str, str] | None = None,
                        g: float | dict[str, float] | None = None,
                        magnitude: float = 1.0,
-                       vary: bool = True, name: str | None = None,
+                       vary: bool | None = None, name: str | None = None,
                        parent_cell: bool | None = None
                        ) -> SupercellStatement:
     r"""The nuclear phase of ``parent`` restated in the magnetic cell of a k.
 
+    Parameters
+    ----------
+    parent
+        The nuclear phase to restate. One with anisotropic displacements is refused.
+    candidate
+        A candidate from :func:`~.isotropy.candidates`, which brings its group and its
+        cell. Pass either this or ``group``.
+    group
+        The magnetic group's operations in the child cell, for a cell no candidate
+        covers. It needs ``transform``.
+    transform
+        The child's cell in the parent's, as a string such as ``"a,2b,c;0,0,0"``: the
+        three axes, then the origin. It goes with ``group``, and a candidate's own cell
+        takes its place.
+    k
+        The propagation vector to record beside ``group``. Nothing is computed from it,
+        and a candidate's own takes its place.
+    bns_number
+        The group's number in the Belov-Neronova-Smirnova list, as a check. One that is
+        not the group's is refused. ``None`` records the candidate's.
+    nuclear_group
+        The space group the child states. ``"parent"`` carries the parent's through, and
+        is refused where the child cell does not have that symmetry. ``"magnetic"``
+        takes the magnetic group's own, which leaves more coordinates independent.
+    magnetic_species
+        The species or atom labels that carry a moment. ``None`` is refused, except for
+        a candidate that describes a displacement.
+    ion
+        The ion whose magnetic form factor the moments use, such as ``"Mn2+"``, or a
+        mapping from species or label. Every site in ``magnetic_species`` needs one.
+    g
+        The Landé factor, as one number for every moment or as a mapping from the
+        parent's atom labels. ``None`` leaves it unset on each moment.
+    magnitude
+        The size every moment starts from, in μ_B.
+    vary
+        The refine setting of each moment. ``None`` leaves it to the plan, ``True``
+        refines it and ``False`` holds it.
+    name
+        The child phase's name. ``None`` uses the parent's name with the transform in
+        parentheses.
+    parent_cell
+        ``True`` states the child's cell through the parent's, so that a fit refines the
+        parent's cell. ``False`` gives the child six cell parameters of its own.
+        ``None`` does the second wherever the child's group has a tabulated name in
+        these axes.
+
+    Notes
+    -----
     **Two ways in, and only the first goes through** :func:`~.isotropy.candidates`.
 
     ``candidate`` is one of :func:`~.isotropy.candidates`'
@@ -1469,7 +1519,7 @@ def magnetic_supercell(parent: Phase, candidate=None, *, group=None,
     if nuclear_group == "magnetic":
         # the 'parent' branch refuses such a cell when it carries the parent's
         # group across (#787); this branch carries no parent operation, so
-        # nothing else would see it (D104)
+        # nothing else would see it (the #1937 follow-up)
         _refuse_a_child_lattice_outside_the_parents(basis, transform, parent,
                                                     parent_group)
     # Every block the parent declares is carried exactly or refused by name,
@@ -1751,7 +1801,7 @@ def _refuse_a_child_lattice_outside_the_parents(basis, transform: str, parent,
     A child cell is a supercell only when each of its axes (a column of P) is
     a lattice vector of the parent: an integer vector, plus one of the parent's
     centring translations.  ``a/2,b,2c`` on a primitive parent is not, and
-    ``nuclear_group='magnetic'`` built it before D104 as a one-atom child with
+    ``nuclear_group='magnetic'`` built it before the #1937 follow-up as a one-atom child with
     an atom at o + a/2, where the parent has none, and none at o + c: a
     structure that is not the parent's, with no word.  The parent's lattice
     translations are read from its own operations (every one whose rotation is

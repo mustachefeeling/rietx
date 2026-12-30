@@ -152,10 +152,10 @@ for _ in heights:
     instruments.append(one)
 
 variables = {
-    "a_holder": rx.Parameter(value=4.05, vary=False, min=4.0, max=4.1, unit="Å"),
-    "offset": rx.Parameter(value=0.0, vary=False, min=-0.5, max=0.5, unit="mm"),
-    "zero": rx.Parameter(value=0.0, vary=False, min=-0.2, max=0.2, unit="deg"),
-    "height": rx.Parameter(value=0.0, vary=False, min=-0.5, max=0.5, unit="mm")}
+    "a_holder": rx.Parameter(value=4.05, min=4.0, max=4.1, unit="Å"),
+    "offset": rx.Parameter(value=0.0, min=-0.5, max=0.5, unit="mm"),
+    "zero": rx.Parameter(value=0.0, min=-0.2, max=0.2, unit="deg"),
+    "height": rx.Parameter(value=0.0, min=-0.5, max=0.5, unit="mm")}
 equations = [
     rx.ParametricEquation(name="zero_shift", target="instrument.zero_shift",
                           basis="expression", expression="zero"),
@@ -219,10 +219,9 @@ for path, true in truths.items():
     assert abs(rows[path].value - true) < 1.5 * rows[path].stderr
 # The page: five patterns measure the offset to less than half the esd of one.
 assert 0.4 < rows["vars.offset"].stderr / result.parameter("vars.offset").stderr < 0.5
-# The page: the zero shift trades against every pattern's height, and the fit says so.
-for k in range(len(heights)):
-    assert any(d.code == "FLAT_DIRECTION" and set(d.where) == {"vars.zero", f"pattern.{k}.vars.height"}
-               for d in joint_result.diagnostics)
+# The page: the zero shift trades against every pattern's height, and the fit says so once.
+assert [set(d.where) for d in joint_result.diagnostics if d.code == "FLAT_DIRECTION"] == [
+    {"vars.zero", *(f"pattern.{k}.vars.height" for k in range(len(heights)))}]
 # The page: the heights miss their values by amounts that agree to under a tenth of an esd.
 misses = [rows[f"pattern.{k}.vars.height"].value - h for k, h in enumerate(heights)]
 assert max(misses) - min(misses) < 0.1 * rows["pattern.0.vars.height"].stderr

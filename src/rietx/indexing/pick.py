@@ -56,14 +56,39 @@ def pick_peaks(data: PatternData, instrument: Instrument, *,
                ) -> PeakList:
     """Every resolvable line in ``data``, with a fitted position and its esd.
 
+    Parameters
+    ----------
+    data
+        The pattern, on a 2θ axis. A time-of-flight pattern is refused.
+    instrument
+        The instrument it was measured with. Its emission lines, width parameters, peak
+        shape and axial apertures are used, and none of them is refined.
+    two_theta_limits
+        The ``(low, high)`` range in degrees 2θ to pick in. The pattern's excluded
+        regions are left out either way. ``None`` uses the whole pattern.
+    shoulders
+        ``True`` also picks a line that shows only as a shoulder on another. ``False``
+        picks only separate maxima.
+    flag_contamination
+        ``True`` leaves Kβ and tungsten Lα copies of the strongest lines out of
+        :meth:`PeakList.usable`, and so out of indexing. They stay in ``peaks``,
+        flagged. ``False`` leaves no line out for that reason: use it when the beam
+        cannot carry those lines, or when ``PEAK_CONTAMINATION_LINE`` names a line that
+        is real.
+
+    Notes
+    -----
     ``instrument`` is used for four things, none of them refined here: the
     primary wavelength and the emission-line set (positions and the doublet
-    constraint), the U,V,W,X,Y width law (the separation floor and the width
+    constraint), the U,V,W,X,Y width law (the width
     seeds), ``profile.shape`` (so the peak list and the refinement that follows
     share one peak shape), and the axial apertures (FCJ, applied and held).
 
-    ``two_theta_limits`` requests the (low, high) window in degrees 2θ to pick
-    in, on top of ``data.excluded_regions``.
+    ``flag_contamination`` acts only at a laboratory anode's wavelength, and
+    only when at least five of the eight strongest lines carry a copy at one
+    common intensity ratio.  ``PEAK_CONTAMINATION_LINE`` names each line, its
+    parent and the ratio.  A beam that cannot carry those lines is a synchrotron
+    tuned near a tube's wavelength, or one with a monochromator in it.
 
     Returns a :class:`PeakList`; abstention is a *result*, so an unindexably
     short list comes back as a list carrying ``PEAK_LIST_TOO_SHORT`` rather than
@@ -115,10 +140,31 @@ def pick_peaks_with_state(data: PatternData, instrument: Instrument, *,
 def fit_peaks(data: PatternData, instrument: Instrument,
               positions: np.ndarray | list[float], *,
               two_theta_limits: tuple[float, float] | None = None,
+              flag_contamination: bool = True,
               ) -> PeakList:
     """Profile-fit the peaks at ``positions`` and nothing else, with no structure,
     space group or refinement.
 
+    Parameters
+    ----------
+    data
+        The pattern, on a 2θ axis. A time-of-flight pattern is refused.
+    instrument
+        The instrument it was measured with. Its emission lines, width parameters, peak
+        shape and axial apertures are used, and none of them is refined.
+    positions
+        The peak positions to fit, in degrees 2θ. One named twice raises, and so does one
+        outside the pattern or in a gap.
+    two_theta_limits
+        The ``(low, high)`` range in degrees 2θ to work in. ``None`` uses the whole
+        pattern.
+    flag_contamination
+        ``True`` leaves a Kβ or tungsten Lα copy of a stronger line out of
+        :meth:`PeakList.usable`, flagged. ``False`` leaves no line out for that
+        reason.
+
+    Notes
+    -----
     The peer of :func:`pick_peaks` for the case where the caller already knows
     where the peaks are: a Williamson-Hall analysis over a chosen set of lines,
     a d-spacing lookup, a lab check on one reflection.  Detection still runs,
@@ -186,7 +232,8 @@ def fit_peaks(data: PatternData, instrument: Instrument,
     peaks: list[ObservedPeak] = []
     for gi, group in enumerate(groups):
         fit = fit_group_at(det, group, instrument, group.seed_two_theta)
-        crowded = reseed_candidate(det, group, instrument, fit) is not None
+        crowded = reseed_candidate(det, group, instrument, fit,
+                                   finish=True) is not None
         for peak in peaks_of_group(fit, gi, lam0):
             peak.origin = "manual"
             if crowded:
@@ -194,7 +241,8 @@ def fit_peaks(data: PatternData, instrument: Instrument,
             peaks.append(peak)
     peaks.sort(key=lambda p: p.two_theta)
 
-    flag_ghosts(peaks, lam0, det, source=instrument.source)
+    if flag_contamination:
+        flag_ghosts(peaks, lam0, det, source=instrument.source)
     flag_kalpha2_residuals(peaks, instrument.source.lines)
     _flag_extrapolated_background(peaks, det.two_theta)
 
@@ -443,7 +491,7 @@ def _axial_tail(fit: GroupFit, j: int) -> bool:
     changes a report and never the usable set.  Measured on
     SRM 660c it catches exactly the five tails, worth 125 ppm of
     certified-cell bias, and excluding the flagged components
-    (``use_for_indexing=False``) is what took the gate to ``high`` at −2 ppm.
+    (the ``excluded`` flag) is what took the gate to ``high`` at −2 ppm.
     """
     if fit.n < 2:
         return False
