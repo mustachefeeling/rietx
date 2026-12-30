@@ -453,7 +453,7 @@ fit = rx.refine_pdf(
 print(fit.statistics.rw, fit.statistics.esd_basis)
 ```
 
-Free the scale first, on its own: where the scale of the S(Q) is arbitrary, it can be a hundred times off the 1 that an instrument starts with, and a damping freed beside it can then stop too soon.
+Free the scale first, on its own: where the scale of the S(Q) is arbitrary, it can be a hundred times off the 1 that an instrument starts with, and a fit that frees the damping beside it then takes more steps to the same answer.
 
 | Argument | Is |
 |---|---|
