@@ -78,7 +78,7 @@ from .model.restraints import (
 )
 from .optimize.lapack import lstsq
 from .optimize.least_squares import _fd_typicals, _lm_outcome, fd_step
-from .optimize.lm import FTOL, LinearInequality
+from .optimize.lm import _CURVATURE_GATE, FTOL, LinearInequality
 from .optimize.statistics import PINV_RCOND, discarded_directions, normal_factors
 from .params.pdf import PDFParameterTable
 from .params.vector import clear_fixed_site_flags
@@ -798,7 +798,9 @@ class _Fit:
         #: the share of an independent point one point of the data is, so a
         #: restraint meets as many observations as were made
         self.share = 1.0 if spacing is None else min(1.0, float(np.diff(r).mean()) / spacing)
-        self.weight = (np.ones(len(r)) if sigma is None else 1.0 / sigma)
+        # without esds every point weighs alike, and by the size of G(r): its unit is anybody's
+        size = float(np.sqrt(np.mean(data.g_values()**2))) or 1.0
+        self.weight = np.full(len(r), 1.0 / size) if sigma is None else 1.0 / sigma
         self.sigma = sigma
         self.model = self.compile(table.decode(table.x0()))
 
@@ -1086,7 +1088,9 @@ class _Fit:
                 finally:
                     self.watch = False
             self.nfev += self.outcome.nfev
-            pressed = self.outcome.n_truncated + self.no_curve > 0
+            # a solve still this damped was crawling, and its last steps were short for that
+            pressed = (self.outcome.n_truncated + self.no_curve > 0
+                       or self.outcome.lambda_final >= _CURVATURE_GATE)
             self.table.commit(self.outcome.x)
             before = _cost(self.residual(self.table.x0()))
             grid = self.model.q_step
@@ -1103,7 +1107,7 @@ class _Fit:
             after = _cost(self.residual(self.table.x0()))
             # a solve that met the edge of its grid of r stopped there, minimum or not
             finer = grid is not None and self.model.q_step.finest < grid.finest
-            # and one that met the edge of what has a width went along its tangent
+            # and one that met the edge of what has a width went along its tangent, or crawled
             further = pressed and started - before > FTOL * started + self.rounding
             settled = (not finer and not further
                        and abs(after - before) <= FTOL * before)
