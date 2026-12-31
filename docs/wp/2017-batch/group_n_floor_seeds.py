@@ -11,15 +11,25 @@ control, and cpd-1a's W esd must follow the step there.
     python docs/wp/2017-batch/group_n_floor_seeds.py deg cpd1a     # under a minute a family
     python docs/wp/2017-batch/group_n_floor_seeds.py um2 fap
     python docs/wp/2017-batch/group_n_floor_seeds.py um2 tof       # a synthetic bank
+    WP2017_DATA=<dir> python docs/wp/2017-batch/group_n_floor_seeds.py um2 si1   # measured
 
 Families: cpd1a to cpd1h, fap, nac, lab6, pbso4n, pbso4x, lamno3; ``um2`` also corundum;
 ``deg`` also cpd1a-wheld (W held once the sample widths are free) and pbso4n-lor, lamno3-lor,
 nac-lor (the Lorentzian specimen widths freed last, X and Y held).
+
+Measured time-of-flight banks, ``um2`` only: si1, si2 (ISIS HRPD, Si SRM 640e), mn1, mn2, mn5
+(ISIS WISH, MnNdMnSbO6 at 200 K).  Their starts, free rows, sources and file hashes are in
+``group_n_floor_seeds_tof.json``; the patterns are not vendored, so ``WP2017_DATA`` names the
+directory that holds them.  They are also read with extinction set to 0 and every other value
+left at the answer, where the seed sets the step whatever extinction ended at.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
+import os
 import sys
 import warnings
 from pathlib import Path
@@ -35,11 +45,30 @@ from rietx.params import vector  # noqa: E402
 refine = importlib.import_module("rietx.refine")   # rx.refine is the function
 SHIPPED = dict(vector.FLOOR_SEEDS)
 NUDGE = 1e-12
+TOF_BANKS = json.loads(Path(__file__).with_name("group_n_floor_seeds_tof.json").read_text(
+    encoding="utf-8"))
 UNITS = {"deg": ("deg", "deg^2"), "um2": ("um^2",)}
+
+
+def measured_bank(name):
+    """One bank of ``TOF_BANKS``: every row in one stage, from an earlier fit's values."""
+    b = TOF_BANKS[name]
+    path = Path(os.environ["WP2017_DATA"]) / b["file"]
+    if hashlib.sha256(path.read_bytes()).hexdigest() != b["sha256"]:
+        raise SystemExit(f"{path.name} is not the file the start values belong to")
+    data = rx.read_pattern(path, **({"bank": b["bank"]} if b["bank"] else {}))
+    data = data.model_copy(update={"excluded_regions": [tuple(r) for r in b["excluded"]]}
+                           | ({"intensity_basis": "density"} if b["density"] else {}))
+    return (data, rx.Structure.model_validate(b["structure"]),
+            rx.Instrument.model_validate(b["instrument"]),
+            rx.RefinementPlan(stages=[rx.Stage("all", b["free"], max_iter=200)]),
+            {"tof_limits": tuple(b["limits"])})
 
 
 def build(family):
     """(data, structure, instrument, plan, fit kwargs) as the acceptance suite fits them."""
+    if family in TOF_BANKS:
+        return measured_bank(family)
     name, _, variant = family.partition("-")
     if name in ("lab6", "fap", "nac"):
         from tests.test_window_domain import _protocol
@@ -112,11 +141,18 @@ def worst(new, old, names) -> str:
             f"{sum(abs(x - 1) > 0.01 for x, _ in r)} past 1 %)")
 
 
-def at_the_answer(which, ref):
-    """The covariance at the shipped answer, per Jacobian, against the jax backend's."""
+def at_the_answer(which, ref, *, exact=None, zero=False):
+    """The covariance at the shipped answer, per Jacobian, against the jax backend's.
+
+    ``zero`` moves extinction alone to 0 first: not a fit, but where the seed is read.
+    Returns the jax Jacobian's function, for ``exact`` on a second call to reuse."""
     model = ref._model
     table, theta = ref._answer_covariance[1:3]
-    theta = np.asarray(theta, dtype=np.float64)
+    theta = np.array(theta, dtype=np.float64)
+    ext = "phases.0.extinction"
+    if zero:
+        theta[list(table.free_paths).index(ext)] = 0.0
+        print("  extinction set to 0, the rest at the answer:")
     probe = ls._make_residual(model, table)
     fun, face = probe(theta), ls._jacobian_for(model, table, "numpy")
     names, n = list(table.free_paths), len(theta)
@@ -128,7 +164,8 @@ def at_the_answer(which, ref):
 
     flat = refine.width_flat_basis([model], [table], [np.arange(n)], theta)
     keep = np.eye(n) if flat is None else np.eye(n) - flat @ flat.T
-    truth = esds(ls._jacobian_for(model, table, "jax")(theta) @ keep)
+    exact = exact or ls._jacobian_for(model, table, "jax")
+    truth = esds(np.asarray(exact(theta)) @ keep)
     print(f"  flat width directions: {0 if flat is None else flat.shape[1]}")
     for factor in (1.0, 10.0, 0.1) + ((1e-4, 1e3, 1e6) if which == "um2" else ()):
         vector.FLOOR_SEEDS.update(scaled(which, factor))
@@ -138,6 +175,11 @@ def at_the_answer(which, ref):
             vector.FLOOR_SEEDS.update(SHIPPED)
         print(f"  x{factor:g} over the accurate esd: as built {worst(esds(jac), truth, names)}")
         print(f"  {'':{len(f'x{factor:g}')}} projected {worst(esds(jac @ keep), truth, names)}")
+        if which == "um2":
+            own, true = (e[names.index(ext)] for e in (esds(jac), truth))
+            print(f"  {'':{len(f'x{factor:g}')}} extinction's own "
+                  f"{own / true if own and true else None}")
+    return exact
 
 
 def tof_bank():
@@ -200,7 +242,9 @@ def main(which, family) -> None:
               + (f"a row without one moves {blind[0]:.1e} ({blind[1]}); " if blind else "")
               + ", ".join(f"{p} {rows[p][0]:.6g} esd {rows[p][1] and round(rows[p][1], 6)}"
                           for p in shown))
-    at_the_answer(which, first)
+    exact = at_the_answer(which, first)
+    if family in TOF_BANKS:
+        at_the_answer(which, first, exact=exact, zero=True)
 
 
 if __name__ == "__main__":

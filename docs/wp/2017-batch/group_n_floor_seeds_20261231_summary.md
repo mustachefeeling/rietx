@@ -1,12 +1,12 @@
 # WP-2017 group N, both `FLOOR_SEEDS` constants after #2715: 2026-12-31
 
 Written by Claude, from `group_n_floor_seeds.py` at `d871695083` (macOS arm64, Python 3.12.13, NumPy 2.5.2, JAX 0.11.1).
-Development data, except the time-of-flight bank, which is synthetic.
+Development data. One time-of-flight bank is synthetic; five are measured.
 
 **Both rows stay at tier 3.** No value and no approval changes.
 
 - `FLOOR_SEED_DEG`: the seven cpd-1a rows that followed the step now have no esd at any step, but other esds of that fit still move by up to 17 %. At /10 two mixtures also move a value by more than 0.01 esd.
-- `FLOOR_SEED_UM2`: extinction's esd is steady to 1e-4 on six measured families, and to 1.1e-3 on the synthetic bank. The bar set before the runs is missed by FAP, PbSO4 neutron and the bank.
+- `FLOOR_SEED_UM2`: extinction's esd is steady to 1e-4 on six measured families, and to 1.1e-3 on the synthetic bank. On five measured time-of-flight banks it holds within 1 % on four (0.2 % at worst) and moves by 2 % on the fifth, where nudged starts move it as much. The 5e-5 set before the runs is missed on both kinds of data.
 
 ## What was run
 
@@ -101,8 +101,56 @@ The synthetic bank, where the whole model is differenced, at a fixed answer:
 
 **What would settle it.** The bar above is stricter than the ones `tests/test_cross_backend.py` holds a difference column to: 1 % of an esd, and 0.01 esd on an answer.
 Under those, extinction passes everywhere, by about a factor of 100 on the measured families and 9 on the bank.
-Whether those are the bar for "more families agree" is the maintainer's to say. A measured time-of-flight pattern with extinction refined is the case not run.
+Whether those are the bar for "more families agree" is the maintainer's to say.
+
+### Measured time-of-flight banks
+
+Two instruments, public data, extinction freed last from 0, as above.
+The starts, free rows, limits, sources and file hashes are in `group_n_floor_seeds_tof.json`.
+
+- `si1`, `si2`: ISIS HRPD, silicon SRM 640e, run HRP70715 focused with Mantid, banks at 168.6° and 90.6° (doi:10.5286/ISIS.E.RB1835523).
+- `mn1`, `mn2`, `mn5`: ISIS WISH, MnNdMnSbO6 at 200 K, banks 1, 2 and 5 (doi:10.7488/ds/1408).
+
+Each fit was looked at, with every recorded point drawn, before its other arms were run. The strong peaks and the background are described on all five.
+`si1` leaves out three windows, at 20, 40 and 60 ms, where the neutron pulse itself shows. `mn5` has one weak line that belongs to no phase in the model.
+`mn1` has two weak lines, which cannot fix extinction.
+
+| Bank | Rwp, % | extinction, um^2 | its esd, x1 | esd ratio furthest from 1, x10 | /10 | noise | largest value move (x10, /10, noise), esd |
+|---|---|---|---|---|---|---|---|
+| si1 | 4.15 | 8.5 | 3.8 | 1.000001 | 1.000000 | 1.000002 | 3.7e-5, 0, 5.5e-5 |
+| si2 | 3.35 | 0, on its bound | 6.1 | 0.999978 | 1.002110 | 0.999944 | 4.5e-9, 0, 1.6e-7 |
+| mn1 | 1.87 | 0.001, its start | 607 | 1.020205 | 1.000000 | 1.009374 | 0.047, 0, 0.0061 |
+| mn2 | 4.91 | 3.3 | 80 | 1.000363 | 1.000000 | 1.000373 | 3.5e-3, 0, 3.6e-3 |
+| mn5 | 3.01 | 58 | 49 | 1.000001 | 1.000000 | 1.000001 | 1.8e-5, 0, 2.6e-5 |
+
+The furthest ratio is extinction's own wherever it passes 5e-5, except in the noise arms of `si2` and `mn1`, where it is the scale's.
+
+| Bar | Inside | Outside |
+|---|---|---|
+| 5e-5 on an esd; the noise arm on a value | si1, mn5 | si2 (/10), mn2 (x10), mn1 (x10) |
+| 1 % of an esd, 0.01 esd on a value | si1, si2, mn2, mn5 | mn1 (x10): 2.0 % and 0.047 esd |
+
+**Why `mn1` moves.** The fit stops at different points of a flat valley: extinction ends between 0.001 and 35, and Rwp changes by 3e-8.
+With the seed untouched, starts multiplied by 1 - 1e-12 move its esd by 2.3 % and a value by 0.057 esd, more than the seed does. This check was added after the arms were seen.
+
+**At a fixed answer**, extinction's esd over the one from the JAX Jacobian. The second block sets extinction to 0 and leaves the rest at the answer. That is not a fit, but there the seed sets the step on every bank.
+
+| Bank | point | x1 | x10 | /10 | x1e-4 (the control) | x1e3 | x1e6 |
+|---|---|---|---|---|---|---|---|
+| si1 | answer | 1.000000 | 1.000000 | 1.000000 | 1.000000 | 1.000000 | 1.000005 |
+| si2 | answer | 0.999975 | 1.000015 | 1.002117 | 0.543269 | 1.000000 | 1.000003 |
+| mn1 | answer | 0.992729 | 0.999234 | 0.992729 | 0.992729 | 1.000002 | 1.000001 |
+| mn2 | answer | 1.000001 | 1.000001 | 1.000001 | 1.000001 | 1.000001 | 1.000002 |
+| mn5 | answer | 0.999998 | 0.999998 | 0.999998 | 0.999998 | 0.999998 | 1.000002 |
+| si1 | extinction 0 | 1.000056 | 1.000005 | 1.000606 | 1.088292 | 1.000000 | 1.000005 |
+| mn1 | extinction 0 | 1.002258 | 0.999430 | 1.050812 | no esd | 1.000003 | 1.000001 |
+| mn2 | extinction 0 | 1.000306 | 1.000024 | 0.996385 | 0.177199 | 1.000001 | 1.000002 |
+| mn5 | extinction 0 | 0.999958 | 0.999992 | 0.999939 | 0.322683 | 0.999997 | 1.000003 |
+
+The control moves the esd on every bank once the seed is read.
+The shipped seed is within 0.04 % of the accurate esd on four banks and 0.7 % on `mn1`, where a tenth of it is 5 % off at extinction 0.
+A seed 1000 times larger is within 4e-6 on all five. So rounding sets the lower limit here too, and the shipped seed is nearer to it than on constant-wavelength data.
 
 ## Not run
 
-Joint fits, the torch backend, a measured time-of-flight pattern, and Linux.
+Joint fits, the torch backend, and Linux.

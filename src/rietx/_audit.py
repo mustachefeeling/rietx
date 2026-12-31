@@ -13037,13 +13037,21 @@ ROWS: tuple[Row, ...] = (
                   "of a row with an esd moves by more than 4e-5 esd; a synthetic time-of-flight "
                   "bank at extinction 0 moves by 1.1e-3 at /10; at a fixed answer x10 to x1e6 "
                   "stays within 8e-5 of the accurate esd on the three at the bound, and x1e-4 "
-                  "gives 0.66 of it on FAP, so rounding sets the lower limit"),
+                  "gives 0.66 of it on FAP, so rounding sets the lower limit; five measured "
+                  "time-of-flight banks (ISIS HRPD Si SRM 640e, two; WISH MnNdMnSbO6, three): the esd "
+                  "moves by 2.1e-3 at most on four, one of them on the bound; on WISH bank 1, whose "
+                  "two weak lines leave extinction undetermined, by 2.0 % at x10 and by 2.3 % with "
+                  "the seed untouched and the starts moved by 1e-12; at a fixed answer the shipped "
+                  "seed is within 4e-4 of the accurate esd on four and 0.7 % on that bank, x1000 "
+                  "within 4e-6 on all five"),
         grounds=("Measured on seven families, where extinction's esd agrees to 1e-4 on six and the "
                  "seventh moves for FLOOR_SEED_DEG's reason. That misses the 5e-5 set before the "
                  "runs and is inside the 1 % of an esd tests/test_cross_backend.py allows a "
-                 "difference column. The row was put at tier 3 (review of #1577, 2026-11-21) until "
+                 "difference column. On measured time-of-flight banks it is inside that 1 % on four "
+                 "of five, and the fifth does not determine extinction. The row was put at tier 3 "
+                 "(review of #1577, 2026-11-21) until "
                  "more families that free extinction agree; it stays there until the maintainer "
-                 "says which bar that means and a measured time-of-flight pattern has been run."),
+                 "says which bar that means."),
         approved="2026-11-21"),
     Row("rietx.params.vector.PARENT_STRAIN_PD_MARGIN", "constant", tier=1, value=1e-09,
         evidence=("numerical floor: the box sum 2|s_j|.|E_j|_2 < lambda_min(C) keeps the child metric "

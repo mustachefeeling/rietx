@@ -923,7 +923,10 @@ The covariance still inverts the flat direction, and rounding in it leaks into V
 WP-2230 names the repair, an accurate width column with that direction removed.
 
 `FLOOR_SEED_UM2` was at tier 3 until more families agree. Extinction's esd holds to 1e-4 on six measured ones, against 5e-5 set before the runs.
-**Open for the maintainer:** is the bar for this row the 1 % of an esd that `tests/test_cross_backend.py` uses? If so, only a measured time-of-flight pattern with extinction is missing.
+**Open for the maintainer:** is the bar for this row the 1 % of an esd that `tests/test_cross_backend.py` uses?
+On five measured time-of-flight banks (HRPD silicon, WISH MnNdMnSbO6) extinction's esd stays within 1 % on four.
+On the fifth it moves by 2 %. That bank does not determine extinction, and starts nudged by 1e-12 move the esd as much.
+At a fixed answer the shipped seed is up to 0.7 % off the accurate esd there, and a seed 1000 times larger is within 4e-6 on all five.
 
 No value, tier or approval date changed; the evidence and grounds of both rows did.
 `2017-batch/group_n_floor_seeds_20261231_summary.md` has the tables. Branch `owed/floor-seed-tier`, no PR.
