@@ -1888,7 +1888,7 @@ def test_the_session_surfaces_survive_a_bank(tmp_path):
     ref = rx.Refinement(silicon(a=A_GEN * 1.005), bank(tzero=TZERO_GEN - 20.0))
     result = ref.fit(data, plan=_tof_plan(), stage_reports=True)
     assert result.node_id and result.tree_id
-    assert len(ref.stage_reports_) == len(_tof_plan().run_stages())
+    assert len(ref.stage_reports_) == len(_tof_plan().stages)
 
     again = ref.run_stage(data, rx.Stage("more_bkg",
                                          ["instrument.background.c*"]))
@@ -2004,8 +2004,7 @@ def test_sig2_freed_from_zero_moves_and_never_refuses_mid_plan():
     ])
     result = rx.Refinement(structure, instrument, history=False).fit(
         data, plan=plan)
-    assert [s.status for s in result.stages] == ["converged"] * len(
-        plan.run_stages())
+    assert [s.status for s in result.stages] == ["converged"] * len(plan.stages)
     sig2 = result.parameter("instrument.source.profile_tof.sig2")
     assert sig2.value >= 0.0
     assert sig2.value == pytest.approx(0.0852541, rel=1e-3)

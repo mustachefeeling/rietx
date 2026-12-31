@@ -663,7 +663,7 @@ def test_a_held_stage_streams_the_hold_without_a_release():
         synthesize(), plan="mccusker_default", events=seen.append)
     starts = [e["data"] for e in seen if e["kind"] == "stage_start"]
     ends = [e["data"] for e in seen if e["kind"] == "stage_end"]
-    n = len(rx.PLAN_PRESETS["mccusker_default"]().run_stages())
+    n = len(rx.PLAN_PRESETS["mccusker_default"]().stages)
     assert len(starts) == len(ends) == n
     assert [d["held"] for d in ends[2:]] == [["phases.1.cell.a"]] * (n - 2)
     assert all(d["released"] == [] for d in ends)

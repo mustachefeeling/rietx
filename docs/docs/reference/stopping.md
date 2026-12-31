@@ -64,6 +64,7 @@ The default 0.1 is the test McCusker et al. (1999, §7) give for a converged ref
 import rietx as rx
 
 plan = rx.RefinementPlan.lab_bragg_brentano()
+plan.closing_window_tol = None
 assert plan.shift_over_esd_tol == 0.1
 shifts = plan.stage_shift_tols()
 assert shifts[-1] == 0.1 and set(shifts[:-1]) == {None}

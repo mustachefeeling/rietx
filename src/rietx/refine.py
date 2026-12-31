@@ -13797,8 +13797,9 @@ def _held_moment_diagnostics(plan, table, structure: Structure,
     if not sites:
         return []
     # what some stage leaves free, its own fixes taken out (WP-2208): a moment
-    # a stage frees and fixes again never moves
-    freed = [p for stage in plan.run_stages()
+    # a stage frees and fixes again never moves.  The declared stages: a
+    # closing stage leaves free nothing they do not
+    freed = [p for stage in plan.stages
              for p in _left_free(table.would_free(stage.turn_on), stage)]
     moving = {q.split(".")[1] for p in freed for q in reach.get(p, [p])
               if _MOMENT_DOF.match(q)}

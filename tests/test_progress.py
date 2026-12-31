@@ -48,7 +48,7 @@ def test_one_line_per_stage_boundary_and_the_numbers_match_the_events():
 
     stage_ends = [e for e in events if e["kind"] == "stage_end"]
     lines = buf.getvalue().splitlines()
-    assert len(lines) == len(stage_ends) == len(plan.run_stages())
+    assert len(lines) == len(stage_ends) == len(plan.stages)
 
     stage_starts = {e["data"]["stage"]: e["t"] for e in events if e["kind"] == "stage_start"}
     for line, event in zip(lines, stage_ends, strict=True):
@@ -65,7 +65,7 @@ def test_progress_alone_needs_no_events_argument():
     buf = io.StringIO()
     ref = rx.Refinement(make_lab6(), _instrument(), history=False)
     ref.fit(synthesize(), plan=_short_plan(), progress=buf)
-    assert buf.getvalue().count("\n") == len(_short_plan().run_stages())
+    assert buf.getvalue().count("\n") == len(_short_plan().stages)
 
 
 def test_progress_to_a_path_writes_and_is_closed(tmp_path):
@@ -73,7 +73,7 @@ def test_progress_to_a_path_writes_and_is_closed(tmp_path):
     ref = rx.Refinement(make_lab6(), _instrument(), history=False)
     ref.fit(synthesize(), plan=_short_plan(), progress=str(path))
     text = path.read_text(encoding="utf-8")
-    assert text.count("\n") == len(_short_plan().run_stages())
+    assert text.count("\n") == len(_short_plan().stages)
     assert "stage scale_bkg" in text and "stage zero" in text
 
 
@@ -100,8 +100,8 @@ def test_a_series_line_carries_the_series_stamp_and_the_numbers_still_match():
         assert m["idx"] == str(data["series_index"] + 1)
         assert m["n"] == str(data["series_n"])
         assert m["label"] == data["series_label"]
-        # each pattern's stages, the closing stage included, carry its label
-        assert m["label"] == ["250C", "300C"][i // len(plan.run_stages())]
+        # each pattern's stages carry its label
+        assert m["label"] == ["250C", "300C"][i // len(plan.stages)]
         assert float(m["rwp"]) == round(data["rwp"], 4)
 
 

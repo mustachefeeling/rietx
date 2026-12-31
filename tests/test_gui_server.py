@@ -3352,7 +3352,7 @@ def test_running_the_same_plan_twice_shows_the_second_run(blank, tmp_path,
              project.refinement.history.lineage(project.refinement._head_id)
              if n.action.kind == "stage"]
     # no closing stage by default since WP-2222, so a run is the ladder's rungs
-    n_run = len(project.doc.plan.to_plan().run_stages())
+    n_run = len(project.doc.plan.stages)
     assert n_run == len(second)
     assert len(nodes) == 2 * n_run
     assert second == nodes[n_run:n_run + len(second)]     # run 2…

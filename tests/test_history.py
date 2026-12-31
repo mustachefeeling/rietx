@@ -45,7 +45,7 @@ def test_records_a_node_per_stage(fitted):
     ref, result = fitted
     tree = ref.history
     # root + one node per stage the fit ran; no closing stage by default (WP-2222)
-    assert len(tree) == 1 + len(SHORT.run_stages())
+    assert len(tree) == 1 + len(SHORT.stages)
     assert tree.root.action.kind == "root"
     assert [n.action.name for n in tree.nodes.values() if n.action.kind == "stage"] \
         == ["scale_bkg", "cell"]

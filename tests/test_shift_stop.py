@@ -25,6 +25,7 @@ SHORT = [
 
 
 def _plan(**kw) -> rx.RefinementPlan:
+    kw.setdefault("closing_window_tol", None)
     return rx.RefinementPlan(stages=[rx.Stage(**vars(s)) for s in SHORT], **kw)
 
 
@@ -58,7 +59,8 @@ def test_the_endpoints_alone_take_the_shift_test():
     own = rx.RefinementPlan(stages=[SHORT[0], rx.Stage("cell", SHORT[1].turn_on, ftol=1e-12)],
                             closing_window_tol=1e-3)
     assert own.stage_shift_tols() == [None, None, None]
-    assert rx.RefinementPlan(stages=[SHORT[0]]).stage_shift_tols() == [0.1]
+    assert rx.RefinementPlan(stages=[SHORT[0]], closing_window_tol=None
+                             ).stage_shift_tols() == [0.1]
     assert _plan(shift_over_esd_tol=None).stage_shift_tols() == [None, None]
     assert _plan(shift_over_esd_tol=0.05).stage_shift_tols() == [None, 0.05]
     # parallel to the other two schedules

@@ -1037,7 +1037,7 @@ def test_reopen_mid_history_resumes_at_head(fitted_project, pattern):
     assert result.node_id == project.history.head
 
     reopened = rx.Project.open(project.path)
-    assert len(reopened.history) == 1 + len(SHORT.run_stages())
+    assert len(reopened.history) == 1 + len(SHORT.stages)
     assert reopened.refinement._head_id == project.history.head
     # the working state is the fitted one, not the as-created one
     fitted_a = project.refinement.fitted_structure.phases[0].cell.a.value

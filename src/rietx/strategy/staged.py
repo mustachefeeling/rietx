@@ -735,7 +735,7 @@ class RefinementPlan:
         name or frees alone.  A plan with no ``turn_off`` builds the closing
         stage it built before the field, whatever ``paths`` is.
         """
-        if check_closing_window_tol(self._settled_closing_tol) is None or not self.stages:
+        if not self.stages or check_closing_window_tol(self._settled_closing_tol) is None:
             return None
         last = self.stages[-1]
         globs = list(dict.fromkeys(g for s in self.stages for g in s.turn_on))

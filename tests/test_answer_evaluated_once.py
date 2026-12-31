@@ -223,7 +223,7 @@ def test_joint_answer_is_evaluated_once_and_the_same(pattern, monkeypatch):
     result = ref.fit([pattern, pattern.model_copy(deep=True)], plan=SHORT)
     assert result.statistics.rwp > 0
     assert checked == {"final": 1, "build": 1}
-    n_stages = len(SHORT.run_stages())
+    n_stages = len(SHORT.stages)
     # the spies' own evaluations run under ``spy_*``, never a reader's name
     assert calls[("_final_compiles", "evaluate")] == 0
     assert calls[("_final_compiles", "evaluate_with_background")] == 2

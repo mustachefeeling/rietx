@@ -452,7 +452,7 @@ def test_the_exact_schedule_is_one_field_and_reaches_every_stage(
     refine(pattern, structure, instrument, plan=plan, solver=solver)
 
     assert {c["driver"] for c in calls} == {solver}
-    assert len(calls) == len(plan.run_stages())     # the closing stage is the last
+    assert len(calls) == len(plan.stages)
     assert len({c["ftol"] for c in calls}) == 1
 
 

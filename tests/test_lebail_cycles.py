@@ -658,8 +658,8 @@ def test_the_settings_cross_every_copy_of_a_stage():
             StageSpec.from_stage(stage).lebail_tol) == (11, 2e-3)
     back = StageSpec.from_stage(stage).to_stage()
     assert (back.lebail_cycles, back.lebail_tol) == (11, 2e-3)
-    plan = rx.RefinementPlan(stages=[stage])
-    closing = plan.run_stages()[-1]
+    plan = rx.RefinementPlan(stages=[stage], closing_window_tol=1e-3)
+    closing = plan.closing_stage()
     assert (closing.lebail_cycles, closing.lebail_tol) == (11, 2e-3)
     warm = _collapse(plan).stages[0]
     assert (warm.lebail_cycles, warm.lebail_tol) == (11, 2e-3)

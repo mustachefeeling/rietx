@@ -311,13 +311,6 @@ def test_the_window_counts_the_closing_stage_from_the_start(tmp_path, monkeypatc
 
 # ======================================================= a joint fit settles too
 
-def _joint(wavelengths=(LAMBDA_CW, 1.2), sources=("neutron", "neutron"), **kw):
-    ins = [rx.Instrument.constant_wavelength_neutron(lam) if source == "neutron"
-           else rx.Instrument.bragg_brentano()
-           for lam, source in zip(wavelengths, sources, strict=True)]
-    return rx.JointRefinement(rx.Structure(phases=[_mnf2()]), ins, **kw)
-
-
 @pytest.mark.parametrize("globs", [
     ["phases.*.magnetic_lor_*"], ["phases.*"], ["pattern.1.*"], ["vars.*"], [SIZE_PATH],
     ["phases.*.scale", "instrument.background.c*"], ["phases.9.*"]])
@@ -325,7 +318,8 @@ def _joint(wavelengths=(LAMBDA_CW, 1.2), sources=("neutron", "neutron"), **kw):
 def test_the_joint_dry_runs_are_what_set_vary_does(globs, tied):
     """``would_free`` against the rows ``set_vary`` returns, and ``would_move``
     against ``moving_paths`` after it, with the table untouched by either."""
-    ref = _joint()
+    ref = rx.JointRefinement(rx.Structure(phases=[_mnf2()]), [
+        rx.Instrument.constant_wavelength_neutron(lam) for lam in (LAMBDA_CW, 1.2)])
     if tied:
         _follow(ref)
     table = ref.mtable
@@ -339,26 +333,21 @@ def test_the_joint_dry_runs_are_what_set_vary_does(globs, tied):
         assert SIZE_PATH in moves and SIZE_PATH not in frees
 
 
-def _joint_data():
-    data, ins = _data_and_instrument()
-    ins = [ins.model_copy(deep=True), ins.model_copy(deep=True)]
-    return data, ins
-
-
 @pytest.mark.parametrize(("tied", "globs", "closes"), [
     (False, ["phases.*.magnetic_lor_size"], True),
     (True, ["vars.*"], True),
-    (False, ["phases.*.atoms.*.moment.dof*"], False)],
+    (False, [], False)],
     ids=["width-freed", "width-tied", "no-width"])
 def test_a_joint_fit_settles_the_closing_stage_from_its_own_table(tied, globs, closes):
-    data, ins = _joint_data()
+    data, ins = _data_and_instrument()
     start = _mnf2()
     start.scale.value = 0.02
-    ref = rx.JointRefinement(rx.Structure(phases=[start]), ins)
+    ref = rx.JointRefinement(rx.Structure(phases=[start]), [ins, ins.model_copy(deep=True)])
     if tied:
         _follow(ref)
     res = ref.fit([data, data], plan=rx.RefinementPlan(stages=[
-        Stage("s", ["phases.*.scale", "instrument.background.c*", *globs], max_iter=8)]))
+        Stage("s", ["phases.*.scale", "instrument.background.c*",
+                    "phases.*.atoms.*.moment.dof*", *globs], max_iter=8)]))
     ran = [(s.name, s.window_area_tol) for s in res.stages]
     assert ran == [("s", None)] + ([(CLOSING_STAGE_NAME, CLOSING_WINDOW_TOL)] if closes else [])
 
