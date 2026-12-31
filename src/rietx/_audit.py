@@ -12988,15 +12988,17 @@ ROWS: tuple[Row, ...] = (
                   "lor_size esd reads 0.0367, 0.0304 and 0.0305 at x1, x10 and /10, and 0.0304 with "
                   "the step untouched and the starts moved by 1e-12; cpd-1b to 1e and 1h move an "
                   "esd by 1 to 14 %, 1f and 1g by 0.3 % at most; at /10 a value moves by 0.029 esd "
-                  "on cpd-1e and 0.019 on 1h; FAP, NAC, SRM 660c, PbSO4 (neutron and X-ray) and "
+                  "on cpd-1e and 0.019 on 1h, against 2.4e-7 and 8.3e-6 in the noise arm; FAP, NAC, SRM 660c, PbSO4 (neutron and X-ray) and "
                   "LaMnO3 hold within 2e-6"),
         grounds=("The rows that follow the finite-difference step on cpd-1a are no longer W and "
                  "the Gaussian widths, which have no esd since #2715. V and the Lorentzian widths "
                  "do: the covariance still inverts the flat direction, and the rounding in its "
-                 "columns leaks into them. Q22a says a live column's esd should not depend on "
+                 "columns leaks into them. At /10 the refits of cpd-1e and 1h also stop at another "
+                 "answer, which nudged starts do not do. Q22a says a live column's esd should not depend on "
                  "the step, so tier 3 as _MIN_GAMMA_G2. A test on that real state showing the "
                  "esds steady would move it back to tier 1 (Yue's review of #1577, 2026-11-21); "
-                 "WP-2230 names the repair, an accurate width column with that direction removed."),
+                 "WP-2230 names the repair, an accurate width column with that direction removed, "
+                 "for the esds at one answer; it does not reach where a refit stops."),
         approved="2026-11-21"),
     Row("rietx.params.vector.FLOOR_SEED_UM2", "constant", tier=3, value=0.001,
         evidence=("numerical setting (B10, ruled 2026-10-19; Q22b, settled 2026-11-17): "
@@ -13039,19 +13041,24 @@ ROWS: tuple[Row, ...] = (
                   "stays within 8e-5 of the accurate esd on the three at the bound, and x1e-4 "
                   "gives 0.66 of it on FAP, so rounding sets the lower limit; five measured "
                   "time-of-flight banks (ISIS HRPD Si SRM 640e, two; WISH MnNdMnSbO6, three): the esd "
-                  "moves by 2.1e-3 at most on four, one of them on the bound; on WISH bank 1, whose "
-                  "two weak lines leave extinction undetermined, by 2.0 % at x10 and by 2.3 % with "
-                  "the seed untouched and the starts moved by 1e-12; at a fixed answer the shipped "
+                  "moves by 2.1e-3 at most on four, one of them on the bound, and a value by 3.5e-3 "
+                  "esd; on WISH bank 1, whose two weak lines leave extinction undetermined, the esd "
+                  "moves by 2.0 % and a value by 0.047 esd at x10; with the seed untouched its "
+                  "starts times 1 + 1e-12 move them by 0.9 % and 0.006, times 1 - 1e-12 (an arm "
+                  "added after the others were seen) by 2.3 % and 0.057; /10 changes nothing in a "
+                  "refit whose extinction stays above its start of 1e-3 (NAC, LaMnO3, corundum and "
+                  "every bank but the one at the bound); at a fixed answer the shipped "
                   "seed is within 4e-4 of the accurate esd on four and 0.7 % on that bank, x1000 "
-                  "within 4e-6 on all five"),
+                  "within 4e-6 on all five; with extinction set to 0 there, /10 is 5 % off on WISH "
+                  "bank 1 and 0.4 % at most on the other three off the bound"),
         grounds=("Measured on seven families, where extinction's esd agrees to 1e-4 on six and the "
                  "seventh moves for FLOOR_SEED_DEG's reason. That misses the 5e-5 set before the "
-                 "runs and is inside the 1 % of an esd tests/test_cross_backend.py allows a "
-                 "difference column. On measured time-of-flight banks it is inside that 1 % on four "
-                 "of five, and the fifth does not determine extinction. The row was put at tier 3 "
+                 "runs and is inside the 1 % of an esd, and 0.01 esd on a value, that "
+                 "tests/test_cross_backend.py allows. Four of five measured time-of-flight banks "
+                 "are inside both; the fifth is outside both, and does not determine extinction. The row was put at tier 3 "
                  "(review of #1577, 2026-11-21) until "
                  "more families that free extinction agree; it stays there until the maintainer "
-                 "says which bar that means."),
+                 "says which bar that means, and how to read the fifth bank."),
         approved="2026-11-21"),
     Row("rietx.params.vector.PARENT_STRAIN_PD_MARGIN", "constant", tier=1, value=1e-09,
         evidence=("numerical floor: the box sum 2|s_j|.|E_j|_2 < lambda_min(C) keeps the child metric "

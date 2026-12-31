@@ -111,7 +111,8 @@ def scaled(which, factor):
     return {u: SHIPPED[u] * factor ** (2 if u == "deg^2" else 1) for u in UNITS[which]}
 
 
-def fit(which, family, factor=1.0, *, noise=False, marked=True):
+def fit(which, family, factor=1.0, *, noise=0, marked=True):
+    """``noise`` is the sign of the nudge on every nonzero start, 0 for none."""
     data, st, ins, plan, kw = build(family)
     if which == "um2":
         st.phases[0].extinction = 0.0
@@ -119,8 +120,9 @@ def fit(which, family, factor=1.0, *, noise=False, marked=True):
             plan.stages.append(rx.Stage("extinction", ["phases.0.extinction"], seed=1e-3))
     ref = rx.Refinement(st, ins, history=False)
     if noise:
-        ref.set_values({r.path: r.value * (1 + (NUDGE if r.lo <= r.value * (1 + NUDGE) <= r.hi
-                                                else -NUDGE))
+        nudge = noise * NUDGE
+        ref.set_values({r.path: r.value * (1 + (nudge if r.lo <= r.value * (1 + nudge) <= r.hi
+                                                else -nudge))
                         for r in ref.parameters() if r.refinable and r.value != 0.0})
     basis = refine.width_flat_basis
     vector.FLOOR_SEEDS.update(scaled(which, factor))
@@ -222,7 +224,9 @@ def main(which, family) -> None:
     print("rietx", Path(rx.__file__).parent.name, rx.__version__, which, family)
     if family == "tof":
         return tof_bank()
-    arms = {"x1": (1.0, {}), "x10": (10.0, {}), "/10": (0.1, {}), "noise": (1.0, {"noise": True})}
+    arms = {"x1": (1.0, {}), "x10": (10.0, {}), "/10": (0.1, {}), "noise": (1.0, {"noise": 1})}
+    if family in TOF_BANKS:
+        arms["noise-"] = (1.0, {"noise": -1})
     if which == "deg" and family == "cpd1a":
         arms |= {f"unmarked {a}": (arms[a][0], {"marked": False}) for a in ("x1", "x10", "/10")}
     first = None

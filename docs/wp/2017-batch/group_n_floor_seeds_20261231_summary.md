@@ -6,12 +6,12 @@ Development data. One time-of-flight bank is synthetic; five are measured.
 **Both rows stay at tier 3.** No value and no approval changes.
 
 - `FLOOR_SEED_DEG`: the seven cpd-1a rows that followed the step now have no esd at any step, but other esds of that fit still move by up to 17 %. At /10 two mixtures also move a value by more than 0.01 esd.
-- `FLOOR_SEED_UM2`: extinction's esd is steady to 1e-4 on six measured families, and to 1.1e-3 on the synthetic bank. On five measured time-of-flight banks it holds within 1 % on four (0.2 % at worst) and moves by 2 % on the fifth, where nudged starts move it as much. The 5e-5 set before the runs is missed on both kinds of data.
+- `FLOOR_SEED_UM2`: extinction's esd is steady to 1e-4 on six measured families, and to 1.1e-3 on the synthetic bank. On five measured time-of-flight banks it holds within 1 % on four (0.2 % at worst) and moves by 2.0 % on the fifth, with a value moving by 0.047 esd. That fifth bank does not determine extinction. The 5e-5 set before the runs is missed on both kinds of data.
 
 ## What was run
 
 Each constant was set to its shipped value, ten times it and a tenth of it, and every family was refitted.
-A noise arm multiplies every nonzero start by 1 + 1e-12 and leaves the step alone.
+A noise arm multiplies every nonzero start by 1 + 1e-12 and leaves the step alone. The time-of-flight banks have a second one, 1 - 1e-12.
 The `deg^2` seed is `FLOOR_SEED_DEG` squared, so it goes by 100 when the constant goes by 10.
 Every ratio is an esd over the shipped run's, and the row named is the one furthest from 1.
 The last two columns compare the esd at the shipped answer with one from the JAX Jacobian, which takes no step.
@@ -54,10 +54,13 @@ What rounding puts there leaks into V and the Lorentzian widths.
 The noise arm moves cpd-1a's zincite `lor_size` esd as much as the seed does (0.830 against 0.829 and 0.832), so the seed is one way to change that rounding, not its only source.
 Families without the direction do not move, and cpd-1a with W held moves by 3e-4 at most.
 
+**A second effect.** The value moves on cpd-1e and cpd-1h at /10 are not that. The noise arm moves values by only 2.4e-7 and 8.3e-6 esd there.
+At one fixed answer cpd-1e's furthest esd hardly depends on the seed (1.02575 of the accurate one at x1, 1.02584 at /10), yet its refit at /10 changes an esd by 2.5 %. So the refit stops at another answer.
+
 **What would settle it.** Taking the direction out before the inversion brings every esd on 1a, 1c and 1h within 2e-5 of the accurate one at x1 and x10, and within 1.7e-3 at /10.
 On the other five the furthest esd stays off by up to 46 %, by the same amount at every seed (to 2.2e-4).
 WP-2230 tried this and left it out, because on cpd-1e it exposes V's own column, which is wrong where a width stands on its floor (0.54 here, as there).
-It named the repair: an accurate width column for the covariance, with the direction removed.
+It named the repair: an accurate width column for the covariance, with the direction removed. That covers the esds at one answer, not where a refit stops.
 On 1b and 1d to 1g the accurate esd is itself unsettled: JAX and a one-sided Richardson quotient disagree there.
 
 ## `FLOOR_SEED_UM2`
@@ -86,6 +89,7 @@ Extinction itself, its value and its esd:
 
 On SRM 660c, FAP and PbSO4 X-ray extinction ends on its bound at 0, where the seed sets the step.
 On the other four it ends away from 0, so the seed is not read at the answer. It acts only on the way there.
+Extinction starts at 1e-3, the shipped seed, so a tenth of the seed changes nothing in a refit that never goes below its start. NAC, LaMnO3 and corundum are such refits, and their /10 columns test nothing.
 Corundum's 0.957 is `FLOOR_SEED_DEG`'s flat direction, not this constant: the noise arm gives 0.945.
 Two results miss the bar without that excuse: FAP's esd at /10 (0.99991), and a PbSO4 neutron cell edge that moves 4.0e-5 esd at /10.
 
@@ -100,7 +104,8 @@ The synthetic bank, where the whole model is differenced, at a fixed answer:
 | 1 | 0 | 0 | 9e-6 | 1e-6 |
 
 **What would settle it.** The bar above is stricter than the ones `tests/test_cross_backend.py` holds a difference column to: 1 % of an esd, and 0.01 esd on an answer.
-Under those, extinction passes everywhere, by about a factor of 100 on the measured families and 9 on the bank.
+Under those, extinction's esd passes on every constant-wavelength family, by a factor of 100 on six and 19 on corundum, and by 9 on the synthetic bank.
+Of the measured time-of-flight banks below, `mn1` misses both.
 Whether those are the bar for "more families agree" is the maintainer's to say.
 
 ### Measured time-of-flight banks
@@ -115,15 +120,17 @@ Each fit was looked at, with every recorded point drawn, before its other arms w
 `si1` leaves out three windows, at 20, 40 and 60 ms, where the neutron pulse itself shows. `mn5` has one weak line that belongs to no phase in the model.
 `mn1` has two weak lines, which cannot fix extinction.
 
-| Bank | Rwp, % | extinction, um^2 | its esd, x1 | esd ratio furthest from 1, x10 | /10 | noise | largest value move (x10, /10, noise), esd |
-|---|---|---|---|---|---|---|---|
-| si1 | 4.15 | 8.5 | 3.8 | 1.000001 | 1.000000 | 1.000002 | 3.7e-5, 0, 5.5e-5 |
-| si2 | 3.35 | 0, on its bound | 6.1 | 0.999978 | 1.002110 | 0.999944 | 4.5e-9, 0, 1.6e-7 |
-| mn1 | 1.87 | 0.001, its start | 607 | 1.020205 | 1.000000 | 1.009374 | 0.047, 0, 0.0061 |
-| mn2 | 4.91 | 3.3 | 80 | 1.000363 | 1.000000 | 1.000373 | 3.5e-3, 0, 3.6e-3 |
-| mn5 | 3.01 | 58 | 49 | 1.000001 | 1.000000 | 1.000001 | 1.8e-5, 0, 2.6e-5 |
+| Bank | Rwp, % | extinction, um^2 | its esd, x1 | esd ratio furthest from 1, x10 | /10 | noise, + | noise, - | largest value move (x10, /10, noise +, noise -), esd |
+|---|---|---|---|---|---|---|---|---|
+| si1 | 4.15 | 8.5 | 3.8 | 1.000001 | 1.000000 | 1.000002 | 1.000001 | 3.7e-5, 0, 5.5e-5, 4.7e-5 |
+| si2 | 3.35 | 0, on its bound | 6.1 | 0.999978 | 1.002110 | 0.999944 | 0.999922 | 4.5e-9, 0, 1.6e-7, 1.5e-7 |
+| mn1 | 1.87 | 0.001, its start | 607 | 1.020205 | 1.000000 | 1.009374 | 1.023427 | 0.047, 0, 0.0061, 0.057 |
+| mn2 | 4.91 | 3.3 | 80 | 1.000363 | 1.000000 | 1.000373 | 1.000397 | 3.5e-3, 0, 3.6e-3, 4.0e-3 |
+| mn5 | 3.01 | 58 | 49 | 1.000001 | 1.000000 | 1.000001 | 1.000001 | 1.8e-5, 0, 2.6e-5, 2.5e-5 |
 
-The furthest ratio is extinction's own wherever it passes 5e-5, except in the noise arms of `si2` and `mn1`, where it is the scale's.
+The furthest ratio is extinction's own wherever it passes 5e-5, except in the noise arms of `si2` and the + arm of `mn1`, where it is the scale's.
+The - arm was added after the others were seen, to explain `mn1`.
+At /10 only `si2` tests anything: on the other four extinction never goes below its start of 1e-3. The smaller seed is tested on them at extinction 0, below.
 
 | Bar | Inside | Outside |
 |---|---|---|
@@ -131,7 +138,7 @@ The furthest ratio is extinction's own wherever it passes 5e-5, except in the no
 | 1 % of an esd, 0.01 esd on a value | si1, si2, mn2, mn5 | mn1 (x10): 2.0 % and 0.047 esd |
 
 **Why `mn1` moves.** The fit stops at different points of a flat valley: extinction ends between 0.001 and 35, and Rwp changes by 3e-8.
-With the seed untouched, starts multiplied by 1 - 1e-12 move its esd by 2.3 % and a value by 0.057 esd, more than the seed does. This check was added after the arms were seen.
+The planned noise arm moves its esd by 0.9 % and a value by 0.0061 esd, less than the seed does. The opposite sign moves them by 2.3 % and 0.057 esd, more than the seed does.
 
 **At a fixed answer**, extinction's esd over the one from the JAX Jacobian. The second block sets extinction to 0 and leaves the rest at the answer. That is not a fit, but there the seed sets the step on every bank.
 
