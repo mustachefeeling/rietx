@@ -928,20 +928,29 @@ def _unjudged(bank, law, form: str) -> str | None:
     reaches, as words for a refusal; ``None`` where it can.  A law that bends
     (:func:`_bends`) may agree with rietx's on :data:`_D_SAMPLE_RANGE` and leave
     it further out, and the file states an end, or an ``extra_X`` past one, that
-    does not read (:func:`_stated_range`)."""
-    if not bank.unread or not _bends(law):
+    does not read (:func:`_stated_range`).  An ``extra_X`` past an end that is
+    already as far out as a law is judged (:func:`_d_reached`) moves nothing."""
+    unread = dict(bank.unread)
+    if bank.calibration and bank.calibration["difc"].value > 0.0:
+        for keyword, end, furthest in zip(("extra_X_left", "extra_X_right"), bank.ends,
+                                          (-math.inf, math.inf)):
+            if keyword in unread and not math.isnan(end) and (
+                    _d_reached(bank.calibration, end)
+                    == _d_reached(bank.calibration, furthest)):
+                del unread[keyword]
+    if not unread or not _bends(law):
         return None
-    ends = " and ".join(bank.unread)
+    ends = " and ".join(unread)
     through = "".join(
         f", where `{n} = {law.names[n].strip()}`," for n in _reached(law.text, law.names)
         if isinstance(law.names.get(n), str) and _bends(_Eq(law.names[n], law.names)))
-    return (f"it can be checked over d = {_D_SAMPLE_RANGE[0]:g} to "
-            f"{_D_SAMPLE_RANGE[1]:g} Å alone, because the range the file states does "
-            f"not read: {'; '.join(bank.unread.values())}. The equation "
-            f"`{law.text.strip()}`{through} follows rietx's {form} there, but holds "
+    return (f"it cannot be checked over the whole range the file states, because part of "
+            f"that range does not read: {'; '.join(unread.values())}. The equation "
+            f"`{law.text.strip()}`{through} follows rietx's {form} over d = "
+            f"{_D_SAMPLE_RANGE[0]:g} to {_D_SAMPLE_RANGE[1]:g} Å, but holds "
             f"a function of D_spacing (Exp, Ln, Abs or the like) that may depart from "
             f"it at other d. Instead of that text, give {ends} once for this dataset, as "
-            f"{'a plain number' if len(bank.unread) == 1 else 'plain numbers'}: the "
+            f"{'a plain number' if len(unread) == 1 else 'plain numbers'}: the "
             f"value in µs that TOPAS uses. The law is then checked over that "
             f"range, and still refused if it departs there")
 
@@ -1276,7 +1285,7 @@ def _read_bank(k, constructs, span, range_span, loops, bodies, in_file, macros,
                   if (keys := _differing(getattr(first, attr), getattr(one, attr)))}
         if differ:
             bank.refuse(f"per-phase {attr}", _as_written(
-                _per_phase(differ, texts, first.sources.get("difc_name"), per_phase)))
+                _per_phase(differ, texts, per_phase)))
     bank.calibration, bank.profile = first.calibration, first.profile
     bank.sources = first.sources
     bank.flagged = first.flagged
@@ -1311,7 +1320,7 @@ def _differing(a: dict, b: dict) -> list[str]:
 
 def _statements(text: str, macros: tuple, keywords: tuple) -> list[str]:
     """Each call of ``macros`` and each value of ``keywords`` in ``text``, as the
-    file writes it."""
+    file writes it but for its spacing."""
     out = [f"{name}({', '.join(args)})" for name in macros
            for args in _macro_calls(text, name)]
     for keyword in keywords:
@@ -1323,48 +1332,59 @@ def _statements(text: str, macros: tuple, keywords: tuple) -> list[str]:
     return out
 
 
-def _per_phase(differ: dict, texts: list, difc_name: str | None, banks: list) -> str:
+def _per_phase(differ: dict, texts: list, banks: list) -> str:
     """How the phases of a dataset differ in what rietx keeps once for the bank,
     as words for a refusal: the fields (``differ``, by phase), and what the
     first phase and the first that differs from it write for them.  Where the
     two write the same, the value behind each name that is not the same."""
     n, *others = differ
-    (one, mine), (two, theirs) = texts[0], texts[n]
 
-    def behind(statement: str, names: dict, bank) -> dict:
+    def behind(statement: str, i: int) -> dict:
+        """What each name in ``statement`` is worth to phase ``i``, which reads
+        the name its own calibration gives DIFC as that number."""
+        names, bank = texts[i][1], banks[i]
         out = {x: names.get(x) for x in _reached(statement, names)}
-        if difc_name in out and "difc" in bank.calibration:
-            out[difc_name] = float(bank.calibration["difc"].value)
+        if bank.sources.get("difc_name") in out and "difc" in bank.calibration:
+            out[bank.sources["difc_name"]] = float(bank.calibration["difc"].value)
         return out
 
-    def quoted(statements, others, names, bank, other_names, other_bank) -> str:
+    def apart(statements: list, others: list, here: int, there: int) -> list[str]:
+        """Those of phase ``here`` that phase ``there`` does not write, or gives
+        another value to a name of."""
         said = []
         for statement in statements:
-            here = behind(statement, names, bank)
-            there = behind(statement, other_names, other_bank)
-            apart = [x for x in here if here[x] != there.get(x)]
-            if statement in others and not apart:
-                continue
-            values = " and ".join(
-                f"`{x}` " + ("has no value" if here[x] is None else f"is {here[x]:.12g}"
-                             if not isinstance(here[x], str) else f"is `{here[x].strip()}`")
-                for x in apart if statement in others)
-            said.append(f"`{statement}`" + (f" where {values}" if values else ""))
-        return " and ".join(said) or "none"
+            mine, theirs = behind(statement, here), behind(statement, there)
+            moved = [x for x in mine if mine[x] != theirs.get(x)]
+            if statement not in others:
+                said.append(f"`{statement}`")
+            elif moved:
+                said.append(f"`{statement}` where " + " and ".join(
+                    f"`{x}` " + ("has no value" if mine[x] is None else f"is {mine[x]:.12g}"
+                                 if not isinstance(mine[x], str) else f"is `{mine[x].strip()}`")
+                    for x in moved))
+        return said
+
+    def fields(i: int, starts: tuple) -> str:
+        return ", ".join(k for k in differ[i] if k.startswith(starts))
 
     parts = []
     for words, starts, macros, keywords in _STATED_BY:
-        keys = [k for k in differ[n] if k.startswith(starts)]
-        if keys:
-            a, b = (_statements(text, macros, keywords) for text in (one, two))
-            parts.append(
-                f"different {words} ({', '.join(keys)}): `str` 1 states "
-                f"{quoted(a, b, mine, banks[0], theirs, banks[n])} and `str` {n + 1} "
-                f"{quoted(b, a, theirs, banks[n], mine, banks[0])}")
-    more = " and ".join(f"`str` {i + 1}" for i in others)
+        if keys := fields(n, starts):
+            a, b = (_statements(texts[i][0], macros, keywords) for i in (0, n))
+            one, two = apart(a, b, 0, n), apart(b, a, n, 0)
+            if not (one and two):       # one of them adds to what both write
+                one, two = ([f"`{x}`" for x in said] for said in (a, b))
+            parts.append(f"different {words} ({keys}): `str` 1 states "
+                         f"{' and '.join(one) or 'none'} and `str` {n + 1} "
+                         f"{' and '.join(two) or 'none'}")
+    more: dict[str, list[str]] = {}
+    for i in others:
+        what = " and ".join(f"{words} ({keys})" for words, starts, *_ in _STATED_BY
+                            if (keys := fields(i, starts)))
+        more.setdefault(what, []).append(f"`str` {i + 1}")
     return (f"the phases of this dataset state {'; and '.join(parts)}. "
-            + (f"{more} differ{'' if len(others) > 1 else 's'} from `str` 1 too. "
-               if more else "")
+            + "".join(f"{' and '.join(who)} differ{'' if len(who) > 1 else 's'} from "
+                      f"`str` 1 too, in {what}. " for what, who in more.items())
             + "rietx keeps one set for the bank, so it reads a dataset whose "
               "every `str` states the same")
 

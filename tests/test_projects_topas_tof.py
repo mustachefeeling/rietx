@@ -329,6 +329,47 @@ def test_the_per_phase_refusal_names_the_other_phases_that_differ(tmp_path):
     assert "`str` 4 differs from `str` 1 too" in why and "`str` 3" not in why
 
 
+def test_the_per_phase_refusal_names_what_each_phase_differs_in(tmp_path):
+    _, bank = _bank(tmp_path, phase="".join(_PHASE + _SHAPE.replace(*edit) for edit in (
+        ("", ""), ("TOF_PV(@, 50", "TOF_PV(@, 60"), ("!b0, 2", "!b0, 3"))))
+    (why,) = [w for c, w in bank.refused if c == "per-phase profile"]
+    assert "`str` 3 differs from `str` 1 too, in exponentials (beta0)" in why
+
+
+_WIDTH = "    TOF_PV(@, 50, @, 0.3, t1)\n"
+_LATE = next(x for x in _SHAPE.splitlines(keepends=True) if "+)" in x)
+
+
+@pytest.mark.parametrize("shared, one, two, added", [
+    # the dataset states one width for both, and `str` 2 another beside it
+    (_WIDTH, _SHAPE.replace(_WIDTH, ""), _SHAPE.replace("50", "60"), "60"),
+    ("", _SHAPE, _SHAPE + _WIDTH, "50"),
+])
+def test_a_width_both_phases_state_is_quoted_for_both(tmp_path, shared, one, two, added):
+    head = _HEAD.replace(_CAL, _CAL + shared)
+    _, bank = _bank(tmp_path, head=head, phase=_PHASE + one + _PHASE + two)
+    assert ("`str` 1 states `TOF_PV(@, 50, @, 0.3, t1)` and `str` 2 `TOF_PV(@, 50, @, 0.3, t1)` "
+            f"and `TOF_PV(@, {added}, @, 0.3, t1)`.") in dict(bank.refused)["per-phase profile"]
+
+
+def test_a_phase_that_lacks_one_exponential_is_quoted_with_the_other(tmp_path):
+    _, bank = _bank(tmp_path, phase=_PHASE + _SHAPE + _PHASE + _SHAPE.replace(_LATE, ""))
+    one, two = dict(bank.refused)["per-phase profile"].split(" and `str` 2 ")
+    assert one.count("`TOF_Exponential(") == 2 and two.count("`TOF_Exponential(") == 1
+    assert "+)`" not in two
+
+
+@pytest.mark.parametrize("difc", [10000, 10050])
+def test_a_name_is_worth_what_its_own_phase_gives_it(tmp_path, difc):
+    """`t1` is DIFC where `str` 1's calibration names it, and `str` 2 names another there."""
+    phase = [_PHASE + given + _SHAPE for given in (
+        _CAL, f"    local t1 9000\n    TOF_x_axis_calibration(!t0, 7.5, c1, {difc}, !t2, -3.25)\n")]
+    _, bank = _bank(tmp_path, head=_HEAD.replace(_CAL, ""), phase="".join(phase))
+    why = dict(bank.refused)["per-phase profile"]
+    assert "where `t1` is 10000 and `str` 2" in why and "where `t1` is 9000" in why
+    assert "10050" not in why
+
+
 def test_phases_that_place_their_peaks_differently_are_quoted(tmp_path):
     head = _HEAD.replace(_CAL, "")
     phase = [_PHASE + f"    pk_xo = 7.5 + {c} D_spacing;\n" + _LAW_SHAPE.format(
@@ -575,6 +616,20 @@ def test_a_law_that_can_bend_is_refused_where_an_extra_range_does_not_read(
             assert bank.extra_x == (None, 0.5)
             for _, why in bank.refused:
                 assert words in why and "give extra_X_left once" in why
+
+
+@pytest.mark.parametrize("ends", ["start_X 0 finish_X 30000 extra_X_left = Xm;",
+                                  "start_X 5000 finish_X 1e9 extra_X_right = Xm;"])
+def test_an_unread_extra_range_past_the_furthest_end_judged_refuses_nothing(tmp_path, ends):
+    """No value of it would reach another d."""
+    assert not _judged(tmp_path, ends, f=" + 0 Exp(D_spacing)")[1].refused
+
+
+def test_the_refusal_for_an_extra_range_does_not_say_the_ends_do_not_read(tmp_path):
+    """Both ends read, and the law is checked out to them."""
+    far = " + 0.1 Exp(-4000 (D_spacing - 0.05)^2)"
+    ((_, why),) = _judged(tmp_path, "start_X 1500 finish_X 30000 extra_X_left = Xm;", f=far)[1].refused
+    assert "part of that range does not read: `extra_X_left = Xm;`" in why and "alone" not in why
 
 
 def test_an_unread_extra_range_past_an_end_the_file_does_not_state_refuses_nothing(tmp_path):
