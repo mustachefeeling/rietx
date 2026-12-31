@@ -4559,7 +4559,7 @@ class JointRefinement:
             diags.extend(_geometry_unstated_diagnostics(model))
             diags.extend(_polarization_diagnostics(model, table))
             diags.extend(_wavelength_file_diagnostics(model))
-            # A bank's hump narrowing toward its resolution, per pattern (each
+            # A bank's hump as narrow as a reflection, per pattern (each
             # keeps its own background and peaks), reported through this
             # pattern's diagnostics (HUMP_TOO_NARROW).
             narrow = check_hump_width(table, model)

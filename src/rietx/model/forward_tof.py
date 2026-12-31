@@ -365,8 +365,8 @@ class CompiledTOFModel:
     #: One flag per member of ``component_paths``: the caller wrote that
     #: hump's ``fwhm`` (it is in the component's ``model_fields_set``).
     #: Read only by the hump-width guard, which says "give the width" when
-    #: nobody did and "has narrowed" when somebody did, so a caller who typed
-    #: the schema's default value is not told they left it (#2016 round 2).
+    #: nobody did, so a caller who typed the schema's default value is not told
+    #: they left it (#2016 round 2).
     hump_width_given: tuple[bool, ...] = ()
 
     #: Which GSAS ``ITYP`` incident-spectrum function this bank declared, and

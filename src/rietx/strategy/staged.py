@@ -1984,6 +1984,9 @@ class GuardFinding:
     bank
         ``True`` where the finding is in the units of a time-of-flight bank.
         ``None`` elsewhere.
+    refined
+        For a narrow background hump, whether the stage could move its width.
+        ``None`` on every other finding.
     """
 
     code: str
@@ -2015,6 +2018,11 @@ class GuardFinding:
     #: hump makes no finding.  ``None`` on every other finding, which never
     #: asked (a bound or a correlation is no "bank" claim).
     bank: bool | None = None
+    #: Written only by :func:`check_hump_width`, through :meth:`narrow_hump`:
+    #: the hump's width is in the stage's ``ParameterTable.moving_paths``, so a
+    #: tie to a free width counts and a held one does not.  Read by
+    #: ``HUMP_TOO_NARROW``, which says "refined to" only where it is ``True``.
+    refined: bool | None = None
 
     def __str__(self) -> str:
         return self.message
@@ -2198,13 +2206,15 @@ class GuardFinding:
     @classmethod
     def narrow_hump(cls, path: str, fwhm: float, gamma_inst: float,
                     position: float, *,
-                    default_width: bool = False) -> "GuardFinding":
+                    default_width: bool = False,
+                    refined: bool | None = None) -> "GuardFinding":
         """A time-of-flight bank's declared hump narrower than
         ``HUMP_MIN_WIDTH_MULT`` instrument widths, the widths and the position
         in µs.  ``default_width`` writes :attr:`detail`, the clause
-        ``HUMP_TOO_NARROW`` says instead of "has narrowed": the width sits at
+        ``HUMP_TOO_NARROW`` says instead of its own: the width sits at
         :class:`~rietx.schemas.instrument.HumpComponent`'s default, which a
-        bank reads as µs (#1548 round 6, follow-up 2)."""
+        bank reads as µs (#1548 round 6, follow-up 2).  ``refined`` is the
+        field of that name."""
         ratio = fwhm / gamma_inst if gamma_inst > 0.0 else float("inf")
         detail = (f"sits at HumpComponent's default width, {fwhm!r}, which a "
                   f"time-of-flight bank reads as {fwhm:g} µs"
@@ -2212,7 +2222,7 @@ class GuardFinding:
         return cls("HUMP_TOO_NARROW", (path,), float(ratio),
                    f"{path} (FWHM {fwhm:.1f} µs = {ratio:.2g}× the "
                    f"instrumental {gamma_inst:.1f} µs at {position:.1f} µs)",
-                   detail=detail, bank=True)
+                   detail=detail, bank=True, refined=refined)
 
 
 @dataclass
@@ -2406,8 +2416,12 @@ def check_hump_width(table, model) -> list[GuardFinding]:
     narrower than one channel (round 6, follow-up 2).  That case needs no
     guard of its own: 5 µs is under four instrument widths wherever the bank's
     width exceeds 1.25 µs, and this guard reports it.  The finding then says
-    the width is the default (``detail``), since "has narrowed" would describe
-    a width nobody gave.
+    the width is the default (``detail``).
+
+    ``GuardFinding.refined`` says whether the stage could move the width, so
+    the message claims a refinement only where there was one (#2016 round 1,
+    follow-up 1).  It is the last stage's answer: a width an earlier stage
+    refined and a ``turn_off`` then fixed reads ``False``.
 
     **An angle-scanned pattern gives no finding** (WP-2004).  A real feature
     three peak widths wide is a background feature to a refiner who knows the
@@ -2431,11 +2445,12 @@ def check_hump_width(table, model) -> list[GuardFinding]:
     values = {e.path: e.value for e in table.entries}
     default = HumpComponent.model_fields["fwhm"].default_factory().value
     # "Nobody gave a width" is the component's own record, not the value: a
-    # caller who typed the default is told the width narrowed.  The value is
+    # caller who typed the default is not asked for a width.  The value is
     # still read, because a width nobody gave that a stage has since moved no
     # longer "sits at" the default (#2016 round 2, item 2).
     out: list[GuardFinding] = []
     given = getattr(model, "hump_width_given", ())
+    moving = set(table.moving_paths)
     for k, (pos_path, _height_path, fwhm_path) in enumerate(
             model.component_paths):
         position = values.get(pos_path)
@@ -2453,7 +2468,8 @@ def check_hump_width(table, model) -> list[GuardFinding]:
             out.append(GuardFinding.narrow_hump(
                 fwhm_path, float(fwhm), gamma, float(position),
                 default_width=(k < len(given) and not given[k]
-                              and float(fwhm) == default)))
+                              and float(fwhm) == default),
+                refined=fwhm_path in moving))
     return out
 
 

@@ -346,6 +346,7 @@ from .strategy.staged import (
     BOUND_HIT_RTOL,
     CLOSING_STAGE_NAME,
     CORRELATION_GUARD,
+    HUMP_MIN_WIDTH_MULT,
     PLAN_INFO,
     PLAN_PRESETS,
     STRAIN_SEED_PPM,
@@ -13686,10 +13687,13 @@ def _guard_diagnostics(guard) -> list[Diagnostic]:
         ))
     for finding in guard.narrow_humps:
         msg = str(finding)
-        # ``detail`` is a bank hump at the schema's default width, which no
-        # fit narrowed: say so, and ask for the width (#1548 round 6)
-        what = (finding.detail
-                or "has narrowed towards the instrumental resolution")
+        # ``detail`` is a bank hump at the schema's default width: say so, and
+        # ask for the width (#1548 round 6).  Otherwise "refined to" only where
+        # the stage could move the width, and never "narrowed", since a free
+        # width under the bar may have widened to reach it (#2016 round 1)
+        what = finding.detail or (
+            f"{'refined to less' if finding.refined else 'is narrower'} than "
+            f"{HUMP_MIN_WIDTH_MULT:g} instrumental widths")
         out.append(Diagnostic(
             level="warning", code="HUMP_TOO_NARROW",
             where=list(finding.paths), value=finding.value,

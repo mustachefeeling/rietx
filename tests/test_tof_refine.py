@@ -2430,7 +2430,7 @@ def test_a_narrowed_bank_hump_is_not_sent_to_the_scans_list():
     table, model, _v = _bank_with_hump(fwhm=0.5 * HUMP_MIN_WIDTH_MULT * gamma)
     found = check_hump_width(table, model)
     diag, = _guard_diagnostics(GuardReport(narrow_humps=found))
-    assert "narrowed" in diag.message                # a width the fit could move
+    assert "default width" not in diag.message
     assert "residual_peaks" not in diag.suggestion
     assert "µs" in diag.suggestion and "second phase" in diag.suggestion
 
@@ -2452,14 +2452,14 @@ def test_a_bank_hump_left_at_the_default_width_is_reported():
     assert (diag.code, diag.level) == ("HUMP_TOO_NARROW", "warning")
     assert "default width, 5.0, which a time-of-flight bank reads as 5 µs" \
         in diag.message
-    assert "narrowed" not in diag.message
+    assert "refined to" not in diag.message
     assert diag.suggestion.startswith("Give the hump's fwhm in µs")
 
 
 def test_a_bank_hump_whose_width_the_caller_typed_as_the_default_is_not_called_default():
     """#2016 round 2, item 2: "nobody gave a width" is read off the component's
     ``model_fields_set``, not the value, so a caller who wrote 5 µs is told the
-    hump narrowed and is not asked for the width they gave.  The omitted-width
+    hump is narrow and is not asked for the width they gave.  The omitted-width
     arm, in the same call, is the positive control (it still says default), and
     a width nobody gave that has since moved no longer "sits at" the default."""
     from rietx.refine import _guard_diagnostics
@@ -2473,7 +2473,8 @@ def test_a_bank_hump_whose_width_the_caller_typed_as_the_default_is_not_called_d
     typed, = check_hump_width(table, model)
     assert typed.detail == ""
     diag, = _guard_diagnostics(GuardReport(narrow_humps=[typed]))
-    assert "narrowed" in diag.message and "default" not in diag.message
+    assert "is narrower than 4 instrumental widths" in diag.message
+    assert "default" not in diag.message
     assert not diag.suggestion.startswith("Give the hump's fwhm")
     table, model, _v = _bank_with_hump()                 # omitted, then moved
     for entry in table.entries:
@@ -2481,6 +2482,125 @@ def test_a_bank_hump_whose_width_the_caller_typed_as_the_default_is_not_called_d
             entry.value = 6.0
     moved, = check_hump_width(table, model)
     assert moved.detail == ""
+
+
+_HUMP_WIDTH = "instrument.extra_components.0.fwhm"
+_HUMP_HEIGHT = "instrument.extra_components.0.height"
+
+
+def _hump_models(width: float, height: float = 40.0):
+    """The synthetic bank's models at their answer, with one hump of a stated
+    width at 20 000 µs."""
+    structure = silicon()
+    structure.phases[0].scale.value = 12.0
+    ins = bank()
+    ins.background.coefficients[0].value = 40.0
+    ins.extra_components = [HumpComponent(
+        position=P(value=20000.0), height=P(value=height, min=0.0),
+        fwhm=P(value=width, min=1.0))]
+    return structure, ins
+
+
+def _planted_hump(width: float) -> PatternData:
+    """The synthetic pattern plus a Gaussian of that width at 20 000 µs."""
+    data = _synthetic_pattern()
+    t = np.asarray(data.tof)
+    extra = 60.0 * np.exp(-4.0 * np.log(2.0) * ((t - 20000.0) / width) ** 2)
+    return data.model_copy(update={
+        "intensity": (np.asarray(data.intensity) + np.round(extra)).tolist()})
+
+
+def _hump_plan(*frees: str, then_fix: bool = False) -> rx.RefinementPlan:
+    stages = [rx.Stage("scale_bkg", ["phases.*.scale", "instrument.background.c*"]),
+              rx.Stage("hump", list(frees))]
+    if then_fix:
+        stages.append(rx.Stage("fixed", [_HUMP_HEIGHT], turn_off=[_HUMP_WIDTH]))
+    return rx.RefinementPlan(stages=stages)
+
+
+@pytest.mark.parametrize("case, start, planted, frees, held, refined", [
+    ("never freed", 50.0, 60.0, False, False, False),
+    ("held by the caller", 50.0, 60.0, True, True, False),
+    ("narrowed", 500.0, 60.0, True, False, True),
+    ("widened", 30.0, 150.0, True, False, True),
+])
+def test_a_bank_hump_is_said_to_refine_only_where_its_width_could_move(
+        case, start, planted, frees, held, refined):
+    """#2016 round 1, follow-up 1: "has narrowed towards the instrumental
+    resolution" was printed for a width no stage freed, and for one the fit
+    widened from 30 to 145 µs.  The message says "refined to" only where the
+    width was free, and claims no direction.  The code, its ``value`` and its
+    suggestion are the same either way."""
+    ref = rx.Refinement(*_hump_models(start), history=False)
+    if held:
+        ref.hold(_HUMP_WIDTH)
+    result = ref.fit(_planted_hump(planted), plan=_hump_plan(
+        _HUMP_HEIGHT, *([_HUMP_WIDTH] if frees else [])))
+    end = ref.instrument.extra_components[0].fwhm.value
+    assert {"narrowed": end < start, "widened": end > start}.get(
+        case, end == start)
+    diag, = [d for d in result.diagnostics if d.code == "HUMP_TOO_NARROW"]
+    assert diag.where == [_HUMP_WIDTH]
+    assert ("refined to less than 4 instrumental widths" in diag.message) is refined
+    assert ("is narrower than 4 instrumental widths" in diag.message) is not refined
+    assert "narrowed" not in diag.message
+    assert diag.suggestion.startswith("Add a second phase")
+
+
+def test_a_bank_hump_fixed_after_it_refined_claims_nothing_about_the_fit():
+    """``GuardFinding.refined`` is the last stage's, so a width an earlier stage
+    refined and a ``turn_off`` then fixed gets the sentence that is true of
+    both."""
+    ref = rx.Refinement(*_hump_models(500.0), history=False)
+    result = ref.fit(_planted_hump(60.0), plan=_hump_plan(
+        _HUMP_HEIGHT, _HUMP_WIDTH, then_fix=True))
+    assert ref.instrument.extra_components[0].fwhm.value < 100.0
+    diag, = [d for d in result.diagnostics if d.code == "HUMP_TOO_NARROW"]
+    assert "is narrower than 4 instrumental widths" in diag.message
+
+
+def test_a_bank_humps_tied_width_moves_with_the_free_one():
+    """A tied width is no column of its own, yet it refines: the key is
+    ``moving_paths``, not ``free_paths``."""
+    from rietx.strategy.staged import check_hump_width
+
+    table, model, _v = _bank_with_hump(fwhm=50.0)
+    assert check_hump_width(table, model)[0].refined is False
+    table.set_vary([_HUMP_WIDTH], True)
+    assert check_hump_width(table, model)[0].refined is True
+
+    structure, ins = _hump_models(50.0)
+    ins.extra_components.append(HumpComponent(
+        position=P(value=30000.0), height=P(value=5.0, min=0.0),
+        fwhm=P(value=50.0, min=1.0)))
+    ref = rx.Refinement(structure, ins, history=False)
+    second = "instrument.extra_components.1.fwhm"
+    ref.tie(second, _HUMP_WIDTH)
+    result = ref.fit(_planted_hump(60.0), plan=_hump_plan(_HUMP_HEIGHT, _HUMP_WIDTH))
+    said = {d.where[0]: d.message for d in result.diagnostics
+            if d.code == "HUMP_TOO_NARROW"}
+    assert set(said) == {_HUMP_WIDTH, second}
+    assert all("refined to" in m for m in said.values())
+
+
+@pytest.mark.parametrize("frees", [False, True])
+def test_a_joint_fit_says_it_of_each_banks_own_hump(frees):
+    """A joint fit runs the guard on each pattern's own table: the bank whose
+    hump's width was free says so, and the other bank, whose hump never moved,
+    does not."""
+    data = _planted_hump(60.0)
+    data = data.model_copy(update={         # a joint fit asks a bank for its σ
+        "sigma": np.sqrt(np.maximum(data.intensity, 1.0)).tolist()})
+    structure, first = _hump_models(80.0)
+    _s, second = _hump_models(50.0)
+    globs = ["pattern.0." + _HUMP_WIDTH] if frees else ["pattern.0." + _HUMP_HEIGHT]
+    result = rx.refine_joint([data, data], structure, [first, second],
+                             plan=_hump_plan(*globs))
+    said = [[d.message for d in p.diagnostics if d.code == "HUMP_TOO_NARROW"]
+            for p in result.patterns]
+    (moved,), (still,) = said
+    assert ("refined to" in moved) is frees
+    assert "is narrower than 4 instrumental widths" in still
 
 
 def test_only_the_hump_guard_writes_the_bank_flag():
@@ -2495,6 +2615,9 @@ def test_only_the_hump_guard_writes_the_bank_flag():
     us = GuardFinding.narrow_hump("instrument.extra_components.0.fwhm",
                                   5.0, 70.0, 20000.0)
     assert us.bank is True
+    # nor does a finding claim a refinement nothing asked about
+    assert GuardFinding.correlation("a", "b", 0.99).refined is None
+    assert us.refined is None
 
 
 def test_a_banks_size_pair_is_registered_in_the_unit_it_holds():

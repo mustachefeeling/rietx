@@ -506,6 +506,7 @@ instrument.zero_shift ~ instrument.geometry.sample_displacement (ρ=-0.997)
 | `GuardFinding.detail` | a clause with further evidence that some kinds add to their diagnostic, empty on the others |
 | `GuardFinding.limit` | the bound that held the parameter, such as `("lower", 0.0)`, on a bound finding only |
 | `GuardFinding.bank` | `True` on a hump finding, which only a time-of-flight bank gives and which is stated in µs; `None` on every other kind |
+| `GuardFinding.refined` | on a hump finding, whether the stage could move the hump's width; `None` on every other kind |
 
 Each kind has one constructor:
 
