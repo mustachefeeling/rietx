@@ -74,6 +74,27 @@ def test_an_equation_evaluates_as_topas_evaluates_it(expr, value):
     assert why is None and law(1.0) == pytest.approx(value, rel=1e-14)
 
 
+@pytest.mark.parametrize("expr, value", [
+    ("Max(3, 100)", 100.0), ("Min(3, 100)", 3.0), ("Max(1, k, 2)", 7.0),
+    ("Max(5)", 5.0), ("2 Min(k, 3) + 1", 7.0), ("Min(Max(-1, -2, -0.2), 0.2)", -0.2)])
+def test_min_and_max_take_any_number_of_constants(expr, value):
+    """Technical Reference Table 3-1: "the max of all arguments"."""
+    law, why = TT._law(expr, {"k": 7.0})
+    assert why is None and law(1.0) == value
+
+
+@pytest.mark.parametrize("expr", ["Max(D_spacing, 1)", "2 + Min(3, 2 w)"])
+def test_min_or_max_of_a_law_of_d_is_refused(expr):
+    """It takes one law over part of the range and another over the rest."""
+    law, why = TT._law(expr, {"w": "3 D_spacing"})
+    assert law is None and "one law over part of the range" in why
+
+
+@pytest.mark.parametrize("expr", ["Sqrt(4, 9)", "Max(1, 2", "Max()", "Max(1, , 2)"])
+def test_a_call_with_the_wrong_arguments_is_unreadable(expr):
+    assert TT._law(expr, {})[0] is None
+
+
 def test_an_unknown_name_is_unreadable_rather_than_zero():
     law, why = TT._law("a + D_spacing", {})
     assert law is None and "`a`" in why
@@ -278,7 +299,45 @@ def test_phases_of_one_bank_stating_different_shapes_are_refused(tmp_path):
     other = (_PHASE.replace('"P"', '"Q"')
              + _SHAPE.replace("TOF_PV(@, 50", "TOF_PV(@, 60"))
     _, bank = _bank(tmp_path, phase=_PHASE + _SHAPE + other)
-    assert "per-phase profile" in [c for c, _ in bank.refused]
+    why = dict(bank.refused)["per-phase profile"]
+    assert "peak widths (sig1, gam1)" in why
+    assert ("`str` 1 states `TOF_PV(@, 50, @, 0.3, t1)` and `str` 2 "
+            "`TOF_PV(@, 60, @, 0.3, t1)`") in why
+    assert "Exponential" not in why
+
+
+@pytest.mark.parametrize("old, new, words", [
+    ("!b1, 0.5", "!b1, 0.7", ("exponentials (beta1)", "!b1, 0.5, 4, t1, +)`",
+                              "!b1, 0.7, 4, t1, +)`")),
+    ("TOF_PV(@, 50, @, 0.3, t1)", "peak_type pv pv_fwhm = 7 D_spacing;",
+     ("peak widths (sig1, gam1)", "`TOF_PV(@, 50, @, 0.3, t1)`",
+      "`pv_fwhm = 7 D_spacing;`")),
+])
+def test_the_per_phase_refusal_quotes_what_differs(tmp_path, old, new, words):
+    other = _SHAPE.replace(old, new)
+    assert other != _SHAPE
+    _, bank = _bank(tmp_path, phase=_PHASE + _SHAPE + _PHASE + other)
+    why = dict(bank.refused)["per-phase profile"]
+    assert all(w in why for w in words)
+    assert ("!a0" in why) is False
+
+
+def test_the_per_phase_refusal_names_the_other_phases_that_differ(tmp_path):
+    _, bank = _bank(tmp_path, phase="".join(
+        _PHASE + _SHAPE.replace("50", f) for f in ("50", "60", "50", "70")))
+    (why,) = [w for c, w in bank.refused if c == "per-phase profile"]
+    assert "`str` 4 differs from `str` 1 too" in why and "`str` 3" not in why
+
+
+def test_phases_that_place_their_peaks_differently_are_quoted(tmp_path):
+    head = _HEAD.replace(_CAL, "")
+    phase = [_PHASE + f"    pk_xo = 7.5 + {c} D_spacing;\n" + _LAW_SHAPE.format(
+        width="3 D_spacing") for c in (10000, 10050)]
+    _, bank = _bank(tmp_path, head=head, phase="".join(phase))
+    why = dict(bank.refused)["per-phase calibration"]
+    assert "calibrations (difc)" in why
+    assert "`pk_xo = 7.5 + 10000 D_spacing;`" in why
+    assert "`pk_xo = 7.5 + 10050 D_spacing;`" in why
 
 
 def test_to_structure_still_refuses_a_time_of_flight_dataset(tmp_path):
@@ -497,6 +556,34 @@ def test_an_extra_range_is_read_as_the_ends_are(tmp_path, ends, macros):
     _, bank = _judged(tmp_path, ends, macros=macros, f=_SHORT)
     assert bank.extra_x == (1500.0, 0.5)
     assert [c for c, _ in bank.refused] == ["peak width"]
+
+
+@pytest.mark.parametrize("stated, words", [
+    ("prm qq 300 extra_X_left = qq;", "`extra_X_left = qq;`"),
+    ("if 1 { extra_X_left 300 }", "extra_X_left in a condition the loop `for xdds` runs"),
+    ("extra_X_left = q;: 0.1", "`extra_X_left = q;: 0.1`"),
+    ("extra_X_left 300 extra_X_left 200", "`extra_X_left 300` and `extra_X_left 200`, which differ")])
+@pytest.mark.parametrize("beside", ["", " scale_pks = D_spacing^4;"])
+def test_a_law_that_can_bend_is_refused_where_an_extra_range_does_not_read(
+        tmp_path, stated, words, beside):
+    """How far past the end TOPAS makes reflections is part of the range.  It
+    counted as TOPAS's default of 0.5 with nothing said."""
+    for term, refused in ((_SHORT, ["peak width"]), ("", [])):
+        for bank in _two_ranges(tmp_path, ("start_X 2400 finish_X 30000",) * 2, term=term,
+                                after=f"for xdds {{ {stated}{beside} }}\n"):
+            assert [c for c, _ in bank.refused] == refused
+            assert bank.extra_x == (None, 0.5)
+            for _, why in bank.refused:
+                assert words in why and "give extra_X_left once" in why
+
+
+def test_an_unread_extra_range_past_an_end_the_file_does_not_state_refuses_nothing(tmp_path):
+    """As one that reads does not: the data file's range is not read here."""
+    for extra in ("= Xm;", "300"):
+        assert not _judged(tmp_path, f"finish_X 30000 extra_X_left {extra}", f=_SHORT)[1].refused
+    _, bank = _judged(tmp_path, "start_X LO extra_X_left = Xm;", f=_SHORT)
+    ((_, why),) = bank.refused
+    assert "give start_X and extra_X_left once for this dataset, as plain numbers" in why
 
 
 def test_a_decay_that_vanishes_at_long_d_hides_nothing_at_short_d(tmp_path):
@@ -821,6 +908,7 @@ def test_the_judged_grid_runs_out_to_the_stated_ends(tmp_path):
     # read: a number, an equation that is one, an argument-free macro
     ("start_X 1.e3 finish_X 30000", "", (1000.0, 30000.0)),
     ("start_X = 2 500; finish_X 30000", "", (1000.0, 30000.0)),
+    ("prm lo 1000 start_X = Max(lo, 100); finish_X = Min(30000, 9e9);", "", (1000.0, 30000.0)),
     ("Window", "macro Window { start_X 1000 finish_X 30000 }\n", (1000.0, 30000.0)),
     ("Outer", "macro Outer { Window }\nmacro Window { start_X 1000 finish_X 30000 }\n",
      (1000.0, 30000.0)),
@@ -834,6 +922,7 @@ def test_the_judged_grid_runs_out_to_the_stated_ends(tmp_path):
     ("start_X = If(1, 1000, 2); finish_X 30000", "", (None, 30000.0)),
     ("start_X = Ln((5 - 10)^0.5); finish_X 30000", "", (None, 30000.0)),
     ("start_X = 1000 D_spacing; finish_X 30000", "", (None, 30000.0)),
+    ("start_X = Max(1000 D_spacing, 100); finish_X 30000", "", (None, 30000.0)),
     ("start_X 5000 start_X 1000 finish_X 30000", "", (None, 30000.0)),
     ("Window(1000)", "macro Window(a) { start_X a finish_X 30000 }\n", (None, None)),
     ("Window", "macro Window {\n#ifdef LONG\nstart_X 1000\n#else\nstart_X 5000\n"
@@ -1267,6 +1356,10 @@ def test_a_phases_own_local_is_read_for_that_phase(tmp_path, first, second, refu
         for one in (first, second))), diagnostics=diags)
     bank = model.tof_banks[0]
     assert [c for c, _ in bank.refused] == ["per-phase profile"] * refused
+    if first.startswith("k 3 local w = k") and refused:     # one text, two values
+        why = bank.refused[0][1]
+        assert "`str` 1 states `pv_fwhm = w;` where `k` is 3 and" in why
+        assert "`str` 2 `pv_fwhm = w;` where `k` is 6. rietx" in why
     assert "TOPAS_VALUE_UNSETTLED" not in [d.code for d in diags]
     if not refused:
         _, plain = _bank(tmp_path, phase=_PHASE + _LAW_SHAPE.format(width="3 D_spacing"))

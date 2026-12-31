@@ -119,9 +119,12 @@ class _Eq:
     """A TOPAS equation as TOPAS evaluates it (measured, module docstring).
 
     Numbers, names, ``+ - * / ^``, juxtaposition, parentheses and the
-    functions ``Ln Exp Sqrt Sin Cos Tan ArcTan Abs``; ``Pi``. A name resolves
-    through ``names`` (a value, or the text of an equation that is itself
-    evaluated), and ``D_spacing`` through ``d``. Anything else — an unknown
+    functions ``Ln Exp Sqrt Sin Cos Tan ArcTan Abs``, and ``Min`` and ``Max``
+    of any number of arguments (Technical Reference, Table 3-1); ``Pi``. A name
+    resolves through ``names`` (a value, or the text of an equation that is
+    itself evaluated), and ``D_spacing`` through ``d``. ``Min`` or ``Max`` of
+    something that reaches ``D_spacing`` is one law over part of the range and
+    another over the rest, which no law of rietx's is.  That and anything else — an unknown
     name, ``If``, ``Get``, a reserved parameter other than ``D_spacing`` — is
     :class:`_Unreadable`, so a caller refuses rather than guesses.
     """
@@ -130,7 +133,8 @@ class _Eq:
                         r"|(?P<name>[A-Za-z_]\w*)|(?P<op>[-+*/^(),]))")
     _FUNCS = {"Ln": math.log, "Exp": math.exp, "Sqrt": math.sqrt,
               "Sin": math.sin, "Cos": math.cos, "Tan": math.tan,
-              "ArcTan": math.atan, "Abs": abs}
+              "ArcTan": math.atan, "Abs": abs, "Min": min, "Max": max}
+    _OF_MANY = ("Min", "Max")
     _CONSTS = {"Pi": math.pi}
 
     def __init__(self, text: str, names: dict, depth: int = 0):
@@ -219,11 +223,20 @@ class _Eq:
                 return self.d
             if val in self._FUNCS and self._peek() == ("op", "("):
                 self.i += 1
-                v = self._sum()
+                start, args = self.i, [self._sum()]
+                while val in self._OF_MANY and self._peek() == ("op", ","):
+                    self.i += 1
+                    args.append(self._sum())
                 if self._peek() != ("op", ")"):
                     raise _Unreadable(f"`{self.text}`: {val}( is not closed")
+                if val in self._OF_MANY:
+                    if _reads_d(self.toks[start:self.i], self.names):
+                        raise _Unreadable(f"`{val}(…)` of `D_spacing` takes one law "
+                                          f"over part of the range and another over "
+                                          f"the rest")
+                    args = [args]
                 self.i += 1
-                return self._FUNCS[val](v)
+                return self._FUNCS[val](*args)
             if val in self._CONSTS:
                 return self._CONSTS[val]
             if val in self.names:
@@ -428,12 +441,14 @@ class TopasTOFBank:
     #: ``(start_X, finish_X)`` as :func:`_stated_range` gives them, where the
     #: two above are ``None`` alike for an end not stated and one not read.
     ends: tuple = (None, None)
-    #: What the file states for an end that is not read, by its keyword, as
-    #: words for a refusal (:func:`_unjudged`).
+    #: What the file states for an end that is not read, or for the
+    #: ``extra_X`` past an end it states, by its keyword, as words for a
+    #: refusal (:func:`_unjudged`).
     unread: dict = field(default_factory=dict)
     tof_lam: float | None = None
     #: ``extra_X_left``/``extra_X_right`` where the file states them — how far
-    #: outside the range TOPAS generates reflections (default 0.5).
+    #: outside the range TOPAS generates reflections.  0.5, TOPAS's default,
+    #: for one the file does not state, and ``None`` for one that is not read.
     extra_x: tuple | None = None
     refused: list = field(default_factory=list)
     #: Which file names behind each derived group the file **refines** (``@``):
@@ -851,13 +866,14 @@ def _d_reached(cal: dict, x: float) -> float:
 
 def _beyond(bank) -> np.ndarray:
     """The d (Å) outside :data:`_D_SAMPLE_RANGE` of the range the file states,
-    ``extra_X`` included (TOPAS makes reflections that far past it), on the
-    samples' own spacing or closer; none on a side whose end is not stated, or
-    is not known here (:func:`_stated_range`)."""
+    ``extra_X`` included (TOPAS makes reflections that far past it; its default
+    0.5 where the one stated does not read), on the samples' own spacing or
+    closer; none on a side whose end is not stated, or is not known here
+    (:func:`_stated_range`)."""
     lo, hi = _D_SAMPLE_RANGE
     if not (bank.calibration and bank.calibration["difc"].value > 0.0):
         return np.empty(0)                  # refused by name, here or at the build
-    left, right = bank.extra_x or (0.5, 0.5)
+    left, right = (0.5 if x is None else x for x in bank.extra_x or (None, None))
     first, last = (None if x is None or math.isnan(x) else
                    _d_reached(bank.calibration, x + by)
                    for x, by in zip(bank.ends, (-left, right)))
@@ -911,8 +927,8 @@ def _unjudged(bank, law, form: str) -> str | None:
     """Why ``law`` cannot be judged against rietx's ``form`` where the bank
     reaches, as words for a refusal; ``None`` where it can.  A law that bends
     (:func:`_bends`) may agree with rietx's on :data:`_D_SAMPLE_RANGE` and leave
-    it further out, and the file states an end that does not read
-    (:func:`_stated_range`)."""
+    it further out, and the file states an end, or an ``extra_X`` past one, that
+    does not read (:func:`_stated_range`)."""
     if not bank.unread or not _bends(law):
         return None
     ends = " and ".join(bank.unread)
@@ -926,7 +942,7 @@ def _unjudged(bank, law, form: str) -> str | None:
             f"a function of D_spacing (Exp, Ln, Abs or the like) that may depart from "
             f"it at other d. Instead of that text, give {ends} once for this dataset, as "
             f"{'a plain number' if len(bank.unread) == 1 else 'plain numbers'}: the "
-            f"flight time in µs that TOPAS uses. The law is then checked over that "
+            f"value in µs that TOPAS uses. The law is then checked over that "
             f"range, and still refused if it departs there")
 
 
@@ -1223,15 +1239,19 @@ def _read_bank(k, constructs, span, range_span, loops, bodies, in_file, macros,
         bank.refuse("lam", "an emission profile on a time-of-flight bank "
                     "offsets every peak by its `lo` (measured)")
 
-    extra, _ = _stated_range(range_span, loops, bodies, unsettled, names,
-                             ("extra_X_left", "extra_X_right"))
-    if extra != (None, None):       # 0.5 is TOPAS's, and stands for one not known
-        bank.extra_x = tuple(0.5 if x is None or math.isnan(x) else x for x in extra)
+    extra, extra_unread = _stated_range(range_span, loops, bodies, unsettled, names,
+                                        ("extra_X_left", "extra_X_right"))
+    if extra != (None, None):
+        bank.extra_x = tuple(0.5 if x is None else None if math.isnan(x) else x
+                             for x in extra)
     bank.ends, bank.unread = _stated_range(
         range_span, loops, bodies, unsettled, names)
+    for end, keyword in zip(bank.ends, ("extra_X_left", "extra_X_right")):
+        if end is not None and keyword in extra_unread:     # past no end it is unused
+            bank.unread[keyword] = extra_unread[keyword]
     bank.start_x, bank.finish_x = (
         None if x is None or math.isnan(x) else x for x in bank.ends)
-    per_phase, doubts = [], {}
+    per_phase, texts, doubts = [], [], {}
     for i in phases or [0]:
         one = TopasTOFBank(dataset=k, ends=bank.ends, unread=bank.unread,
                            extra_x=bank.extra_x)
@@ -1244,23 +1264,19 @@ def _read_bank(k, constructs, span, range_span, loops, bodies, in_file, macros,
         _read_scale(one, text)
         _read_shape(one, text, names, symbols, reads)
         per_phase.append(one)
+        texts.append((text, names))
     for one in per_phase:
         for c, why in one.refused:
             bank.refuse(c, _as_written(why))
     if said is not None:
         said.update({_as_written(sentence): None for sentence in doubts})
     first = per_phase[0]
-    for one in per_phase[1:]:
-        for attr in ("calibration", "profile"):
-            a, b = getattr(first, attr), getattr(one, attr)
-            same = a.keys() == b.keys() and all(
-                math.isclose(float(getattr(a[x], "value", a[x])),
-                             float(getattr(b[x], "value", b[x])),
-                             rel_tol=_EXACT, abs_tol=1e-300) for x in a)
-            if not same:
-                bank.refuse(f"per-phase {attr}", "the phases of this dataset "
-                            "state different ones, and rietx's belongs to the "
-                            "bank")
+    for attr in ("calibration", "profile"):
+        differ = {n: keys for n, one in enumerate(per_phase)
+                  if (keys := _differing(getattr(first, attr), getattr(one, attr)))}
+        if differ:
+            bank.refuse(f"per-phase {attr}", _as_written(
+                _per_phase(differ, texts, first.sources.get("difc_name"), per_phase)))
     bank.calibration, bank.profile = first.calibration, first.profile
     bank.sources = first.sources
     bank.flagged = first.flagged
@@ -1275,6 +1291,82 @@ def _read_bank(k, constructs, span, range_span, loops, bodies, in_file, macros,
         bank.background = [Parameter(value=float(v)) for v in re.findall(
             rf"({_topas._NUM})`?(?:_{_topas._NUM})?", m["vals"])]
     return bank
+
+
+#: What states each group of a bank's numbers, for :func:`_per_phase`: the words
+#: for the group, what its fields start with, its macros and its keywords.
+_STATED_BY = (
+    ("calibrations", ("tzero", "dif"), ("TOF_x_axis_calibration",), ("pk_xo",)),
+    ("peak widths", ("sig", "gam"), ("TOF_PV",), ("pv_fwhm", "pv_lor")),
+    ("exponentials", ("alpha", "beta"), ("TOF_Exponential",), ("exp_conv_const",)))
+
+
+def _differing(a: dict, b: dict) -> list[str]:
+    """The fields two phases of a bank state differently, or one of them alone."""
+    def value(x):
+        return float(getattr(x, "value", x))
+    return [k for k in dict.fromkeys((*a, *b)) if k not in a or k not in b or not
+            math.isclose(value(a[k]), value(b[k]), rel_tol=_EXACT, abs_tol=1e-300)]
+
+
+def _statements(text: str, macros: tuple, keywords: tuple) -> list[str]:
+    """Each call of ``macros`` and each value of ``keywords`` in ``text``, as the
+    file writes it."""
+    out = [f"{name}({', '.join(args)})" for name in macros
+           for args in _macro_calls(text, name)]
+    for keyword in keywords:
+        for m in re.finditer(rf"\b{keyword}\b", _topas._masked(text)):
+            words = re.match(r"\s*(?:[@!]\s*)?(?:(?:[A-Za-z_]\w*\s*)?=[^;]*;|"
+                             rf"(?:[A-Za-z_]\w*\s+)?{_topas._NUM}|[^\s{{}}]*)",
+                             text[m.end():]).group()
+            out.append(" ".join((keyword + words).split()))
+    return out
+
+
+def _per_phase(differ: dict, texts: list, difc_name: str | None, banks: list) -> str:
+    """How the phases of a dataset differ in what rietx keeps once for the bank,
+    as words for a refusal: the fields (``differ``, by phase), and what the
+    first phase and the first that differs from it write for them.  Where the
+    two write the same, the value behind each name that is not the same."""
+    n, *others = differ
+    (one, mine), (two, theirs) = texts[0], texts[n]
+
+    def behind(statement: str, names: dict, bank) -> dict:
+        out = {x: names.get(x) for x in _reached(statement, names)}
+        if difc_name in out and "difc" in bank.calibration:
+            out[difc_name] = float(bank.calibration["difc"].value)
+        return out
+
+    def quoted(statements, others, names, bank, other_names, other_bank) -> str:
+        said = []
+        for statement in statements:
+            here = behind(statement, names, bank)
+            there = behind(statement, other_names, other_bank)
+            apart = [x for x in here if here[x] != there.get(x)]
+            if statement in others and not apart:
+                continue
+            values = " and ".join(
+                f"`{x}` " + ("has no value" if here[x] is None else f"is {here[x]:.12g}"
+                             if not isinstance(here[x], str) else f"is `{here[x].strip()}`")
+                for x in apart if statement in others)
+            said.append(f"`{statement}`" + (f" where {values}" if values else ""))
+        return " and ".join(said) or "none"
+
+    parts = []
+    for words, starts, macros, keywords in _STATED_BY:
+        keys = [k for k in differ[n] if k.startswith(starts)]
+        if keys:
+            a, b = (_statements(text, macros, keywords) for text in (one, two))
+            parts.append(
+                f"different {words} ({', '.join(keys)}): `str` 1 states "
+                f"{quoted(a, b, mine, banks[0], theirs, banks[n])} and `str` {n + 1} "
+                f"{quoted(b, a, theirs, banks[n], mine, banks[0])}")
+    more = " and ".join(f"`str` {i + 1}" for i in others)
+    return (f"the phases of this dataset state {'; and '.join(parts)}. "
+            + (f"{more} differ{'' if len(others) > 1 else 's'} from `str` 1 too. "
+               if more else "")
+            + "rietx keeps one set for the bank, so it reads a dataset whose "
+              "every `str` states the same")
 
 
 def _read_calibration(bank, text, names, symbols, reads) -> None:

@@ -2951,7 +2951,7 @@ _EQUATION_NAME = re.compile(
 
 #: What an equation may hold for :func:`_resolve` to evaluate it, for a refusal.
 _EVALUATES = ("it takes + - * / ^, parentheses, Pi and Ln, Exp, Sqrt, Sin, Cos, "
-              "Tan, ArcTan and Abs")
+              "Tan, ArcTan, Abs, Min and Max")
 
 
 def _rests_on_request(read: _Read | None, symbols: dict[str, float]) -> bool:

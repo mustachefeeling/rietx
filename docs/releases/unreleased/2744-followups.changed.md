@@ -1,0 +1,2 @@
+- **A TOPAS time-of-flight file says more of what stops it** (WP-2328).
+  A dataset refused because its phases state different peak shapes or calibrations now names the parameters that differ and quotes the text of two phases, where it named neither. A `start_X` or `finish_X` written with `Min` or `Max` of constants, such as `Max(lo, 100)`, now reads. An `extra_X_left` or `extra_X_right` rietx cannot read counted as TOPAS's 0.5 with nothing said. A law that can leave rietx's beyond 0.25 to 8 Å is now refused there, and the message quotes the text and asks for a number.
