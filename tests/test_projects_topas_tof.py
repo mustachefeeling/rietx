@@ -1049,6 +1049,17 @@ def test_the_writer_names_the_extra_range_rietx_keeps(tmp_path):
     assert left > -math.log(1e-4) / beta
 
 
+def test_a_side_of_the_extra_range_not_given_is_written_as_rietxs_own():
+    """``bank.extra_x`` holds ``None`` for a side that was not read, and goes straight back into the writer."""
+    st, ins = _model()
+    ends = (5000.0, 30000.0)
+    own = TT._extra_x(ins.source, ends)
+    for given, written in ((None, own), ((None, 0.5), (own[0], 0.5)), ((40.0, None), (40.0, own[1]))):
+        text = TT.from_tof(st, ins, data_file="bank.xye", x_range=ends, extra_x=given)
+        sides = [float(re.search(rf"extra_X_{side} (\S+)", text)[1]) for side in ("left", "right")]
+        assert sides == pytest.approx(written)
+
+
 def test_the_written_extra_range_holds_a_lorentzian_banks_pattern_at_start_x():
     """#1548 review round 3, follow-up 1: ``_extra_x``'s resolution term is
     6σ + 10γ, and a Lorentzian 10 FWHM out is 1/401 of its peak.  Measured

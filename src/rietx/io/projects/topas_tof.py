@@ -1868,7 +1868,10 @@ def from_tof(structure, instrument, *, data_file: str, x_range: tuple | None = N
     one late exponential whose rates are rietx's α(d) and β(d); every profile
     and calibration constant is a declared ``prm`` carrying its refine flag,
     so :func:`read_tof_banks` reads the same numbers back. The phase scale is
-    S_TOPAS = S_rietx·sin θ_bank/0.01. Refused: an incident spectrum
+    S_TOPAS = S_rietx·sin θ_bank/0.01. ``extra_x`` is ``(extra_X_left,
+    extra_X_right)`` for an ``x_range``; a side not given, or ``None`` as
+    :attr:`TopasTOFBank.extra_x` holds one that was not read, is how far past
+    that end rietx's own peaks reach (:func:`_extra_x`). Refused: an incident spectrum
     (``ITYP`` ≠ 0), an absorption or extinction correction, and a zero-width
     peak — none has a counterpart this writer can state.
     """
@@ -1911,7 +1914,8 @@ def from_tof(structure, instrument, *, data_file: str, x_range: tuple | None = N
     if x_range is not None:
         lines.append(f"   start_X {_fmt(x_range[0])}")
         lines.append(f"   finish_X {_fmt(x_range[1])}")
-        left, right = extra_x if extra_x is not None else _extra_x(src, x_range)
+        left, right = (own if given is None else given for given, own in
+                       zip(extra_x or (None, None), _extra_x(src, x_range), strict=True))
         lines.append(f"   extra_X_left {_fmt(left)}")
         lines.append(f"   extra_X_right {_fmt(right)}")
     bkg = getattr(instrument.background, "coefficients", None)
