@@ -108,6 +108,11 @@ Under those, extinction's esd passes on every constant-wavelength family, by a f
 Of the measured time-of-flight banks below, `mn1` misses both.
 Whether those are the bar for "more families agree" is the maintainer's to say.
 
+**Which patterns count.** The step is 1e-6 times the larger of the seed and the value, so a pattern tests the seed at its answer only when extinction ends below it.
+Four do: SRM 660c, FAP, PbSO4 X-ray and `si2`, all at 0 and all within 0.2 %. `mn1` ends at the seed and reads it at x10.
+On NAC, PbSO4 neutron, LaMnO3, corundum, `si1`, `mn2` and `mn5` extinction ends above ten times the seed, so the step at the answer is the same in every arm and their agreement says little.
+`si1`, `mn2` and `mn5` are read again below with extinction set to 0. There x1, x10 and /10 are within 0.4 % of the accurate esd.
+
 ### Measured time-of-flight banks
 
 Two instruments, public data, extinction freed last from 0, as above.

@@ -928,6 +928,7 @@ At /10 the refits of cpd-1e and 1h also stop at another answer (0.029 and 0.019 
 On five measured time-of-flight banks (HRPD silicon, WISH MnNdMnSbO6) extinction's esd stays within 1 % on four.
 On the fifth, WISH bank 1, it moves by 2.0 % and a value by 0.047 esd, past both of that test's bars.
 That bank does not determine extinction. With the seed untouched, starts times 1 + 1e-12 move the esd by 0.9 %, and times 1 - 1e-12 by 2.3 %; the second arm was added after the others were seen.
+Only four patterns read the seed at their answer, because extinction ends at 0: SRM 660c, FAP, PbSO4 X-ray and one HRPD bank. They stay within 0.2 %. The others agree mostly because the step does not change.
 At a fixed answer the shipped seed is up to 0.7 % off the accurate esd there, and a seed 1000 times larger is within 4e-6 on all five.
 
 No value, tier or approval date changed; the evidence and grounds of both rows did.
