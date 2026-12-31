@@ -914,6 +914,20 @@ No row this WP lists still names the second pass as owed.
 
 ## Handover log
 
+### 2026-12-31 — both floor seeds measured after #2715, and both stay at tier 3 (Claude)
+
+Yue's condition of 2026-11-21 for `FLOOR_SEED_DEG` was a test on cpd-1a showing the esds steady.
+They are not. W and the Gaussian widths have no esd since #2715, but zincite's `lor_size` esd still moves by 17 % with the seed.
+It moves as much when the seed is untouched and the starts change by 1e-12.
+The covariance still inverts the flat direction, and rounding in it leaks into V and the Lorentzian widths.
+WP-2230 names the repair, an accurate width column with that direction removed.
+
+`FLOOR_SEED_UM2` was at tier 3 until more families agree. Extinction's esd holds to 1e-4 on six measured ones, against 5e-5 set before the runs.
+**Open for the maintainer:** is the bar for this row the 1 % of an esd that `tests/test_cross_backend.py` uses? If so, only a measured time-of-flight pattern with extinction is missing.
+
+No value, tier or approval date changed; the evidence and grounds of both rows did.
+`2017-batch/group_n_floor_seeds_20261231_summary.md` has the tables. Branch `owed/floor-seed-tier`, no PR.
+
 ### 2026-12-27 — auto_background picks nothing for a P-spline (ghostshift runner)
 
 Yue, 2026-12-27, of the list of judgements rietx could drop: "10-13: drop them." Item 12.
