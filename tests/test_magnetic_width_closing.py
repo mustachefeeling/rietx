@@ -70,7 +70,7 @@ def _table(*, magnetic=True, source="neutron"):
 
 def _settled(plan: rx.RefinementPlan, table) -> rx.RefinementPlan:
     """What a fit does first: settle an unset closing window from its table."""
-    return plan._settled_for(table.would_free(plan._stage_globs()))
+    return plan._settled_for(table.would_move(plan._stage_globs()))
 
 
 def test_the_preset_keeps_the_closing_stage_on_a_table_that_frees_a_width():
@@ -144,7 +144,7 @@ def test_an_unset_value_survives_a_copy_and_a_stage_added_in_place():
     (``examples/nac_11bm.py``) counts when the fit settles it."""
     plan = PLAN_PRESETS["mccusker_default"]()
     copy = replace(plan, correlation_guard=0.9)
-    assert copy.closing_window_tol == "auto" and copy._settled_closing_tol is None
+    assert copy.closing_window_tol == "auto"
     plan.stages.append(Stage("magnetic_width", ["phases.*.magnetic_lor_size"]))
     for each in (plan, copy, replace(plan, correlation_guard=0.8)):
         assert _settled(each, _table()).closing_window_tol in (None, CLOSING_WINDOW_TOL)
@@ -200,12 +200,187 @@ def test_a_nuclear_fit_with_a_catch_all_stage_runs_no_closing_stage():
     y = y / y.max() * 2.0e4 + 200.0
     data = rx.PatternData(two_theta=tt.tolist(), intensity=y.tolist(),
                           sigma=np.sqrt(y).tolist())
-    ref = rx.Refinement(structure.model_copy(deep=True), ins.model_copy(deep=True),
-                        history=False)
+    ref = rx.Refinement(structure.model_copy(deep=True), ins.model_copy(deep=True))
     res = ref.fit(data, plan=rx.RefinementPlan(stages=[Stage("all", ["phases.*.scale"]),
                                                        Stage("catch", ["phases.*"])]))
     assert res.stages[-1].name != CLOSING_STAGE_NAME
-    assert ref._last_plan.closing_window_tol is None
+    # what each step of the history says it ran at, a closing stage's 1e-3 included
+    nodes = [n.action for n in ref.history.lineage(ref._head_id)
+             if n.action.kind == "stage"]
+    assert [(a.name, a.window_area_tol) for a in nodes] == [("all", None), ("catch", None)]
+
+
+# ==================== a width tied to a freed variable moves (#1854, 2026-12-15)
+
+SIZE_PATH = "phases.0.magnetic_lor_size"
+
+
+def _follow(ref, by="tie"):
+    """The magnetic size width made to follow ``vars.w``."""
+    ref.add_variable("w", 0.0, min=0.0)
+    if by == "tie":
+        ref.tie(SIZE_PATH, {"vars.w": 1.0})
+    else:
+        ref.tie(SIZE_PATH, expression="2*w")
+    return ref
+
+
+def _tied_plan(**kw):
+    """Everything the one-stage plan frees but the strain width, and the variable."""
+    return rx.RefinementPlan(stages=[Stage("all_at_once", [
+        "phases.*.scale", "instrument.background.c*", "phases.*.atoms.*.moment.dof*",
+        "vars.*"])], **kw)
+
+
+@pytest.mark.parametrize("by", ["tie", "expression"])
+def test_a_width_that_follows_a_freed_variable_keeps_the_closing_stage(by):
+    data, ins = _data_and_instrument()
+    ref = _follow(rx.Refinement(rx.Structure(phases=[_mnf2()]), ins, history=False), by)
+    table = ref._prepare_table(restore=False)
+    globs = _tied_plan()._stage_globs()
+    # no column of θ is a width, and the width moves all the same
+    assert SIZE_PATH not in table.would_free(globs)
+    moves = table.would_move(globs)
+    assert SIZE_PATH in moves
+    assert ref._settled_plan(_tied_plan()).closing_window_tol == CLOSING_WINDOW_TOL
+    # with the variable left alone the width stands still
+    still = rx.RefinementPlan(stages=[Stage("s", ["phases.*.scale", SIZE_PATH])])
+    assert ref._settled_plan(still).closing_window_tol is None
+    # one answer to "can this row move?": the table's own once the globs are freed
+    table.set_vary(globs, True)
+    assert moves == table.moving_paths
+
+
+def test_a_tied_width_lands_on_the_closing_stage_answer():
+    """Without the closing stage the width stopped 0.60 plain esd short of it."""
+    data, ins = _data_and_instrument()
+
+    def fit(**kw):
+        start = _mnf2()
+        start.scale.value = 0.02
+        ref = _follow(rx.Refinement(rx.Structure(phases=[start]),
+                                    ins.model_copy(deep=True), history=False))
+        res = ref.fit(data, plan=_tied_plan(**kw))
+        return res, {p.path: (p.value, p.stderr_uncorrected) for p in res.parameters}
+
+    res, rows = fit()
+    assert res.stages[-1].name == CLOSING_STAGE_NAME
+    assert res.stages[-1].window_area_tol == CLOSING_WINDOW_TOL
+    closed = fit(closing_window_tol=CLOSING_WINDOW_TOL)[1]
+    assert _worst(rows, closed)[0] <= ESD_BAR
+    declined = fit(closing_window_tol=None)[1]           # the control can fail
+    assert _worst(declined, closed)[0] > ESD_BAR
+
+
+# =================== a plan nobody has settled does not list its stages (#1854)
+
+@pytest.mark.parametrize("read", [
+    "closing_stage", "run_stages", "stage_window_tols", "stage_lorentz_window_tols",
+    "stage_ftols", "stage_shift_tols"])
+def test_an_unsettled_plan_refuses_to_list_its_stages(read):
+    plan = PLAN_PRESETS["magnetic_width"]()
+    with pytest.raises(ValueError, match="closing_window_tol is 'auto'"):
+        getattr(plan, read)()
+    settled = getattr(_settled(plan, _table()), read)()
+    if read != "closing_stage":
+        assert len(settled) == len(plan.stages) + 1
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_the_window_counts_the_closing_stage_from_the_start(tmp_path, monkeypatch, staged):
+    """The progress line's stage count, before the fit's first event corrects it."""
+    from rietx.gui.session import GuiSession
+
+    data, ins = _data_and_instrument()
+    start = _mnf2()
+    start.scale.value = 0.02
+    xye = tmp_path / "mnf2.xye"
+    np.savetxt(xye, np.column_stack([data.two_theta, data.intensity,
+                                     np.sqrt(np.maximum(data.intensity, 1.0))]))
+    project = rx.Project.create(tmp_path / "mnf2.rex", pattern=xye, instrument=ins,
+                                structure=rx.Structure(phases=[start]),
+                                plan="magnetic_width")
+    session = GuiSession(project, state_dir=tmp_path / "state")
+    # the run is not started, so no event can correct the count
+    monkeypatch.setattr(GuiSession, "_work", lambda self, call, stream, summarize:
+                        stream.close())
+    frame = session.run({"kind": "fit", "staged": staged})
+    assert frame["run"]["n_stages"] == (len(PLAN_PRESETS["magnetic_width"]().stages)
+                                        if staged else 1) + 1
+
+
+# ======================================================= a joint fit settles too
+
+def _joint(wavelengths=(LAMBDA_CW, 1.2), sources=("neutron", "neutron"), **kw):
+    ins = [rx.Instrument.constant_wavelength_neutron(lam) if source == "neutron"
+           else rx.Instrument.bragg_brentano()
+           for lam, source in zip(wavelengths, sources, strict=True)]
+    return rx.JointRefinement(rx.Structure(phases=[_mnf2()]), ins, **kw)
+
+
+@pytest.mark.parametrize("globs", [
+    ["phases.*.magnetic_lor_*"], ["phases.*"], ["pattern.1.*"], ["vars.*"], [SIZE_PATH],
+    ["phases.*.scale", "instrument.background.c*"], ["phases.9.*"]])
+@pytest.mark.parametrize("tied", [False, True], ids=["free", "tied"])
+def test_the_joint_dry_runs_are_what_set_vary_does(globs, tied):
+    """``would_free`` against the rows ``set_vary`` returns, and ``would_move``
+    against ``moving_paths`` after it, with the table untouched by either."""
+    ref = _joint()
+    if tied:
+        _follow(ref)
+    table = ref.mtable
+    table.set_vary(["*"], False)
+    before = table.moving_paths
+    frees, moves = table.would_free(globs), table.would_move(globs)
+    assert table.moving_paths == before == []
+    assert frees == table.set_vary(globs, True)
+    assert moves == table.moving_paths
+    if tied and globs in (["vars.*"], [SIZE_PATH]):
+        assert SIZE_PATH in moves and SIZE_PATH not in frees
+
+
+def _joint_data():
+    data, ins = _data_and_instrument()
+    ins = [ins.model_copy(deep=True), ins.model_copy(deep=True)]
+    return data, ins
+
+
+@pytest.mark.parametrize(("tied", "globs", "closes"), [
+    (False, ["phases.*.magnetic_lor_size"], True),
+    (True, ["vars.*"], True),
+    (False, ["phases.*.atoms.*.moment.dof*"], False)],
+    ids=["width-freed", "width-tied", "no-width"])
+def test_a_joint_fit_settles_the_closing_stage_from_its_own_table(tied, globs, closes):
+    data, ins = _joint_data()
+    start = _mnf2()
+    start.scale.value = 0.02
+    ref = rx.JointRefinement(rx.Structure(phases=[start]), ins)
+    if tied:
+        _follow(ref)
+    res = ref.fit([data, data], plan=rx.RefinementPlan(stages=[
+        Stage("s", ["phases.*.scale", "instrument.background.c*", *globs], max_iter=8)]))
+    ran = [(s.name, s.window_area_tol) for s in res.stages]
+    assert ran == [("s", None)] + ([(CLOSING_STAGE_NAME, CLOSING_WINDOW_TOL)] if closes else [])
+
+
+# ====================================== a fit with no plan (Yue on #1854, 2026-12-23)
+
+def test_a_fit_with_no_plan_and_a_flagged_width_ends_on_the_closing_stage():
+    """The flags' plan takes the ``"auto"`` default too, so its answer is the
+    preset's.  Its own ``final`` stage, one more solve at the declared
+    stages' windows, runs before the closing stage."""
+    data, ins = _data_and_instrument()
+    start = _mnf2()
+    start.scale.value = 0.02
+    ref = rx.Refinement(rx.Structure(phases=[start]), ins.model_copy(deep=True),
+                        history=False)
+    ref.set_vary(_WIDTH_GLOBS, True)
+    res = ref.fit(data)
+    assert [s.name for s in res.stages][-2:] == ["final", CLOSING_STAGE_NAME]
+    assert res.stages[-1].window_area_tol == CLOSING_WINDOW_TOL
+    rows = {p.path: (p.value, p.stderr_uncorrected) for p in res.parameters}
+    worst, path = _worst(rows, _reference())
+    assert worst <= ESD_BAR, f"{worst:.3f} plain esd on {path} (bar {ESD_BAR})"
 
 
 # ======================================================== the answer (#1850)

@@ -9879,6 +9879,15 @@ class Refinement:
             if claim is not None:
                 _writer.release(claim)
 
+    def _settled_plan(self, plan: RefinementPlan) -> RefinementPlan:
+        """``plan`` with an ``"auto"`` closing window settled as :meth:`fit` settles it.
+
+        For a caller that counts or lists a plan's stages before the fit runs
+        (the window's progress line), on this refinement's own table.
+        """
+        table = self._prepare_table(restore=False)
+        return plan._settled_for(table.would_move(plan._stage_globs()))
+
     def _plan_frees(self, plan: RefinementPlan) -> frozenset[str]:
         """The paths ``plan`` leaves free at its end, asked of the table.
 
@@ -9990,7 +9999,8 @@ class Refinement:
         if not wanted:
             return []
         frees: set[str] = set()
-        for stage in plan.run_stages(paths=[e.path for e in table.entries]):
+        # the declared stages: a closing stage frees nothing they do not
+        for stage in plan.stages:
             frees.update(table.would_free(stage.turn_on))
         lam = table._wavelength_paths()
         lam_set = [p for p in wanted if p in lam]
@@ -10437,7 +10447,7 @@ class Refinement:
                                     phase_modes(self.structure, mode))
             _refuse_rows_on_held_values(self.structure, table,
                                         phase_modes(self.structure, mode),
-                                        plan.run_stages())
+                                        plan.stages)
         self._mode = mode
         self._limits = limits
         # each plan starts from nothing free among the rows left to it (WP-2341,
@@ -10446,12 +10456,12 @@ class Refinement:
         self._held = []
         # The plan's "auto" closing window is settled from this fit's own table
         # (Yue, #1854, 2026-12-07): the stages' globs, matched as ``set_vary``
-        # matches them, either reach a magnetic width or do not, so the table
+        # matches them, either move a magnetic width or do not, so the table
         # is built before anything records the plan.  Held for the whole fit:
         # the record, the events and every stage read the settled plan.
         table = self._prepare_table(restore=False)
         table.reopen_limits(self._opened_limits)
-        plan = plan._settled_for(table.would_free(plan._stage_globs()))
+        plan = plan._settled_for(table.would_move(plan._stage_globs()))
         # state summary() reads for the "protocol actually run" section —
         # nothing computes from these, they are only ever printed back
         self._last_plan = plan

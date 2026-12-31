@@ -2036,7 +2036,7 @@ def _reference_closing(reference_plan: RefinementPlan, caller_plan: RefinementPl
     table = _trial_refinement(child_structure, instrument, carried=carried,
                               ip=ip)._table_for(child_structure)
     tol = caller_plan._settled_for(
-        table.would_free(caller_plan._stage_globs())).closing_window_tol
+        table.would_move(caller_plan._stage_globs())).closing_window_tol
     return replace(reference_plan, closing_window_tol=tol)
 
 
@@ -4362,7 +4362,8 @@ def _free_row_rank(structure, instrument, data, ref, plan, *,
     from ..refine import _left_free
 
     table = ref._table_for(structure)
-    freed = {p for stage in plan.run_stages()
+    # the declared stages: a closing stage leaves free nothing they do not
+    freed = {p for stage in plan.stages
              for p in _left_free(table.would_free(stage.turn_on), stage)}
     dof = _moments.MOMENT_DOF_PATH
     caller_fixed = tuple(e.path for e in table.entries

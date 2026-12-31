@@ -2603,21 +2603,36 @@ class MultiParameterTable:
         return list(changed)
 
     def would_free(self, path_globs: list[str]) -> list[str]:
-        """The joint rows :meth:`set_vary` would free, with nothing touched.
+        """The joint rows :meth:`set_vary` would free, with nothing touched."""
+        return list(dict.fromkeys(
+            self._canonical(h, p)
+            for h, hit in enumerate(self._would_match(path_globs))
+            for p in self.tables[h].would_free(hit)))
 
-        ``JointRefinement.fit`` also reads it, to settle a plan's ``"auto"``
-        closing window (#1854).
+    def would_move(self, path_globs: list[str]) -> list[str]:
+        """The joint rows that would move with what ``set_vary(path_globs, True)`` frees.
+
+        ``ParameterTable.would_move`` across the patterns, each row named as
+        :attr:`moving_paths` names it.  ``JointRefinement.fit`` settles a
+        plan's ``"auto"`` closing window from it (#1854).
         """
-        coupled = self._parametric_reached(path_globs)
         out: dict[str, None] = {}
-        for h, table in enumerate(self.tables):
-            hit = [e.path for e in table.entries
-                   if e.tie is None and not e.locked and (
-                       self._canonical(h, e.path) in coupled or any(
-                           fnmatch.fnmatchcase(self._canonical(h, e.path), g)
-                           or fnmatch.fnmatchcase(e.path, g) for g in path_globs))]
-            out.update((self._canonical(h, p), None) for p in table.would_free(hit))
+        for h, hit in enumerate(self._would_match(path_globs)):
+            table = self.tables[h]
+            moves = set(table.would_move(hit))
+            out.update((self.row_path(h, e), None)
+                       for e in table.entries if e.path in moves)
         return list(out)
+
+    def _would_match(self, path_globs: list[str]) -> list[list[str]]:
+        """Each pattern's bare paths that :meth:`set_vary` would hand its table."""
+        coupled = self._parametric_reached(path_globs)
+        return [[e.path for e in table.entries
+                 if e.tie is None and not e.locked and (
+                     self._canonical(h, e.path) in coupled or any(
+                         fnmatch.fnmatchcase(self._canonical(h, e.path), g)
+                         or fnmatch.fnmatchcase(e.path, g) for g in path_globs))]
+                for h, table in enumerate(self.tables)]
 
     def row_path(self, h: int, entry) -> str:
         """The name pattern ``h``'s ``entry`` goes by in the joint result.

@@ -169,7 +169,7 @@ A plan can end with one more stage than it declares.
 The closing stage compiles the model again at the answer, with peak windows that drop `RefinementPlan.closing_window_tol` of each peak's area, and solves once more with every pattern any declared stage freed.
 The default, `closing_window_tol="auto"`, lets the fit's parameter table decide when the fit starts.
 A fit that frees no magnetic width runs no closing stage.
-A fit whose table frees a [magnetic width](magnetic.md#magnetic-peak-width) runs one at 1e-3.
+A fit whose table frees a [magnetic width](magnetic.md#magnetic-peak-width) runs one at 1e-3, and so does one that frees a variable a magnetic width is tied to.
 The fit records the number its closing stage ran at, never `"auto"`.
 A project file, a `PlanSpec` and the [text document](gui-power.md) spell the default `"auto"` too.
 `instrument_calibrate` keeps it, since every later fit inherits a calibration's error.
@@ -182,6 +182,8 @@ from rietx.schemas.plan import CLOSING_WINDOW_TOL
 
 plan = rx.RefinementPlan.lab_bragg_brentano()
 assert plan.closing_window_tol == "auto"
+
+plan.closing_window_tol = None
 assert plan.run_stages() == plan.stages
 
 plan.closing_window_tol = CLOSING_WINDOW_TOL
@@ -193,6 +195,8 @@ assert plan.stage_window_tols()[-1] == 1e-3
 
 `RefinementPlan.closing_stage` returns the closing stage, or `None` for a plan without one.
 `RefinementPlan.stage_window_tols` lists the window fraction of each stage in `run_stages`, with `None` for a declared stage's 2 %.
+A plan still at `"auto"` cannot list its stages, because the fit's table has yet to decide: these methods, `run_stages` and the lists parallel to it raise `ValueError`.
+After a fit, `RefinementResult.stages` has one entry for each stage that ran.
 
 A stage fixes its peak windows, its reflection list and its axial-divergence sample points at the values it starts from, and holds them while the solver runs ([The forward model](../theory/forward-model.md)).
 Each window drops 2 % of its peak's area, as TOPAS's default does, and more once a peak widens during the stage.

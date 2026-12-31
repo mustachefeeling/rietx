@@ -204,12 +204,12 @@ def is_magnetic_width_path(path: str) -> bool:
     return path.rsplit(".", 1)[-1] in MAGNETIC_WIDTH_NAMES
 
 
-def default_closing_window_tol(freed: Iterable[str]) -> float | None:
+def default_closing_window_tol(moving: Iterable[str]) -> float | None:
     """What a plan's ``closing_window_tol`` of ``"auto"`` settles to, from the table.
 
-    :data:`CLOSING_WINDOW_TOL` when ``freed``, the parameter-table paths the
-    plan's stages would free (``ParameterTable.would_free``, ``set_vary``'s own
-    matcher), holds a magnetic width, else ``None``, WP-2222's default.  Ruled
+    :data:`CLOSING_WINDOW_TOL` when ``moving``, the parameter-table paths the
+    plan's stages would move (``ParameterTable.would_move``: what ``set_vary``
+    would free, and what follows it), holds a magnetic width, else ``None``, WP-2222's default.  Ruled
     on #1708 (2026-11-19, before WP-2222 merged) and built for #1850: a
     magnetic width freed from zero is drawn on windows sized at
     ``MAGNETIC_SIZING_FLOOR``, whose ground is "behind the closing stage
@@ -221,12 +221,14 @@ def default_closing_window_tol(freed: Iterable[str]) -> float | None:
 
     **The table decides, never the text of a glob** (Yue, 2026-12-07, option
     C on #1854).  A catch-all such as ``*`` or ``phases.*`` on a nuclear fit
-    reaches no magnetic width, so that fit keeps ``None``; a tied, locked or
-    held width, or one the pattern's source cannot draw (force-fixed), is not
-    reached and does not count.  An explicit ``None`` still declines it, and
+    reaches no magnetic width, so that fit keeps ``None``; a locked or held
+    width, or one the pattern's source cannot draw (force-fixed), does not
+    move and does not count.  A width tied to a freed variable moves, so it
+    counts (Mike on #1854, 2026-12-15): on #1850's MnF₂ repro such a fit
+    stopped 0.60 plain esd from its closing-stage answer.  An explicit ``None`` still declines it, and
     ``strategy.magnetic._close`` keeps its own 1e-3 as before.
     """
-    return CLOSING_WINDOW_TOL if any(is_magnetic_width_path(p) for p in freed) else None
+    return CLOSING_WINDOW_TOL if any(is_magnetic_width_path(p) for p in moving) else None
 
 
 #: Where a plan's last declared stage stops, in the esd of each free parameter

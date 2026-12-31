@@ -5657,6 +5657,23 @@ class ParameterTable:
                 if self._glob_reaches(e, globs, True)
                 and not self._box_glob_skip(e, path_globs)]
 
+    def would_move(self, path_globs: list[str]) -> list[str]:
+        """The rows that would move with what ``set_vary(path_globs, True)`` frees.
+
+        :meth:`would_free`'s rows and every row that follows one of them, by a
+        tie, a named variable or a derived block (:meth:`entry_reach`), in
+        entry order, with the table untouched: the rows :attr:`moving_paths`
+        would add.  :meth:`would_free` names the columns of θ a call would
+        make, so a question about a *value*, such as whether a magnetic width
+        refines, asks this one.
+        """
+        freed = self.would_free(path_globs)
+        if not freed:
+            return []
+        reach = self.entry_reach()
+        moves = {q for p in freed for q in reach[p]}
+        return [e.path for e in self.entries if e.path in moves]
+
     _BOX_PATHS = ("instrument.profile.box_a", "instrument.profile.box_b")
 
     def _box_glob_skip(self, e: Entry, path_globs: list[str]) -> bool:

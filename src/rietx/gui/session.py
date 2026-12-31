@@ -2215,7 +2215,7 @@ class GuiSession:
         table = p.refinement._prepare_table(restore=False)
         # an "auto" closing window is settled from this table, as a fit settles
         # it from its own (#1854)
-        plan = plan._settled_for(table.would_free(plan._stage_globs()))
+        plan = plan._settled_for(table.would_move(plan._stage_globs()))
 
         stages: list[dict] = []
         for stage in plan.stages:
@@ -3505,7 +3505,7 @@ class GuiSession:
 
             summarize = _summarize_first_fit
             label = member.label
-            n_stages = len(plan.run_stages())
+            n_stages = len(first._settled_plan(plan).run_stages())
         elif kind == "series":
             # One run on the one machine (WP-1008's charter): a series is N fits,
             # but it is *one* long computation with one cancel token, and
@@ -3658,8 +3658,9 @@ class GuiSession:
                         "how": how[1] if how is not None and how[0] is result else None}
 
             label = TICKED_RUN if ticked else ""
-            # the closing stage counts
-            n_stages = len((_all_at_once(plan) if staged is False else plan).run_stages())
+            # the closing stage counts, which the model's own table decides
+            n_stages = len(p.refinement._settled_plan(
+                _all_at_once(plan) if staged is False else plan).run_stages())
 
         if kind in ("fit", "stage"):
             # first, since the line below reads models a run in flight writes

@@ -15953,8 +15953,9 @@ ROWS: tuple[Row, ...] = (
     Row("rietx.schemas.plan.PlanSpec:closing_window_tol", "default", tier=3, ambiguity=1, value="auto",
         evidence=("\"auto\", settled from the fit's parameter table when the fit starts "
                   "(RefinementPlan._settled_for, schemas.plan.default_closing_window_tol): "
-                  "CLOSING_WINDOW_TOL where the table frees magnetic_lor_size or "
-                  "magnetic_lor_strain, None otherwise; the record carries the number the "
+                  "CLOSING_WINDOW_TOL where the plan's stages move magnetic_lor_size or "
+                  "magnetic_lor_strain in it (ParameterTable.would_move: freed, or tied to a "
+                  "freed variable), None otherwise; the record carries the number the "
                   "closing stage ran at, never \"auto\". "
                   "None, no closing stage, since WP-2222 (2026-11-19): TOPAS cuts each peak at "
                   "0.001 of its own height, 2 % of a Lorentzian, as the declared "
@@ -16015,7 +16016,8 @@ ROWS: tuple[Row, ...] = (
                  "condition and its size are rietx's own, measured on one synthetic family; "
                  "BGMN's closing run, the practice the nuclear default cites, is "
                  "unconditional. The magnetic calls were ruled by Mike on PR #1854 "
-                 "(2026-12-07); the stored format is Yue's ruling of 2026-12-08, "
+                 "(2026-12-07; that a width tied to a freed variable counts, "
+                 "2026-12-15); the stored format is Yue's ruling of 2026-12-08, "
                  "\"Accept both\" (docs/rulings.md)."),
         approved="2026-12-07"),
     Row("rietx.schemas.plan.PlanSpec:shift_over_esd_tol", "default", tier=2, ambiguity=1,

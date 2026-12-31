@@ -300,7 +300,13 @@ from .strategy.refit import (
     _unseeded,
     check_staged,
 )
-from .strategy.staged import CLOSING_STAGE_NAME, RefinementPlan, Stage, resolve_plan
+from .strategy.staged import (
+    CLOSING_STAGE_NAME,
+    RefinementPlan,
+    Stage,
+    _is_auto,
+    resolve_plan,
+)
 
 #: Converged first rungs needed before a caller's ``first_rung_factor`` bounds
 #: anything (WP-1127); read only once a factor is passed, the bound being off
@@ -2425,8 +2431,9 @@ class SequentialRefinement:
                 base_plan = replace(base_plan, n_stages=len(built.stages))
         pawley_any = mode == "pawley" or any(
             ph.intensities == "pawley" for ph in self.structure.phases)
+        closing = getattr(base_plan, "closing_window_tol", None)
         if (pawley_any and self.carry_hkl_intensities
-                and getattr(base_plan, "_settled_closing_tol", None) is None):
+                and (closing is None or _is_auto(closing))):
             # Ruled 2026-11-19 (WP-2222) on a drift along a carried chain:
             # on the ten-pattern ramp of tests/test_pawley.fap_series, Rwp
             # rose to 0.0407 at pattern 5 against about 0.034 with the
@@ -2436,10 +2443,9 @@ class SequentialRefinement:
             # window that reaches no channel, so its tail in the data goes
             # unmodelled.  Cut the data at 72 deg and the carried chain
             # without the closing stage lands within 0.05 esd.  WP-2228's
-            # fix replaces this rule.  The test reads ``_settled_closing_tol``,
-            # which gives an explicit None and an unsettled ``"auto"`` alike
-            # as None (a Pawley table has no magnetic width to settle it), so
-            # the way out is carry_hkl_intensities=False.  The
+            # fix replaces this rule.  An explicit None and an unsettled
+            # ``"auto"`` are read alike (a Pawley table has no magnetic width
+            # to settle it), so the way out is carry_hkl_intensities=False.  The
             # same chain keeps the solver's 1e-9 stop rather than the shift
             # test, for the same reason (WP-2317 R6): what one pattern leaves
             # in its intensities, the next one inherits.

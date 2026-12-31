@@ -84,7 +84,8 @@ def test_none_runs_the_declared_stages_alone():
     unset = _plan()
     assert unset.closing_window_tol == "auto" and unset.closing_window_tol is not None
     assert unset != _plan(closing_window_tol=None)
-    assert unset._settled_closing_tol is None
+    with pytest.raises(ValueError, match="closing_window_tol is 'auto'"):
+        unset.run_stages()
     assert unset._settled_for([]).closing_window_tol is None
     assert PlanSpec().closing_window_tol == "auto"
     # a misspelling is refused when the fit settles the plan, before any stage,

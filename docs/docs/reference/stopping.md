@@ -9,6 +9,7 @@ The tolerance is the relative decrease in cost below which the solver stops.
 import rietx as rx
 
 plan = rx.RefinementPlan.lab_bragg_brentano()
+plan.closing_window_tol = None      # no closing stage
 assert plan.intermediate_ftol == 1e-6
 
 ftols = plan.stage_ftols()
@@ -101,6 +102,7 @@ To reproduce a number from before 1.13, set it to `None` too:
 import rietx as rx
 
 plan = rx.RefinementPlan.lab_bragg_brentano()
+plan.closing_window_tol = None
 plan.shift_over_esd_tol = None
 assert plan.stage_shift_tols() == [None] * len(plan.run_stages())
 ```
@@ -116,6 +118,7 @@ Set `intermediate_ftol` to `None`:
 import rietx as rx
 
 plan = rx.RefinementPlan.lab_bragg_brentano()
+plan.closing_window_tol = None
 plan.intermediate_ftol = None
 assert plan.stage_ftols() == [None] * len(plan.run_stages())
 ```

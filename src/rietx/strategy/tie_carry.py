@@ -273,7 +273,8 @@ def refuse_idle_variables(carried: CarriedTies, refinement, plan,
               if p.startswith(VAR_PREFIX)
               and p.removeprefix(VAR_PREFIX) in carried.variables
               and not mode_fixed_column(reach[p], modes)]
-    freed = {p for stage in plan.run_stages(paths=[e.path for e in table.entries])
+    # the declared stages: a closing stage frees nothing they do not
+    freed = {p for stage in plan.stages
              for p in table.would_free(stage.turn_on)} if wanted else set()
     idle = [p for p in wanted if p not in freed]
     if not idle:

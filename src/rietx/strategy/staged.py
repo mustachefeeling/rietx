@@ -660,34 +660,41 @@ class RefinementPlan:
 
     @property
     def _settled_closing_tol(self) -> float | None:
-        """:attr:`closing_window_tol` as a number or ``None``: ``None`` while ``"auto"``.
+        """:attr:`closing_window_tol` as a number or ``None``, once it is one of them.
 
-        What the closing stage would run at if no table settled the default,
-        which is what a reader without a table (a preview, a stored document)
-        can say.  A fit settles the field first (:meth:`_settled_for`), so after
-        one this is the tolerance the closing stage ran at.
+        ``"auto"`` is refused.  Whether that plan closes is the parameter
+        table's to say (:meth:`_settled_for`), and read as ``None`` it counted
+        a magnetic plan one stage short (#1854).
         """
         value = self.closing_window_tol
-        if isinstance(value, str) and not _is_auto(value):
+        if _is_auto(value):
+            raise ValueError(
+                "this plan's closing_window_tol is 'auto': a fit's parameter table "
+                "decides whether a closing stage runs, so the plan alone cannot "
+                "list its stages.  Set plan.closing_window_tol to None for no "
+                "closing stage, or to 1e-3 for one.  After a fit, result.stages "
+                "lists the stages that ran")
+        if isinstance(value, str):
             # a dataclass validates nothing, so a misspelling is refused here,
             # naming the three values the field takes
             raise ValueError(
                 f"closing_window_tol is a number strictly between 0 and 1, None "
                 f"for no closing stage, or 'auto' for the fit's parameter table "
                 f"to decide (1e-3 where it frees a magnetic width); got {value!r}")
-        return None if _is_auto(value) else value
+        return value
 
     def _stage_globs(self) -> list[str]:
         """Every glob any declared stage frees, in first-seen order."""
         return list(dict.fromkeys(g for s in self.stages for g in s.turn_on))
 
-    def _settled_for(self, freed: Iterable[str]) -> "RefinementPlan":
+    def _settled_for(self, moving: Iterable[str]) -> "RefinementPlan":
         """This plan with an ``"auto"`` :attr:`closing_window_tol` settled from the table.
 
-        ``freed`` is the table paths the stages' globs would free:
-        ``table.would_free(plan._stage_globs())``, ``set_vary``'s own matcher, so
-        a tied, locked or held row and a force-fixed magnetic width do not
-        count.  :func:`~rietx.schemas.plan.default_closing_window_tol` reads
+        ``moving`` is the table paths the stages' globs would move:
+        ``table.would_move(plan._stage_globs())``, the rows ``set_vary`` would
+        free and the rows that follow them.  A width tied to a freed variable
+        counts; a locked or held row and a force-fixed magnetic width do not.
+        :func:`~rietx.schemas.plan.default_closing_window_tol` reads
         them (Yue's ruling, #1854, 2026-12-07: the table, never the text of a
         glob).  A value the caller set, ``None`` included, is returned as it
         is (the same plan); a fit records the plan this returns, so the record
@@ -697,7 +704,7 @@ class RefinementPlan:
             # a value no stage can run at is refused here, before any stage runs
             check_closing_window_tol(self._settled_closing_tol)
             return self
-        return dataclasses.replace(self, closing_window_tol=default_closing_window_tol(freed))
+        return dataclasses.replace(self, closing_window_tol=default_closing_window_tol(moving))
 
     def closing_stage(self, paths: Iterable[str | tuple[str, ...]] | None = None) -> Stage | None:
         """The stage a fit runs after the declared ones, or ``None``.
@@ -714,7 +721,8 @@ class RefinementPlan:
         closing stage computes the answer, so a bank's Lorentzian windows are
         sized at the answer tolerance there whatever a declared stage asked
         for (:meth:`stage_lorentz_window_tols`).
-        ``None`` when that is ``None`` or the plan declares no stage.
+        ``None`` when that is ``None`` or the plan declares no stage, and
+        ``ValueError`` while it is ``"auto"``, which only a fit's table settles.
 
         **A plan that fixes** (``Stage.turn_off``, WP-2208) leaves some freed
         paths fixed at its end, and the closing stage fixes them again after
@@ -747,7 +755,9 @@ class RefinementPlan:
         :meth:`stage_ftols`, :meth:`stage_window_tols` and
         :meth:`stage_lorentz_window_tols`, which are parallel to it.  A runner
         passes its table's ``paths``, which the closing stage of a plan that
-        fixes needs (:meth:`closing_stage`).
+        fixes needs (:meth:`closing_stage`).  These lists raise ``ValueError``
+        while :attr:`closing_window_tol` is ``"auto"``, since the number of
+        stages is then the fit's table's to decide.
         """
         closing = self.closing_stage(paths)
         return [*self.stages, closing] if closing is not None else list(self.stages)

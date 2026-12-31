@@ -3187,7 +3187,7 @@ class JointRefinement:
                     _refuse_unreadable_rows(s, t, phase_modes(s, mode), h)
         # an "auto" closing window is settled from the joint table's rows, as
         # ``Refinement.fit`` settles it from its table (#1854)
-        plan = plan._settled_for(self.mtable.would_free(plan._stage_globs()))
+        plan = plan._settled_for(self.mtable.would_move(plan._stage_globs()))
         if not plan.stages:
             # refused before an event is emitted or a run recorded, as
             # ``Refinement.fit`` refuses it (WP-1110 item 6)
@@ -3343,7 +3343,8 @@ class JointRefinement:
         if not wanted:
             return
         frees: set[str] = set()
-        for stage in plan.run_stages(paths=mt.row_names()):
+        # the declared stages: a closing stage frees nothing they do not
+        for stage in plan.stages:
             frees.update(mt.would_free(stage.turn_on))
         missing = [p for p in wanted if p not in frees]
         if missing:
