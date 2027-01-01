@@ -71,6 +71,8 @@ CELL_INK = "#1f5fa8"
 #: ``occlusion_directions`` directions through as many depth maps of
 #: ``occlusion_map_size`` texels a side, ``occlusion_bias`` of the map's width
 #: its depth bias (``raster.occlusion_maps``).
+#: *(Chosen: WP-1538, 2026-12-15 — 64 directions, 512-texel maps and a bias of
+#: 0.01, ruled on the 21-phase measurement in ``docs/wp/1538-measure``.)*
 LOOK: dict[str, Any] = {
     "light": [-0.40, 0.55, 0.73],
     "ambient": 0.45,
