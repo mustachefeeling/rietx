@@ -312,8 +312,9 @@ def test_a_plain_body_with_a_held_torsion_is_judged_on_its_template(stretch):
     caller's torsion as it found it, held and at its angle."""
     pattern = trb.synthesize(_held_torsion(_chain_structure(0.0)))
     ref = Refinement(_held_torsion(_chain_structure(stretch)), trb.INS, history=False)
-    ref.fit(pattern, plan=RefinementPlan(stages=[
+    res = ref.fit(pattern, plan=RefinementPlan(stages=[
         Stage("body", trb.BODY_GLOBS, max_iter=200)]))
+    trb._save_fit_png(res, f"body_misfit_held_torsion_{stretch}_caller")
     (row,) = ref.check_rigid_bodies(
         pattern, on_arm=_png([], f"body_misfit_held_torsion_{stretch}")).rows
     if stretch:
@@ -332,9 +333,10 @@ class _BodyArm(Exception):
     """Carries the body arm's result out of the check, before the released arm."""
 
 
-def _body_arm(ref, pattern):
+def _body_arm(ref, pattern, stem):
     """The rows the body arm of ``ref``'s check refined, from its own result."""
     def stop(_body, arm, result):
+        trb._save_fit_png(result, f"{stem}_arm")
         raise _BodyArm(arm, result)
 
     with pytest.raises(_BodyArm) as caught:
@@ -356,11 +358,12 @@ def test_the_body_arm_of_a_plain_body_frees_only_the_torsions_the_fit_refined(
     pattern = trb.synthesize(_held_torsion(_chain_structure(0.0)))
     ref = Refinement(_held_torsion(_chain_structure(0.0)), trb.INS, history=False)
     ref.set_vary(TWIST, None if fit_frees else declared)
-    ref.fit(pattern, plan=RefinementPlan(stages=[
-        Stage("body", [*trb.BODY_GLOBS, *([TWIST] if fit_frees else [])], max_iter=5)]))
+    stem = f"body_misfit_twist_{fit_frees}_{declared}"
+    trb._save_fit_png(ref.fit(pattern, plan=RefinementPlan(stages=[
+        Stage("body", [*trb.BODY_GLOBS, *([TWIST] if fit_frees else [])], max_iter=5)])), stem)
     if not fit_frees:
         ref.set_vary(TWIST, True)
-    assert (TWIST in _body_arm(ref, pattern)) is fit_frees
+    assert (TWIST in _body_arm(ref, pattern, stem)) is fit_frees
 
 
 def test_a_torsion_an_earlier_run_stage_freed_is_free_in_the_body_arm():
@@ -371,8 +374,9 @@ def test_a_torsion_an_earlier_run_stage_freed_is_free_in_the_body_arm():
     ref.set_vary(TWIST, None)
     for name, globs in (("body", trb.BODY_GLOBS), ("twist", [TWIST]), ("last", [])):
         ref.run_stage(pattern, Stage(name, list(globs), max_iter=5))
+    trb._save_fit_png(ref.result_, "body_misfit_run_stage")
     assert not any(TWIST in st.freed for st in ref.result_.stages)
-    assert TWIST in _body_arm(ref, pattern)
+    assert TWIST in _body_arm(ref, pattern, "body_misfit_run_stage")
 
 
 @pytest.mark.parametrize("after", [None, True])
@@ -388,8 +392,9 @@ def test_a_torsion_fixed_at_a_wrong_value_is_no_all_clear(after):
     wrong.phases[0].rigid_bodies[0].torsions[0].angle = 10.0
     wrong.phases[0] = place_body_atoms(wrong.phases[0])
     ref = Refinement(wrong, trb.INS, history=False)
-    ref.fit(pattern, plan=RefinementPlan(stages=[
+    res = ref.fit(pattern, plan=RefinementPlan(stages=[
         Stage("body", trb.BODY_GLOBS, max_iter=200)]))
+    trb._save_fit_png(res, f"body_misfit_wrong_torsion_{after}_caller")
     if after:
         ref.set_vary(TWIST, True)
     arms: list = []
@@ -406,8 +411,9 @@ def test_a_row_the_caller_set_to_refine_does_not_refuse_the_check():
         pattern = trb.synthesize(_chain_structure(0.0))
         ref = Refinement(_chain_structure(0.0), trb.INS, history=False)
         ref.set_vary("phases.0.cell.a", setting)
-        ref.fit(pattern, plan=RefinementPlan(stages=[
+        res = ref.fit(pattern, plan=RefinementPlan(stages=[
             Stage("body", [*trb.BODY_GLOBS, "phases.0.cell.a"], max_iter=20)]))
+        trb._save_fit_png(res, f"body_misfit_cell_{setting}_caller")
         arms: list = []
         (row,) = ref.check_rigid_bodies(
             pattern, on_arm=_png(arms, f"body_misfit_cell_{setting}")).rows

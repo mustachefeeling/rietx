@@ -1014,14 +1014,17 @@ def test_a_z_body_in_a_joint_fit_reaches_the_single_patterns_answer(k, name, slo
     joint = JointRefinement(begin(), [INS, MO])
     rj = joint.fit(data, plan=plan, telemetry=False)
     assert rj.status == "converged"
+    for h in range(len(data)):
+        _save_fit_png(rj.for_pattern(h), f"zmatrix_joint_z_{name}_{h}")
     pj = rj.parameter(path)
     assert pj.stderr is not None and abs(pj.value - truth) < 3 * pj.stderr
     bodies = [s.phases[0].rigid_bodies[0].model_dump() for s in joint.fitted_structures]
     assert bodies[0] == bodies[1]
     assert _body_anchors_agree(joint.mtable)
-    for pattern, ins in zip(data, (INS, MO), strict=True):
+    for h, (pattern, ins) in enumerate(zip(data, (INS, MO), strict=True)):
         single = Refinement(begin(), ins, history=False).fit(pattern, plan=plan,
                                                             telemetry=False)
+        _save_fit_png(single, f"zmatrix_joint_z_{name}_single{h}")
         ps = single.parameter(path)
         assert single.status == "converged"
         assert pj.stderr < ps.stderr
@@ -1158,6 +1161,7 @@ def test_tied_internals_refine_as_one_column(kind):
     assert err < 1e-6, err
     result = ref.fit(synthesize(at(a4, a5)), plan=RefinementPlan(stages=[
         Stage("body", [*POSE, a], max_iter=200)]), telemetry=False)
+    _save_fit_png(result, f"zmatrix_tied_{kind}")
     assert result.status == "converged"
     z = ref.structure.phases[0].rigid_bodies[0].zmatrix
     pa = result.parameter(a)
@@ -1221,9 +1225,10 @@ class _BodyArm(Exception):
     """Carries the body arm's result out of the check, before the released arm."""
 
 
-def _body_arm(ref, pattern, **kw):
+def _body_arm(ref, pattern, stem, **kw):
     """The rows the misfit check's body arm refined, from its own result."""
     def stop(_body, arm, result):
+        _save_fit_png(result, f"{stem}_arm")
         raise _BodyArm(arm, result)
 
     with pytest.raises(_BodyArm) as caught:
@@ -1241,10 +1246,10 @@ def test_the_misfit_body_arm_frees_the_internals_the_fit_refined():
     s = zbody_structure()
     pattern = synthesize(s)
     ref = Refinement(s, INS, history=False)
-    ref.fit(pattern, plan=RefinementPlan(stages=[Stage(
-        "scale", ["phases.*.scale", f"{B0}.zmatrix.3.r"], max_iter=3)]))
+    _save_fit_png(ref.fit(pattern, plan=RefinementPlan(stages=[Stage(
+        "scale", ["phases.*.scale", f"{B0}.zmatrix.3.r"], max_iter=3)])), "zmatrix_arm_refined")
     ref.set_vary(f"{B0}.zmatrix.4.r", True)
-    refined = _body_arm(ref, pattern)
+    refined = _body_arm(ref, pattern, "zmatrix_arm_refined")
     assert f"{B0}.zmatrix.3.r" in refined and f"{B0}.zmatrix.4.r" not in refined
 
 
@@ -1260,10 +1265,10 @@ def test_the_misfit_body_arm_frees_a_torsion_only_where_the_fit_did(fit_frees):
         BodyTorsion(name="t", axis=("C1", "C3"), moves=["H7"], vary=None)])
     pattern = synthesize(s)
     ref = Refinement(s, INS, history=False)
-    ref.fit(pattern, plan=RefinementPlan(stages=[Stage(
-        "scale", ["phases.*.scale", rows[fit_frees]], max_iter=3)]))
+    _save_fit_png(ref.fit(pattern, plan=RefinementPlan(stages=[Stage(
+        "scale", ["phases.*.scale", rows[fit_frees]], max_iter=3)])), f"zmatrix_arm_{fit_frees}")
     ref.set_vary(other, True)
-    refined = _body_arm(ref, pattern)
+    refined = _body_arm(ref, pattern, f"zmatrix_arm_{fit_frees}")
     assert rows[fit_frees] in refined and other not in refined
 
 
@@ -1295,7 +1300,7 @@ def test_a_torsion_and_a_dihedral_refined_in_turn_leave_the_last_in_the_body_arm
         Stage(f"s{k}", ["phases.*.scale", *globs], max_iter=3,
               turn_off=[p for p in rows if p not in globs])
         for k, globs in enumerate(stages)])), "zmatrix_in_turn_fit")
-    refined = _body_arm(ref, pattern)
+    refined = _body_arm(ref, pattern, "zmatrix_in_turn_fit")
     assert {p for p in refined if p in rows} == {kept}
 
 
@@ -1315,7 +1320,7 @@ def test_a_dihedral_refined_through_a_variable_is_the_torsions_rival_too(last, n
     _save_fit_png(ref.fit(pattern, plan=RefinementPlan(stages=[
         Stage("a", ["phases.*.scale", turn[0]], max_iter=3),
         Stage("b", [turn[1]], turn_off=[turn[0]], max_iter=3)])), "zmatrix_in_turn_variable")
-    refined = _body_arm(ref, pattern, **(
+    refined = _body_arm(ref, pattern, "zmatrix_in_turn_variable", **(
         {"free": ("phases.*.scale", "instrument.background.*", "vars.*")} if named else {}))
     assert ("vars.phi" in refined) is named
     assert (TWIST in refined) is (last == "torsion" and not named)
@@ -1334,7 +1339,8 @@ def test_what_the_body_arm_holds_about_a_bond_does_not_hang_on_the_torsions_orde
     _save_fit_png(ref.fit(pattern, plan=RefinementPlan(stages=[
         Stage(f"s{k}", ["phases.*.scale", p], turn_off=[q for q in turn if q != p], max_iter=3)
         for k, p in enumerate(turn)])), "zmatrix_in_turn_two_torsions")
-    assert _body_arm(ref, pattern) & set(turn) == set(twist.values())
+    refined = _body_arm(ref, pattern, "zmatrix_in_turn_two_torsions")
+    assert refined & set(turn) == set(twist.values())
 
 
 def test_the_misfit_check_returns_a_row_after_a_torsion_and_a_dihedral_in_turn():
@@ -1343,8 +1349,9 @@ def test_the_misfit_check_returns_a_row_after_a_torsion_and_a_dihedral_in_turn()
                                               moves=["H6", "H7"])])
     pattern = synthesize(s)
     ref = Refinement(s, INS, history=False)
-    ref.fit(pattern, plan=RefinementPlan(stages=[
-        Stage("a", ["phases.*.scale", TWIST]), Stage("b", [DIHEDRAL], turn_off=[TWIST])]))
+    _save_fit_png(ref.fit(pattern, plan=RefinementPlan(stages=[
+        Stage("a", ["phases.*.scale", TWIST]), Stage("b", [DIHEDRAL], turn_off=[TWIST])])),
+        "zmatrix_in_turn_whole_check")
     (row,) = ref.check_rigid_bodies(
         pattern, on_arm=lambda body, arm, res: _save_fit_png(res, f"zmatrix_in_turn_{arm}")).rows
     # the right body, so the released atoms gain no more than their parameters
@@ -1437,7 +1444,8 @@ def test_a_series_whose_dihedral_crosses_180_steps_by_the_short_arc():
     start = zbody_structure(_branched_with(3, 6, 170.0))
     start.phases[0].rigid_bodies[0].zmatrix[3].dihedral.vary = True
     series = refine_sequential(patterns, start, INS, plan=RefinementPlan(stages=[
-        Stage("body", [*POSE, path], max_iter=200)]), telemetry=False)
+        Stage("body", [*POSE, path], max_iter=200)]), telemetry=False,
+        on_result=lambda k, res: _save_fit_png(res, f"zmatrix_series_dihedral_{k}"))
     assert path in series.dihedral_paths
     assert all(e.status == "converged" for e in series.entries)
     traj = series.resolve_trajectory(path)
