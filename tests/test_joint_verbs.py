@@ -882,6 +882,14 @@ def test_refit_frees_a_weak_phase_the_fit_was_told_to_free():
     assert got == {None: [True, True], 3.0: [False, False]}
 
 
+@pytest.mark.parametrize("weight", [float("nan"), float("inf"), 0.0, -1.0])
+def test_a_weight_that_is_no_positive_number_is_refused_at_the_call(pair, weight):
+    """NaN and inf passed ``w <= 0`` and ended ``diverged``, the message
+    blaming the model."""
+    with pytest.raises(ValueError, match=r"weights\[1\]"):
+        _ref().fit(pair, weights=[1.0, weight], plan=_cheap_joint_plan(), telemetry=False)
+
+
 def test_refit_restarts_at_the_fits_restraint_weight():
     """A fit whose last stage weights its restraints at c_w = 0.25 restarted
     at c_w = 1, the ``Stage`` default, and moved.  The restart stage takes the

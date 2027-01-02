@@ -294,6 +294,7 @@ result = rx.refine_joint([xray, neutron], structure, [ins_x, ins_n], plan=plan)
 The number to read is the [`WAVELENGTH_CALIBRATION`](diagnostics-refinement.md#wavelength_calibration) diagnostic on that pattern.
 It reports how far λ moved from its declared value in ppm, the unit a calibration error is quoted in, and how that compares with its own esd.
 A refined λ inside its own esd measured nothing, and the diagnostic says so.
+It also says where no held-wavelength pattern shows the phase.
 
 Only line 0's wavelength refines, because the ratio between lines of one source is atomic physics.
 A known ratio such as a λ/2 harmonic is a `Refinement.tie` with `scale=0.5` in a single fit, and a neutron `Harmonic` follows its fundamental.

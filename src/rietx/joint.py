@@ -128,7 +128,7 @@ from .params.parametric import (
     form_tests,
     parametric_equation,
 )
-from .params.vector import clear_fixed_site_flags, is_variable_path
+from .params.vector import _is_wavelength, clear_fixed_site_flags, is_variable_path
 from .refine import (
     _DISPLACEMENT_PATH,
     _JUDGE_GROUPS,
@@ -1125,6 +1125,43 @@ def _joint_unmeasured_phases(models, mtable,
                if not _scale_measured_elsewhere(mtable, reach, lineless, h, ip)}
         out.append(_unmeasured_phases(m, stage_results, hist=h, lineless=own))
     return out
+
+
+#: the ``WAVELENGTH_CALIBRATION`` clause where no held wavelength reaches the
+#: pattern's cell, beside ``refine._WAVELENGTH_PINNED_BY_HELD_PATTERN``
+_WAVELENGTH_PINNED_BY_NO_PATTERN = (
+    "taken against the cell of a phase that no pattern with a held wavelength "
+    "shows")
+
+
+def _pinned_by_a_held_wavelength(mtable, support, sigma: float) -> set[int]:
+    """The patterns a held wavelength reaches through a phase they both show.
+
+    A held λ pins the cells of the phases its pattern shows, and a refined λ
+    is measured only against one of those.  A pattern reached so pins its own
+    other phases in turn, as :func:`~rietx.params.multi.check_calibration_freedom`
+    links banks.  ``check_wavelength_freedom`` counts wavelengths and not
+    phases, so a fit it admits can leave a pattern out.  ``support()`` is each
+    pattern's significance per phase, a phase shown where it is at least
+    ``sigma``, the number the support hold reads.  It is asked only where a
+    wavelength moves.
+    """
+    held, free = set(), set()
+    for h, table in enumerate(mtable.tables):
+        lines = {e.path for e in table.entries if _is_wavelength(e.path)}
+        if lines:
+            (free if lines & set(table.moving_paths) else held).add(h)
+    if not free:
+        return held
+    shows = [{ip for ip, z in enumerate(row) if z >= sigma} for row in support()]
+    seen = set().union(*(shows[h] for h in held))
+    grew = True
+    while grew:
+        reached = {h for h in free - held if shows[h] & seen}
+        held |= reached
+        seen |= set().union(*(shows[h] for h in reached))
+        grew = bool(reached)
+    return held
 
 
 def _constant_link_reach(mtable) -> list[set[str]]:
@@ -3218,8 +3255,14 @@ class JointRefinement:
             require_counts(d, f"JointRefinement.fit(), pattern "
                               f"{i} of {n}", limits=lim)
         weights = [1.0] * n if weights is None else list(weights)
-        if len(weights) != n or any(w <= 0 for w in weights):
-            raise ValueError("weights must be one positive number per pattern")
+        if len(weights) != n:
+            raise ValueError(f"weights must be one positive number per pattern: "
+                             f"{len(weights)} given for {n} patterns")
+        for h, w in enumerate(weights):
+            if not (math.isfinite(w) and w > 0):
+                raise ValueError(f"weights must be one positive number per "
+                                 f"pattern: weights[{h}] is {w}. Pass 1.0 to let "
+                                 f"the pattern's own esds weight it")
         # before a run is recorded or an event emitted (WP-1949)
         _refuse_joint_preview(events)
 
@@ -4452,6 +4495,9 @@ class JointRefinement:
         peak_table: dict[str, float] = {}
         rough_table: dict[str, float] = {}
         joint_unmeasured = _joint_unmeasured_phases(models, mt, stage_results)
+        pinned = _pinned_by_a_held_wavelength(
+            mt, lambda: significance if significance is not None
+            else _joint_screen(models, mt), support_sigma)
         # which restraints the joint residual held once (WP-1995)
         shared = _joint_restraint_shared(models, mt)
         restraint_reports = []
@@ -4588,7 +4634,8 @@ class JointRefinement:
                 unsupported_resolution=check_resolution_supported(table, model))))
             diags.extend(_wavelength_calibration_diagnostics(
                 self._declared_wavelengths[h], table, values, esd_h,
-                pinned_by=_WAVELENGTH_PINNED_BY_HELD_PATTERN, h=h))
+                pinned_by=(_WAVELENGTH_PINNED_BY_HELD_PATTERN if h in pinned
+                           else _WAVELENGTH_PINNED_BY_NO_PATTERN), h=h))
             # The data-side width check (WP-1336), per pattern for the same
             # reason: its comparator is this instrument's fitted widths on this
             # pattern's channels, the one place a too-narrow declared profile

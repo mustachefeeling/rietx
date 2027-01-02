@@ -1868,3 +1868,26 @@ def test_a_width_equation_below_zero_names_its_pattern(two_patterns):
         assert all(d.where[0] in d.message for d in found)
     (d,) = _codes(fitted((-0.5, -0.5)), "PEAK_WIDTH_NOT_POSITIVE")
     assert d.where == [name]
+
+
+@pytest.mark.parametrize("both", [True, False], ids=["seen-in-both", "disjoint"])
+def test_a_refined_wavelength_names_a_held_pattern_only_where_it_shows_the_phase(both):
+    """Pattern 0 holds its wavelength.  Where it shows only Ni and pattern 1
+    only LaB6, nothing pins the cell pattern 1's wavelength is read against."""
+    from rietx.schemas.structure import Structure
+
+    lab6 = [_lab6(0.02), *([] if both else [_ni(0.0)])]
+    made = [_simulated([_lab6(0.02), _ni(size_coefficient=0.02)] if both
+                       else [_ni(size_coefficient=0.02)], LAMS[0], 3.0, 20.0, 5),
+            _simulated(lab6, LAMS[1], 6.0, 34.0, 6)]
+    instruments = [ins for _, ins in made]
+    instruments[1].source.lines[0].wavelength.value *= 1.0005
+    ref = JointRefinement(Structure(phases=[_lab6(0.02), _ni(size_coefficient=0.02)]),
+                          instruments)
+    result = ref.fit([d for d, _ in made], telemetry=False, plan=_staged(
+        "phases.*.cell.*", "pattern.1.instrument.source.lines.0.wavelength"))
+    (said,) = [d for d in result.for_pattern(1).diagnostics
+               if d.code == "WAVELENGTH_CALIBRATION"]
+    pinned = "pinned by the pattern whose wavelength is held" in said.message
+    assert pinned is both
+    assert ("a phase that no pattern with a held wavelength shows" in said.message) is not both
