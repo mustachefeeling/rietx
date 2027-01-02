@@ -147,12 +147,7 @@ from .model.forward import (
     share_windows,
     window_loss,
 )
-from .model.forward_tof import (
-    WINDOW_MIN_US,
-    WINDOW_SLACK_FRAC,
-    CompiledTOFModel,
-    compile_tof_model,
-)
+from .model.forward_tof import CompiledTOFModel, compile_tof_model
 from .model.geometry import cell_volumes, fit_geometry_table
 from .model.microstructure import (
     floored_paths,
@@ -3933,6 +3928,7 @@ def _refuse_degrees_on_a_bank(data: PatternData, instrument: Instrument, verb: s
         return
     for stage in stages:
         if stage.window_slack_deg is not None:
+            from .model.forward_tof import WINDOW_MIN_US, WINDOW_SLACK_FRAC
             raise ValueError(
                 f"{verb}: stage {stage.name!r} declares window_slack_deg="
                 f"{stage.window_slack_deg:g}, a margin in degrees 2θ, and this "
