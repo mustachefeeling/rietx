@@ -2765,7 +2765,7 @@ def test_the_nuclear_reference_takes_every_setting_of_the_callers_plan(monkeypat
         rx.Stage("moduli", ["phases.*.scale", "phases.*.atoms.*.moment.dof0"], **moved),
         rx.Stage("moment", ["phases.*.scale", "phases.*.atoms.*.biso",
                             "phases.*.atoms.*.moment.dof*"],
-                 turn_off=["phases.*.atoms.1.biso"], **moved)],
+                 turn_off=["phases.*.atoms.O1.biso"], **moved)],
         closing_window_tol=None, correlation_guard=0.97, phase_support_sigma=2.5,
         intermediate_ftol=1e-5, intermediate_lorentz_window_tol=0.02,
         shift_over_esd_tol=0.05)
