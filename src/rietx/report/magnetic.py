@@ -605,7 +605,11 @@ def _pair_sum(m: float, esd_m: float) -> tuple[bool, str]:
     (#1075).  Such a sum keeps its number and its esd, is not called measured,
     and is not divided between the two sites.
     """
-    if moment_supported(m, esd_m) is False:
+    verdict = moment_supported(m, esd_m)
+    if verdict is None:
+        return False, ("The sum has no usable esd, so nothing tests it: quote no "
+                       "moment for the pair.")
+    if verdict is False:
         return False, (f"The data do not support this sum (under "
                        f"{MOMENT_SUPPORT_SIGMA:g} esd or at the floor), so quote "
                        f"no moment for the pair.")
@@ -1406,8 +1410,10 @@ def _unsupported_suggestion(lone: bool, shared: bool,
                  "moment.")
     if skipped:
         text += (f" moment_intervals=False skipped that interval for "
-                 f"{'; '.join(skipped)}. To get it, fit the pattern alone, or "
-                 f"run the series with moment_intervals=True.")
+                 f"{'; '.join(skipped)}. To compute it, fit the pattern "
+                 f"alone, or run the series with moment_intervals=True. The row "
+                 f"still holds none where the profile cannot be computed or finds "
+                 f"a lower chi2 than the fit.")
     if shared:
         text += (" A row with no interval has none to quote: none was computed "
                  "for it.")
@@ -1437,7 +1443,9 @@ def moment_unsupported_diagnostics(parameters, cosited=(), *,
     A position not tested (``None``) is silent too: its row's note says why.
     ``declined`` is a series fitted with ``moment_intervals=False`` (#1075): the
     suggestion then names the argument for each group whose interval it skipped,
-    which is each that had a zero-moment refit to profile from.
+    which is each that had a zero-moment refit to profile from.  One whose
+    zero-moment refit landed a full cut below the fit is not among them: its
+    profile would be withheld.
     """
     grouped = {p for c in cosited for p in c.paths}
     rows = [r for r in parameters
@@ -1474,7 +1482,8 @@ def moment_unsupported_diagnostics(parameters, cosited=(), *,
     one = len(rows) + len(groups) == 1
     skipped = [" and ".join(c.paths) for c in groups
                if declined and c.magnitude > 0.0
-               and c.null is not None and c.null.delta is not None]
+               and c.null is not None and c.null.delta is not None
+               and not c.null.withheld]
     return [Diagnostic(
         level="warning", code="MOMENT_UNSUPPORTED", where=where,
         value=min(ratios, default=None),

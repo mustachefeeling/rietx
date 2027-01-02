@@ -472,6 +472,11 @@ def test_a_skipped_interval_is_named_only_where_one_was_skipped():
     assert f"moment_intervals=False skipped that interval for {' and '.join(PAIR)}" in skipped
     assert "run the series with moment_intervals=True" in skipped and none not in skipped
     assert suggestion([floored], declined=True) == suggestion([floored])
+    # at the floor, its zero-moment refit a full cut below the fit: its profile
+    # would be withheld, so the argument skipped nothing
+    withheld = CositedMoment(other, 0.0005, 0.13, _null(-20.0, other))
+    assert withheld.null.withheld and withheld.supported is False
+    assert suggestion([withheld], declined=True) == suggestion([withheld])
     mixed = suggestion([bad, floored], declined=True)
     assert " and ".join(PAIR) in mixed and other[0] not in mixed and none in mixed
 
@@ -971,6 +976,9 @@ def assert_only_intervals_differ(on, off):
                 own["interval"] = None
             if own.get("code") in ("MOMENT_ANGLE_STATIONARY", "MOMENT_ANGLE_FLAT_ROTATION"):
                 own["message"] = own["suggestion"] = None
+            # it names the argument that skipped a shared position's interval
+            if own.get("code") == "MOMENT_UNSUPPORTED":
+                own["suggestion"] = None
             if "cosited_delta_chi2_zero" in own:
                 own["note"] = None
             return own

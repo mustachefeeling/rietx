@@ -398,6 +398,15 @@ def test_a_pair_sum_the_data_do_not_support_says_so(m, sigma, measured):
         assert ("If the two were equal" in text) is measured
 
 
+def test_a_pair_sum_with_no_usable_esd_is_not_called_measured():
+    """A NaN esd tests nothing, and the sum read as measured beside it."""
+    from rietx.report.magnetic import _pair_sum
+
+    measured, close = _pair_sum(1.4, float("nan"))
+    assert measured is False
+    assert "nothing tests it" in close and "If the two were equal" not in close
+
+
 @pytest.mark.parametrize("d_b, rho", [(2.0, -0.999), (-2.0, 0.999)])
 def test_the_paired_esd_uses_the_signed_moduli(d_b, rho):
     """gᵀCg at g = d/m, signs included — the antiparallel case is the one that bites.
