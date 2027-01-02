@@ -350,8 +350,20 @@ def _distortion_phase() -> Phase:
                                 ([[1, 0, 0], [0, 1, 0], [0, 0, 2]], [0, 0, 0])).phase
 
 
+def _modulated_models() -> list[tuple[Structure, Instrument]]:
+    """A modulated copy of the default phase (WP-2420): its q is a family
+    no other model declares."""
+    from rietx.schemas.modulation import Modulation, ModulationVector
+
+    structure, instrument = _default_models()
+    phase = structure.phases[0].model_copy(update={"modulation": Modulation(
+        vectors=[ModulationVector(line="(0,0,γ)", qz=Parameter(value=0.3))],
+        satellite_orders=(1,))})
+    return [(Structure(phases=[phase]), instrument)]
+
+
 def _all_models() -> list[tuple[Structure, Instrument]]:
-    return [_default_models(), *_variant_models()]
+    return [_default_models(), *_variant_models(), *_modulated_models()]
 
 
 def _vocabulary() -> list[str]:
@@ -521,6 +533,9 @@ NOT_OPT_IN: dict[str, str] = {
     "phases.*.parent_cell.strain.*":
         "a parent-cell child's: magnetic_supercell builds it from a parent and a "
         "transform, never one assignment",
+    "phases.*.modulation.vectors.*.q*":
+        "a modulation's: Phase.modulation declares it with its line and its "
+        "satellite orders, never one assignment",
     "vars.*": "a named variable: Refinement.add_variable declares it, outside the model",
     "phases.*.peak_equations.*.*":
         "a peak equation's coefficient: named by the user's own expression",
@@ -873,7 +888,7 @@ _SPECTRUM = re.compile(
 #: A manual background's heights are a list on the schema and ``h<n>`` in the
 #: table (WP-2382).
 _HEIGHT = re.compile(r"^instrument\.background\.heights\.(\d+)$")
-_ANISO = re.compile(r"^(phases\.\d+\.atoms\.\d+)\.aniso\.(u\d\d)$")
+_ANISO = re.compile(r"^(phases\.\d+\.atoms\.\w+)\.aniso\.(u\d\d)$")
 
 
 def _schema_parameters() -> dict[str, Parameter]:
@@ -893,7 +908,8 @@ def _schema_parameters() -> dict[str, Parameter]:
                     if isinstance(item, Parameter):
                         walked[f"{path}.{i}"] = item
                     elif isinstance(item, BaseModel):
-                        walk(item, f"{path}.{i}")
+                        # an atom goes by its label, every other list by its place
+                        walk(item, f"{path}.{item.label if isinstance(item, rx.Atom) else i}")
 
     for structure, instrument in _all_models():
         walk(instrument, "instrument")
@@ -989,7 +1005,7 @@ def test_a_parameter_with_no_default_says_so_rather_than_guessing():
     The WP-1076 shape: a defaulted number would read as an answer about a
     parameter that has none.
     """
-    for path in ("phases.0.cell.a", "phases.0.cell.beta", "phases.0.atoms.0.x"):
+    for path in ("phases.0.cell.a", "phases.0.cell.beta", "phases.0.atoms.La.x"):
         assert rx.help_for(path).default is None, path
 
 

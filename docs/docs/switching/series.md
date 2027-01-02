@@ -9,14 +9,15 @@ The typical temperature series runs on an unchanged instrument.
 Each of the three programs runs it the same way: calibrate the instrument, fix its parameters, and refine the specimen on each pattern in turn.
 rietx runs it in three steps:
 
-1. Calibrate the instrument on a standard with `plan="instrument_calibrate"`, its certified cell held, or on patterns of the series you choose.
+1. Calibrate the instrument on a standard with `plan="instrument_calibrate"`, its certified cell held, or on the pattern of the series with the sharpest peaks.
 2. Pass the calibrated instrument to `rx.refine_sequential` with `plan="series_sample_refine"`.
    The plan refines each pattern's scale, background, lattice parameters and specimen broadening, and on a flat plate the specimen displacement.
    It refines no other instrument parameter, so the zero shift and the profile terms keep the calibrated values on every pattern.
 3. Read each parameter across the series with `SeriesResult.trajectory`.
 
-Leave out `plan=` when the setup may have changed during the series.
-The default plan refines the zero shift and the profile terms on every pattern too.
+Pass `plan="mccusker_default"` instead when the setup may have changed during the series.
+It refines the profile terms on every pattern too, with the specimen displacement on a flat plate and the zero shift otherwise.
+Give an instrument read from a file back to the plan first, because its calibration loads fixed ([When the instrument cannot be held](../guides/series.md#when-the-instrument-cannot-be-held)).
 
 ## What is different
 
@@ -39,6 +40,7 @@ A held parameter keeps your value on every one of these attempts.
 A series fits each pattern alone, so it cannot refine one zero shift for all the patterns.
 `rx.refine_joint` fits the patterns together and takes the same `Declaration`, with `shared=` for a common value and `parametric=` for an equation in temperature.
 The series call refuses both and names the joint call.
+A term that is fixed on your models stays fixed under `shared=`, and an instrument read from a file loads that way.
 
 ### The esds are conditional on what is held
 
@@ -91,4 +93,4 @@ FullProf's cyclic mode (`CYC`) runs one PCR over the files and rewrites it after
 | cyclic mode over the files | `rx.refine_sequential(patterns, ...)` over the patterns in order |
 | the PCR rewritten after each file, the next file starting from it | the default `carry=["*"]` |
 | codeword 0 on the zero and the profile parameters, or a resolution file (`Res` ≠ 0) | the calibrated instrument passed in, with `plan="series_sample_refine"` |
-| a multi-pattern PCR (`NPATT`) refining several patterns at once | `rx.refine_joint` |
+| a multi-pattern PCR (`NPATT`) refining several patterns at once | `rx.refine_joint`, with the arguments [`fullprof.to_joint_refinement`](../reference/foreign-files.md#a-fullprof-joint-refinement) reads from the PCR |

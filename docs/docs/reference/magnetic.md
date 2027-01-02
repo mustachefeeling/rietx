@@ -68,10 +68,11 @@ The note quotes both for the best and the runner-up, and says when they tie, sin
 The ranking means nothing in two cases, and the note says so.
 With k = 0 the satellites coincide with the nuclear reflections, so a Le Bail extraction absorbs the magnetic intensity into the nuclear intensities.
 A k = 0 structure and a nuclear misfit then look alike, and a pattern of the same specimen above its ordering temperature is what separates them.
-On an X-ray pattern, intensity at G ± k is a superstructure reflection, at the same positions and with a different meaning.
+On an X-ray pattern, intensity at G ± k is a superstructure reflection, not a magnetic one.
 
-To test a candidate, declare it as `Phase.propagation_vector` and refine in Le Bail or Pawley mode, where the satellites become reflections that can take intensity, and whether they do is the measurement.
+To test a candidate, declare it as `Phase.propagation_vector` and refine in Le Bail or Pawley mode, where the satellites become reflections, and whether they take intensity is the measurement.
 To rank a grid of k first, call `rietx.indexing.ksearch.search_kvector`; {ref}`ch-k-search` gives its chance level.
+To refine the vector, see [Modulated phases](modulation.md).
 
 ### Forbidden lattice points
 
@@ -209,6 +210,12 @@ print(row.magnitude, row.magnitude_esd, row.supported, row.unmeasured_directions
 
 [When the data support a moment](../theory/intensities.md#when-the-data-support-a-moment) gives both tests.
 
+In a joint fit, `JointRefinement.report(h)` fills the same rows from pattern *h*'s columns of the joint covariance ([Report per pattern](joint.md#report-per-pattern)).
+A pair's sum and a shared position's moment keep their esds there, scaled as every parameter esd of the joint result is.
+A pair is found among the fit's five strongest correlations, as in a single fit, and a joint fit has five for all its patterns together.
+So a pattern's report can lack a sum that a fit of that pattern alone prints.
+`MomentEvidence.supported` is `None` for a shared position, because a joint fit runs no refit with that moment at zero.
+
 ### Directions a powder cannot see
 
 A direction the powder average cannot determine is held, not fitted.
@@ -295,7 +302,7 @@ solution.write_magcifs("candidates/")
 
 | Argument | Default | Sets |
 |---|---|---|
-| `phase` | 0 | the phase to solve |
+| `phase` | 0 | the index of the phase to solve; the others stay in every trial |
 | `sites`, `species` | every site whose species is a magnetic form-factor key; a site whose species is a bare element that could carry a moment is refused until `ion` states it | the sites that carry a moment, by label or by species |
 | `ion`, `g` | the site's species where the form-factor table carries it; g = 2 for a 3d or 4d ion and the free-ion g for a 4f or 5f ion the species states | the form-factor key and Landé g, one value or a mapping from label or species (one `ion` is read only for the sites `sites` or `species` names, and with neither it is refused where the species of a site taken that way states another ion); a g it had to assume is reported as [`LANDE_G_ASSUMED`](diagnostics-structures.md#lande_g_assumed) |
 | `k` | chosen from the satellite evidence | the propagation vector, when a single crystal has given it |
@@ -306,7 +313,7 @@ solution.write_magcifs("candidates/")
 | `tie_width` | 6.0 | the ΔBIC gap below which two classes are tied |
 | `generator` | `zone_boundary_candidates` | the candidate k set |
 | `nuclear_group` | `"parent"` | the group a k ≠ 0 supercell's atom positions refine under |
-| `tie_to_parent` | `False` | hold a k ≠ 0 trial's cell at the parent's and tie together the child Biso of one parent atom, in the trial and its reference, reported as [`SOLVE_B_TIED_PER_PARENT_SITE`](diagnostics-structures.md#solve_b_tied_per_parent_site); a class the parent's group cannot state (a k that lowers the crystal class, say) is held whatever it says. With `False`, `nuclear_group="magnetic"` ranks it untied, and also lowers the nuclear group of the classes the parent's group can state |
+| `tie_to_parent` | `False` | hold the magnetic phase's cell at the parent's in a k ≠ 0 trial and tie together the child Biso of one parent atom, in trial and reference, reported as [`SOLVE_B_TIED_PER_PARENT_SITE`](diagnostics-structures.md#solve_b_tied_per_parent_site); a class the parent's group cannot state (a k that lowers the crystal class, say) is always held. With `False`, `nuclear_group="magnetic"` ranks it untied, and also lowers the nuclear group of the classes the parent's group can state |
 | `cif_dir` | `None` | a directory to write one magCIF per refined class into |
 
 ### Steps
@@ -318,6 +325,8 @@ solution.write_magcifs("candidates/")
 
 A candidate with more free amplitudes always reaches a lower Rwp, so ordering by Rwp orders by freedom.
 The ranking is `MagneticTrial.delta_bic` against a nuclear reference refined under the same stages minus the moment paths, so the two models differ only by the moment block.
+Every phase of the nuclear fit is in that reference and in every trial, at its own index, refined under the same stages.
+A sample can or an impurity therefore keeps its peaks, which would otherwise be misfit that a small moment cannot outweigh.
 The added parameters, `MagneticTrial.n_moment_parameters`, are the rank of the moment rows the trial leaves free, taken over all its sites together before any fit.
 A direction a stage held is charged; amplitudes the powder cannot see are not, nor is a moment row the caller's plan never frees (named in `MagneticSolution.caveats`).
 The −n<sub>added</sub>·ln N term of ΔBIC charges every extra amplitude {cite}`schwarz1978`, so a nested set of groups reaching one profile ranks smallest group first.
@@ -390,7 +399,27 @@ Its ΔBIC stays the ranking's.
 On a synthetic two-site orthorhombic pattern the larger modulus's esd falls from 0.00242 to 0.00151 μ<sub>B</sub>, because the declared windows drop the peak tails.
 A `plan` you pass keeps its own `closing_window_tol` for every fit, the winner's included.
 
-`solve_magnetic` refuses a pattern that is not constant-wavelength neutron, a refinement that has not fitted, a phase that already declares a magnetic space group, and a phase that declares a propagation vector.
+`solve_magnetic` refuses a pattern that is not constant-wavelength neutron, a refinement that has not fitted, a `JointRefinement`, a fit's result in place of the `Refinement`, and a phase that already declares a magnetic space group or a propagation vector.
+It refuses a pattern the nuclear fit did not use, and names `data.excluded_regions` where only the channels left out differ.
+It refuses a Le Bail or Pawley fit of several phases; in a Rietveld fit, an impurity of unknown atoms can take `Phase.intensities = "pawley"`, and the magnetic phase needs `"structure"`.
+At k ≠ 0 it refuses an anisotropic displacement block on the magnetic phase in every class, with that reason on `MagneticTrial.refusal`.
+
+Every tie of the nuclear refinement, and the variables it names, holds in each trial and in the nuclear reference.
+Without a `plan`, a variable refines in the stages that name a row it drives, and every other row tied to it moves too.
+A caveat names both, and `set_vary("vars.X", False)` keeps the variable fixed.
+At k ≠ 0 the tie is restated on the magnetic cell: it binds every atom its parent atom becomes, the scale is divided by the square of the cell multiple, and a tied cell length stays the parent's.
+Under `nuclear_group="magnetic"` a tie on the cell therefore leaves at zero the lattice strain that a class's own symmetry allows; where the cell refines, a caveat names those classes, and a `plan` that names the strain by its own path under the phase's `parent_cell` refines it.
+That cell cannot state every tie:
+
+- one on a microstrain or anisotropic displacement coefficient;
+- one on a displacement that becomes a mixture of the cell's own directions;
+- a formula on a cell length, or any tie on the cell of a phase whose space group is given by its operations alone.
+
+Where nothing in the solve moves the rows of such a tie, they keep the nuclear fit's values, so the tie holds, and a caveat names it.
+Where a stage of the plan or a `vary=True` can move one, the solve is refused before any fit, with the tie and what moves it.
+Keep what moves it fixed (a variable with `set_vary("vars.X", False)`, any other row with a `plan` that leaves it out), or remove the tie with `Refinement.untie`, fit again, then solve.
+A variable set `vary=True` that no stage frees is refused too, naming the variable and the rows it sets.
+
 Everything else, such as no unexplained intensity or a tie at the top, is reported.
 
 The nuclear model it starts from is the one in the refinement you hand it, fitted without a moment.

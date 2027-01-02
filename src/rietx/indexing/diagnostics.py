@@ -502,11 +502,13 @@ def _width_diagnostics(det: Detection) -> list[Diagnostic]:
 
 def refinement_width_diagnostics(measured: float,
                                  modelled: dict[int, tuple[str, float]],
+                                 n_lines: int = PEAK_WIDTH_CENSUS_N,
                                  ) -> list[Diagnostic]:
     """``PEAK_WIDTH_LAW_MISMATCH`` on a refinement: the census against the
     fitted model's own widths (WP-1336, issue #249).
 
-    ``measured`` is :func:`~rietx.indexing.peaks.width_census`'s median FWHM;
+    ``measured`` is :func:`~rietx.indexing.peaks.width_census`'s median FWHM
+    and ``n_lines`` how many lines it is of, since a short range has few;
     ``modelled`` maps a phase index to its name and the median FWHM the
     *returned* parameters give that phase at the census lines — instrument
     U,V,W,X,Y plus the phase's isotropic size and strain terms.  It fires when
@@ -563,7 +565,7 @@ def refinement_width_diagnostics(measured: float,
     return [Diagnostic(
         level="warning", code="PEAK_WIDTH_LAW_MISMATCH",
         message=(f"The measured FWHM of {measured:.4f}° (median of the "
-                 f"{PEAK_WIDTH_CENSUS_N} most prominent lines) differs by a "
+                 f"most prominent lines, {n_lines} here) differs by a "
                  f"factor of {ratio:.1f} from the {fw:.4f}° that the fitted "
                  f"widths of phase {ip} ({name}{others}) give."),
         where=[f"phases.{ip}", "instrument.profile"],
@@ -622,7 +624,7 @@ def undeclared_instrument(instrument: Instrument) -> dict[str, str]:
     so a default stands in for a measurement.  Axial divergence at S/L = H/L = 0
     leaves a lab line's low-angle asymmetry to the position, and the default
     ``ProfileTCHZ`` (W = 1e-3 deg²) is a synchrotron line, so the width seeds
-    and the separation floor are a lab pattern's several times over.  Measured
+    are a lab pattern's several times over.  Measured
     on one lab capillary pattern (WP-1510, ``solution case 1``): declaring both
     took median σ(Q)/Q from 1.05e-3 to 6.9e-4 and the gate passed.
 
@@ -710,7 +712,7 @@ def quality_diagnostics(report: DataQualityReport, peaks: PeakList,
                       f"at least {MIN_LINES_PER_DOF:g} usable lines per "
                       "metric degree of freedom, enough to determine a cell.")
         out.append(Diagnostic(
-            level="warning", code="INDEX_PANEL_REDUCED",
+            level="warning", code="PEAK_LIST_TOO_SHORT",
             message=(f"The list has {report.n_usable} usable lines, below the "
                      f"{PEAK_MIN_USABLE_LINES} that the classical figures of "
                      f"merit are defined on, so the ranking panel omits: "
@@ -813,6 +815,8 @@ def candidate_diagnostics(cand) -> list[Diagnostic]:
     diagnostic judges it, since against Hofmann's (2002) volumes a correct
     inorganic cell looks like a wrong Z.
     """
+    from .ambiguity import MAX_AMBIGUITY_INDEX
+
     out: list[Diagnostic] = []
     where = [f"{cand.system} {cand.centring}, "
              f"V = {cand.volume:.1f} Å³, cell {_cell_str(cand.cell)}"]
@@ -821,7 +825,9 @@ def candidate_diagnostics(cand) -> list[Diagnostic]:
         out.append(Diagnostic(
             level="warning", code="INDEX_GEOMETRIC_AMBIGUITY",
             message=(f"{len(cand.ambiguity)} distinct lattice(s) explain these "
-                     "line positions as well as this one does."),
+                     "line positions as well as this one does. Only lattices of "
+                     f"index 2 to {MAX_AMBIGUITY_INDEX} over this cell were "
+                     "tried."),
             where=where,
             suggestion=("Collect to the 2θ in each partner's "
                         "discriminating_two_theta and look for the reflections "
@@ -834,8 +840,11 @@ def candidate_diagnostics(cand) -> list[Diagnostic]:
         b = cand.bravais
         detail = []
         if b.ambiguous:
-            detail.append(f"{b.system_loosest} appears only at a loose tolerance "
-                          f"while {b.system} survives the whole sweep")
+            detail.append(
+                (f"{b.system_loosest} appears only at a loose tolerance"
+                 if b.obliquity_deg is None else
+                 f"{b.system_loosest} is {b.obliquity_deg:.3g}° of obliquity away")
+                + f" while {b.system} survives the whole sweep")
         if b.methods_disagree:
             detail.append(f"gemmi says {b.system_gemmi} and spglib says "
                           f"{b.system_spglib} at their tightest tolerances")
@@ -852,8 +861,8 @@ def candidate_diagnostics(cand) -> list[Diagnostic]:
     # count outside de Wolff's window is said, at ``info``, rather than lost
     validation = cand.pawley
     in_window = outside = 0
-    # a diverged fit is as unread as a failed one: consensus.caveats_for
-    # reports both as validation_failed, and this block must not say otherwise
+    # a diverged fit's counts are as unread as a raised one's:
+    # consensus.caveats_for reads neither, and this block must not say otherwise
     if validation is not None and validation.status not in ("failed", "diverged"):
         if validation.absent_source == "line_screen":
             in_window = validation.predicted_but_absent_uncancellable_in_window or 0
@@ -993,7 +1002,24 @@ def index_diagnostics(result) -> list[Diagnostic]:
             suggestion=("Read search_complete before you treat the absence as "
                         "evidence.")))
 
-    if not result.validated:
+    raised = [c for c in result.candidates
+              if c.pawley is not None and c.pawley.status == "failed"]
+    if not result.validated and raised:
+        errors = dict.fromkeys(d.message for c in raised
+                               for d in c.pawley.diagnostics
+                               if d.code == "INDEX_VALIDATION_FAILED")
+        out.append(Diagnostic(
+            level="warning", code="INDEX_NOT_VALIDATED",
+            message=(f"Every whole-pattern fit that ran stopped with an error "
+                     f"({len(raised)}), so no candidate was tested against the "
+                     "whole profile."),
+            where=[f"{len(result.candidates)} candidate(s), none tested",
+                   *list(errors)[:1]],
+            suggestion=("Read the error first. What every fit shares, "
+                        "the pattern, two_theta_limits and the instrument, "
+                        "can fail all candidates alike. Each candidate's "
+                        "pawley.diagnostics carries its own error.")))
+    elif not result.validated:
         out.append(Diagnostic(
             level="warning", code="INDEX_NOT_VALIDATED",
             message=("No whole-pattern fit ran, so no candidate was tested "
@@ -1280,8 +1306,10 @@ def extinction_diagnostics(screen, fit_errors=None) -> list[Diagnostic]:
                for c in rivals[1:3]]
             + [f"excluded by the prior: {c.symbol} (ΔBIC {c.delta_bic:+.1f})"
                for c in contradicting[:2]],
-            suggestion=(("Count longer at the forbidden positions where the "
-                         "leading classes disagree, or extend the 2θ range.")
+            suggestion=(("Extend the 2θ range or measure narrower peaks, so that "
+                         "more forbidden positions stand clear of their "
+                         "neighbours. Count longer only to look for a weak line "
+                         "where the leading classes disagree.")
                         if not failed or len(reasons) > 1 else
                         ("Run the screen again. If the same fit raises, check "
                          "the cell and 2θ range it ran at."))))
@@ -1292,7 +1320,7 @@ def _undecided_positions(a, b, limit: int = 4) -> str:
     """The tested forbidden positions one of two classes has and the other lacks.
 
     These are the positions the margin between them rests on (WP-2076), so
-    they are where counting longer would separate the two, and their count is
+    they are where a line, if one were seen, would settle it, and their count is
     the margin's d (:func:`~rietx.indexing.extinction._differing_positions`).
     """
     from .extinction import _differing_positions

@@ -72,16 +72,16 @@ def test_an_agent_reads_what_the_person_has_on_screen(window):  # noqa: F811
     status, _ = client.post(
         "/api/agent/view", {"project": str(session.project.path), "view": {
             **WHOLE, "two_theta": [31.200000000000003, 32.9],
-            "selected": ["phases.0.atoms.4"]}},
+            "selected": ["phases.0.atoms.O5"]}},
         headers={"Origin": f"http://127.0.0.1:{client.port}"})
     assert status == 200
     assert live.view is None  # read once, as every field is
     live = attach(state_dir=state)
     assert live.view == View(graph="pattern", two_theta=(31.2, 32.9),
-                             selected=["phases.0.atoms.4"], selected_peak=None,
+                             selected=["phases.0.atoms.O5"], selected_peak=None,
                              pattern_label=None)
     assert ("on the person's screen: the pattern graph at 31.20 to 32.90 degrees 2theta; "
-            "selected phases.0.atoms.4\n") in str(live)
+            "selected phases.0.atoms.O5\n") in str(live)
     # nothing was written, and no page is told to ask again
     assert session.project.history.path.read_bytes() == log
     assert session.agent() == {**told, "attached": True}
@@ -149,7 +149,7 @@ def _read(state) -> View:
 def test_what_the_person_withholds_comes_back_when_they_choose_something_else(window):  # noqa: F811
     session, state, _ = window
     path = str(session.project.path)
-    atom, other = "phases.0.atoms.4", "phases.0.atoms.1"
+    atom, other = "phases.0.atoms.O5", "phases.0.atoms.CA2"
     seen = {**WHOLE, "two_theta": [31.2, 32.9], "selected": [atom]}
 
     def says(view, **more):
@@ -188,7 +188,7 @@ def _off(session, on=False):
 
 def test_turned_off_the_view_says_so_and_never_reads_as_empty(window):  # noqa: F811
     session, state, _ = window
-    seen = {"two_theta": [31.2, 32.9], "selected": ["phases.0.atoms.4"]}
+    seen = {"two_theta": [31.2, 32.9], "selected": ["phases.0.atoms.O5"]}
     _shows(session, **seen)
     _off(session)
     for _ in range(2):  # before the page says anything more, and after
@@ -283,9 +283,13 @@ COMMITS = {
         "structure": s.project.refinement.structure.model_dump(mode="json")},
     ("PATCH", "/api/instrument"): lambda s: {
         "instrument": s.project.refinement.instrument.model_dump(mode="json")},
-    ("POST", "/api/structure/aniso"): lambda s: {"path": "phases.0.atoms.0", "on": True},
+    ("POST", "/api/structure/aniso"): lambda s: {"path": "phases.0.atoms.CA1", "on": True},
+    ("POST", "/api/structure/feature"): lambda s: {
+        "phase": 0, "feature": "stephens_strain"},
+    ("POST", "/api/instrument/feature"): lambda s: {
+        "feature": "peak", "two_theta": float(s.project.data.two_theta[5])},
     ("POST", "/api/structure/position"): lambda s: {
-        "atom": "phases.0.atoms.4", "xyz": [0.33, 0.48, 0.25]},
+        "atom": "phases.0.atoms.O5", "xyz": [0.33, 0.48, 0.25]},
     ("POST", "/api/structure/method"): lambda s: {"phase": 0, "method": "pawley"},
     ("POST", "/api/structure/symmetry"): lambda s: {
         "phase": 0, "space_group": "P 63", "cell": None},
@@ -474,7 +478,7 @@ def test_a_setting_the_person_changed_since_stays_theirs(window):  # noqa: F811
     start = _head(session)
     session.agent_answer({"node_id": out.node, "answer": "accept"})
     session.project_patch({"excluded_regions": [[0.0, 22.0]]})
-    session.history_checkout({"node_id": start})
+    session.history_checkout({"node_id": start, "settings": "keep"})    # ⌘Z
     assert session.project.doc.excluded_regions == [(0.0, 22.0)]
 
 
@@ -490,8 +494,31 @@ def test_going_back_returns_what_they_had_as_they_took_it(window):  # noqa: F811
     start = _head(session)
     session.agent_answer({"node_id": out.node, "answer": "accept"})
     assert session.project.doc.excluded_regions == [(0.0, 20.0)]
-    session.history_checkout({"node_id": start})
+    session.history_checkout({"node_id": start, "settings": "keep"})    # ⌘Z
     assert session.project.doc.excluded_regions == [(120.0, 130.0)]
+    session.history_checkout({"node_id": out.node, "settings": "keep"})
+    assert session.project.doc.excluded_regions == [(0.0, 20.0)]
+    session.agent_answer({"node_id": out.node, "answer": "go_back"})
+    assert session.project.doc.excluded_regions == [(120.0, 130.0)]
+
+
+def test_restore_across_a_proposal_takes_each_steps_own_settings(window):  # noqa: F811
+    """WP-1990: a step goes back whole, whoever set its regions, and ⌘Z over the
+    same proposal still returns what the person had."""
+    session, state, _ = window
+    live = attach(state_dir=state)
+    mine, start = list(session.project.doc.excluded_regions), _head(session)
+    copy = live.copy_project()
+    copy.set_excluded_regions([(0.0, 20.0)])
+    copy.fit(plan=copy.doc.plan or "mccusker_default")
+    out = live.propose(copy, "w", title="t", project_settings=["excluded_regions"])
+    session.project_patch({"excluded_regions": [[120.0, 130.0]]})
+    taken = session.history_checkout({"node_id": out.node})
+    assert session.project.doc.excluded_regions == [(0.0, 20.0)]
+    assert taken["put_back"] == "Excluded regions put back: 0-20°."
+    back = session.history_checkout({"node_id": start})
+    assert session.project.doc.excluded_regions == mine
+    assert back["put_back"].startswith("Excluded regions put back: ")
 
 
 def test_every_step_of_a_proposal_stands_under_its_settings(window):  # noqa: F811
@@ -703,8 +730,10 @@ def test_answers_reach_the_agent_with_their_reason(window):  # noqa: F811
     assert [(r.kind, r.node, r.text) for r in said] == [
         ("declined", first, "too bold"), ("accepted", second, ""), ("went_back", second, "")]
     assert "too bold" in str(said[0]) and "no reason" in str(said[2])
+    # the second goes on from the first, so taking it took both, and the reason
+    # they gave for declining the first is not what they think of it now
     turn = next(t for t in _turns(session) if t["tip"] == first)
-    assert (turn["answer"], turn["reason"]) == ("declined", "too bold")
+    assert (turn["answer"], turn["reason"]) == ("accepted", "")
 
 
 def test_an_older_waiting_proposal_can_be_answered(window):  # noqa: F811
@@ -769,6 +798,18 @@ def test_a_note_sorts_by_the_steps_there_were_when_it_was_written(window):  # no
     assert _turns(session)[-1]["index"] == n
 
 
+def test_checks_and_notes_with_no_step_between_keep_the_order_they_happened(window):  # noqa: F811
+    session, state, _ = window
+    live = attach(state_dir=state)
+    for k in range(2):
+        live.finish_without_proposal(f"Check {k}")
+        session.agent_note({"text": f"note {k}", "two_theta": [30.0, 35.0] if k else None})
+    now = session.agent()
+    said = sorted(now["notes"] + now["rows"], key=lambda i: i["seq"])
+    assert [i.get("title") or i["text"] for i in said] == ["Check 0", "note 0", "Check 1", "note 1"]
+    assert len({i["after"] for i in said}) == 1
+
+
 # ----------------------------------------------------------------------
 # the agent's fit, as it goes
 # ----------------------------------------------------------------------
@@ -814,6 +855,8 @@ def test_a_fit_in_the_copy_is_drawn_as_it_goes_and_leaves_a_row(window, monkeypa
     run = session.agent_live({})["run"]
     assert run["index"] == 2 and run["written"] is not None
     assert len(run["curve"]["two_theta"]) == len(run["curve"]["y_calc"])
+    under = [c - b for c, b in zip(run["curve"]["y_calc"], run["curve"]["y_background"], strict=True)]
+    assert 0 < max(under) < max(run["curve"]["y_calc"])
     assert run["range"][0] >= 25.0 and run["range"][1] <= 60.0  # part of the pattern
     again = session.agent_live({"since": [str(run["written"])]})["run"]
     assert again["written"] == run["written"] and "curve" not in again
@@ -880,6 +923,147 @@ def test_an_agent_is_told_when_the_window_has_another_project(window, tmp_path):
         with pytest.raises(AttachError, match="attach"):
             call()
     assert session.agent()["attached"] is False
+
+
+def test_an_agents_fit_goes_on_while_the_person_looks_at_another_project(
+        window, tmp_path, monkeypatch):  # noqa: F811
+    """WP-2438: a click in the project bar left the fit running and lost to the
+    window. The other project is a copy the person saved, whose steps begin as
+    these do, so it could take the agent's steps for its own."""
+    monkeypatch.setenv("RIETX_TELEMETRY", "1")
+    session, state, _ = window
+    mine, other = session.project.path, tmp_path / "other.rex"
+    shutil.copytree(mine, other)
+    live = attach(state_dir=state)
+    copy = live.copy_project()
+    live.working("From a worse start")
+    let_go = _fit_standing_at(1, copy, plan="mccusker_default")
+    session.agent_note({"text": "wait for me"})
+    session.project_open({"path": str(other)})
+    # nothing of it is said of the project on screen
+    assert session.agent_live({})["run"] is None and session.agent()["rows"] == []
+    assert not session.agent()["attached"]
+
+    def row(path):
+        listed = session.projects()
+        return next(r for r in [*listed["projects"], *listed["elsewhere"]]
+                    if r["path"] == str(path.resolve()))
+
+    under = row(mine)["copies"]
+    assert [(c["title"], c["run"]["index"], c["path"]) for c in under] == [
+        ("From a worse start", 1, str(copy.path))]
+    assert row(other)["copies"] == []
+    # it is told so, and is not sent on to the project on screen
+    steps = len(session.project.history)
+    for call in (lambda: live.propose(copy, "w", title="t"), lambda: live.wait_for_reply(0)):
+        with pytest.raises(AttachError, match="a fit running in it goes on") as exc:
+            call()
+        assert exc.value.code == "OTHER_PROJECT"
+    assert len(session.project.history) == steps
+
+    session.project_open({"path": str(mine)})
+    assert session.agent_live({})["run"]["index"] == 1
+    assert session.agent()["agent"]["title"] == "From a worse start"
+    assert [r.text for r in live.wait_for_reply(0)] == ["wait for me"]
+    assert let_go() == []
+    assert session.agent_live({})["run"] is None
+    assert [r["kind"] for r in session.agent()["rows"]] == ["fit"]
+    live.propose(copy, "it fits from there too", title="A worse start ends in one place")
+    done = row(mine)["copies"][0]
+    assert (done["title"], done["run"]) == ("A worse start ends in one place", None)
+    assert done["rwp"] == copy.history["head"].metrics.statistics.rwp
+
+
+def test_an_agent_goes_on_with_a_project_the_person_renamed(window, tmp_path):  # noqa: F811
+    """The agent names the project by where it was, and no project can be opened
+    there again, so a refusal would never end."""
+    session, state, _ = window
+    old = session.project.path
+    live = attach(state_dir=state)
+    copy = live.copy_project()
+    session.project_rename({"name": "renamed"})
+    new = session.project.path
+    session.agent_note({"text": "I renamed it"})
+    assert [r.text for r in live.wait_for_reply(0)] == ["I renamed it"]
+    assert live.copy_project().path.name == "renamed.rex"
+    copy.refinement.set_values({"instrument.zero_shift": 0.03})
+    assert live.propose(copy, "why", title="From before the rename").node in session.project.history.nodes
+    # it is this project's old name and no other's
+    shutil.copytree(new, tmp_path / "other.rex")
+    session.project_open({"path": str(tmp_path / "other.rex")})
+    with pytest.raises(AttachError) as exc:
+        live.wait_for_reply(0)
+    assert exc.value.code == "OTHER_PROJECT"
+    # an agent at a project opened since at the old place means that one
+    shutil.copytree(new, old)
+    session.project_open({"path": str(old)})
+    attach(state_dir=state)
+    session.project_open({"path": str(new)})
+    with pytest.raises(GuiError) as err:
+        session.agents_project(str(old))
+    assert err.value.code == "OTHER_PROJECT"
+
+
+def test_a_note_is_not_told_to_another_projects_agent(window, tmp_path, monkeypatch):  # noqa: F811
+    """A switch as a stop is looked up: the agent that is told is the one whose
+    fit was stopped."""
+    import rietx.gui.session as gui_session
+
+    session, state, _ = window
+    mine, other = session.project.path, tmp_path / "other.rex"
+    shutil.copytree(mine, other)
+    session.project_open({"path": str(other)})
+    attach(state_dir=state)
+    session.project_open({"path": str(mine)})
+    copy = attach(state_dir=state).copy_project()
+    (copy.path / "live" / "a run").mkdir(parents=True)
+
+    def asked(folder, who):
+        session.project_open({"path": str(other)})
+
+    monkeypatch.setattr(gui_session.runs, "request_cancel", asked)
+    session.agent_stop({"run": gui_session.runs.run_id_for(copy.path / "live" / "a run")})
+    assert session._desk.unread() == []
+    session.project_open({"path": str(mine)})
+    assert [i["kind"] for i in session._desk.unread()] == ["stopped"]
+
+
+def test_a_note_sent_as_the_project_closes_waits_for_it(window, tmp_path):  # noqa: F811
+    """The wait that ends because another project opened gave the note to nobody
+    and called it read."""
+    session, state, _ = window
+    mine = session.project.path
+    shutil.copytree(mine, tmp_path / "other.rex")
+    live = attach(state_dir=state)
+    waiter = threading.Thread(target=lambda: pytest.raises(AttachError, live.wait_for_reply, 30))
+    waiter.start()
+    while session.agent()["agent"]["state"] != "waiting":
+        time.sleep(0.02)
+    with session._cond:     # both before the wait looks again
+        session.agent_note({"text": "one more thing"})
+        session.project_open({"path": str(tmp_path / "other.rex")})
+    waiter.join(20)
+    session.project_open({"path": str(mine)})
+    assert session.agent()["notes"][0]["read"] is False
+    assert [r.text for r in live.wait_for_reply(0)] == ["one more thing"]
+
+
+def test_the_agent_of_a_project_made_anew_in_its_folder_is_not_its_agent(window, tmp_path):  # noqa: F811
+    session, state, _ = window
+    mine = session.project.path
+    shutil.copytree(mine, tmp_path / "other.rex")
+    attach(state_dir=state).copy_project()
+    session.project_close()
+    session.project_open({"path": str(mine)})
+    assert session.agent()["attached"]
+    session.project_open({"path": str(tmp_path / "other.rex")})
+    log = mine / "history.jsonl"
+    text = log.read_text(encoding="utf-8")
+    made = re.search(r'"created_utc":\s*"([^"]+)"', text).group(1)
+    log.write_text(text.replace(made, "2020-01-01T00:00:00+00:00", 1), encoding="utf-8")
+    session.project_open({"path": str(mine)})
+    assert not session.agent()["attached"]
+    assert session.projects()["projects"][0]["copies"] == []
 
 
 def test_a_window_that_lost_the_project_takes_no_proposal(window):  # noqa: F811
@@ -982,3 +1166,34 @@ def test_the_head_says_whether_the_agent_read_a_note_or_an_answer():
     assert give("note")["heard"] == "note"
     assert give("went_back", "note")["heard"] == "both"
     assert give("stopped")["heard"] == "answer"
+
+
+def test_the_line_speaks_of_the_newest_note():
+    """"Agent has read your note" stood over a note marked ``sent`` (2026-12-28)."""
+    from rietx.gui.agent import AgentDesk
+
+    desk = AgentDesk()
+
+    def read(*kinds):
+        for kind in kinds:
+            desk.send(kind, 0)
+        desk.wait_begins()
+        desk.wait_ends(heard=True)
+
+    read("note")
+    assert desk.state()["state"] == "read"
+    desk.send("note", 0)
+    assert desk.state()["state"] == "away"
+    read()
+    assert (desk.state()["state"], desk.state()["heard"]) == ("read", "note")
+    # an answer it has not been given leaves the newest note read
+    desk.send("declined", 0)
+    assert desk.state()["state"] == "read"
+    # and the same holds of an answer
+    read()
+    assert desk.state()["heard"] == "answer"
+    desk.send("accepted", 0)
+    assert desk.state()["state"] == "away"
+    # work it has named goes on, whatever waits for it
+    desk.working("Freeing the cell")
+    assert desk.state()["state"] == "working"

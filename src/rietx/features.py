@@ -344,6 +344,12 @@ FEATURES: dict[str, Feature] = {
             "method § µR, µt, and what $\\Delta R_{wp}$ judges",
         ),
     ),
+    "automatic_divergence_slit": Feature(
+        "Automatic (variable) divergence slit",
+        theory=(
+            "corrections § An automatic divergence slit",
+        ),
+    ),
     "surface_roughness": Feature(
         "Surface roughness (Suortti, Pitschke)",
         parameters=(
@@ -424,6 +430,10 @@ FEATURES: dict[str, Feature] = {
     ),
     "satellites": Feature(
         "Satellites of a propagation vector (Phase.propagation_vector)",
+        # WP-2420: a modulation places the same kind of row at a refined q
+        parameters=(
+            "phases.*.modulation.vectors.*.q*",
+        ),
         theory=(
             "peak-positions § Satellites of a propagation vector",
         ),
@@ -545,6 +555,7 @@ FEATURES: dict[str, Feature] = {
             "esds § Esds and the Bérar-Lelann inflation",
             "esds § A derived esd describes one basin",
             "esds § An interval for a parameter on its bound",
+            "esds § An interval from a joint fit",
             "esds § A scale and a B the range cannot separate",
             "esds § A combination of three or more",
             "esds § Why the uncorrected esd is too small",
@@ -632,14 +643,13 @@ NOT_FEATURES: dict[str, str] = {
     "forward-model § The residual row layout": "machinery",
     "forward-model § Discreteness frozen per stage": "machinery",
     "parameterisation § From tree to vector": "machinery (cell ties)",
-    "method § Two Coelho papers vs. their own tables": "method note",
-    "method § Coelho (2005), equation (1)": "solver method note",
     "method § Coelho (2018), equation (9)": "solver method note",
-    "superspace § The operators": "group mathematics; no modulated refinement ships",
+    "superspace § The operators": "group mathematics; no refinement of a modulated structure ships",
     "superspace § Generating the groups": "group mathematics",
     "superspace § Symbols": "group mathematics",
     "superspace § Commensurate sections": "group mathematics",
     "superspace § Magnetic superspace groups": "group mathematics",
     "superspace § The group of an irrep at an incommensurate k": "group mathematics",
+    "superspace § The waves a group allows on a site": "group mathematics",
 }
 

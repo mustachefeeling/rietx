@@ -72,7 +72,8 @@ PROPOSED_FROM_NOTE = "proposed_from"
 #: The words of its row in the window (WP-2398), on the step offered; the
 #: settings offered with it, as JSON, ``name -> [theirs, yours]``; and what
 #: became of it, absent while it waits (WP-2392).  ``accepted``: it was made current, by Accept, by auto or by a move
-#: to its step.  ``declined``: by Decline or Go back.
+#: to its step, whether or not they stand there now.  ``declined``: by Decline.
+#: Accepting a declined one overwrites it.  Until WP-2417 Go back wrote ``declined`` too.
 PROPOSED_SETTINGS_NOTE = "proposed_settings"
 PROPOSAL_ANSWER_NOTE = "proposal_answer"
 PROPOSED_TITLE_NOTE = "proposed_title"
@@ -85,6 +86,10 @@ PROPOSAL_REASON_NOTE = "proposal_reason"
 #: A proposal's steps are marked as its own, and any other step says nothing.
 MADE_BY_NOTE = "made_by"
 PERSON = "person"
+#: Who wrote a step's label (WP-2417): :data:`PERSON` where it is a note written
+#: in the window, since an edit's label is the window's own words for it.  The
+#: History tab's graph keeps a branch in sight that has one.
+NOTED_BY_NOTE = "noted_by"
 
 #: A title is one row of a narrow panel.
 TITLE_MAX = 60
@@ -386,7 +391,8 @@ class Reply:
     """
 
     #: ``"note"``: they wrote one.  ``"accepted"``, ``"declined"``: their answer
-    #: to a proposal.  ``"went_back"``: they left one that was current.
+    #: to a proposal, and the last one stands: an accept can follow a decline or
+    #: a return.  ``"went_back"``: they left one that was current.
     #: ``"stopped"``: they stopped a fit in your copy.
     kind: Literal["note", "accepted", "declined", "went_back", "stopped"]
     #: The note, or the reason they gave; empty when they gave none.
@@ -433,7 +439,7 @@ class View:
     #: graph with no zoom, so read it with ``graph``.
     two_theta: tuple[float, float] | None
     #: The dot-paths of the parameters and atoms they have selected, as
-    #: ``"phases.0.atoms.4"``.  ``[]``: none.  ``None``: withheld.
+    #: ``"phases.0.atoms.O5"``.  ``[]``: none.  ``None``: withheld.
     selected: list[str] | None
     #: The 2theta of the peak they have selected in the peak list.
     selected_peak: float | None
@@ -501,7 +507,8 @@ class AttachedGui:
     url: str
     #: The project's folder.  Read it through :meth:`copy_project`; the window writes it.
     path: Path
-    #: The step the person's working state stands at.
+    #: The step the person's working state stands at, or the one a watching
+    #: window shows: what :meth:`result` answers for.
     head: str
     #: The history, one dict per step as ``GET /api/history`` serves it.
     nodes: list[dict]
@@ -528,6 +535,8 @@ class AttachedGui:
     view: "View | None"
     #: What every call carries, kept out of the repr.
     _key: str | None = field(default=None, repr=False)
+    #: The project's own head, where a watching window shows another step.
+    _newest: str | None = field(default=None, repr=False)
 
     def _call(self, method: str, path: str, body: dict | None = None, *,
               timeout: float = _TIMEOUT) -> dict:
@@ -540,10 +549,15 @@ class AttachedGui:
 
         doc = ask("/api/project")
         tree = ask("/api/history")
+        # a watching window's history has the other program's head, and its
+        # project the step it draws (WP-2402)
+        watch = doc.get("watch") or {}
+        shown = tree["head"] if watch.get("following", True) else doc["head"]
         # one look: what waits to be read, and what is on the person's screen
         look = ask("/api/agent/wait_for_reply?look=1")
         return cls(url=url, path=Path(ask("/api/version")["project"]),
-                   head=tree["head"], nodes=tree["nodes"],
+                   head=shown, nodes=tree["nodes"],
+                   _newest=None if shown == tree["head"] else tree["head"],
                    running=ask("/api/run/state")["state"],
                    proposal_mode=ask("/api/agent")["mode"],
                    project_settings={k: doc["doc"][k] for k in SETTINGS},
@@ -579,6 +593,9 @@ class AttachedGui:
                  "Call attach() again for the state now.",
                  f"  at {self.head} ({at['name'] or at['kind']}{fit}), "
                  f"{len(self.nodes)} steps, {self.running}"]
+        if self._newest is not None:
+            lines.append(f"  the window watches another program's project; "
+                         f"the newest step is {self._newest}")
         lines.append("  " + ", ".join(f"{k} {v}" for k, v in self.project_settings.items()))
         if self.view is not None:
             lines.append(f"  on the person's screen: {self.view}")
@@ -609,7 +626,7 @@ class AttachedGui:
 
     def _on_head_line(self, node_id: str) -> bool:
         parents = {n["id"]: n["parents"] for n in self.nodes}
-        line, todo = set(), [self.head]
+        line, todo = set(), [self._newest or self.head]
         while todo:
             at = todo.pop()
             if at not in line:
@@ -659,16 +676,18 @@ class AttachedGui:
         from .._writer import WRITER_FILE
         from ..project import EXPORTS_DIR, HISTORY_FILE, LIVE_DIR, Project
 
+        source = self.path
         if into is None:
-            folder = self._call("POST", "/api/agent/copies",
-                           {"project": str(self.path)})["folder"]
-            into = tempfile.mkdtemp(prefix="copy-", dir=folder)
+            told = self._call("POST", "/api/agent/copies", {"project": str(self.path)})
+            # the person may have renamed it; an earlier rietx does not say
+            source = Path(told.get("project", source))
+            into = tempfile.mkdtemp(prefix="copy-", dir=told["folder"])
         root = Path(into)
-        dest = root / self.path.name
-        if dest.resolve().is_relative_to(self.path.resolve()):
+        dest = root / source.name
+        if dest.resolve().is_relative_to(source.resolve()):
             raise ValueError(f"{dest} is in the person's own folder; pass another "
                              "`into`")
-        shutil.copytree(self.path, dest, ignore=shutil.ignore_patterns(
+        shutil.copytree(source, dest, ignore=shutil.ignore_patterns(
             LIVE_DIR, EXPORTS_DIR, "series", f"{WRITER_FILE}*",
             # `Project.save`'s, gone again before it could be copied
             "*.json.tmp"))
@@ -676,7 +695,10 @@ class AttachedGui:
         log = dest / HISTORY_FILE
         raw = log.read_bytes()
         log.write_bytes(raw[:raw.rfind(b"\n") + 1])
-        return Project.open(dest)
+        project = Project.open(dest)
+        if self._newest is not None:
+            project.refinement.checkout(self.head)
+        return project
 
     def propose(self, project: "Project | str | Path", why: str, *, title: str,
                 project_settings: Sequence[str] = (), node: str = "head") -> Proposal:
@@ -710,7 +732,9 @@ class AttachedGui:
         path = Path(getattr(project, "path", project)).resolve()
         if hasattr(project, "save") and path != self.path.resolve():
             project.save()  # an exclusion not saved yet is in no file to compare
-        out = self._call("POST", "/api/history/propose",
+        # the project is in the address, where a window of an earlier rietx
+        # lets it be
+        out = self._call("POST", f"/api/history/propose?{self._mine()}",
                     {"copy": str(path), "title": title, "why": why, "node": node,
                      "project_settings": list(project_settings)})
         return Proposal(**{**out, "unread": _replies(out["unread"])})
@@ -744,7 +768,8 @@ class AttachedGui:
         returned once.  At most :data:`WAIT_MAX`
         seconds: call it again to go on waiting.  The window shows the person
         that you are waiting.  Raises :class:`AttachError` once they have opened
-        another project.
+        another project.  What they had sent about this one waits, and this call
+        brings it when they have opened this one again.
         """
         if not 0 <= seconds <= WAIT_MAX:
             raise ValueError(f"seconds is at most {WAIT_MAX:g}, not {seconds!r}: call "

@@ -41,9 +41,9 @@ A formula sets a volume ceiling:
 <!-- output of examples/guides/indexing.py -->
 ```text
 volume ceiling 1153 Å³
-1. trigonal  a 9.375  c 6.890  V 524 Å³  Z 1.14  indexed 126/130  Pawley Rwp 0.183  low
-2. hexagonal a 9.375  c 6.890  V 524 Å³  Z 1.14  indexed 126/130  Pawley Rwp 0.183  low
-row 1 refuting caveats: fom_panel_disagrees
+1. trigonal  a 9.375  c 6.890  V 524 Å³  Z 1.14  indexed 126/130  Pawley Rwp 0.183  medium
+2. hexagonal a 9.375  c 6.890  V 524 Å³  Z 1.14  indexed 126/130  Pawley Rwp 0.183  medium
+row 1 refuting caveats: none
 best_or_none: None
 ```
 
@@ -66,7 +66,9 @@ The true cell holds two and reads 1.14.
 An ionic crystal packs tighter than the estimate, and a correct inorganic cell reads 0.4 to 0.9 of its true Z, so do not drop a cell because this number is not a whole one.
 
 `best_or_none()` returns a cell only when exactly one candidate reaches the `high` grade.
-Here every candidate grades `low`, so it returns `None`.
+Here no candidate does, so it returns `None`.
+`medium` means that nothing has been found against the cell so far.
+Several cells can be `medium`, and the true one may not be listed.
 That is the usual first answer on laboratory data.
 Never take `candidates[0]` because it is ranked first.
 Read the caveats instead.
@@ -78,14 +80,14 @@ A refuting caveat is evidence against the cell, or evidence that the data cannot
 A capping caveat holds the grade below `high` without speaking against the cell.
 Act on the refuting ones first.
 `IndexingResult.evidence()` labels each caveat with its kind.
-The script prints only the refuting ones.
+The script prints only the refuting ones, and the first row has none.
 
 `engines_disagree` caps.
 It says some search engine did not find this lattice.
 `CellCandidate.found_by` names the engines that did.
 Which engines find a cell can change between runs of the same script, with the machine's load and its linear-algebra library.
 
-`fom_panel_disagrees` refutes, and every candidate in the run carries it.
+`fom_panel_disagrees` caps too, and every candidate in the run carries it.
 It says the figures of merit, the numbers that score how well a cell matches the peak list, put different candidates first.
 For each member, print its value for the first row and whether any other candidate scores higher.
 Then print the candidates that lead two of the members:
@@ -106,9 +108,9 @@ predicted_seen_fraction     row 1   0.651  leads
 m_rev                       row 1   8.272  trails
 m_sym                       row 1  95.577  trails
 m20 leads with a cell of 1.0 times row 1's volume
-   refuting caveats: geometric_ambiguity, fom_panel_disagrees
+   refuting caveats: none
 indexed_fraction leads with a cell of 2.0 times row 1's volume
-   refuting caveats: geometric_ambiguity, fom_panel_disagrees, supercell_refuted
+   refuting caveats: supercell_refuted
 ```
 
 Two members prefer the first lattice.
@@ -141,19 +143,19 @@ A Pawley fit of it then tests the lattice and nothing else:
 
 <!-- output of examples/guides/indexing.py -->
 ```text
-Rwp 0.090
-phases.0.cell.a  9.37092(12)
-phases.0.cell.c  6.88532(11)
-unmatched observed peaks 8, on a drawn peak's flank 8
-the others at []
+Rwp 0.091
+phases.0.cell.a  9.37228(11)
+phases.0.cell.c  6.88633(11)
+21 residual peaks above the curve
+farthest from a reflection: 49.28°, +6σ, -3.0 FWHM from [3, -1, 3]
 ```
 
 This fit refines the cell, which the validation fit held.
-Its plan and background differ from the validation's too, so its Rwp of 0.090 does not compare with the validation's 0.183.
+Its plan and background differ from the validation's too, so its Rwp of 0.091 does not compare with the validation's 0.183.
 
-`FitReport.unmatched` lists each observed peak that no calculated reflection explains.
-All eight sit on the flank of a peak the fit draws, where a misfit of peak shape leaves its residual.
-A wrong cell, or a second phase, would leave whole peaks away from any drawn one.
+`FitReport.residual_peaks` lists every peak of the difference curve, with its distance from the nearest reflection in that reflection's drawn widths.
+No peak above the curve lies more than three widths from a reflection here, where a misfit of peak shape leaves its residual.
+A wrong cell, or a second phase, would leave tall peaks many widths from any reflection.
 None is left here, so the lattice indexes the pattern.
 
 ## Find the extinction symbol
@@ -171,11 +173,11 @@ Which of them are systematically absent narrows the space group, and a powder pa
 ```text
 P 63 - - ΔBIC    -17.3  kept      3 space groups
 P - - -  ΔBIC     +0.0  kept     16 space groups
-P - c -  ΔBIC  +3576.6  refuted   5 space groups
-P - - c  ΔBIC  +4970.6  refuted   5 space groups
-P - c c  ΔBIC  +6903.7  refuted   2 space groups
-P 31 - - ΔBIC +10632.6  refuted  10 space groups
-P 61 - - ΔBIC +10632.6  refuted   4 space groups
+P - c -  ΔBIC  +3547.7  refuted   5 space groups
+P - - c  ΔBIC  +4901.8  refuted   5 space groups
+P - c c  ΔBIC  +6837.7  refuted   2 space groups
+P 31 - - ΔBIC +10551.6  refuted  10 space groups
+P 61 - - ΔBIC +10551.6  refuted   4 space groups
 best_or_none: None
 P 63 - - holds P 63, P 63/m, P 63 2 2
 ```
@@ -185,12 +187,41 @@ Five classes are refuted, each by intensity at positions it forbids.
 `P 63 - -` leads, with one condition, 00l present only for even l.
 It leads `P - - -`, the class with no absences, by 17.3, short of the 19.3 the screen calls decisive, so `best_or_none()` returns `None` and [`EXTINCTION_SYMBOL_AMBIGUOUS`](../reference/diagnostics-indexing.md#extinction_symbol_ambiguous) names the positions where the two classes differ.
 They are (0 0 5) at 68° and (0 0 7) at 103°.
-Counting longer at those two positions would settle it.
+A line seen at either would refute `P 63 - -`, and an empty position adds no more however long you count.
 
 No counting time separates the three members of `P 63 - -`, since they predict the same reflections at the same positions.
-Choose among them with chemistry, or carry all three into a structure solution.
+Choose among them with chemistry, or carry all three to the next step.
 Pass the one you choose as `space_group=` to `structure_from_candidate` for the next fit.
 Fluorapatite's published group, P 6₃/m, is one of the three.
+
+## Go on to a structure
+
+A Rietveld fit needs atoms, and rietx has no public call yet that finds them from intensities.
+Two routes lead on from here:
+
+- Start from a known structure of the same type. Search a database by the cell, the space group and the formula. `Structure.from_cif` reads the entry, and a Rietveld fit refines it from your cell.
+- Use another program that solves structures. It needs the cell, the space group and |F|² for each reflection.
+
+`Refinement.extracted_phase` gives the |F|² values, from a Pawley fit in the group you chose:
+
+```{literalinclude} ../../../examples/guides/indexing.py
+:language: python
+:start-after: "# guide: intensities start"
+:end-before: "# guide: intensities end"
+```
+
+<!-- output of examples/guides/indexing.py -->
+```text
+325 reflections
+(0, 0, 4)    |F|² 1.00 of the strongest
+(0, 0, 2)    |F|² 0.41 of the strongest
+(3, 0, 0)    |F|² 0.39 of the strongest
+(0, 0, 6)    |F|² 0.30 of the strongest
+```
+
+The scale is arbitrary, and the table carries no esd.
+Where reflections overlap, the pattern measures only their sum, so their separate values are weak.
+Bring the solution back as a CIF, and start its Rietveld fit from `ref.fitted_instrument`, which holds the zero shift and the peak shape this fit found.
 
 ## See also
 

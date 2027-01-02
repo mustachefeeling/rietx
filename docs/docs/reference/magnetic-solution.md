@@ -20,8 +20,8 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticSolution.k_route` | how it was chosen | `"forbidden lattice points"`, `"satellite ranking"` or `"given by the caller"`; `"nothing to solve"`, `"no candidate k"` or `"no satellite arm"` when none was |
 | `MagneticSolution.k_reason` | why that k, in a sentence | separate from `reason`, which is the verdict's |
 | `MagneticSolution.k_candidates` | the ranked vectors, as (spelling, matched, satellites in range) | empty when the satellite step did not run |
-| `MagneticSolution.k_trials` | one `KTrialSummary` per vector refined in full | one row unless a runner-up indexed as many peaks within 0.5° of the winner's worst offset |
-| `MagneticSolution.n_residual_peaks` | positive residual peaks of the nuclear fit | before the sort |
+| `MagneticSolution.k_trials` | one `KTrialSummary` per vector refined in full, best first | one row unless a runner-up indexed as many peaks within 0.5° of the winner's worst offset |
+| `MagneticSolution.n_residual_peaks` | positive residual peaks of the nuclear fit | before the sort; this and the three counts below are also 0 when you pass `k=`, since nothing was counted |
 | `MagneticSolution.n_on_nuclear_lines` | those on a calculated reflection | not scored |
 | `MagneticSolution.n_on_forbidden_lattice_points` | those at a systematic absence | the k = 0 signature |
 | `MagneticSolution.n_unexplained` | those at neither | the only ones a k is needed for |
@@ -36,7 +36,7 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `MagneticSolution.diagnostics` | structured diagnostics | [`K_VECTOR_UNSEPARATED`](diagnostics-structures.md#k_vector_unseparated), [`MAGNETIC_SUBGROUP_PREFERRED`](diagnostics-structures.md#magnetic_subgroup_preferred) and the assumed ion and g among them |
 | `MagneticSolution.subgroup_audit` | the maximal magnetic subgroups, at its k, of the one class in `tied`, each refitted from that class's solution, one `SubgroupAudit` each | empty when k ≠ 0, or when no class already enumerated is a subgroup |
 | `MagneticSolution.subgroup_note` | which subgroup beat that class and by how much, that none did, or why the audit was not run | set whenever `tied` names one class |
-| `MagneticSolution.write_magcifs` | writes one magCIF per refined class and returns the paths | nothing is written unless you call it or pass `cif_dir=` |
+| `MagneticSolution.write_magcifs` | writes one magCIF per refined class, the magnetic phase alone in each, and returns the paths | nothing is written unless you call it or pass `cif_dir=` |
 
 | Field | Is |
 |---|---|
@@ -85,6 +85,7 @@ Its fields come first, then those of a `MagneticTrial`, one per class of models 
 | `ReflectionDifference.hkl`, `ReflectionDifference.line`, `ReflectionDifference.two_theta` | the leading class's strongest reflection of that line, the emission line (0 the primary) and where it is drawn, ° 2θ | |
 | `ReflectionDifference.left_out` | its part of the sum | a line on which the two classes agree gets almost none |
 | `ReflectionDifference.cell_of` | the `class_index` whose cell `hkl` is stated in | the leading class, or this one for a line the leading class does not list |
+| `ReflectionDifference.phase` | the phase the line belongs to, by its name in the nuclear fit | equal to `MagneticSolution.phase` for the solved phase; another phase where the two models refined it differently, with its index where two share a name |
 | `MomentMinimum.starts` | the starts that ended in this minimum, lowest χ² first | |
 | `MomentMinimum.chi2` | the weighted residual sum of squares at the ranking's windows | two entries' ΔBIC is N/f² × ln of their χ² ratio, with f from the class's own best fit in `MOMENT_MINIMA_TIED`; the raw difference is not a ΔBIC |
 | `MomentMinimum.moduli` | each moment-carrying site's \|m\| in μ<sub>B</sub>, at the best of the starts | a minimum differing only in directions or relative signs is the same entry |

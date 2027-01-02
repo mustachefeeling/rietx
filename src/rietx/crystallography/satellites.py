@@ -94,12 +94,11 @@ from .representation.irreps import (
 )
 from .symmetry import (
     D_RANGE_SLACK,
-    HKL_GRID_FIX,
-    MAX_HKL_GRID_POINTS,
     OperatorGroup,
     ReflectionSet,
     _laue_rotations,
     _order_by_d,
+    _refuse_large_grid,
     get_spacegroup,
 )
 
@@ -311,13 +310,8 @@ def lattice_two_theta(space_group,
     sg = _resolve(space_group)
     d_min = wavelength / (2.0 * np.sin(np.radians(two_theta_max / 2.0)))
     bounds = [int(np.floor(cell[i] / d_min)) + 1 for i in range(3)]
-    n_grid = np.prod([2 * b + 1 for b in bounds])
-    if n_grid > MAX_HKL_GRID_POINTS:
-        raise ValueError(
-            f"refusing to enumerate the reciprocal lattice for cell "
-            f"a={cell[0]:g}, b={cell[1]:g}, c={cell[2]:g} Å at "
-            f"d_min={d_min:.4g} Å: {n_grid:.2e} grid points "
-            f"(limit {MAX_HKL_GRID_POINTS:.0e}). {HKL_GRID_FIX}")
+    _refuse_large_grid(cell, d_min, f"λ={wavelength:g} Å, 2θ_max={two_theta_max:g}°",
+                       what="the reciprocal lattice")
     grids = np.meshgrid(*[np.arange(-b, b + 1) for b in bounds], indexing="ij")
     hkl = np.column_stack([g.ravel() for g in grids]).astype(np.int64)
     hkl = hkl[~np.all(hkl == 0, axis=1)]
@@ -340,6 +334,15 @@ def _d_min(wavelength: float, two_theta_max: float) -> float:
     return wavelength / (2.0 * np.sin(np.radians(two_theta_max / 2.0)))
 
 
+def parent_margin(q, orders) -> int:
+    """:func:`_parent_grid`'s ``margin`` for the satellites ±m·q of ``orders``.
+
+    H = Q − m·q, so each index range reaches ⌈max|m·q_i|⌉ past the sphere,
+    plus one for the d filter's slack (the default 2 is |k_i| < 1).
+    """
+    return 1 + max(1, math.ceil(max(abs(o) for o in orders) * max(abs(x) for x in q)))
+
+
 def _parent_grid(sg, cell, wavelength: float, two_theta_max: float, *,
                  apply_structure_absences: bool = False, margin: int = 2) -> np.ndarray:
     """Every parent H a satellite in range can have, as an (n, 3) int array.
@@ -359,14 +362,8 @@ def _parent_grid(sg, cell, wavelength: float, two_theta_max: float, *,
     hmax = int(np.floor(a / d_min)) + margin
     kmax = int(np.floor(b / d_min)) + margin
     lmax = int(np.floor(c / d_min)) + margin
-    n_grid = (2 * hmax + 1) * (2 * kmax + 1) * (2 * lmax + 1)
-    if n_grid > MAX_HKL_GRID_POINTS:
-        raise ValueError(
-            f"refusing to enumerate satellites for cell a={a:g}, b={b:g}, "
-            f"c={c:g} Å at d_min={d_min:.4g} Å (λ={wavelength:g} Å, "
-            f"2θ_max={two_theta_max:g}°): index ranges ±{hmax}, ±{kmax}, "
-            f"±{lmax} span {n_grid:.2e} grid points "
-            f"(limit {MAX_HKL_GRID_POINTS:.0e}). {HKL_GRID_FIX}")
+    _refuse_large_grid(cell, d_min, f"λ={wavelength:g} Å, 2θ_max={two_theta_max:g}°",
+                       what="satellites", margin=margin)
 
     rng = [np.arange(-n, n + 1) for n in (hmax, kmax, lmax)]
     H, K, L = np.meshgrid(*rng, indexing="ij")
@@ -574,7 +571,7 @@ def satellite_d_spacings(space_group,
 # --------------------------------------------------------------------------
 
 def _declared_line(q, where: str):
-    """``q`` as a :class:`~rietx.crystallography.superspace.ModulationVector`;
+    """``q`` as a :class:`~rietx.crystallography.superspace.ModulationLine`;
     ``where`` is the call its refusals name, as for every reader below.
 
     Its text (``"(1/2,1/2,γ)"``) is read as
@@ -582,13 +579,13 @@ def _declared_line(q, where: str):
     reads it; a bare vector of numbers is refused, because a float component
     would have to be guessed into a rational part and a free direction.
     """
-    from .superspace.operators import ModulationVector
+    from .superspace.operators import ModulationLine
 
-    if isinstance(q, ModulationVector):
+    if isinstance(q, ModulationLine):
         return q
     if isinstance(q, str):
         try:
-            return ModulationVector.parse(q)
+            return ModulationLine.parse(q)
         except ValueError as exc:
             raise ValueError(
                 f"{where}: q={q!r} is not a modulation vector with a "
@@ -596,10 +593,10 @@ def _declared_line(q, where: str):
                 "for example '(1/2,1/2,γ)', and pass its value in lambdas; a "
                 "commensurate k goes to satellite_reflections") from exc
     raise TypeError(
-        f"{where}: q must be a superspace ModulationVector (or its "
+        f"{where}: q must be a superspace ModulationLine (or its "
         f"text, such as '(1/2,1/2,γ)'), not {type(q).__name__} {q!r}. A vector of "
         "numbers does not say which components are exact and which are free: "
-        "declare the line with ModulationVector.parse('(1/2,1/2,γ)') and pass the "
+        "declare the line with ModulationLine.parse('(1/2,1/2,γ)') and pass the "
         "value of each free parameter in lambdas, a Fraction for a commensurate "
         "value. A commensurate k on its own goes to satellite_reflections")
 
@@ -838,7 +835,7 @@ def satellite_positions(space_group,
     (de Wolff, P. M., Janssen, T. & Janner, A. (1981). *Acta Cryst.* A**37**,
     625, eqs (1.1)-(1.2)).
 
-    * ``q`` is a :class:`~rietx.crystallography.superspace.ModulationVector`
+    * ``q`` is a :class:`~rietx.crystallography.superspace.ModulationLine`
       (or its text, ``"(1/2,1/2,γ)"``): the exact rational part q_r and the
       free directions f_j of q = q_r + Σ λ_j f_j.  A vector of numbers is
       refused, so a float never decides which part of q is exact.
@@ -1235,9 +1232,7 @@ def satellite_rows(space_group,
     shift = np.asarray(lams, dtype=np.float64) @ np.asarray(
         free, dtype=np.float64).reshape(-1, 3)
     reach = [abs(float(c) + s) for c, s in zip(rational, shift)]
-    # H = Q − m·q, so each index range reaches ⌈max|m·q_i|⌉ past the sphere,
-    # plus one for the d filter's slack (the default 2 is |k_i| < 1)
-    margin = 1 + max(1, math.ceil(max(abs(o) for o in orders) * max(reach)))
+    margin = parent_margin(reach, orders)
     if sg is not None:
         parents = _parent_grid(sg, cell, wavelength, two_theta_max, margin=margin)
         keep, on_lattice = None, (lambda h: reciprocal_lattice_mask(sg, h))

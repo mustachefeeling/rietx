@@ -4,8 +4,9 @@ The panel is one list in time order: the person's notes, the agent's proposals,
 and each side's work on the fit.  The steps are in the history, and
 :func:`turns` folds them into the panel's rows.  :class:`AgentDesk` holds what
 is in no step: the person's notes and answers on their way to the agent, what
-the agent says it is doing, and the rows for work that added no step.  It is
-this window's and is gone when the project closes.
+the agent says it is doing, the rows for work that added no step, and the
+folder of its copies.  It is this window's, one for each project, and it waits
+while another project is open (WP-2438).
 
 **Order without a clock.**  A step's time is kept to the second, and a note can
 land in the second a step does.  So everything the desk holds records how many
@@ -18,6 +19,7 @@ import json
 import math
 import time
 from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..history.tree import CALL_NOTE
@@ -34,7 +36,9 @@ from .attached import (
 )
 
 if TYPE_CHECKING:
+    from .. import runs
     from ..history.tree import RefinementTree
+    from .runreader import RunReader
 
 #: The settings that choose which channels a fit counts, so two fits that differ
 #: in one have no Rwp before and after.
@@ -88,15 +92,38 @@ class AgentDesk:
         #: rows for the agent's work that left no step
         self.rows: list[dict] = []
         self._n_rows = 0
+        #: what the person sent and the agent's rows, counted together: the
+        #: order of two things no step stands between
+        self._n_said = 0
         self._waits = 0
         self._waited = -math.inf
+        #: where this window puts the agent's copies, made when one is asked
+        #: for, and the reader of the fits that run in them.  The system's
+        #: temporary folder, private to this user, as a copy had before
+        self.copies: Path | None = None
+        self.copy_runs: RunReader | None = None
+        #: a copy's path -> the agent's words for the work in it (WP-2438)
+        self.titles: dict[str, str] = {}
+        self._runs_met: set[Path] = set()
+        #: where the project stood before this window renamed or moved it, which
+        #: is what an agent attached by then goes on calling it
+        self.was_at: set[Path] = set()
+
+    def left(self) -> None:
+        """Another project opens: no page shows this one until it is back."""
+        self.view = self.view_page = None
 
     # -- the person's side -------------------------------------------------
     def send(self, kind: str, after: int, **fields) -> dict:
         """Put a note or an answer where the agent's next wait finds it."""
-        item = {"id": len(self.sent), "kind": kind, "after": after, **fields}
+        item = {"id": len(self.sent), "seq": self._said(), "kind": kind,
+                "after": after, **fields}
         self.sent.append(item)
         return item
+
+    def _said(self) -> int:
+        self._n_said += 1
+        return self._n_said - 1
 
     def notes(self) -> list[dict]:
         """The person's notes, each saying whether the agent has been given it."""
@@ -168,22 +195,35 @@ class AgentDesk:
         self.title, self._thinking, self.since = None, False, time.time()
 
     def row(self, kind: str, after: int, **fields) -> None:
-        self.rows.append({"id": self._n_rows, "kind": kind, "after": after,
-                          **fields})
+        self.rows.append({"id": self._n_rows, "seq": self._said(), "kind": kind,
+                          "after": after, **fields})
         self._n_rows += 1
 
-    def fits_told(self, copy: str | None = None) -> float | None:
+    def meets(self, run: "runs.Run") -> str:
+        """The copy ``run`` is in.  What the agent says it is doing when a fit
+        is first met names that copy's work, and a later title does not."""
+        copy = str(run.path.parent.parent.resolve())
+        if run.path not in self._runs_met:
+            self._runs_met.add(run.path)
+            if self.title is not None:
+                self.titles[copy] = self.title
+        return copy
+
+    def fits_told(self, title: str, copy: str | None = None) -> float | None:
         """Take out the fits another row now speaks for, and say the last one's Rwp.
 
         A proposal speaks for the fits made in its ``copy``, and the title that
         ends a try for those since the last title, made under the name the agent
-        last gave its work.  One the person stopped stays.
+        last gave its work.  One the person stopped stays.  ``title`` is now the
+        name of the work in their copies.
         """
         since = max((r["id"] for r in self.rows if r["kind"] != "fit"), default=-1)
         told = [r for r in self.rows if r["kind"] == "fit" and not r["stopped"]
                 and (r["id"] > since and r["title"] in (None, self.title)
                      if copy is None else r["copy"] == copy)]
         self.rows = [r for r in self.rows if r not in told]
+        for named in {r["copy"] for r in told} if copy is None else {copy}:
+            self.titles[named] = title
         return told[-1]["rwp"] if told else None
 
     def state(self) -> dict:
@@ -191,14 +231,16 @@ class AgentDesk:
 
         ``working``: it named its work.  ``read``: it was given a note or an
         answer and has said nothing since, and ``heard`` says which (``note``,
-        ``answer`` or ``both``).  ``waiting``: the next note reaches
-        it at once.  ``away``: none of these, so a note waits for it.  A fit
+        ``answer`` or ``both``), and nothing newer of that kind, or no newer
+        note, is unread.  ``waiting``: the next note reaches it at once.  ``away``: none of these, so a note waits for it.  A fit
         running in its copy is told by ``GuiSession.agent_live``.
         """
+        # "has read your note" is of the newest note, and so of an answer
+        newer = any(i["kind"] == "note" or self._heard != "note" for i in self.unread())
         if self.title is not None:
             state = "working"
         elif self._thinking:
-            state = "read"
+            state = "away" if newer else "read"
         elif self._waits > 0 or time.monotonic() - self._waited < WAIT_GRACE:
             state = "waiting"
         else:
@@ -269,7 +311,7 @@ def _fixed(state) -> set[str]:
     from ..params.vector import VAR_PREFIX, ParameterTable
 
     try:
-        fixed = set(ParameterTable(state.structure, state.instrument)
+        fixed = set(ParameterTable(state.structure, state.instrument, recorded=True)
                     .paths_with_setting(False))
     except ValueError:   # a model no table builds fixes nothing it can name
         fixed = set()
@@ -315,7 +357,7 @@ def _turn(tree, kind: str, who: str | None, nodes: list, mine: set[str],
         after = None  # the turn ran no fit
     if (CHANNELS & settings.keys() or before is None or after is None
             or before.state.two_theta_limits != after.state.two_theta_limits
-            # an exclusion is in no step, but it changes the count
+            # an exclusion changes the count, and an older step records no more
             or before.metrics.statistics.n_points != after.metrics.statistics.n_points):
         rwp = [None, None if after is None else after.metrics.statistics.rwp]
     else:

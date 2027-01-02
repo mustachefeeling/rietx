@@ -48,12 +48,12 @@ them raises today:
 
 from __future__ import annotations
 
-import re
 from functools import lru_cache
 from typing import Any
 
 import numpy as np
 
+from .. import _atom_paths
 from ..crystallography.adp import U_NAMES, cartesian_basis
 from ..crystallography.symmetry import (
     OperatorGroup,
@@ -324,7 +324,7 @@ def site_rows(structure: Structure) -> list[dict]:
             rots = stabilizer_rotations(sg, xyz)
             coord = coordinate_basis(rots)
             adp = adp_basis(rots)
-            base = f"phases.{i}.atoms.{j}"
+            base = _atom_paths.base(i, phase.atoms, j)
             rows.append({
                 "path": base, "phase": i, "atom": j,
                 # the stabilizer's order is the site symmetry's; 1 is a general
@@ -392,18 +392,18 @@ def position_values(structure: Structure, path: str, xyz) -> dict:
     not there; the GUI layer turns the second into a 404 and adds the address to
     both, as it does for every other model refusal.
     """
-    match = re.fullmatch(r"phases\.(\d+)\.atoms\.(\d+)", str(path))
-    if match is None:
+    named = _atom_paths.split(str(path))
+    if named is None or named.rest:
         raise ValueError(f"{path!r} is not an atom path (phases.I.atoms.J)")
-    i, j = int(match.group(1)), int(match.group(2))
-    try:
-        phase = structure.phases[i]
-        atom = phase.atoms[j]
-    except IndexError:
+    at = _atom_paths.locate(named.base, structure.phases)
+    if at is None:
         # `IndexError` rather than `ValueError`, so the route answers 404 the way
         # `structure_symmetry` does for a missing phase: "there is no such atom"
         # is a different repair from "that atom cannot go there"
-        raise IndexError(f"no atom at {path!r}") from None
+        raise IndexError(f"no atom at {path!r}")
+    i, j = at
+    phase = structure.phases[i]
+    atom = phase.atoms[j]
     target = np.asarray(xyz, dtype=np.float64)
     if target.shape != (3,) or not np.all(np.isfinite(target)):
         raise ValueError(
@@ -431,7 +431,7 @@ def position_values(structure: Structure, path: str, xyz) -> dict:
             f"{path} moves only along {allowed}, so it cannot reach "
             f"{_fmt_xyz(target)}; the nearest position it can reach is "
             f"{_fmt_xyz(nearest)}")
-    return {"values": {f"phases.{i}.atoms.{j}.dof.{k}": float(t)
+    return {"values": {f"{named.base}.dof.{k}": float(t)
                        for k, t in enumerate(theta) if t != 0.0},
             "nearest": nearest.tolist()}
 
@@ -449,6 +449,8 @@ def held_causes(structure: Structure, rows: list[dict] | None = None,
     subject wherever the subject is symmetry, and stays silent everywhere else:
     a locked ``lor_strain`` is held by the Stephens block, not by a symmetry
     element, and claiming otherwise would be worse than the anonymous version.
+    One declaration is worded beside symmetry's: a modulation's line, which ties
+    and fixes the components of q as a space group does those of a cell.
 
     ``letters`` is the optional Wyckoff arm (``{path: {wyckoff, site_symmetry}}``
     from :func:`site_letters`); with it the atom sentences name the oriented site
@@ -467,9 +469,10 @@ def held_causes(structure: Structure, rows: list[dict] | None = None,
                 _parent_cell_causes(causes, f"phases.{i}", phase.parent_cell)
         except (ValueError, RuntimeError):
             continue
+        _modulation_causes(causes, f"phases.{i}", phase)
         _strain_causes(causes, f"phases.{i}", sg, phase)
         for j, atom in enumerate(phase.atoms):
-            base = f"phases.{i}.atoms.{j}"
+            base = _atom_paths.base(i, phase.atoms, j)
             row = by_path.get(base)
             if row is None:
                 continue
@@ -511,6 +514,20 @@ def _parent_cell_causes(causes: dict, base: str, declared) -> None:
             f"this cell is derived from the parent's ({declared.space_group} "
             f"through {declared.transform}, Phase.parent_cell), so {glyph} "
             f"follows {sources}")
+
+
+def _modulation_causes(causes: dict, base: str, phase) -> None:
+    """The components of q a modulation's line ties or holds exact (WP-2420)."""
+    from ..schemas.modulation import component_rules
+
+    if phase.modulation is None:
+        return
+    vector = phase.modulation.vector
+    where = f"the modulation is declared on the line {vector.line}"
+    for name, rule in component_rules(vector.line).items():
+        if rule is not None:
+            says = f"{name} = {rule}" if rule.terms else f"{name} is exactly {rule}"
+            causes[f"{base}.modulation.vectors.0.{name}"] = f"{where}, so {says}"
 
 
 def _site_phrase(row: dict, letter: dict | None) -> str:
@@ -641,7 +658,7 @@ def site_letters(structure: Structure, phase: int) -> list[dict]:
     found = _letters_for(
         block.space_group,
         tuple((atom.x.value, atom.y.value, atom.z.value) for atom in block.atoms))
-    return [{"path": f"phases.{phase}.atoms.{j}", "atom": j,
+    return [{"path": _atom_paths.base(phase, block.atoms, j), "atom": j,
              "label": atom.label, **found[j]}
             for j, atom in enumerate(block.atoms)]
 
@@ -759,13 +776,13 @@ def _refusals(candidate: Structure, instrument, phase: int) -> list[dict]:
             message = _build_error(probe, instrument)
             if message and message.split(":")[0] == f"phases.0.{name}":
                 out.append({"where": f"phases.{phase}.{name}",
-                            "message": _relabel(message, phase, 0)})
+                            "message": _relabel(message, phase, block.atoms, 0)})
     for j, atom in enumerate(block.atoms):
         probe = _probe(candidate, phase, atoms=[atom], keep=None)
         message = _build_error(probe, instrument)
         if message:
-            out.append({"where": f"phases.{phase}.atoms.{j}",
-                        "message": _relabel(message, phase, j)})
+            out.append({"where": _atom_paths.base(phase, block.atoms, j),
+                        "message": _relabel(message, phase, block.atoms, j)})
     return out
 
 
@@ -787,14 +804,15 @@ def _probe(candidate: Structure, phase: int, *, atoms, keep: str | None) -> Stru
     return probe
 
 
-def _relabel(message: str, phase: int, atom: int) -> str:
-    """Put the probe's ``phases.0.atoms.0`` back where the caller's path is.
+def _relabel(message: str, phase: int, atoms, atom: int) -> str:
+    """Put the probe's own path of its one atom back where the caller's path is.
 
     The probe is one phase and one atom, so every path the refusal quotes is
     numbered from zero.  Rewriting is the price of getting the sentence *from*
     the real rule instead of restating it.
     """
-    return (message.replace("phases.0.atoms.0", f"phases.{phase}.atoms.{atom}")
+    return (message.replace(_atom_paths.base(0, atoms[atom:atom + 1], 0),
+                            _atom_paths.base(phase, atoms, atom))
                    .replace("phases.0.microstrain", f"phases.{phase}.microstrain")
                    .replace("phases.0.texture", f"phases.{phase}.texture"))
 
@@ -852,8 +870,9 @@ def _site_diff(current: Structure, candidate: Structure, phase: int,
     then = {r["path"]: r for r in site_rows(candidate) if "error" not in r}
     mult_now, mult_then = multiplicity
     out = []
-    for j, atom in enumerate(candidate.phases[phase].atoms):
-        base = f"phases.{phase}.atoms.{j}"
+    atoms = candidate.phases[phase].atoms
+    for j, atom in enumerate(atoms):
+        base = _atom_paths.base(phase, atoms, j)
         a, b = now.get(base), then.get(base)
         if a is None or b is None:
             continue
@@ -1099,7 +1118,7 @@ def _collisions(current: Structure, candidate: Structure, phase: int,
     for members, gap in found:
         share = sum(atoms[i].occ.value for i in members)
         named = _and_list([atoms[i].label for i in members])
-        where = [f"phases.{phase}.atoms.{i}" for i in members]
+        where = [_atom_paths.base(phase, atoms, i) for i in members]
         n = len(members)
         if members in before:
             notes.append({
