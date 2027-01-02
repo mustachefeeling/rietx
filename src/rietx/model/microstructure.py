@@ -47,7 +47,11 @@ from collections.abc import Collection, Iterable
 from statistics import NormalDist
 
 from ..schemas.interval import PARAMETER_INTERVAL_LEVEL
-from ..schemas.results import MicrostructureTerm, PhaseMicrostructure
+from ..schemas.results import (
+    MicrostructureTerm,
+    PhaseMicrostructure,
+    RefinementResult,
+)
 from ..schemas.structure import Structure
 from .profiles.caglioti import (
     SCHERRER_K,
@@ -272,6 +276,100 @@ def microstructure_table(structure: Structure, values: dict[str, float], *,
         block = PhaseMicrostructure(
             phase_index=ip, phase_name=phase.name,
             wavelength=wavelength, scherrer_k=k, terms=terms)
+        block.size_agreement = _agreement(block, "gauss_size", "lor_size",
+                                          undetermined)
+        block.strain_agreement = _agreement(block, "gauss_strain", "lor_strain",
+                                            undetermined)
+        out.append(block)
+    return out
+
+
+def pattern_microstructure(result: RefinementResult, h: int
+                           ) -> list[PhaseMicrostructure]:
+    """The microstructure blocks of a joint result as pattern ``h`` has them.
+
+    The joint result's blocks are read off pattern 0.  A width every pattern
+    shares is one size or strain, so its term is returned as it stands.  A
+    width with a ``pattern.<k>.`` row in ``result.parameters`` is a number per
+    pattern (``Declaration.per_pattern``, a parametric equation's target), so
+    pattern ``h``'s term is read off its own row, by the conversions
+    :func:`microstructure_table` uses.  A pattern that held the width while
+    another refined it has no row, and the result states no value for it, so
+    the term is left out.  A width per pattern that every pattern held leaves
+    no row at all and is not told from a shared one.
+
+    A size of its own is read at pattern ``h``'s wavelength, which the block
+    then carries, and a shared size beside it is restated as the coefficient
+    that wavelength gives the same size.  The wavelength is the heaviest line's
+    (``_heaviest_line``).  The result records a line's weight only where it
+    was refined or held at the package's default, so a line with neither is
+    taken as lighter than the first, which ``Radiation`` names the primary.
+    """
+    from ..params.multi import _heaviest_line
+
+    if h == 0 or not result.patterns:
+        return result.microstructure
+    prefix = f"pattern.{h}."
+    own = {p.path[len(prefix):]: p for p in result.parameters
+           if p.path.startswith(prefix)}
+    per_pattern = {p.path.split(".", 2)[2] for p in result.parameters
+                   if p.path.startswith("pattern.")}
+    floors = {path for d in result.diagnostics if d.code == "FLOOR_HIT"
+              for path in d.where}
+    # asked only where a covariance was formed (:func:`undetermined_paths`)
+    measured = any(p.stderr is not None for p in result.parameters)
+    undetermined = {p.path.removeprefix(prefix) for p in result.parameters
+                    if measured and p.stderr is None}
+    pattern = result.patterns[h]
+    tof = pattern.tof is not None
+    held = result.instrument_at_defaults or {}
+
+    def weight(il: int) -> float:
+        path = f"instrument.source.lines.{il}.weight"
+        if path in own:
+            return own[path].value
+        return held.get(prefix + path, 1.0 if il == 0 else 0.0)
+
+    lines = () if pattern.radiation is None else pattern.radiation.wavelengths
+    wavelength = _heaviest_line((lam, weight(il)) for il, lam in enumerate(lines))
+
+    def unit(lam: float | None, bank: bool) -> float | None:
+        """A size coefficient per K/L: 1 on a bank, (180/π)·λ on a scan."""
+        return 1.0 if bank else None if lam is None else math.degrees(lam)
+
+    out: list[PhaseMicrostructure] = []
+    for block in result.microstructure:
+        mine = {t.path for t in block.terms if t.path in per_pattern}
+        if not mine:
+            out.append(block)
+            continue
+        k = block.scherrer_k
+        lam = block.wavelength
+        scale = 1.0
+        if any(t.kind == "size" for t in block.terms if t.path in mine):
+            lam = None if tof else wavelength
+            here = unit(lam, tof)
+            there = unit(block.wavelength, result.patterns[0].tof is not None)
+            if here is not None and there is not None:
+                scale = here / there
+        terms: list[MicrostructureTerm] = []
+        for t in block.terms:
+            variance = _TERMS[t.path.rsplit(".", 1)[-1]][1]
+            if t.path not in mine:
+                if t.kind == "size" and scale != 1.0:
+                    t = t.model_copy(update={"coefficient": t.coefficient
+                                             * (scale ** 2 if variance else scale)})
+                terms.append(t)
+            elif t.path in own:
+                row = own[t.path]
+                value, esd, why, lower, upper = _reading(
+                    t.kind, row.value, variance, row.stderr, lam, k, tof,
+                    on_floor=prefix + t.path in floors)
+                terms.append(MicrostructureTerm(
+                    path=t.path, kind=t.kind, coefficient=row.value,
+                    value=value, esd=esd, unavailable=why,
+                    lower=lower, upper=upper))
+        block = block.model_copy(update={"wavelength": lam, "terms": terms})
         block.size_agreement = _agreement(block, "gauss_size", "lor_size",
                                           undetermined)
         block.strain_agreement = _agreement(block, "gauss_strain", "lor_strain",

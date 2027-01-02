@@ -2272,7 +2272,8 @@ class PhaseMicrostructure(Base):
     wavelength
         The wavelength the sizes were read at, in Å: that of the source's strongest
         line, which is Kα1 for a Kα doublet. In a joint fit, that of the first
-        pattern. ``None`` on a time-of-flight bank, whose sizes need no wavelength.
+        pattern, or of the pattern viewed where its size is its own. ``None`` on a
+        time-of-flight bank, whose sizes need no wavelength.
     scherrer_k
         The Scherrer constant K the sizes were read with. A size is proportional to
         it, so multiply by your K over this one to change convention.
@@ -4784,6 +4785,10 @@ class RefinementResult(Base):
         the coefficient at pattern 0's wavelength.  A negative ``h`` counts from
         the end, as list indexing does.
 
+        The view's ``microstructure`` is the joint result's for a shared width,
+        and is read off pattern ``h``'s own row for a width with a row per
+        pattern (:func:`~rietx.model.microstructure.pattern_microstructure`).
+
         The view's ``diagnostics`` are pattern ``h``'s own, then the
         joint result's top-level findings that a reader of this pattern must
         see, each once (WP-2028): a finding whose ``where`` names a
@@ -4860,6 +4865,11 @@ class RefinementResult(Base):
                 k[len(prefix):] if k.startswith(prefix) else k: v
                 for k, v in self.instrument_at_defaults.items()
                 if k.startswith(prefix) or not k.startswith("pattern.")}
+        # a size or strain with a row per pattern, as this pattern's row has it
+        from ..model.microstructure import pattern_microstructure
+
+        view.microstructure = [b.model_copy(deep=True)
+                               for b in pattern_microstructure(self, h)]
         # this pattern's own findings, then the fit-level ones a reader of
         # this pattern must see (WP-2028): those naming it, and the FIT ones
         # every pattern shares, each once

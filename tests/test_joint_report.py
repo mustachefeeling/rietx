@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import math
 from pathlib import Path
 
 import numpy as np
@@ -1608,3 +1609,168 @@ def test_the_html_command_takes_the_pattern_to_draw(printed_fit, tmp_path, capsy
         assert not out.exists()
     assert main(["html", str(joint), str(out), "--pattern", "1"]) == 0
     assert f"Rwp={result.patterns[1].statistics.rwp:.4f}" in out.read_text(encoding="utf-8")
+
+
+# ------------------------------- a pattern's own size, strain and findings --
+
+def _lab6(size_coefficient=0.0, strain=0.0, scale=5e-4):
+    from tests.test_multi_histogram import make_lab6
+
+    phase = make_lab6().phases[0]
+    phase.scale.value = scale
+    phase.lor_size.value, phase.lor_strain.value = size_coefficient, strain
+    return phase
+
+
+def _ni(scale=5e-4, size_coefficient=0.0, a=3.5238):
+    from rietx.schemas.common import Parameter
+    from rietx.schemas.structure import Atom, Cell, Phase
+
+    phase = Phase(name="Ni", space_group="F m -3 m", cell=Cell.cubic(a), atoms=[
+        Atom(label="Ni", species="Ni", x=Parameter(value=0.0), y=Parameter(value=0.0),
+             z=Parameter(value=0.0), biso=Parameter(value=0.35))])
+    phase.scale.value, phase.lor_size.value = scale, size_coefficient
+    return phase
+
+
+def _simulated(phases, lam, lo, hi, seed):
+    """Counting data of ``phases`` at ``lam``, and the instrument that made it."""
+    from rietx import PatternData
+    from rietx.schemas.structure import Structure
+
+    ins = _width_start(lam)[1]
+    ins.background.coefficients[0].value = 40.0
+    grid = np.arange(lo, hi, 0.01)
+    y = np.asarray(Refinement(Structure(phases=[p.model_copy(deep=True) for p in phases]),
+                              ins, history=False).predict(grid))
+    y = np.random.default_rng(seed).poisson(np.maximum(y, 1.0)).astype(float)
+    return PatternData(two_theta=grid.tolist(), intensity=y.tolist()), ins
+
+
+def _staged(*globs):
+    first = ["instrument.background.*", "phases.*.scale"]
+    return RefinementPlan(stages=[Stage("first", first), Stage("all", [*first, *globs])])
+
+
+def _coefficient(size, lam):
+    """Scherrer's width coefficient in degrees, K = 0.9."""
+    return math.degrees(0.9 * lam / size)
+
+
+@pytest.fixture(scope="module")
+def two_sizes():
+    """Two preparations, 600 Å at 0.4139 Å and 1500 Å at 0.7107 Å, with a size
+    of its own in each pattern and a Gaussian size shared and held."""
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_lab6(_coefficient(size, lam))], lam, lo, hi, seed)
+            for size, lam, lo, hi, seed in ((600.0, LAMS[0], 3.0, 24.0, 1),
+                                            (1500.0, LAMS[1], 6.0, 42.0, 2))]
+    start = Structure(phases=[_lab6(0.02)])
+    start.phases[0].gauss_size.value = 1e-6
+    ref = JointRefinement(start, [ins for _, ins in made],
+                          declare=Declaration(per_pattern=["phases.*.lor_size"]))
+    result = ref.fit([d for d, _ in made], telemetry=False,
+                     plan=_staged("phases.*.cell.*", "phases.*.lor_size"))
+    assert result.status == "converged"
+    _plot(result, "joint_report_two_sizes")
+    return ref, result
+
+
+def test_a_size_per_pattern_is_read_off_its_own_row(two_sizes):
+    """Every report quoted pattern 0's 602 Å, pattern 1's own row reading
+    1509 Å.  The view of a saved result reads the same."""
+    from rietx import RefinementResult
+
+    ref, result = two_sizes
+    saved = RefinementResult.model_validate_json(result.model_dump_json())
+    for h, (lam, truth) in enumerate(zip(LAMS, (600.0, 1500.0), strict=True)):
+        row = result.parameter(f"pattern.{h}.phases.0.lor_size")
+        (block,) = result.for_pattern(h).microstructure
+        term = block.term("lor_size")
+        assert block.wavelength == lam
+        assert term.coefficient == row.value
+        assert term.value == pytest.approx(math.degrees(0.9 * lam / row.value), rel=1e-12)
+        assert term.esd == pytest.approx(term.value * row.stderr / row.value, rel=1e-12)
+        assert term.value == pytest.approx(truth, rel=0.02)
+        assert ref.report(h).microstructure == [block]
+        assert saved.for_pattern(h).microstructure == [block]
+    # the top level stays pattern 0's, as its curves are
+    assert result.microstructure == result.for_pattern(0).microstructure
+
+
+def test_a_shared_size_beside_it_is_the_same_size_in_that_patterns_unit(two_sizes):
+    ref, result = two_sizes
+    zero, one = (result.for_pattern(h).microstructure[0] for h in (0, 1))
+    assert one.term("gauss_size").value == zero.term("gauss_size").value
+    assert one.term("gauss_size").coefficient == pytest.approx(
+        ref.fitted_structures[1].phases[0].gauss_size.value, rel=1e-12)
+    assert one.size_agreement == pytest.approx(
+        one.term("gauss_size").value / one.term("lor_size").value, rel=1e-12)
+
+
+def test_a_width_one_pattern_held_is_left_out_of_its_view(two_sizes):
+    """A held row is no row of the result, so nothing states pattern 1's size:
+    its view leaves the term out and does not quote pattern 0's."""
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_lab6(_coefficient(600.0, lam))], lam, lo, hi, seed)
+            for lam, lo, hi, seed in ((LAMS[0], 3.0, 24.0, 1), (LAMS[1], 6.0, 42.0, 2))]
+    ref = JointRefinement(Structure(phases=[_lab6(0.02)]), [ins for _, ins in made],
+                          declare=Declaration(per_pattern=["phases.*.lor_size"]))
+    result = ref.fit([d for d, _ in made], telemetry=False,
+                     plan=_staged("phases.*.cell.*", "pattern.0.phases.0.lor_size"))
+    assert result.for_pattern(0).microstructure[0].term("lor_size").esd
+    block = result.for_pattern(1).microstructure[0]
+    assert block.term("lor_size") is None and block.size_agreement is None
+    assert block.term("gauss_size").unavailable == "at_zero"
+
+
+@pytest.mark.parametrize("solver", ["lm", "trf"])
+def test_a_width_on_its_floor_in_one_pattern_reads_at_zero_there(solver):
+    """``trf`` stops a hair above the floor, so the bound test's finding says
+    it, as it does for pattern 0 (WP-1914)."""
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_lab6(x)], lam, lo, hi, seed)
+            for x, lam, lo, hi, seed in ((_coefficient(600.0, LAMS[0]), LAMS[0], 3.0, 24.0, 1),
+                                         (0.0, LAMS[1], 6.0, 42.0, 5))]
+    for _, ins in made:
+        ins.profile.w.value *= 1.15         # pattern 1 is narrower than this
+    ref = JointRefinement(Structure(phases=[_lab6(0.02)]), [ins for _, ins in made],
+                          declare=Declaration(per_pattern=["phases.*.lor_size"]),
+                          solver=solver)
+    result = ref.fit([d for d, _ in made], telemetry=False,
+                     plan=_staged("phases.*.cell.*", "phases.*.lor_size"))
+    assert any(d.code == "FLOOR_HIT" and d.where == ["pattern.1.phases.0.lor_size"]
+               for d in result.diagnostics)
+    term = result.for_pattern(1).microstructure[0].term("lor_size")
+    assert term.unavailable == "at_zero" and term.value is None
+    assert result.for_pattern(0).microstructure[0].term("lor_size").value > 0.0
+
+
+def test_a_strain_an_equation_sets_is_each_patterns_to_quote():
+    """A strain linear in T over 300, 400 and 500 K: pattern 2's report read
+    pattern 0's 1.7e-4 where its own row says 8.7e-4."""
+    from rietx import CoordinateTable, ParametricEquation
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_lab6(0.01, e)], LAMS[0], 3.0, 24.0, seed)
+            for seed, e in enumerate((0.02, 0.06, 0.10))]
+    ref = JointRefinement(
+        Structure(phases=[_lab6(0.01, 0.05)]), [ins for _, ins in made],
+        declare=Declaration(parametric=[ParametricEquation(
+            name="eps", target="phases.0.lor_strain", basis="polynomial",
+            terms=[[], ["T"]])]),
+        coordinates=CoordinateTable(columns={"T": [300.0, 400.0, 500.0]}, units={"T": "K"}))
+    result = ref.fit([d for d, _ in made], telemetry=False,
+                     plan=_staged("phases.*.cell.*", "phases.*.lor_strain"))
+    _plot(result, "joint_report_strain_equation")
+    for h, truth in enumerate((0.02, 0.06, 0.10)):
+        row = result.parameter(f"pattern.{h}.phases.0.lor_strain")
+        for block in (result.for_pattern(h).microstructure[0],
+                      ref.report(h).microstructure[0]):
+            term = block.term("lor_strain")
+            assert term.coefficient == row.value == pytest.approx(truth, abs=0.005)
+            assert term.value == pytest.approx(math.pi / 360.0 * row.value, rel=1e-12)
+            assert term.esd == pytest.approx(math.pi / 360.0 * row.stderr, rel=1e-12)

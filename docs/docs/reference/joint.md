@@ -535,7 +535,9 @@ A soft mode can then join a shared parameter to each pattern's own: on the two-w
 A pattern's view keeps each pair and mode that touches one of its own rows or a shared one, whole, with its own rows bare (no `pattern.<h>.` prefix), as in its `parameters`, and another pattern's rows still scoped. A pair or mode made only of other patterns' own rows is left out, so pattern 1's report does not quote a trade-off in pattern 0's instrument.
 The joint path runs no screen for exchangeable parameters, so that table is empty.
 
-The specimen has one crystallite size, so every pattern's report carries the joint result's microstructure block, read off the shared column at pattern 0's wavelength.
+A shared width is one size, so every pattern's report carries the joint result's microstructure block, read off the shared column at pattern 0's wavelength.
+A size or strain with a `pattern.<h>.` row, made per pattern or set by an equation, is read off that row, at that pattern's wavelength.
+Where a pattern held a width another refined, its block leaves the term out.
 On a two-wavelength pair in `tests/test_joint_report.py` both reports quote 408.82(4.86) Å, and the two patterns refined alone give 408.71(8.05) Å and 409.20(6.43) Å.
 
 A joint result's curves come from a compile at its answer, as a single fit's do.

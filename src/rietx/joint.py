@@ -3453,11 +3453,12 @@ class JointRefinement:
         supplies the Layer-2 strategy veto: a plan, its ``PlanSpec`` or a
         preset name, read as :meth:`fit` reads it.
 
-        The specimen has one crystallite size (WP-1131), and the report says
-        it once.  Its microstructure block is the joint result's, read off the
-        shared column (a bank's K/L in Å⁻¹ when a bank is listed, otherwise
-        pattern 0's wavelength), so every pattern's report quotes the
-        same size.
+        A shared width is one size (WP-1131).  Its microstructure block is the
+        joint result's, read off the shared column (a bank's K/L in Å⁻¹ when a
+        bank is listed, otherwise pattern 0's wavelength), so every pattern's
+        report quotes the same size.  A width with a row per pattern is read
+        off this pattern's own row
+        (:func:`~rietx.model.microstructure.pattern_microstructure`).
 
         The background section reads this pattern's own absorption screen,
         and its declared peaks are screened on its own rows.  The
@@ -4870,8 +4871,9 @@ class JointRefinement:
             # coefficients in its own unit at its own λ (a bank's K/L, or a
             # scan's (180/π)·K·λ/L), so the size behind them is the
             # specimen's one number whichever unit the column is in.  Reading any other pattern would
-            # give the same size from a different coefficient; reading none
-            # would leave every joint fit reporting an empty list, which says
+            # give the same size from a different coefficient, unless the
+            # width has a row per pattern, which ``for_pattern`` reads;
+            # reading none would leave every joint fit reporting an empty list, which says
             # "no microstructure" about the fits this correction exists for.
             microstructure=microstructure_table(
                 mt.structures[0], per_values[0],
