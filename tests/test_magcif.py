@@ -634,6 +634,105 @@ def test_moment_ions_take_the_files_label_where_the_reader_renames_it(tmp_path):
     assert mn.label == "Mn_1_" and mn.moment.ion == "Mn4+"
 
 
+def _lamno3(tmp_path, moments, *, sites=(), moment_loop=None, extra=""):
+    """LaMnO3 with Mn stated as Mn3+, its moment loop, and ``extra`` appended."""
+    path = _fixture(
+        tmp_path, "LaMnO3",
+        sites=("La1 La 0.54900 0.25000 0.01000 1",
+               "Mn1 Mn3+ 0.00000 0.00000 0.00000 1", *sites,
+               "O1 O 0.98600 0.25000 0.93000 1", "O2 O 0.30900 0.03900 0.22400 1"),
+        moment_loop=moment_loop or _moment_loop(moments))
+    path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("argument, value", [("moment_ions", "Mn3+"), ("moment_g", 2.0)])
+def test_a_key_naming_a_dropped_copy_says_it_was_dropped(tmp_path, argument, value):
+    """It was refused as "not a label in this file's _atom_site_moment loop",
+    where the loop has a row of that label."""
+    copy = "Mn2 Mn3+ 0.00000 0.50000 0.00000 1"
+    for signs in ((1, 1, 1), (-1, 1, -1), (1, -1, 1), (-1, -1, -1)):
+        x, y, z = (s * m for s, m in zip(signs, (3.7, 0.2, 0.1)))
+        path = _lamno3(tmp_path, [("Mn1", "3.7", "0.2", "0.1", "mx,my,mz"),
+                                  ("Mn2", f"{x}", f"{y}", f"{z}", "mx,my,mz")], sites=(copy,))
+        try:
+            plain = structure_from_cif(str(path))
+            break
+        except magcif.MagCifError:      # not the image moment: another sign
+            continue
+    assert [a.label for a in plain.phases[0].atoms] == ["La1", "Mn1", "O1", "O2"]
+    with pytest.raises(magcif.MagCifError) as said:
+        structure_from_cif(str(path), **{argument: {"Mn2": value}})
+    text = str(said.value)
+    assert f"{argument} names 'Mn2', which the file lists as a second copy of site 'Mn1'" in text
+    assert "state the value under 'Mn1' alone" in text and "not a label" not in text
+    kept = structure_from_cif(str(path), **{argument: {"Mn1": value}})
+    assert kept.phases[0].atoms[1].moment is not None
+
+
+_SU_FORMS = {
+    "crystalaxis": (("crystalaxis_x", "crystalaxis_y", "crystalaxis_z"), "1.0 0.0 0.0"),
+    "Cartn": (("Cartn_x", "Cartn_y", "Cartn_z"), "1.0 0.0 0.0"),
+    "spherical": (("spherical_modulus", "spherical_polar", "spherical_azimuthal"),
+                  "1.0 90.0 0.0"),
+    "magnitude": (("crystalaxis_x", "crystalaxis_y", "crystalaxis_z", "magnitude"),
+                  "1.0 0.0 0.0 1.0")}
+
+
+@pytest.mark.parametrize("su, why", [("n/a", "not a number"), ("-1", "negative")])
+@pytest.mark.parametrize("form", list(_SU_FORMS))
+def test_an_su_that_is_no_uncertainty_is_refused_by_name(tmp_path, form, su, why):
+    """``n/a`` stopped the read naming no file, site or item, and ``-1`` was read as
+    an su of -1 on the crystal axes and of 1 in the Cartesian form."""
+    items, values = _SU_FORMS[form]
+    item = items[-1] if form == "magnitude" else items[0]
+
+    def read(text):
+        loop = "loop_\n" + "".join(f"_atom_site_moment.{n}\n" for n in ("label", *items, f"{item}_su"))
+        return structure_from_cif(str(_lamno3(
+            tmp_path, [], moment_loop=loop + f"Mn1 {values} {text}\n")))
+
+    with pytest.raises(magcif.MagCifError) as said:
+        read(su)
+    for part in ("LaMnO3", "site 'Mn1'", f"_atom_site_moment.{item}_su = {su!r}", why):
+        assert part in str(said.value)
+    assert read("0.1").phases[0].atoms[1].moment is not None
+    assert read("?").phases[0].atoms[1].moment is not None      # the remedy it names
+
+
+def test_a_moment_that_is_no_number_names_the_site(tmp_path):
+    path = _lamno3(tmp_path, [("Mn1", "3.7a", "0.0", "0.0", "mx,my,mz")])
+    with pytest.raises(magcif.MagCifError, match=r"site 'Mn1', _atom_site_moment\.crystalaxis_x: '3\.7a'"):
+        structure_from_cif(str(path))
+
+
+@pytest.mark.parametrize("names", [
+    ("_space_group_magn_ssg_transforms.id", "_space_group_magn_ssg_transforms.Pp_superspace",
+     "_space_group_magn_ssg_transforms.source"),
+    ("_space_group_symop_ssg_id", "_space_group_symop_ssg_operation_algebraic")])
+def test_a_superspace_loop_that_only_numbers_its_row_states_nothing(tmp_path, names):
+    """A template's ``1 ? ?`` was refused as a superspace group, for its ``1``."""
+    moments = [("Mn1", "3.7", "0.0", "0.0", "mx,my,mz")]
+    loop = "loop_\n" + "".join(f"{n}\n" for n in names) + "1" + " {}" * (len(names) - 1) + "\n"
+    plain = structure_from_cif(str(_lamno3(tmp_path, moments)))
+    empty = loop.format(*"??")
+    assert structure_from_cif(str(_lamno3(tmp_path, moments, extra=empty))).model_dump() == plain.model_dump()
+    with pytest.raises(magcif.MagCifError, match="superspace group|modulated"):
+        structure_from_cif(str(_lamno3(tmp_path, moments, extra=loop.format("x1,x2,x3,x4", "?"))))
+
+
+@pytest.mark.parametrize("text, said", [
+    ("b,-a,c,;0,0,0", "got 4 and 3, of which basis expression 4 is empty"),
+    ("b,,c;0,0,0", "of which basis expression 2 is empty"),
+    ("a,b,c;0,0,0,", "got 3 and 4, of which origin component 4 is empty")])
+def test_a_stray_comma_in_a_transform_names_the_empty_expression(text, said):
+    from rietx.crystallography.magnetic.operators import parse_transform
+
+    with pytest.raises(ValueError) as err:
+        parse_transform(text)
+    assert said in str(err.value)
+
+
 # ===========================================================================
 # 3. the three moment forms, and the metric
 # ===========================================================================

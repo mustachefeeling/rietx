@@ -588,7 +588,8 @@ def _stored_moment_ions(pending: Sequence[Any], head: str | None) -> list[Diagno
     the ion is stated
     (:meth:`~rietx.schemas.structure.Structure._refuse_unstated_moment_ions`).
     The saved fit's numbers stay readable, and the message says which ion
-    1.14.0 fitted the label as, or that it refused the label.  A ``MAGNETIC_ION_ASSUMED`` note
+    1.14.0 fitted the label as, or that it refused the label, and the curve a
+    release before it used.  A ``MAGNETIC_ION_ASSUMED`` note
     1.14.0 stored with a node is quoted when the record holds one, as
     information only; the record usually holds none, since that note went to
     the fit's result and not to the history.  A ``warning``, since the next fit
@@ -597,7 +598,11 @@ def _stored_moment_ions(pending: Sequence[Any], head: str | None) -> list[Diagno
     nothing is owed, and a checkout of that node and a fit from it refuse with
     the site named.
     """
-    from ..crystallography.magnetic.form_factor import bare_label_error, stored_bare_ion
+    from ..crystallography.magnetic.form_factor import (
+        bare_label_error,
+        bare_row_before_1_14,
+        stored_bare_ion,
+    )
 
     sites: dict[tuple[int, int, str, str, str], list[str]] = {}
     said: dict[tuple[int, int], str] = {}
@@ -621,10 +626,12 @@ def _stored_moment_ions(pending: Sequence[Any], head: str | None) -> list[Diagno
         recorded = (f" The ion 1.14.0 used is in the record, for information only: "
                     f"{said[(ip, j)]}" if (ip, j) in said else "")
         read_as = stored_bare_ion(ion)
-        used = ("Release 1.14.0 refused that label, so an earlier release saved it."
+        before = bare_row_before_1_14(ion)
+        used = (f"Release 1.14.0 refused that label, so an earlier release saved it: "
+                f"a release before 1.14.0 {before}."
                 if read_as is None else
                 f"Release 1.14.0 fitted that label as {read_as!r}; a release before "
-                f"it did not read a bare label that way.")
+                f"it {before}.")
         out.append(Diagnostic(
             level="warning", code="HISTORY_MOMENT_ION_UNSTATED",
             where=[path],

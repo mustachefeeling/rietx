@@ -276,6 +276,14 @@ _CALLED_MODULATED_PREFIXES = _SUPERSPACE_GROUP_PREFIXES | {
     "_space_group_ssg", "_space_group_symop_ssg",
     "_cell_modulation_dimension", "_cell.modulation_dimension"}
 
+#: The keys of the superspace loops, flat and in lower case: a row's number and
+#: the group it belongs to say nothing of the structure, so a template that
+#: numbers its one empty row states no superspace group.
+_ROW_KEYS = frozenset({
+    "_space_group_magn_ssg_transforms_id",
+    "_space_group_magn_ssg_transforms_space_group_magn_id",
+    "_space_group_symop_ssg_id"})
+
 #: The items of ``cif_mag.dic``'s ``_space_group_magn_transforms`` loop.
 _TRANSFORM_LOOP_ITEMS = ("id", "Pp", "Pp_abc", "source", "description",
                          "space_group_magn_id")
@@ -935,7 +943,9 @@ def refuse_modulation(block, text: str, path: str) -> None:
     An item of :data:`_CALLED_MODULATED_PREFIXES` (a superspace group, its
     operators, a modulation dimension) written ``?`` or ``.`` says nothing, so
     it contradicts nothing and refuses nothing, and a modulation dimension of
-    0 says the structure is not modulated.  Whether one states a value
+    0 says the structure is not modulated.  Nor does a row's own number or
+    group key (:data:`_ROW_KEYS`), so a loop whose only row is ``1 ? ?`` states
+    nothing.  Whether one states a value
     is read from the parsed items of ``block`` (:func:`_stated_tags`), in
     whatever layout the file writes them.
     """
@@ -946,6 +956,8 @@ def refuse_modulation(block, text: str, path: str) -> None:
 
     def under(item: str, prefix: str) -> bool:
         low = item.lower()
+        if _flat(low) in _ROW_KEYS:
+            return False
         return low == prefix or low.startswith((f"{prefix}.", f"{prefix}_"))
 
     calls = _on_a_decodable_block(
@@ -2161,12 +2173,12 @@ def _components_from_row(row: dict[str, str], label: str, cell, path: str
                 f"and this reader will not pick a side.")
     components = forms[names[0]]
     stated = row.get("magnitude")
+    su_text = row.get("magnitude_su")
+    explicit_su = (None if su_text is None else
+                   _stated_su(su_text, "magnitude_su", label, path))
     if stated is not None:
-        magnitude, inline_su = parse_su(stated)
+        magnitude, inline_su = _moment_cell(stated, "magnitude", label, path)
         derived = moment_magnitude(components, cell)
-        su_text = row.get("magnitude_su")
-        explicit_su = (parse_su(su_text)[0]
-                      if su_text not in (None, ".", "?") else None)
         su = inline_su if inline_su is not None else explicit_su
         mag_tolerance = su if su is not None else _last_digit_half(stated)
         # The derived norm is itself only as precise as the components it was
@@ -2217,6 +2229,33 @@ def _components_from_row(row: dict[str, str], label: str, cell, path: str
     return (tuple(float(c) for c in components), tuple(esds), names[0])
 
 
+def _moment_cell(text: str, item: str, label: str, path: str
+                 ) -> tuple[float, float | None]:
+    """:func:`parse_su` of one cell of the moment loop, its refusal naming the
+    file, the site and the item, which the parser does not know."""
+    try:
+        return parse_su(text)
+    except ValueError as exc:
+        raise MagCifError(
+            f"{path}: site {label!r}, _atom_site_moment.{item}: {exc}") from None
+
+
+def _stated_su(text: str, item: str, label: str, path: str) -> float:
+    """The number in an ``_su`` column: refused, by file, site and item, where
+    it is no number (``n/a``) or is negative, which no standard uncertainty is."""
+    try:
+        su, _ = parse_su(text)
+    except ValueError:
+        su = None
+    if su is None or su < 0:
+        raise MagCifError(
+            f"{path}: site {label!r} states _atom_site_moment.{item} = {text!r}, "
+            f"which is {'not a number' if su is None else 'negative'}, and a "
+            f"standard uncertainty is a number of 0 or more. Correct it, or "
+            f"write '?' where it is not known.")
+    return su
+
+
 def _value_and_su(row: dict[str, str], item: str, label: str, path: str
                   ) -> tuple[float, float | None]:
     """One moment item's value and su, the su written inline or in its column.
@@ -2233,11 +2272,11 @@ def _value_and_su(row: dict[str, str], item: str, label: str, path: str
     stated form always has.
     """
     text = row.get(item, "0")
-    value, inline = parse_su(text)
+    value, inline = _moment_cell(text, item, label, path)
     column = row.get(f"{item}_su")
     if column is None:
         return value, inline
-    stated, _ = parse_su(column)
+    stated = _stated_su(column, f"{item}_su", label, path)
     if inline is not None and abs(inline - stated) > _half_a_place(text) * (
             1 + 1e-9):
         raise MagCifError(
@@ -2604,6 +2643,7 @@ def write_magnetic_block(block, phase, *,
     if magnetic is None:
         return
     refuse_contradicting_numbers(magnetic, getattr(phase, "name", "?"))
+    _refuse_bare_ions(phase)
     # every value of this half is formatted before its first is set, so a
     # refused moment leaves no operator loop behind it
     operations = [[str(i), text("_space_group_symop_magn_operation.xyz", xyz)]
@@ -2658,6 +2698,31 @@ def write_magnetic_block(block, phase, *,
     loop = block.init_loop("_rietx_atom_site_moment.", ["label", "ion", "g"])
     for row in private:
         loop.add_row(row)
+
+
+def _refuse_bare_ions(phase) -> None:
+    """Raise where a moment's ion is a bare element, before any of it is written.
+
+    Only a structure from a project saved by 1.14.0 holds one
+    (``Structure._unstated_moment_ions``).  The file would state it in
+    :data:`PRIVATE_TAGS`, and :func:`~.cif.structure_from_cif` refuses a bare
+    ion, so it could not be read back.  An old file opens and only a new write
+    is refused (``docs/rulings.md``, 2026-11-03), and this is a new write.
+    """
+    from .magnetic.form_factor import bare_label_error, is_stored_bare
+
+    bare = [(a.label, a.moment.ion) for a in phase.atoms
+            if a.moment is not None and is_stored_bare(a.moment.ion)]
+    if not bare:
+        return
+    reasons = " ".join(dict.fromkeys(
+        bare_label_error(ion).args[0].rstrip(".") + "." for _label, ion in bare))
+    raise ValueError(
+        f"phase {getattr(phase, 'name', '?')!r} cannot be written to a CIF: the moment "
+        f"of {', '.join(f'{label!r} ({ion})' for label, ion in bare)} states "
+        f"its ion as a bare element, and a CIF that holds one is refused when "
+        f"it is read (a project saved by 1.14.0 can hold one). {reasons} Set "
+        f"`Atom.moment.ion` of each on a copy of the structure, and write that.")
 
 
 def refuse_contradicting_numbers(magnetic, phase_name: str) -> None:

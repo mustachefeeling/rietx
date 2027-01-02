@@ -1347,10 +1347,16 @@ def parse_transform(text: str):
     basis, shift = raw.split(";", 1)
     cols = [p.strip() for p in basis.split(",")]
     offs = [p.strip() for p in shift.split(",")]
-    if len(cols) != 3 or len(offs) != 3:
+    empty = [f"{what} {k}" for what, parts in (("basis expression", cols),
+                                               ("origin component", offs))
+             for k, part in enumerate(parts, start=1) if not part]
+    if len(cols) != 3 or len(offs) != 3 or empty:
         raise ValueError(
             f"transform {text!r} needs three basis expressions and three "
-            f"origin components, got {len(cols)} and {len(offs)}")
+            f"origin components, got {len(cols)} and {len(offs)}"
+            + (f", of which {' and '.join(empty)} "
+               f"{'is' if len(empty) == 1 else 'are'} empty (a stray or "
+               f"doubled comma leaves an empty one)" if empty else ""))
     p_matrix = [[Fraction(0)] * 3 for _ in range(3)]
     for j, col in enumerate(cols):
         coeff, const = _parse_component(col, _ABC)

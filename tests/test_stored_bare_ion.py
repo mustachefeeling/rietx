@@ -68,7 +68,7 @@ def test_the_project_opens_and_one_diagnostic_names_the_site_and_the_call(projec
     (note,) = [d for d in notes if d.code == "HISTORY_MOMENT_ION_UNSTATED"]
     assert note.level == "warning" and note.where == ["phases.0.atoms.Fe.moment.ion"]
     for part in ("site 'Fe'", "phases[0].atoms[0]", "the bare 'Fe'", "2 nodes", "the next fit, and every other Refinement.edit, refuses",
-                 "Release 1.14.0 fitted that label as 'Fe3+'; a release before it did not read a bare label that way",
+                 "Release 1.14.0 fitted that label as 'Fe3+'; a release before it used the neutral atom's row, which is 'Fe0' today",
                  "'Fe3+'", "'Fe2+'", "'Fe0' for the neutral atom"):
         assert part in note.message, (part, note.message)
     assert "ref.edit(structure=copy)" in note.suggestion and "phases[0].atoms[0].moment.ion = '<ion>'" in note.suggestion
@@ -225,3 +225,38 @@ def test_the_gui_answers_a_stored_bare_ion_as_a_refused_model_on_every_compiling
         assert err.value.code == "MODEL_REFUSED"
     # refused in the route: no run started, so nothing is left to reach the event stream
     assert session.run_state()["state"] == "idle"
+
+
+def test_a_cif_of_a_stored_bare_ion_is_refused_and_not_written(project_dir, tmp_path):
+    """The file was written and then refused on reading.  Writing is a new write, so it is refused, with the site."""
+    structure = rx.Project.open(project_dir).refinement.structure
+    out = tmp_path / "bare.cif"
+    with pytest.raises(ValueError) as said:
+        structure.to_cif(out)
+    for part in ("'Fe' (Fe)", "cannot be written to a CIF", "'Fe3+'", "`Atom.moment.ion`"):
+        assert part in str(said.value)
+    assert not out.exists()
+    copy = structure.model_copy(deep=True)
+    copy.phases[0].atoms[0].moment.ion = "Fe3+"
+    copy.to_cif(out)
+    assert _moment_ions(rx.Structure.from_cif(out)) == ["Fe3+"]
+
+
+@pytest.mark.parametrize("label, said", [
+    ("Fe", "used the neutral atom's row, which is 'Fe0' today"), ("V", "which is 'V0' today"),
+    ("Mo", "a curve of the 1+ ion and is no longer served"), ("Ru", "no ion stated now gives its form factor"),
+    ("Dy", "refused to compute a moment from it")])
+def test_the_note_says_which_curve_a_release_before_1_14_0_used(project_dir, label, said):
+    log = project_dir / "history.jsonl"
+    log.write_text(log.read_text(encoding="utf-8").replace('"ion":"Fe"', f'"ion":"{label}"'), encoding="utf-8")
+    notes: list = []
+    RefinementTree.load(log, diagnostics=notes)
+    (note,) = [d for d in notes if d.code == "HISTORY_MOMENT_ION_UNSTATED"]
+    assert said in note.message and "before" in note.message
+
+
+def test_the_neutral_row_named_for_an_earlier_release_is_the_one_it_had():
+    """The ⟨j₀⟩ coefficients of 1.13.0's bare Fe row, which ``"Fe0"`` still reads; Mo's were withdrawn."""
+    from rietx.crystallography.magnetic.form_factor import coefficients
+
+    assert coefficients("Fe0")[0] == (0.0706, 35.0085, 0.3589, 15.3583, 0.5819, 5.5606, -0.0114)

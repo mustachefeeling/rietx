@@ -494,6 +494,26 @@ def stored_bare_ion(label: str) -> str | None:
     return ion if carries_moment(ion) and (ion in _J0 or ion in _TABLE_KEY) else None
 
 
+def bare_row_before_1_14(label: str) -> str:
+    """What releases 1.6 to 1.13 computed a bare label's moment from, as a clause
+    for the note on a stored one (``HISTORY_MOMENT_ION_UNSTATED``).
+
+    Those releases held Brown's row for the bare symbol and no reading of one as
+    an ion.  For twelve 3d and 4d elements it is the row ``"Fe0"`` has today.  His
+    bare Mo, Tc, Ru, Rh and Pd rows were M⁺ curves and are gone
+    (:data:`_TABLE_KEY`), so no ion stated today gives those numbers.  He has no
+    bare row for a 4f or 5f element, so no moment was computed from one.
+    """
+    sym, _ = _element(label)
+    if sym in _J0:
+        return f"used the neutral atom's row, which is {sym + '0'!r} today"
+    if sym in _TABLE_KEY:
+        return (f"used Brown's row for the bare {sym!r}, which is a curve of the "
+                f"1+ ion and is no longer served, so no ion stated now gives its "
+                f"form factor")
+    return "refused to compute a moment from it"
+
+
 def _public(key: str) -> str:
     """The spelling a caller writes for an internal key: a neutral row (keyed
     by the bare symbol inside this module) is written ``"Fe0"``."""

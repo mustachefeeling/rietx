@@ -3998,8 +3998,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "saved numbers stay readable, but the next fit, and every other "
             "Refinement.edit, refuses the structure until the ion of each named "
             "site is stated. The message names the ion 1.14.0 fitted the label as, "
-            "or says that 1.14.0 refused it, and lists the ions the table carries "
-            "for the element. If the record "
+            "or says that 1.14.0 refused it, and the curve an earlier release used. "
+            "It lists the ions the table carries for the element. If the record "
             "holds 1.14.0's own note on the site, the message quotes it as "
             "information; it does not choose for you."
         ),

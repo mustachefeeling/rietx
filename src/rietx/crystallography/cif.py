@@ -3006,6 +3006,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         g_factors = {**written_g, **(moment_g or {})}
         moments = magcif.read_moments(block, cell6, path, ions=ions,
                                       g_factors=g_factors)
+        gone: set[str] = set()       # moment sites dropped as copies
         if twice and magnetic_symmetry is not None:
             gone = {atoms_listed[k].label for k in _drop_listed_twice(
                 path, atoms_listed, twice, moment_labels, diagnostics,
@@ -3031,6 +3032,20 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
         for argument, stated in (("moment_ions", moment_ions),
                                  ("moment_g", moment_g)):
             stray = sorted(set(stated or {}) - set(moments))
+            copies = {k: repeats[k] for k in stray if k in gone}
+            if copies:
+                def kept(label: str) -> str:
+                    while label in repeats:    # a copy of a copy
+                        label = repeats[label]
+                    return label
+                raise magcif.MagCifError(
+                    f"{path}: {argument} names "
+                    + ", ".join(f"{k!r}, which the file lists as a second copy "
+                                f"of site {kept(k)!r}" for k in copies)
+                    + f". The reader keeps one site of each position and drops "
+                    f"its copies, so state the value under "
+                    f"{', '.join(repr(k) for k in dict.fromkeys(map(kept, copies)))} "
+                    f"alone.")
             if stray:
                 raise magcif.MagCifError(
                     f"{path}: {argument} names "

@@ -376,6 +376,7 @@ An ion you state with `moment_ions=` still needs its `moment_g=`, and a 4f or 5f
 
 Both arguments are keyed by `_atom_site_moment.label`.
 A key that names no row of that loop is refused with the labels the file carries, since a misspelled label would leave its site on the default with nothing said.
+A key that names a site dropped as a second copy of another is refused with the label to use instead.
 A file rietx wrote carries the ion and g in its own `_rietx_atom_site_moment` loop, and the reader takes them from there.
 `moment_ions=` and `moment_g=` override that loop.
 
@@ -405,6 +406,7 @@ Standard uncertainties follow the form the moment is taken from.
 Each may be written in parentheses on the value or in the item's `_su` column (`crystalaxis_x_su`, `Cartn_x_su`, `spherical_modulus_su`), and the two read the same.
 A row writing both must agree: the inline standard uncertainty agrees where it is the column's value rounded to the last digit the inline form can print (`2.35(2)` beside `0.0214`), and the column's value is kept.
 A real difference is refused, naming the site and both items.
+A standard uncertainty that is negative or is not a number is refused by site and item; write `?` where it is not known.
 A crystal-axis row keeps its own.
 A Cartesian row's go through the conversion, which is linear, assuming no correlation between components since a CIF row states none.
 A spherical row's are not propagated, because that conversion is nonlinear and singular on the pole.
