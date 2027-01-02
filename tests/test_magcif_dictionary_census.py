@@ -450,7 +450,23 @@ _SUPERSPACE = {
 }
 
 
-@pytest.mark.parametrize("tag", [*_SUPERSPACE,
+#: A row's own number and the group it belongs to: neither names a superspace
+#: group, so stated alone they refuse nothing (``magcif._ROW_KEYS``).
+_SUPERSPACE_ROW_KEYS = ("_space_group_magn_ssg_transforms.id",
+                        "_space_group_magn_ssg_transforms.space_group_magn_id")
+
+
+@pytest.mark.parametrize("tag", _SUPERSPACE_ROW_KEYS)
+def test_a_superspace_rows_key_alone_states_no_superspace_group(tmp_path, tag):
+    base = _fixture(tmp_path, "YMnO3")
+    keyed = tmp_path / "keyed.mcif"
+    keyed.write_text(base.read_text(encoding="utf-8")
+                     + f"\n{tag} {_SUPERSPACE[tag]}\n", encoding="utf-8")
+    assert _moment(keyed) == _moment(base)
+
+
+@pytest.mark.parametrize("tag", [*(t for t in _SUPERSPACE
+                                   if t not in _SUPERSPACE_ROW_KEYS),
                                  "_space_group_magn_ssg_number",
                                  "_Space_Group_Magn.SSG_number"])
 def test_a_commensurate_file_naming_a_superspace_group_is_refused(tmp_path,
