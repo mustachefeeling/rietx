@@ -3921,8 +3921,10 @@ def _refuse_degrees_on_a_bank(data: PatternData, instrument: Instrument, verb: s
     flight times altogether, whose background is then one level, since the
     basis holds its end values outside its knots.
 
-    Asked where a fit starts, before any work, and never where a recorded step
-    is read back: a step an earlier release ran is drawn as it ran.
+    Asked where a caller's fit starts, before any work, and never where a
+    recorded step is read back or refitted by the package (``evaluate``,
+    ``predict``, a profile interval): a step an earlier release ran is drawn
+    and measured as it ran.
     """
     if data.axis != "tof" or instrument.source.kind != "neutron_tof":
         return
@@ -3935,27 +3937,30 @@ def _refuse_degrees_on_a_bank(data: PatternData, instrument: Instrument, verb: s
                 f"pattern is a time-of-flight bank, whose peak windows are "
                 f"flight times. Leave window_slack_deg unset: a bank's windows "
                 f"take {WINDOW_MIN_US:g} µs plus {100.0 * WINDOW_SLACK_FRAC:g} % "
-                f"of the peak's flight time on each side.")
+                f"of the peak's flight time on each side. (A step recorded by an "
+                f"earlier release used the number as µs: run its stage again "
+                f"without it.)")
     if stated := bank_absent_values(instrument):
         one = len(stated) == 1
         said = ", ".join(f"{path} = {value:g}" for path, value, _ in stated)
-        back = ", ".join(f"{default:g}" for _, _, default in stated)
+        back = ", ".join(f"{path}.value = {default:g}" for path, _, default in stated)
         raise ValueError(
             f"{verb}: {said}: {'a constant-wavelength value' if one else 'constant-wavelength values'} "
             f"that a neutron_tof bank does not read, so "
             f"{'it changes' if one else 'they change'} nothing. A bank carries "
             f"{'its role under its' if one else 'their roles under their'} own "
-            f"name{'' if one else 's'} ({BANK_ROLES}). Set it there, and put "
-            f"{'this one' if one else 'these'} back to {back}.")
+            f"name{'' if one else 's'} ({BANK_ROLES}). Set what the bank "
+            f"needs there, and write {back} on the instrument.")
     bkg = instrument.background
     if isinstance(bkg, BackgroundPSpline):
         x = data.x()
-        lo, hi = (x[0], x[-1]) if limits is None else limits
+        if limits is not None:      # as typed: they may reach past the channels
+            x = [t for t in x if limits[0] <= t <= limits[1]]
         first, last = bkg.breakpoints[0], bkg.breakpoints[-1]
-        if last <= lo or first >= hi:
+        if len(x) and not any(first < t < last for t in x):
             raise ValueError(
                 f"{verb}: the P-spline background's knots run from {first:g} to "
-                f"{last:g} and the fitted flight times from {lo:g} to {hi:g} µs, "
+                f"{last:g} and the fitted flight times from {x[0]:g} to {x[-1]:g} µs, "
                 f"so no channel lies between two knots and the background would "
                 f"be one constant level. On a time-of-flight bank a knot is a "
                 f"flight time in µs: space breakpoints over the fitted range.")
@@ -4504,6 +4509,8 @@ class Refinement:
         #: :meth:`_trial` turns it off, which also keeps the refits from
         #: starting refits of their own.
         self._auto_support = True
+        # a refit the package runs after a fit takes that fit as it was recorded
+        self._package_refit = False
         #: ``(result, {group dof0 paths: PositionNull})``: those refits, keyed
         #: to the result they were measured against.  Never serialized, and
         #: dropped with ``result_``.
@@ -5508,6 +5515,7 @@ class Refinement:
         ref._project = None         # the package's own fit, never the project's
         ref._auto_intervals = False
         ref._auto_support = False
+        ref._package_refit = True
         ref._answer_sigma = self._fitted_sigma()
         if on_fit_windows:
             ref._answer_windows = (self._model if self._answer_windows is None
@@ -11879,8 +11887,9 @@ class Refinement:
                             tof_limits=tof_limits, d_limits=d_limits)
         if limits is None:
             limits = self._limits
-        _refuse_degrees_on_a_bank(data, self.instrument, "Refinement.run_stage()",
-                                  stages=[stage], limits=limits)
+        if not self._package_refit:
+            _refuse_degrees_on_a_bank(data, self.instrument, "Refinement.run_stage()",
+                                      stages=[stage], limits=limits)
         require_counts(data, "Refinement.run_stage()", limits=limits)
         self._before_write()
         self._mode = mode
@@ -12242,8 +12251,6 @@ class Refinement:
                             instrument=self.instrument,
                             two_theta_limits=two_theta_limits,
                             tof_limits=tof_limits, d_limits=d_limits)
-        _refuse_degrees_on_a_bank(data, self.instrument, "Refinement.evaluate()",
-                                  limits=self._limits if limits is None else limits)
         return self._evaluated(data, mode, limits).result_
 
     def _evaluated(self, data: PatternData, mode: Mode | None,

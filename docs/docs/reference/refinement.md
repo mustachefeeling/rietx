@@ -265,7 +265,8 @@ At `0.0` exactly `lebail_cycles` cycles of an older rule run, which drops the co
 `Stage.window_slack_deg` replaces each window's default margin. `StageResult.window_refit_loss` marks a re-solve.
 The indexing Pawley validation sets it, because it holds a candidate cell fixed and a wrong candidate displaces peaks by whole degrees.
 Leave it unset in ordinary plans.
-It is in degrees 2θ, so a fit of a time-of-flight bank refuses it: a bank's windows take 3 µs plus 0.2 % of the flight time on each side.
+It is in degrees 2θ, so a fit of one time-of-flight bank refuses it: a bank's windows take 3 µs plus 0.2 % of the flight time on each side.
+A joint fit reads it for none of its patterns.
 A Pawley stage whose answer is final also re-solves once when its peaks changed which reflections overlap. `StageResult.pawley_regrouped` counts the intensities that changed group.
 
 ## Stored plans

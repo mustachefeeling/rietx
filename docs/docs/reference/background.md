@@ -47,7 +47,7 @@ One on a cubic that the new knots do not have is dropped, and a warning names it
 
 `BackgroundPSpline.for_range` builds uniform knots over a 2θ range, about `knot_step_deg` apart (default 5°), with no air term.
 The default is for a 2θ range: a range past 180 has to state the spacing, in its own unit.
-On a time-of-flight bank a fit refuses knots that all lie before or after the fitted flight times, as knots typed in degrees do.
+On a time-of-flight bank a fit refuses knots with no fitted channel between the first and the last, as knots typed in degrees have.
 
 ```python
 from rietx.schemas.instrument import BackgroundPSpline

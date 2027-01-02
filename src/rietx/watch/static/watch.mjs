@@ -531,7 +531,10 @@ async function drawSnapshot(id) {
   if (currentId() !== id || !$('plot')) return true;
   const drawn = performance.now();
   try {
-    if (chart && chart.id === id && chart.div === $('plot')) {
+    // the axis title is drawn once, so a directory used again for the other
+    // kind of pattern is a new figure
+    if (chart && chart.id === id && chart.div === $('plot')
+        && axisTitle(chart.snap.axis) === axisTitle(snap.axis)) {
       updateChart(chart, snap);
     } else {
       destroyChart();

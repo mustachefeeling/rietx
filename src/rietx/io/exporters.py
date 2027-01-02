@@ -759,8 +759,9 @@ def _profile_description(instrument: Instrument, structure: Structure | None = N
 
     def v(p, path: str) -> str:
         if (f := to_bank.get(path.rpartition(".")[2])) is not None:
+            # 8 digits where no su rounds it: the factor is π/360
             p = p.model_copy(update={
-                "value": f * p.value,
+                "value": float(f"{f * p.value:.8g}"),
                 "stderr": None if p.stderr is None else f * p.stderr})
         return _value(p, unknown=path in no_su)
 

@@ -487,8 +487,8 @@ class StageSpec(Base):
         "absolute window capture slack in deg 2-theta this stage compiles "
         "with, replacing the default WINDOW_MIN_DEG — declared by fits whose "
         "start may sit far from the data (the indexing Pawley validation); "
-        "null = the default.  A fit of a time-of-flight bank refuses a "
-        "declared value"))
+        "null = the default.  A fit of one time-of-flight bank refuses a "
+        "declared value, and a joint fit reads none"))
     lorentz_window_tol: float | None = Field(None, gt=0.0, lt=0.5, description=(
         "time-of-flight only: the per-side area fraction of a peak's "
         "Lorentzian component this stage's frozen windows may leave outside, "

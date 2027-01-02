@@ -364,14 +364,14 @@ def bank_absent_values(instrument: Instrument) -> list[tuple[str, float, float]]
     value than a new bank's, as ``(path, value, that default)``.
 
     Nothing on a bank reads such a row, held or free, so a value on one is a
-    claim the fit would drop.
+    claim the fit would drop.  A 0 claims nothing, where the default is not 0.
     """
     new = Instrument.tof_neutron_bank(difc=1.0, two_theta_bank_deg=90.0)
     out = []
     for path in BANK_ABSENT_PATHS:
         row = attrgetter(path.removeprefix("instrument."))
         value, default = row(instrument).value, row(new).value
-        if value != default:
+        if value not in (default, 0.0):
             out.append((path, value, default))
     return out
 

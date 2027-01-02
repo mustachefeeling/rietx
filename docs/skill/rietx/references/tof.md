@@ -10,7 +10,7 @@ Load it when the pattern is a neutron time-of-flight bank (`pattern.tof` set, `s
 
 **A bank has no constant-wavelength rows.** `instrument.profile.*`, `instrument.zero_shift` and the two sample aberrations are not in its table (issue #442): a glob naming them matches nothing, and `STAGE_FREED_NOTHING` says so; free `instrument.source.profile_tof.*` and `instrument.source.tzero`. The four sample widths refine, but `lor_size` holds K/L in Å⁻¹ and `gauss_size` its square (a white beam states no λ), stored as `1/A`; a non-zero size in `deg` (a lab fit's) is refused, naming K/L = (π/180)·value/λ. Seed one as `Parameter(value=..., unit="1/A")`: a bare `Parameter` takes `deg`.
 
-**Numbers in degrees are refused**: a value left on a constant-wavelength row, a stage's `window_slack_deg`, and P-spline knots outside the fitted flight times (knots are µs).
+**A fit refuses**: a value left on a constant-wavelength row, a stage's `window_slack_deg` (a joint fit ignores it), and P-spline knots outside the fitted flight times (knots are µs).
 
 **What one channel holds is a declaration** (`pattern.intensity_basis`, `PATTERN_INTENSITY_BASIS_UNKNOWN`): the bases differ by the channel width W, a slope a displacement parameter pays for, and `fit`, `run_stage`, `predict`, `evaluate`, `qpa` and `suggest` refuse a bank left at `None`.
 

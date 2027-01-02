@@ -393,11 +393,13 @@ unit, and each other task is ticked or declined with its reason.
     synthetic silicon bank, a one-stage cell fit then quoted its esd 7.3 times too wide (8.5e-5 Å for
     1.2e-5 Å) and no diagnostic fired. None of the constant-wavelength values moved the curve by one bit. Knots
     from 5 to 120 gave Rwp 0.083 for 0.068.
-  - *What stays.* A step an earlier release ran on a slack in µs still evaluates as it ran. Running
-    that step again is refused. No stored value or unit moved: strain on a bank is still stored as
+  - *What stays.* A step an earlier release ran on any of the three still evaluates, and gives its
+    profile intervals, as it ran. Running that step again is refused. `evaluate` and `predict` refuse none
+    of them, and a joint fit reads `window_slack_deg` for none of its patterns, as before. No stored value or unit moved: strain on a bank is still stored as
     the coefficient in degrees, so `print(structure)` still says `deg 2θ`.
   - *Open, the maintainers' to decide.* Whether a stage gets a margin of its own in µs, and whether
-    strain on a bank is stored as Δd/d.
+    strain on a bank is stored as Δd/d. An excluded region typed in degrees and a held axial
+    divergence still do nothing on a bank, unsaid.
 
 - **2026-12-30** — A TOPAS time-of-flight file no longer loses part of a peak-shape equation in
   silence in three more cases. (1) TOPAS computes a width, a rate, a fraction or a position for each

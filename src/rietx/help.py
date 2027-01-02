@@ -7051,9 +7051,9 @@ STAGE_FIELD_HELP: dict[str, HelpEntry] = {
             "then move past those windows solves once more on fresh ones, and a declared "
             "value never does. A fit whose starting model may sit far from the data "
             "declares it, such as the Pawley validation that an indexing "
-            "candidate goes through. It is a 2θ, so a fit of a time-of-flight bank "
+            "candidate goes through. It is a 2θ, so a fit of one time-of-flight bank "
             "refuses a declared value: a bank's windows take their margin from the "
-            "flight time."
+            "flight time. A joint fit reads it for none of its patterns."
         ),
         unit="deg 2θ", default="null",
         typical="leave empty outside indexing validation",

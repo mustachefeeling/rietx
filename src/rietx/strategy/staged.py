@@ -219,8 +219,9 @@ class Stage:
     #: wrong by design — declares the capture range its verdict needs
     #: (``indexing.workflow.validation_window_slack_deg``).  ``None`` = the
     #: default; frozen at stage compile like every other discrete choice.
-    #: A fit of a time-of-flight bank refuses a declared value: its windows
-    #: are flight times, sized by ``forward_tof``'s own slack.
+    #: A fit of one time-of-flight bank refuses a declared value: its windows
+    #: are flight times, sized by ``forward_tof``'s own slack.  A joint fit
+    #: reads none, on a scan or a bank.
     window_slack_deg: float | None = None
     #: path globs this stage **fixes** after it frees ``turn_on`` (WP-2208,
     #: ruled 2026-11-09), so ``turn_on=["phases.*"]`` with

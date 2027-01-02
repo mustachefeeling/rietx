@@ -1917,7 +1917,7 @@ class BackgroundPSpline(Base):
         5 µs put a knot on nearly every channel of a time-of-flight bank.
         """
         if knot_step_deg is None:
-            if hi > 180.0:
+            if hi > 180.0 and hi > lo:
                 raise ValueError(
                     f"BackgroundPSpline.for_range({lo:g}, {hi:g}): the spacing "
                     f"used when none is given is 5° of 2θ, and no 2θ passes 180°. "

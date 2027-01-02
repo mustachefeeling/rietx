@@ -15,7 +15,7 @@ import pytest
 
 import rietx as rx
 from rietx.model.profiles.caglioti import microstrain_width
-from rietx.params.vector import BANK_ABSENT_PATHS, bank_absent_values
+from rietx.params.vector import BANK_ABSENT_PATHS
 from rietx.schemas.instrument import BackgroundPSpline
 from tests.test_tof_refine import A_GEN, P, _synthetic_pattern, bank, silicon
 
@@ -92,25 +92,63 @@ def test_a_recorded_step_that_ran_on_a_margin_in_microseconds_is_still_read(data
     assert np.abs(np.array(ref.evaluate(data).y_calc) - plain).max() > 0.0
 
 
+def _as_an_earlier_release_left_it(data):
+    """A fitted bank whose step ran on a slack of 0.3 µs with a zero held at 0.02."""
+    structure, instrument = _models()
+    ref = rx.Refinement(structure, instrument, history=True)
+    ref._package_refit = True       # the refusal off: what main ran
+    ref.instrument.zero_shift.value = 0.02
+    ref.run_stage(data, rx.Stage("cell", [*SCALE, "phases.0.cell.a"], window_slack_deg=0.3),
+                  telemetry=False)
+    ref._package_refit = False
+    return ref
+
+
+def test_the_packages_own_refits_take_the_recorded_step_as_it_ran(data):
+    """Refused, a profile interval came back with both ends ``error`` and a
+    message about a stage its caller never wrote."""
+    ref = _as_an_earlier_release_left_it(data)
+    interval = ref.profile_interval(data, "phases.0.cell.a")
+    assert interval.lower < ref.structure.phases[0].cell.a.value < interval.upper
+    assert ref.evaluate(data).statistics.rwp < 1.0
+
+
+def test_running_a_recorded_step_again_says_what_to_do(data):
+    ref = _as_an_earlier_release_left_it(data)
+    ref.instrument.zero_shift.value = 0.0
+    with pytest.raises(ValueError, match="earlier release used the number as µs: run its "
+                                         "stage again without it"):
+        ref.cherry_pick(ref._head_id, data)
+
+
 # ----------------------------------------------------------------------
 # a constant-wavelength value held on a bank
 # ----------------------------------------------------------------------
 @pytest.mark.parametrize("path", BANK_ABSENT_PATHS)
 def test_a_constant_wavelength_value_held_on_a_bank_is_refused(data, path):
-    """The curve did not move by one bit for any of them, and nothing said so."""
+    """The curve did not move by one bit for any of them, and nothing said so.
+    ``evaluate`` reads the model as it stands, so a step an earlier release
+    recorded with such a value is still drawn."""
     structure, instrument = _models()
     owner, _, name = path.removeprefix("instrument.").rpartition(".")
     row = getattr(getattr(instrument, owner) if owner else instrument, name)
     default, row.value = row.value, row.value + 1e-4
-    assert bank_absent_values(instrument) == [(path, row.value, default)]
     ref = rx.Refinement(structure, instrument)
     for verb, call in (("fit", lambda: ref.fit(data, plan=_plan(), telemetry=False)),
                        ("run_stage", lambda: ref.run_stage(
-                           data, rx.Stage("scale", SCALE), telemetry=False)),
-                       ("evaluate", lambda: ref.evaluate(data))):
+                           data, rx.Stage("scale", SCALE), telemetry=False))):
         with pytest.raises(ValueError, match=rf"Refinement\.{verb}\(\): {path} = .*"
-                                             r"does not read.*instrument\.source\.tzero"):
+                                             r"does not read.*instrument\.source\.tzero"
+                                             rf".*{path}\.value = {default:g} on"):
             call()
+    assert ref.evaluate(data).statistics.rwp < 1.0
+
+
+def test_a_zeroed_width_claims_nothing(data):
+    structure, instrument = _models()
+    instrument.profile.x.value = 0.0        # a new bank holds 0.001
+    fit = rx.Refinement(structure, instrument).fit(data, plan=_plan(), telemetry=False)
+    assert fit.status == "converged"
 
 
 def test_a_joint_fit_names_the_bank_that_holds_the_value(data):
@@ -128,14 +166,18 @@ def test_a_joint_fit_names_the_bank_that_holds_the_value(data):
 # ----------------------------------------------------------------------
 # a P-spline's knots
 # ----------------------------------------------------------------------
-def test_knots_typed_in_degrees_are_refused_on_a_bank(data):
+@pytest.mark.parametrize("limits", [
+    {}, {"tof_limits": (0.0, 45000.0)}, {"tof_limits": (0.0, 1e6)}, {"d_limits": (0.001, 50.0)}])
+def test_knots_typed_in_degrees_are_refused_on_a_bank(data, limits):
     """Every channel lies past the last knot, where the spline is one level: the
-    fit ended at Rwp 0.083 against 0.068 and named no cause."""
+    fit ended at Rwp 0.083 against 0.068 and named no cause.  Limits wider than
+    the data hold no more channels."""
     structure, instrument = _models()
     instrument.background = BackgroundPSpline.for_range(5.0, 120.0)
     with pytest.raises(ValueError, match=r"knots run from 5 to 120 and the fitted "
                                          r"flight times from 8000 to 45000 µs"):
-        rx.Refinement(structure, instrument).fit(data, plan=_plan(), telemetry=False)
+        rx.Refinement(structure, instrument).fit(data, plan=_plan(), telemetry=False,
+                                                 **limits)
 
 
 def test_knots_are_asked_of_the_fitted_window(data):
@@ -159,6 +201,8 @@ def test_the_default_knot_spacing_is_for_degrees():
     """5 over a bank's range is 5 µs: 7401 knots on 7401 channels."""
     with pytest.raises(ValueError, match=r"5° of 2θ, and no 2θ passes 180°"):
         BackgroundPSpline.for_range(8000.0, 45000.0)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        BackgroundPSpline.for_range(1000.0, 181.0)
     stated = BackgroundPSpline.for_range(8000.0, 45000.0, knot_step_deg=1850.0)
     assert len(stated.breakpoints) == 21
     for lo, hi in ((20.0, 120.0), (0.0, 180.0)):
@@ -195,13 +239,13 @@ def test_a_banks_refinement_cif_states_a_strain_as_a_fraction_of_d():
     f = float(microstrain_width(1.0))
     text = _profile_description(instrument, structure)
     assert "deg" not in text
-    lor, gauss = (text.split(f"{kind} strain=")[1].split(" ")[0]
+    lor, gauss = (text.split(f"{kind} strain=")[1].split()[0]
                   for kind in ("Lorentzian", "Gaussian"))
     assert float(lor.split("(")[0]) == pytest.approx(0.05 * f, rel=0.05) and "(" in lor
-    assert float(gauss) == pytest.approx(0.01 * f ** 2, rel=1e-3)
+    assert gauss == "7.6154355e-07" and float(gauss) == pytest.approx(0.01 * f ** 2)
     assert phase.lor_strain.value == 0.05, "the model is read, never written"
     scan = _profile_description(rx.Instrument.debye_scherrer(wavelength=1.5406), structure)
-    assert "Lorentzian strain=0.050(2) deg" in scan
+    assert "Lorentzian strain=0.0500(20) deg" in " ".join(scan.split())
 
 
 @pytest.mark.parametrize("axis", ["tof", "two_theta"])
