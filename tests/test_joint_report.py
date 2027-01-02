@@ -1797,3 +1797,74 @@ def test_pattern_ten_is_not_pattern_one(two_patterns):
     got = {h: [d.message for d in many.for_pattern(h).diagnostics
                if d.code == "BANK_LEAVE_ONE_OUT"] for h in (0, 1, 10)}
     assert got == {0: [], 1: ["pattern.1"], 10: ["pattern.10"]}
+
+
+def _strained(patterns, factors, *, per_pattern):
+    """A fit that never frees LaB6's Stephens block, ``factors[h]`` times an
+    isotropic one in pattern h: below zero it is outside the cone."""
+    from rietx.schemas.structure import StephensStrain
+
+    structure, instruments = perturbed_inputs()
+    structures = [structure.model_copy(deep=True) for _ in factors]
+    for s, factor in zip(structures, factors, strict=True):
+        block = StephensStrain.isotropic(2000.0, s.phases[0].cell)
+        for name in type(block).model_fields:
+            row = getattr(block, name)
+            if getattr(row, "value", None):
+                row.value *= factor
+        s.phases[0].microstrain = block
+    declare = Declaration(per_pattern=["phases.*.microstrain.*"]) if per_pattern else None
+    return JointRefinement(structures if per_pattern else structures[0], instruments,
+                           declare=declare, solver="trf").fit(
+        patterns, telemetry=False,
+        plan=RefinementPlan(stages=[Stage("only", ["instrument.background.*"],
+                                          max_iter=5)]))
+
+
+@pytest.mark.parametrize(("factors", "bad"), [
+    ((1.0, -1.0), [1]), ((-1.0, 1.0), [0]), ((-1.0, -3.0), [0, 1]), ((1.0, 1.0), [])])
+def test_a_strain_outside_the_cone_names_its_pattern(two_patterns, factors, bad):
+    result = _strained(two_patterns, factors, per_pattern=True)
+    found = _codes(result, "STEPHENS_STRAIN_NOT_POSITIVE")
+    assert [d.where for d in found] == [
+        [f"pattern.{h}.phases.0.microstrain", f"pattern.{h}.phases.0.scale"] for h in bad]
+    for h, d in zip(bad, found, strict=True):
+        assert d.where[0] in d.message
+        assert d in result.for_pattern(h).diagnostics
+        assert d not in result.for_pattern(1 - h).diagnostics
+    if len(bad) == 2:
+        assert found[1].value < 2.0 * found[0].value < 0.0      # the worse one is told
+
+
+def test_a_shared_strain_outside_the_cone_is_named_once_and_bare(two_patterns):
+    (d,) = _codes(_strained(two_patterns, (-1.0, -1.0), per_pattern=False),
+                  "STEPHENS_STRAIN_NOT_POSITIVE")
+    assert d.where == ["phases.0.microstrain", "phases.0.scale"]
+
+
+def test_a_width_equation_below_zero_names_its_pattern(two_patterns):
+    """The same fault in ``PEAK_WIDTH_NOT_POSITIVE``, for an equation with a
+    coefficient per pattern.  A shared equation is named once, bare."""
+    from rietx import PeakEquation
+    from rietx.schemas.common import Parameter
+
+    def fitted(ys, declare=None):
+        structure, instruments = perturbed_inputs()
+        structures = [structure.model_copy(deep=True) for _ in ys]
+        for s, y in zip(structures, ys, strict=True):
+            s.phases[0].peak_equations = [PeakEquation(
+                target="lor_fwhm", expression="y*tan(theta)",
+                coefficients={"y": Parameter(value=y)})]
+        return JointRefinement(structures if declare else structures[0], instruments,
+                               declare=declare, solver="trf").fit(
+            two_patterns, telemetry=False, plan=RefinementPlan(stages=[
+                Stage("only", ["instrument.background.*"], max_iter=5)]))
+
+    own = Declaration(per_pattern=["phases.*.peak_equations.*"])
+    name = "phases.0.peak_equations.0"
+    for ys, bad in (((0.02, -0.5), [1]), ((-0.5, -0.9), [0, 1]), ((0.02, 0.02), [])):
+        found = _codes(fitted(ys, own), "PEAK_WIDTH_NOT_POSITIVE")
+        assert [d.where for d in found] == [[f"pattern.{h}.{name}"] for h in bad]
+        assert all(d.where[0] in d.message for d in found)
+    (d,) = _codes(fitted((-0.5, -0.5)), "PEAK_WIDTH_NOT_POSITIVE")
+    assert d.where == [name]

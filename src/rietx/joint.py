@@ -730,9 +730,10 @@ GUARD_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
                      "compile, one finding per path, a per-pattern B named "
                      "pattern.h (WP-2028)"),
     "nonpositive_strain": (
-        (SPECIMEN,), "one coefficient set, but each pattern measures its own "
-                     "directions: a phase is named once, from the first "
-                     "pattern whose reflections leave the cone"),
+        (SPECIMEN,), "each pattern measures its own directions: a shared "
+                     "coefficient set is named once, from the first pattern "
+                     "whose reflections leave the cone, and a per-pattern one "
+                     "in each, named pattern.h (_specimen_once)"),
     "nonpositive_texture": (
         (SPECIMEN,), "the texture's coefficients, asked of every pattern at "
                      "its own ψ: a per-pattern block is named pattern.h, and "
@@ -740,9 +741,10 @@ GUARD_SCOPES: dict[str, tuple[tuple[str, ...], str]] = {
                      "where P leaves the physical set (WP-1960, _specimen_once)"),
     "nonpositive_peak_width": (
         (SPECIMEN,), "a phase's width equations, evaluated at each pattern's "
-                     "own reflections and angles: an equation is named once, "
-                     "from the first pattern where its width goes below zero "
-                     "(WP-2107)"),
+                     "own reflections and angles: a shared equation is named "
+                     "once, from the first pattern where its width goes below "
+                     "zero (WP-2107), and one with a coefficient per pattern "
+                     "in each, named pattern.h (_specimen_once)"),
     "high_correlations": ((FIT,), "one correlation matrix, of the joint solve"),
     "flat_directions": ((FIT,), "read off the same matrix, beside the correlation"),
     "discarded_directions": ((FIT,), "the joint normal matrix's own cut, read "
@@ -5279,10 +5281,11 @@ class JointRefinement:
             mt, models, check_adp_positive_definite)
         report.large_biso = _large_biso_once(mt, models)
         report.negative_biso = _specimen_once(mt, models, check_biso_negative)
-        report.nonpositive_strain = _stephens_once(mt, models)
+        report.nonpositive_strain = _specimen_once(
+            mt, models, check_stephens_positive)
         report.nonpositive_texture = _specimen_once(
             mt, models, check_texture_positive)
-        report.nonpositive_peak_width = _first_per_path(
+        report.nonpositive_peak_width = _specimen_once(
             mt, models, check_peak_width_positive)
         if resolved is not None and len(free) > 1:
             # the single fit's loop (``check_guards``' rule), on the joint
@@ -5688,12 +5691,13 @@ def _specimen_path(mtable, h: int, path: str) -> str:
     finding names its site (``phases.0.atoms.O2``), which is no table entry:
     the site is the pattern's own when **any** entry that moves it is
     (``adp.k`` is the column a joint fit frees, ``u11`` only its follower).
-    A texture finding names its block (``phases.0.texture``) the same way, and
-    the entries that move it are the block's coefficients.
+    A texture, a Stephens strain and a peak equation are named by their block
+    (``phases.0.texture``) the same way, and the entries that move it are the
+    block's coefficients.
     """
     if _ADP_SITE.fullmatch(path):
         moved = [f"{path}.{leaf}" for leaf in _ADP_LEAVES]
-    elif _TEXTURE_BLOCK.fullmatch(path):
+    elif _COEFFICIENT_BLOCK.fullmatch(path):
         moved = [e.path for e in mtable.tables[h].entries
                  if e.path.startswith(f"{path}.")]
     else:
@@ -5704,8 +5708,10 @@ def _specimen_path(mtable, h: int, path: str) -> str:
 
 #: an ADP finding's subject: a site, not an entry
 _ADP_SITE = re.compile(rf"phases\.\d+\.atoms\.{SEGMENT}")
-#: a texture finding's subject: a phase's block, not a coefficient
-_TEXTURE_BLOCK = re.compile(r"phases\.\d+\.texture")
+#: a texture, Stephens or width-equation finding's subject: a phase's block,
+#: not a coefficient
+_COEFFICIENT_BLOCK = re.compile(
+    r"phases\.\d+\.(?:texture|microstrain|peak_equations\.\d+)")
 
 
 def _joint_instrument_at_defaults(models, mtable) -> dict[str, float | str]:
@@ -5740,11 +5746,10 @@ def _specimen_once(mtable, models, check) -> list[GuardFinding]:
     reason "every pattern's gives the same".  That held while the
     structure was one object.  Since WP-1325 a path can be per pattern
     (``Declaration.per_pattern``, a parametric target), and a bad value in
-    another pattern's copy fired nothing.  :func:`_stephens_once`'s shape:
-    each pattern is asked, and a finding is kept once per path as the
-    joint result spells it, so a shared path is one finding named bare and a
-    per-pattern path one finding per pattern that holds the value, named
-    ``pattern.h.…``.  A pattern's finding keeps its own number; for a shared
+    another pattern's copy fired nothing.  Each pattern is asked, and a
+    finding is kept once per path as the joint result spells it, so a shared
+    path is one finding named bare and a per-pattern path one finding per
+    pattern that holds the value, named ``pattern.h.…``.  A pattern's finding keeps its own number; for a shared
     path the first pattern's is kept, which every table holds the same.
     """
     seen: dict[tuple[str, ...], GuardFinding] = {}
@@ -5848,31 +5853,6 @@ def _rigid_body_once(mtable, per_esds) -> list[Diagnostic]:
                                          "message": f"{message} (pattern {h})",
                                          "suggestion": suggestion})
             seen.setdefault(tuple(where), d)
-    return list(seen.values())
-
-
-def _stephens_once(mtable, models) -> list[GuardFinding]:
-    """``STEPHENS_STRAIN_NOT_POSITIVE`` for the joint fit, one per phase.
-
-    The coefficients are shared but the cone is tested on *measured*
-    directions (``check_stephens_positive``), and each pattern measures its
-    own; a phase is named from the first pattern whose reflections leave
-    the cone, so one specimen's one coefficient set is one finding.
-    """
-    seen: dict[tuple[str, ...], GuardFinding] = {}
-    for table, model in zip(mtable.tables, models, strict=True):
-        for finding in check_stephens_positive(table, model):
-            seen.setdefault(tuple(finding.paths), finding)
-    return list(seen.values())
-
-
-def _first_per_path(mtable, models, check) -> list[GuardFinding]:
-    """``check(table, model)`` on every pattern, one finding per path tuple:
-    :func:`_stephens_once`'s shape for a guard that reads the compile."""
-    seen: dict[tuple[str, ...], GuardFinding] = {}
-    for table, model in zip(mtable.tables, models, strict=True):
-        for finding in check(table, model):
-            seen.setdefault(tuple(finding.paths), finding)
     return list(seen.values())
 
 
