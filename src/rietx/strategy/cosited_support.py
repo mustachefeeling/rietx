@@ -270,12 +270,16 @@ def _cosited(refinement, result, nulls):
         nulls=nulls)
 
 
-def _rebuild_unsupported(refinement, result, nulls) -> None:
-    """``MOMENT_UNSUPPORTED`` from the positions' own verdicts, in place."""
+def _rebuild_unsupported(refinement, result, nulls, *, declined: bool = False) -> None:
+    """``MOMENT_UNSUPPORTED`` from the positions' own verdicts, in place.
+
+    ``declined`` says that the series skipped the positions' intervals
+    (``moment_intervals=False``, #1075), which its suggestion then names."""
     from ..report.magnetic import moment_unsupported_diagnostics
 
     rebuilt = moment_unsupported_diagnostics(result.parameters,
-                                             _cosited(refinement, result, nulls))
+                                             _cosited(refinement, result, nulls),
+                                             declined=declined)
     diagnostics = list(result.diagnostics)
     at = next((i for i, d in enumerate(diagnostics)
                if d.code == "MOMENT_UNSUPPORTED"), None)
@@ -317,7 +321,8 @@ def attach_position_intervals(refinement, data, *, cancel=None,
     quotes by its lowest point.  Returns the groups' cosited moments, keyed
     by each modulus path, for the stationary finding to quote.
     ``profile=False`` runs no profile and returns them as they stand (a series
-    fitted with ``moment_intervals=False``, #1075).
+    fitted with ``moment_intervals=False``, #1075); ``MOMENT_UNSUPPORTED`` is
+    rebuilt to say so, since with no angle flagged no other finding does.
     """
     from ..report.magnetic import modulus_profile_withheld
 
@@ -329,6 +334,8 @@ def attach_position_intervals(refinement, data, *, cancel=None,
         # no refit ran (switched off), or no profile was asked for: still the
         # positions, so D2's moduli profiles skip the co-sited moduli, which are
         # not separately determined
+        if nulls:
+            _rebuild_unsupported(refinement, result, nulls, declined=True)
         return {p: c for c in _cosited(refinement, result, nulls or None)
                 for p in c.paths}
     rows = {r.path: r for r in result.parameters}

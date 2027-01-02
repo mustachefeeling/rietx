@@ -4761,7 +4761,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "moment's sign. For a shared position (below) the limit is the upper end "
             "of the interval on its moment that each of its rows carries where one "
             "was computed (`RefinedParameter.interval`), because a size alone is "
-            "not determined. "
+            "not determined. A series run with `moment_intervals=False` computes none, "
+            "and the message's suggestion then says how to get it. "
             "The FitReport's "
             "moment rows give the same verdict as `supported`. On a position two "
             "magnetic atoms share, the size is their moment per position, and the "
@@ -4785,7 +4786,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "The message also says what each size would be if the two were equal, for "
             "comparison with a refinement that ties them. Quote the "
             "combined value with its error, or add a constraint that the physics "
-            "justifies."
+            "justifies. Where the combined value is itself under three times its error, "
+            "the message says that the data do not support it: then quote no moment for "
+            "the pair."
         ),
     ),
     "NEUTRON_RESONANT_ABSORBER": HelpEntry(

@@ -2,4 +2,6 @@
   same argument of `SequentialRefinement.fit`, skips the profile interval of each moment whose angle
   ended at a direction the pattern is even about. They take most of such a series' time, so this is
   for trying out a plan. No value, esd or support verdict changes, and `MOMENT_ANGLE_STATIONARY`
-  says on each pattern that no interval was computed. The default still computes them. (#1075)
+  says on each pattern that no interval was computed. Where two magnetic atoms share a position and
+  the data do not support its moment, `MOMENT_UNSUPPORTED` says how to get the interval that was
+  skipped. The default still computes them. (#1075)

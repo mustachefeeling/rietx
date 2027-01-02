@@ -450,6 +450,32 @@ def test_the_suggestion_points_a_shared_position_to_the_interval_on_its_row():
     assert both.suggestion.count("profile_interval") == 1
     assert "lone modulus" in both.suggestion.split("profile_interval")[0]
 
+def test_a_skipped_interval_is_named_only_where_one_was_skipped():
+    """``moment_intervals=False`` (#1075): the suggestion says that the argument
+    skipped the position's interval and how to get it.  A position whose interval
+    would not have been computed either way keeps the sentence it had."""
+    from rietx.report.magnetic import CositedMoment
+
+    other = ("phases.0.atoms.A.moment.dof0", "phases.0.atoms.B.moment.dof0")
+    bad = CositedMoment(PAIR, 0.09, 0.13, _null(2.5))
+    # at the floor with no zero-moment refit, so no profile would have run
+    floored = CositedMoment(other, 0.0005, None, _null(None, other))
+    none = "A row with no interval has none to quote"
+
+    def suggestion(groups, **kw):
+        (d,) = moment_unsupported_diagnostics([], groups, **kw)
+        return d.suggestion
+
+    assert suggestion([bad]) == suggestion([bad], declined=False)
+    assert "moment_intervals" not in suggestion([bad])
+    skipped = suggestion([bad], declined=True)
+    assert f"moment_intervals=False skipped that interval for {' and '.join(PAIR)}" in skipped
+    assert "run the series with moment_intervals=True" in skipped and none not in skipped
+    assert suggestion([floored], declined=True) == suggestion([floored])
+    mixed = suggestion([bad, floored], declined=True)
+    assert " and ".join(PAIR) in mixed and other[0] not in mixed and none in mixed
+
+
 def test_the_row_the_suggestion_names_carries_that_interval(null_mn_mn):
     """The place the suggestion points to holds what it says: each of the
     group's rows has an interval on |Σ occ·m| whose lower end is the bound at
@@ -999,3 +1025,22 @@ def test_a_shared_position_series_without_its_intervals_moves_no_number(directio
     on, off = (rx.refine_sequential(**_series_kw(), direction=direction,
                                     moment_intervals=flag) for flag in (True, False))
     assert_only_intervals_differ(on, off)
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_an_unsupported_position_names_the_argument_that_skipped_its_interval(flag):
+    """Moduli alone free, so no angle is flagged and no other finding names
+    ``moment_intervals=False``: the suggestion sent the reader to an interval
+    that every row held as ``None``."""
+    kw = _series_kw()
+    kw["patterns"] = kw["patterns"][-1:]     # the pattern with no moment
+    kw["plan"] = rx.RefinementPlan(stages=[
+        rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+        rx.Stage("moment", ["phases.*.atoms.*.moment.dof0"])])
+    (entry,) = rx.refine_sequential(**kw, moment_intervals=flag).entries
+    assert not [d for d in entry.diagnostics if d.code == "MOMENT_ANGLE_STATIONARY"]
+    (d,) = [d for d in entry.diagnostics if d.code == "MOMENT_UNSUPPORTED"]
+    assert set(d.where) == set(PAIR)
+    assert ("moment_intervals=False" in d.suggestion) is not flag
+    rows = {p.path: p for p in entry.parameters}
+    assert all((rows[p].interval is not None) is flag for p in PAIR)

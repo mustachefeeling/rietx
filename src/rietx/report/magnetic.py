@@ -32,6 +32,7 @@ to nothing and every direction flat with it, and the honest report of that is
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -593,6 +594,24 @@ def _if_equal(m: float, esd_m: float) -> str:
             f"equal.")
 
 
+def _pair_sum(m: float, esd_m: float) -> tuple[bool, str]:
+    """Whether a pair's quadrature sum may be called measured, and the sentence
+    that closes what is said of it.
+
+    The sum is judged as any other moment is (:func:`moment_supported`), which
+    is also how ``solve_magnetic`` judges the pair (``MomentRow.pair_supported``).
+    The covariance can hold the sum and still say nothing of its size: one pair
+    above its ordering temperature had an esd thousands of times its sum
+    (#1075).  Such a sum keeps its number and its esd, is not called measured,
+    and is not divided between the two sites.
+    """
+    if moment_supported(m, esd_m) is False:
+        return False, (f"The data do not support this sum (under "
+                       f"{MOMENT_SUPPORT_SIGMA:g} esd or at the floor), so quote "
+                       f"no moment for the pair.")
+    return True, _if_equal(m, esd_m)
+
+
 def _with_unmeasured_pairs(correlations: list, rows: list[MomentEvidence],
                            covariance: tuple | None) -> list:
     """``correlations`` and every pair of free moduli of which one has no esd,
@@ -736,9 +755,11 @@ def _pair_degenerate_moments(rows: list[MomentEvidence], correlations: list,
                "runs through both)" if len(bare) == 2 else
                f"are not measured apart ({bare[0]} has no esd of its own: it "
                f"lies on a direction the solve discarded)")
-        tail = (f"the powder measures their quadrature sum, sqrt(m_a^2 + "
+        measured, close = _pair_sum(m, esd_m)
+        tail = (f"the powder {'measures' if measured else 'could measure only'} "
+                f"their quadrature sum, sqrt(m_a^2 + "
                 f"m_b^2) = {m:.3f} +/- {esd_m:.3f}, and not each on its own "
-                f"(MOMENT_PAIR_DEGENERATE). {_if_equal(m, esd_m)}")
+                f"(MOMENT_PAIR_DEGENERATE). {close}")
         note = (f"not separately determined: this modulus and {b.atom}'s "
                 f"({b.path}) {why} — {tail}")
         note_b = (f"not separately determined: this modulus and {a.atom}'s "
@@ -767,13 +788,14 @@ def moment_pair_diagnostics(rows: list[MomentEvidence]) -> list[Diagnostic]:
             continue
         seen.add(pair)
         other = next(p for p in r.paired_with)
+        measured, close = _pair_sum(r.paired_magnitude, r.paired_magnitude_esd)
         out.append(Diagnostic(
             level="info", code="MOMENT_PAIR_DEGENERATE",
             message=(f"{r.path} and {other} are a powder-degenerate moment "
-                     f"pair. Only their quadrature sum is determined: "
+                     f"pair. Only their quadrature sum "
+                     f"{'is' if measured else 'could be'} determined: "
                      f"sqrt(m_a^2 + m_b^2) = {r.paired_magnitude:.3f} +/- "
-                     f"{r.paired_magnitude_esd:.3f}. "
-                     f"{_if_equal(r.paired_magnitude, r.paired_magnitude_esd)}"),
+                     f"{r.paired_magnitude_esd:.3f}. {close}"),
             where=[r.path, other], value=r.paired_magnitude))
     return out
 
@@ -1359,30 +1381,41 @@ def moment_supported(modulus: float, sigma: float | None) -> bool | None:
     return not (modulus <= MOMENT_FLOOR_MU_B or modulus <= MOMENT_SUPPORT_SIGMA * sigma)
 
 
-def _unsupported_suggestion(lone: bool, shared: bool) -> str:
+def _unsupported_suggestion(lone: bool, shared: bool,
+                            skipped: Sequence[str] = ()) -> str:
     """The ``MOMENT_UNSUPPORTED`` pointer to a limit, by what the finding holds.
 
     A lone modulus is profiled on its own, ``Refinement.profile_interval``.  A
     shared position's moduli are not determined one by one, so a profile of one
     is no limit on the moment: its limit is the interval on |Σ occ·m| that each
     of the group's rows already carries (``RefinedParameter.interval``).
+    ``skipped`` names the shared positions whose interval a series'
+    ``moment_intervals=False`` left out, and ``shared`` is then whether any
+    other is in the finding too (#1075).
     """
     text = "Read the moment as unsupported, not as a small moment."
     if lone:
         text += (" For a lone modulus, a limit is the likelihood interval from "
                  "Refinement.profile_interval(data, path), which stays at m ≥ 0 "
                  "where the data cannot see the moment's sign.")
-    if shared:
+    if shared or skipped:
         text += (" For a shared position, a limit is the upper end of the "
                  "profile interval on |Σ occ·m| on each of its moduli's rows "
                  "(RefinedParameter.interval), which also stays at m ≥ 0. "
                  "A profile of one modulus is no limit on the position's "
-                 "moment. A row with no interval has none to quote: none was computed "
+                 "moment.")
+    if skipped:
+        text += (f" moment_intervals=False skipped that interval for "
+                 f"{'; '.join(skipped)}. To get it, fit the pattern alone, or "
+                 f"run the series with moment_intervals=True.")
+    if shared:
+        text += (" A row with no interval has none to quote: none was computed "
                  "for it.")
     return text
 
 
-def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
+def moment_unsupported_diagnostics(parameters, cosited=(), *,
+                                   declined: bool = False) -> list[Diagnostic]:
     """``MOMENT_UNSUPPORTED`` (warning): the moduli the data do not support (WP-2060).
 
     The same verdict as the FitReport's moment rows (:func:`moment_supported`),
@@ -1402,6 +1435,9 @@ def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
     that fails (:func:`position_supported` ``False``) is named as a group,
     with the combination's numbers and the rise of χ² its verdict rests on.
     A position not tested (``None``) is silent too: its row's note says why.
+    ``declined`` is a series fitted with ``moment_intervals=False`` (#1075): the
+    suggestion then names the argument for each group whose interval it skipped,
+    which is each that had a zero-moment refit to profile from.
     """
     grouped = {p for c in cosited for p in c.paths}
     rows = [r for r in parameters
@@ -1436,6 +1472,9 @@ def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
             ratios.append(c.magnitude / c.esd)
     where = [r.path for r in rows] + [p for c in groups for p in c.paths]
     one = len(rows) + len(groups) == 1
+    skipped = [" and ".join(c.paths) for c in groups
+               if declined and c.magnitude > 0.0
+               and c.null is not None and c.null.delta is not None]
     return [Diagnostic(
         level="warning", code="MOMENT_UNSUPPORTED", where=where,
         value=min(ratios, default=None),
@@ -1451,7 +1490,8 @@ def moment_unsupported_diagnostics(parameters, cosited=()) -> list[Diagnostic]:
                  "intensity goes as m², so where the moment's sign changes no "
                  "intensity its column vanishes at m = 0, and near it the esd "
                  "is no interval."),
-        suggestion=_unsupported_suggestion(bool(rows), bool(groups)))]
+        suggestion=_unsupported_suggestion(
+            bool(rows), len(groups) > len(skipped), skipped))]
 
 
 def _parent_of(structure, ip: int):

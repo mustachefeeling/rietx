@@ -2,4 +2,5 @@
   esd either, as for every other parameter. The solver's ρ for such a pair said nothing about the data.
   The magnetic report now finds two moments that the powder measures only together from the
   covariance, so it still gives their quadrature sum, also where five other pairs filled
-  `top_correlations`. No refined value and no esd moves. (#1075, by Michael Gaultois)
+  `top_correlations`. Where that sum is under three times its esd, the report and
+  `MOMENT_PAIR_DEGENERATE` now say that the data do not support it. No refined value and no esd moves. (#1075, by Michael Gaultois)

@@ -361,6 +361,43 @@ def test_pair_degenerate_moments_quadrature_and_esd_are_correct():
         assert text.endswith(if_equal), text
 
 
+@pytest.mark.parametrize("m, sigma, measured", [
+    (0.002, 44.6, False),    # the pair above its ordering temperature (#1075)
+    (0.0005, 1e-6, False),   # at the floor, whatever the ratio
+    (0.36, 0.1, True)])      # 3.6 esds: the text a measured pair always had
+def test_a_pair_sum_the_data_do_not_support_says_so(m, sigma, measured):
+    """A sum under ``moment_supported`` is not a measured moment, so neither
+    the note nor the finding calls it one or divides it between the sites.
+    The sum and its esd stay in both, and on the row."""
+    from rietx.report.magnetic import moment_supported
+
+    half = m / math.sqrt(2.0)
+    rows = [MomentEvidence(atom=x, phase="p", ion="Mn3+", magnitude=half,
+                           magnitude_esd=sigma, crystalaxis=[half, 0.0, 0.0],
+                           free_directions=["m"], supported=False,
+                           approximation="dipole", path=p)
+            for x, p in (("Mn1", "a"), ("Mn2", "b"))]
+    # rho = 0.999999 on equal signed moduli, so the sum's esd is sqrt(2) sigma;
+    # the esd asked for is put on the sum itself
+    rows = [r.model_copy(update={"magnitude_esd": sigma / math.sqrt(1.999999)})
+            for r in rows]
+    out = _pair_degenerate_moments(
+        rows, [CorrelationPair(path_a="a", path_b="b", rho=0.999999)],
+        {"a": half, "b": half})
+    assert out[0].paired_magnitude == pytest.approx(m)
+    assert out[0].paired_magnitude_esd == pytest.approx(sigma)
+    assert moment_supported(m, sigma) is measured
+    (found,) = moment_pair_diagnostics(out)
+    assert found.value == pytest.approx(m)
+    for text in (out[0].note, out[1].note, found.message):
+        assert f"= {m:.3f} +/- {sigma:.3f}" in text
+        assert ("The data do not support this sum" in text) is not measured
+        for claim in ("measures their quadrature sum", "quadrature sum is determined",
+                      "If the two were equal"):
+            assert measured or claim not in text, (claim, text)
+        assert ("If the two were equal" in text) is measured
+
+
 @pytest.mark.parametrize("d_b, rho", [(2.0, -0.999), (-2.0, 0.999)])
 def test_the_paired_esd_uses_the_signed_moduli(d_b, rho):
     """gᵀCg at g = d/m, signs included — the antiparallel case is the one that bites.

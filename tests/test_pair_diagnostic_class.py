@@ -573,7 +573,7 @@ def test_a_degenerate_pair_is_quoted_no_sum_or_difference():
     pair = SimpleNamespace(where=_WHERE[:2])
     found = _tie(*places, degenerate=(pair,))
     assert "|m(" not in found.message
-    assert "quadrature sum is determined, as MOMENT_PAIR_DEGENERATE" in found.message
+    assert "quadrature sum can be determined, and MOMENT_PAIR_DEGENERATE" in found.message
     # a pair of other atoms says nothing about these two
     other = SimpleNamespace(where=_WHERE[2:4])
     assert "|m(Mn1) + m(Mn2)| = 4.20" in _tie(*places, degenerate=(other,)).message

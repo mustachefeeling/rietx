@@ -3613,9 +3613,11 @@ ROWS: tuple[Row, ...] = (
                   "2026-12-26); solve_magnetic reads every pair of its phase. Over 189 moment fits "
                   "the covariance kept all 22 pairs known before and gained 3, one of them above "
                   "the ordering temperature with an esd thousands of times its sum (Mike's side, "
-                  "#1075, 2026-12-29): no check of the sum against its esd exists. Reading the "
-                  "whole matrix, open since PR #1475 merged, needs that check first: for those "
-                  "pairs it would claim 2.35 +/- 73 mu_B as measured")),
+                  "#1075, 2026-12-29). A sum under report.magnetic.moment_supported (MOMENT_SUPPORT_SIGMA "
+                  "and MOMENT_FLOOR_MU_B, their own rows) keeps its number and esd and is said to be "
+                  "unsupported, as solve_magnetic judges the pair (#1075). Reading the "
+                  "whole matrix is open since PR #1475 merged; those pairs, at 2.35 +/- 73 mu_B, "
+                  "would read as unsupported")),
     Row("MOMENT_UNSUPPORTED", "code", tier=3, ambiguity=2, response="warning",
         responds=("quote no value ± esd for the named moduli; read each moment as "
                   "unsupported. As a limit, quote Refinement.profile_interval's upper end "
@@ -17787,7 +17789,9 @@ ROWS: tuple[Row, ...] = (
     Row("MOMENT_UNSUPPORTED.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=("physics: an esd is no interval where the column vanishes; the profile "
                   "interval is the likelihood statement, kept at m >= 0 where the sign is "
-                  "unseen (WP-2060)")),
+                  "unseen (WP-2060). Where a series' moment_intervals=False skipped a shared "
+                  "position's interval it names the argument and the call that computes one "
+                  "(#1075)")),
     Row("NEUTRON_RESONANT_ABSORBER.suggestion", "suggestion", tier=1, ambiguity=1, value=1,
         evidence=("physics: when the thermal value fails, and what it then reaches; both "
                   "wavelengths are in the message at constant wavelength, and a time-of-flight bank "
