@@ -1349,11 +1349,13 @@ def parse_transform(text: str):
     offs = [p.strip() for p in shift.split(",")]
     empty = [f"{what} {k}" for what, parts in (("basis expression", cols),
                                                ("origin component", offs))
-             for k, part in enumerate(parts, start=1) if not part]
+             for k, part in enumerate(parts, start=1)
+             if not part and len(parts) > 1]     # one empty part has no comma
     if len(cols) != 3 or len(offs) != 3 or empty:
+        got = [0 if parts == [""] else len(parts) for parts in (cols, offs)]
         raise ValueError(
             f"transform {text!r} needs three basis expressions and three "
-            f"origin components, got {len(cols)} and {len(offs)}"
+            f"origin components, got {got[0]} and {got[1]}"
             + (f", of which {' and '.join(empty)} "
                f"{'is' if len(empty) == 1 else 'are'} empty (a stray or "
                f"doubled comma leaves an empty one)" if empty else ""))

@@ -276,9 +276,10 @@ _CALLED_MODULATED_PREFIXES = _SUPERSPACE_GROUP_PREFIXES | {
     "_space_group_ssg", "_space_group_symop_ssg",
     "_cell_modulation_dimension", "_cell.modulation_dimension"}
 
-#: The keys of the superspace loops, flat and in lower case: a row's number and
-#: the group it belongs to say nothing of the structure, so a template that
-#: numbers its one empty row states no superspace group.
+#: The row keys of the loops under :data:`_CALLED_MODULATED_PREFIXES`, flat and
+#: in lower case: a row's number and the group it belongs to say nothing of the
+#: structure, so a template that numbers its one empty row states no superspace
+#: group.  A loop under any other refused tag refuses by being there.
 _ROW_KEYS = frozenset({
     "_space_group_magn_ssg_transforms_id",
     "_space_group_magn_ssg_transforms_space_group_magn_id",

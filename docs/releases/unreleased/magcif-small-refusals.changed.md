@@ -1,5 +1,5 @@
-- A magCIF whose superspace loops hold one numbered but otherwise empty row (`1 ? ?`) now reads. It was
-  refused as a modulated structure.
+- A magCIF whose loop of superspace transforms or of `_space_group_symop_ssg_` operators holds one
+  numbered but otherwise empty row (`1 ? ?`) now reads. It was refused as a modulated structure.
 - A magCIF standard uncertainty that is not a number (`n/a`) or is negative is refused with the file, the
   site and the item. The first gave an error that named none of them, and the second was stored.
 - `moment_ions=` or `moment_g=` naming a site that the reader dropped as a second copy of another now says

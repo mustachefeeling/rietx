@@ -733,6 +733,15 @@ def test_a_stray_comma_in_a_transform_names_the_empty_expression(text, said):
     assert said in str(err.value)
 
 
+@pytest.mark.parametrize("text, said", [("a,b,c;", "got 3 and 0"), (";0,0,0", "got 0 and 3")])
+def test_a_transform_with_an_empty_half_blames_no_comma(text, said):
+    from rietx.crystallography.magnetic.operators import parse_transform
+
+    with pytest.raises(ValueError) as err:
+        parse_transform(text)
+    assert str(err.value).endswith(said)
+
+
 # ===========================================================================
 # 3. the three moment forms, and the metric
 # ===========================================================================
