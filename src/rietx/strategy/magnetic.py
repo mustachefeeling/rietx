@@ -3652,10 +3652,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     its end in some candidate class is refused before any fit, since that class
     could not be tested: ``phases.*.atoms.*.moment.dof*`` frees every class's.
     Without one, the trials and the
-    reference run no closing stage, and a class that leads alone then runs one
+    reference run no closing stage, and the winner then runs one
     (:func:`_close`), so its moments and their esds are measured on peaks with
     their tails; a caller's plan keeps its own ``closing_window_tol`` for every
-    fit, that class's included.
+    fit, the winner's included.
 
     **A class the parent's group cannot state** (for example a k that lowers
     the crystal class), under the default ``nuclear_group="parent"`` (the
