@@ -379,3 +379,25 @@ def test_a_range_agrees_with_a_direct_sum_over_every_hkl_and_atom_image(
     np.testing.assert_allclose(t[seen], t_sum[seen_sum], atol=1e-9)
     np.testing.assert_allclose(y[seen], y_sum[seen_sum],
                                atol=0.2 if xray else 2e-4)
+
+
+def test_a_satellite_row_states_no_intensity_in_a_rietveld_table():
+    """No moment is stated, so nothing gives a satellite's strength: ``None``
+    and not 0, with a pattern, over a range, and in the written file.  A Le
+    Bail fit extracts one."""
+    from tests.test_satellites import _neutron, _pattern, _phase
+
+    ref = rx.Refinement(rx.Structure(phases=[_phase(("0", "0", "1/2"))]), _neutron())
+    for rows in (ref.reflection_table(_pattern()),
+                 ref.reflection_table(two_theta_limits=(20.0, 100.0))):
+        satellites = [r for r in rows if r.satellite_order]
+        main = [r for r in rows if not r.satellite_order]
+        assert satellites and main
+        assert all(r.intensity is None and r.relative_intensity is None
+                   and r.f_squared == 0.0 for r in satellites)
+        assert all(r.intensity > 0.0 for r in main)
+        assert max(r.relative_intensity for r in main) == 100.0
+    y = np.asarray(ref.predict(_pattern())) + 50.0
+    extracted = ref.reflection_table(_pattern(y), mode="lebail")
+    assert all(r.intensity is not None for r in extracted
+               if r.satellite_order and 11.0 < r.two_theta < 109.0)

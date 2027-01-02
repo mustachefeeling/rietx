@@ -4701,6 +4701,9 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "it. The calculated magnetic peaks are narrower than the observed ones. The "
             "fit compensates by lowering the moment, so the refined moment is biased "
             "low. Free the magnetic broadening with `plan=\"magnetic_width\"` and refit. "
+            "In a magnetic cell with k ≠ 0 whose coordinates are rounded, lines the "
+            "parent forbids can hide this warning: build the cell with "
+            "`magnetic_supercell`, or give its coordinates in full. "
             "The check was measured on Cr2WO6 and LaMnO3, and is untested beyond them. An "
             "impurity or a wrong peak shape under the magnetic lines could look the same."
         ),

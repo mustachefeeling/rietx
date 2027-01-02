@@ -279,3 +279,23 @@ def test_the_bar_fails_without_the_closing_stage():
     assert res.stages[-1].name != CLOSING_STAGE_NAME
     worst, path = _worst(rows, _reference())
     assert worst > ESD_BAR, f"{worst:.3f} plain esd on {path}: the control did not fail"
+
+
+def test_a_width_fit_with_no_plan_ends_with_the_closing_stage():
+    """``fit(data)`` builds its stages from the refine flags (WP-2341), and that
+    plan settles ``"auto"`` from the table as a named one does.  The closing
+    stage follows the flag plan's own ``final``, and the answer is the preset's."""
+    data, ins = _data_and_instrument()
+    start = _mnf2()
+    start.scale.value = 0.02
+    ref = rx.Refinement(rx.Structure(phases=[start]), ins.model_copy(deep=True),
+                        history=False)
+    ref.set_vary("*", False)
+    for glob in _WIDTH_GLOBS:
+        ref.set_vary(glob, True)
+    res = ref.fit(data)
+    assert [s.name for s in res.stages][-2:] == ["final", CLOSING_STAGE_NAME]
+    assert res.stages[-1].window_area_tol == CLOSING_WINDOW_TOL
+    worst, path = _worst({p.path: (p.value, p.stderr_uncorrected)
+                          for p in res.parameters}, _reference())
+    assert worst <= ESD_BAR, f"{worst:.3f} plain esd on {path} (bar {ESD_BAR})"

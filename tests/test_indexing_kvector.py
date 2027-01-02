@@ -34,6 +34,7 @@ import inspect
 import itertools
 import math
 from fractions import Fraction as F
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -64,6 +65,7 @@ from rietx.indexing.kvector import (
     _kgrid_strata,
     _poisson_binomial_tail,
     _structural_class,
+    as_kpeaks,
     kgrid_bound,
     kgrid_null,
     kgrid_positions,
@@ -321,8 +323,39 @@ def test_bad_inputs_are_refused():
         score_kvector([5.0], PNMA, K_LINE, radius=RADIUS, band_deg=BAND)
     with pytest.raises(ValueError, match="k = 0"):
         score_kvector([30.0], PNMA, (1, 0, 0), radius=RADIUS, band_deg=BAND)
-    with pytest.raises(ValueError, match="harmonics"):
-        score_kvector([30.0], PNMA, K_LINE, radius=RADIUS, band_deg=BAND, harmonics=(0,))
+    for bad in ((0,), 1, (1.5,)):
+        with pytest.raises(ValueError, match="harmonics"):
+            score_kvector([30.0], PNMA, K_LINE, radius=RADIUS, band_deg=BAND, harmonics=bad)
+    with pytest.raises(TypeError, match="2θ positions"):
+        score_kvector([object()], PNMA, K_LINE, radius=RADIUS, band_deg=BAND)
+
+
+def test_a_sequence_of_observed_peaks_is_read_as_their_list_is():
+    peaks = [SimpleNamespace(two_theta=30.0, fwhm=0.3), SimpleNamespace(two_theta=41.0, fwhm=None)]
+    want = KPeaks(two_theta=(30.0, 41.0), fwhm=(0.3, None))
+    assert as_kpeaks(peaks) == as_kpeaks(SimpleNamespace(peaks=peaks)) == want
+
+
+@pytest.mark.parametrize("harmonics", [(1,), (1, 2)])
+@pytest.mark.parametrize("k", [(F(1, 2), F(0), F(1, 2)), (F(1, 3), F(1, 3), F(0)),
+                               (F(1, 8), F(1, 8), F(1, 8))])
+def test_satellites_that_share_a_line_are_one_position(k, harmonics):
+    """In P -3 the orbits of (h k l) and (k h l) share a d-spacing, and their 2θ
+    differ in the last digit."""
+    parent = KParent("P -3", (5.1, 5.1, 7.3, 90, 90, 120), 2.41, 5.0, 120.0)
+    pos = np.sort(np.concatenate([
+        2 * np.degrees(np.arcsin(2.41 / (2 * satellite_d_spacings(
+            "P -3", parent.cell, 2.41, 120.0, [tuple(m * c for c in k)], 5.0)[0])))
+        for m in harmonics if not equivalent_kvectors(
+            parent.group, tuple(m * c for c in k), (0, 0, 0))]
+        + [lattice_two_theta("P -3", parent.cell, 2.41, 120.0, 5.0)
+           for m in harmonics if equivalent_kvectors(
+               parent.group, tuple(m * c for c in k), (0, 0, 0))]))
+    pos = pos[(pos >= 5.0) & (pos <= 120.0)]     # the satellites are listed a margin past it
+    lines = 1 + int(np.sum(np.diff(pos) > 1e-6))
+    assert lines < len(pos)
+    s = score_kvector([30.0], parent, k, radius=RADIUS, band_deg=BAND, harmonics=harmonics)
+    assert s.n_positions == lines
 
 
 # ========================================================== V3 invariance

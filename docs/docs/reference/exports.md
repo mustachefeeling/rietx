@@ -264,7 +264,7 @@ It takes the compiled model, the decoded parameter values and the structure, for
 | `ReflectionRow.two_theta` | the position the model draws the peak at, in degrees |
 | `ReflectionRow.multiplicity` | the Laue-group multiplicity of the orbit |
 | `ReflectionRow.f_squared` | \|F\|², or `None` in Le Bail and Pawley mode and for a phase that states no atoms; read the paragraphs below on a phase with moments |
-| `ReflectionRow.intensity` | the modelled integrated intensity of this row, or `None` where a phase states no atoms and no fit has supplied it, and where a Le Bail or Pawley fit did not measure it (below) |
+| `ReflectionRow.intensity` | the modelled integrated intensity of this row, or `None` where a phase states no atoms and no fit has supplied it, on a satellite in Rietveld mode, and where a Le Bail or Pawley fit did not measure it (below) |
 | `ReflectionRow.relative_intensity` | `intensity` over the strongest row of the same phase in the table, × 100, or `None` (below) |
 | `ReflectionRow.satellite_order` | the m of Q = H + m·k, with k the propagation vector; 0 on every nuclear reflection |
 | `ReflectionRow.component` | `"total"`, or `"nuclear"` and `"magnetic"` where a magnetic peak width is active |
@@ -317,6 +317,8 @@ The group's sum and its esd are `MergedGroup.intensity` and `MergedGroup.stderr`
 On a satellite row `ReflectionRow.h`, `ReflectionRow.k` and `ReflectionRow.l` stay the parent vector H, and the row reads as H and m together, the (3+1)-index spelling.
 `ReflectionRow.d` is the satellite's own d-spacing.
 `ReflectionRow.f_squared` on a satellite row is 0 in Rietveld mode, since a satellite carries no nuclear structure factor.
+Its `ReflectionRow.intensity` is `None` there: no moment is stated, so nothing says how strong the satellite is.
+A Le Bail or Pawley fit supplies it.
 
 `ReflectionRow.component` is `"total"` on every row unless a phase's magnetic contribution is drawn with its own width: `Phase.magnetic_lor_size` or `Phase.magnetic_lor_strain` non-zero, or free in the stage that compiled the model ([Magnetic peak width](magnetic-width.md)).
 Such a phase gets two rows per line and reflection, one `"nuclear"` and one `"magnetic"`, because the two are drawn on different profiles.

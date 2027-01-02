@@ -702,8 +702,10 @@ def attach_stationary_intervals(refinement, data, *, cancel=None) -> None:
     on the direction (WP-2060, ruled by Mike on #1075, 2026-11-04 and
     2026-11-05): a weak modulus beside them covered 0.82 at a nominal 0.95,
     and its profile 0.93-0.98.  The row keeps that esd (``stderr``), and the
-    interval rides beside it.  A site whose modulus is unsupported (``MOMENT_UNSUPPORTED``)
-    is one of these sites, and its profile keeps m ≥ 0 where the sign is
+    interval rides beside it.  A site whose modulus is unsupported
+    (``MOMENT_UNSUPPORTED``) is one of these sites only where it has such an
+    angle; with no free angle its row gets no interval, and the finding names
+    :func:`profile_interval`.  The profile keeps m ≥ 0 where the sign is
     unseen.  **A profile that found the data χ² a full cut or more below the
     fit is withheld** (:func:`~rietx.report.magnetic.modulus_profile_withheld`):
     the fit did not reach its minimum, so neither that interval nor the esd is

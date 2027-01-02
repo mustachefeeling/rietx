@@ -204,18 +204,27 @@ class KPeaks:
 
 
 def as_kpeaks(peaks) -> KPeaks:
-    """A :class:`KPeaks` from one, from a ``PeakList``, or from 2θ positions.
+    """A :class:`KPeaks` from one, from a ``PeakList`` or its peaks, or from 2θ.
 
-    A :class:`~rietx.schemas.indexing.PeakList` contributes each peak's
+    A :class:`~rietx.schemas.indexing.PeakList`, and a sequence of its
+    :class:`~rietx.schemas.indexing.ObservedPeak`, contribute each peak's
     ``two_theta`` and ``fwhm``; an array-like is read as positions in ° 2θ.
     """
     if isinstance(peaks, KPeaks):
         return peaks
     rows = getattr(peaks, "peaks", None)
+    if rows is None and isinstance(peaks, Sequence) and peaks and all(
+            hasattr(p, "two_theta") for p in peaks):
+        rows = peaks
     if rows is not None:
         return KPeaks(two_theta=tuple(p.two_theta for p in rows),
                       fwhm=tuple(getattr(p, "fwhm", None) for p in rows))
-    arr = np.asarray(peaks, dtype=np.float64).ravel()
+    try:
+        arr = np.asarray(peaks, dtype=np.float64).ravel()
+    except (TypeError, ValueError):
+        raise TypeError(
+            f"peaks are 2θ positions in degrees, a PeakList, a sequence of its "
+            f"peaks or a KPeaks, got {peaks!r:.80}") from None
     return KPeaks(two_theta=tuple(arr.tolist()))
 
 
@@ -239,7 +248,12 @@ def _positive(value, name: str) -> float:
 
 
 def _harmonics(harmonics) -> tuple[int, ...]:
-    out = tuple(operator.index(m) for m in harmonics)
+    try:
+        out = tuple(operator.index(m) for m in harmonics)
+    except TypeError:
+        raise ValueError(
+            f"harmonics must be a sequence of whole orders, such as (1,) or "
+            f"(1, 2), got {harmonics!r}") from None
     if not out or any(m < 1 for m in out) or len(set(out)) != len(out):
         raise ValueError(
             f"harmonics must be distinct positive orders, got {harmonics!r}: "
@@ -550,7 +564,11 @@ def _positions(parent: KParent, ks: Sequence[KVector],
     """Sorted distinct 2θ in range of the satellites of each k, every order m
     in ``harmonics`` (H ± m·k).  An order whose m·k ≡ 0 puts its satellites on
     the reciprocal-lattice points, which are taken from
-    :func:`~rietx.crystallography.satellites.lattice_two_theta`."""
+    :func:`~rietx.crystallography.satellites.lattice_two_theta`.
+
+    Orbits that share a line differ in the last digits of 2θ alone, so a
+    position within 1e-9° of the one before it is the same line: the digits
+    ``lattice_two_theta`` merges at."""
     sg = parent.group
     lat = _lattice(parent.space_group)
     lo, hi = parent.two_theta_min, parent.two_theta_max
@@ -574,7 +592,8 @@ def _positions(parent: KParent, ks: Sequence[KVector],
     out = []
     for parts in per_k:
         tt = np.unique(np.concatenate(parts)) if parts else np.zeros(0)
-        out.append(tt[(tt >= lo) & (tt <= hi)])
+        tt = tt[(tt >= lo) & (tt <= hi)]
+        out.append(tt[np.diff(tt, prepend=-np.inf) > 1e-9])
     return out
 
 

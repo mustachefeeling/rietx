@@ -28,6 +28,8 @@ It reads the shape of the converged residual, since the package measures no obse
 A calculated peak too narrow for a broad observed one leaves a residual that is negative at the centre and positive in both tails.
 The diagnostic compares that centre-against-tails split at the magnetic-only reflections with the same statistic at the nuclear-only ones.
 A wrong instrument profile, a wrong `Phase.lor_size` or a wrong background moves both sets together and cancels, so only a width belonging to the magnetic component survives.
+In a magnetic cell with k ≠ 0 whose coordinates are rounded, typed or read from a TOPAS `.inp`, lines the parent forbids can count as nuclear-only and hide the warning.
+Build that cell with `magnetic_supercell`, or give its coordinates in full.
 
 On a synthetic MnF<sub>2</sub> pattern (λ = 2.4 Å) with a planted magnetic size width of 0.22° and a 4.60 μ<sub>B</sub> moment, three noise draws gave these results with the `magnetic_width` preset: widths of 0.211° to 0.224° with esds near 0.011°, and moments of 4.600 to 4.615 μ<sub>B</sub> with esds near 0.033 μ<sub>B</sub>.
 With the widths held at zero, the same patterns gave moments of 3.34 to 3.41 μ<sub>B</sub> with esds near 0.13 μ<sub>B</sub>, about nine esds low, and `MAGNETIC_WIDTH_UNMODELLED` fired on all three.

@@ -181,8 +181,9 @@ class ReflectionRow:
         The integrated intensity of the peak in the model: its area in the pattern's
         intensity units times degrees, or times µs on a time-of-flight bank.
         Multiplicity and every correction are in it, except a bank's incident
-        spectrum and channel width. ``None`` where the model has no value, or a Le
-        Bail or Pawley fit could not measure one.
+        spectrum and channel width. ``None`` where the model has no value, as on a
+        satellite in a Rietveld fit, or a Le Bail or Pawley fit could not measure
+        one.
     satellite_order
         How many times the propagation vector is added to the parent reflection,
         with its sign. 0 on every other reflection.
@@ -318,6 +319,10 @@ def reflection_table(model: CompiledModel, values: dict[str, float],
                           and needs_atoms(structure.phases[ip]))
         if cp.unmeasured is not None:
             unknown |= cp.unmeasured
+        # no structure states a satellite's strength, and the zero a Rietveld
+        # fit draws there is not one
+        if cp.mode == "rietveld" and cp.f2_table is None and order is not None:
+            unknown |= np.asarray(order) != 0
         # a held table's |F|² is unknown on the rows it lacks, not zero
         no_f2 = cp.f2_table is not None and cp.unmeasured is not None
 
