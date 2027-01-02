@@ -342,6 +342,7 @@ A stray comma is not repaired either; write `?` where the transform is not known
 A file may state the transform in a `_space_group_magn_transforms` loop instead, as the `Pp_abc` of the row whose `_space_group_magn_transforms.source` is `BNS`.
 With no `transform_BNS_Pp_abc`, that row is the setting, and a rewrite states it as `transform_BNS_Pp_abc`.
 A `data_block_CURRENT` row is the identity and an `OG` row states another setting, so both are read past.
+So is a row that holds only its `id` and its group's key.
 The loop is refused, naming the rows, where it does not say which row is the BNS transform: two rows are sourced `BNS`, or a row states no source or one the dictionary does not list.
 Two `BNS` rows are refused even where they agree.
 The matrix spelling, `_space_group_magn.transform_BNS_Pp` or the `Pp` of a `BNS` row, is not read, and a file stating its BNS transform there is refused: the phase would otherwise carry no setting and a rewrite would state none.

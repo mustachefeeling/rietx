@@ -255,3 +255,20 @@ def test_a_bns_row_in_a_save_frame_is_not_the_setting(tmp_path):
     assert "id 1 (source BNS, in a save frame)" in message
     beside = _cr2wo6(tmp_path, f"{_TRANSFORM_LINE}\n{frame}", "beside")
     assert _setting(beside) == "b,-a,c;0,0,0"
+
+
+@pytest.mark.parametrize("prefix", ["_space_group_magn_transforms.",
+                                    "_space_group_magn_transforms_"],
+                         ids=["dotted", "flat"])
+def test_a_row_that_holds_only_its_keys_states_nothing(tmp_path, prefix):
+    """A template's empty row ``1 ? ?``, alone or after the ``BNS`` row.  The
+    number of a row and the group it belongs to are no transform."""
+    columns = ("id", "Pp_abc", "source", "space_group_magn_id")
+    def read(rows, name):
+        return _read_with_codes(_cr2wo6(
+            tmp_path, _transforms_loop(rows, columns, prefix), name))
+    empty = ("2", "?", ".", "1")
+    bns = ("1", _BNS_PP, "BNS", "1")
+    assert read([empty], "empty") == _read_with_codes(
+        _cr2wo6(tmp_path, "", "none"))
+    assert read([bns, empty], "both") == read([bns], "row")

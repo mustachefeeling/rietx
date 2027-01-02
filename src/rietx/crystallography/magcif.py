@@ -1080,8 +1080,10 @@ def _transform_statements(block) -> tuple[list[str], list[_TransformRow]]:
     rows: list[_TransformRow] = []
 
     def states(values: dict[str, list[tuple[str, str]]]) -> bool:
-        return any(text(v) is not None
-                   for vs in values.values() for _tag, v in vs)
+        # a row's number and the group it belongs to are no transform
+        return any(text(v) is not None for name, vs in values.items()
+                   if name not in ("id", "space_group_magn_id")
+                   for _tag, v in vs)
 
     def walk(items, in_frame: bool = False) -> None:
         single: dict[str, list[tuple[str, str]]] = {}
@@ -1262,7 +1264,7 @@ def refuse_other_transform_spellings(block, path: str) -> None:
     in_loop = [t for t in found
                if t.lower().startswith(_TRANSFORM_LOOP_PREFIXES)]
     held = [row for row in rows if not row.is_read_past]
-    if rows and not held:
+    if not held:
         found = [t for t in found if t not in in_loop]
     if not found:
         return

@@ -576,7 +576,21 @@ def _read_with_codes(path):
     return read.model_dump(mode="json"), [d.code for d in seen]
 
 
-@pytest.mark.parametrize("tag", [*_SPELLINGS,
+#: A row's own number and the group it belongs to: no transform, so stated
+#: alone they refuse nothing.
+_TRANSFORM_ROW_KEYS = ("_space_group_magn_transforms.id",
+                       "_space_group_magn_transforms.space_group_magn_id")
+
+
+@pytest.mark.parametrize("tag", _TRANSFORM_ROW_KEYS)
+def test_a_transform_rows_key_alone_states_no_transform(tmp_path, tag):
+    keyed = _cr2wo6(tmp_path, f"{tag}  {_SPELLINGS[tag]}", "keyed")
+    assert _read_with_codes(keyed) == _read_with_codes(
+        _cr2wo6(tmp_path, "", "none"))
+
+
+@pytest.mark.parametrize("tag", [*(t for t in _SPELLINGS
+                                   if t not in _TRANSFORM_ROW_KEYS),
                                  "_space_group_magn_transform_BNS_Pp",
                                  "_SPACE_GROUP_MAGN_TRANSFORMS.PP_ABC"])
 def test_a_bns_transform_only_in_a_spelling_not_read_is_refused(tmp_path, tag):
