@@ -1179,26 +1179,33 @@ def _unmatched_free(refined, structure, instrument) -> list[str]:
     """The entries of a ``free=`` list of paths that free nothing.
 
     The list is read literally, so a glob never matches, and neither does a path
-    that no row of the model has. Without ``instrument`` an ``instrument.`` path
-    is not judged: a structure-only file holds none of them.
+    that no row of the structure and instrument has; a named variable is a row of
+    a ``Refinement`` alone. Without ``instrument`` a literal ``instrument.`` path
+    is not judged: there is no instrument to look it up in.
     """
     if refined.free_paths is None:      # a fit's own rows, or the stored flags
         return []
     from ...params.vector import ParameterTable, is_literal_path
     from ...schemas.instrument import Instrument
 
-    try:
-        known = {e.path for e in ParameterTable(
-            structure,
-            instrument or Instrument.constant_wavelength_neutron(1.0),
-            joint=True).entries}
-    except ValueError:      # stored flags the table refuses, which free= replaces
-        known = None
+    # free= replaces the stored site flags, and the table refuses some of them
+    unflagged = structure.model_copy(deep=True)
+    for phase in unflagged.phases:
+        for atom in phase.atoms:
+            held = [atom.x, atom.y, atom.z]
+            if atom.aniso is not None:
+                held += [getattr(atom.aniso, n) for n in type(atom.aniso).model_fields]
+            for parameter in held:
+                parameter.vary = False
+    known = {e.path for e in ParameterTable(
+        unflagged, instrument or Instrument.constant_wavelength_neutron(1.0),
+        joint=True).entries}
     written = {path for path, _, _ in refined.carriers.values()} | refined.unnamed
     return sorted(
         p for p in refined.free_paths - written
-        if (instrument is not None or not p.startswith("instrument."))
-        and (not is_literal_path(p) or (known is not None and p not in known)))
+        if not is_literal_path(p)
+        or (p not in known
+            and (instrument is not None or not p.startswith("instrument."))))
 
 
 def from_structure_refined(structure, *, free: Any = None, scale: str | None = None,
@@ -1307,7 +1314,6 @@ def from_structure_refined(structure, *, free: Any = None, scale: str | None = N
                  for w in d.where}
         unmatched = _unmatched_free(refined, structure, instrument)
         free_unmatched(diagnostics, unmatched)
-        named.update(unmatched)
         # what the caller asked this file to hold: a structure alone, its peak
         # shape too, or the whole instrument
         parts = ("phases.",) if instrument is None else (

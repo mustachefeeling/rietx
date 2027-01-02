@@ -515,3 +515,35 @@ def test_a_free_entry_that_names_no_parameter_is_named(tmp_path):
     assert not none and text == right      # the note changes nothing in the file
     # a structure-only file holds no instrument term, so none is judged
     assert not said(["phases.0.scale", "instrument.zero_shift"])[1]
+
+
+def test_an_unmatched_prefix_does_not_hide_the_flags_below_it(tmp_path):
+    """``instrument.source`` frees nothing; the wavelength under it is still named."""
+    ref, pattern = case_nacl_neutron()
+    wavelength = "instrument.source.lines.0.wavelength"
+    diags = []
+    from_structure(ref.fitted_structure, free=["instrument.source", wavelength],
+                   instrument=ref.fitted_instrument, pattern=pattern,
+                   data_name="x.xye", diagnostics=diags)
+    assert {"instrument.source", wavelength} <= {w for d in diags for w in d.where}
+
+
+def test_free_entries_a_bare_table_cannot_hold():
+    structure = _stored_flags_phase()
+
+    def note(free, s=structure):
+        diags = []
+        from_structure(s, free=free, diagnostics=diags)
+        return [d for d in diags if d.message.startswith("free=")]
+
+    # a named variable is a real path that a list cannot carry
+    (variable,) = note(["vars.B"])
+    assert "named variable" in variable.message and "Refinement" in variable.suggestion
+    # a pattern never matches, with or without instrument=
+    assert note(["instrument.*"])[0].where == ["instrument.*"]
+    # stored flags the table refuses do not silence a misspelling
+    refused = case_nacl_neutron()[0].fitted_structure.model_copy(deep=True)
+    refused.phases[0].atoms[0].x.vary = True        # a fully fixed site
+    assert note(["phase.0.scale"], refused)[0].where == ["phase.0.scale"]
+    with pytest.raises(ValueError, match="list of dot-paths"):
+        from_structure(structure, free="phases.0.scale")

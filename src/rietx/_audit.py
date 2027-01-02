@@ -18572,7 +18572,8 @@ ROWS: tuple[Row, ...] = (
                   "separately; whether to restrain there is the caller's, and it names no "
                   "value")),
     Row("rietx.io.projects.export_loss.free_unmatched.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
-        evidence="free= is read as literal paths, so the entry frees nothing; the remedy is the paths parameters() lists, or the Refinement itself"),
+        evidence=("a free= list is read as literal paths of the model, so the entry frees "
+                  "nothing; the remedy is the Refinement itself or those paths")),
     Row("rietx.io.projects.export_loss.flags_left_out.suggestion", "suggestion", tier=1, ambiguity=3, value=1,
         evidence=("free the named parameters in the other program if the caller wants them "
                   "refined there; conditional, and picks nothing")),

@@ -160,6 +160,10 @@ def _rows_from(free: Any, structure=None
     """``(rows, free_paths, has_ties)`` from whatever ``free=`` was given."""
     if free is None:
         return None, None, False
+    if isinstance(free, str):
+        raise ValueError(
+            f"free= takes a Refinement or a list of dot-paths, not the string "
+            f"{free!r}; pass [{free!r}]")
     parameters = getattr(free, "parameters", None)
     if callable(parameters):          # a Refinement: the whole table, ties included
         free = parameters()
