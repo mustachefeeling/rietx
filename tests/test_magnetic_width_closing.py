@@ -280,6 +280,7 @@ def test_a_width_the_mode_holds_runs_no_closing_stage(mode, tied):
     moved ``lor_size`` by 2.4 plain esd."""
     data, ins = _data_and_instrument()
     ref = rx.Refinement(rx.Structure(phases=[_mnf2()]), ins, history=False)
+    ref.set_vary(["*"], None)                            # the plan alone decides
     if tied:
         ref.tie(SIZE_PATH, {"phases.0.lor_size": 1.0})
     plan = rx.RefinementPlan(stages=[Stage("s", [
