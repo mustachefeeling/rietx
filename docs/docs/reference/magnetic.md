@@ -379,7 +379,7 @@ A `plan` that leaves no moment free at its end in some class is refused; `phases
 
 A stage pattern that frees nothing makes the compared models differ from the ones the plan describes, so `solve_magnetic` puts any such pattern in the caveats.
 A trial fit or nuclear reference that stops on its iteration budget is continued up to ten times, and one still short is listed and not ranked.
-A continued fit keeps the settings of the plan's last stage, and a parameter that a stage's `turn_off` fixed stays fixed.
+A continued fit keeps the settings of the plan's last stage, and a parameter that the plan leaves fixed at its end stays fixed.
 
 Without a `plan`, the trials and the nuclear reference run no closing stage, so the ranking compares every χ² at the declared stages' windows.
 The winner then runs one closing stage from its own fit.

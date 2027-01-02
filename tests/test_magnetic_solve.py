@@ -2825,8 +2825,8 @@ def test_a_budget_stop_is_continued_from_where_it_stopped():
 
 def test_a_continued_fit_keeps_the_last_stages_settings():
     """A trial and its reference need not both stop on the budget, so one that
-    is continued ends on the windows and the free set of one that is not: the
-    last stage's slack, and nothing a stage fixed set free again."""
+    is continued keeps the last stage's slack and restraint weight, and sets
+    free nothing a stage fixed."""
     from rietx.strategy.magnetic import _fit
 
     data = simulate(tetragonal(), neutron())

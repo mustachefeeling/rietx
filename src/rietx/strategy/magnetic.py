@@ -2053,9 +2053,9 @@ def _fit(structure, instrument, data, plan, ties=None, limits=None, hold=(),
     for _n in range(SOLVE_MAX_CONTINUATIONS):
         if result.status != "max_iter":
             break
-        # under the last stage's own settings, so its χ² is read on the windows
-        # and the restraint weight of a fit that was not continued, and with
-        # every setting of the plan: the absent-phase hold and correlation guard
+        # under the last stage's own settings, its window slack and restraint
+        # weight among them (the windows start from the widths reached so far),
+        # and with every setting of the plan: the absent-phase hold and correlation guard
         # (WP-2002), the closing stage and the stop its answer stage ran
         # (WP-2317 R6)
         result = ref.fit(data, plan=replace(plan, stages=[refit_stage(
@@ -3445,9 +3445,9 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
 
     ``plan`` overrides :data:`SOLVE_STAGE_PATHS` for both the trials and the
     nuclear reference.  The reference runs every stage of it with that stage's
-    own settings, less the moment paths of ``phase``.  The reference has no
-    magnetic width, so a plan that frees one gives the trial parameters ΔBIC does not
-    charge, and a caveat counts them.  A plan that leaves no moment free at
+    own settings, less the moment paths of ``phase``.  It has no magnetic width of
+    ``phase``, so a plan that frees one gives the trial parameters ΔBIC does not
+    charge.  A plan that leaves no moment free at
     its end in some candidate class is refused before any fit, since that
     class could not be tested: ``phases.*.atoms.*.moment.dof*`` frees every
     class's.  Without a plan, the trials and the reference run no closing

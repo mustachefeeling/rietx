@@ -7,5 +7,6 @@
   either, the charge of one parameter. A plan that declares no slack could be hit too
   when a width starts at zero: one of twelve such patterns gave 60, now −10. A stage's
   `restraint_weight_scale` was dropped too: with a bond restraint on the phase and a
-  weight of 1000, a pattern with no moment gave −2594, now −16. A fit
-  continued after `max_iter` also keeps its last stage's settings. Without `plan=` every number is unchanged.
+  weight of 1000, a pattern with no moment gave −2594, now −16. A
+  stage's `max_iter` and `ftol` now hold for the reference as well. A fit continued after
+  `max_iter` keeps its last stage's settings. Without `plan=` every number is unchanged.
