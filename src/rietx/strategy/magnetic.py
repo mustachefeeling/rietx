@@ -388,8 +388,8 @@ class MomentRow:
         Whether the data support a moment here: it is above 0.001 μ_B and more than 3
         times its esd. On a row with ``cosited_with`` it speaks for the position, and
         is read on ``cosited_delta_chi2_zero``. ``None`` where nothing was tested,
-        which is not a measured absence: there is no esd, or no usable refit with every
-        moment on the position at zero. Each row of a pair in ``paired_with`` can fail
+        which is not a measured absence: there is no esd, or no usable refit with the
+        position's moment at zero. Each row of a pair in ``paired_with`` can fail
         alone, so read ``pair_supported`` there.
     unmeasured_directions
         The angles of the moment that the powder average does not determine,
