@@ -430,7 +430,25 @@ def test_a_derived_sigma_is_not_questioned_as_a_column(tmp_path):
     assert pat.sigma == [0.25] * 40
     assert "PATTERN_SIGMA_CONSTANT" not in [d.code for d in found]
     note, = [d for d in found if d.code == "PATTERN_SIGMA_FROM_DENSITY"]
-    assert "At 40 of 40 points y·W is between 0 and 1" in note.message
+    assert "At 38 of the 38 points between the two ends y" in note.message
+
+
+@pytest.mark.parametrize("edge", ["left", "centre", "right"])
+def test_a_single_count_on_growing_channels_is_called_a_count(edge, tmp_path):
+    """Single counts over the true widths of a Δt/t = LOG_STEP histogram, its
+    times written at either edge or the centre.  At a left edge the centred W
+    is short of the width, and y·W read below 1 for one count."""
+    e = log_edges()
+    t = {"left": e[:-1], "centre": 0.5 * (e[:-1] + e[1:]), "right": e[1:]}[edge]
+    p = tmp_path / "one.xy"
+    p.write_text("".join(f"{c}\n" for c in HEAD + ("' The Y-axis unit is: counts/us",))
+                 + "".join(f"{a!r} {1.0 / w!r}\n"
+                           for a, w in zip(t.tolist(), np.diff(e).tolist())),
+                 encoding="utf-8")
+    found: list = []
+    rx.read_pattern(str(p), diagnostics=found)
+    note, = [d for d in found if d.code == "PATTERN_SIGMA_FROM_DENSITY"]
+    assert "On a varying step" in note.message and "no count is" not in note.message
 
 
 @pytest.mark.parametrize("fac_y, code", [
@@ -447,7 +465,7 @@ def test_an_xydata_multiplier_leaves_a_density_no_count(fac_y, code, tmp_path):
     note, = [d for d in found if d.code in ("PATTERN_SIGMA_FROM_DENSITY",
                                             "PATTERN_INTENSITY_SCALED")]
     assert note.code == code and (pat.sigma is None) == (fac_y != 1)
-    assert fac_y == 1 or ("multiplied by 100" in note.message
+    assert fac_y == 1 or ("its values multiplied by 100" in note.message
                           and "no multiplier" in note.suggestion)
     # one message says what σ is, and the multiplier's own does not contradict it
     assert not any("Poisson value" in d.message for d in found)

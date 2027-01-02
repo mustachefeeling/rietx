@@ -162,6 +162,35 @@ choosing a fix.
 
 ## Handover log
 
+### 2026-12-30 (trials) — seven published sets, and the series guide's own calibration (ghostshift runner, branch `trials-1230`)
+
+Seven sets from the raw file to the published answer, by the skill, the guides and the public API, then on the authors'
+protocol. Six are COD deposits (CC0). The mixtures are the weighed series of León-Reina et al. (2016), CC-BY 4.0. No file is committed.
+**All are development data from now on**: 4001182 to 4001205, 4343136, 4343137, 7233628, 4004110, 7229221, 2300457 to 2300461,
+the organic mixtures GFL 0.0X, 0.25X and 0.50X, and 4000617, 4003259 and 4003331, which only WP-2006's zero weights used.
+
+| Set | What | The published answer against ours |
+|---|---|---|
+| GFL 0.0X, 0.25X, 0.50X | weighed organic mixtures, Cu Kα₁ | glucose, fructose, lactose within 2.4 of our esds (about 1 wt%) of the weighed 33 wt%; the sum of the misses is 5.9, 2.8 and 4.7 wt% against the paper's 1.5, 2.4 and 1.0. Xylose 0.31(45) and 0.35(45) for 0.27 and 0.55 |
+| 4001182 to 4001205 | Sc₂(WO₄)₃, 11 to 1200 K | Rwp 0.058 to 0.068 against 0.064 to 0.069; a, b, c 40 to 170 ppm long, 3 to 5 of our esds, a, b and c by nearly the same factor at each temperature |
+| 4343136 + 4343137 | LiMnTiO₄, neutron and synchrotron, joint | O x 0.26283(19) against 0.26303(3), its B 1.05(7) against 1.13; a 95 ppm long, 5 of our esds; Rwp 0.050 and 0.035 |
+| 7233628 | Na₀.₅TiS₂ at 973 K, neutron, U_ij | S z 0.39897(26) against 0.39894(10), Na U₁₁ 0.197 against 0.199(7), U₃₃ 0.068(20) against 0.060(6); a, c 140 and 110 ppm short, 2.3 and 1.2 of our esds. The furnace or can adds an fcc metal of a = 3.641 Å |
+| 4004110 | Li₆SiO₄Cl₂ with 4.12 wt% of phases the file does not name | cell within 5 ppm; the lines are LiCl, a = 5.2129 Å at 548 K, at 3.1(3) wt% |
+| 7229221 | triclinic histidine·CaI₂ | cell within 1.7 of our esds with the zero and the displacement both free; iodine within 3. The light atoms wander without the authors' restraints, and `DATA_SUPPORT_LOW` says so |
+| 2300457 to 2300461 | (Ba,Sr)MoO₄ | Sr 0.594(76) and 0.776(41) against 0.592 and 0.807 with the Suortti roughness |
+
+**Found.**
+
+- *The series guide.* "Refining that one pattern with `mccusker_default` is enough" leaves S/L at 0. On the Sc₂(WO₄)₃ series the
+  cell at 550 K was then 220 to 260 ppm short, and 40 ppm long after one more stage with S/L and the widths. Rwp went from 0.150 to
+  0.105. The guide now gives that stage. This is the same cause as in four of the ten patterns below.
+- *Zero weights beside a missing one* were lost in 107 of 404 deposits (WP-2006, 2026-12-30).
+- *A site read at B = 0 was said to be at U_eq* (4004110). The message is mended.
+- *Nothing wrong* in the mixtures, the joint fit, the composition series and the neutron tensors. Each first answer that was off came from
+  my protocol, and a message or the plot led to it.
+- *Two of my errors that nothing named.* The March axis of lactose is (0 0 1) in the 1971 cell and (1 0 −1) in the cell of the
+  CIF. The series files list Kα₂ at weight 0 and hold it at one half.
+
 ### 2026-12-29 (trials) — ten published patterns refitted, and the axial divergence nobody declared (ghostshift runner, branch `night-1228-trials`)
 
 Ten COD entries (CC0) with a deposited pattern were taken from the raw file to the published answer through the skill
@@ -290,6 +319,53 @@ the declared stages", made while a closing stage redrew the answer (off by defau
 **A short tail pays nothing for the 1024** (2026-12-27, Windows PC, two runs each of main and batch 28, seconds per fit). The
 sizing floor of 0.02 is still held to 64 copies, so both build the same number. NAC on 11-BM: 2.2 and 2.3 in the example's
 fit, 4.0 and 1.9 with the ratios freed. Si 640c on 11-BM: 13.6 and 9.3.
+
+### 2027-01-01 (tied start, again) — a tied pair starts at 0.015 (ghostshift runner, branch `axial-start-2`)
+
+A tied S/L = H/L pair freed from zero now starts at 0.015, the mean of S/L's 0.02 and H/L's 0.01. It started at 0.01
+since 2026-12-26 (the entry below). That number was chosen on DRX_33, whose failure from 0.02 was the cap of 64
+integration points, since lifted. Untied pairs start where they did.
+
+**Cause.** Where the model misses the peak shape, χ² along a tied S/L can have a second minimum at 0, or a flat stretch.
+On CPD brucite, with everything else refitted, it rises from 0 to about 0.014 and then falls to 0.030. A start below the rise
+ends on 0, and both answers say `converged`. The stop rule of PR #2775 changes neither: the fall it predicts there is under
+1e-6 of χ².
+
+**Measured**, all on development data. 64 nonmagnetic patterns (laboratory, 11-BM, NSLS, ESRF, neutron), widths and cell
+set from each pattern, up to five plan and mode pairs, 286 in all, tied starts of 0.005 to 0.04:
+
+- No fit was lost from any start. DRX_33 and the other low-angle synchrotron scans give one answer from all of them, since
+  `axial_start_scale` shrinks the start there.
+- Under the two lab presets four patterns depend on the start, all laboratory ones. Rwp and S/L, by Pawley under `lab_bragg_brentano`:
+
+| pattern | 0.01 | 0.015 | 0.02 | 0.03 |
+|---|---|---|---|---|
+| CPD brucite | 0.1618, 0 | 0.1254, 0.0302 | 0.1254, 0.0302 | 0.1255, 0.0302 |
+| round-robin ceria, Cu Kα1 | 0.0582, 0.002(222) | 0.0573, 0.0198(4) | 0.0573, 0.0198(4) | 0.0573, 0.0198(4) |
+| CPD mixture 1b | 0.1204, 0.0068(50) | 0.1204, 0.0068 | 0.1206, 0.0201(17) | 0.1183, 0.0341(5) |
+| CPD corundum | 0.1297, 0 | 0.1297, 0 | 0.1297, 0 | 0.1311, 0.0347(7) |
+
+- Brucite and the ceria each change between 0.0125 and 0.015, in 45 of 45 starting widths, backgrounds and cells, by Pawley.
+  The ceria does so under `lab_bragg_brentano`. Under a plan that ends on the axial stage it reads 0.0199 from every start.
+- Eleven other CPD patterns read S/L 0.029 to 0.033 from every start. One diffractometer has one axial geometry, so an S/L of 0
+  on brucite, corundum or mixture 1b is unlikely. That is an inference, with no independent measurement of the slits.
+- Brucite's cell does not choose: a is 3.14806(29) Å at S/L 0, 3.14973(13) at 0.030, and 3.14714 in mixture 2.
+- Brucite by Rietveld with no texture, a poor model at Rwp 0.46 to 0.55, still ends at 0 from 0.015 and from 0.02.
+- 144 simulated patterns with the right model, true S/L 0 to 0.045: one answer from 0.01 to 0.04.
+- 50 Co3O4 D1B fits begun 10 to 20 times too narrow: 19 lost from 0.01, 0.015 and 0.02 alike, and 1 from 0.03 and 0.04.
+  Without the scale the losses are 1 from 0.02 and 17 from 0.03, so the rescue looks like luck. The tied start is no cure for a
+  wrong starting width.
+
+**Settled by Claude** under the maintainer's delegation of 2026-12-27 ("Axial start size"), with a blind `decision-check`, which picked
+0.015 as a close call over 0.02. 0.015 keeps the pair's sum at the 0.03 that `axial_start_scale` sizes, and adds no constant.
+0.02 clears the rise by more, and its tail is 1.8 times that size. 0.03 is near the laboratory's own S/L and was dropped on the cell.
+On corundum and mixture 1b it gives the other patterns' S/L and displacement, but a lands 2 to 3 esd below its value in seven mixtures (4.7579 Å), with
+the zero shift outside theirs. So those two patterns still end at or near 0.
+
+**Not fixed.** A plan of the caller's own that ends on the axial stage, with no closing stage, cuts its last windows at the start.
+SRM 660c then ends at S/L 0.0303(2) from 0.005 to 0.02, and at 0.0313 with a closing stage. The two lab presets do not.
+
+`AXIAL_START_TAIL_FWHM` keeps its 1. Brucite and the ceria start at 0.015 from 0.5 to 10, and end near 0 from 0.1 and 0.25.
 
 ### 2026-12-26 (tied start) — a tied pair starts at 0.01 (ghostshift runner, branch `upgrade-rehearsal-1226`)
 

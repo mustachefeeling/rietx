@@ -1325,6 +1325,12 @@ def report_varying_monitor(intensity: Any, monitor: Any, count_time_s: Any = Non
     return True
 
 
+def _channel_times(t: np.ndarray, every: Any) -> np.ndarray:
+    """The flight times :func:`channel_widths` measures W on."""
+    pool = t if every is None else np.asarray(every, dtype=np.float64)
+    return np.unique(pool[(pool >= t.min()) & (pool <= t.max())])
+
+
 def channel_widths(tof: Any, every: Any = None) -> np.ndarray:
     """W at each flight time of ``tof``: ``numpy.gradient`` over the finite
     flight times of ``every`` (``tof`` itself by default) from the first of
@@ -1333,13 +1339,12 @@ def channel_widths(tof: Any, every: Any = None) -> np.ndarray:
 
     ``every`` is the file's column before rows were dropped, so a channel the
     reader drops for a NaN *intensity*, or a text row it could not read as
-    data, leaves its neighbours' widths as the file spaced them.  A channel with no flight time has no place and is not
-    in it, and neither is one outside ``tof``'s range, so rows a writer padded
+    data, leaves its neighbours' widths as the file spaced them.  A channel
+    with no flight time has no place and is not in it, and neither is one outside ``tof``'s range, so rows a writer padded
     with a zero flight time and no intensity widen no end channel.  ``tof``
     must be among ``every``'s finite values, at least two."""
     t = np.asarray(tof, dtype=np.float64)
-    pool = t if every is None else np.asarray(every, dtype=np.float64)
-    grid = np.unique(pool[(pool >= t.min()) & (pool <= t.max())])
+    grid = _channel_times(t, every)
     return np.gradient(grid)[np.searchsorted(grid, t)]
 
 
@@ -1371,7 +1376,7 @@ def density_sigma(tof: Any, intensity: Any, sigma: Any, declared: str, *,
         why = (f"but {negative} of its {y.size} values are negative, which no "
                "count over a width can be (a subtracted background leaves such "
                "values)" if negative else
-               f"but the file also has them multiplied by {scale:g}"
+               f"but the file also has its values multiplied by {scale:g}"
                if scale != 1.0 else
                "and not a count over µs alone in a spelling this reader knows (a "
                "charge or a monitor may have divided it too)")
@@ -1433,12 +1438,20 @@ def sigma_from_density(tof: Any, intensity: Any, declared: str, *,
         varying = ("" if lo == hi else
                    " On a varying step W is a centred estimate, one-sided at "
                    "the two end channels.")
-        # a count is whole, so one above 0 and below 1 is no count
-        n = y * width
+        # a count is whole, so one above 0 and below 1 is no count.  A file may
+        # write a channel's edge as its time, and then the centred W can be
+        # short of the width, but the wider step beside it never is.  An end
+        # channel has one step, which may be its neighbour's, so it is left out
+        grid = _channel_times(t, every)
+        at = np.searchsorted(grid, t)
+        inner = (at > 0) & (at < grid.size - 1)
+        step = np.diff(grid)
+        n = y[inner] * np.maximum(step[at[inner] - 1], step[at[inner]])
         part = int(np.count_nonzero((n > 0) & (n < 1.0 - INTEGRAL_TOL)))
         varying += ("" if not part else
-                    f" At {part} of {y.size} points y·W is between 0 and 1, "
-                    "which no count is, so the values may not be counts per µs.")
+                    f" At {part} of the {n.size} points between the two ends y "
+                    "times the wider step beside it is between 0 and 1, which "
+                    "no count is, so the values may not be counts per µs.")
         if errors is None:
             had = f"has no {column}"
         else:
