@@ -90,7 +90,6 @@ RECIPES: dict[ActionKind, Recipe] = {
     "refine_sample_strain_broadening": _stage("refine_sample_strain_broadening"),
     "refine_axial_asymmetry": _stage("refine_axial_asymmetry"),
     "refine_biso": _stage("refine_biso"),
-    "refine_preferred_orientation": _stage("refine_preferred_orientation"),
     "refine_scale": _stage("refine_scale"),
 
     # -- no verb; the note is the answer
@@ -157,7 +156,7 @@ def api_call(stage: StageSpec, *, plan=None) -> str:
     """
     from ..model.forward import WINDOW_AREA_TOL
     from ..schemas.history import NodeAction
-    from ..schemas.plan import SHIFT_OVER_ESD_TOL
+    from ..schemas.plan import PREDICTED_CHI2_REDUCTION_TOL, SHIFT_OVER_ESD_TOL
 
     # the shift test run_stage applies when given none (WP-2317 R6), or the
     # stored plan's, which ``Project.run_stage`` passes on: NodeAction's own
@@ -166,6 +165,8 @@ def api_call(stage: StageSpec, *, plan=None) -> str:
                 {"correlation_guard": plan.correlation_guard,
                  "phase_support_sigma": plan.phase_support_sigma,
                  "shift_over_esd_tol": plan.shift_over_esd_tol})
+    # what holds that test back (#2721), for which a plan has no setting
+    settings["predicted_chi2_reduction_tol"] = PREDICTED_CHI2_REDUCTION_TOL
     # the fraction run_stage records when given none (the declared stages' 2 %
     # since WP-2222), so the tooltip and the node's line agree
     return NodeAction(kind="stage", name=stage.name, turn_on=list(stage.turn_on),
@@ -185,11 +186,9 @@ def unreachable(action: SuggestedAction, held: Mapping[str, str]) -> dict[str, s
     stage in general and still have nothing to act on *here*, in two distinct
     ways that a panel must not merge.
 
-    * **Absent** — no parameter matches the glob at all.
-      ``refine_preferred_orientation`` is the designed case:
-      ``phases.2.preferred_orientation.r`` does not exist until the phase
-      declares the block, and Layer 2 emits the action anyway on purpose (its
-      rationale says which axis to declare).
+    * **Absent** — no parameter matches the glob at all.  An action built by
+      hand can name one: ``phases.2.preferred_orientation.r`` does not exist
+      until the phase declares the block.
     * **Held** — the paths exist and every match is held, so freeing them is a
       no-op with a history node attached.  Measured on a real report, this is not
       a corner: a Debye-Scherrer instrument locks ``sample_displacement`` and
@@ -197,7 +196,7 @@ def unreachable(action: SuggestedAction, held: Mapping[str, str]) -> dict[str, s
       Bragg-Brentano, where the aberrations have no meaning).  Layer 2's
       position-template map is keyed by geometry (WP-1073), so what still
       reaches here is a capillary with no goniometer radius: its two offsets
-      are locked until one is stated, and the *highest*-confidence suggestion
+      are locked until one is stated, and the *first* suggestion
       can be one no verb can carry out yet.  The reason quoted is
       ``ParameterRow.held_because``, verbatim.
 

@@ -39,13 +39,16 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from .. import _atom_paths
+from .._atom_paths import SEGMENT
+from ..optimize import lapack
 from ..schemas.params import TieSpec
 from ..schemas.structure import Cell
 
 #: rows of a phase that ``crystallography.carrier`` hands the child unchanged
 _UNCHANGED = ("lor_size", "lor_strain", "gauss_size", "gauss_strain",
               "extinction", "preferred_orientation.r")
-_ATOM_ROW = re.compile(r"atoms\.(\d+)\.(occ|biso|dof\.\d+)")
+_ATOM_ROW = re.compile(rf"atoms\.({SEGMENT})\.(occ|biso|dof\.\d+)")
 _CELL_ROW = re.compile(r"cell\.\w+")
 
 #: How far a displacement of the parent may be from the span of the child's
@@ -428,7 +431,7 @@ def _child_dof_map(parent, j: int, statement, i: int) -> np.ndarray:
     own = coordinate_basis(stabilizer_rotations(child_group, at))
     moves = inverse @ rotation @ np.asarray(allowed, dtype=np.float64).T
     own = np.asarray(own, dtype=np.float64).reshape(-1, 3).T
-    found, *_ = np.linalg.lstsq(own, moves, rcond=None)
+    found, *_ = lapack.lstsq(own, moves, rcond=None)
     if np.abs(own @ found - moves).max(initial=0.0) > _ROUNDING * np.abs(moves).max(
             initial=1.0):
         raise ValueError(f"the site of {child.label} does not allow the "
@@ -451,9 +454,9 @@ def _about(row: str, parent, statement) -> list[str]:
         pass
     block, _dot, rest = row.partition(".")
     if block == "atoms":
-        j, _dot, what = rest.partition(".")
-        return [f"atoms.{i}.{what.partition('.')[0]}*"
-                for i in _copies(int(j), statement)]
+        label, _dot, what = rest.partition(".")
+        return [f"{_atom_paths.local(statement.phase.atoms, i)}.{what.partition('.')[0]}*"
+                for i in _copies(_atom_paths.place(label, parent.atoms), statement)]
     return [f"{block}*", *(["parent_cell*"] if block == "cell" else [])]
 
 
@@ -470,22 +473,25 @@ def _images(row: str, parent, statement) -> list[tuple[str, float]]:
         return [(row, 1.0)]
     if _CELL_ROW.fullmatch(row):
         return [(f"parent_cell.{row}", 1.0)]
-    _atoms, j, what = row.split(".", 2)
-    copies = _copies(int(j), statement)
+    _atoms, label, what = row.split(".", 2)
+    j = _atom_paths.place(label, parent.atoms)
+    child = statement.phase.atoms
+    copies = _copies(j, statement)
     if not what.startswith("dof."):
-        return [(f"atoms.{i}.{what}", 1.0) for i in copies]
+        return [(f"{_atom_paths.local(child, i)}.{what}", 1.0) for i in copies]
     n = int(what[4:])
     out = []
     for i in copies:
-        found = _child_dof_map(parent, int(j), statement, i)
+        found = _child_dof_map(parent, j, statement, i)
         large = np.abs(found) > _ROUNDING * np.abs(found).max(initial=0.0)
         rows = np.flatnonzero(large[:, n])
         if len(rows) != 1 or large[rows[0]].sum() != 1:
             raise ValueError(
                 f"in the magnetic cell that displacement of atom "
-                f"{parent.atoms[int(j)].label} mixes several of "
-                f"{statement.phase.atoms[i].label}'s own directions")
-        out.append((f"atoms.{i}.dof.{rows[0]}", float(found[rows[0], n])))
+                f"{label} mixes several of "
+                f"{child[i].label}'s own directions")
+        out.append((f"{_atom_paths.local(child, i)}.dof.{rows[0]}",
+                    float(found[rows[0], n])))
     return out
 
 
@@ -588,7 +594,7 @@ def refuse_unkept(carried: CarriedTies, stated: CarriedTies, trial_with, stages,
                       if not any(fnmatch.fnmatchcase(by, g) for g in hold)), None)
         # a block the child has no row of may be moved by some other row
         gone = next((g for g in globs if ".atoms." not in g
-                     and not fnmatch.filter(paths, g)
+                     and not any(fnmatch.fnmatchcase(p, g) for p in paths)
                      and not g.endswith("parent_cell*")), None)
         moves = (asked if asked is not None else
                  f"whether the solve moves it cannot be told, since the trial has "

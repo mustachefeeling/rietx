@@ -125,6 +125,19 @@ MAGNDATA magCIF entries serve the round-trip and span tests with no pattern.
 
 ### Inherited
 
+- **2026-12-30, from the issue triage (#2712, a wrong verdict): `solve_magnetic` can say "solved" when the
+  best-ranked propagation vector was never fitted. For Mike.** Reproduced at `4240f87aa2` (Windows, `[dev]`) with the issue's script, on a
+  simulated `I 4/m m m` cell with one Mn at 4 μ_B. The vectors are ranked by the leftover peaks each one matches.
+  Where no magnetic class of the first can be stated as a model, the solve moves to the next and gives its verdict as
+  if the first had lost. With (0 0 1) planted, one cell reads "solved" at (½ ½ 0) with a GoF of 8.12, and the other
+  reads "nothing to solve". The (0 0 1) model reaches 0.99 on both. Only a sentence in `caveats` and an `n_refined` of 0
+  in `k_trials` say so.
+  *The decision, Mike's.* What does the verdict say when a better-ranked vector was passed over?
+  1. Abstain, and name the vector that was not fitted. In his simulations one right answer of eleven becomes an
+     abstention. None of the 117 verdicts in the repository's tests changes. (His counts, not re-run.)
+  2. Keep the verdict and the caveat. A user who reads only the verdict takes the wrong vector.
+  3. Wait for the route of #1690, which would state these classes. It removes these cases and leaves the rule for
+     any other class that cannot be stated.
 - **2026-12-24, from PR #2638's tests: on a joint fit, a mixed position's stationary-angle finding
   contradicts its own report row. For Mike.** `MOMENT_ANGLE_STATIONARY` can say "The data do not
   support the moment of phases.0.atoms.0.moment.dof0 (MOMENT_UNSUPPORTED), so its angles give no
@@ -170,6 +183,9 @@ MAGNDATA magCIF entries serve the round-trip and span tests with no pattern.
   goes back to him on the issue): whether k = 0 also joins the tested k's in that case. WP-1326's
   reason against it stands, that such an excess alone cannot tell a nuclear misfit from a k = 0
   structure.
+  *Text done 2026-12-25*, as Mike agreed on the issue (2026-12-22). He ruled that k = 0 does not
+  join the tested k's yet: he is measuring how often a k = 0 solve offers a moment on a
+  paramagnetic pattern, and brings the numbers to #2457.
 
 - **2026-12-20, from the issue triage (#724): the default question has a
   ruling from Mike, and the 2026-10-08 entry's "Open" line is stale.** On #724
@@ -1197,8 +1213,9 @@ MAGNDATA magCIF entries serve the round-trip and span tests with no pattern.
 - [x] #2467: `solve_magnetic` refuses a `data` that is not the pattern the nuclear fit
       saw, and #2485: it keeps every phase of that fit in every trial and reference
       (2026-12-24 entry).
-- [ ] #2457: the k step's reasons name an untested k = 0 (Inherited, 2026-12-22; the
-      choice is Mike's).
+- [x] #2457, the words: both of the k step's reasons name an untested k = 0. Whether k = 0
+      joins the tested k's stays open on the issue, on Mike's measurement.
+- [ ] What the verdict says when a better-ranked propagation vector was passed over (#2712, § Inherited). Mike's.
 - [ ] Manual Part 2: the projection operator, the return-vector phase, the
       powder-equivalence criterion, each with a *Source* line; Part 1 chapter
       under the magnetic one.
@@ -1244,6 +1261,61 @@ no magnetic model declared.
 - The full register with DOIs is issue #256's comment of 2026-09-06.
 
 ## Handover log
+
+### 2026-12-26 — PR #2646 merged, and joined to the label paths (docs, and one merge)
+
+PR #2646 (a solve keeps every phase and every tie of the nuclear fit, #2485 and #2467) merged on 2026-12-26 as
+`c2bc84f16d`. Its two entries are below. A ghostshift runner joined it to the change that names an atom by its label
+(WP-2140), on branch `closing-1226`.
+
+*Round 1* (2026-12-25, `f2e3b4a4d`) found the fix right and asked for three things. The printed left-out line named the
+solved phase as another one at k ≠ 0. The four choices were Mike's and the entry left them to Yue. The entry misquoted
+the ruling of 2026-12-05. Two points could follow: a `vary=True` variable that no stage frees refused every class in
+turn, and a tied cell kept the lattice strain at zero in silence. All five are done.
+*Round 2* (`c93e3ccaea`) asked for nothing before the merge. One point can follow: no test pins the index a second phase
+takes when it shares the solved phase's name, because the test asks for a subset. `==` there would pin it.
+
+*The join.* Three files conflicted as text: this one, `io/exporters.py` and `strategy/magnetic.py`. `strategy/tie_carry.py`
+merged without a conflict and was wrong: it read an atom by its number, and it matched patterns with
+`fnmatch.filter`, which folds case on Windows. It now goes through `rietx._atom_paths` and `fnmatchcase`.
+*Gate* (Windows, Python 3.12, `[dev]`, another session on the machine): the magnetic solve, tie and atom-path files with
+their slow rows, 20 files, 771 passed, 2 skipped, 2 xfailed. The merge that holds the join is `66a82ac72d`.
+
+*Next.* #2585, a row the caller fixed with `set_vary`, which a k ≠ 0 trial still refines. #2457 stays open for Mike's
+measurement. Whether a single-pattern fit should free a variable as a joint one does is asked of Yue.
+
+### 2026-12-25 (2nd session) — a declared hump or extra peak bears on a moment (#1075)
+
+On branch `magnetic-notes-1225`, with no PR yet. Agreed by Mike's session on #1075 (2026-12-25). Mike has not ruled
+on it. The magnetic row of `rietx.purposes.PURPOSES` now lists `instrument.extra_components.*`, as the rows for phase
+fractions and structures do.
+
+*Measured* on Cr₂WO₆ at 4 K and 150 K and LaMnO₃ at 50 K (development data), Windows 11, each refitted with a hump, an
+extra peak or both added by hand:
+
+- Two codes change from a note to a warning under `deliverable="magnetic"`: `BOUND_HIT` and `FLOOR_HIT`, on the
+  component's own height, area, width or shape.
+- The same fits with no component read as before.
+- An extra peak started at 11.5° on LaMnO₃'s magnetic (010) line takes the moment from 3.560(43) to 3.355(58) μ_B.
+  `EXTRA_PEAK_ON_REFLECTION` stays a note, since its own level is `info`.
+
+*Left out:* whether a distortion's `parent_cell.strain` belongs in the row. The reply on #1075 did not answer it. The
+two findings a history step now keeps are in [WP-1990](1990-the-correlation-matrix-reaches-the-result.md).
+
+### 2026-12-25 — the k step says when k = 0 went untested (#2457, words only)
+
+Where residual peaks sit on nuclear lines and a stray peak sends the k step to the satellite
+ranking, or to no candidate at all, the reason now ends: "A further 5 residual peak(s) sit on
+nuclear lines: that is a nuclear misfit or a k = 0 structure, and k = 0 was not tested.
+k=(0, 0, 0) tests it".
+
+- *Done.* `_untested_k0` in `strategy/magnetic.py` writes it for both reasons. It is empty where no
+  peak sits on a nuclear line, or where a caller's `generator=` put k = 0 among the k's handed on.
+  The routes and the k's do not change. The test in `test_magnetic_k_trials.py` failed on both
+  routes before the change.
+- *Left alone.* The "nothing to solve" reason already names both readings. It does not name the call.
+  Mike agreed the text for the other two only.
+- *Next.* #2457 stays open for Mike's measurement.
 
 ### 2026-12-25 — a solve keeps every tie of the nuclear fit (issue #2623)
 

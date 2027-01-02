@@ -23,8 +23,8 @@ has ranked classes, each a *list* of space groups; its singleton is
 unmeasurable. **No default path calls either `best_or_none`** (WP-2007).
 Its absence test can only speak where its own null model is silent — a σ
 threshold is counting noise, not model error, and a forbidden position inside a neighbour's tail
-measures the *profile* (WP-1077; `_model_is_quiet` and the sham-probe measurement are in
-`extinction.py`'s docstring; `n_testable` is `None` until the class's own fit runs). Its reference
+measures the *profile* (WP-1077; `_model_is_quiet`, whose tail must be drawn, so class fits end
+at the closing windows, WP-1910; `n_testable` is `None` until the class's own fit runs). Its reference
 fit is gated on the picker's envelope (`REFERENCE_NET_RWP_MAX`).
 **A raised fit is no evidence**: its class stays unscored (WP-2076). **A k is a position hypothesis
 too** (WP-1418 M-8): `kvector.py` scores k against a parent, its null is per pattern, no call picks a k
@@ -41,15 +41,15 @@ caveat in the refuting set drops a cell to `low`, the rest cap at `medium`, and 
 deliberately separates nothing. **Every reversed question is asked of inputs a candidate
 cannot buy, at the measured resolution** (C3, #916, `screen.py`: peak list + picker's
 envelope + the one overlap rule, after the common shift the forward matches imply) —
-never the candidate's own Le Bail fit (a wrong cell's fit buys its absences away,
+never the candidate's own fit (a wrong cell's reads 3 absent where the screen reads 54,
 WP-1043) and never the search window (it reads a resolved split as *supported*,
 WP-1956). The oversized cell is **capped** by
 the line screen (`predicted_but_absent`, the windowed uncancellable count) and
 **refuted** by the generalised supercell check; the whole-profile fit — **Pawley**,
 since one Le Bail pass stalls (WP-2011) — stays **mandatory for the forward direction**
 (`unmatched_observed`, Rwp for a reader; `freeze_profile` is off, measured in
-`validation_plan`). Layer 0's `unmatched_calc` **cannot** serve (a phantom costs it
-~nothing, so it fires on the truth about as often as on a doubled cell; `workflow.py`'s
+`validation_plan`). A dip below the curve at a tick **cannot** serve (a phantom costs it
+~nothing, so it is silent on the truth and on a doubled cell alike; `workflow.py`'s
 docstring), nor `unmatched_observed` as a caveat (its level is the *specimen's*, so
 comparative only, WP-1041). **The validation fit holds
 the cell**, freeing exactly one peak-position parameter from the candidate's own shift
@@ -78,14 +78,13 @@ template. On real data with no measured shift, `high` is *unreachable* by design
   A declared `total_budget_seconds` is never overridden and records
   `preset="custom"`; `"full"` is unbounded, and **a test asserting a
   complete search declares it** (the acceptance rows all do).
-- **What streams is graded conservatively or not at all.** Facts ride every
+- **What streams carries caveats and no grade** (#1059). Facts ride every
   ladder emission (`elapsed_seconds`, `remaining_seconds` under a ceiling); a
   finished unit streams ≤3 `provisional` cells with **no confidence field**; a
   *completed* system streams its cumulative ranked list through the real gate as
-  a `consensus:<system>` unit, validation and ambiguity still open. Unenumerated
-  ambiguity refutes, so a streamed grade is `low` and can only rise. Candidate
-  shape: `schemas.indexing.candidate_evidence`, shared with `evidence()` — never
-  fork it. All added `data` on existing kinds; a new kind is a version bump.
+  a `consensus:<system>` unit, validation and ambiguity still open. Both cap, so a
+  grade shown there could fall. Candidate shape: `schemas.indexing.candidate_evidence`,
+  shared with `evidence()` — never fork it. All added `data` on existing kinds; a new kind is a version bump.
 
 ## The control surface and the priors (WP-1045)
 
@@ -176,12 +175,13 @@ the cell, so Dong (1999) gives its **magnitude** from the peak list alone;
 `ShiftScreen.allowance_deg` is what a window must span. Four rules (stories in
 the appendix): **the magnitude is knowable with no reference and the
 cause is not** (`constant` and `cos_theta` concentrate identically — the screen
-may refute `sin_2theta` and never choose between the others); **detection is
+counts the pairs of each); **detection is
 concentration against a seeded structureless null** (the published false-pair
 rule admits a zero-shift pattern at chance); **a window
 wider than the shift manufactures a confident wrong singleton**, so headroom
 scales the amplitude's *standard error*, never the pair scatter; and **an
-allowance is not a correction** — it finds lines, only `shift_template` moves the cell.
+allowance is not a correction** — it finds lines, only `shift_template` moves the cell
+(`None` adopts a law only if the choice cannot matter).
 
 **The reversed questions are not asked in the search window** (C3): a common
 shift is estimated from the forward matches (`fom.common_shift`) and never
@@ -194,7 +194,7 @@ the full range, whose null p₀ already discounts unseen weak lines.
 is the right *weight* and the wrong *matching window*: a systematic displacement
 sits many fitted σ from the truth, so at 3σ a true cell indexes nothing (WP-1038).
 Hence `DEFAULT_UNKNOWN_SHIFT_DEG`, 0.05° 2θ, the ceiling when the pair screen
-declines (a picked list's window is its lower-quartile FWHM, `width_allowance`,
+declines (a picked list's window is its median FWHM, `width_allowance`,
 C6 — safe only behind the C4 retry, the 0.05° having absorbed picker junk),
 reported as `INDEX_SHIFT_ALLOWANCE` because an assumed precision must
 never look like a measured one; and `refine_with_shift` runs *after* a
@@ -304,7 +304,8 @@ roughly the shift.
   responsiveness with ordering and reporting, never by shrinking
   the box. **`budget_seconds` is per (engine × system)**, split under a ceiling; the whole-run bound is `total_budget_seconds`, a `Deadline` (the
   cancel token); `INDEX_BUDGET_EXHAUSTED` names the three states (searched/truncated/not reached),
-  and a truncated validation reads `not_validated`, never `validation_failed`. And **a Monte Carlo indexer must refine each proposal; raw random cells
+  a truncated validation reads `not_validated`, an unreached ambiguity check
+  `ambiguity_unchecked`; both cap. And **a Monte Carlo indexer must refine each proposal; raw random cells
   do not rank** (WP-1023).
 - **Coelho's N_c/N_o gate bounds the *volume*, it is not a per-trial verdict**
   (WP-1040, `svd.volume_window`): N_c ∝ V, so one probe gives κ and the gate is
@@ -320,7 +321,7 @@ roughly the shift.
   (`svd.py`'s docstring). It needs neither references nor pairs — and still may not
   correct a cell, being the
   `constant` template *by construction*: **a shift measured without an attribution
-  sizes windows, and only a declared template moves a cell.**
+  sizes windows, and only a template moves a cell.**
 - **A search is driven by the *strongest* N lines, and "enumerate liberally" is a rule this
   package cannot have** (WP-1039, `engines.search_line_order`). *Which* twenty beats *how
   many* (by intensity over a `SEARCH_POOL_MULTIPLE` low-Q pool), and under a *declared*

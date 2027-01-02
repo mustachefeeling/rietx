@@ -26,7 +26,7 @@ import pytest
 from rietx.crystallography.cif import structure_from_cif
 from rietx.gui import structure3d as s3
 from rietx.model import compiled
-from rietx.schemas.structure import AnisoU, Atom, Cell, Phase, Structure
+from rietx.schemas.structure import AnisoU, Atom, Cell, Phase, Structure, lebail_scaffold
 from rietx.viz import component, keep, recolour, render_structure, select
 from rietx.viz.figure3d import cut, glyphs, raster, render, vector, views
 from rietx.viz.figure3d import report as rp
@@ -198,6 +198,10 @@ def _corpus(payloads: dict[str, dict] | None = None) -> dict:
         "shown": shown,
         "views": _views(payloads),
         "fog": _fog(scenes),
+        # ambient occlusion's light directions and their map bases (WP-1538)
+        "occlusion": {"directions": raster.occlusion_directions().tolist(),
+                      "bases": [raster._light_basis(d).reshape(-1).tolist()
+                                for d in raster.occlusion_directions()]},
     })
 
 
@@ -258,7 +262,7 @@ def test_the_committed_scene_corpus_is_current():
         rewrite = _corpus(payloads)
         where = _drift(json.loads(_dump(rewrite)), committed)
     if where:
-        FIXTURE.write_text(_dump(rewrite), encoding="utf-8")
+        FIXTURE.write_text(_dump(rewrite), encoding="utf-8", newline="\n")
         raise AssertionError(
             f"{FIXTURE.relative_to(DATA.parent.parent)} was stale at {where}, and has "
             "been rewritten; commit it, and run `npm --prefix gui test` (the vitest "
@@ -343,13 +347,16 @@ def _general_ellipsoid() -> dict:
     {"mode": "ellipsoid", "background": None, "outline": True},
     {"mode": "ball", "polyhedra": True, "atom_labels": True, "outline": True,
      "depth_cue": True},
-], ids=["ball", "ellipsoid", "cued"])
+    {"mode": "ball", "polyhedra": True, "ambient_occlusion": True},
+], ids=["ball", "ellipsoid", "cued", "occluded"])
 def test_the_two_paths_draw_the_same_bits_in_any_banding(nac, kw, monkeypatch):
     """The wheel's kernel and its numpy oracle call no library function, so
     the bar between them is the bit (D1).  A band boundary moves nothing on
     either path: the outline reads across one through its halo.  The numpy
     half runs without the wheel too.  A depth-cued picture is the wheel's
-    ``render_rows_cued`` on the compiled side (WP-1548)."""
+    ``render_rows_cued`` on the compiled side (WP-1548).  An occluded picture
+    is drawn by the numpy path on both sides, from maps each side's
+    ``id_plane`` built (WP-1538)."""
     images = {}
     was = compiled.set_enabled(False)
     try:
@@ -496,6 +503,82 @@ def test_the_png_carries_its_chunks_and_the_array(tmp_path, nac):
     assert (rows[:, 0] == 0).all()
     assert np.array_equal(rows[:, 1:].reshape(h, w, 4), fig.image)
     assert fig.path == str(tmp_path / "nac.png")
+    # the default records the other figures' resolution (WP-2419)
+    render_structure(nac, size=120, background=None, path=tmp_path / "plain.png")
+    assert (tmp_path / "plain.png").read_bytes() == data
+
+
+def test_style_and_background_give_the_colours_and_the_ground(nac):
+    """``style="dark"`` is the notebook's dark copy.  Given both, the ground is
+    ``background``'s and the colours ``style``'s, as on another figure's ``ax=``."""
+    def ink(fig):
+        return fig.letters and np.asarray(sc.rgb(TOKENS[fig.recipe["style"]]["--accent"])) * 255
+
+    def drawn_in(fig, colour):
+        return (np.abs(fig.image[..., :3].astype(float) - colour).max(axis=-1) < 12).any()
+
+    dark = render_structure(nac, size=300, style="dark")
+    assert tuple(dark.image[0, 0]) == (*bytes.fromhex(render.NOTEBOOK_DARK_GROUND[1:]), 255)
+    both = render_structure(nac, size=300, style="dark", background="white")
+    assert tuple(both.image[0, 0]) == (255, 255, 255, 255)
+    clear = render_structure(nac, size=300, style="dark", background=None)
+    assert clear.image[0, 0, 3] == 0
+    for fig in (dark, both, clear):
+        assert drawn_in(fig, ink(fig))
+    # a dark ground alone takes the dark colours, as it did before `style=`
+    black = render_structure(nac, size=300, background="black")
+    assert np.array_equal(black.image, render_structure(
+        nac, size=300, style="dark", background="black").image)
+    # and the light default is what it was
+    assert np.array_equal(render_structure(nac, size=300).image,
+                          render_structure(nac, size=300, background="white").image)
+    with pytest.raises(ValueError, match=r"^style must be one of \['dark', 'light'\], not 'sepia'"):
+        render_structure(nac, size=60, style="sepia")
+
+
+@pytest.mark.parametrize("size", [600, (600, 400), (300, 500)])
+def test_a_title_is_a_strip_above_a_picture_that_keeps_its_bookkeeping(nac, tmp_path, size):
+    """The image keeps the size asked for, the structure sits whole under the
+    words, and ``atoms``, ``letters`` and ``to_px`` name the pixels drawn."""
+    words = "Na₂Ca₃Al₂F₁₄ at 250 °C, a = 10.25 Å, the second of two scans"
+    fig = render_structure(nac, size=size, title=words, path=tmp_path / "nac.svg")
+    plain = render_structure(nac, size=size)
+    h, w = fig.image.shape[:2]
+    assert (w, h) == size if isinstance(size, tuple) else max(w, h) == size
+    ink = np.abs(fig.image[..., :3].astype(float) - 255).max(axis=-1) > 40
+    rows = np.flatnonzero(ink.any(axis=1))
+    # the words' rows, a gap, then the structure
+    gaps = np.flatnonzero(np.diff(rows) > 0.01 * h)
+    under = rows[gaps[-1] + 1] if len(gaps) else 0
+    assert 0 < rows[0] < under < h
+    assert min(a["y"] for a in fig.atoms) > rows[gaps[-1]]
+    cols = np.flatnonzero(ink[:under].any(axis=0))
+    assert cols[0] > 0 and cols[-1] < w - 1                  # no letter is cut
+    assert abs((cols[0] + cols[-1]) / 2 - w / 2) < 0.02 * w
+    # the atoms, by to_px and by the list, and the letters: one frame
+    assert len(fig.atoms) == len(plain.atoms) and len(fig.letters) == len(plain.letters)
+    accent = np.asarray(sc.rgb(TOKENS["light"]["--accent"])) * 255
+    for letter in fig.letters:
+        x, y = round(letter["x"]), round(letter["y"])
+        patch = fig.image[max(y - 8, 0):y + 9, max(x - 8, 0):x + 9, :3].reshape(-1, 3)
+        assert (np.abs(patch.astype(float) - accent).max(axis=1) < 40).any(), letter
+    # the SVG writes the same lines, and a recipe draws the same picture
+    root = _svg_tree(tmp_path / "nac.svg")
+    lines = ["".join(t.itertext()) for t in root.iter(f"{SVG}text")
+             if "title" in (t.get("class") or "").split()]
+    assert " ".join(lines) == words
+    again = render_structure(nac, **json.loads(json.dumps(fig.recipe)))
+    assert np.array_equal(again.image, fig.image)
+
+
+def test_a_title_the_letters_cannot_write_is_refused(nac):
+    """The font drew an unknown character as ``?``, which no caller asked for."""
+    with pytest.raises(ValueError, match="have no β π; they are ASCII"):
+        render_structure(nac, size=60, title="β-MnO₂, π")
+    with pytest.raises(ValueError, match="no room for a structure under its title"):
+        render_structure(nac, size=(400, 20), title="NAC")
+    assert np.array_equal(render_structure(nac, size=60, title="").image,
+                          render_structure(nac, size=60).image)
 
 
 def test_a_jpeg_is_refused(tmp_path, nac):
@@ -1267,7 +1350,7 @@ def test_auto_never_hides_more_than_the_opening_view(row):
     {"view": {"hkl": (1, 0, 0)}, "size": (300, 200), "background": (0.9, 0.9, 0.5)},
     {"mode": "ellipsoid", "hidden": "Na", "polyhedra": False, "supersample": 1},
     {"atom_labels": True, "outline": True, "background": None, "exaggeration": 1.5},
-    {"stick": 0.5, "outline": True}])
+    {"stick": 0.5, "outline": True}, {"ambient_occlusion": True, "size": 160}])
 def test_the_recipe_draws_the_same_picture_through_json(nac, kw):
     geometry = s3.build(nac)
     kw = dict(kw)
@@ -1447,8 +1530,8 @@ def test_the_reader_counts_the_tensors_it_collapses():
     collapsed = structure_from_cif(path, diagnostics=said)
     (d,) = [d for d in said if d.code == "CIF_ANISO_COLLAPSED"]
     assert d.level == "info" and "11 sites carry U_ij" in d.message and len(d.where) == 11
-    assert all(collapsed.phases[0].atoms[int(p.split(".")[3])].aniso is None
-               for p in d.where)
+    assert all(a.aniso is None for a in collapsed.phases[0].atoms
+               if f"phases.0.atoms.{a.label}" in d.where)
     kept: list = []
     structure_from_cif(path, aniso=True, diagnostics=kept)
     assert not [d for d in kept if d.code == "CIF_ANISO_COLLAPSED"]
@@ -1473,19 +1556,19 @@ def test_pad_zero_crops_to_the_ink_and_keeps_every_map():
     right.  YBa₂Cu₃O₇ without its cell at 1000 px: 35 and 53 px of margin at
     the default, 3 at ``pad=0`` (a line's half-width and a pixel, measured)."""
     g = s3.build(structure_from_cif(str(DATA / "cod_9007744.cif")))
-    loose = render_structure(g, view=[4, 1, 0], cell=False, background=None)
-    tight = render_structure(g, view=[4, 1, 0], cell=False, background=None, pad=0)
+    loose = render_structure(g, view=[4, 1, 0], size=1000, cell=False, background=None)
+    tight = render_structure(g, view=[4, 1, 0], size=1000, cell=False, background=None, pad=0)
     _save(tight, "pad_ybco_0")
     assert loose.recipe["pad"] == render.FIT_PAD and tight.recipe["pad"] == 0
     assert min(_margins(loose.image)) > 30 and max(_margins(tight.image)) <= 4
-    assert max(tight.image.shape[:2]) == max(loose.image.shape[:2]) == render.DEFAULT_SIZE
+    assert max(tight.image.shape[:2]) == max(loose.image.shape[:2]) == 1000
     assert tight.pixels_per_angstrom > 1.1 * loose.pixels_per_angstrom
     pos = np.array([g["atoms"][a["index"]]["pos"] for a in tight.atoms])
     xy = np.array([[a["x"], a["y"]] for a in tight.atoms])
     assert np.allclose(tight.to_px(pos), xy, atol=1e-9)
     again = render_structure(g, **json.loads(json.dumps(tight.recipe)))
     assert np.array_equal(again.image, tight.image)
-    default = render_structure(g, view=[4, 1, 0], cell=False, background=None,
+    default = render_structure(g, view=[4, 1, 0], size=1000, cell=False, background=None,
                                pad=render.FIT_PAD)
     assert np.array_equal(default.image, loose.image)
 
@@ -1554,6 +1637,170 @@ def test_carbon_is_lighter_on_a_dark_ground_only(monkeypatch):
     assert s3.dark_ground_colours(molecule["sites"]) == {}
     clash = render_structure(molecule, size=200, background="#151515")
     assert carbon(clash) == {s3._CPK["C"]}
+
+
+# ----------------------------------------------------------------------
+# ambient occlusion (WP-1538)
+# ----------------------------------------------------------------------
+
+def _sphere(index: int, pos, r: float) -> dict:
+    return {"index": index, "pos": list(pos), "shape": [r, 0, 0, 0, r, 0, 0, 0, r],
+            "inverse": [1 / r, 0, 0, 0, 1 / r, 0, 0, 0, 1 / r], "color": [0.6, 0.6, 0.6],
+            "rings": False}
+
+
+def _balls(*balls) -> dict:
+    """A scene of spheres alone, centred on the origin, 4 Å its reach."""
+    return {"atoms": list(balls), "halves": [], "lines": [], "faces": [], "labels": [],
+            "center": [0.0, 0.0, 0.0], "radius": 4.0, "depth": 4.0}
+
+
+def _sphere_points(n: int = 4000) -> np.ndarray:
+    rng = np.random.default_rng(1538)
+    v = rng.normal(size=(n, 3))
+    return v / np.linalg.norm(v, axis=1)[:, None]
+
+
+def test_the_occlusion_directions_cover_the_sphere_evenly():
+    """D2's Fibonacci lattice: unit vectors, summing to nearly nothing, and
+    every point of the sphere within 20° of one of them."""
+    d = raster.occlusion_directions()
+    assert d.shape == (raster.OCCLUSION_DIRECTIONS, 3)
+    assert np.allclose(np.linalg.norm(d, axis=1), 1.0)
+    assert np.linalg.norm(d.sum(axis=0)) < 0.05 * len(d)
+    nearest = np.degrees(np.arccos(np.clip((_sphere_points() @ d.T).max(axis=1), -1, 1)))
+    assert nearest.max() < 20.0
+    for k in range(len(d)):
+        basis = raster._light_basis(d[k])
+        assert np.allclose(basis @ basis.T, np.eye(3)) and np.linalg.det(basis) > 0
+        assert np.array_equal(basis[2], d[k])
+
+
+def test_an_isolated_atom_is_unoccluded_everywhere():
+    """A convex surface shadows only points facing away from the light, which
+    weigh nothing, so the share is 1 up to the texel's grazing error."""
+    n = _sphere_points()
+    maps = raster.occlusion_maps(_balls(_sphere(0, (0, 0, 0), 1.0)))
+    share = raster.occlusion(maps, n, n)
+    assert share.min() > 0.98 and share.mean() > 0.999
+
+
+def test_a_point_between_two_touching_atoms_is_darker_than_either_far_side():
+    n = _sphere_points()
+    maps = raster.occlusion_maps(_balls(_sphere(0, (-1, 0, 0), 1.0), _sphere(1, (1, 0, 0), 1.0)))
+    share = raster.occlusion(maps, n + [-1.0, 0.0, 0.0], n)
+    near, far = share[n[:, 0] > 0.9], share[n[:, 0] < -0.9]
+    assert near.mean() < 0.5 < 0.99 < far.mean()
+    # the darkening falls off from the contact: the side facing it is darker
+    # than the side across from it, and the ring round the axis in between
+    side = share[np.abs(n[:, 0]) < 0.1]
+    assert near.mean() < side.mean() < far.mean()
+
+
+def test_a_stick_casts_occlusion_on_an_atom_above_it():
+    """Bond halves go into the depth maps too (``_depths``' half branch): two
+    balls joined by a stick, and a third ball 0.2 Å above the stick, whose
+    underside the stick darkens and whose top it leaves alone."""
+    n = _sphere_points()
+    ends = [_sphere(0, (-2, 0, 0), 0.5), _sphere(1, (2, 0, 0), 0.5)]
+    top = _sphere(2, (0, 0, 1.0), 0.5)
+    stick = [{"bond": 0, "from": [-2.0, 0.0, 0.0], "to": [0.0, 0.0, 0.0], "radius": 0.3,
+              "color": [0.6, 0.6, 0.6]},
+             {"bond": 0, "from": [2.0, 0.0, 0.0], "to": [0.0, 0.0, 0.0], "radius": 0.3,
+              "color": [0.6, 0.6, 0.6]}]
+    bare = _balls(*ends, top)
+    joined = dict(bare, halves=stick)
+    points = n * 0.5 + [0.0, 0.0, 1.0]
+    without = raster.occlusion(raster.occlusion_maps(bare), points, n)
+    with_stick = raster.occlusion(raster.occlusion_maps(joined), points, n)
+    under, over = n[:, 2] < -0.9, n[:, 2] > 0.9
+    assert without[under].mean() > 0.9
+    assert with_stick[under].mean() < 0.7 * without[under].mean()
+    assert np.allclose(with_stick[over], without[over], atol=0.01)
+
+
+def _traced_share(points, normals, at: int, centres, radii) -> np.ndarray:
+    """The unoccluded share by ray casting: each direction's ray from a point
+    against every other sphere, with no map, texel or bias."""
+    d = raster.occlusion_directions()
+    w = np.maximum(normals @ d.T, 0.0)
+    lit = np.ones(w.shape, dtype=bool)
+    for j, (c, r) in enumerate(zip(centres, radii)):
+        if j != at:
+            rel = np.asarray(c) - points
+            along = rel @ d.T
+            miss = (rel * rel).sum(axis=1)[:, None] - along**2
+            lit &= ~((along > 0.0) & (miss < r * r))
+    return (w * lit).sum(axis=1) / w.sum(axis=1)
+
+
+@pytest.mark.parametrize("eye", [(0.0, 0.0, 1.0), (0.3, -1.0, 0.45), (-0.8, 0.2, -0.5)],
+                         ids=["down-c", "oblique", "from-behind"])
+def test_the_shading_stays_on_the_side_that_faces_the_neighbour_in_any_view(eye):
+    """The picture's darkening against shares ray cast in the structure's
+    frame, for three spheres with no symmetry between them.  A point or normal
+    left in the view's frame, a map read upside down or a bias of ten times
+    the shipped one darkens the wrong side or too little of the right one, and
+    without this row only the browser test, which CI skips, saw any of them."""
+    centres = [(-0.6, 0.1, -0.2), (0.5, 0.5, 0.1), (0.1, -0.5, 0.75)]
+    radii = [0.65, 0.5, 0.45]
+    scene = _balls(*(_sphere(k, c, r) for k, (c, r) in enumerate(zip(centres, radii))))
+    R = np.asarray(sc.look_from(eye, (0.0, 1.0, 0.0))).reshape(3, 3)
+    size, reach = 160, 1.6
+    frame = raster.Frame(size, size, -reach, reach, size / (2 * reach), 1.0)
+    maps = raster.occlusion_maps(scene)
+    plain = raster.draw(scene, R, frame, supersample=1)[..., :3].astype(float)
+    lit = raster.draw(scene, R, frame, supersample=1, occlusion=maps)[..., :3].astype(float)
+    ids = raster.id_plane(raster.pack_ids(raster.scene_arrays(scene), R), frame).ids
+    drops, expected = [], []
+    for k, (c, r) in enumerate(zip(centres, radii)):
+        iy, ix = np.nonzero(ids == k)
+        at = R @ np.asarray(c)
+        x = frame.x0 + (ix + 0.5) / frame.ppa - at[0]
+        y = frame.y0 - (iy + 0.5) / frame.ppa - at[1]
+        n = np.stack([x, y, np.sqrt(np.maximum(r * r - x * x - y * y, 0.0))], axis=1) / r @ R
+        share = _traced_share(n * r + c, n, k, centres, radii)
+        expected.append(0.6 * sc.LOOK["ambient"] * 255 * (1.0 - share))
+        drops.append((plain - lit)[iy, ix, 0])
+    drops, expected = np.concatenate(drops), np.concatenate(expected)
+    shaded = (drops > 2.0) | (expected > 2.0)
+    assert shaded.sum() > 500 and expected.max() > 8.0    # there is something to misplace
+    off = np.abs(drops - expected)[shaded].mean() / expected[shaded].mean()
+    assert off < 0.06, off                # 0.037-0.048 on the three views
+
+
+def test_occlusion_scales_the_ambient_term_and_leaves_the_key_light():
+    """D3: ``base·(ambient·A + diffuse·d) + specular``; A = 1 is the plain
+    shade to the bit and A = 0 removes ambient light alone."""
+    look = raster._pack({"atoms": [], "halves": [], "lines": [], "faces": []},
+                        np.eye(3), raster.Frame(1, 1, 0.0, 0.0, 1.0, 1.0), 1)["look"]
+    n = _sphere_points(200)
+    base = np.array([0.3, 0.5, 0.7])
+    plain = raster._shade(base, n[:, 0], n[:, 1], n[:, 2], look)
+    one = raster._shade(base, n[:, 0], n[:, 1], n[:, 2], look, np.ones(len(n)))
+    zero = raster._shade(base, n[:, 0], n[:, 1], n[:, 2], look, np.zeros(len(n)))
+    assert np.array_equal(plain, one)
+    assert np.allclose(plain - zero, base * sc.LOOK["ambient"])
+
+
+def test_ambient_occlusion_darkens_both_modes_and_is_off_by_default(nac):
+    """Off by default, refused unless a bool, and on it only darkens, in both
+    modes: the sticks a small ellipsoid meets shade it too, so ellipsoid mode
+    loses about 0.6 of what ball mode does on its atoms, not the filing's
+    atoms-only 1-3 % (``docs/wp/1538-measure/results.txt``)."""
+    with pytest.raises(ValueError, match="ambient_occlusion"):
+        render_structure(nac, size=100, ambient_occlusion="yes")
+    darkening = {}
+    for mode in ("ball", "ellipsoid"):
+        plain = render_structure(nac, mode=mode, size=320)
+        lit = render_structure(nac, mode=mode, size=320, ambient_occlusion=True)
+        assert lit.recipe["ambient_occlusion"] and not plain.recipe["ambient_occlusion"]
+        _save(lit, f"ambient_occlusion_{mode}")
+        ink = plain.image[..., :3].astype(float).sum(axis=2) < 3 * 250
+        drop = (plain.image[..., :3].astype(float) - lit.image[..., :3])[ink]
+        assert (drop >= -1).all()                    # it only darkens
+        darkening[mode] = float(drop.mean())
+    assert darkening["ball"] > 3.0 and darkening["ellipsoid"] > 1.0, darkening
 
 
 # ----------------------------------------------------------------------
@@ -1825,7 +2072,8 @@ def test_the_ringed_sphere_lays_its_triangles_on_the_rings_edges():
 
 @pytest.mark.parametrize("suffix", [".pov", ".glb"])
 @pytest.mark.parametrize("kw", [{"outline": True}, {"depth_cue": True}, {"supersample": 4},
-                                {"supersample": 1}, {"dpi": 300}])
+                                {"supersample": 1}, {"dpi": 600}, {"title": "NAC"},
+                                {"ambient_occlusion": True}])
 def test_a_png_only_switch_is_refused_with_a_scene(nac, tmp_path, suffix, kw):
     """Every keyword that only changes how the picture is drawn is refused
     with a scene suffix, which would drop it without a word (#1666's review)."""
@@ -1837,12 +2085,38 @@ def test_a_png_only_switch_is_refused_with_a_scene(nac, tmp_path, suffix, kw):
     assert not path.exists()
 
 
+def test_ambient_occlusion_is_refused_with_an_svg_and_names_the_png(nac, tmp_path):
+    """An .svg is drawn from vector items with no per-pixel darkening, so the
+    option would be dropped without a word and the file would disagree with the
+    call that wrote it (#1641's review); the default, spelled out, is accepted."""
+    path = tmp_path / "nac.svg"
+    with pytest.raises(ValueError, match=r"ambient_occlusion=True .*no vector form.*\.png"):
+        render_structure(nac, size=64, path=path, ambient_occlusion=True)
+    assert not path.exists()
+    render_structure(nac, size=64, path=path, ambient_occlusion=False)
+    assert path.exists()
+
+
+def test_the_pov_refusal_of_occlusion_names_the_switch_that_draws_it(nac, tmp_path):
+    """POV-Ray's cast shadows are not ambient occlusion.  The scene draws it
+    through ``RIETX_RADIOSITY``, which the file is written with off."""
+    with pytest.raises(ValueError, match="RIETX_RADIOSITY"):
+        render_structure(nac, path=tmp_path / "nac.pov", ambient_occlusion=True)
+    with pytest.raises(ValueError, match="Blender's ambient occlusion") as glb:
+        render_structure(nac, path=tmp_path / "nac.glb", ambient_occlusion=True)
+    assert "POV" not in str(glb.value) and "RIETX" not in str(glb.value)
+    path = tmp_path / "plain.pov"
+    render_structure(nac, path=path, size=64)
+    assert "#declare RIETX_RADIOSITY = off;" in path.read_text(encoding="utf-8")
+
+
 def test_the_png_only_refusal_names_every_switch_it_refuses(nac, tmp_path):
     with pytest.raises(ValueError, match=r"^outline=, supersample=, dpi= set how the picture"):
-        render_structure(nac, path=tmp_path / "nac.glb", outline=True, supersample=3, dpi=300)
+        render_structure(nac, path=tmp_path / "nac.glb", outline=True, supersample=3, dpi=600)
     # the defaults, spelled out, are what a scene is written at
     render_structure(nac, size=64, path=tmp_path / "nac.glb", outline=False,
-                     depth_cue=False, supersample=2, dpi=None)
+                     depth_cue=False, supersample=2, title=None, dpi=300)
+    render_structure(nac, size=64, path=tmp_path / "nac.glb", dpi=None)
     _check_glb(*_glb((tmp_path / "nac.glb").read_bytes()))
 
 
@@ -2514,3 +2788,17 @@ def test_the_svg_puts_in_front_what_the_depth_test_does(row, mode):
     ink = (seen >= 0) | (drawn >= 0)
     assert ink.mean() > 0.05
     assert (drawn != seen)[ink].mean() < {"ball": 0.03, "ellipsoid": 0.035}[mode]
+
+
+def test_a_cell_only_phase_renders_as_a_frame_in_the_frames_colour():
+    """A bare cell takes no atom to frame it: the edges fill the picture, and
+    nothing in it is the placeholder carbon's grey (WP-2004)."""
+    figure = render_structure(
+        lebail_scaffold("R -3 c", (4.7591, 4.7591, 12.9918, 90, 90, 120)))
+    assert figure.report.note == "No atoms"
+    assert figure.atoms == []
+    drawn = figure.image[figure.image[..., 3] > 0][:, :3].astype(int)
+    drawn = drawn[(drawn < 250).any(axis=-1)]
+    assert len(drawn) > 1000
+    # every inked pixel is orange, red well over blue
+    assert ((drawn[:, 0] - drawn[:, 2]) > 0).all()

@@ -152,9 +152,22 @@ def test_the_page_reports_the_root_it_scanned(tmp_path):
     with _served(tmp_path) as base:
         script = _get(base + "/watch.mjs").decode()
         payload = _json(base + "/api/runs")
-    assert "scanned " in script
+    assert "scannedText(payload)" in script
     assert payload["root"] == str(tmp_path.resolve())
-    assert payload["runs"] == []
+    assert payload["runs"] == [] and payload["n_total"] == 0
+
+
+def test_the_page_is_told_how_many_runs_there_are_when_the_list_is_cut(tmp_path, monkeypatch):
+    for i in range(3):
+        run = _make_run(tmp_path / f"r{i}", events=_event_line("fit_start"))
+        os.utime(run / runs.EVENTS_FILE, (100.0 + i, 100.0 + i))
+    whole = runs._newest
+    monkeypatch.setattr(runs, "_newest",
+                        lambda root, cache: whole(root, max_runs=2, cache=cache))
+    with _served(tmp_path) as base:
+        payload = _json(base + "/api/runs")
+    assert [Path(r["path"]).name for r in payload["runs"]] == ["r2", "r1"]
+    assert payload["n_total"] == 3
 
 
 # ----------------------------------------------------------------------
@@ -462,8 +475,8 @@ def test_the_directory_argument_is_optional(monkeypatch, tmp_path):
     # both verbs ship on, and `--read-only` is how a reader declines them
     # (WP-1405 for stop, WP-1428 for the GUI launch)
     assert seen["allow_cancel"] is True and seen["allow_gui"] is True
-    main(["somewhere", "--port", "1234"])
-    assert seen["directory"] == "somewhere" and seen["port"] == 1234
+    main([str(tmp_path), "--port", "1234"])
+    assert seen["directory"] == str(tmp_path) and seen["port"] == 1234
     main(["--read-only"])
     assert seen["allow_cancel"] is False and seen["allow_gui"] is False
 
