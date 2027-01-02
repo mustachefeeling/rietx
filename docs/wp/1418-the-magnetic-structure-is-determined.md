@@ -1262,32 +1262,30 @@ no magnetic model declared.
 
 ## Handover log
 
-### 2026-12-29 — a shared position is tested with every moment at zero, in single and joint fits (#1692)
+### 2026-12-29 — a shared position is tested with every moment at zero (#1692)
 
 On branch `owed/moments-c2-20261229` of our fork, with no PR yet. Mike's ruling of 2026-12-23: the null of a
 mixed-occupancy position is every moment on it at zero, read at 9 for one free moment and at 11.83 for two.
 
 *What changed.* A site refined with one modulus for both atoms has a verdict (it read `None`). With two free moduli
 both are held at zero. The sum alone at zero, which large opposed moments could meet, now gives only a sentence in the
-note and the lower end of the interval. A joint fit makes one test over its patterns: the refits run at
-1/(χ²_red·f²) of each pattern as its weight, so what they minimise is what is read. A joint fit also reports
-`PLAN_FREES_NO_MOMENT`. A shared position's note says when its profile found a lower χ² than the fit.
+note and the lower end of the interval. A joint fit reports `PLAN_FREES_NO_MOMENT`. A shared position's note says
+when its profile found a lower χ² than the fit.
 
 *Measured* on simulated patterns (Linux, Python 3.12, tree `254f4af28c`). No moment on either ion: 1 of 1199 fits
 supported with one free moment, 4 of 4108 with two (23 at a cut of 9). 0.5 μ_B on each ion at k = (0 0 ½): Fe³⁺/Ru⁵⁺ 399 of 400 (the old
 test 179 of 400), Fe³⁺/Cr³⁺ 344 of 400, the rest not tested. Near the limit the higher cut costs power: 41 of 200
 against 55 at 0.2 μ_B a position, 42 against 54 at 0.1 μ_B with ten times the counts. That goes back to Mike.
-Joint fits of two patterns: 0 of 400 with no moment, 64 of 100 at 0.3 μ_B in two neutron patterns, 50 of 100 at 0.4 μ_B
-beside an X-ray pattern with a misfit. On seven measured patterns (La₀.₇Ca₀.₃MnO₃ and six of SrLnFeRuO₆) no fitted
+On seven measured patterns (La₀.₇Ca₀.₃MnO₃ and six of SrLnFeRuO₆) no fitted
 number and no verdict of `solve_magnetic` moved; one of its 28 candidates turned supported, at 300 K, with ΔBIC −22.
 
 *Traps.* At exactly zero a moment's angles are lost, so a null holds the modulus at machine epsilon times its value. A
 tie can bring a site along that is not a copy of the position: it is left untested with the reason, since emptying a
-lone 4 μ_B site with an empty position read as Δχ² +36 000. A joint rise read in other units than the refits minimise
-came out at −180 at the minimum.
+lone 4 μ_B site with an empty position read as Δχ² +36 000.
 
-*Next.* Three ions, a refined occupancy and a modulus shared in part between patterns stay untested, with the reason.
-A joint fit reports no `MOMENT_UNSUPPORTED` for a moment alone on its site.
+*Next.* Three ions and a refined occupancy stay untested, with the reason. A joint fit does not make the test. One is
+built on our fork (`owed/moments-joint-position-20270102`) and waits for a measured joint fit, since every number for
+it is simulated. A joint fit reports no `MOMENT_UNSUPPORTED` for a moment alone on its site.
 
 ### 2026-12-26 — PR #2646 merged, and joined to the label paths (docs, and one merge)
 

@@ -508,7 +508,6 @@ After the fit, rietx refits a copy with every moment on the position held at 0 a
 With two free moments the cut is 11.83, the χ² value of the same size for two.
 A zero sum is not the same as no moment: Fe<sup>3+</sup> and Ru<sup>5+</sup> have different form factors, so opposed moments with Σ occ·m = 0 still scatter.
 Where only the sum is in doubt, the note says so.
-A joint fit makes one test over all its patterns: each pattern's rise is read in that pattern's own χ²<sub>red</sub>·f², and the rises are added.
 It is not an exact 3σ point: at zero moment the null is a χ̄² mixture {cite}`self1987`. Calibrated on synthetic positions only; not yet validated.
 A refit a full profile cut below the fit withholds the verdict; the note says where to refit from.
 A flagged position's profile interval is on |Σ occ·m|, not on either modulus.

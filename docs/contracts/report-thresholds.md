@@ -632,7 +632,7 @@ channels there.  It gave them only where they passed ``OFF_REGION_CHI2_RED_HIGH`
 is tested with every moment on it at zero, where only the sum was.
 ``COSITED_SUPPORT_DELTA_CHI2`` (9) keeps its value and is the cut for one free
 moment; two are read at 11.83.  A site refined with one modulus for both atoms
-now has a verdict, and so has a joint fit, where ``supported`` read ``None``.
+now has a verdict, where ``supported`` read ``None``.
 ``cosited_delta_chi2_zero`` is the rise at that null, so it moves on every such
 position.  No fitted number moved.
 
