@@ -986,7 +986,8 @@ const RESIDUAL_COLUMNS = { weighted: "delta_over_sigma", delta: "obs_minus_calc"
  *   "delta" or "cumulative".
  * - `hidden`: the curves not drawn, as "obs", "masked", "calc", "bkg", "diff"
  *   and "ticks:<phase>".
- * - `labels`: `{ y, resid }`, the two y axis titles, as functions.
+ * - `labels`: `{ x, y, resid }`, the axis titles, as functions. Without `x` the
+ *   shared axis is 2θ in degrees.
  * - `layers`: per pane key ("main", "ticks", "resid"), `{ under, over }` lists
  *   of `(u) => void`, run before the grid and after the series, each clipped
  *   to its pane's plot area (`clipped`).
@@ -1078,7 +1079,8 @@ export function pattern(uPlot, host, curves, spec) {
         data: mainData(), hooks: hooks("main") },
       { key: "ticks", height: tickHeight(Object.keys(state.c.ticks).length), range: [0, 1], yLabels: false,
         series: [{ show: false }], data: nulls(), hooks: hooks("ticks", { draw: [drawTicks] }) },
-      { key: "resid", share: 0.24, xLabels: true, xLabel: "2θ (°)", auto: spec.ranges?.resid,
+      { key: "resid", share: 0.24, xLabels: true, xLabel: spec.labels?.x?.() ?? "2θ (°)",
+        auto: spec.ranges?.resid,
         label: () => spec.labels?.resid?.() ?? "",
         series: [{ show: residShown(), stroke: ink("diff"), width: 1 }],
         data: residData(), hooks: hooks("resid", { drawAxes: [drawZero] }) },

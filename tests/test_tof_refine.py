@@ -1636,7 +1636,7 @@ def test_a_bank_is_evaluated_before_any_fit(tmp_path):
 
 
 @pytest.mark.parametrize("case", ["density", "counts", "limits", "excluded",
-                                  "lorentzian", "slack", "absorbing"])
+                                  "lorentzian", "absorbing"])
 @pytest.mark.parametrize("history", [False, True])
 def test_a_bank_evaluated_at_a_fits_answer_is_the_fit(case, history):
     """Equal, never close: the curve, σ, the ticks, every statistic that does
@@ -1654,9 +1654,6 @@ def test_a_bank_evaluated_at_a_fits_answer_is_the_fit(case, history):
         instrument.source.profile_tof.gam1.value = 8.0
         # a coarse answer stage: a result is still measured on 1e-4 windows
         plan.stages[-1].lorentz_window_tol = 1e-2
-    elif case == "slack":
-        # without a history this slack was dropped, by predict on a grid too
-        plan.stages[-1].window_slack_deg = 300.0
     elif case == "absorbing":
         instrument.geometry.capillary_radius_mm = 3.0
         structure.phases[0].extinction = P(value=50.0, min=0.0)

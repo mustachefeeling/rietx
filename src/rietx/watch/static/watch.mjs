@@ -4,8 +4,9 @@
 // DOM are next door in `watch-core.mjs`, where the suite can call them. The
 // picture is drawn by `rxplot.mjs`, the chart module every browser page draws
 // with (WP-1461), over the uPlot `index.html` loads before this.
-import {LAYOUT_DEFAULT, ago, axisOf, clampSize, clock, curvesOf, deltaRange,
-        deltaTitle, dragged, esc, guiReason, hasBackground, intensityRange,
+import {LAYOUT_DEFAULT, ago, axisOf, axisTitle, clampSize, clock, curvesOf,
+        deltaRange, deltaTitle, dragged, esc, guiReason, hasBackground,
+        intensityRange,
         legendOf, nextLayout, num, parseLayout, pct, rowName, sizeField,
         paletteFrom, runLabel, runTitle, scannedText,
         tickText} from './watch-core.mjs';
@@ -449,7 +450,7 @@ function hoverTick(state, at) {
     tip.hidden = true;
     return;
   }
-  setText(tip, tickText(row, j));
+  setText(tip, tickText(row, j, state.snap.axis));
   const over = u.over.getBoundingClientRect();
   const plot = state.div.getBoundingClientRect();
   tip.style.left = `${over.left - plot.left + u.valToPos(row.two_theta[j], 'x')}px`;
@@ -471,7 +472,7 @@ function makeChart(id, snap) {
   state.fig = pattern(window.uPlot, div, curvesOf(snap), {
     colors: () => palette,
     hidden: hiddenOf(state),
-    labels: {y: () => 'intensity',
+    labels: {x: () => axisTitle(state.snap.axis), y: () => 'intensity',
              resid: () => deltaTitle(state.snap.weighted)},
     // Both y ranges are this page's (`watch-core.mjs`): the intensity is the
     // observed points' in view, and Δ/σ is a ladder rung for the stage. A

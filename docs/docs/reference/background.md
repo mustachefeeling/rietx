@@ -29,7 +29,7 @@ A background replaced in `ref.instrument` itself is refused at the next fit wher
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `BackgroundPSpline.breakpoints` | `list[float]` | required | the knots in 2θ, at least two, strictly increasing |
+| `BackgroundPSpline.breakpoints` | `list[float]` | required | the knots in 2θ (in µs on a time-of-flight bank), at least two, strictly increasing |
 | `BackgroundPSpline.coefficients` | `list[Parameter]` | required | exactly `len(breakpoints) + 2` of them, for the clamped cubic basis |
 | `BackgroundPSpline.lambda_smooth` | `float` | 1.0, ≥ 0 | the penalty weight, a pure number against the data's own weight per coefficient |
 | `BackgroundPSpline.lambda_units` | `"dimensionless"` or `"intensity"` | `"dimensionless"` | `"intensity"` restores the rows of 1.5 and earlier, whose λ moved with the intensity unit |
@@ -46,6 +46,8 @@ Adding or removing a knot renumbers the coefficients after it.
 One on a cubic that the new knots do not have is dropped, and a warning names it.
 
 `BackgroundPSpline.for_range` builds uniform knots over a 2θ range, about `knot_step_deg` apart (default 5°), with no air term.
+The default is for a 2θ range: a range past 180 has to state the spacing, in its own unit.
+On a time-of-flight bank a fit refuses knots that all lie before or after the fitted flight times, as knots typed in degrees do.
 
 ```python
 from rietx.schemas.instrument import BackgroundPSpline

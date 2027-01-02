@@ -350,6 +350,7 @@ A multi-bank experiment is several instruments, one per bank, because DIFC, the 
 A bank's parameter table carries its own rows: `instrument.source.difc`, `instrument.source.difa`, `instrument.source.tzero`, `instrument.source.difb`, `instrument.source.profile_tof.*` and `instrument.source.incident_spectrum.p*`.
 It does not carry the constant-wavelength rows whose roles these play: `instrument.profile.*` (the widths), `instrument.zero_shift` (the zero) and the two specimen position aberrations.
 A pattern naming one of those matches nothing on a bank, and `vary=True` written on one of them is refused by name.
+A value left on one, as when a scan's instrument is the template for a bank, would change nothing, so a fit or `evaluate` on the bank refuses it by name too.
 
 ```python
 from rietx import Instrument

@@ -123,14 +123,25 @@ export function curvesOf(snap) {
 }
 
 /**
- * What the pointer on tick `j` of `row` says: its Miller index over its 2θ.
+ * The picture's x axis title. A snapshot's `axis` says what its `two_theta`
+ * holds, which on a time-of-flight bank is flight times in µs; one written
+ * before the field names none and reads as 2θ.
+ */
+export function axisTitle(axis) {
+  return axis === 'tof' ? 'time of flight (µs)' : '2θ (°)';
+}
+
+/**
+ * What the pointer on tick `j` of `row` says: its Miller index over its 2θ, or
+ * over its flight time where the snapshot's `axis` is "tof".
  *
  * A row written before WP-1438 has positions and no indices, since `rietx
  * watch` opens directories somebody else wrote. It says its 2θ alone, rather
  * than a label reading `undefined`.
  */
-export function tickText(row, j) {
-  const at = `${row.two_theta[j].toFixed(4)}°`;
+export function tickText(row, j, axis) {
+  const x = row.two_theta[j];
+  const at = axis === 'tof' ? `${x.toFixed(1)} µs` : `${x.toFixed(4)}°`;
   const indexed = Array.isArray(row.hkl)
     && row.hkl.length === row.two_theta.length;
   return indexed ? `${hklLabel(row.hkl[j])}\n${at}` : at;

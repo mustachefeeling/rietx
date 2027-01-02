@@ -33,6 +33,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from operator import attrgetter
 from typing import Literal
 
 import numpy as np
@@ -356,6 +357,23 @@ def _bank_absent(instrument: Instrument, path: str) -> bool:
     """Whether ``path`` is one of :data:`BANK_ABSENT_PATHS` on a bank."""
     return (instrument.source.kind == "neutron_tof"
             and path in BANK_ABSENT_PATHS)
+
+
+def bank_absent_values(instrument: Instrument) -> list[tuple[str, float, float]]:
+    """Each :data:`BANK_ABSENT_PATHS` row of ``instrument`` that holds another
+    value than a new bank's, as ``(path, value, that default)``.
+
+    Nothing on a bank reads such a row, held or free, so a value on one is a
+    claim the fit would drop.
+    """
+    new = Instrument.tof_neutron_bank(difc=1.0, two_theta_bank_deg=90.0)
+    out = []
+    for path in BANK_ABSENT_PATHS:
+        row = attrgetter(path.removeprefix("instrument."))
+        value, default = row(instrument).value, row(new).value
+        if value != default:
+            out.append((path, value, default))
+    return out
 
 
 def extra_component_parameters(components) -> list[tuple[str, Parameter]]:

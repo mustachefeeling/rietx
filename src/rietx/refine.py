@@ -147,7 +147,12 @@ from .model.forward import (
     share_windows,
     window_loss,
 )
-from .model.forward_tof import CompiledTOFModel, compile_tof_model
+from .model.forward_tof import (
+    WINDOW_MIN_US,
+    WINDOW_SLACK_FRAC,
+    CompiledTOFModel,
+    compile_tof_model,
+)
 from .model.geometry import cell_volumes, fit_geometry_table
 from .model.microstructure import (
     floored_paths,
@@ -229,6 +234,7 @@ from .params.vector import (
     _is_wavelength,
     _tie_text,
     background_parameters,
+    bank_absent_values,
     cell_ran_away,
     clear_fixed_site_flags,
     is_literal_path,
@@ -275,6 +281,7 @@ from .schemas.instrument import (
     KA2_RATIO,
     NEUTRON_SOURCE_KINDS,
     Background,
+    BackgroundPSpline,
     Instrument,
     crystal_two_theta,
     mosaic_crystal_polarization,
@@ -1207,7 +1214,10 @@ def _compile_for(structure: Structure, instrument: Instrument,
     ``limits`` and ``window_slack`` are **on the pattern's own axis**: degrees
     on a constant-wavelength scan, microseconds on a bank.  They are spelled
     without a unit here for that reason: the keywords a caller writes state one,
-    and :func:`~rietx.schemas.pattern.fit_window` has settled which it was.
+    and :func:`~rietx.schemas.pattern.fit_window` has settled which it was.  A
+    stage's ``window_slack_deg`` is degrees and a fit of a bank refuses it
+    (:func:`_refuse_degrees_on_a_bank`), so a slack in µs here is one an
+    earlier release's recorded step ran on.
 
     ``orbit_split`` reaches both compilers: a site's multiplicity is decided
     once, at the fit's start, on either axis (WP-2052).  ``window_area_tol``
@@ -3901,6 +3911,58 @@ def _refuse_unstated_texture(structure: Structure, instrument: Instrument,
         if phase.texture is not None and pm not in ("lebail", "pawley"):
             refuse_unstated_texture(instrument.geometry.kind,
                                     f"phases.{ip}.texture", verb)
+
+
+def _refuse_degrees_on_a_bank(data: PatternData, instrument: Instrument, verb: str, *,
+                              stages: Sequence[Stage] = (),
+                              limits: tuple[float, float] | None = None) -> None:
+    """Refuse ``verb`` where a value stated in degrees would meet a flight time.
+
+    Three inputs reached a time-of-flight bank with nothing said: a stage's
+    ``window_slack_deg``, added to its windows as microseconds; a value on a
+    constant-wavelength row a bank does not read
+    (:data:`~rietx.params.vector.BANK_ABSENT_PATHS`, the held half of the
+    refusal a varied one gets, #442); and P-spline knots that miss the fitted
+    flight times altogether, whose background is then one level, since the
+    basis holds its end values outside its knots.
+
+    Asked where a fit starts, before any work, and never where a recorded step
+    is read back: a step an earlier release ran is drawn as it ran.
+    """
+    if data.axis != "tof" or instrument.source.kind != "neutron_tof":
+        return
+    for stage in stages:
+        if stage.window_slack_deg is not None:
+            raise ValueError(
+                f"{verb}: stage {stage.name!r} declares window_slack_deg="
+                f"{stage.window_slack_deg:g}, a margin in degrees 2θ, and this "
+                f"pattern is a time-of-flight bank, whose peak windows are "
+                f"flight times. Leave window_slack_deg unset: a bank's windows "
+                f"take {WINDOW_MIN_US:g} µs plus {100.0 * WINDOW_SLACK_FRAC:g} % "
+                f"of the peak's flight time on each side.")
+    if stated := bank_absent_values(instrument):
+        one = len(stated) == 1
+        said = ", ".join(f"{path} = {value:g}" for path, value, _ in stated)
+        back = ", ".join(f"{default:g}" for _, _, default in stated)
+        raise ValueError(
+            f"{verb}: {said}: {'a constant-wavelength value' if one else 'constant-wavelength values'} "
+            f"that a neutron_tof bank does not read, so "
+            f"{'it changes' if one else 'they change'} nothing. A bank carries "
+            f"{'its role under its' if one else 'their roles under their'} own "
+            f"name{'' if one else 's'} ({BANK_ROLES}). Set it there, and put "
+            f"{'this one' if one else 'these'} back to {back}.")
+    bkg = instrument.background
+    if isinstance(bkg, BackgroundPSpline):
+        x = data.x()
+        lo, hi = (x[0], x[-1]) if limits is None else limits
+        first, last = bkg.breakpoints[0], bkg.breakpoints[-1]
+        if last <= lo or first >= hi:
+            raise ValueError(
+                f"{verb}: the P-spline background's knots run from {first:g} to "
+                f"{last:g} and the fitted flight times from {lo:g} to {hi:g} µs, "
+                f"so no channel lies between two knots and the background would "
+                f"be one constant level. On a time-of-flight bank a knot is a "
+                f"flight time in µs: space breakpoints over the fitted range.")
 
 
 def _draw_without_atoms(model: CompiledModel, structure: Structure) -> None:
@@ -10265,6 +10327,10 @@ class Refinement:
                             instrument=self.instrument,
                             two_theta_limits=two_theta_limits,
                             tof_limits=tof_limits, d_limits=d_limits)
+        # evaluate() asks for itself, and hands on a recorded step's own slack
+        if not self._evaluating:
+            _refuse_degrees_on_a_bank(data, self.instrument, "Refinement.fit()",
+                                      stages=plan.stages, limits=limits)
         require_counts(data, "Refinement.fit()", limits=limits)
         self._before_write()
         # read before anything moves, then dropped: a fit that raises part way
@@ -11817,6 +11883,8 @@ class Refinement:
                             tof_limits=tof_limits, d_limits=d_limits)
         if limits is None:
             limits = self._limits
+        _refuse_degrees_on_a_bank(data, self.instrument, "Refinement.run_stage()",
+                                  stages=[stage], limits=limits)
         require_counts(data, "Refinement.run_stage()", limits=limits)
         self._before_write()
         self._mode = mode
@@ -12178,6 +12246,8 @@ class Refinement:
                             instrument=self.instrument,
                             two_theta_limits=two_theta_limits,
                             tof_limits=tof_limits, d_limits=d_limits)
+        _refuse_degrees_on_a_bank(data, self.instrument, "Refinement.evaluate()",
+                                  limits=self._limits if limits is None else limits)
         return self._evaluated(data, mode, limits).result_
 
     def _evaluated(self, data: PatternData, mode: Mode | None,
@@ -13021,7 +13091,9 @@ class Refinement:
             counts += (", " if counts else "") + f"{len(kept)} held by the stage"
         lines.append(f"    held: {counts or 'none'}")
         if self._excluded_regions:
-            ranges = ", ".join(f"{lo:.2f}-{hi:.2f}°" for lo, hi in self._excluded_regions)
+            unit = " µs" if self.result_.axis == "tof" else "°"
+            ranges = ", ".join(f"{lo:.2f}-{hi:.2f}{unit}"
+                               for lo, hi in self._excluded_regions)
             lines.append(f"    excluded: {ranges}")
         # WP-2075: beside ``excluded:``, never in place of it, until the
         # maintainer rules which (#1219's question 2); only where the limits

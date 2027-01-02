@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {
-  LADDER, LAYOUT_DEFAULT, PHASE_TOKENS, ago, axisOf, clampSize, clock,
+  LADDER, LAYOUT_DEFAULT, PHASE_TOKENS, ago, axisOf, axisTitle, clampSize, clock,
   curvesOf, deltaRange, deltaTitle, dragged, esc, extent, finiteOf, guiReason,
   hasBackground, hklLabel, intensityRange, legendOf, nextLayout, num,
   parseLayout, pct, paletteFrom, rowName, runLabel, runTitle, scannedText,
@@ -444,6 +444,15 @@ test('a tick names its reflection over its angle', () => {
   const row = {two_theta: [25, 44.25], hkl: [[1, 1, 0], [2, 0, -1]]};
   assert.equal(tickText(row, 0), '(1 1 0)\n25.0000°');
   assert.equal(tickText(row, 1), '(2 0 −1)\n44.2500°');
+});
+
+test('a bank names its flight time, and the axis says so', () => {
+  const row = {two_theta: [20005.25, 31000], hkl: [[1, 1, 0], [2, 0, -1]]};
+  assert.equal(tickText(row, 0, 'tof'), '(1 1 0)\n20005.3 µs');
+  assert.equal(tickText({two_theta: [25]}, 0, 'two_theta'), '25.0000°');
+  assert.equal(axisTitle('tof'), 'time of flight (µs)');
+  // a snapshot written before the field names no axis
+  assert.equal(axisTitle(undefined), '2θ (°)');
 });
 
 test('a row written before the indices keeps the angle alone', () => {

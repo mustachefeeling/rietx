@@ -1144,7 +1144,8 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
             "interval it was measured over. It sits two orders of magnitude above any "
             "specimen, and `BOUND_HIT` reports it if reached. Setting max to any finite "
             "value, however large, is your own claim and switches that default off. The "
-            "Δd/d the width implies is in `RefinementResult.microstructure`."
+            "Δd/d the width implies is in `RefinementResult.microstructure`. On a "
+            "time-of-flight bank the value keeps this meaning: it is (360/π)·Δd/d."
         ),
         unit="deg 2θ", default="0.0",
         typical="0-0.3 deg",
@@ -1175,7 +1176,9 @@ PARAMETER_HELP: dict[str, HelpEntry] = {
             "the instrumental U. Freeing it while U is also free fits one quantity "
             "twice, and the guard reports the correlation. It has the same default "
             "upper bound as `lor_strain`, squared. This parameter is a variance, so the "
-            "limit on the width it contributes applies to its square root."
+            "limit on the width it contributes applies to its square root. On a "
+            "time-of-flight bank the value keeps this meaning: it is (360/π)² times the "
+            "square of Δd/d."
         ),
         unit="deg² 2θ", default="0.0",
         typical="0-0.05 deg²",
@@ -7048,7 +7051,9 @@ STAGE_FIELD_HELP: dict[str, HelpEntry] = {
             "then move past those windows solves once more on fresh ones, and a declared "
             "value never does. A fit whose starting model may sit far from the data "
             "declares it, such as the Pawley validation that an indexing "
-            "candidate goes through."
+            "candidate goes through. It is a 2θ, so a fit of a time-of-flight bank "
+            "refuses a declared value: a bank's windows take their margin from the "
+            "flight time."
         ),
         unit="deg 2θ", default="null",
         typical="leave empty outside indexing validation",

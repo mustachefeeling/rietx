@@ -50,6 +50,7 @@ from ..crystallography.stephens import S_NAMES
 from ..model.components import COMPONENT_AGGREGATE
 from ..model.forward import CompiledModel
 from ..model.geometry import _room_notes
+from ..model.profiles.caglioti import microstrain_width
 from ..optimize.qpa import unmeasured_reason
 from ..params.vector import BANK_SIZE_UNITS
 from ..schemas.common import Parameter
@@ -749,11 +750,18 @@ def _profile_description(instrument: Instrument, structure: Structure | None = N
     it would describe a model that did not run (and, a bank's table carrying
     no such rows, would quote five zeros as if they had been refined).  Its
     size pair is K/L in Å⁻¹ and its square, so those two are stated in that
-    unit rather than in the parameter's degree default.
+    unit rather than in the parameter's degree default.  Its strain pair is
+    stored as the degrees 2θ a tanθ multiplies, which a bank has no use for, so
+    those two are stated as the Δd/d (a FWHM) they stand for, and its square.
     """
     units: dict[str, str] = {}
+    to_bank: dict[str, float] = {}
 
     def v(p, path: str) -> str:
+        if (f := to_bank.get(path.rpartition(".")[2])) is not None:
+            p = p.model_copy(update={
+                "value": f * p.value,
+                "stderr": None if p.stderr is None else f * p.stderr})
         return _value(p, unknown=path in no_su)
 
     if instrument.source.kind == "neutron_tof":
@@ -774,7 +782,10 @@ def _profile_description(instrument: Instrument, structure: Structure | None = N
             f"gamma = {v(p.gam0, t + 'gam0')} + {v(p.gam1, t + 'gam1')} d + "
             f"{v(p.gam2, t + 'gam2')} d^2 in us.",
         ]
-        units = dict(BANK_SIZE_UNITS)
+        units = dict(BANK_SIZE_UNITS, lor_strain="(delta-d/d)",
+                     gauss_strain="(delta-d/d)^2")
+        strain = float(microstrain_width(1.0))
+        to_bank = {"lor_strain": strain, "gauss_strain": strain ** 2}
     else:
         prof, geom = instrument.profile, instrument.geometry
         shape = ("Voigt (exact convolution)" if prof.shape == "voigt" else

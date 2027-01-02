@@ -1907,10 +1907,24 @@ class BackgroundPSpline(Base):
         return self
 
     @classmethod
-    def for_range(cls, lo: float, hi: float, *, knot_step_deg: float = 5.0,
+    def for_range(cls, lo: float, hi: float, *, knot_step_deg: float | None = None,
                   lambda_smooth: float = PSPLINE_LAMBDA_SMOOTH,
                   vary: bool | None = None) -> "BackgroundPSpline":
-        """Uniform knots covering [lo, hi] at ~``knot_step_deg`` spacing."""
+        """Uniform knots covering [lo, hi] at ~``knot_step_deg`` spacing.
+
+        ``None`` is 5° of 2θ.  A range that runs past 180 is no range of 2θ, so
+        there the spacing has to be stated, in the unit of ``lo`` and ``hi``:
+        5 µs put a knot on nearly every channel of a time-of-flight bank.
+        """
+        if knot_step_deg is None:
+            if hi > 180.0:
+                raise ValueError(
+                    f"BackgroundPSpline.for_range({lo:g}, {hi:g}): the spacing "
+                    f"used when none is given is 5° of 2θ, and no 2θ passes 180°. "
+                    f"Give knot_step_deg= in the unit of this range, which on a "
+                    f"time-of-flight bank is µs; knot_step_deg="
+                    f"{(hi - lo) / 20.0:.3g} gives 21 knots.")
+            knot_step_deg = 5.0
         n = max(int(round((hi - lo) / knot_step_deg)) + 1, 2)
         breaks = [lo + (hi - lo) * i / (n - 1) for i in range(n)]
         return cls(

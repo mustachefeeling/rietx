@@ -225,6 +225,7 @@ from .refine import (
     _reader_diagnostics,
     _refined_state,
     _refined_y,
+    _refuse_degrees_on_a_bank,
     _refuse_flags,
     _refuse_modulation_outside_pawley,
     _refuse_part_of_a_rotation,
@@ -3205,6 +3206,9 @@ class JointRefinement:
                                   tof_limits=tof_limits, d_limits=d_limits)
         # every pattern, since each has its own Rwp beside the pooled one
         for i, (d, lim) in enumerate(zip(data, limits, strict=True)):
+            _refuse_degrees_on_a_bank(d, self.mtable.instruments[i],
+                                      f"JointRefinement.fit(), pattern {i} of {n}",
+                                      limits=lim)
             require_counts(d, f"JointRefinement.fit(), pattern "
                               f"{i} of {n}", limits=lim)
         weights = [1.0] * n if weights is None else list(weights)

@@ -54,6 +54,7 @@ import numpy as np
 
 from ..crystallography.symmetry import _sorted_with_ties, reflection_label_row
 from ..runs import _replace
+from ..schemas.pattern import is_tof_model
 from .compare import decimation_index
 
 #: The file a run's viewer reads. Flat in a ``LiveSession`` directory, beside
@@ -198,6 +199,8 @@ def build_snapshot(model, table, outcome, stage_name: str, *,
                                this stage's own arrays, P from
                                ``count_free_parameters`` as the stage's record
                                and node take it (a Pawley block included);
+    ``axis``                   what ``two_theta`` holds: ``"two_theta"`` in
+                               degrees, or ``"tof"`` in µs on a bank;
     ``two_theta``/``y_obs``    ``CompiledModel.tt``/``.y_obs``, the in-range
                                points ``compile_model`` masked to;
     ``y_calc``                 ``model.evaluate`` at the decoded θ, read off
@@ -215,8 +218,9 @@ def build_snapshot(model, table, outcome, stage_name: str, *,
     values = table.decode(outcome.theta)
     # ``.grid`` rather than ``.tt``: the axis-blind accessor both
     # ``CompiledModel`` and ``CompiledTOFModel`` carry, so a flight-time
-    # snapshot's payload holds microseconds under this same key rather than
-    # raising on a constant-wavelength-only attribute.
+    # snapshot's payload holds microseconds under this same key, which its
+    # ``axis`` says, rather than raising on a constant-wavelength-only
+    # attribute.
     tt = np.asarray(model.grid, dtype=np.float64)
     y_obs = np.asarray(model.y_obs, dtype=np.float64)
     # one background pass, not two: ``evaluate`` sums its own (WP-2354, C2)
@@ -243,9 +247,7 @@ def build_snapshot(model, table, outcome, stage_name: str, *,
         "schema": SCHEMA_VERSION,
         "written": time.time(),
         "stage": stage_name,
-        # ``CompiledTOFModel`` carries no ``sigma_measured`` (T-1/T-1c never
-        # extended this field there); ``None`` is honest rather than a guess.
-        "weighted": getattr(model, "sigma_measured", None),
+        "weighted": model.sigma_measured,
         "statistics": {
             "rwp": float(stats.rwp), "gof": float(stats.gof),
             "chi2": float(stats.chi2), "rp": float(stats.rp),
@@ -253,6 +255,7 @@ def build_snapshot(model, table, outcome, stage_name: str, *,
         },
         "n_points": int(len(tt)),
         "n_drawn": int(len(idx)),
+        "axis": "tof" if is_tof_model(model) else "two_theta",
         "two_theta": [round(float(v), TWO_THETA_DECIMALS) for v in tt[idx]],
         "y_obs": _json_list(_round_significant(y_obs[idx], digits)),
         "y_calc": _json_list(_round_significant(y_calc[idx], digits)),

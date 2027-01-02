@@ -118,7 +118,7 @@ These are the fields of `Stage`, and [stage settings](settings.md#stage-settings
 | `NodeAction.strain_seed` | `0.0` | the microstrain in ppm that starts an all-zero Stephens block, and where a block that starts outside its cone is moved under LM |
 | `NodeAction.restraint_weight_scale` | `1.0` | the weight on the geometric restraints |
 | `NodeAction.ftol` | `None` | the tolerance the stage stopped at; `None` is the solver's 1e-9 |
-| `NodeAction.window_slack_deg` | `None` | the extra 2θ on each side of a reflection's window, in degrees |
+| `NodeAction.window_slack_deg` | `None` | the extra 2θ on each side of a reflection's window, in degrees. In µs on a time-of-flight bank's step, which only a release before 1.16 wrote |
 | `NodeAction.lorentz_window_tol` | `None` | a bank's Lorentzian window tolerance the plan handed the stage; `None` is the answer's 1e-4, and every stage off a bank |
 | `NodeAction.tie_axial_ratios` | `False` | `"auto"` where the stage could tie the axial-divergence ratio H/L to S/L; the node's state holds the tie it made |
 

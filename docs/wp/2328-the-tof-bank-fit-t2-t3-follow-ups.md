@@ -66,6 +66,7 @@ pull `alpha1` down.
   (`watch/static/watch-core.mjs`, `tickText`); both read, not looked at in a browser. No test writes a bank's snapshot. A comment there
   says that `CompiledTOFModel` has no `sigma_measured`, which it now has. The numbers are right and
   only the words are wrong. How the axis is named is Mike's (time of flight).
+  *Settled 2027-01-02: the snapshot names its `axis`, and the page prints µs (handover log).*
 - **2026-12-24, from the issue triage in PR #2595: four time-of-flight issues, all reproduced.** Checked at `0b6208092` (Windows, `[dev]`),
   each with its issue's own script. All four are Mike's area, and he filed them.
   - **#2594, a silent wrong curve.** `predict(result.tof)` is wrong beside an excluded region on a
@@ -380,6 +381,23 @@ unit, and each other task is ticked or declined with its reason.
   WP-2318 (absorption on a bank).
 
 ## Handover log
+
+- **2027-01-02** — A time-of-flight fit no longer takes a number given in degrees as microseconds, or
+  drops it, without saying so. Three inputs are now refused by name before any work: a stage's
+  `window_slack_deg`, a value left on a constant-wavelength row (the held half of #442's refusal), and
+  P-spline knots that miss the fitted flight times. `BackgroundPSpline.for_range` asks for a spacing
+  where the range runs past 180. Four texts stop printing a bank in degrees: the summary's excluded
+  regions, the refinement CIF's strain (now Δd/d, a FWHM), and the live view's axis title and tick
+  text, which read the snapshot's new `axis` key. That settles the live-view item under § Inherited (#362).
+  - *Measured on main.* A margin of 0.3 became 0.3 µs beside the bank's own 19 to 93 µs. On the
+    synthetic silicon bank, a one-stage cell fit then quoted its esd 7.3 times too wide (8.5e-5 Å for
+    1.2e-5 Å) and no diagnostic fired. None of the constant-wavelength values moved the curve by one bit. Knots
+    from 5 to 120 gave Rwp 0.083 for 0.068.
+  - *What stays.* A step an earlier release ran on a slack in µs still evaluates as it ran. Running
+    that step again is refused. No stored value or unit moved: strain on a bank is still stored as
+    the coefficient in degrees, so `print(structure)` still says `deg 2θ`.
+  - *Open, the maintainers' to decide.* Whether a stage gets a margin of its own in µs, and whether
+    strain on a bank is stored as Δd/d.
 
 - **2026-12-30** — A TOPAS time-of-flight file no longer loses part of a peak-shape equation in
   silence in three more cases. (1) TOPAS computes a width, a rate, a fraction or a position for each
