@@ -22,10 +22,12 @@ import rietx as rx
 from rietx.crystallography.magnetic.isotropy import candidates
 from rietx.crystallography.magnetic.supercell import magnetic_supercell
 from rietx.io.exporters import refinement_cif_doc
+from rietx.model.forward import compile_model
 from rietx.schemas.common import Parameter
 from rietx.schemas.structure import Phase
 from tests import test_magnetic_k_trials as K
 from tests import test_magnetic_solve as S
+from tests import test_modulation as Q
 
 M = S._magnetic_module
 
@@ -214,7 +216,7 @@ def test_another_phases_moment_is_carried_and_not_charged():
     assert trial.moments[0].magnitude == pytest.approx(3.0, abs=0.1)
     assert trial.n_moment_parameters == 3      # the class alone has three
     refined = {p.path: p for p in trial._result.parameters}
-    moment = refined["phases.1.atoms.0.moment.dof0"]
+    moment = refined["phases.1.atoms.Mn1.moment.dof0"]
     assert moment.vary and abs(moment.value) == pytest.approx(2.0, abs=0.15)
 
 
@@ -246,6 +248,47 @@ def test_a_phase_with_its_own_intensities_is_carried(intensities):
         assert trial._structure.phases[1].intensities == intensities
 
 
+@pytest.mark.parametrize("vary", [True, None])
+def test_a_carried_phases_modulation_vector_refines(vary):
+    """The solve's last stage frees q with the cell (WP-2420).  It freed the cell
+    alone: with q set to refine every class was refused, and with q left to the plan
+    it stood where the nuclear fit had put it."""
+    qz = "phases.1.modulation.vectors.0.qz"
+    cell = (4.6, 5.3, 7.1, 90.0, 90.0, 90.0)
+
+    # the second phase's peaks, drawn at the true q and added to the first's
+    data = pattern([magnetic_perovskite(3.0)])
+    alone = rx.Structure(phases=[Q._phase(Q._mod(0.31), cell=cell)])
+    draw = compile_model(alone, S.neutron(), data, mode="lebail")
+    rows = draw.phases[0].reflections
+    size = np.random.default_rng(3).uniform(400.0, 4000.0, len(rows))
+    size[rows.is_satellite] *= 0.5
+    draw.phases[0].hkl_intensity = size
+    extra = np.asarray(draw.evaluate(Q._values(alone, S.neutron())))
+    y = np.random.default_rng(4).poisson(np.maximum(data.intensity + extra, 1.0))
+    data = rx.PatternData(two_theta=data.two_theta, intensity=y.astype(float).tolist())
+
+    # the nuclear fit leaves q where it starts, 0.005 off, for the solve to move
+    carried = Q._phase(Q._mod(0.315, vary=None), cell=cell).model_copy(
+        update={"intensities": "pawley"})
+    ref = rx.Refinement(rx.Structure(phases=[S.perovskite(), carried]), S.neutron())
+    ref.fit(data, plan=PLAN)
+    assert ref.fitted_structure.phases[1].modulation.vectors[0].qz.value == 0.315
+    ref.set_vary(qz, vary)
+    solution = rx.solve_magnetic(ref, data, **KW)
+    assert solution.best.bns_number == S.A_TYPE_BNS
+    assert not [c for c in solution.caveats if "freed no parameter" in c]
+    assert all(trial._result.parameter(qz).vary for trial in solution.trials)
+    # the wrong classes misfit the first phase, so only the winner's q is judged
+    q = solution.best._result.parameter(qz)
+    assert abs(q.value - 0.31) < 4 * q.stderr < 0.0025
+    if vary:
+        from rietx.viz.plots import plot_result
+
+        Q.OUTPUT.mkdir(parents=True, exist_ok=True)
+        plot_result(solution.best._result, path=Q.OUTPUT / "solve_carried_modulation.png")
+
+
 def test_a_magnetic_phase_without_structure_intensities_is_refused():
     data = pattern([magnetic_perovskite(3.0)])
     ref = fitted([S.perovskite().model_copy(update={"intensities": "pawley"})], data)
@@ -261,7 +304,7 @@ def _tied(data, tie) -> rx.Refinement:
     return ref
 
 
-B_AL = "phases.1.atoms.0.biso"
+B_AL = "phases.1.atoms.Al1.biso"
 
 
 @pytest.mark.xdist_group("solve-keeps-phases")
@@ -324,7 +367,7 @@ def test_a_carried_magnetic_phase_the_fit_has_moved_is_not_judged_again():
     ref = rx.Refinement(rx.Structure(phases=[S.perovskite(), ordered]), S.neutron())
     ref.fit(data, plan=rx.RefinementPlan(closing_window_tol=None, stages=[rx.Stage("one", [
         "phases.*.scale", "instrument.background.c*", "phases.*.cell.*",
-        "phases.1.atoms.0.biso"])]))
+        "phases.1.atoms.Mn1_1.biso"])]))
     solution = rx.solve_magnetic(ref, data, **KW)
     assert solution.verdict == "solved", solution.reason
     assert solution.best.bns_number == S.A_TYPE_BNS

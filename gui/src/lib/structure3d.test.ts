@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { faceData, instanceData } from "./gl3d";
+import { faceData, instanceData, lightBasis, occlusionDirections } from "./gl3d";
 import {
   CELL_WIDTH_PX,
   EDGE_WIDTH_PX,
@@ -66,7 +66,7 @@ import {
 
 function site(extra: Partial<Site> = {}): Site {
   return {
-    index: 0, path: "phases.0.atoms.0", label: "La", species: "La",
+    index: 0, path: "phases.0.atoms.La", label: "La", species: "La",
     element: "La", color: "#aabbcc", radius: 2.0, metal: true, occ: 1,
     biso: 0.5, u_iso: 0.006, aniso: false, multiplicity: 1, special: true,
     npd: false, ...extra,
@@ -83,7 +83,7 @@ function geometry(extra: Partial<Geometry> = {}): Geometry {
               [0, 0, 4], [4, 0, 4], [0, 4, 4], [4, 4, 4]],
     edges: [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3],
             [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]],
-    sites: [site(), site({ index: 1, path: "phases.0.atoms.1", label: "B",
+    sites: [site(), site({ index: 1, path: "phases.0.atoms.B", label: "B",
                            species: "B", element: "B", color: "#e0a080",
                            radius: 0.84, metal: false, multiplicity: 2,
                            aniso: true })],
@@ -729,6 +729,7 @@ describe("the Python renderer's scene rules", () => {
              opening: number[];
              axis: Array<{ payload: string; axis: number; rotation: number[] }> };
     fog: Array<{ scene: number; rotation: number[]; span: number[] | null }>;
+    occlusion: { directions: number[][]; bases: number[][] };
   };
 
   // the corpus carries twelve significant figures
@@ -761,6 +762,12 @@ describe("the Python renderer's scene rules", () => {
                  STICK_FLOOR: c.STICK_FLOOR, FLAT_AXIS: c.FLAT_AXIS,
                  CELL_WIDTH_PX: c.CELL_WIDTH_PX, EDGE_WIDTH_PX: c.EDGE_WIDTH_PX,
                  POLY_ALPHA: c.POLY_ALPHA, FILL_COLOR: c.FILL_COLOR });
+  });
+
+  it("lights ambient occlusion from the Python copy's directions (WP-1538)", () => {
+    const dirs = occlusionDirections();
+    close(dirs, corpus.occlusion.directions, "occlusion.directions");
+    close(dirs.map(lightBasis), corpus.occlusion.bases, "occlusion.bases");
   });
 
   it("builds every scene the Python copy builds", () => {

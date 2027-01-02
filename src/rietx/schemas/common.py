@@ -10,11 +10,12 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from contextvars import ContextVar
 from functools import lru_cache
 from types import MappingProxyType
 from typing import Annotated, Any, ClassVar, Literal, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 
 from .._nearmiss import check_choice, did_you_mean, quoted
@@ -28,7 +29,7 @@ from .._nearmiss import check_choice, did_you_mean, quoted
 #: under that number, so a PR rebased onto a ``main`` already bumped keeps
 #: ``main``'s number.  Decided 2026-10-15, after six concurrent PRs had
 #: renumbered one another after every merge.
-SCHEMA_VERSION = "0.64"
+SCHEMA_VERSION = "0.65"
 
 #: Intensity model.  ``rietveld`` computes |F|² from the structure; ``lebail``
 #: partitions the observed intensity among reflections by an iterated
@@ -393,22 +394,21 @@ class Parameter(Base):
 
     Attributes
     ----------
-    value:
-        Current value in the unit given by ``unit``.
-    vary:
-        The caller's refine setting, three-valued (WP-2341).  ``True``
-        refines the parameter in every fit; a staged plan must free it at
-        one of its stages, or the fit is refused before any work.  ``False``
-        fixes it: no stage frees it.  ``None``, the default, leaves it to
-        the plan.  Whether a row is free in the working table now is a
-        different fact, ``ParameterRow.free``.
-    min, max:
-        Inclusive bounds passed to the bounded minimiser, which refines the
-        value in these units (WP-1938).  A ``transform`` written before
-        schema 0.46 is folded into them on read
-        (:func:`legacy_transform_bounds`).
-    stderr:
-        Estimated standard deviation, filled in by the refinement.
+    value
+        The number itself, in ``unit``. A fit starts from it and writes the refined
+        value back.
+    vary
+        ``True`` refines the parameter in every fit, and a plan that never frees it
+        is refused before any work. ``False`` fixes it. ``None`` leaves it to the
+        plan. Whether a row is free now is ``ParameterRow.free``.
+    min, max
+        The lowest and highest value a fit may give it, limits included. An infinite
+        limit is no limit.
+    unit
+        The unit's name. No value is converted by it. ``None`` is no unit stated.
+    stderr
+        The esd (estimated standard deviation) a fit wrote with the value. ``None``
+        means no fit has measured one.
     """
 
     value: float
@@ -663,12 +663,13 @@ def reading_stored_document(info) -> bool:
 
 
 #: The pydantic validation context for a structure that is the **candidate of
-#: ``Refinement.edit``**, written in the atom numbering of the structure it
-#: replaces.  ``edit`` reads each carried restraint into the candidate's own
-#: numbering (``twins.carry_restraints``), drops one on a removed atom with a
+#: ``Refinement.edit``**, whose restraints still name the atoms of the
+#: structure it replaces.  ``edit`` puts each carried restraint on a renamed
+#: atom's new label and reads a value restraint's path onto the new structure
+#: (``twins.carry_restraints``), drops one on a removed atom with a
 #: warning, and then checks every atom reference
 #: (``Structure._check_atom_references``).  Validating the candidate's
-#: restraint indices before that would refuse the removal of a restrained atom
+#: restraints before that would refuse the removal of a restrained atom
 #: that ``edit`` accepts, so under this context they are left to ``edit``
 #: (WP-2140).  Read only through :func:`validating_edit_candidate`.
 EDIT_CANDIDATE = MappingProxyType({"edit_candidate": True})
@@ -694,6 +695,12 @@ def declared_fills(declared: Parameter, present) -> dict[str, object]:
     """
     return {attr: getattr(declared, attr) for attr in ("min", "max", "unit")
             if attr not in present}
+
+
+#: The class whose assignment pydantic is about to re-validate, from
+#: ``_InheritsDeclaredDefaults.__setattr__`` until its construction validator
+#: reads it.  A ``ContextVar``, so two threads assigning do not see each other.
+_ASSIGNING: ContextVar[type | None] = ContextVar("_ASSIGNING", default=None)
 
 
 class _InheritsDeclaredDefaults(Base):
@@ -753,9 +760,17 @@ class _InheritsDeclaredDefaults(Base):
     default whose declaration leaves ``max`` unset, so after
     ``phase.lor_size = ...`` the object a caller held as ``phase.gauss_size``
     was no longer the model's, and a change made to it reached nothing
-    (WP-2088's code review).  ``info.field_name`` names the assigned field on
-    that pass and is ``None`` on construction, which is how the validator
-    tells the two apart.
+    (WP-2088's code review).
+
+    **The two passes are told apart by :data:`_ASSIGNING`**, which
+    ``__setattr__`` sets to its class and the validator clears as it reads it.
+    That pass runs before pydantic validates the assigned value, so a model of
+    the same class built from a dict inside that value finds it cleared and
+    inherits.  A model of another class (``phase.atoms = [{...}]``) never
+    matches it.  ``info.field_name`` cannot tell them apart.
+    Before pydantic 2.12 it is ``None`` on both passes.  From 2.12 a model
+    nested in a parent is given the parent's field name, so every nested dict
+    read as an assignment and lost its declared range.
 
     Detected with ``model_fields_set`` (for a raw dict, its keys) rather than
     by comparing with the bare defaults, since an explicit ``min=-inf`` is
@@ -786,10 +801,13 @@ class _InheritsDeclaredDefaults(Base):
 
     @model_validator(mode="before")
     @classmethod
-    def _inherit_declared_bounds(cls, data: object, info: ValidationInfo) -> object:
+    def _inherit_declared_bounds(cls, data: object) -> object:
         """Construction's half of the seam: each field handed in inherits."""
-        if not isinstance(data, dict) or info.field_name is not None:
-            return data  # an assignment's pass: ``__setattr__`` has filled it
+        if _ASSIGNING.get() is cls:
+            _ASSIGNING.set(None)  # the assigned value's own models are built
+            return data  # ``__setattr__`` has filled it
+        if not isinstance(data, dict):
+            return data
         return {name: cls._inherit_declared(name, raw) if name in cls.model_fields
                 else raw for name, raw in data.items()}
 
@@ -805,7 +823,12 @@ class _InheritsDeclaredDefaults(Base):
                 raise ValidationError.from_exception_data(cls.__name__, [{
                     "type": "value_error", "loc": (name,), "input": value,
                     "ctx": {"error": exc}}]) from None
-        super().__setattr__(name, value)
+        # a property's setter runs no validator, so none would clear the mark
+        token = _ASSIGNING.set(cls if name in cls.model_fields else None)
+        try:
+            super().__setattr__(name, value)
+        finally:
+            _ASSIGNING.reset(token)
 
     @classmethod
     def _inherit_declared(cls, name: str, raw: object) -> object:
@@ -861,18 +884,42 @@ Fraction = Annotated[float, Field(ge=0.0, le=1.0)]
 
 
 class Provenance(Base):
-    """Everything needed to reproduce a result."""
+    """Everything needed to reproduce a result.
+
+    Attributes
+    ----------
+    package_version
+        The version of rietx that made the result.
+    schema_version
+        The version of the stored format it was written in.
+    backend
+        What computed the derivatives, such as ``numpy`` or ``jax``. An indexing
+        result does not record its own. It shows the defaults of this field,
+        ``dtype`` and ``solver``.
+    dtype
+        The precision of the arithmetic. ``float64/jacobian:float32`` says the
+        derivatives were computed in single precision.
+    solver
+        The least-squares driver: ``lm`` for the package's own bounded
+        Levenberg-Marquardt, or ``trf`` for SciPy's trust region.
+    report_thresholds_version
+        The version of the rules a ``FitReport`` judges by.
+    created_utc
+        When the result was made, as an ISO time in UTC. ``None`` on a record built
+        by hand.
+    notes
+        Further settings of the run, by name. A joint fit notes its pattern weights,
+        and an indexing run its search settings. Empty for an ordinary fit.
+    """
 
     package_version: str
     schema_version: str = SCHEMA_VERSION
     backend: str = "numpy"
     dtype: str = "float64"
-    #: which least-squares driver produced the values — "trf" (scipy, the
-    #: reference) or "lm" (the bounded LM with constraint vocabulary, WP-0601).
     #: Provenance because the drivers differ in what they can enforce (the
-    #: Stephens cone), not merely in how fast they converge.
+    #: Stephens cone), not merely in how fast they converge (WP-0601).
     solver: str = "trf"
-    #: version of the FitReport gates/vocabulary contract; the engines stamp
+    #: the engines stamp
     #: the live ``report.schemas.THRESHOLDS_VERSION`` here (the default exists
     #: only for hand-built records and cannot be the constant itself — that
     #: would import the report package into the base schemas)
@@ -884,6 +931,28 @@ class Provenance(Base):
 class Diagnostic(Base):
     """A structured, actionable message produced by the engine.
 
+    Attributes
+    ----------
+    level
+        ``error`` marks an answer not to use, ``warning`` one to check first, and
+        ``info`` a fact to know.
+    code
+        The finding's fixed name, such as ``BOUND_HIT``. :func:`rietx.help.explain`
+        says what each one means.
+    message
+        One sentence on what was found in this case, with its numbers.
+    where
+        The parameter paths, or other names, the finding is about. Empty means it
+        concerns the whole answer.
+    suggestion
+        One sentence on what to do next. ``None`` where the finding offers no
+        action.
+    value
+        The finding's main number, such as a correlation coefficient. ``None`` means
+        it has no single number.
+
+    Notes
+    -----
     Three texts, each written once (WP-1985).  ``message`` is the observation:
     one sentence on what this case found, carrying its numbers.  ``suggestion``
     is the action: one sentence on what to do next.  :attr:`explanation` is
@@ -939,7 +1008,7 @@ class Diagnostic(Base):
 
         A name in :data:`rietx.help.DIAGNOSTIC_VIEWS`, such as
         ``"plot_for_vlm.overview"``.  ``None`` where no view has been checked
-        for the code, which is most codes.  The pointer is a name and never an image, so the caller
+        for the code, which is every code today.  The pointer is a name and never an image, so the caller
         decides whether to draw it.
         """
         from ..help import DIAGNOSTIC_VIEW_OF

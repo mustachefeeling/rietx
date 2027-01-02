@@ -9,6 +9,13 @@ The choice is about what the background is allowed to imitate.
 `Instrument.background` is a union discriminated on `kind`.
 `BackgroundChebyshev.kind`, `BackgroundPSpline.kind`, `BackgroundFixedPlusChebyshev.kind` and `BackgroundManual.kind` make a saved instrument come back as the model it was.
 
+A parameter path names a term by its number, so `instrument.background.c3` is another quantity in another kind of background.
+When `Refinement.edit` changes the kind, it drops each tie and restraint on the old terms, and a warning names them.
+Where the last stage left the old background free, the next `Refinement.run_stage` refines every term of the new one, less any fixed by its own setting.
+The scale of a measured blank waits for a stage that frees it.
+A point added to a background of placed points waits for a stage that frees it.
+A background replaced in `ref.instrument` itself is refused at the next fit where a tie or a restraint names one of its terms.
+
 ## Chebyshev polynomial
 
 `BackgroundChebyshev` is a shifted Chebyshev polynomial over the fitted range.
@@ -31,9 +38,12 @@ The choice is about what the background is allowed to imitate.
 One `lambda_smooth` means the same stiffness in counts, in a normalised unit and at any step size.
 It does not make the penalty's cost independent of the counts: on a well-counted pattern with a broad hump, the default of 1 can be stiffer than the data supports ([What the pure number leaves to the counts](../theory/background.md#what-the-pure-number-leaves-to-the-counts)).
 
-The air term is absent unless you declare it, for example with `Parameter(value=1e-3, min=0.0)`, or `auto_background` does.
-`auto_background` declares it only when the pattern diagnostics report the rise.
+The air term is absent unless you declare it, for example with `Parameter(value=1e-3, min=0.0)`.
 Absent, it has no parameter name, so no plan can free it.
+
+Adding or removing a knot renumbers the coefficients after it.
+`Refinement.edit` moves each tie and restraint to its coefficient's new number, a coefficient told by the knots its cubic stands on.
+One on a cubic that the new knots do not have is dropped, and a warning names it.
 
 `BackgroundPSpline.for_range` builds uniform knots over a 2θ range, about `knot_step_deg` apart (default 5°), with no air term.
 
@@ -44,10 +54,12 @@ bkg = BackgroundPSpline.for_range(2.0, 40.0, knot_step_deg=5.0)
 assert len(bkg.coefficients) == len(bkg.breakpoints) + 2
 ```
 
-`auto_background` sizes a model to a pattern.
-It takes the knot spacing from the amorphous-hump score, and adds the air term only where the diagnostics ask for it.
+`auto_background` builds a model over a pattern's range.
+It puts a P-spline knot every 3° and declares no air term.
+For another spacing call `BackgroundPSpline.for_range(lo, hi, knot_step_deg=...)`.
+The 3° spacing is not tested on neutron data, or on peaks several degrees broad.
 With `kind="chebyshev"` it gives a polynomial whose order BIC chose.
-It returns a `BackgroundChoice`, which carries the model and the scores each choice was made on.
+It returns a `BackgroundChoice`, which carries the model with its knot spacing or its order scan.
 Assign `BackgroundChoice.background` to `Instrument.background`, as in `ins.background = rx.auto_background(data).background`.
 Before 1.10 the call returned the model alone.
 
@@ -55,14 +67,11 @@ Before 1.10 the call returned the model alone.
 |---|---|
 | `BackgroundChoice.background` | the model, a P-spline or a Chebyshev |
 | `BackgroundChoice.kind` | `"pspline"` or `"chebyshev"` |
-| `BackgroundChoice.amorphous_hump_score`, `BackgroundChoice.hump_trigger` | the score the knot spacing was chosen on, and the trigger above which the knots are 3° apart rather than 8° |
-| `BackgroundChoice.knot_step_deg` | the knot spacing chosen, in degrees 2θ |
-| `BackgroundChoice.air_scatter_gain`, `BackgroundChoice.air_scatter_trigger` | the score the 1/(2θ) term was chosen on, and the trigger above which it is declared |
-| `BackgroundChoice.air_scatter` | whether the model carries the 1/(2θ) term |
+| `BackgroundChoice.knot_step_deg` | the knot spacing, 3° 2θ |
 | `BackgroundChoice.selection` | the Chebyshev order scan: every order tried, with its BIC and Durbin-Watson d, and whether d reached the stop |
 | `BackgroundChoice.seed_level` | the count every coefficient starts at under `seed=True` |
 
-A field the kind made no choice on is `None`: the P-spline fields on a Chebyshev, `selection` on a P-spline, and `seed_level` without `seed=True`.
+A field that does not apply is `None`: `knot_step_deg` on a Chebyshev, `selection` on a P-spline, and `seed_level` without `seed=True`.
 
 The order scan is a `BackgroundSelection`, the same object `rietx.background.select_chebyshev_order` returns.
 
@@ -125,6 +134,7 @@ Every preset plan refines them.
 A fit that names no plan stops and asks, so pass `vary=True` for one.
 A point placed in the GUI arrives ticked.
 The points must cover the fitted range: a channel outside them is refused at the fit rather than extrapolated.
+In a joint fit each pattern has its own points, so the first height of the second pattern is `pattern.1.instrument.background.h0`.
 A time-of-flight bank refuses a manual background, because it has no 2θ axis to place the points on.
 
 ```python
@@ -137,6 +147,6 @@ assert bkg.curve == "cubic"
 
 To fix a height you trust, set it fixed: `ref.set_vary("instrument.background.h2", False)`, which `ref.hold` also does.
 Adding or deleting a point renumbers the heights after it.
-A fix is the height's own setting, so it moves with its point, and `Refinement.edit` moves each tie and free path to its point's new number, a point told by its 2θ.
+A fix is the height's own setting, so it moves with its point, and `Refinement.edit` moves each tie, restraint and free path to its point's new number, a point told by its 2θ.
 The report names every held height (`BACKGROUND_POINTS_HELD`), since the background-absorption screen cannot see one.
 It warns where a held point sits above the data (`BACKGROUND_POINT_ABOVE_DATA`).

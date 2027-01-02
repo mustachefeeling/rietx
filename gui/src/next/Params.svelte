@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Picked } from "./agent";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   /**
    * The Parameters panel at `/next` (WP-2216): `panels/Params.svelte` (WP-2126),
@@ -43,17 +43,24 @@
    * rules 11 and 12), and waits while edits are pending, since a deleted atom
    * renumbers the paths a pending edit names. The filter row's ⋯ holds the
    * bulk Free and Fix. The Instrument band's ⋯ holds Source and geometry…,
-   * which opens the Instrument dialog (WP-2218, rows 133-136).
+   * which opens the Instrument dialog (WP-2218, rows 133-136), and the
+   * surface roughness and peaks the instrument can carry (WP-2378).
    *
    * The layout rule (2026-11-07): no click moves the layout unless it asks
    * to. So the editor and its popover float (`position: fixed`), a pending
    * edit is a tint, a box and a padlock share one 18 px slot, and every
    * number sits in slots sized from the last fit, never from what is typed.
    */
-  import { structureScript, type Say } from "./console";
+  import { instrumentScript, modelsScript, structureScript, type Say } from "./console";
   import { methodNotes, methodRows, methodWord, type Method,
            type PhaseMethod } from "../lib/method";
+  import { FEATURE_LABELS, featureHints, featureRows, orientationOf, type Feature, type Hint,
+           type PhaseFeatures } from "../lib/features";
+  import { instrumentCommands, instrumentHints, instrumentRows, type InstrumentFeatures,
+           type InstrumentHint, type Roughness } from "../lib/instrumentfeatures";
   import { ApiError, api } from "../api";
+  import { refusalOf, type Refusal } from "../lib/refusal";
+  import FileRefusal from "../panels/FileRefusal.svelte";
   import Help from "../Help.svelte";
   import HeldMark from "../HeldMark.svelte";
   import Padlock from "../Padlock.svelte";
@@ -63,12 +70,14 @@
   import { paramKey, resolve, type HelpCorpus } from "../lib/help";
   import { drawnU, editText, expText, numParts, slotWidth, slotsFor, type NumParts,
            type Slots } from "../lib/numslot";
-  import { buildTree, MATRIX, phaseTitle, triState, type AtomRow, type Group, type Line,
+  import { buildTree, componentsOf, MATRIX, phasesNamed, phaseTitle, triState, withoutComponent,
+           type AtomRow, type Component, type Group, type Line,
            type Section } from "../lib/paramtree";
   import type { AtomNames, ParamsDraft, VariableSpec } from "../lib/recovery";
   import { asGlob, editState, matches, panelRows, selection,
            validateEdit, varyEdit, varyOf, type ParamRow } from "../lib/table";
   import Ask, { type AskField } from "./Ask.svelte";
+  import { tableFonts } from "./fonts";
   import Instrument from "./Instrument.svelte";
   import type { Anode } from "./instrument";
   import Menu, { type MenuAt, type MenuEntry } from "./Menu.svelte";
@@ -77,10 +86,11 @@
   import SymbolText from "../SpaceGroup.svelte";
   import { shortTitle, unitText } from "./words";
   import { put, unsent, unsentFields } from "../lib/pending";
-  import { formulaExamples, formulaName, hintValue, insertName, isFormula, nameList, namedPaths, renamePath,
+  import { formulaExamples, formulaName, hintValue, insertName, isFormula, nameList, namedPaths, renamePath, storedNames,
            tieFormula, tieSources, variableFor, variableNameProblem, type Candidate,
            type NameContext, type ResolveContext } from "./formula";
   import { tip } from "../lib/keys";
+  import { atomAt, atomBase, atomIndex, splitAtom } from "../lib/atompath";
 
   let {
     head = null,
@@ -135,6 +145,8 @@
   let symmetry = $state<any[]>([]);
   /** each phase's method and what it can be switched to (WP-2393) */
   let methods = $state<PhaseMethod[]>([]);
+  let features = $state<PhaseFeatures[]>([]);
+  let instrumentFeatures = $state<InstrumentFeatures | null>(null);
   let letters = $state<any[]>([]);
   let query = $state("");
   let error = $state("");
@@ -142,7 +154,9 @@
    *  moved head triggers clears `error`, and an apply that lands its first
    *  call and fails its second moves the head (gui/CLAUDE.md, WP-1014). */
   let refusal = $state("");
-  let loading = $state(false);
+  /** the last CIF that was not loaded, drawn while `refusal` is its sentence */
+  let fileRefused = $state.raw<Refusal | null>(null);
+  let loading = $state(true);
   /** user-closed sections and groups; everything starts open, and nothing
    *  closes itself (first review: a section never folds itself) */
   let closed = $state(new Set<string>());
@@ -241,6 +255,10 @@
 
   const glob = $derived(asGlob(query));
   const matched = $derived(new Set(matches(rows, glob).map((r) => r.path)));
+  /** the free ones of the rows the filter shows. With no filter it is the
+   *  server's own count, which leaves out what the run mode fixes. */
+  const shownFree = $derived(query.trim()
+    ? rows.filter((r) => matched.has(r.path) && r.vary && !r.mode_fixed).length : nFree);
   const AXES = ["x", "y", "z"] as const;
   const byPath = $derived(new Map(rows.map((r) => [r.path, r])));
   const bulk = $derived(selection(rows, glob));
@@ -250,6 +268,7 @@
       name: p.name, space_group: p.space_group,
       crystal_system: symmetry[i]?.crystal_system,
       ties: symmetry[i]?.ties, fixed_angles: symmetry[i]?.fixed_angles,
+      axis: p.preferred_orientation?.axis,
       atoms: (p.atoms ?? []).map((a: any) => ({ label: a.label, species: a.species })),
     })),
     sites,
@@ -279,7 +298,7 @@
       for (const item of section.items) {
         if (item.kind === "row") add(item.column, item.row);
         else if (item.kind === "group") {
-          for (const l of [...item.lines, ...(item.fold?.lines ?? [])]) add(l.column, l.row);
+          for (const l of [...item.lines, ...(item.fold?.lines ?? [])]) add(l.column, l.row && scaled(l.row, l.factor ?? 1));
         }
       }
     }
@@ -313,6 +332,9 @@
     const out = new Map<string, number>();
     for (const section of tree) {
       for (const item of section.items) {
+        if (item.kind === "group") {
+          for (const l of item.lines) if (l.factor) out.set(l.row!.path, l.factor);
+        }
         if (item.kind !== "atoms") continue;
         for (const atom of item.atoms) {
           for (const c of atom.adp?.cells ?? []) if (c.dof && c.factor !== 1) out.set(c.dof.path, c.factor);
@@ -447,8 +469,16 @@
     loading = true;
     const at = head;
     try {
-      const [p, s] = await Promise.all([api.params(), api.structure()]);
-      served = panelRows(p.parameters);
+      // the tables' faces too, since the panel takes its width as they first
+      // draw and never again (WP-2378)
+      const [p, s, ins] = await Promise.all([api.params(), api.structure(),
+        // its menu alone reads this, so the table never fails with it
+        Promise.resolve().then(() => api.instrument()).catch(() => null), tableFonts()]);
+      // the atom a phase with a cell and no atoms stores is none of the
+      // specimen's, so it has no row here (WP-2004)
+      const placeholders: string[] = s.placeholders ?? [];
+      served = panelRows(p.parameters).filter((r) =>
+        !placeholders.some((path) => r.path.startsWith(`${path}.`)));
       nFree = p.n_free;
       live = !!p.live;
       functions = p.functions ?? [];
@@ -462,6 +492,8 @@
       sites = s.sites ?? [];
       symmetry = s.symmetry ?? [];
       methods = s.methods ?? [];
+      features = s.features ?? [];
+      instrumentFeatures = ins?.features ?? null;
       error = "";
       const n = s.structure?.phases?.length ?? 0;
       // the Wyckoff letters are their own route (WP-1035: a miss costs
@@ -521,6 +553,44 @@
     tieValues = new Map([...tieValues].filter(([path]) => tieEdits.has(path)));
   }
 
+  /** `path` once the Apply carrying `names` has renamed its atom, whose label
+   *  is part of the path (WP-2140). */
+  function renamedPath(path: string, names: typeof nameEdits): string {
+    const at = splitAtom(path);
+    const label = at && names.get(at.base)?.label;
+    return label ? `${atomBase(at.phase, label)}${at.rest && `.${at.rest}`}` : path;
+  }
+
+  /** An edit made while that Apply was on its way, and a picked value, follow
+   *  their atom to its new name. */
+  function follow(names: typeof nameEdits) {
+    if (![...names.values()].some((fields) => fields.label)) return;
+    moveKeys((path) => renamedPath(path, names));
+  }
+
+  /** Read the path of every pending edit and picked value through `to`, and
+   *  drop those it answers null for. */
+  function moveKeys(to: (path: string) => string | null) {
+    const rekey = <V>(map: Map<string, V>) => new Map([...map].flatMap(([path, v]) => {
+      const now = to(path);
+      return now === null ? [] : [[now, v] as const];
+    }));
+    edits = rekey(edits);
+    varyEdits = rekey(varyEdits);
+    holdEdits = rekey(holdEdits);
+    limitEdits = rekey(limitEdits);
+    restraintEdits = rekey(restraintEdits);
+    positionEdits = rekey(positionEdits);
+    nameEdits = rekey(nameEdits);
+    tieEdits = rekey(tieEdits);
+    tieValues = rekey(tieValues);
+    equalEdits = new Map([...rekey(equalEdits)].flatMap(([path, source]) => {
+      const now = to(source);
+      return now === null ? [] : [[path, now] as const];
+    }));
+    picked = new Set([...picked].map(to).filter((path) => path !== null));
+  }
+
   /** One `PATCH /api/params`: the route's answer when it landed, null when it
    *  was refused, which is drawn as `refusal`. */
   async function patch(body: Record<string, unknown>): Promise<any | null> {
@@ -563,6 +633,7 @@
    *  which is what "Apply and refine" waits on before it runs anything. */
   export async function apply(): Promise<boolean> {
     closeEditor(true);
+    if (editor) return false;   // it stayed open on what it refuses
     if (!touched) return true;
     if (invalid.length) return false;
     const { values } = valueState;
@@ -614,9 +685,9 @@
       const onInstrument = [...went.limits.keys()].some((p) => p.startsWith("instrument."));
       const onStructure = went.restraints.size > 0
         || [...went.limits.keys()].some((p) => !p.startsWith("instrument."));
-      const args = [onStructure ? "structure=…" : "", onInstrument ? "instrument=…" : ""]
+      const args = [onStructure ? "structure=..." : "", onInstrument ? "instrument=..." : ""]
         .filter(Boolean).join(", ");
-      say("call", `ref.edit(${args})  # limits and restraints`, null);
+      say("call", `ref.edit(${args})  # limits and restraints`, modelsScript(landed.changed.edited));
     }
     for (const [path, flag] of went.hold) {
       if (!flag) say("call", `ref.unhold(${JSON.stringify(path)})`);
@@ -625,7 +696,9 @@
     // a formula typed over a user tie released the old one first
     const released = Object.keys(tied).filter((path) => tied[path] === null || tied[path].untied);
     if (released.length) say("call", `ref.untie(${py(released)})`);
-    if (Object.keys(values).length) say("call", `ref.set_values(${py(values)})`);
+    // a value typed with its limit went inside that edit
+    const plain = Object.fromEntries(Object.entries(values).filter(([path]) => !went.limits.has(path)));
+    if (Object.keys(plain).length) say("call", `ref.set_values(${py(plain)})`);
     // the server projected each position onto its site's DOFs and set them
     // as one node; its answer names the values, which is the call to repeat
     const moved: Record<string, Record<string, number>> = landed.changed?.positions ?? {};
@@ -633,7 +706,7 @@
       const set = Object.assign({}, ...Object.values(moved));
       // where each atom landed, read off the rows the answer carried
       const where = Object.keys(moved).map((atom) => `${atom} to ${py(["x", "y", "z"]
-        .map((axis) => byPath.get(`${atom}.${axis}`)?.value ?? null))}`);
+        .map((axis) => byPath.get(renamedPath(`${atom}.${axis}`, went.names))?.value ?? null))}`);
       say("call", `ref.set_values(${py(set)})  # ${where.join("; ")}`);
     }
     for (const reading of Object.values(tied)) if (reading) say("call", reading.call);
@@ -652,13 +725,15 @@
       say("call", `ref.remove_variable(${JSON.stringify(name)})`);
     }
     const renamed = [...went.names].flatMap(([atom, fields]) => {
-      const [, phase, , j] = atom.split(".");
+      const { phase, label } = splitAtom(atom)!;
+      const j = atomIndex(structure?.phases?.[phase]?.atoms, label);
       return Object.entries(fields).map(([field, text]) =>
         `structure.phases[${phase}].atoms[${j}].${field} = ${JSON.stringify(text)}`);
     });
     // what the verbs warned, under the calls (WP-2303)
     const warnings = warned(landed);
     settle(went);
+    follow(went.names);
     // a limit, a restraint and a position change the structure as well as the
     // rows, so the whole panel re-reads
     await load();
@@ -791,16 +866,6 @@
     dropUnknown();
   }
 
-  /** A history node's values, from the History tab's Restore (WP-2211), in
-   *  place of the value and position edits on screen, as the design's Restore
-   *  does. The pending flags, holds, limits and restraints stay. */
-  export function loadRestore(plan: { values: Record<string, string>;
-                                      positions: Record<string, Record<string, string>> }) {
-    closeEditor(false);
-    edits = new Map(Object.entries(plan.values));
-    positionEdits = new Map(Object.entries(plan.positions));
-  }
-
   /** A hold or release on one path from another panel: the Background graph's
    *  "Hold at last fit" chips (WP-2218). One pending set, so the action bar
    *  counts it once, Apply sends it once, and the recovery copy carries it. */
@@ -847,6 +912,7 @@
   type Open =
     | { kind: "filter"; at: MenuAt; anchor: HTMLElement }
     | { kind: "instrument"; at: MenuAt; anchor: HTMLElement }
+    | { kind: "component"; component: Component; at: MenuAt; anchor: HTMLElement | null }
     | { kind: "phase"; phase: number; at: MenuAt; anchor: HTMLElement }
     | { kind: "method"; phase: number; at: MenuAt; anchor: HTMLElement }
     | { kind: "atom"; phase: number; atom: number; at: MenuAt; anchor: HTMLElement | null }
@@ -894,6 +960,14 @@
     menu = { kind: "atom", phase, atom, at, anchor: null };
   }
 
+  /** A broad or extra peak's own menu, opened by a right-click on its row. */
+  function componentMenu(event: MouseEvent, component: Component) {
+    event.preventDefault();
+    const at = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY }
+      : below(event.currentTarget as HTMLElement);
+    menu = { kind: "component", component, at, anchor: null };
+  }
+
   /** The matrix's own menu, opened by a right-click on its rows, as the
    *  atom row's is. */
   function adpMenu(event: MouseEvent, phase: number, atom: number, path: string) {
@@ -904,12 +978,11 @@
   }
 
   /** Every U^ij DOF of an atom, filtered or not: exactly what the site
-   *  symmetry lets move (`phases.i.atoms.j.adp.*`), which the matrix's one
-   *  box frees or fixes together. A held DOF stays out, as a group head's
-   *  box leaves its held members alone. */
+   *  symmetry lets move (`phases.0.atoms.O1.adp.*`), which the matrix's one
+   *  box frees or fixes together. */
   function adpRows(atom: AtomRow): ParamRow[] {
     const prefix = `${atom.path}.adp.`;
-    return rows.filter((r) => r.path.startsWith(prefix) && (r.refinable || r.vary) && !isHeld(r));
+    return rows.filter((r) => r.path.startsWith(prefix) && (r.refinable || r.vary));
   }
 
   /** The free elements of an atom's matrix, each with the DOF it names. */
@@ -931,7 +1004,8 @@
     query.trim() ? `${verb} ${n} matching` : `${verb} all ${n}`;
 
   function siteOf(phase: number, atom: number): any {
-    return sites.find((s: any) => s.path === `phases.${phase}.atoms.${atom}`) ?? null;
+    const label = structure?.phases?.[phase]?.atoms?.[atom]?.label;
+    return sites.find((s: any) => s.path === atomBase(phase, label)) ?? null;
   }
 
   const menuItems = $derived.by<MenuEntry[]>(() => {
@@ -947,12 +1021,16 @@
       ];
     }
     if (m.kind === "instrument") {
-      return [{ id: "instrument", label: "Source and geometry…", ...gate }];
+      return [{ id: "instrument", label: "Source and geometry…", ...gate }, "-",
+              ...instrumentRows(instrumentFeatures, wait)];
     }
+    if (m.kind === "component") return [{ id: "delete", label: "Delete", ...gate }];
     if (m.kind === "phase") {
       return [
         { id: "rename", label: "Rename…", ...gate },
         { id: "add", label: "Add atom…", ...gate },
+        "-",
+        ...featureRows(features[m.phase], wait),
         "-",
         { id: "cif", label: "Replace from CIF…", disabled: !!wait,
           title: wait || "Replace the whole structure, every phase, with a CIF's" },
@@ -966,7 +1044,7 @@
       // is shown greyed with the server's reason, never as a live row that
       // does nothing when ticked
       return adpCells(m.path).map(({ label, dof }) => {
-        const stuck = isHeld(dof) || !(dof.refinable || dof.vary);
+        const stuck = !boxed([dof]).length;
         return {
           id: dof.path, label: `Refine ${label}`, checked: varyOf(dof, varyEdits),
           disabled: busy || stuck, title: stuck ? dof.held_because || "held" : undefined,
@@ -997,21 +1075,37 @@
       else if (id === "fix") void bulkVary(false);
       return;
     }
-    if (m.kind === "instrument") {
-      if (id === "instrument") instrumentOpen = true;
+    if (m.kind === "component") {
+      // a peak is named by its place, which an agent's edit can give to another
+      // while this menu is open
+      if (!componentsOf(rows).some((c) => c.index === m.component.index && c.title === m.component.title)) {
+        refusal = "The peaks changed while this menu was open. Open it again.";
+        return;
+      }
+      void switchInstrument(m.component.kind, false, { index: m.component.index })
+        .then((why) => { refusal = why; });
       return;
     }
     const r = m.anchor?.getBoundingClientRect();
     const at = r ? { x: Math.max(4, r.right - 260), y: r.bottom + 4 } : { x: m.at.x, y: m.at.y };
+    if (m.kind === "instrument") {
+      if (id === "instrument") instrumentOpen = true;
+      else chooseInstrument(id, at);
+      return;
+    }
     if (m.kind === "phase") {
       const phase = m.phase, current = structure?.phases?.[phase];
+      if (id.startsWith("feature:")) {
+        chooseFeature(phase, id.slice("feature:".length), at);
+        return;
+      }
       if (id === "rename") {
         ask = { at, label: "Rename the phase", submit: "Rename",
                 fields: [{ id: "name", label: "Name", value: current?.name ?? "" }],
                 send: (v) => editStructure((s) => { s.phases[phase].name = v.name.trim(); },
                   `renamed phase ${phase}`,
                   `structure.phases[${phase}].name = ${JSON.stringify(v.name.trim())}  # ref.edit(structure=…)`,
-                  v.name.trim() ? "" : "A phase needs a name.") };
+                  phaseNameWrong(v.name.trim(), phase)) };
       } else if (id === "add") {
         ask = { at, label: "Add an atom", submit: "Add",
                 fields: [{ id: "label", label: "Label", value: "", mono: true },
@@ -1033,22 +1127,31 @@
     const a = structure?.phases?.[phase]?.atoms?.[atom];
     if (!a) return;
     if (id === "aniso") {
-      void toggleAniso(`phases.${phase}.atoms.${atom}`, !(siteOf(phase, atom)?.aniso ?? false));
+      void toggleAniso(atomBase(phase, a.label), !(siteOf(phase, atom)?.aniso ?? false));
     } else if (id === "delete") {
       void deleteAtom(phase, atom, a.label);
     }
   }
 
+  /** Why phase `at` cannot take `name`, in New project's words, or "". */
+  function phaseNameWrong(name: string, at: number): string {
+    if (!name) return "A phase needs a name.";
+    return (structure?.phases ?? []).some((p: any, i: number) => i !== at && p.name === name)
+      ? `Another phase is named ${name}.` : "";
+  }
+
   /** A whole-model edit through `PATCH /api/structure`, built on a fresh read:
    *  the model on screen may predate the last apply (today's `Model.svelte`). */
-  async function editStructure(change: (s: any) => void, label: string, echo: string,
+  async function editStructure(change: (s: any, read: any) => void, label: string, echo: string,
                                refused = ""): Promise<string> {
     if (refused) return refused;
     try {
-      const next = clone((await api.structure()).structure);
-      change(next);
-      await api.patchStructure(next, label);
+      const read = await api.structure();
+      const next = clone(read.structure);
+      change(next, read);
+      const answer: any = await api.patchStructure(next, label);
       say("call", echo, structureScript(next));
+      for (const line of answer.calls ?? []) say("call", line);
       refusal = "";
       await landed();
       return "";
@@ -1063,7 +1166,12 @@
     const xyz = [v.x, v.y, v.z].map(Number);
     if (xyz.some((n) => !Number.isFinite(n))) return "A position is three numbers.";
     const atom = newAtom(label, species, xyz);
-    return editStructure((s) => { s.phases[phase].atoms.push(atom); }, `added ${label}`,
+    return editStructure((s, read) => {
+      const atoms = s.phases[phase].atoms;
+      // the first atom of a phase with none takes the placeholder's place
+      if (atoms[0] && read.placeholders?.includes(atomBase(phase, atoms[0].label))) atoms.length = 0;
+      atoms.push(atom);
+    }, `added ${label}`,
       `structure.phases[${phase}].atoms.append(Atom(${JSON.stringify(label)}, ${JSON.stringify(species)}, ${xyz.join(", ")}))`);
   }
 
@@ -1083,8 +1191,8 @@
    *  added, or the atom row. An undo or a checkout can take a selected row
    *  away, and a path the model no longer has is not said. */
   export function selectedItems(): Picked[] {
-    const at = selectedAtom && byPath.has(`${selectedAtom}.x`) ? /^phases\.(\d+)\.atoms\.(\d+)$/.exec(selectedAtom) : null;
-    return [...(at ? [{ path: at[0], words: `atom ${names.labels[Number(at[1])]?.[Number(at[2])] ?? at[0]}` }] : []),
+    const at = selectedAtom && byPath.has(`${selectedAtom}.x`) ? splitAtom(selectedAtom) : null;
+    return [...(at ? [{ path: at.base, words: `atom ${at.label}` }] : []),
             ...[...picked].filter((path) => byPath.has(path)).map((path) => ({ path, words: describe(path) }))];
   }
 
@@ -1118,16 +1226,23 @@
     void deleteAtom(phase, atom, label);
   }
 
-  /** Delete acts at once (interaction rule 12); History's Restore brings it back. */
+  /** Delete acts at once (interaction rule 12); History's Restore brings it back.
+   *  The atom is found by its label: the fresh read may list the atoms otherwise
+   *  than the table on screen. */
   async function deleteAtom(phase: number, atom: number, label: string) {
-    refusal = await editStructure((s) => { s.phases[phase].atoms.splice(atom, 1); },
+    refusal = await editStructure((s) => {
+      const atoms = s.phases[phase].atoms, at = atomIndex(atoms, label);
+      if (at < 0) throw new Error(`${label} is no longer in the model.`);
+      atoms.splice(at, 1);
+    },
       `removed ${label}`, `del structure.phases[${phase}].atoms[${atom}]  # ${label}`);
   }
 
   async function toggleAniso(base: string, on: boolean) {
     try {
-      await api.aniso(base, on);
-      say("comment", `# ${base}: aniso ${on ? "on, AnisoU.isotropic(Uiso, cell)" : "off, Biso from U_eq"}`);
+      const answer: any = await api.aniso(base, on);
+      say("comment", `# ${base}: aniso ${on ? "on, AnisoU.isotropic(Uiso, cell)" : "off, Biso from U_eq"}`,
+          structureScript(answer.structure));
       refusal = "";
       await landed();
     } catch (exc) {
@@ -1151,6 +1266,7 @@
         ? `ref.edit(structure=ref.history[${JSON.stringify(answer.restored_from)}].state.structure)`
         : `structure.phases[${phase}].intensities = ${JSON.stringify(value)}  # ref.edit(structure=…)`,
         structureScript(answer.structure));
+      for (const line of answer.calls ?? []) say("call", line);
       for (const line of methodNotes(answer)) say("output", line);
       refusal = "";
       await landed();
@@ -1159,17 +1275,153 @@
     }
   }
 
-  /** The switch as palette rows: for each phase, the method it is not on. */
+  /** A row of the phase menu's corrections, chosen from the menu, the command
+   *  list or the filter's hint. A ticked one, or None, comes off (WP-2378). One
+   *  that needs a number asks for it. */
+  function chooseFeature(phase: number, id: string, at: { x: number; y: number }) {
+    const now = features[phase];
+    if (!now || structuralWait) return;
+    const feature = (id === "none" || id === "orientation" ? orientationOf(now) : id) as Feature | null;
+    if (feature && now[feature].on) {
+      void switchFeature(phase, feature, false).then((why) => { refusal = why; });
+      return;
+    }
+    if (id === "none") return;
+    const reason = now[feature ?? "march_dollase"].reason;
+    if (!feature || reason) {
+      refusal = reason ?? "";
+      return;
+    }
+    // an empty box is not a zero
+    const whole = (text: string) => (text.trim() === "" ? NaN : Number(text));
+    if (feature === "march_dollase") {
+      ask = { at, label: "March–Dollase axis", submit: "Add",
+              fields: ["h", "k", "l"].map((k) => ({ id: k, label: k, value: k === "l" ? "1" : "0", mono: true })),
+              send: (v) => switchFeature(phase, feature, true, { axis: [whole(v.h), whole(v.k), whole(v.l)] }) };
+    } else if (feature === "spherical_harmonics_texture") {
+      ask = { at, label: "Spherical harmonics order", submit: "Add",
+              fields: [{ id: "order", label: "Order", value: "4", mono: true }],
+              send: (v) => switchFeature(phase, feature, true, { order: whole(v.order) }) };
+    } else {
+      void switchFeature(phase, feature, true).then((why) => { refusal = why; });
+    }
+  }
+
+  /** One switch, one step that ⌘Z takes back. Resolves to "" or the refusal. */
+  async function switchFeature(phase: number, feature: Feature, on: boolean,
+                               given: { axis?: number[]; order?: number } = {}): Promise<string> {
+    try {
+      const answer: any = await api.feature(phase, feature, on, given);
+      if (answer.changed) say("call", `${answer.api_call}  # ref.edit(structure=…)`, structureScript(answer.structure));
+      refusal = "";
+      await landed();
+      return "";
+    } catch (exc) {
+      return (exc as Error).message;
+    }
+  }
+
+  /** A row of the Instrument menu but its first, chosen from the menu, the
+   *  command list or the filter's hint. A ticked roughness, or None, comes off,
+   *  and a peak asks where it goes. */
+  function chooseInstrument(id: string, at: { x: number; y: number }) {
+    const now = instrumentFeatures?.roughness;
+    if (!now || structuralWait) return;
+    const [what, kind] = id.split(":");
+    if (what === "roughness") {
+      if (now.reason) refusal = now.reason;
+      else if (kind === "none" || kind === now.on) {
+        if (now.on) void switchInstrument(now.on, false).then((why) => { refusal = why; });
+      } else void switchInstrument(kind as Roughness, true).then((why) => { refusal = why; });
+      return;
+    }
+    // an empty box is not a zero
+    const number = (text: string) => (text.trim() === "" ? NaN : Number(text));
+    const hump = kind === "hump";
+    ask = { at, label: hump ? "Broad background peak" : "Extra peak", submit: "Add",
+            fields: [{ id: "two_theta", label: "2θ", value: "", mono: true },
+                     ...(hump ? [{ id: "height", label: "Height", value: "", mono: true }] : [])],
+            send: (v) => switchInstrument(kind, true, { two_theta: number(v.two_theta),
+              ...(hump ? { height: number(v.height) } : {}) }) };
+  }
+
+  /** One change to the instrument, one step that ⌘Z takes back. Resolves to ""
+   *  or the refusal. */
+  async function switchInstrument(feature: string, on: boolean,
+      given: { two_theta?: number; height?: number; index?: number } = {}): Promise<string> {
+    try {
+      const answer: any = await api.instrumentFeature(feature, on, given);
+      if (answer.changed) say("call", `${answer.api_call}  # ref.edit(instrument=…)`,
+          (answer.mark ? `${answer.mark}; ` : "") + instrumentScript(answer.instrument));
+      refusal = "";
+      // the peaks after a deleted one move up a place, and what was picked or
+      // edited on them while the request was on its way goes with them
+      const gone = given.index;
+      if (!on && gone !== undefined) moveKeys((path) => withoutComponent(path, gone));
+      await landed();
+      return "";
+    } catch (exc) {
+      return (exc as Error).message;
+    }
+  }
+
+  function followInstrumentHint(event: MouseEvent, hint: InstrumentHint) {
+    if (hint.glob !== undefined) query = hint.glob;
+    else chooseInstrument(hint.id, below(event.currentTarget as HTMLElement));
+  }
+
+  /** The Instrument menu's rows as palette rows, but the dialog's, which is
+   *  the window's own command. */
+  export const instrumentMenuRows = (): MenuEntry[] => instrumentCommands(instrumentFeatures, structuralWait);
+  export async function runInstrumentRow(id: string) {
+    chooseInstrument(id, await besideMore("instrument"));
+  }
+
+  /** The filter's hint: the correction's rows once it is on, else its menu row. */
+  function followHint(event: MouseEvent, hint: Hint) {
+    if (hint.on) query = hint.glob;
+    else chooseFeature(hint.phase, hint.feature, below(event.currentTarget as HTMLElement));
+  }
+  const hintText = (h: Hint) => `${h.on ? "Show" : "Add"} ${FEATURE_LABELS[h.feature].replace(/^[AE]/, (c) => c.toLowerCase())}`
+    + (!h.on && (h.feature === "march_dollase" || h.feature === "spherical_harmonics_texture") ? "…" : "")
+    + (features.length > 1 ? ` (${phaseTitle(structure?.phases?.[h.phase]?.name, h.phase)})` : "");
+
+  /** The phase menu's switches as palette rows: for each phase, the method it
+   *  is not on, then its corrections. */
   export function menuRows(): MenuEntry[] {
+    const of = (i: number) => (features.length === 1 ? ""
+      : ` of ${phasesNamed([phaseTitle(structure?.phases?.[i]?.name, i)])}`);
+    const corrections = features.flatMap((f, i) => featureRows(f, structuralWait)
+      .map((r) => ({ ...r, id: `${i}:${r.id}`, label: `${r.label}${of(i)}`, disabled: r.disabled || r.dimmed,
+        ...(r.sub ? { sub: r.sub.filter((s) => s !== "-" && !(s.id === "feature:none" && s.checked))
+          .map((s) => (s === "-" ? s : { ...s, id: `${i}:${s.id}`, disabled: s.disabled || s.dimmed })) } : {}) })));
+    return [...methodCommands(), ...corrections];
+  }
+  function methodCommands(): MenuEntry[] {
     return methods.flatMap((m, i) => methodRows(m, structuralWait)
       .filter((r) => !r.checked).map((r) => ({
         id: `${i}:${r.id}`, disabled: r.disabled || r.dimmed, title: r.title,
         label: methods.length === 1 ? `Fit by ${r.label}`
-          : `Fit ${structure?.phases?.[i]?.name ?? `phase ${i}`} by ${r.label}` })));
+          : `Fit ${phasesNamed([phaseTitle(structure?.phases?.[i]?.name, i)])} by ${r.label}` })));
   }
   export function runMenuRow(id: string) {
-    const [phase, , method] = id.split(":");
-    void switchMethod(Number(phase), method as Method);
+    const [phase, kind, what] = id.split(":");
+    if (kind === "feature") void featureFromPalette(Number(phase), what);
+    else void switchMethod(Number(phase), what as Method);
+  }
+
+  async function featureFromPalette(phase: number, what: string) {
+    chooseFeature(phase, what, await besideMore(`phases.${phase}`));
+  }
+
+  /** The command list has no button to hang a form from, so it hangs from the
+   *  section's ⋯, scrolled into view. */
+  async function besideMore(section: string): Promise<{ x: number; y: number }> {
+    await tick();
+    jumpTo(section);
+    const more = scroller?.querySelector<HTMLElement>(`[data-section="${section}"] [data-more]`);
+    const r = (more ?? scroller)?.getBoundingClientRect();
+    return r ? { x: r.right - 260, y: more ? r.bottom + 4 : r.top } : { x: 0, y: 0 };
   }
 
   /** Replace from CIF…: the whole structure, in one node (today's verb). */
@@ -1179,12 +1431,18 @@
     if (!file) return;
     try {
       const preview = await api.uploadFile("cif", file);
-      await api.patchStructure({ upload: preview.upload }, `structure from ${file.name}`);
-      say("call", `ref.edit(structure=structure_from_cif(${JSON.stringify(file.name)}))`, null);
+      const answer: any = await api.patchStructure({ upload: preview.upload }, `structure from ${file.name}`);
+      // the browser gives the file's name and no folder, so the script carries
+      // the structure it held
+      const named = JSON.stringify(answer.structure.phases[0]?.name ?? "");
+      say("call", `ref.edit(structure=structure_from_cif(${JSON.stringify(file.name)}, phase_name=${named}))`,
+          structureScript(answer.structure));
+      for (const line of answer.calls ?? []) say("call", line);
       refusal = "";
       await landed();
     } catch (exc) {
-      refusal = (exc as Error).message;
+      fileRefused = refusalOf(exc);
+      refusal = fileRefused.message;
     } finally {
       input.value = "";
     }
@@ -1197,10 +1455,10 @@
 
   // ---------------------------------------------------------------- display
 
-  const COORD = /^(phases\.\d+\.atoms\.\d+)\.(x|y|z)$/;
+  const COORD = /^(phases\.\d+\.atoms\.\w+)\.(x|y|z)$/;
 
   /** a U^ij element, as its component or its DOF */
-  const U_PATH = /^phases\.\d+\.atoms\.\d+\.(u\d\d|adp\.\d+)$/;
+  const U_PATH = /^phases\.\d+\.atoms\.\w+\.(u\d\d|adp\.\d+)$/;
 
   function pendingText(key: string): string | undefined {
     const m = COORD.exec(key);
@@ -1335,6 +1593,11 @@
     holdEdits = put(holdEdits, glob, !current, !current === serverHeld, sent?.hold);
   }
 
+  /** A head's padlock: every row it stands for goes the same way. */
+  function toggleHolds(members: ParamRow[], current: boolean) {
+    for (const r of members) toggleHold(r.path, current, r.held);
+  }
+
   function atomGlob(atom: AtomRow): string {
     return `${atom.path}.dof.*`;
   }
@@ -1345,8 +1608,25 @@
     return atom.dofs.length > 0 && atom.dofs.every((d) => d.held);
   }
 
-  function groupState(members: ParamRow[]): boolean | null {
-    return triState(members.filter((m) => !isHeld(m)).map((m) => varyOf(m, varyEdits)));
+  /** Does this row wear the padlock where its box would be? A pending release
+   *  keeps it, drawn open, so it can be pressed back until Apply. */
+  function padlocked(row: ParamRow): boolean {
+    return row.held || holdEdits.has(row.path);
+  }
+
+  /** The rows that show a refine box, which are the ones a head's box or a
+   *  shift-click range acts on: it never ticks a row the page draws with a
+   *  padlock or a mark. */
+  function boxed(members: ParamRow[]): ParamRow[] {
+    return members.filter((r) => (r.refinable || r.vary) && !padlocked(r));
+  }
+
+  /** `boxed` for an atom's position DOFs. The atom's own padlock covers them
+   *  all, so a release of it that waits for Apply gives each its box back. */
+  function boxedDofs(atom: AtomRow, dofs = atom.dofs): ParamRow[] {
+    if (atomHeld(atom)) return [];
+    if (!holdEdits.has(atomGlob(atom))) return boxed(dofs);
+    return dofs.filter((d) => d.refinable || d.vary);
   }
 
   function indeterminate(node: HTMLInputElement, value: boolean | null) {
@@ -1361,20 +1641,19 @@
     for (const section of tree) {
       for (const item of section.items) {
         if (column === "r") {
-          if (item.kind === "row") out.push(item.row);
-          else if (item.kind === "group" && isOpen(item.key)) out.push(...item.lines.map((l) => l.row));
+          if (item.kind === "row") out.push(...boxed([item.row]));
+          else if (item.kind === "group" && isOpen(item.key)) out.push(...boxed(item.lines.map((l) => l.row)));
         } else if (item.kind === "atoms" && column.startsWith(`${item.key}:`)) {
           const field = column.slice(item.key.length + 1);
           for (const atom of item.atoms) {
-            if (atomHeld(atom) && field !== "occ" && field !== "biso") continue;
-            const cell = field === "occ" ? atom.occ : field === "biso" ? atom.biso
-              : (atom as any)[field].dof;
-            if (cell) out.push(cell);
+            const dof = field === "occ" || field === "biso" ? null : (atom as any)[field].dof;
+            const cell = field === "occ" ? atom.occ : field === "biso" ? atom.biso : null;
+            out.push(...(cell ? boxed([cell]) : dof ? boxedDofs(atom, [dof]) : []));
           }
         }
       }
     }
-    return out.filter((r) => (r.refinable || r.vary) && !isHeld(r));
+    return out;
   }
 
   /** Shift on a box acts on mouse-down, so the browser's own shift-click text
@@ -1480,15 +1759,15 @@
   }
 
   type NameField = "label" | "species";
-  const NAME = /^(phases\.(\d+)\.atoms\.(\d+))\.(label|species)$/;
+  const NAME = /^(phases\.\d+\.atoms\.\w+)\.(label|species)$/;
   /** the editor is on an atom's label or species */
   const nameOpen = $derived(!!editor && NAME.test(editor.keys[0]));
 
   /** The pending names with `text` typed into `key`; the stored text is no edit. */
   function withName(key: string, text: string): Map<string, AtomNames> {
-    const [, atom, phase, j, field] = NAME.exec(key)!;
+    const [, atom, field] = NAME.exec(key)!;
     const fields: AtomNames = { ...(nameEdits.get(atom) ?? {}) };
-    if (text === structure?.phases?.[+phase]?.atoms?.[+j]?.[field]
+    if (text === atomAt(structure, atom)?.[field]
         && !(field in (sent?.names.get(atom) ?? {}))) delete fields[field as NameField];
     else fields[field as NameField] = text;
     const next = new Map(nameEdits);
@@ -1540,9 +1819,9 @@
   function currentText(key: string): string {
     const name = NAME.exec(key);
     if (name) {
-      const field = name[4] as NameField;
+      const field = name[2] as NameField;
       return nameEdits.get(name[1])?.[field]
-        ?? structure?.phases?.[+name[2]]?.atoms?.[+name[3]]?.[field] ?? "";
+        ?? atomAt(structure, name[1])?.[field] ?? "";
     }
     const source = equalEdits.get(key);
     if (source !== undefined) return `= ${formulaName(source, names)}`;
@@ -1662,6 +1941,7 @@
       return false;
     }
     const key = editor.keys[0];
+    text = inStoredNames(text);
     // a value made equal in this Apply and now typed over leaves its group
     dropEqual([key]);
     const ties = new Map(tieEdits);
@@ -1753,7 +2033,8 @@
   async function enterFormula() {
     if (!editor) return;
     const key = editor.keys[0];
-    const text = editorText.trim();
+    // the text too, since an offer below rewrites the names in it
+    const text = editorText = inStoredNames(editorText.trim());
     let answer: any;
     try {
       answer = await api.checkFormula(key, text, declaredVariables());
@@ -1903,9 +2184,14 @@
     if (!stored) dropPending((key) => key === path);
   }
 
+  /** Close the editor and its popover, which are one. With `save` they keep
+   *  what is typed in them: the popover's boxes are read here, since a key
+   *  that closes it comes before their `change`. A box that cannot be kept
+   *  leaves both open on the reason. Without it, the text still being typed
+   *  goes. */
   function closeEditor(save: boolean) {
     if (!editor) return;
-    if (save && !commit()) return;
+    if (save && !(takeBoxes() && commit())) return;
     editor = null;
     preFormula = null;
   }
@@ -1987,8 +2273,13 @@
   }
 
   function editorBlur(event: FocusEvent) {
-    const next = event.relatedTarget as Node | null;
-    if (next && document.getElementById("value-popover")?.contains(next)) return;
+    const next = event.relatedTarget as HTMLElement | null;
+    if (next && document.getElementById("value-popover")?.contains(next)) {
+      // going to one of the boxes keeps the value, as going to the next box
+      // keeps a limit: Escape there drops that box's text alone
+      if (editor && next.dataset.box && commit()) editor.opened = editorText.trim();
+      return;
+    }
     closeEditor(true);
   }
 
@@ -2050,6 +2341,13 @@
   /** what a formula's names resolve to here, as the server's reader does */
   const resolveCtx = $derived<ResolveContext>({ ...names, known: names.known! });
 
+  /** A typed formula in the names the server has. An atom's typed label waits
+   *  for Apply, and a formula may use it meanwhile. */
+  function inStoredNames(text: string): string {
+    return storedNames(text, new Map([...nameEdits].flatMap(([atom, { label }]) =>
+      label ? [[atom, label] as const] : [])), resolveCtx);
+  }
+
   /** The paths `path` follows once the pending edits land: a value made
    *  equal follows its source, a typed formula the paths it names, a
    *  stored user tie its own, and a released one nothing. */
@@ -2080,9 +2378,8 @@
    *  else by its help title, else the name a formula writes. */
   function describe(path: string): string {
     if (path.startsWith("vars.")) return path.slice(5);
-    const atom = /^phases\.(\d+)\.atoms\.(\d+)\.(\w+)$/.exec(path);
-    const label = atom ? names.labels[Number(atom[1])]?.[Number(atom[2])] : undefined;
-    if (atom && label) return `${label} ${FIELD[atom[3]] ?? atom[3]}`;
+    const atom = splitAtom(path);
+    if (atom && /^\w+$/.test(atom.rest)) return `${atom.label} ${FIELD[atom.rest] ?? atom.rest}`;
     const entry = resolve(corpus, paramKey(byPath.get(path)?.help_key ?? null) ?? "");
     return entry?.title ? shortTitle(entry.title) : formulaName(path, names);
   }
@@ -2107,24 +2404,64 @@
     ? nameList(editorText, caret, allNames) : []);
   /** the values the formula being typed names, outlined (Excel colours the
    *  cells a formula refers to) */
-  const refs = $derived(editor && formulaOn ? namedPaths(editorText, resolveCtx) : new Set<string>());
+  const refs = $derived(editor && formulaOn ? namedPaths(inStoredNames(editorText), resolveCtx) : new Set<string>());
 
-  function setLimit(side: 0 | 1, text: string) {
-    if (!editRow) return;
-    const current = limitsOf(editRow);
-    const value = text.trim() === "" ? null : Number(text);
-    if (value !== null && !Number.isFinite(value)) {
-      // NaN would travel as JSON null, which the server reads as "no limit"
-      editor!.error = "A limit is a number, or empty for none.";
-      return;
+  const NOT_A_LIMIT = "A limit is a number, or empty for none.";
+  const LIMITS_CROSSED = "The lower limit is above the upper one.";
+
+  /** Two limit boxes as a pair, a box that holds no number keeping `current`'s. */
+  function typedLimits(texts: readonly string[], current: Limits): { pair: Limits; why: string } {
+    const typed = texts.map((t) => (t.trim() === "" ? null : Number(t)));
+    const bad = typed.map((v) => v !== null && !Number.isFinite(v));
+    // NaN would travel as JSON null, which the server reads as "no limit"
+    const pair: Limits = [bad[0] ? current[0] : typed[0], bad[1] ? current[1] : typed[1]];
+    return { pair, why: bad[0] || bad[1] ? NOT_A_LIMIT
+      : pair[0] !== null && pair[1] !== null && pair[0] > pair[1] ? LIMITS_CROSSED : "" };
+  }
+
+  /** The popover's boxes, read together into the pending edits: on a box's
+   *  own `change`, and as the popover closes (`closeEditor`). The two limits
+   *  are one pair, so a lower limit typed above the old upper one waits for
+   *  the new upper one. Returns whether they could all be kept, the reason
+   *  under them where not. */
+  function takeBoxes(): boolean {
+    const row = editRow;
+    if (!editor || !row) return true;
+    const text = (box: string) =>
+      document.querySelector<HTMLInputElement>(`#value-popover [data-box="${box}"]`)?.value;
+    const whys: string[] = [];
+    const lo = text("lo"), hi = text("hi");
+    if (lo !== undefined && hi !== undefined) {
+      const variable = row.path.startsWith("vars.");
+      const current = variable ? variableLimits(row) : limitsOf(row);
+      const { pair, why } = typedLimits([lo, hi], current);
+      if (pair[0] !== current[0] || pair[1] !== current[1]) {
+        if (!variable) setLimits(row, pair);
+        else if (!why) setVariableLimits(row, pair);
+      }
+      whys.push(why);
     }
-    const pair: Limits = side === 0 ? [value, current[1]] : [current[0], value];
-    const stored: Limits = [Number.isFinite(editRow.lo) ? editRow.lo : null,
-                            Number.isFinite(editRow.hi) ? editRow.hi : null];
-    limitEdits = put(limitEdits, editRow.path, pair,
+    const restraint = restraintOf(row.path);
+    const target = text("target"), sigma = text("sigma");
+    if (restraint && target !== undefined && sigma !== undefined) {
+      const t = Number(target), s = Number(sigma);
+      // an empty box is no number: `Number("")` would pull the value to zero
+      const noTarget = target.trim() === "" || !Number.isFinite(t);
+      const noSigma = !(Number.isFinite(s) && s > 0);
+      const next = { target: noTarget ? restraint.target : t, sigma: noSigma ? restraint.sigma : s };
+      if (next.target !== restraint.target || next.sigma !== restraint.sigma) setRestraint(row.path, next);
+      whys.push(noTarget ? "A target is a number. Untick Restrain to take the restraint away."
+        : noSigma ? "σ must be above zero." : "");
+    }
+    editor.error = whys.find(Boolean) ?? "";
+    return !editor.error;
+  }
+
+  function setLimits(row: ParamRow, pair: Limits) {
+    const stored: Limits = [Number.isFinite(row.lo) ? row.lo : null,
+                            Number.isFinite(row.hi) ? row.hi : null];
+    limitEdits = put(limitEdits, row.path, pair,
                      pair[0] === stored[0] && pair[1] === stored[1], sent?.limits);
-    editor!.error = pair[0] !== null && pair[1] !== null && pair[0] > pair[1]
-      ? "The lower limit is above the upper one." : "";
   }
 
   /** A user variable's limits as the next Apply leaves them. */
@@ -2134,27 +2471,14 @@
     return [Number.isFinite(row.lo) ? row.lo : null, Number.isFinite(row.hi) ? row.hi : null];
   }
 
-  /** A user variable's limit, typed. A variable this Apply declares carries
+  /** A user variable's limits, typed. A variable this Apply declares carries
    *  it in its declaration. A declared one's limits go as a declaration of
    *  the same name, which the server makes as `remove_variable` and
    *  `add_variable`, the ties that read it kept (`_redeclare_variable`:
    *  no verb sets a declared variable's bounds). */
-  function setVariableLimit(side: 0 | 1, text: string) {
-    if (!editRow || !editor) return;
-    const value = text.trim() === "" ? null : Number(text);
-    if (value !== null && !Number.isFinite(value)) {
-      editor.error = "A limit is a number, or empty for none.";
-      return;
-    }
-    const current = variableLimits(editRow);
-    const pair: Limits = side === 0 ? [value, current[1]] : [current[0], value];
-    if (pair[0] !== null && pair[1] !== null && pair[0] > pair[1]) {
-      editor.error = "The lower limit is above the upper one.";
-      return;
-    }
-    editor.error = "";
-    const name = editRow.path.slice(5);
-    const stored = served.find((r) => r.path === editRow!.path);
+  function setVariableLimits(row: ParamRow, pair: Limits) {
+    const name = row.path.slice(5);
+    const stored = served.find((r) => r.path === row.path);
     varEdits = !stored
       ? new Map(varEdits).set(name, { ...varEdits.get(name)!, min: pair[0], max: pair[1] })
       : put(varEdits, name, { value: stored.value, min: pair[0], max: pair[1] },
@@ -2189,6 +2513,8 @@
   }
 
   function toggleRestrain(row: ParamRow, on: boolean) {
+    // what a box refused was the restraint this replaces; a limit's is read again
+    if (editor) editor.error = "";
     if (!on) return setRestraint(row.path, null);
     const target = Number(row.value.toPrecision(4));
     const sigma = row.esd && row.esd > 0 ? Number(row.esd.toPrecision(2))
@@ -2196,36 +2522,34 @@
     setRestraint(row.path, { target, sigma });
   }
 
-  function editRestraint(row: ParamRow, field: "target" | "sigma", text: string) {
-    const current = restraintOf(row.path);
-    if (!current) return;
-    const value = Number(text);
-    if (!Number.isFinite(value) || (field === "sigma" && value <= 0)) {
-      editor!.error = field === "sigma" ? "σ must be above zero." : "Not a number.";
-      return;
-    }
-    editor!.error = "";
-    setRestraint(row.path, { ...current, [field]: value });
-  }
-
   /** Mouse-down inside the popover keeps focus in the editor, so pressing a
-   *  button or the Restrain word never commits first; its own fields still
-   *  take focus. */
+   *  button, or Restrain by its box or its word, never commits first; its own
+   *  fields still take focus. The click that follows still ticks the box. */
   function popoverDown(event: MouseEvent) {
     const target = event.target as HTMLElement;
     if (target instanceof HTMLInputElement && target.type !== "checkbox") return;
-    if (target.closest("label")) return;
     event.preventDefault();
   }
 
   function popoverKey(event: KeyboardEvent) {
-    if (event.key === "Enter") {
+    // on a button, Enter presses it
+    if (event.key === "Enter" && !(event.target as HTMLElement).closest("button")) {
       event.preventDefault();
       closeEditor(true);
     } else if (event.key === "Escape") {
       event.preventDefault();
       closeEditor(false);
     }
+  }
+
+  /** The focus left a box for something outside the editor: a click
+   *  elsewhere keeps what is typed, as it does from the value itself. Going
+   *  to another window is no click elsewhere. */
+  function popoverLeft(event: FocusEvent) {
+    const from = event.target as HTMLElement, to = event.relatedTarget as Node | null;
+    if (document.activeElement === from || (from as HTMLInputElement).disabled) return;
+    if (to && (to === editorInput || (event.currentTarget as HTMLElement).contains(to))) return;
+    closeEditor(true);
   }
 </script>
 
@@ -2256,7 +2580,7 @@
 {/snippet}
 
 {#snippet box(row: ParamRow, column: string)}
-  {#if row.held || holdEdits.has(row.path)}
+  {#if padlocked(row)}
     <button class="lock" class:on={isHeld(row)} aria-pressed={isHeld(row)}
       disabled={busy}
       onclick={() => toggleHold(row.path, isHeld(row), row.held)} title={isHeld(row) ? "Let a plan free this parameter" : "Keep this parameter fixed, whatever a plan frees"}
@@ -2271,6 +2595,25 @@
     <!-- no checkbox: a control that errors on click is worse than an absent
          one, and the mark says which reason holds it (WP-1214) -->
     {@render heldMark(row)}
+  {/if}
+{/snippet}
+
+<!-- the box over several rows: a group's, a matrix's, an atom table column's.
+     It acts on the rows that show a box. Where every row wears the padlock the
+     head wears it too, and pressing it acts on them all, as a row's does -->
+{#snippet headBox(members: ParamRow[], name: string, all: string, boxes = boxed(members))}
+  {#if boxes.length}
+    {@const state = triState(boxes.map((r) => varyOf(r, varyEdits)))}
+    <input type="checkbox" class="vary" checked={state === true} disabled={busy}
+      aria-label="refine {name}" use:indeterminate={state}
+      onclick={(e) => setVary(boxes, (e.currentTarget as HTMLInputElement).checked)}
+      title={state === true ? `Stop refining ${all}` : `Refine ${all}`} />
+  {:else if members.length}
+    {@const on = members.every((r) => isHeld(r))}
+    <button class="lock" class:on aria-pressed={on} disabled={busy}
+      onclick={() => toggleHolds(members, on)}
+      title={on ? `Let a plan free ${all}` : `Keep ${all} fixed, whatever a plan frees`}
+      ><Padlock {on} /><span class="sr">{on ? "release" : "hold"} {name}</span></button>
   {/if}
 {/snippet}
 
@@ -2323,10 +2666,10 @@
   {@const row = l.row}
   <div class="row" class:top class:held={!row.refinable && !row.vary} data-row={row.path}>
     <span class="label">
-      <Help for={paramKey(row.help_key)}>{l.label}</Help>
+      <Help for={paramKey((l.as ?? row).help_key)}>{l.label}</Help>
     </span>
     <span class="slot">{@render box(row, "r")}</span>
-    <span class="vc">{@render value(row, l.column, sci)}<span class="unit muted">{unitOf(row)}</span></span>
+    <span class="vc">{@render value(row, l.column, sci)}<span class="unit muted">{unitOf(l.as ?? row) || l.note || ""}</span></span>
     {#if row.path.startsWith("vars.") && readers.get(row.path)?.length}
       <span class="why">used by {readers.get(row.path)!.length}</span>
     {/if}
@@ -2334,23 +2677,23 @@
 {/snippet}
 
 {#snippet groupBlock(g: Group)}
-  {@const state = groupState(g.members)}
-  <div class="head" data-group={g.key}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="head" data-group={g.key}
+    oncontextmenu={g.component ? (e) => componentMenu(e, g.component!) : undefined}>
     <button class="pick ht" aria-expanded={g.lines.length || g.fold ? isOpen(g.key) : undefined}
       onclick={() => toggleOpen(g.key)} title={isOpen(g.key) ? "Fold this group" : "Unfold this group"}>
       <span class="chev" class:down={isOpen(g.key)} aria-hidden="true">›</span>{g.title}
     </button>
-    <span class="slot">
-      {#if g.members.length}
-        <input type="checkbox" class="vary" checked={state === true} disabled={busy}
-          aria-label="refine the {g.title.toLowerCase()} group"
-          use:indeterminate={state}
-          onclick={(e) => setVary(g.members.filter((m) => !isHeld(m)),
-                                  (e.currentTarget as HTMLInputElement).checked)}
-                                  title={state === true ? "Stop refining the whole group" : "Refine the whole group"} />
-      {/if}
-    </span>
+    <span class="slot">{@render headBox(g.members, `the ${g.title.toLowerCase()} group`, "the whole group")}</span>
     <span class="muted hs">{g.summary ?? (g.members.length ? freeIn(g.members) : "")}</span>
+    {#if g.component}
+      {@const component = g.component}
+      <button class="ib more" aria-label="{g.title} actions" aria-haspopup="menu"
+        aria-expanded={menu?.kind === "component" && menu.component.index === component.index}
+        title="Delete this peak"
+        onclick={(e) => toggleMenu({ kind: "component", component, at: below(e.currentTarget, true),
+          anchor: e.currentTarget })}>{@render dots()}</button>
+    {/if}
   </div>
   {#if isOpen(g.key)}
     {#each g.lines as l (l.key)}{@render rowLine(l, false)}{/each}
@@ -2383,8 +2726,9 @@
 {/snippet}
 
 {#snippet cellBox(atom: AtomRow, dof: ParamRow | null, column: string)}
-  {#if dof?.mode_fixed && !atomHeld(atom)}
-    {@render heldMark(dof)}
+  {#if dof && !atomHeld(atom) && !boxedDofs(atom, [dof]).length}
+    <!-- one direction held on its own, or by the mode, while the atom is not -->
+    {#if dof.mode_fixed}{@render heldMark(dof)}{:else}{@render box(dof, column)}{/if}
   {:else if dof && !atomHeld(atom)}
     <input type="checkbox" class="vary" checked={varyOf(dof, varyEdits)} disabled={busy}
       aria-label="refine {atom.label} position"
@@ -2395,12 +2739,9 @@
 {/snippet}
 
 {#snippet atomTable(item: { key: string; phase: number; atoms: AtomRow[] })}
-  {@const allDofs = item.atoms.filter((a) => !atomHeld(a)).flatMap((a) => a.dofs).filter((d) => !d.mode_fixed)}
+  {@const allDofs = item.atoms.flatMap((a) => boxedDofs(a))}
   {@const occs = item.atoms.map((a) => a.occ).filter((r): r is ParamRow => !!r && (r.refinable || r.vary))}
   {@const bisos = item.atoms.map((a) => a.biso).filter((r): r is ParamRow => !!r && (r.refinable || r.vary))}
-  {@const posState = triState(allDofs.map((d) => varyOf(d, varyEdits)))}
-  {@const occState = triState(occs.map((d) => varyOf(d, varyEdits)))}
-  {@const bisoState = triState(bisos.map((d) => varyOf(d, varyEdits)))}
   <div class="atomsw">
     <table class="atomtab">
       <!-- two header rows, as a table with grouped heads sets them: the
@@ -2414,11 +2755,7 @@
           <th></th>
           <th class="lk"></th>
           <th colspan="3"><span class="thc">
-            <span class="slot">{#if allDofs.length}<input type="checkbox" class="vary"
-              checked={posState === true} use:indeterminate={posState} disabled={busy}
-              aria-label="refine every position"
-              onclick={(e) => setVary(allDofs, (e.currentTarget as HTMLInputElement).checked)}
-              title={posState === true ? "Stop refining every position" : "Refine every position"} />{/if}</span>Position
+            <span class="slot">{@render headBox(allDofs, "every position", "every position", allDofs)}</span>Position
           </span></th>
           <th></th>
           <th></th>
@@ -2432,18 +2769,10 @@
             <th class="axis"><span class="thc"><span class="slot"></span>{axis}</span></th>
           {/each}
           <th><span class="thc">
-            <span class="slot">{#if occs.length}<input type="checkbox" class="vary"
-              checked={occState === true} use:indeterminate={occState} disabled={busy}
-              aria-label="refine every occupancy"
-              onclick={(e) => setVary(occs, (e.currentTarget as HTMLInputElement).checked)}
-              title={occState === true ? "Stop refining every occupancy" : "Refine every occupancy"} />{/if}</span>Occ
+            <span class="slot">{@render headBox(occs, "every occupancy", "every occupancy")}</span>Occ
           </span></th>
           <th><span class="thc">
-            <span class="slot">{#if bisos.length}<input type="checkbox" class="vary"
-              checked={bisoState === true} use:indeterminate={bisoState} disabled={busy}
-              aria-label="refine every Biso"
-              onclick={(e) => setVary(bisos, (e.currentTarget as HTMLInputElement).checked)}
-              title={bisoState === true ? "Stop refining every Biso" : "Refine every Biso"} />{/if}</span>Biso Å²
+            <span class="slot">{@render headBox(bisos, "every Biso", "every Biso")}</span>Biso Å²
           </span></th>
         </tr>
       </thead>
@@ -2496,7 +2825,6 @@
           {#if atom.adp}
             {@const adp = atom.adp}
             {@const tensor = adpRows(atom)}
-            {@const tensorState = groupState(tensor)}
             {@const foldKey = `${atom.path}.adp`}
             {@const shown = isOpen(foldKey)}
             <!-- an anisotropic atom's U^ij is a child of its atom (the
@@ -2522,11 +2850,7 @@
                     aria-label="{atom.label} Uij" onclick={() => toggleOpen(foldKey)}
                     title={shown ? "Fold the six Uij" : "Show the six Uij"}><span class="chev"
                     class:down={shown} aria-hidden="true">›</span><span>U<sub>ij</sub></span></button>{/if}</td>
-                <td colspan="3">{#if r === 0}<span class="cv">{#if tensor.length}<input type="checkbox" class="vary"
-                  checked={tensorState === true} use:indeterminate={tensorState} disabled={busy}
-                  aria-label="refine {atom.label}'s whole Uij"
-                  onclick={(e) => setVary(tensor, (e.currentTarget as HTMLInputElement).checked)}
-                  title={tensorState === true ? "Stop refining all of this Uij" : "Refine all of this Uij"} />{/if}<span
+                <td colspan="3">{#if r === 0}<span class="cv">{@render headBox(tensor, `${atom.label}'s whole Uij`, "all of this Uij")}<span
                   class="muted">{freeIn(adp.dofs)}</span></span>{/if}</td>
                 {#if shown}
                   {#each line as at, j (j)}
@@ -2558,15 +2882,23 @@
   </div>
 {/snippet}
 
+<!-- an editor that stayed open on a refusal, with the focus gone elsewhere -->
+<svelte:window onkeydown={(e) => {
+  if (e.key === "Escape" && editor && document.activeElement === document.body) closeEditor(false);
+}} />
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="params" class:fxmode={!!editor && formulaOn} onkeydown={panelKey}
   aria-label="parameters">
   <header>
     <div class="qrow">
+      <!-- typed in while the rows are still on their way too: `/` puts the
+           keyboard here, and a greyed box dropped it, so the next letters ran as
+           the window's one-letter keys -->
       <input id="param-filter" placeholder="Filter, for example biso or Ca1"
-        bind:value={query} disabled={!rows.length}
+        bind:value={query} disabled={!rows.length && !loading}
         title={tip("Show only the parameters whose name matches", "filter")} />
-      <span class="muted count">{nFree} free of {rows.length}</span>
+      <span class="muted count">{shownFree} free of {matched.size}</span>
       <button class="ib" aria-label="Free or fix" aria-haspopup="menu"
         aria-expanded={menu?.kind === "filter"} disabled={!rows.length}
         title="Free or fix what the filter matches"
@@ -2586,7 +2918,8 @@
     </nav>
   </header>
 
-  {#if error || refusal}<p class="bad">{refusal || error}</p>{/if}
+  {#if fileRefused && fileRefused.message === refusal}<FileRefusal refusal={fileRefused} />
+  {:else if error || refusal}<p class="bad">{refusal || error}</p>{/if}
 
   <div class="scroller" bind:this={scroller} onscroll={scrolled} style:--inkw="{inkWidth + 1}ch">
     {#if structure && !(structure.phases ?? []).length && rows.length}
@@ -2598,7 +2931,17 @@
     {:else if !rows.length}
       <p class="muted pad">No parameters. Open a project.</p>
     {:else if !tree.length}
-      <p class="muted pad">Nothing matches <span class="mono">{glob}</span>.</p>
+      <p class="muted pad">Nothing matches <span class="mono">{glob}</span>.
+        {#each featureHints(query, features) as hint (`${hint.phase} ${hint.feature}`)}
+          <button class="link hint" disabled={!hint.on && !!structuralWait} title={hint.on ? "Show its rows"
+            : structuralWait || hint.reason || "Switch it on, as the phase's ⋯ menu does"}
+            onclick={(e) => followHint(e, hint)}>{hintText(hint)}</button>
+        {/each}
+        {#each instrumentHints(query, instrumentFeatures, componentsOf(rows)) as hint (hint.glob ?? hint.id)}
+          <button class="link hint" disabled={!hint.glob && !!structuralWait} title={hint.glob ? "Show its rows"
+            : structuralWait || hint.reason || "Add it, as the instrument's ⋯ menu does"}
+            onclick={(e) => followInstrumentHint(e, hint)}>{hint.text}</button>
+        {/each}</p>
     {:else}
       {#each tree as section, si (section.key)}
         <span class="anc" data-anchor={section.key}></span>
@@ -2634,12 +2977,14 @@
           {#if section.kind === "phase"}
             <button class="ib" aria-label="{section.title} actions" aria-haspopup="menu"
               aria-expanded={menu?.kind === "phase" && menu.phase === phaseOf(section)}
-              title="Rename, add an atom, replace from a CIF"
+              data-more
+              title="Rename, add an atom or a correction, replace from a CIF"
               onclick={(e) => toggleMenu({ kind: "phase", phase: phaseOf(section),
                 at: below(e.currentTarget, true), anchor: e.currentTarget })}>{@render dots()}</button>
           {:else if section.kind === "instrument"}
             <button class="ib" aria-label="Instrument actions" aria-haspopup="menu"
-              aria-expanded={menu?.kind === "instrument"} title="Source and geometry"
+              aria-expanded={menu?.kind === "instrument"} data-more
+              title="Source and geometry, surface roughness, add a peak"
               onclick={(e) => toggleMenu({ kind: "instrument", at: below(e.currentTarget, true),
                 anchor: e.currentTarget })}>{@render dots()}</button>
           {:else}
@@ -2670,12 +3015,13 @@
 {#if menu}
   <Menu at={menu.at} label={menu.kind === "filter" ? "Free or fix" : menu.kind === "phase" ? "Phase"
     : menu.kind === "method" ? "Method"
-    : menu.kind === "instrument" ? "Instrument" : "Atom"}
+    : menu.kind === "instrument" ? "Instrument"
+    : menu.kind === "component" ? menu.component.title : "Atom"}
     anchor={menu.anchor} items={menuItems} onchoose={chooseMenu} onclose={() => (menu = null)} />
 {/if}
 
 {#if instrumentOpen}
-  <Instrument {rows} {anodes} {busy} {say} onlanded={landed} ondropped={dropPending}
+  <Instrument {rows} {anodes} {corpus} {busy} {say} onlanded={landed} ondropped={dropPending}
     onclose={() => (instrumentOpen = false)} />
 {/if}
 
@@ -2702,7 +3048,7 @@
     style:height="{editor.height}px"
     onkeydown={editorKey} onblur={editorBlur} oninput={editorInputEvent}
     onkeyup={editorMoved} onclick={editorMoved} autocomplete="off" spellcheck="false"
-    aria-label={nameOpen ? NAME.exec(editor.keys[0])![4] : "value"}
+    aria-label={nameOpen ? NAME.exec(editor.keys[0])![2] : "value"}
     title={tip("Type a value, or = and a formula", "enter")} />
   <!-- an atom's name has no settings, so its popover holds a refusal alone -->
   {#if !nameOpen || editor.error}
@@ -2714,7 +3060,7 @@
     style:left="{Math.max(8, Math.min(editor.left, window.innerWidth - popWidth - 8))}px"
     style:top={editor.below ? `${editor.top + editor.height + 4}px` : null}
     style:bottom={editor.below ? null : `${window.innerHeight - editor.top + 4}px`}
-    onmousedown={popoverDown} onkeydown={popoverKey}>
+    onmousedown={popoverDown} onkeydown={popoverKey} onfocusout={popoverLeft}>
     {#if editor.keys.length > 1}
       <div class="pp"><span class="muted">{editor.keys.length} values</span><span class="grow"></span>
         <button class="ghost" title="Make these values equal. The first in table order stays free. The others follow it."
@@ -2763,11 +3109,11 @@
           <div class="pp">
             <span class="pl">Limits</span>
             <input class="vi mono" aria-label="lower limit" placeholder="none" value={pair[0] ?? ""}
-              onchange={(e) => setVariableLimit(0, (e.currentTarget as HTMLInputElement).value)}
+              data-box="lo" onchange={takeBoxes}
               title="Never let the value go below this" />
             <span class="muted">to</span>
             <input class="vi mono" aria-label="upper limit" placeholder="none" value={pair[1] ?? ""}
-              onchange={(e) => setVariableLimit(1, (e.currentTarget as HTMLInputElement).value)}
+              data-box="hi" onchange={takeBoxes}
               title="Never let the value go above this" />
           </div>
           {@render followedBy(editRow.path)}
@@ -2793,11 +3139,11 @@
         <div class="pp">
           <span class="pl">Limits</span>
           <input class="vi mono" aria-label="lower limit" placeholder="none" value={pair[0] ?? ""}
-            onchange={(e) => setLimit(0, (e.currentTarget as HTMLInputElement).value)}
+            data-box="lo" onchange={takeBoxes}
             title="Never let the value go below this" />
           <span class="muted">to</span>
           <input class="vi mono" aria-label="upper limit" placeholder="none" value={pair[1] ?? ""}
-            onchange={(e) => setLimit(1, (e.currentTarget as HTMLInputElement).value)}
+            data-box="hi" onchange={takeBoxes}
             title="Never let the value go above this" />
           <span class="unit muted">{unitOf(editRow)}</span>
         </div>
@@ -2807,12 +3153,12 @@
             />Restrain</label>
           <input class="vi mono" aria-label="restraint target" disabled={restraint === null}
             value={restraint?.target ?? ""}
-            onchange={(e) => editRestraint(editRow!, "target", (e.currentTarget as HTMLInputElement).value)}
+            data-box="target" onchange={takeBoxes}
             title="Set the value the restraint pulls towards" />
           <span class="muted">±</span>
           <input class="vi mono" aria-label="restraint sigma" disabled={restraint === null}
             value={restraint?.sigma ?? ""}
-            onchange={(e) => editRestraint(editRow!, "sigma", (e.currentTarget as HTMLInputElement).value)}
+            data-box="sigma" onchange={takeBoxes}
             title="Set how far from the target the value may sit. Smaller pulls harder." />
         </div>
         {@render followedBy(editRow.path)}
@@ -2898,6 +3244,11 @@
 
   .pad {
     padding: 10px;
+  }
+
+  /* the offers after an empty filter stand as far apart as the band links */
+  .pad .hint {
+    margin-right: 14px;
   }
 
   .bad {
@@ -3420,6 +3771,25 @@
     opacity: 0;
   }
 
+  /* a peak's ⋯ stands under its band's, and shows as an atom's does */
+  .head .more {
+    grid-column: 4;
+    justify-self: end;
+    height: 24px;
+    opacity: 0;
+  }
+
+  .head .more:focus-visible,
+  .head .more[aria-expanded="true"] {
+    opacity: 1;
+  }
+
+  @media (hover: hover) {
+    .head:hover .more {
+      opacity: 1;
+    }
+  }
+
   .atomtab tr.sel .more,
   .atomtab .more:focus-visible,
   .atomtab .more[aria-expanded="true"] {
@@ -3587,6 +3957,9 @@
   }
 
   label.pl {
+    /* Chromium drops a click on a label that can be selected while text is
+       selected, as the value in the editor is */
+    user-select: none;
     cursor: pointer;
   }
 

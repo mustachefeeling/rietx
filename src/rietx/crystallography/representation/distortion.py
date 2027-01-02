@@ -19,7 +19,7 @@ decomposes a given child into amplitudes A_τ per (k, irrep, direction).
                          reference="parent", tolerance=1.5)         -> DisplaciveStatement
     displacive_statement(parent, candidate=DistortionCandidate, *, seed=DISTORTION_SEED)
                                                                       -> DisplaciveStatement
-    parent_site_ties(site_map, *, phase_index=0)                     -> tuple of Biso ties
+    parent_site_ties(site_map, atoms, *, phase_index=0)              -> tuple of Biso ties
     reference_strain(phase)                                          -> (ε_a, ε_b, ε_c)
 
 ``displacive_statement`` is WP-1419 chunk 3 (2026-10-21): the child as its
@@ -156,6 +156,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ... import _atom_paths
 from ..species import element_symbol
 from ..symmetry import _group_arrays, group_key, resolve_group, site_orbit
 from ..wyckoff import SPGLIB_REFUSALS
@@ -244,7 +245,36 @@ class ModeBasis:
 
 @dataclass(frozen=True, eq=False)
 class ModeAmplitude:
-    """One irrep's share of a child's distortion, in Å."""
+    """One irrep's share of a child's distortion, in Å.
+
+    Attributes
+    ----------
+    k
+        The propagation vector of the irrep, as three fractions of the parent's
+        reciprocal cell such as ``("1/2", "1/2", "0")``. Where the irrep has several,
+        it is the first one that the child's cell holds.
+    irrep
+        The label rietx gives the irrep at ``k``. It is not Miller and Love's, and it
+        depends on where the parent's origin is. Compare with a published table by
+        ``isotropy_group`` and the displacements.
+    isotropy_group
+        The space group the parent would have after a general displacement along this
+        irrep's modes alone, as its symbol and number, such as ``P4/mbm (127)``. It
+        belongs to the modes and not to the amplitudes found, so a row with an
+        ``amplitude`` of 0 has one too. ``unidentified`` where spglib named none.
+    primary
+        Whether that is the child's own space group. It does not say that the irrep's
+        ``amplitude`` is large, or above 0. ``None`` where spglib named no group, for
+        this irrep's modes or for the child's.
+    n_modes
+        How many modes of the irrep the child leaves free.
+    amplitude
+        The size of the irrep's part of the displacement, in Å. It is the root of the
+        summed squares of ``mode_amplitudes``.
+    mode_amplitudes
+        The amplitude of each mode, in Å. They depend on how the modes were chosen
+        inside the irrep, and ``amplitude`` does not.
+    """
 
     k: tuple[str, str, str]
     irrep: str
@@ -259,29 +289,51 @@ class ModeAmplitude:
 class ModeDecomposition:
     """A child decomposed against its parent into ``A_τ`` per (k, irrep, direction).
 
-    ``total`` is the norm of the displacement field over the child's primitive
-    cell in the reference metric, after ``translation`` (the mean
-    displacement, child fractions) was removed; ``residual`` is what the modes
-    do not reach, which is round-off for a child that has its stated symmetry
-    (a larger one is refused).  ``pairing_margin`` (Å) is how near the pairing
-    of the child's atoms with the parent's images came to another choice: over
-    the child's atoms, the smallest distance to the nearest other image of the
-    same element less the distance to the partner.  It is about 0 when an
-    atom sits midway between two images, so that nothing in the geometry chose
-    its partner, and negative when an atom was paired past a nearer image.  An
-    undistorted child gives its shortest same-element spacing.
-    ``reference_strain`` is the Γ1 strain per parent axis between the child's
-    parent-symmetric cell and the reference, ε_i = √(G_avg,ii/G_ref,ii) − 1
-    in the parent's frame: exactly zero under ``reference="average"``, and
-    under ``"parent"`` the factor a guessed parent cell rescales every A_τ by
-    (1/(1 + ε) for a cubic parent; module docstring, convention 2).
+    ``reference_strain`` is the Γ1 strain ε_i = √(G_avg,ii/G_ref,ii) − 1 in the
+    parent's frame (module docstring, convention 2).
+
+    Attributes
+    ----------
+    rows
+        One entry for each irrep the child admits, those with an amplitude of 0
+        included.
+    total
+        The size of the whole displacement, in Å. It is the root of the squared
+        displacements summed over the atoms of the child's primitive cell, without
+        ``translation``. Its square is the sum of the squared amplitudes of ``rows``.
+    residual
+        The part of ``total`` that no mode reaches, in Å. It is rounding error, since
+        a child with more than 1e-6 Å is refused.
+    translation
+        The mean displacement of the atoms, in fractions of the child's cell. It
+        moves the whole structure, so it was taken out before the modes were fitted.
+    displacements
+        The displacement of each atom from the parent structure, in fractions of the
+        child's cell and without ``translation``. An array with a row per atom, in
+        the order of ``basis.positions``.
+    basis
+        The modes the displacements were split into, with the parent's atom positions
+        and the undistorted cell they are measured in.
+    pairing_margin
+        How near the pairing of the child's atoms with the parent's came to another
+        choice, in Å. It is the distance from an atom to the nearest other parent
+        atom of its element, less the distance to its partner, at the atom where that
+        is smallest. About 0 where an atom sits midway between two, so that the
+        choice was arbitrary, and negative where an atom was paired past a nearer
+        one. An undistorted child gives its shortest distance between like atoms.
+    reference_strain
+        How much longer the child's cell is than the undistorted one along each
+        parent axis, as a fraction, after the child's cell is averaged over the
+        parent's symmetry. 0 with ``reference="average"``. For a cubic parent every
+        amplitude is 1/(1 + this) times what it would be with ``"average"``, so a
+        guessed parent cell shows here.
     """
 
     rows: tuple[ModeAmplitude, ...]
     total: float
     residual: float
     translation: tuple[float, float, float]
-    displacements: np.ndarray  # (N, 3) child fractions, translation removed
+    displacements: np.ndarray  # (N, 3)
     basis: ModeBasis
     pairing_margin: float
     reference_strain: tuple[float, float, float]
@@ -730,6 +782,23 @@ def _isotropy(field_frac, ref: _Reference, metric) -> tuple[str, int | None, int
 def distortion_basis(parent, child, transform, *, reference: str = "parent") -> ModeBasis:
     """Every symmetry-adapted mode a child of ``parent`` admits, in Å.
 
+    Parameters
+    ----------
+    parent
+        The undistorted phase.
+    child
+        The distorted phase. Its cell and space group are read, and its atoms are not.
+    transform
+        The child's cell in the parent's, as ``(P, p)``. The columns of the 3 × 3 matrix
+        P are the child's axes and p is its origin, both in fractions of the parent
+        cell.
+    reference
+        The undistorted cell the modes are normalised in. ``"parent"`` takes the cell of
+        ``parent``. ``"average"`` takes the child's cell averaged over the parent's
+        symmetry.
+
+    Notes
+    -----
     The modes are the displacement fields of the parent structure, periodic
     on the child lattice and invariant under the child's group H, split by
     the irreps of the parent group G: for each k of the parent that is a
@@ -935,6 +1004,25 @@ def mode_amplitudes(parent, child, transform, *, reference: str = "parent",
                     tolerance: float = 1.5) -> ModeDecomposition:
     """Decompose a child structure into ``A_τ`` per (k, irrep, direction), in Å.
 
+    Parameters
+    ----------
+    parent
+        The undistorted phase.
+    child
+        The distorted phase, in its own cell and space group.
+    transform
+        The child's cell in the parent's, as ``(P, p)``. The columns of the 3 × 3 matrix
+        P are the child's axes and p is its origin, both in fractions of the parent
+        cell.
+    reference
+        The undistorted cell the amplitudes are measured in. ``"parent"`` takes the cell
+        of ``parent``. ``"average"`` takes the child's cell averaged over the parent's
+        symmetry, for a parent whose cell nobody measured.
+    tolerance
+        The furthest a child atom may lie from the parent atom it is paired with, in Å.
+
+    Notes
+    -----
     The child's atoms are paired one to one with the parent's images in the
     child cell (same element, nearest in the reference metric, at most
     ``tolerance`` Å apart), the mean displacement is removed (the polar
@@ -1054,7 +1142,7 @@ DISTORTION_SEED = 0.01
 class HeldVary:
     """One stated ``vary=True`` the statement reset, and what carries it now (WP-1419 C3b, round 4 of #1533).
 
-    ``path`` is the child's row (``phases.0.cell.a``, ``phases.0.atoms.3.x``)
+    ``path`` is the child's row (``phases.0.cell.a``, ``phases.0.atoms.O4.x``)
     whose stored flag was ``True`` and is ``False`` on the returned phase,
     because the row is derived: a cell row from ``Phase.parent_cell``, a
     moved atom's coordinate from the mode amplitudes.  ``carried_by`` names
@@ -1105,11 +1193,11 @@ class DisplaciveStatement:
     diagnostics: tuple[Diagnostic, ...] = ()
 
 
-def parent_site_ties(site_map, *, phase_index: int = 0
+def parent_site_ties(site_map, atoms, *, phase_index: int = 0
                      ) -> tuple[tuple[str, str, float, float], ...]:
     """Tie every child Biso to the Biso of the first child atom of its parent atom.
 
-    ``site_map[j]`` is the parent atom child atom j comes from.  One
+    ``site_map[j]`` is the parent atom child atom j comes from, ``atoms[j]``.  One
     displacement parameter per parent site is what a child refined against its
     parent can measure: free child Biso alone can manufacture the superstructure
     intensity the model is being tested for (WP-1419 § The problem).
@@ -1118,12 +1206,12 @@ def parent_site_ties(site_map, *, phase_index: int = 0
     """
     first: dict[int, int] = {}
     ties = []
+    bases = _atom_paths.bases(phase_index, atoms)
     for i, parent_atom in enumerate(site_map):
         if parent_atom not in first:
             first[parent_atom] = i
             continue
-        ties.append((f"phases.{phase_index}.atoms.{i}.biso",
-                     f"phases.{phase_index}.atoms.{first[parent_atom]}.biso", 1.0, 0.0))
+        ties.append((f"{bases[i]}.biso", f"{bases[first[parent_atom]]}.biso", 1.0, 0.0))
     return tuple(ties)
 
 
@@ -1810,6 +1898,36 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
                          tolerance: float = 1.5) -> DisplaciveStatement:
     """State ``child`` as ``parent`` plus refinable mode amplitudes (WP-1419).
 
+    Parameters
+    ----------
+    parent
+        The undistorted phase.
+    child
+        The distorted phase, in its own cell and space group. ``None`` only with
+        ``candidate``.
+    transform
+        The child's cell in the parent's, as ``(P, p)``. The columns of the 3 × 3 matrix
+        P are the child's axes and p is its origin, both in fractions of the parent
+        cell. ``None`` only with ``candidate``.
+    candidate
+        A :func:`~rietx.crystallography.magnetic.isotropy.distortion_candidates`
+        entry, read in place of ``child`` and ``transform``. Its child, its
+        (P, p) and its mode basis are used as they come, and the seed lies in
+        the driving irrep alone. A candidate the probe refused, or whose
+        isotropy group failed verification, is refused with its reason.
+    seed
+        The size of the displacement, in Å, given to a child that sits at its parent's
+        positions, so that a fit can move it. A child already distorted keeps its own.
+        With 0 none is given, and a fit then refuses to free the amplitudes.
+    reference
+        The undistorted cell the amplitudes are measured in. ``"parent"`` takes the cell
+        of ``parent``. ``"average"`` takes the child's cell averaged over the parent's
+        symmetry, for a parent whose cell nobody measured.
+    tolerance
+        The furthest a child atom may lie from the parent atom it is paired with, in Å.
+
+    Notes
+    -----
     The child's coordinates become x_j = base_j + Σ_ν A_ν·v_νj, with one
     absolute amplitude A_ν (Å) per symmetry-adapted mode of
     :func:`distortion_basis`, so a fit refines the amplitudes and the
@@ -2019,7 +2137,7 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
         # stated free flag is reset and said (WP-1419 C3b, round 4 of #1533); a coordinate no mode moves
         # is fixed by the child's group, the basis being complete
         moved_held.extend(
-            HeldVary(f"phases.0.atoms.{j}.{c}",
+            HeldVary(f"{_atom_paths.base(0, child.atoms, j)}.{c}",
                      tuple(amp_paths[i] for i, (*_, v) in enumerate(modes) if v[n][k] != 0.0))
             for k, c in enumerate("xyz") if getattr(atom, c).vary)
         atoms.append(atom.model_copy(update={
@@ -2050,7 +2168,7 @@ def displacive_statement(parent, child=None, transform=None, *, candidate=None,
     phase = child.model_copy(update=update)
     return DisplaciveStatement(
         phase=phase, basis=basis, transform=(big, small), site_map=site_map,
-        biso_ties=parent_site_ties(site_map), seed=seeded, held=tuple(held),
+        biso_ties=parent_site_ties(site_map, child.atoms), seed=seeded, held=tuple(held),
         diagnostics=_vary_reset_diagnostics(held))
 
 

@@ -18,6 +18,7 @@ const RUTILE = JSON.parse(readFileSync(resolve(process.cwd(), "../tests/data/gui
 const calls: Array<{ values: Record<string, number> | null | undefined }> = [];
 let refuse: Error | null = null;
 let broken: Error | null = null;
+let atomless = false;
 vi.mock("../api", async (original) => ({
   ...(await original<typeof import("../api")>()),
   api: {
@@ -26,12 +27,15 @@ vi.mock("../api", async (original) => ({
       calls.push({ values });
       if (broken) return Promise.reject(broken);
       if (values && refuse) return Promise.reject(refuse);
-      return Promise.resolve(structuredClone(RUTILE));
+      return Promise.resolve({ ...structuredClone(RUTILE),
+        ...(atomless ? { sites: [], atoms: [], n_cell: 0, bonds: [], polyhedra: [],
+                         polyhedra_dropped: [], note: "No atoms" } : {}) });
     },
   },
 }));
 
-import { frames } from "../test-gl3d";
+import { frames, occlusionMaps } from "../test-gl3d";
+import { GUARD } from "../test-guard";
 import { structureReadout, structureValues } from "./structure";
 import Structure from "./Structure.svelte";
 
@@ -40,7 +44,7 @@ const titleText = () => document.querySelector(".gtitle")!.textContent!.replace(
 
 async function settle(ready: () => boolean) {
   await vi.waitFor(() => { flushSync(); if (!ready()) throw new Error("not yet"); },
-                   { timeout: 15000, interval: 20 });
+                   GUARD);
   await tick();
   flushSync();
 }
@@ -51,6 +55,8 @@ afterEach(() => {
   calls.length = 0;
   refuse = null;
   broken = null;
+  occlusionMaps.refuse = false;
+  atomless = false;
   document.body.innerHTML = "";
 });
 
@@ -141,6 +147,14 @@ describe("the Structure graph", () => {
     expect(formulas.every((b) => !b.disabled)).toBe(true);
   });
 
+  it("draws a phase with no atoms as its cell, with no Atoms box", async () => {
+    atomless = true;
+    show({});
+    await settle(() => titleText() === "Structure at the current values No atoms" && frames.length > 0);
+    expect(document.querySelector(".key")).toBeNull();
+    expect(frames.at(-1)!.scene.lines.length).toBeGreaterThan(0);
+  });
+
   it("switches the atoms off and leaves the bonds and polyhedra drawn (Yue, 2026-12-18)", async () => {
     // "structure viewer: are the atoms toggle-able? aside from balls or
     // ellipsoids, we should also be able to switch them on/off."
@@ -166,6 +180,45 @@ describe("the Structure graph", () => {
     box.click();
     await settle(() => frames.at(-1)!.scene.atoms.length === before.atoms.length);
   });
+
+  /** The drawing choices open, and the ambient occlusion box in them. */
+  async function occlusionBox(): Promise<HTMLInputElement> {
+    await settle(() => !!document.querySelector(".key") && frames.length > 0);
+    // as the View menu's row runs it
+    (app as unknown as { runMenuRow: (id: string) => void }).runMenuRow("drawing");
+    flushSync();
+    return [...document.querySelectorAll("label")]
+      .find((l) => l.textContent!.trim() === "Ambient occlusion")!.querySelector("input")!;
+  }
+
+  it("draws with ambient occlusion while its box is ticked, and starts without (WP-1538)", async () => {
+    show({});
+    const box = await occlusionBox();
+    expect(box.checked).toBe(false);
+    expect(frames.at(-1)!.ambientOcclusion).toBe(false);
+    box.click();
+    await settle(() => frames.at(-1)!.ambientOcclusion);
+    box.click();
+    await settle(() => !frames.at(-1)!.ambientOcclusion);
+  });
+
+  it("says once a tick when the GPU has no room for the occlusion maps (WP-1538)", async () => {
+    const said: string[] = [];
+    show({ say: (_kind: string, text: string) => said.push(text) });
+    const box = await occlusionBox();
+    occlusionMaps.refuse = true;
+    const drawn = frames.length;
+    box.click();
+    await settle(() => frames.length > drawn);
+    window.dispatchEvent(new Event("resize"));
+    expect(said.filter((s) => s.includes("without ambient occlusion"))).toHaveLength(1);
+    box.click();
+    await settle(() => !frames.at(-1)!.ambientOcclusion);
+    expect(said).toHaveLength(1);
+    box.click();
+    await settle(() => frames.at(-1)!.ambientOcclusion);
+    expect(said).toHaveLength(2);
+  });
 });
 
 describe("the helpers", () => {
@@ -184,8 +237,8 @@ describe("the helpers", () => {
     expect(structureValues(null)).toBeNull();
     expect(structureValues({ "phases.0.scale": 2, "phases.1.lor_size": 0.1,
                              "phases.0.texture.dof.0": 1 })).toBeNull();
-    expect(structureValues({ "phases.0.atoms.1.biso": 0.5, "vars.t": 1,
+    expect(structureValues({ "phases.0.atoms.O1.biso": 0.5, "vars.t": 1,
                              "phases.0.rigid_bodies.0.rot": 3 }))
-      .toEqual({ "phases.0.atoms.1.biso": 0.5, "vars.t": 1, "phases.0.rigid_bodies.0.rot": 3 });
+      .toEqual({ "phases.0.atoms.O1.biso": 0.5, "vars.t": 1, "phases.0.rigid_bodies.0.rot": 3 });
   });
 });
