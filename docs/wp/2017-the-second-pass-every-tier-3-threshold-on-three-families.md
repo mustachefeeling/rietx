@@ -951,9 +951,9 @@ the Pnma walk at two growth factors, with `PARAMETER_INTERVAL_MAX_REFITS` at tie
   one flat direction. With W held they are the same at ×1, ×10 and ÷10.
 
 *Open, for the maintainer.*
-- That flat direction should give its seven parameters no esd (WP-2219). At the shipped step they read ± 218 deg²,
-  because rounding lifts it past the covariance's cut. The table knows the direction exactly, so the covariance could
-  take it from there instead of from the size of an eigenvalue.
+- ~~That flat direction should give its seven parameters no esd (WP-2219).~~ At the step of 2026-12-29 they read
+  ± 218 deg², because rounding lifted it past the covariance's cut. *Closed on `main` since, by #2715 (WP-2230):*
+  the covariance now takes the direction from the table, and the seven print no esd.
 - `FLOOR_SEED_*` stay at tier 3. The test his grounds ask for now exists, with W held.
 - Whether the floor hold replaces the instrument hold.
 - An inequality row that binds at the end of one stage can start the next one 1e-5° below its face, and is then

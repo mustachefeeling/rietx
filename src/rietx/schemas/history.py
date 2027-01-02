@@ -42,7 +42,13 @@ from .instrument import Instrument
 # lives in ``schemas/plan.py`` (WP-1004); the compat re-export was deleted
 # pre-freeze (WP-1003), so import both from there.
 from .params import TieSpec
-from .plan import CORRELATION_GUARD, PHASE_SUPPORT_SIGMA, SHIFT_OVER_ESD_TOL, PlanSpec
+from .plan import (
+    CORRELATION_GUARD,
+    PHASE_SUPPORT_SIGMA,
+    PREDICTED_CHI2_REDUCTION_TOL,
+    SHIFT_OVER_ESD_TOL,
+    PlanSpec,
+)
 from .plan import StageSpec as _StageSpec
 from .plan import TieAxialRatios as _TieAxialRatios
 from .results import Statistics
@@ -98,6 +104,9 @@ class NodeAction(Base):
     ``Stage`` alone would replay a stage that stopped at 0.1 esd as one run
     to the solver's 1e-9.  ``None`` is the ftol alone, what every node written
     before the field ran, so an old node replays as it always did.
+    ``predicted_chi2_reduction_tol`` (#2721) is the fall in χ² that held that test
+    back, a ``run_stage`` keyword for the same reason.  ``None`` is the shift
+    test alone, what every node written before the field ran.
 
     ``window_area_tol`` (WP-2002, the sixth round's Q1 and Q2) is the area
     fraction the stage's windows were compiled to drop, a ``run_stage``
@@ -199,6 +208,10 @@ class NodeAction(Base):
     shift_over_esd_tol
         The stage also stopped once every shift was below this fraction of its esd.
         ``None`` means it stopped on ``ftol`` alone.
+    predicted_chi2_reduction_tol
+        The stage did not stop on its shifts while its next step was predicted to
+        lower χ² by more than this fraction. ``None`` means nothing held that stop
+        back.
     lorentz_window_tol
         For time of flight, the fraction of each peak's Lorentzian part that a
         window could leave out on each side. ``None`` means 1e-4. It is ``None`` on
@@ -253,6 +266,10 @@ class NodeAction(Base):
     #: what every node written before the field ran), a ``run_stage``
     #: keyword for ``phase_support_sigma``'s reason (WP-2317 R6)
     shift_over_esd_tol: float | None = None
+    #: the predicted fall in χ², as a fraction of it, that held that test back
+    #: (``None``: nothing did, what every node written before the field ran),
+    #: a ``run_stage`` keyword beside it (#2721)
+    predicted_chi2_reduction_tol: float | None = None
     #: the Lorentzian window tolerance the stage compiled a bank at, as the
     #: *input* that ran (``None`` = the answer tolerance), so a cherry-pick of
     #: a coarse stage compiles the windows it compiled.  ``None`` off a bank.
@@ -325,7 +342,11 @@ class NodeAction(Base):
                   WINDOW_AREA_TOL),
                  # read by run_stage only where the stage declares no ftol
                  ("shift_over_esd_tol", self.shift_over_esd_tol,
-                  SHIFT_OVER_ESD_TOL if self.ftol is None else self.shift_over_esd_tol))
+                  SHIFT_OVER_ESD_TOL if self.ftol is None else self.shift_over_esd_tol),
+                 # read by run_stage only where the stage runs a shift test
+                 ("predicted_chi2_reduction_tol", self.predicted_chi2_reduction_tol,
+                  PREDICTED_CHI2_REDUCTION_TOL if self.shift_over_esd_tol is not None
+                  else self.predicted_chi2_reduction_tol))
                 if v != off)
             return (f"ref.run_stage(data, rx.Stage({self.name!r}, {self.turn_on!r}, "
                     f"max_iter={self.max_iter}{extras}){settings})")
@@ -437,6 +458,39 @@ class ReflectionState(Base):
     parameter vector instead.  Both live here, tagged by ``kind``, so that the
     v0.3 Pawley mode does not have to push one dot-path per reflection into
     :attr:`RefinementState.free_paths` on every node.
+
+    Attributes
+    ----------
+    phase_index
+        The phase the reflections belong to, as a place in ``Structure.phases``.
+    hkl
+        The Miller indices of each reflection. A satellite of a propagation vector
+        has those of its parent reflection.
+    satellite_order
+        For each reflection, how many times the propagation vector is added to
+        ``hkl``, with its sign. 0 is no satellite. ``None`` for a phase with no
+        propagation vector.
+    intensity
+        The area of each reflection's peak at the first emission line, in the
+        pattern's intensity units times degrees. Multiplicity and the
+        Lorentz-polarisation factor are in it. Not every value is measured.
+        ``stderr`` marks the others after Pawley, and nothing on the step marks them
+        after Le Bail.
+    kind
+        How the intensities were found: ``lebail_extracted`` or ``pawley_refined``.
+    stderr
+        The esd of each intensity. Infinite where the data did not measure that
+        reflection by itself: it shares a sum in ``merged_groups``, its peak is
+        centred off the data, no fitted point lies under it, or it cannot be told
+        apart from other parameters, as where two peaks coincide. ``None`` for Le
+        Bail, which gives no esds, and where a Pawley step has none.
+    varied
+        Whether the intensities were refined with the other parameters, as Pawley
+        does.
+    merged_groups
+        The reflections a Pawley fit refined as one intensity because their
+        d-spacings always agree, with the sum it measured. Empty where the phase has
+        none. ``None`` for Le Bail, and for a step older than the field.
     """
 
     phase_index: int
@@ -448,18 +502,17 @@ class ReflectionState(Base):
     #: H.  A node written without satellites is what it was **apart from the
     #: new** ``"satellite_order": null``, as ``stderr`` beside it and every
     #: other optional field in these schemas serialize: none is excluded when
-    #: ``None`` (pydantic's ``exclude_if`` postdates the ``pydantic>=2.6``
+    #: ``None`` (pydantic's ``exclude_if`` postdates the ``pydantic>=2.10.1``
     #: floor), and SCHEMA 0.32's paragraph says so.
     satellite_order: list[int] | None = None
     intensity: list[float] = Field(default_factory=list)  # (N,)
     kind: Literal["lebail_extracted", "pawley_refined"] = "lebail_extracted"
-    #: Pawley has esds; Le Bail does not.  ``inf`` where the data never measured
+    #: ``inf`` where the data never measured
     #: the row: a merged group's member, a reflection centred off the data,
     #: whose ``intensity`` is the restraint's, or one no fitted point reaches
     #: (an excluded region), whose ``intensity`` is the fit's start.  Both are
     #: kept to seed a restore.
-    #: Under Le Bail nothing here marks such a reflection; the reflection
-    #: table leaves it blank
+    #: The reflection table leaves such a Le Bail reflection blank
     stderr: list[float] | None = None
     varied: bool = False  # were these free in θ?
     #: Pawley only: the phase's lattice-merged groups (WP-2315), written by

@@ -309,6 +309,10 @@ class LSQOutcome:
     #: ended the solve against the reported esd.  ``None`` where the test did not run: no
     #: ``shift_tol``, ``solver="trf"``, or no iteration.
     shift_over_esd: float | None = None
+    #: how far the step :attr:`shift_over_esd` was read on is predicted to
+    #: lower χ², as a fraction of it (:attr:`.lm.LMOutcome.gauss_newton_fall`,
+    #: #2721).  ``None`` where that is.
+    predicted_chi2_reduction: float | None = None
     #: trial cells refused as degenerate on *either* evaluation path (see
     #: ``crystallography.lattice.DegenerateCellError``, issue #283) rather
     #: than warning about and returning NaN.  ``Cell``'s six parameters
@@ -451,6 +455,12 @@ class LSQOutcome:
     #: where no covariance was computed, or where a chart matrix moved the
     #: columns, and every consumer then marks such a number absent as before.
     discarded_subspace: DiscardedSubspace | None = None
+    #: the moves of the table columns that change no peak width
+    #: (:func:`rietx.refine.width_flat_basis`), whose parameters have no esd
+    #: (#2715).  :attr:`discarded` counts them; a reader that takes that test
+    #: again on :attr:`jac` passes them on.  ``None`` where there is none, or
+    #: no covariance.
+    flat_basis: np.ndarray | None = None
     #: the S esds the strain tangent's floor moves (WP-2317 R11):
     #: :func:`_face_esd_ratios` at the answer, keyed by free path.  Each
     #: value is a Stephens column's esd with the floor lowered tenfold over
@@ -660,7 +670,8 @@ def rechart_outcome(outcome: LSQOutcome, theta: np.ndarray,
     box = _rechart_bounds(outcome, theta, s)
     if s.ndim == 2:
         # a discarded direction mixes under T, so the guard re-reads the
-        # new Jacobian; the esds it marked stay absent (the block rule above)
+        # new Jacobian; the esds it marked stay absent (the block rule above).
+        # T moves a body's columns and no width's, so ``flat_basis`` stands
         return replace(_rechart_matrix(outcome, theta, s),
                        moment_angle_tests=tests, discarded=None,
                        discarded_subspace=None,
@@ -691,7 +702,11 @@ def rechart_outcome(outcome: LSQOutcome, theta: np.ndarray,
         # a basis row is a column's loading, and takes its sign as a
         # Jacobian column does; an esd takes none
         subspace = subspace.signed(padded(len(subspace.stderr)))
+    flat = outcome.flat_basis
+    if flat is not None:
+        flat = flat * padded(len(flat))[:, None]
     return replace(outcome, theta=np.asarray(theta, dtype=np.float64),
+                   flat_basis=flat,
                    jac=signed(outcome.jac),
                    jac_all_rows=signed(outcome.jac_all_rows),
                    correlation=corr, residual_cosine=cosine,
@@ -934,7 +949,8 @@ def _pawley_resolved(jac, corr_full: np.ndarray, stderr_full: np.ndarray,
 
 
 def _guarded_covariance(jac, fun, n_free: int, n_data: int, *,
-                        row_weight: np.ndarray | None = None, eigen=None
+                        row_weight: np.ndarray | None = None, eigen=None,
+                        flat: np.ndarray | None = None
                         ) -> tuple[np.ndarray | None, np.ndarray | None,
                                    float | None, str | None,
                                    tuple[int, np.ndarray] | None,
@@ -978,6 +994,9 @@ def _guarded_covariance(jac, fun, n_free: int, n_data: int, *,
     Returns ``(stderr, corr, factor, error, discards, subspace)``.
 
     ``eigen`` is :func:`_shared_eigen`'s of this ``jac``, where the caller has it.
+    ``flat`` is the solve's :attr:`LSQOutcome.flat_basis` over every column:
+    the discard test counts those directions, and the inversion is as it is
+    without them.
     """
     from .statistics import discarded_directions, equilibrated_eigen
 
@@ -994,7 +1013,8 @@ def _guarded_covariance(jac, fun, n_free: int, n_data: int, *,
         return None, None, None, repr(exc), None, None
     # outside the guard: where the covariance did form, a failure of the
     # discard test stays loud, as it was in ``check_guards`` before WP-2219
-    n_gone, touched, basis = discarded_directions(jac, basis=True, eigen=eigen)
+    n_gone, touched, basis = discarded_directions(jac, basis=True, eigen=eigen,
+                                                  flat=flat)
     discards = (n_gone, touched)
     subspace = None
     if len(touched):
@@ -3950,6 +3970,46 @@ def _still_columns(table: ParameterTable, theta: np.ndarray,
     return out
 
 
+def _march_columns(model, table: ParameterTable) -> dict[int, list[str]]:
+    """``{column: the March coefficients it moves}`` for each free column that
+    moves nothing else, all of them on phases whose pattern is even about
+    r = 1 to first order (``CompiledPhase.po_flat_at_one``, the cubic classes).
+
+    Read off the reach, so a variable that drives one is a column too, and one
+    that moves anything beside it is not.
+    """
+    flat = {f"phases.{ip}.preferred_orientation.r"
+            for ip, cp in enumerate(model.phases) if getattr(cp, "po_flat_at_one", False)}
+    if not flat:
+        return {}
+    out: dict[int, list[str]] = {}
+    for c, extra in enumerate(_column_extras(table)):
+        moved = [p for p in (table.free_paths[c], *extra) if not is_variable_path(p)]
+        if moved and flat.issuperset(moved):
+            out[c] = moved
+    return out
+
+
+def flat_march_columns(model, table: ParameterTable, theta: np.ndarray) -> dict[int, list[str]]:
+    """The columns of :func:`_march_columns` whose every r is 1 at ``theta``.
+
+    The factor departs from 1 as (r − 1)², so within √ε of 1 it is 1 to
+    within about two rounding units, and "is 1" is that arithmetic: a report's start of 1 + 4e-16 is
+    the same pattern as 1.  Their data rows are zero in truth, and computed
+    they are rounding, which the solver's column scaling reads as a gradient and the
+    covariance as an esd of 1e13.  :func:`_jacobian_for` writes them as zeros,
+    the rule :func:`_still_columns` applies to an origin's slide, so r stays
+    where it started and has no esd.  The guard asks this same question to say
+    so (``staged.check_march_flat``).
+    """
+    columns = _march_columns(model, table)
+    if not columns:
+        return {}
+    values = table.decode(np.asarray(theta, dtype=np.float64)[:len(table.free_paths)])
+    return {c: paths for c, paths in columns.items()
+            if all((values[p] - 1.0) ** 2 < np.finfo(np.float64).eps for p in paths)}
+
+
 def _jacobian_for(model, table, backend: str):
     """The Jacobian callable for ``backend`` (lazy import keeps numpy pure).
 
@@ -3981,6 +4041,7 @@ def _jacobian_for(model, table, backend: str):
                          f"available: numpy, jax, {', '.join(TORCH_DEVICES)}")
 
     candidates = _origin_shift_candidates(table)
+    march = bool(_march_columns(model, table))
     n_table, n_data = len(table.free_paths), row_layout.layout(model)[0].n
     relative = []       # (rows, phase, atoms) of each restraint a slide leaves as it is
     if candidates and model.restraints is not None:
@@ -4003,6 +4064,9 @@ def _jacobian_for(model, table, backend: str):
                 for rows, ip, atoms in relative:
                     if carried.get(ip, set()).issuperset(atoms):
                         J[rows, c] = 0.0
+        if march:
+            # a restraint on r is a real gradient, so only the data rows
+            J[:n_data, list(flat_march_columns(model, table, theta))] = 0.0
         # policy read per call, not per closure build: a `with precision_policy`
         # block around a refine must take effect on an already-built solver
         return get_precision_policy().cast_columns(J)
@@ -4393,7 +4457,7 @@ def gaussian_width_inequalities(model: CompiledModel, table: ParameterTable,
             continue
         cell = tuple(values[f"phases.{ip}.cell.{k}"]
                      for k in ("a", "b", "c", "alpha", "beta", "gamma"))
-        d_refl, tt_lines = model._cell_block(cp, cell, lams)
+        d_refl, tt_lines = model._cell_block(cp, cell, lams, values=values)
         theta, masks = [], []
         for il, tt in enumerate(tt_lines):
             tt = np.asarray(tt, dtype=np.float64)
@@ -4511,7 +4575,7 @@ def lorentzian_width_inequalities(model: CompiledModel, table: ParameterTable,
             d_ph[table._paths[f"phases.{ip}.lor_strain"]] = 0.0
         cell = tuple(values[f"phases.{ip}.cell.{k}"]
                      for k in ("a", "b", "c", "alpha", "beta", "gamma"))
-        d_refl, tt_lines = model._cell_block(cp, cell, lams)
+        d_refl, tt_lines = model._cell_block(cp, cell, lams, values=values)
         # a lor_fwhm equation adds to Γ_L in both components (WP-2153)
         term = _equation_width_rows(
             model, table, C, derived, values, x0, ip, "lor_fwhm", d_refl, tt_lines,
@@ -4923,7 +4987,7 @@ def _tracked(residual, tracker: _StepTracker, events, stage: str, table,
 def _lm_outcome(residual, jacobian, x0, lo, hi, *, max_nfev, ftol,
                 inequalities, events, stage: str, track=None, table=None,
                 normal_equations=None, cancel=None, preview=None, shift_tol=None,
-                profile_stop=None):
+                fall_tol=None, profile_stop=None):
     """Run the bounded-LM driver, adapted to the scipy result shape.
 
     The two drivers are kept interchangeable at exactly this point: everything
@@ -4944,7 +5008,8 @@ def _lm_outcome(residual, jacobian, x0, lo, hi, *, max_nfev, ftol,
     ``normal_equations`` is the driver's own (:func:`.lm.minimize`), and
     ``cancel`` is also read inside each step's bounded solve.  ``preview`` is
     :func:`_tracked`'s, fed the residual the driver hands ``on_trial``.
-    ``shift_tol`` is the driver's shift test (WP-2317), ``None`` for none, and
+    ``shift_tol`` is the driver's shift test (WP-2317), ``None`` for none,
+    ``fall_tol`` the predicted fall in χ² that holds it back (#2721), and
     ``profile_stop`` a profile refit's (:class:`~.lm.ProfileStop`).
     """
     from . import lm as lm_mod
@@ -4974,7 +5039,8 @@ def _lm_outcome(residual, jacobian, x0, lo, hi, *, max_nfev, ftol,
                            normal_equations=normal_equations,
                            check=(None if cancel is None
                                   else _cancel_check(cancel, stage)),
-                           shift_tol=shift_tol, profile_stop=profile_stop)
+                           shift_tol=shift_tol, fall_tol=fall_tol,
+                           profile_stop=profile_stop)
 
 
 class _StepTracker:
@@ -5336,6 +5402,7 @@ def _drive_single(model: CompiledModel, table: ParameterTable, residual, jacobia
                   n_aux: int, max_nfev: int, ftol: float, events, stage: str,
                   tracker, backend: str, solver: str, cancel=None, preview=None,
                   shift_tol: float | None = None,
+                  fall_tol: float | None = None,
                   profile_stop: "lm_mod.ProfileStop | None" = None):
     """One driver run of :func:`run_least_squares`, either driver's result
     shape; a function of its own so that one ``try`` covers both drivers
@@ -5363,7 +5430,7 @@ def _drive_single(model: CompiledModel, table: ParameterTable, residual, jacobia
                           ftol=ftol, inequalities=ineqs, events=events, stage=stage,
                           track=tracker, table=table,
                           normal_equations=normal_equations, cancel=cancel,
-                          preview=preview, shift_tol=shift_tol,
+                          preview=preview, shift_tol=shift_tol, fall_tol=fall_tol,
                           profile_stop=(None if profile_stop is None else
                                         replace(profile_stop, n_data=model.n_points)))
     else:
@@ -5382,6 +5449,7 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
                       cancel=None,
                       background_esd: bool = True,
                       shift_tol: float | None = None,
+                      fall_tol: float | None = None,
                       profile_stop: "lm_mod.ProfileStop | None" = None
                       ) -> LSQOutcome:
     """Solve one stage.  ``cancel`` — a :class:`~.cancel.CancelToken`, read
@@ -5391,7 +5459,9 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
     ``shift_tol`` stops the default driver once no free parameter's undamped
     step is that many of its esds (WP-2317; :func:`.lm._max_shift_over_esd`).
     ``None``, the default here, stops on ``ftol`` alone, and ``solver="trf"``
-    has no such test.  ``profile_stop`` is a profile refit's stop on χ²
+    has no such test.  ``fall_tol`` holds that stop back while the same step
+    is predicted to lower χ² by more than this fraction of it (#2721;
+    :func:`.lm.minimize`).  ``profile_stop`` is a profile refit's stop on χ²
     (:class:`~.lm.ProfileStop`), the default driver's too.  ``background_esd`` asks for
     :attr:`LSQOutcome.background_esd` on a Pawley solve; ``refine`` asks
     only on a plan's last stage, whose solve a result is built from, since
@@ -5495,7 +5565,7 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
                             ftol=ftol, events=events, stage=stage,
                             tracker=tracker, backend=backend, solver=solver,
                             cancel=cancel, preview=preview, shift_tol=shift_tol,
-                            profile_stop=profile_stop)
+                            fall_tol=fall_tol, profile_stop=profile_stop)
     except _NonFiniteJacobian as stop:
         return stopped("jacobian", stop.columns)
     if solver == "lm":
@@ -5503,8 +5573,9 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
     status = "converged" if res.status > 0 else ("max_iter" if res.status == 0 else "diverged")
     termination = (res.termination if solver == "lm"
                    else _TRF_TERMINATION.get(res.status, str(res.status)))
-    shift_reading = (getattr(res, "gauss_newton_shift", None) if solver == "lm"
-                     else None)
+    # trf runs no such test, and its result has neither reading
+    shift_reading = getattr(res, "gauss_newton_shift", None)
+    fall_reading = getattr(res, "gauss_newton_fall", None)
 
     # esds from the *full* augmented covariance (table ↔ intensity correlation
     # feeds the table esds too), then split: table columns stay in the outcome,
@@ -5537,11 +5608,13 @@ def run_least_squares(model: CompiledModel, table: ParameterTable,
                           table, _final_step(tracker, res), unc.stderr_full,
                           unc.correlation, n_table),
                       termination=termination, shift_over_esd=shift_reading,
+                      predicted_chi2_reduction=fall_reading,
                       n_degenerate_cell_probes=cell_guard.n_degenerate,
                       n_lapack_fallbacks=lapack.retries() - lapack_start,
                       covariance_error=unc.covariance_error,
                       discarded=unc.discards,
                       discarded_subspace=unc.subspace,
+                      flat_basis=unc.flat_basis,
                       esd_inflation=unc.esd_inflation,
                       moment_angle_tests=unc.moment_angle_tests,
                       face_esd_ratios=unc.face_ratios,
@@ -5612,6 +5685,7 @@ class Uncertainties:
     face_ratios: dict[str, float] | None = None
     resolved: ResolvedTable | None = None
     background_esd: np.ndarray | None = None
+    flat_basis: np.ndarray | None = None
 
 
 def measure_uncertainties(model: CompiledModel, table: ParameterTable,
@@ -5644,11 +5718,14 @@ def measure_uncertainties(model: CompiledModel, table: ParameterTable,
         from ..refine import _flat_rotation_checks
         moment_angle_tests = _flat_rotation_checks(model, table, x, moment_angle_tests)
     held_out = _without_columns(jac, stationary)
+    # imported late for the same reason
+    from ..refine import width_flat_basis
+    flat = width_flat_basis([model], [table], [np.arange(n_table)], x)
     eigen = _shared_eigen(held_out) if model.pawley is not None else None
     (stderr_full, corr_full, esd_inflation, covariance_error,
      discards, subspace) = _guarded_covariance(held_out, fun, len(x),
                                                n_data=model.n_points,
-                                               eigen=eigen)
+                                               eigen=eigen, flat=flat)
     if stderr_full is None:
         return Uncertainties(covariance_error=covariance_error,
                              moment_angle_tests=moment_angle_tests)
@@ -5672,7 +5749,8 @@ def measure_uncertainties(model: CompiledModel, table: ParameterTable,
         stderr_full=stderr_full, esd_inflation=esd_inflation, discards=discards,
         subspace=None if subspace is None else subspace.take(slice(0, n_table)),
         moment_angle_tests=moment_angle_tests, face_ratios=face_ratios,
-        resolved=resolved, background_esd=curve)
+        resolved=resolved, background_esd=curve,
+        flat_basis=None if flat is None else flat[:n_table])
 
 
 def without_esd(stderr: np.ndarray, subspace: DiscardedSubspace | None,
@@ -6024,6 +6102,7 @@ def run_multi_least_squares(models: list[CompiledModel],
                             events=None, stage: str = "",
                             cancel=None,
                             shift_tol: float | None = None,
+                            fall_tol: float | None = None,
                             profile_stop: "lm_mod.ProfileStop | None" = None
                             ) -> LSQOutcome:
     """Joint solve of several patterns stacked into one residual (WP-0308).
@@ -6188,7 +6267,7 @@ def run_multi_least_squares(models: list[CompiledModel],
                                       mtable, x0[:n_table], lo[:n_table],
                                       hi[:n_table]), n_aux),
                               events=events, stage=stage, track=tracker, table=mtable,
-                              cancel=cancel, shift_tol=shift_tol,
+                              cancel=cancel, shift_tol=shift_tol, fall_tol=fall_tol,
                               profile_stop=(None if profile_stop is None else
                                             replace(profile_stop, n_data=n_data_total)))
         else:
@@ -6201,8 +6280,9 @@ def run_multi_least_squares(models: list[CompiledModel],
     status = "converged" if res.status > 0 else ("max_iter" if res.status == 0 else "diverged")
     termination = (res.termination if solver == "lm"
                    else _TRF_TERMINATION.get(res.status, str(res.status)))
-    shift_reading = (getattr(res, "gauss_newton_shift", None) if solver == "lm"
-                     else None)
+    # trf runs no such test, and its result has neither reading
+    shift_reading = getattr(res, "gauss_newton_shift", None)
+    fall_reading = getattr(res, "gauss_newton_fall", None)
 
     # √w_h on each data row, which the Bérar-Lelann factor is read without;
     # ``None`` at unit weights, where the solve's rows are Δ/σ already
@@ -6211,6 +6291,7 @@ def run_multi_least_squares(models: list[CompiledModel],
                                   for m, w in zip(models, weights, strict=True)]))
     stderr = corr = covariance_error = moment_angle_tests = esd_inflation = None
     stderr_full = discards = subspace = corr_full = subspace_full = face_ratios = None
+    flat = None
     resolved = None
     if compute_uncertainties and res.jac is not None and len(res.fun) > len(res.x):
         # the single-pattern rule (WP-1929) on the stacked residual: a
@@ -6226,11 +6307,17 @@ def run_multi_least_squares(models: list[CompiledModel],
         # single fit's rule, so the table esds carry the intensities'
         # correlation (``run_least_squares``)
         held_out = _without_columns(res.jac, stationary)
+        # late for the single fit's reason: refine imports this module
+        from ..refine import width_flat_basis
+        flat = width_flat_basis(models, mtable.tables,
+                                [mtable.col_map(h) for h in range(len(mtable.tables))],
+                                res.x)
         eigen = _shared_eigen(held_out) if n_aux else None
         (stderr_full, corr, esd_inflation, covariance_error, discards,
          subspace) = _guarded_covariance(held_out, res.fun, len(res.x),
                                          n_data=n_data_total,
-                                         row_weight=row_weight, eigen=eigen)
+                                         row_weight=row_weight, eigen=eigen,
+                                         flat=flat)
         if stderr_full is not None:
             face_ratios = _face_esd_ratios(
                 models, mtable.tables,
@@ -6275,11 +6362,13 @@ def run_multi_least_squares(models: list[CompiledModel],
                       max_shift_over_esd=_final_shift_over_esd_multi(
                           mtable, _final_step(tracker, res), stderr, corr),
                       termination=termination, shift_over_esd=shift_reading,
+                      predicted_chi2_reduction=fall_reading,
                       n_degenerate_cell_probes=cell_guard.n_degenerate,
                       n_lapack_fallbacks=lapack.retries() - lapack_start,
                       covariance_error=covariance_error,
                       discarded=discards,
                       discarded_subspace=subspace,
+                      flat_basis=None if flat is None else flat[:n_table],
                       esd_inflation=esd_inflation,
                       moment_angle_tests=moment_angle_tests,
                       face_esd_ratios=face_ratios,
