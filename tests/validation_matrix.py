@@ -183,6 +183,9 @@ class Dataset:
     #: default: a new dataset states its state, or it would read as
     #: development data because nothing said otherwise
     state: str
+    #: ``path`` is a key of ``tests/local_data.DATASETS``: data with no stated
+    #: licence, fetched to the local data root and never committed
+    local: bool = False
 
 
 DATASETS: dict[str, Dataset] = {
@@ -342,6 +345,19 @@ DATASETS: dict[str, Dataset] = {
         "body machinery, not the structure's accuracy",
         "characterisation",
         state="development"),
+    "ceria_rr": Dataset(
+        "balzar/ceria-round-robin",
+        "The IUCr CPD size-strain round robin on ceria, Balzar et al. (2004) J. "
+        "Appl. Cryst. 37, 911-924 (doi:10.1107/S0021889804022551): one "
+        "nanocrystalline specimen and one sharp standard, measured at Le Mans "
+        "and Birmingham (Cu Ka), the ESRF and the NSLS (synchrotron), the ILL "
+        "and NIST (constant-wavelength neutrons).  The paper certifies "
+        "nothing: every size in it is an analysis of these same patterns, so "
+        "no row validates.  Unused before WP-2306's first fits, which ran on "
+        "an unmodified package and are the numbers recorded",
+        "characterisation",
+        state="development",
+        local=True),
 }
 
 
@@ -405,7 +421,6 @@ CLAIMS: tuple[Claim, ...] = (
                  "displacement since WP-1908, 0.039 deg higher than before; "
                  "1.9.0 read -0.2 and +6.3 ppm and 10.1x, before WP-2002's "
                  "width twin hold (#1113) moved the ignore arm's cell",
-        diagnostics=("EXTRA_PEAK_ON_REFLECTION",),
         features=("extra_components",),
     ),
     Claim(
@@ -701,10 +716,10 @@ CLAIMS: tuple[Claim, ...] = (
                   "calibrated on this pattern.  The two modes are held to "
                   "each other by the smaller of their two esds",
         measured="Pawley a = 4.156882(11) A, +1.02e-4 A = +24.6 ppm, Rwp "
-                 "7.90 %; Le Bail 4.156885(11) A, +1.05e-4 A = +25.2 ppm, "
-                 "Rwp 7.96 %; both outside the certificate's 19 ppm by about "
-                 "6 ppm, and 2.4e-6 A apart, 0.21 of either esd.  Zero held "
-                 "at 0.0, displacement -0.0793/-0.0794 mm against the CIF's "
+                 "7.90 %; Le Bail 4.156890(11) A, +1.09e-4 A = +26.3 ppm, "
+                 "Rwp 7.85 %; both outside the certificate's 19 ppm by 6 to "
+                 "7 ppm, and 7.2e-6 A apart, 0.67 of the smaller esd.  Zero held "
+                 "at 0.0, displacement -0.0793/-0.0799 mm against the CIF's "
                  "-0.07877.  [dev] venv, win32 x86-64",
         features=("lebail_pawley",),
         domain="one phase (LaB6), one laboratory instrument (Cu Ka doublet, "
@@ -720,12 +735,14 @@ CLAIMS: tuple[Claim, ...] = (
         "leave the band the true-lambda arm sits in",
         reference="d = lambda/(2 sin theta) with the zero held: lambda and "
                   "the cell are one product, so the scaled fit is an exact "
-                  "reparameterisation of the unscaled one.  The bar on the "
-                  "ratio is 1e-9, on Rwp 1e-5 relative, since Le Bail's "
-                  "iterated intensities are path dependent",
+                  "reparameterisation of the unscaled one.  Pawley's bar on "
+                  "the ratio is 1e-9 and on Rwp 1e-5 relative.  Le Bail's are "
+                  "0.2 esd of the cell and 3e-4, since its iterated "
+                  "intensities are path dependent",
         measured="Pawley +124.6 and -75.4 ppm, the ratio off the scale "
-                 "factor by 4e-14 and Rwp by 1e-12; Le Bail +125.2 and "
-                 "-74.8 ppm, ratio 5e-11, Rwp 4e-7.  [dev] venv, win32 x86-64",
+                 "factor by 2e-13 and Rwp by 1e-13; Le Bail +126.3 and "
+                 "-73.7 ppm, ratio 6e-8 (0.02 esd), Rwp 4e-5.  [dev] venv, "
+                 "win32 x86-64",
     ),
     # ---- SRM 676a's cell on another corundum: drift, no accuracy --------
     Claim(
@@ -815,9 +832,10 @@ CLAIMS: tuple[Claim, ...] = (
                   "and 100 % Mustrain;mx/;i correlation on this recipe and "
                   "returns a negative crystallite size for phase 1, so "
                   "neither reference is truth here",
-        measured="worst deviation from TOPAS 96 ppm (bar 200) against an "
+        measured="worst deviation from TOPAS 73 ppm (bar 200) against an "
                  "engine-to-engine gap of 2668 ppm (bar 1000); the ratio "
-                 "asserted under a tenth; 1.9.0 read 98 ppm",
+                 "asserted under a tenth; 96 ppm before WP-1925 put "
+                 "dispersion on at 74.5 keV, 98 ppm on 1.9.0",
         features=("lattice_metric",),
     ),
     Claim(
@@ -831,7 +849,7 @@ CLAIMS: tuple[Claim, ...] = (
                   "3.5 percentage points on this specimen anyway.  The "
                   "assertion is a 0.15 ceiling plus a 0.01 band on TOPAS, "
                   "which is a sanity check and not an accuracy claim",
-        measured="Rwp 7.322 % against TOPAS's 7.326 % and GSAS-II's 10.83 % "
+        measured="Rwp 7.291 % against TOPAS's 7.326 % and GSAS-II's 10.83 % "
                  "(7.328 % on 1.9.0)",
     ),
     Claim(
@@ -890,7 +908,7 @@ CLAIMS: tuple[Claim, ...] = (
         reference="nothing, for the reason the DRX row gives; a 0.12 ceiling "
                   "and a 0.01 band on TOPAS, which shares neither Z nor the "
                   "negative-Y clamp with GSAS-II",
-        measured="Rwp 8.410 % against TOPAS's 8.519 % and GSAS-II's 6.53 %; "
+        measured="Rwp 8.439 % against TOPAS's 8.519 % and GSAS-II's 6.53 %; "
                  "1.9.0 read 8.801 %, before WP-2002's width twin hold and "
                  "floor removal (#1113)",
     ),
@@ -928,9 +946,9 @@ CLAIMS: tuple[Claim, ...] = (
                  "never meeting the solver's own convergence test: since "
                  "WP-1334 the slow-descent rule stops it at 123 evaluations "
                  "(STAGE_SLOW_DESCENT), the declared extra_components stage "
-                 "spending its 400 (STAGE_MAX_ITER); GSAS-II's own "
+                 "spending its 400 (its StageResult.status); GSAS-II's own "
                  "committed position 8.77e10 with esd exactly 0",
-        diagnostics=("HIGH_CORRELATION", "STAGE_MAX_ITER", "STAGE_SLOW_DESCENT"),
+        diagnostics=("HIGH_CORRELATION", "STAGE_SLOW_DESCENT"),
         features=("extra_components",),
     ),
     Claim(
@@ -1146,6 +1164,23 @@ CLAIMS: tuple[Claim, ...] = (
     ),
     Claim(
         "test_acceptance_qpa_roundrobin",
+        "test_the_gaussian_widths_that_trade_with_w_have_no_esd", "qarr",
+        ("identity",),
+        "W and the six Gaussian specimen widths print no esd where all seven "
+        "are refined, and the Lorentzian sizes beside them keep theirs (#2715)",
+        reference="1/cos^2 = 1 + tan^2, so W - d, every gauss_size + d and "
+                  "every gauss_strain - d leave Gamma_G^2 the same at every "
+                  "angle, and a parameter that is not estimable has no "
+                  "standard error (Searle 1971, p. 169).  Arithmetic of the "
+                  "width formula: no width is compared with a measurement",
+        measured="exact, all seven absent on all eight mixtures; before, one "
+                 "shared esd of 634 (1a), 106, 77, 0.034, 0.052, 0.034, 0.073 "
+                 "and 1360 deg^2 (1h), Windows x64",
+        diagnostics=("COVARIANCE_DIRECTION_DISCARDED",),
+        features=("esds",),
+    ),
+    Claim(
+        "test_acceptance_qpa_roundrobin",
         "test_sample1_ponkcs_calibrated_on_1e_measures_every_mixture", "qarr",
         ("spread", "identity"),
         "weight fractions on the eight sample-1 mixtures with corundum as a "
@@ -1191,8 +1226,7 @@ CLAIMS: tuple[Claim, ...] = (
         "a phase the data *can* see is refined exactly as before the "
         "unsupported-phase hold existed (WP-1301)",
         reference="cpd-1c is 1.36 wt % fluorite by weighing — a trace phase "
-                  "that is genuinely there, and the counter-example "
-                  "params.vector.cell_window's docstring is built on: "
+                  "that is genuinely there: "
                   "windowing every phase rather than only the invisible ones "
                   "cost that fit its iteration budget and 2.7 wt % of its "
                   "corundum. A hold is stronger than a window, so the same "
@@ -1257,21 +1291,19 @@ CLAIMS: tuple[Claim, ...] = (
     ),
     Claim(
         "test_acceptance_qpa_roundrobin",
-        "test_flank_lobes_name_their_peak_and_buy_no_impurity",
+        "test_flank_lobes_name_their_peak",
         "qarr", ("characterisation",),
-        "on each of the eight weighed three-phase mixtures, every unmatched "
-        "observed peak within 0.5° of a strong reflection says it sits "
-        "unresolved on a drawn peak (UnmatchedPeak.flank), and Layer 2 "
-        "suggests no impurity phase",
+        "on each of the eight weighed three-phase mixtures, every residual "
+        "peak above the curve, over 0.08° from any tick and within 0.5° of a "
+        "strong reflection, says it sits "
+        "unresolved on a drawn peak (ResidualPeak.flank)",
         reference="**no accuracy band is claimed**.  The reference is the "
                   "weighing: each mixture holds exactly the three modelled "
-                  "phases, so any impurity suggestion is wrong.  0.5° and a "
+                  "phases, so no such peak is a foreign line.  0.5° and a "
                   "strong line's tenth of the tallest are the test's own "
                   "scope, set by the lobes WP-1977 measured at 0.15-0.38°",
         measured="2-6 rows a mixture on a drawn flank, 0.7-1.2 FWHM below "
-                 "the line, none near a strong line off one; no impurity "
-                 "call (main's rule, on the fits of 52cec09a1: cpd-1b suggested "
-                 "add_impurity_phase at 0.50 from two such rows)",
+                 "the line, none near a strong line off one",
     ),
     # ---- dispersion: the pre-registered prediction -----------------------
     Claim(
@@ -1641,10 +1673,10 @@ CLAIMS: tuple[Claim, ...] = (
     Claim(
         "test_acceptance_stephens", "test_corundum_is_reported_isotropic",
         "qarr", ("characterisation", "ceiling"),
-        "the control: an isotropic specimen must be reported isotropic, and "
-        "must never leave the cone",
-        reference="the Layer-1 strain diagnostic's own verdict (not "
-                  "detected, R^2 < 0.5) plus the derived pattern count for "
+        "the control: an isotropic specimen must show no evidence of widths "
+        "that depend on direction, and must never leave the cone",
+        reference="the Layer-1 strain diagnostic's own numbers (delta-BIC under "
+                  "0, R^2 < 0.5) plus the derived pattern count for "
                   "R-3c; the anisotropy ratio of an insignificant fit carries "
                   "no bar since WP-2002, having been a runaway guard at 6",
         measured="R^2 = 0.079, anisotropy at its 1e6 cap, 4 patterns, 64 "
@@ -1922,7 +1954,7 @@ CLAIMS: tuple[Claim, ...] = (
         "srm676a", ("characterisation", "ceiling"),
         "a raw lab corundum pattern is picked and indexed end to end, the "
         "corundum lattice is ranked first with the right centring, and the "
-        "gate still refuses to promote it -- naming four reasons, all real",
+        "gate still refuses to promote it to high, and names why",
         reference="NIST SRM 676a a = 4.759355(80), c = 12.99231(15) A (k = 2), "
                   "certified for another specimen: this pattern is not 676a, "
                   "so the 150 ppm bar on both axes is a regression bar on the "
@@ -1933,9 +1965,10 @@ CLAIMS: tuple[Claim, ...] = (
                   "was dichotomy's duplicate-leaf hash skipping the leaf that "
                   "held the certificate's c (WP-1026, _box_key)",
         measured="ranked first, trigonal R, a +89 ppm and c +60 ppm, 44 of 46 "
-                  "lines, chi2_red 0.55.  Confidence low on three caveats: "
-                  "engines_disagree, predicted_but_absent (11 -- the R-3c "
-                  "c-glide, not an oversized cell) and fom_panel_disagrees.  "
+                  "lines, chi2_red 0.55.  Confidence medium since #1059 "
+                  "(low before), capped by engines_disagree and "
+                  "fom_panel_disagrees; the 11 absences are the R-3c c-glide's, "
+                  "counted and not a caveat.  "
                   "best_or_none() returns None.  WP-1038 cleared two of the "
                   "former four: the shift is now MEASURED before the search "
                   "from harmonic reflection pairs (-0.0641 deg, against an "
@@ -1982,7 +2015,7 @@ CLAIMS: tuple[Claim, ...] = (
                   "DECLARED shape is what moves the cell.  Three routes to one "
                   "systematic, none told the answer: -0.0641 from pairs "
                   "pre-search, -0.0749 from the post-candidate fit, -0.065 "
-                  "measured against the certificate.  Still low, on caveats "
+                  "measured against the certificate.  Still not high, on caveats "
                   "that have nothing to do with the shift.  1.9.0 read -0.0749 "
                   "+/- 0.0187 deg, a +110 -> -114 and c +57 -> -109 ppm, c/a "
                   "-54 -> +5, M20 23.7 -> 160.0, F_N 16.6 -> 114.9 and Le Bail "
@@ -2130,8 +2163,8 @@ CLAIMS: tuple[Claim, ...] = (
         measured="cubic P ranked first, a -127 ppm against the CIF's "
                  "4.156780 A; predicted_but_absent 0 of 30 and "
                  "predicted_seen_fraction 1.000 against corundum's 0.58.  "
-                 "Still low, but the caveat list has been shrinking by "
-                 "evidence and is now ONE: fom_panel_disagrees.  WP-1038 "
+                 "Medium since #1059 (low before), and the caveat list has been "
+                 "shrinking by evidence and is now ONE: fom_panel_disagrees.  WP-1038 "
                  "cleared shift_allowance_assumed (this pattern's +0.0345 deg "
                  "is measured from harmonic pairs before the search), and "
                  "WP-1039 cleared engines_disagree -- trial_error was not "
@@ -2209,12 +2242,12 @@ CLAIMS: tuple[Claim, ...] = (
                  "MORE, before the peak list lost its duplicate copies) -- "
                  "while predicted_seen_fraction reads 0.86 against 0.43, the "
                  "exact 1/2 an exact supercell must give (no c x 3 cell is "
-                 "in the list any more; it read 0.32).  Still low on "
+                 "in the list any more; it read 0.32).  It was low on "
                  "predicted_but_absent (1 of 28, the 6_3 screw); "
                  "indexed_fraction_low, 0.89 of the lines, cleared with "
                  "WP-1969, which reads the 0.98 of the intensity, and the "
                  "line count under the bar is now the capping "
-                 "indexed_lines_low, so the grade is still low; "
+                 "indexed_lines_low, so the grade is medium since #1059; "
                  "best_or_none() returns None.  RANK RE-MEASURED 2026-09-22 "
                  "(WP-1442): an a x 2 supercell had taken the rank on one extra "
                  "panel line, 34 against 33, and WP-1446 measured that the peak "
@@ -2235,39 +2268,30 @@ CLAIMS: tuple[Claim, ...] = (
     ),
     Claim(
         "test_acceptance_indexing",
-        "test_magnetites_correct_cell_is_ranked_first_and_graded_below_its_rival",
+        "test_magnetites_correct_cell_is_ranked_and_graded_above_its_rival",
         "qarr", ("characterisation",),
-        "the panel ranks the cubic F truth first and the GATE grades it below "
-        "its own primitive rival -- a measured inversion, not a tolerance",
+        "the panel ranks the cubic F truth first and the gate grades it above "
+        "its own primitive rival, whose own fit misses most of its absent lines",
         reference="A literature cell (F d -3 m, a = 8.3941 A), so 1e-3 and no "
-                  "ppm claim.  The inversion is referenced to nothing external: "
-                  "it is asserted structurally, as the presence of "
-                  "predicted_but_absent on the correct cell and its ABSENCE on "
-                  "the wrong one -- and since WP-1043 the mechanism is "
-                  "regenerated, not quoted",
+                  "ppm claim.  The rival's Le Bail fit is held to its own Pawley "
+                  "fit's Rwp and to the true cell's Pawley background, and its "
+                  "own absence count to the line screen's, each regenerated "
+                  "in the row",
         measured="cubic F first at -334 ppm, its P description of identical "
                  "axes second; predicted_seen_fraction 0.46 against 0.19 and "
                  "n_indexed identical at 17 of 17, so the reversed member is "
-                 "the whole separation.  The detector then fires on the truth "
-                 "and not on the rival: F d -3 m's d-glide refutes the CORRECT "
-                 "cell (3 of 52) while P's Le Bail fit predicts 163 reflections "
-                 "on a 17-line pattern and reports ZERO absent.  The grade no "
-                 "longer inverts: both are low, P held there by "
-                 "supercell_refuted and engines_disagree (it was medium "
-                 "before WP-1449 and WP-1510 refuted the P description as an "
-                 "index-2 superlattice, and the list lost six lines).  "
-                 "WP-1043 measured "
-                 "why: the detector's inputs are the candidate's to buy -- "
-                 "the rival's own fit drives the co-refined background "
-                 "NEGATIVE (mean -7.3 counts, -5.8 on 1.9.0; no physical floor in the "
-                 "validation plan), so net clears 3 sigma at 99.6 % of "
-                 "channels and nothing can read absent; with the truth's "
-                 "background under the same positions 8-14 absences return, "
-                 "while swapping widths alone (inflated 2-3x in both fits) "
-                 "restores none.  Rwp 0.21 against 0.65 (0.72 on 1.9.0) is the same corrupted "
-                 "fit seen by a different instrument, so it stays surfaced "
-                 "and never ranked on.  best_or_none() returns None either "
-                 "way.  The 99.6 % was measured on 1.9.0 and not re-run",
+                 "the whole separation.  The line screen finds 54 of the rival's "
+                 "92 lines absent and 13 of the truth's 38, where the rival's own "
+                 "fit finds 3 of 163 under Pawley and Le Bail alike.  The truth "
+                 "is medium since #1059, and P is low by supercell_refuted (an "
+                 "index-2 superlattice, WP-1449 and WP-1510).  Rwp 0.174 for the "
+                 "rival and 0.181 for the truth under Pawley, 0.186 and 0.182 "
+                 "under Le Bail.  Mean background of the rival: 13.1 counts under "
+                 "Pawley and 7.8 under Le Bail, the truth's 15.2.  Until #1552 the "
+                 "Le Bail extraction dropped the counts below the background, "
+                 "and the rival read -7.3 counts, Rwp 0.61 and ZERO of 163 "
+                 "absent, which WP-1043 took for what a wrong cell buys.  "
+                 "best_or_none() returns None either way",
         features=("indexing",),
     ),
     Claim(
@@ -2453,7 +2477,7 @@ CLAIMS: tuple[Claim, ...] = (
                  "[fom_panel_reduced] so the grade holds at medium and "
                  "best_or_none() still refuses -- the capping caveat is what "
                  "keeps a 17-line high unreachable",
-        diagnostics=("INDEX_PANEL_REDUCED",
+        diagnostics=("PEAK_LIST_TOO_SHORT",
                      "!INDEX_DATA_INSUFFICIENT"),
         features=("indexing",),
     ),
@@ -2472,7 +2496,8 @@ CLAIMS: tuple[Claim, ...] = (
         measured="a -217 ppm, c -185 ppm; ALL 27 usable lines indexed; M20 910; "
                  "both engines.  predicted_but_absent = 4 (the 6_3 screw and "
                  "c-glide of P 6_3 m c, invisible to the lattice hexagonal P), "
-                 "so graded low and best_or_none() is None",
+                 "which no longer costs a grade; medium since #1059 (low before) on "
+                 "fom_panel_disagrees alone, so best_or_none() is None",
         features=("indexing",),
     ),
     Claim(
@@ -2491,7 +2516,8 @@ CLAIMS: tuple[Claim, ...] = (
                  "lines; the P twin indexes 45 too and loses on "
                  "predicted_seen_fraction 0.53 against 0.27.  "
                  "predicted_but_absent = 7 (4_1 screw and glides on top of the "
-                 "centring); low, best_or_none() None.  1.9.0 read 45 of 56, "
+                 "centring); medium since #1059 (low before), best_or_none() None.  "
+                 "1.9.0 read 45 of 56, "
                  "the P twin 44, and 6 absent: the peak picker's changes "
                  "before #1050 took one line from the usable list, and "
                  "WP-2002's width twin hold moved the Le Bail check",
@@ -2525,8 +2551,8 @@ CLAIMS: tuple[Claim, ...] = (
                  "superlattice of the I cell, and 1 of its 187 added lines no "
                  "extinction could remove sits on an observed line at "
                  "p0 = 0.030 (p = 1.0), so P now sits below I with "
-                 "supercell_refuted.  No aggregate of the panel was needed.  Still low / best_or_none() "
-                 "None on engines_disagree.  This row has now turned over "
+                 "supercell_refuted.  No aggregate of the panel was needed.  I is medium "
+                 "since #1059 (low before) and P low; best_or_none() None.  This row has now turned over "
                  "TWICE -- 'cannot be indexed' died in WP-1040, 'only svd can' "
                  "in WP-1041, where trial_error turned out to have reached the "
                  "cell all along and discarded it: its dedup key was scale-"
@@ -2592,7 +2618,8 @@ CLAIMS: tuple[Claim, ...] = (
                   "lines.  What refuses them is M20 an order below anything "
                   "publishable (de Wolff's own guidance is M20 > 10; the "
                   "bethanechol synchrotron set reaches 197 in this same file)",
-        measured="12 candidates, all low, M20 3.1-4.7, none validated, "
+        measured="12 candidates, none high: 10 medium and 2 low since #1059 (all low "
+                 "before), M20 of the first three 4.6-4.8, none validated, "
                  "best_or_none() None; systems_searched reported and "
                  "search_complete False on two of the four, so the null is not "
                  "dressed up as an exhausted domain",
@@ -2991,8 +3018,8 @@ CLAIMS: tuple[Claim, ...] = (
         "precision to the structural parameters rather than moving them",
         reference="the instrumental FWHM at the peak's own position from "
                   "CompiledModel.instrument_fwhm_deg -- the same function "
-                  "check_hump_width (HUMP_MIN_WIDTH_MULT) "
-                  "measures against, called rather than re-derived, so the two "
+                  "RefinementResult.hump_width_ratios "
+                  "divides by, called rather than re-derived, so the two "
                   "stay equal if a later revision frees the Lorentzian X/Y this "
                   "protocol holds at zero -- and the peak-free arm's own esds.  "
                   "The refined *position* is deliberately NOT referenced to the "
@@ -3001,11 +3028,10 @@ CLAIMS: tuple[Claim, ...] = (
                   "the envelope reads 4.98 deg, and the band here is wide "
                   "enough to say so",
         measured="FWHM 5.607(223) deg against an instrumental 0.00347 deg at "
-                 "4.162 deg -- 1618x, where the guard is 4x and the bar here "
-                 "1000x; Biso(Si) esd falls 6.4x and lambda's 6.3x while "
+                 "4.162 deg -- 1618x, against a bar here of 1000x; Biso(Si) "
+                 "esd falls 6.4x and lambda's 6.3x while "
                  "neither value moves by 0.12 of the wider esd.  1.9.0 read "
                  "5.567(220) at 4.178 deg, 1608x, 6.5x and 6.4x, and 0.11",
-        diagnostics=("!HUMP_TOO_NARROW",),
         features=("extra_components",),
     ),
     Claim(
@@ -3024,10 +3050,10 @@ CLAIMS: tuple[Claim, ...] = (
         measured="the peak moves from 4.16(9) deg / 5.61(22) deg with three "
                  "Chebyshev terms onto the envelope at 5.238(31) deg and "
                  "narrows to 1.92(8) deg with six, while Rwp moves only "
-                 "0.082134 -> 0.076711; zero HIGH_CORRELATION or "
-                 "HUMP_TOO_NARROW in either arm.  1.9.0 read 4.18(9) / "
+                 "0.082134 -> 0.076711; zero HIGH_CORRELATION in either "
+                 "arm.  1.9.0 read 4.18(9) / "
                  "5.57(22), 5.245(32) and 1.94(8), Rwp 0.082503 -> 0.077152",
-        diagnostics=("!HIGH_CORRELATION", "!HUMP_TOO_NARROW"),
+        diagnostics=("!HIGH_CORRELATION",),
         features=("background_curve", "extra_components"),
     ),
     # ---- the measured blank: the same container, scanned empty (WP-1309) ----
@@ -3630,6 +3656,50 @@ CLAIMS: tuple[Claim, ...] = (
         measured="worst 5.0e-8 esd (neutron zero), esds 7e-9 relative, Rwp "
                  "2.4e-13 relative, 97 evaluations each; eigenvalue margin 5.0e11",
     ),
+    # ------------------------------------------------------ ceria round robin
+    Claim(
+        "test_acceptance_ceria_round_robin",
+        "test_the_ceria_size_lies_in_the_participants_spread",
+        "ceria_rr", ("characterisation",),
+        "the volume-weighted size of the ceria specimen, from both size terms "
+        "with the strain at zero and the instrument profile held from the "
+        "sharp standard, lies inside the round robin's spread on each of six "
+        "instruments; strain is not assessed",
+        reference="Balzar et al. (2004) eq. 20 p. 923: 226(9) A over the "
+                  "participants' results without significant strain, by every "
+                  "method.  The bar was written down before the first fit.  "
+                  "They are answers to the same patterns, so the comparison is "
+                  "a characterisation, not a validation",
+        measured="A, with esd: Birmingham 228.1(12), Le Mans 225.8(8), ESRF "
+                 "220.5(8), NSLS 224.7(14), ILL 222.0(10), NIST 223.7(97); "
+                 "worst 5.5 from the mean, bar 9",
+    ),
+    Claim(
+        "test_acceptance_ceria_round_robin",
+        "test_the_ceria_size_against_the_papers_own_refinement",
+        "ceria_rr", ("characterisation",),
+        "the same size against the paper's own GSAS refinement of the same "
+        "pattern, instrument by instrument, with the strain at zero and refined",
+        reference="Balzar et al. (2004) Table 4; each bar is the column's own "
+                  "span over the instruments, 11 and 15 A.  The paper's "
+                  "protocol is followed where it states one, and it states no "
+                  "channel counts, so the row is a characterisation and not "
+                  "cross-code",
+        measured="A, rietx less GSAS: strain at zero +1.1, +1.8, +1.5, +0.7, "
+                 "+2.0, +7.7; strain refined +1.1, +1.7, +2.0, +3.2, +5.6, "
+                 "-0.5 (Birmingham, Le Mans, ESRF, NSLS, ILL, NIST)",
+    ),
+    Claim(
+        "test_acceptance_ceria_round_robin",
+        "test_a_lorentzian_only_size_reads_the_ceria_too_large",
+        "ceria_rr", ("characterisation",),
+        "with the Gaussian size term left out the size comes out above the "
+        "spread on every instrument and the Gaussian strain takes up the "
+        "width: the negative control of the row above it",
+        reference="Balzar et al. (2004): a Lorentzian-only size reads 390 A "
+                  "for 226 A.  Only the direction is asserted",
+        measured="256 to 299 A against 225 to 239 A with both size terms",
+    ),
 )
 
 
@@ -3669,6 +3739,11 @@ START_DEPENDENCE_RULE = 3
 #: The TOF pair read a file and are never evaluated; the fit's refusal of a
 #: flight-time pattern is their fence and is named with them.
 FEATURE_TESTS: dict[str, tuple[str, ...]] = {
+    "fourier_maps": (
+        "test_fourier_map.py::test_a_model_partitioning_its_own_pattern_leaves_no_difference_density",
+        "test_fourier_map.py::test_the_atom_a_model_lacks_is_the_top_difference_peak",
+        "test_fourier_map.py::test_a_dispersive_source_states_its_phase_convention",
+    ),
     "manual_background": (
         "test_background_manual.py::test_the_cubic_rows_are_the_natural_spline_of_the_derivation",
         "test_background_manual.py::test_a_hundred_percent_step_reproduces_each_height_column",
@@ -3709,10 +3784,15 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
     "restraints": (
         "test_restraints.py::test_restraint_jacobian_matches_fd_per_kind",
         "test_restraints.py::test_bond_restraint_recovers_perturbed_coordinate",
+        "test_expression_restraint.py::test_a_cell_lands_where_the_data_and_the_row_balance",
     ),
     "flat_plate_absorption": (
         "test_flat_plate.py::test_reflection_matches_the_defining_integral",
         "test_flat_plate.py::test_transmission_matches_the_defining_integral",
+    ),
+    "automatic_divergence_slit": (
+        "test_divergence_slit.py::test_the_factor_is_the_beam_an_automatic_slit_lets_through",
+        "test_divergence_slit.py::test_the_declared_slit_recovers_biso_and_the_fractions",
     ),
     "surface_roughness": (
         "test_surface_roughness.py::test_suortti_matches_an_independent_transcription_of_the_published_form",
@@ -3733,6 +3813,12 @@ FEATURE_TESTS: dict[str, tuple[str, ...]] = {
     "satellites": (
         "test_satellites.py::test_the_manuals_two_worked_examples_on_a_c_lattice",
         "test_satellites.py::test_a_satellite_orbit_is_a_multiplicity",
+    ),
+    "propagation_vector_search": (
+        "test_indexing_kvector.py::test_the_poisson_binomial_tail_is_exact",
+        "test_indexing_kvector.py::test_the_bound_is_booles_arithmetic_over_the_k_scored",
+        "test_indexing_kvector.py::test_a_planted_line_k_scores_above_its_null",
+        "test_indexing_ksearch.py::test_the_crowding_p_is_the_exact_form_of_the_sampled_one",
     ),
     "background_estimation": (
         "test_profiles_background.py::test_the_whittaker_baseline_solves_its_defining_system",
@@ -3971,6 +4057,14 @@ GAPS: tuple[tuple[str, str], ...] = (
      "declares a Kb line.  What would close it: an unfiltered Cu pattern of a "
      "weighed mixture holding Ni, Co or Fe, whose fractions the composition "
      "checks."),
+    ("Anomalous scattering above 70 keV is not yet validated.",
+     "f' and f'' from 70 to 200 keV are computed from EPDL2025 cross sections "
+     "(WP-1925).  They are verified against Kissel's S-matrix factors, "
+     "GSAS-II's printed values at 74.5 keV and McMaster's cross sections "
+     "(tests/test_dispersion_high_energy.py): each is a calculation or a "
+     "compilation, and no measured f' or f'' is compared.  What would close "
+     "it: a pattern of a weighed mixture holding a Z > 56 phase, taken above "
+     "80 keV, whose fractions the composition checks."),
     ("The manual background is not yet validated.",
      "Its real-data rows compare it with the measured-blank arm on SRM 640c "
      "(WP-2382), and that arm's level is fitted: the blank's scale (0.84) "
@@ -3979,6 +4073,16 @@ GAPS: tuple[tuple[str, str], ...] = (
      "known without a refinement, such as an empty-container scan at the "
      "specimen scan's own monitor count with the specimen's transmission "
      "measured, so that its scale is computed rather than fitted."),
+    ("The refined modulation vector is not yet validated.",
+     "A Pawley fit refines the components of an incommensurate q with the "
+     "cell (WP-2420).  It is verified on synthetic patterns, where a planted q "
+     "comes back from starts either side, and against central differences and "
+     "the positions of a rational k (tests/test_modulation.py, "
+     "tests/test_cross_backend.py).  A published q is another program's fit "
+     "under another protocol, so it validates nothing.  What would close it: "
+     "a pattern whose own specimen's q was measured by another probe, such as "
+     "single-crystal or electron diffraction from the same batch at the same "
+     "temperature."),
 )
 
 
@@ -4076,6 +4180,21 @@ SUITE_INTROS: dict[str, str] = {
     "test_acceptance_nac":
         "The synchrotron vertical slice, and the FitReport's impurity claim: "
         "CaF2 is found from unmatched peaks rather than declared.",
+    "test_acceptance_ceria_round_robin": (
+        "WP-2306: the IUCr CPD size-strain round robin on ceria (Balzar et al. "
+        "2004).  Six instruments measured one nanocrystalline specimen and one "
+        "sharp standard; the standard gives each instrument's profile, and the "
+        "specimen's size is refined with that profile held.  The size compared "
+        "is the paper's: volume-weighted, from the integral breadth of the "
+        "Voigt that both size terms make, with K = 1.  rietx prints each term "
+        "alone and not this number.  The comparison and its bar were written "
+        "down before the first fit.  Every reference is an analysis of the same "
+        "patterns, so nothing here validates; the electron-microscopy size "
+        "distribution the paper cites for the specimen (Armstrong et al. 2004) "
+        "is the independent measurement that could.  Strain is not assessed.  "
+        "The data states no licence, so it is fetched and never committed, and "
+        "the suite skips without it."
+    ),
     "test_acceptance_pbso4_round_robin": (
         "WP-1943: the IUCr CPD Rietveld round robin on PbSO4 (Hill 1992), the "
         "**inter-laboratory reference** for refined parameters.  Both "
@@ -4239,7 +4358,9 @@ def render_markdown() -> str:
         "characterisation": "characterisation",
     }
     for key, ds in DATASETS.items():
-        w(f"| `{key}` | `tests/data/{ds.path}` | {roles[ds.role]} | "
+        where = (f"`{ds.path}` (fetched by `tests/local_data.py`, not committed)"
+                 if ds.local else f"`tests/data/{ds.path}`")
+        w(f"| `{key}` | {where} | {roles[ds.role]} | "
           f"{ds.description} |")
     w("")
     w("`consistency` is a fence, not a label: 11-BM calibrated its wavelength "

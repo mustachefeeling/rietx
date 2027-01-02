@@ -27,7 +27,7 @@ import pytest
 
 from rietx import Instrument, PatternData, Refinement
 from rietx.model.forward import WINDOW_AREA_TOL, compile_model
-from rietx.optimize.statistics import structure_r_factors
+from rietx.optimize.statistics import primary_line_measured, structure_r_factors
 from rietx.params.vector import ParameterTable
 from rietx.schemas.common import Parameter
 from rietx.schemas.instrument import BackgroundChebyshev
@@ -289,6 +289,46 @@ def test_a_converged_fit_reports_both_indices_per_phase():
 
 
 # ------------------------------------------------------------ mode semantics
+@pytest.mark.parametrize("cut", ["range end", "excluded"])
+def test_a_reflection_only_a_tail_of_which_is_fitted_is_left_out(cut):
+    """Hunt 4, row 1: NaCl's (440) at 101.2° past a range end at 100.8°, and its
+    (420) at 84.0° under an excluded region.  The model is the one that made the
+    counts, so R_B may only move by what the noise in the other lines gives."""
+    from rietx import Atom, Cell, Parameter, Phase, Structure
+
+    p = Parameter
+    salt = Structure(phases=[Phase(
+        name="NaCl", space_group="F m -3 m",
+        cell=Cell(a=p(value=5.6402), b=p(value=5.6402), c=p(value=5.6402),
+                  alpha=p(value=90.0), beta=p(value=90.0), gamma=p(value=90.0)),
+        atoms=[Atom(label="Na1", species="Na", x=p(value=0.0), y=p(value=0.0),
+                    z=p(value=0.0), biso=p(value=1.0)),
+               Atom(label="Cl1", species="Cl", x=p(value=0.5), y=p(value=0.5),
+                    z=p(value=0.5), biso=p(value=1.0))],
+        scale=p(value=1.0, min=0.0))])
+    ins = Instrument.bragg_brentano()
+    ins.profile.w.value, ins.profile.x.value = 0.004, 0.04
+    ins.background.coefficients[0].value = 100.0
+    tt = np.arange(20.0, 120.0, 0.02)
+    y = np.asarray(Refinement(salt, ins, history=False).predict(tt))
+    salt.phases[0].scale.value = 5e3 / float(np.max(y - 100.0))
+    y = np.asarray(Refinement(salt, ins, history=False).predict(tt))
+    counts = np.random.default_rng(1).poisson(y).astype(float)
+
+    def agreement(limits=None, excluded=()):
+        data = PatternData(two_theta=tt.tolist(), intensity=counts.tolist(),
+                           excluded_regions=list(excluded))
+        ref = Refinement(salt, ins, history=False)
+        result = ref.fit(data, plan="mccusker_default", two_theta_limits=limits)
+        return result.phase_agreement[0]
+
+    whole = agreement()
+    got, n = ((agreement(limits=(20.0, 100.8)), 11) if cut == "range end"
+              else (agreement(excluded=[(83.5, 85.0)]), whole.n_reflections - 1))
+    assert got.n_reflections == n
+    assert got.r_bragg < 1.1 * whole.r_bragg      # 0.31 and 0.45 against 0.10
+
+
 @pytest.mark.parametrize("mode", ["lebail", "pawley"])
 def test_absent_for_cause_outside_rietveld(mode):
     """In both structure-free modes the partition would be circular.
@@ -418,3 +458,32 @@ def test_cif_carries_the_tags_and_the_esd_method():
         bare_block.find_value("_pd_proc_ls_special_details") or "")
     # the profile R factors are unconditional and must still be there
     assert bare_block.find_value("_pd_proc_ls_prof_wR_factor") is not None
+
+
+def _low_count_partition(seed: int, peak: float = 2000.0, level: float = 200.0):
+    """LaB6 at its true model, the tallest peak ``peak`` counts on ``level``, Poisson noise."""
+    s, ins = _lab6_at()
+    ins.background = BackgroundChebyshev(coefficients=[Parameter(value=0.0)])
+    grid = np.arange(5.0, 25.0, 0.01)
+    y = np.asarray(_noiseless(s, ins, grid).intensity)
+    s.phases[0].scale.value *= peak / y.max()
+    ins.background.coefficients[0].value = level
+    clean = _noiseless(s, ins, grid)
+    noisy = np.random.default_rng(seed).poisson(clean.intensity).astype(float)
+    data = PatternData(two_theta=clean.two_theta, intensity=noisy.tolist())
+    *_, i_obs, i_calc = _partition_r(s, ins, data)
+    model = compile_model(s, ins, data, mode="rietveld")
+    table = ParameterTable(s, ins)
+    # a line with only its tail on the data is left out, as R_Bragg leaves it
+    on_data = primary_line_measured(model, table.decode(table.x0()), 0)
+    return i_obs[on_data], i_calc[on_data]
+
+
+def test_the_observed_intensities_are_unbiased_at_low_counts():
+    """Issue #1552.  At the true model Σ I_obs is Σ I_calc whatever the noise.
+    Dropping the points below the background read it 1.75 times as high."""
+    ratios = []
+    for seed in range(8):
+        i_obs, i_calc = _low_count_partition(seed)
+        ratios.append(float(i_obs.sum() / i_calc.sum()))
+    assert np.mean(ratios) == pytest.approx(1.0, abs=0.05)     # 0.978 +/- 0.013

@@ -24,13 +24,13 @@ one user, one machine, one process, one project.
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import math
 import select
 import shutil
 import socket
-import sys
 import tempfile
 import threading
 import time
@@ -41,9 +41,11 @@ from urllib.parse import parse_qs, urlparse
 
 from .._about import SERVER_TOKEN, STATE_DIR_ENV, STATE_DIR_NAME
 from .._http import CLIENT_LEFT, LingeringClose, LocalServer
+from .._nearmiss import check_choice
 from .._writer import WRITER_FILE, ProjectInUseError
+from ..backend.api import BACKEND_NAMES
 from ..history.store import _locked
-from ..optimize.least_squares import DEFAULT_SOLVER
+from ..optimize.least_squares import DEFAULT_SOLVER, SOLVERS
 from ..project import HISTORY_FILE, Project
 from ..viz.packed import MEDIA_TYPE as PACKED_MEDIA_TYPE
 from ..viz.packed import Packed
@@ -51,7 +53,14 @@ from . import access, watching
 from .agent import AGENT_VIEW
 from .attached import write_record
 from .imports import MAX_UPLOAD_BYTES, UPLOAD_KINDS, over_upload_limit
-from .session import EXPORT_DEFAULTS, RESERVED_ROUTES, GuiError, GuiSession
+from .refusals import too_large
+from .session import (
+    EXPORT_DEFAULTS,
+    RESERVED_ROUTES,
+    GuiError,
+    GuiSession,
+    refuse_unknown_keys,
+)
 
 #: ``compare`` owns 8730 and ``watch`` 8899; the GUI takes the next one up.
 DEFAULT_PORT = 8731
@@ -262,7 +271,10 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/project/rename"): lambda s, q, b: s.project_rename(b),
     ("POST", "/api/project/move"): lambda s, q, b: s.project_move(b),
     ("POST", "/api/project/close"): lambda s, q, b: s.project_close(),
-    ("POST", "/api/project/reveal"): lambda s, q, b: s.project_reveal(),
+    ("POST", "/api/project/reveal"): lambda s, q, b: s.project_reveal(b),
+    # the project bar's listing (WP-2438), asked for every few seconds while the
+    # bar shows, so an answer that has not changed is a 304 (`_dispatch`)
+    ("GET", "/api/projects"): lambda s, q, b: s.projects(q),
     ("GET", "/api/recent"): lambda s, q, b: {"recent": s.recent()},
     ("POST", "/api/recent/remove"): lambda s, q, b: s.recent_remove(b),
     ("POST", "/api/recent/clear"): lambda s, q, b: s.recent_clear(),
@@ -301,6 +313,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/structure3d"): _structure3d,
     ("PATCH", "/api/structure"): lambda s, q, b: s.structure_patch(b),
     ("POST", "/api/structure/aniso"): lambda s, q, b: s.structure_aniso(b),
+    ("POST", "/api/structure/feature"): lambda s, q, b: s.structure_feature(b),
     # one phase between Rietveld and Pawley (WP-2393)
     ("POST", "/api/structure/method"): lambda s, q, b: s.structure_method(b),
     # a typed coordinate, projected onto the site's DOFs (WP-1215) — a
@@ -322,9 +335,10 @@ ROUTES: dict[tuple[str, str], Any] = {
         lambda s, q, b: s.upload_scans((q.get("upload") or [""])[0]),
     ("GET", "/api/instrument"): lambda s, q, b: s.instrument(),
     ("PATCH", "/api/instrument"): lambda s, q, b: s.instrument_patch(b),
+    ("POST", "/api/instrument/feature"): lambda s, q, b: s.instrument_feature(b),
 
     ("POST", "/api/run"): lambda s, q, b: s.run(b),
-    ("POST", "/api/cancel"): lambda s, q, b: s.cancel(),
+    ("POST", "/api/cancel"): lambda s, q, b: s.cancel(b),
     ("GET", "/api/run/state"): lambda s, q, b: s.run_state(),
 
     ("GET", "/api/result"): lambda s, q, b: s.result(),
@@ -335,7 +349,8 @@ ROUTES: dict[tuple[str, str], Any] = {
     # the curves at values nobody has applied, writing nothing (WP-2125)
     ("POST", "/api/preview"): lambda s, q, b: s.preview(b),
     # the background curve and its band from the fit's covariance (WP-2129)
-    ("GET", "/api/background"): lambda s, q, b: s.background(_query_list(q, "hold")),
+    ("GET", "/api/background"): lambda s, q, b: s.background(
+        _query_list(q, "hold"), band=q.get("band") != ["0"]),
     ("GET", "/api/report"): _report,
     ("POST", "/api/report/apply"): lambda s, q, b: s.report_apply(b),
 
@@ -385,7 +400,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     # one node's curve through replay, for the History tab's Compare (WP-2211)
     ("GET", "/api/history/curves"): _history_curves,
     # steps made in a copy of the project, added as a branch (WP-2390)
-    ("POST", "/api/history/propose"): lambda s, q, b: s.history_propose(b),
+    ("POST", "/api/history/propose"): lambda s, q, b: s.history_propose(b, q),
     # what the window does with one, and the person's answer (WP-2392)
     ("GET", "/api/agent"): lambda s, q, b: s.agent(),
     ("POST", "/api/agent/mode"): lambda s, q, b: s.agent_mode(b),
@@ -409,6 +424,7 @@ ROUTES: dict[tuple[str, str], Any] = {
     # `rietx gui --watch` (WP-2391): which node the window draws, and an
     # ordinary window on a copy; an ordinary session refuses both
     ("GET", "/api/watch/curve"): lambda s, q, b: watching.watching(s).curve(),
+    ("GET", "/api/watch/runs"): lambda s, q, b: watching.watching(s).run_list(),
     ("POST", "/api/watch/show"): lambda s, q, b: watching.watching(s).show(b),
     ("POST", "/api/watch/copy"): lambda s, q, b: watching.watching(s).open_copy(),
 }
@@ -420,6 +436,84 @@ for _kind in sorted(EXPORT_DEFAULTS):
     ROUTES[("POST", f"/api/export/{_kind}")] = (
         lambda s, q, b, _k=_kind: s.export(_k, b))
 del _kind
+
+#: What a body may name, for each route whose session verb does not refuse a
+#: stranger itself.  A key nobody reads would answer 200 and do nothing, which
+#: is a person's typed value lost.  Every route that changes anything is here
+#: or refuses in its own words, and a test sends each one a key it has not got.
+BODY_KEYS: dict[tuple[str, str], frozenset[str]] = {
+    route: frozenset(keys.split()) for route, keys in {
+        ("POST", "/api/project/new"): "path pattern structure instrument mode plan "
+                                      "two_theta_limits excluded_regions reader_options ui",
+        ("POST", "/api/project/open"): "path copy take_over from_list",
+        ("POST", "/api/project/save"): "",
+        ("POST", "/api/project/copy"): "directory name",
+        ("POST", "/api/project/rename"): "name",
+        ("POST", "/api/project/move"): "directory",
+        ("POST", "/api/project/close"): "",
+        ("POST", "/api/project/reveal"): "path",
+        ("POST", "/api/recent/remove"): "path",
+        ("POST", "/api/recent/clear"): "",
+        ("POST", "/api/examples/open"): "name",
+        ("POST", "/api/examples/reset"): "name",
+        ("PATCH", "/api/params"): "values vary hold limits restraints positions "
+                                  "variables ties equal atoms",
+        ("POST", "/api/params/formula"): "path formula variables",
+        ("POST", "/api/params/atoms"): "atoms",
+        ("PUT", "/api/plan"): "preset saved plan",
+        ("POST", "/api/plans/saved/delete"): "name",
+        ("POST", "/api/structure3d"): "values",
+        ("PATCH", "/api/structure"): "structure label",
+        ("POST", "/api/structure/aniso"): "path on",
+        ("POST", "/api/structure/feature"): "phase feature on axis order",
+        ("POST", "/api/structure/method"): "phase method",
+        ("POST", "/api/structure/position"): "atom xyz",
+        ("POST", "/api/structure/symmetry/preview"): "phase space_group",
+        ("POST", "/api/structure/symmetry"): "phase space_group",
+        ("PATCH", "/api/instrument"): "instrument label",
+        ("POST", "/api/instrument/feature"): "feature on two_theta height index",
+        ("POST", "/api/cancel"): "run",
+        ("POST", "/api/preview"): "values",
+        ("POST", "/api/report/apply"): "kind paths plan",
+        ("PUT", "/api/textdoc"): "text base_revision validate_only",
+        ("POST", "/api/peaks"): "two_theta_range shoulders flag_contamination",
+        ("POST", "/api/peaks/add"): "two_theta",
+        ("POST", "/api/peaks/remove"): "index",
+        ("POST", "/api/peaks/move"): "index two_theta",
+        ("POST", "/api/peaks/flag"): "index use_for_indexing flags",
+        ("POST", "/api/peaks/refit"): "group n_components",
+        ("POST", "/api/peaks/undo"): "",
+        ("POST", "/api/peaks/redo"): "",
+        ("POST", "/api/index/adopt"): "candidate space_group mode name",
+        ("POST", "/api/history/propose"): "copy title why node project_settings",
+        ("POST", "/api/agent/mode"): "mode",
+        ("POST", "/api/agent/answer"): "node_id answer reason",
+        ("POST", "/api/agent/note"): "text two_theta",
+        ("POST", "/api/agent/view"): "project page view withhold",
+        ("POST", "/api/agent/stop"): "run",
+        ("POST", "/api/agent/working"): "title project",
+        ("POST", "/api/agent/finish_without_proposal"): "title project",
+        ("POST", "/api/agent/copies"): "project",
+        ("POST", "/api/history/checkout"): "node_id settings",
+        ("POST", "/api/history/branch"): "node_id name",
+        ("POST", "/api/history/tag"): "node_id name",
+        ("POST", "/api/history/annotate"): "node_id label notes scores",
+        ("POST", "/api/watch/show"): "node_id run",
+        ("POST", "/api/watch/copy"): "",
+        **{("POST", f"/api/export/{kind}"): "directory filename overwrite preview"
+           + (" script" if kind == "script" else "") for kind in EXPORT_DEFAULTS},
+    }.items()}
+
+
+#: The lists a page asks for again and again while it shows them.
+POLLED = frozenset({("GET", "/api/projects"), ("GET", "/api/watch/runs")})
+
+
+def _refuse_unread(method: str, path: str, body: dict) -> None:
+    """Refuse a body key the route would not read, before the verb runs."""
+    known = BODY_KEYS.get((method, path))
+    if known is not None:
+        refuse_unknown_keys(body, known, f"{method} {path}")
 
 #: The routes that are the person's to call, so a script is refused (WP-2392).
 #: A browser says where a POST came from and a script does not, so this stops an
@@ -503,6 +597,15 @@ def _handler(session: GuiSession, holder: dict):
             self._send(_dumps(payload).encode("utf-8"),
                        "application/json; charset=utf-8", code)
 
+        def _json_or_304(self, payload: Any) -> None:
+            """An answer the page asks for again and again, or the two header
+            lines saying it has not moved (WP-1427's, `watch/__init__.py`)."""
+            body = _dumps(payload).encode("utf-8")
+            etag = f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+            same = self.headers.get("If-None-Match") == etag
+            self._send(b"" if same else body, "application/json; charset=utf-8",
+                       304 if same else 200, ("ETag", etag))
+
         def _error(self, exc: GuiError) -> None:
             self._json(exc.payload(), exc.status)
 
@@ -528,8 +631,10 @@ def _handler(session: GuiSession, holder: dict):
             """
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_UPLOAD_BYTES:
-                raise GuiError(over_upload_limit(length),
-                               code="UPLOAD_TOO_LARGE", status=413)
+                name = parse_qs(urlparse(self.path).query).get("filename", [""])[0]
+                raise GuiError(too_large(name, length, MAX_UPLOAD_BYTES),
+                               code="UPLOAD_TOO_LARGE", status=413,
+                               details=[{"said": over_upload_limit(length)}])
             return self.rfile.read(length) if length else b""
 
         def _gone(self) -> bool:
@@ -653,11 +758,14 @@ def _handler(session: GuiSession, holder: dict):
                     if (path == "/api/settings" and not a_page
                             and isinstance(body.get("ui"), dict) and AGENT_VIEW in body["ui"]):
                         raise _person_only()
+                    _refuse_unread(method, path, body)
                     answer = handler(session, query, body)
                     if method != "GET":
                         session.wake()
                     if isinstance(answer, Packed):
                         self._send(answer.to_bytes(_dumps), PACKED_MEDIA_TYPE)
+                    elif (method, path) in POLLED:
+                        self._json_or_304(answer)
                     else:
                         self._json(answer)
                     return
@@ -765,17 +873,6 @@ def _handler(session: GuiSession, holder: dict):
 # ----------------------------------------------------------------------
 # serving
 # ----------------------------------------------------------------------
-class _Server(LocalServer):
-    # http.server sets allow_reuse_address (SO_REUSEADDR), which on POSIX
-    # means "rebind a TIME_WAIT port" — but on Windows it means "bind over a
-    # port another process is actively LISTENING on".  With it set there, a
-    # busy port binds without an OSError, the fallback below never engages,
-    # and two servers silently share :8731 (found by the busy-port test on
-    # the first Windows CI run, WP-1003).  Windows has no TIME_WAIT rebind
-    # problem for this server, so the flag buys nothing there either.
-    allow_reuse_address = sys.platform != "win32"
-
-
 def build_server(session: GuiSession, *, port: int = DEFAULT_PORT):
     """A bound ``ThreadingHTTPServer``, falling back to an ephemeral port.
 
@@ -790,9 +887,9 @@ def build_server(session: GuiSession, *, port: int = DEFAULT_PORT):
     holder: dict = {}
     handler = _handler(session, holder)
     try:
-        httpd = _Server(("127.0.0.1", port), handler)
+        httpd = LocalServer(("127.0.0.1", port), handler)
     except OSError:
-        httpd = _Server(("127.0.0.1", 0), handler)
+        httpd = LocalServer(("127.0.0.1", 0), handler)
     httpd.daemon_threads = True
     port = httpd.server_address[1]
     httpd.url = f"http://127.0.0.1:{port}/"
@@ -906,14 +1003,14 @@ def scratch_copy(project: str | Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import argparse
+    from ..cli import CommandParser, port_number
 
-    parser = argparse.ArgumentParser(
+    parser = CommandParser(
         prog="rietx gui",
         description="Serve the rietx GUI for a project on localhost.")
     parser.add_argument("project", nargs="?", default=None,
                         help="a .rex project directory to open on boot")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--port", type=port_number, default=DEFAULT_PORT)
     parser.add_argument("--no-open", action="store_false", dest="open_browser",
                         help="do not open a browser window")
     parser.add_argument("--machine", action="store_true",
@@ -935,6 +1032,13 @@ def main(argv: list[str] | None = None) -> int:
                              f"(default: ${STATE_DIR_ENV}, else "
                              f"~/{STATE_DIR_NAME})")
     args = parser.parse_args(argv)
+    # here and not at the first project: without one the window would open and
+    # then refuse every project it is asked for
+    try:
+        check_choice("backend", args.backend, BACKEND_NAMES)
+        check_choice("solver", args.solver, SOLVERS)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if args.watch:
         if args.project is None or args.scratch:
@@ -987,6 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"since {in_use.when()}; the window asks how to go on", flush=True)
     if scratch_of is not None:
         session.scratch = (project, str(Path(scratch_of).expanduser().resolve()))
+        # the folder the person named, never the copy's temporary one
+        session.list_beside(scratch_of)
     if args.project is None:
         # no project named: return to the last one, as VS Code and JetBrains
         # do, and start on the start screen when there is none (WP-2131)

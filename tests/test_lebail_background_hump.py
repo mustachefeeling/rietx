@@ -5,8 +5,9 @@ neutron, 2.4 Å, 0.1° step, FWHM 0.5°, a pedestal of 300 + 2·(2θ) counts) wi
 broad Gaussian hump added under the peaks: 600 counts high at 50°, σ = 6°.
 Without the hump it is that file's pedestal pattern, noise draw included.
 
-Measured on macOS arm64, ``[dev]``, one Le Bail pass of ``profile_only`` from
-the true cell and widths (Rwp; background over the truth at 50°):
+Measured one Le Bail pass of ``profile_only`` at a time from the true cell and
+widths, on macOS arm64, ``[dev]``, **while the partition dropped the counts below the
+background** (Rwp; background over the truth at 50°):
 
 =====================================  ========  ==========
 protocol                               hump      no hump
@@ -29,9 +30,15 @@ background has not reached go to the reflections: in
 ``tests/output/lebail_hump_seed_zoom.png`` the three reflections at 49-54° are
 drawn at about twice the observed height, with the hump beneath them.
 
+The partition divides the whole patterns since #1552 (2027-01-01, Windows
+x86-64, the plan's ten passes), and each fit of this file ends nearer the truth:
+the seed at 4.47 % and 0.91 where it read 8.25 % and 0.84, SNIP held at 4.05 % and
+0.97, the pattern with no hump at 3.92 % and 1.00.  A seeded background still gives the
+reflections part of the hump, a tenth where it was a sixth.
+
 The SNIP window matters.  At 15 points (three peak FWHMs) the held curve
 keeps the hump.  At 60 points, the width of the hump itself, SNIP clips the
-hump too and the fit ends at Rwp 20.9 %, worse than any seed.
+hump too and the fit ends at Rwp 10.5 %, worse than any seed.
 
 Not ``slow``: the four fits take about a second together, and the rest of the
 module's setup is drawing its six PNGs.
@@ -45,8 +52,7 @@ import numpy as np
 import pytest
 
 import rietx as rx
-from rietx.background import diagnose, snip
-from rietx.background.auto import HUMP_TRIGGER
+from rietx.background import snip
 from rietx.schemas.plan import CLOSING_WINDOW_TOL
 from rietx.strategy.staged import PLAN_PRESETS
 from tests.test_auto_background_seed import _neutron, _phase
@@ -79,6 +85,17 @@ def _snip_held(data: rx.PatternData, half_window: int):
     return rx.BackgroundFixedPlusChebyshev.from_pattern(
         rx.PatternData(two_theta=data.two_theta, intensity=est.tolist()),
         source="snip")
+
+
+def _seeded_8_degree_spline(data: rx.PatternData) -> rx.BackgroundPSpline:
+    """The no-hump arm's background, declared: a knot every 8° from the 10th
+    percentile of the counts.  ``auto_background`` built it until 2026-12-27.  At
+    its 3° knots this draw's Y reads 0.053 against 0.030, both ± 0.014, with 0
+    simulated; over eight draws the two spacings give Y alike (0.033 and 0.029)."""
+    b = rx.BackgroundPSpline.for_range(data.two_theta[0], data.two_theta[-1], knot_step_deg=8.0)
+    for c in b.coefficients:
+        c.value = float(np.percentile(data.intensity, 10.0))
+    return b
 
 
 def _fit(data: rx.PatternData, background, name: str, hump: bool, zoom: bool = False):
@@ -116,8 +133,7 @@ def fits(hump):
         "seed": _fit(hump, seeded, "seed", True, zoom=True),
         "snip": _fit(hump, _snip_held(hump, 3 * FWHM_POINTS), "snip", True, zoom=True),
         "snip_wide": _fit(hump, _snip_held(hump, 60), "snip_wide", True),
-        "no_hump": _fit(flat, rx.auto_background(
-            flat, two_theta_limits=LIMITS, seed=True).background, "no_hump", False),
+        "no_hump": _fit(flat, _seeded_8_degree_spline(flat), "no_hump", False),
     }
 
 
@@ -125,9 +141,10 @@ def fits(hump):
 def test_from_a_seed_part_of_the_hump_goes_to_the_reflections(fits):
     rwp_seed, at_centre, _ = fits["seed"]
     rwp_snip, _, _ = fits["snip"]
-    # 0.83 of the truth at the centre, and Rwp 9.37 % against 4.41 %
-    assert at_centre < 0.9
-    assert rwp_seed > 1.5 * rwp_snip
+    # 0.911 of the truth at the centre against 0.972, and Rwp 4.47 % against 4.05 %
+    assert 0.88 < at_centre < 0.94
+    assert at_centre < fits["snip"][1] - 0.03
+    assert rwp_seed > 1.05 * rwp_snip
 
 
 def _widths_off(widths, flat) -> list[str]:
@@ -140,24 +157,18 @@ def _widths_off(widths, flat) -> list[str]:
 @pytest.mark.xdist_group("lebail-hump")
 def test_snip_held_keeps_the_hump_and_the_no_hump_widths(fits):
     """The width bar is coarse: the esds are as large as the widths, so the
-    seeded fit's X (0.048 ± 0.046) passes it too.  It catches a gross failure,
-    the 60-point window below, and the background ratio carries the rest."""
+    seeded fit's pass it too, and since #1552 the 60-point window's.  It catches a
+    gross failure, and the background ratio carries the rest."""
     _, at_centre, widths = fits["snip"]
-    assert 0.93 < at_centre < 1.07  # 0.966
+    assert 0.93 < at_centre < 1.07  # 0.972
     assert _widths_off(widths, fits["no_hump"][2]) == []
 
 
 @pytest.mark.xdist_group("lebail-hump")
 def test_a_snip_window_as_wide_as_the_hump_clips_the_hump_too(fits):
-    # 20.9 % at 60 points against 4.41 % at 15, and X 0.33 against 0
+    # 10.5 % at 60 points against 4.05 % at 15, and 0.72 of the truth.  The
+    # widths stand: X read 0.33 against 0 until #1552, and reads 0.00 ± 0.10
     rwp, at_centre, widths = fits["snip_wide"]
     assert rwp > 2.0 * fits["snip"][0]
     assert at_centre < 0.8
-    assert "x" in _widths_off(widths, fits["no_hump"][2])
-
-
-@pytest.mark.xdist_group("lebail-hump")
-def test_the_hump_score_sees_the_hump_and_not_the_pedestal(hump):
-    # 0.23 against 0.032; the trigger is 0.05
-    assert diagnose(hump).amorphous_hump_score > HUMP_TRIGGER
-    assert diagnose(_pattern(False)).amorphous_hump_score < HUMP_TRIGGER
+    assert _widths_off(widths, fits["no_hump"][2]) == []

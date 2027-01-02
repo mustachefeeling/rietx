@@ -140,6 +140,23 @@ rule above applies to the form factors.
 
 ### Inherited
 
+- **2026-12-26, from WP-1949: a live preview does not carry a moment's components (#1626).** `EventStream(callback,
+  preview=True)` hands over every moving path's value. A moment's Cartesian components are locked rows that are
+  refreshed only at commit, so a viewer drawing moments has only the moment's own directions. Not built: no user
+  has asked.
+
+- **2026-12-24, from WP-2354: three open points on a moment angle's profile interval, all Mike's.**
+  WP-2354 made the interval of an angle at an even direction opt-in and left these as they were.
+  (1) An angle under `MOMENT_ANGLE_FLAT_ROTATION` still gets its interval unasked, by his ruling on
+  #1576 (2026-11-18). His split on #1075 (2026-12-10) was asked about a direction the symmetry
+  fixes, so whether it covers this case too is unsaid. He was asked on PR #2604
+  (2026-12-24). If it does, `report.magnetic.conditional_angles`
+  goes, with its call in `attach_stationary_intervals`.
+  (2) Where the round's only angle column is a named variable (`vars.phi`), `flagged_moduli` builds
+  `vars.phi.dof0`, which is no row. The modulus then gets no interval, and the finding does not say
+  its esd assumes the direction. Read from the code, not run. Older than WP-2354.
+  (3) The finding points at `Refinement.profile_interval` for an angle with no half-width, which the
+  call refuses, since it has no scale to step in. No fit is known to reach it. Older too.
 - **2026-12-19, from the issue triage (#2340, a proposal on a stored format): the
   reflection table's `f_squared` on a magnetic phase, and a column for the magnetic term.**
   A follow-up to #613, which #633 closed by documenting that a `"total"` row's `f_squared`
@@ -194,6 +211,13 @@ rule above applies to the form factors.
     identical operation list, checked by equal lists before and after on this case. A speed
     change that leaves the model as it was (DESIGN-RULES Rule 5, *Arithmetic accuracy*), so
     it needs no ruling.
+    **Fixed 2026-12-28**: `_close` multiplies by a few generators instead of by every pair. The issue's build
+    went from 221 s to 4.4 s on the Windows 3900X with the same phase and operation lists, and from 105 s to
+    1.8 s when both were run again on 2026-12-31. The parent's
+    group there has 1536 operations. What is left is split between the
+    closure and `_closure_gap`'s check of the full table. Two pairwise loops stay. `isotropy._close_operations`
+    closes at most 32 operations and took at most 0.21 s of a `candidates` call on four parents.
+    `superspace.operators._close` was not timed, and the order it returns picks representatives.
   - **#2281's second part (a question): can the `"parent"` build carry the Γ strains the
     candidate's group allows?** Reproduced at `46aab583f` on the toy P4/mmm cell (Mn at the
     origin, O at (0, 0, ½), O at (½, ½, 0.2)), k = (0, 0, ½), `parent_cell=True`: the

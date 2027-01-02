@@ -1,6 +1,6 @@
 # WP-2317 — a large cell fits as fast as its reflections allow: the case, the bar, and the rulings in the way
 
-Milestone: unscheduled · Status: 🔄 2026-12-22 — R7 amended, the merge is the maintainer's: a Rietveld stage whose sized windows cut off its walk starts over on 0.3°. Loose ends (PR #2410): a stage records its shift test's reading (`StageResult.shift_over_esd`), the shift test's audit rows carry the one fit it stops 1.08 esd short and the settlement that kept 0.1, R10's two loose ends kept with their reasons, the series result fields on their own manual page; open: R10 at overlap weight 0 (measure on the user's data, then the maintainer's call), R11 in a joint fit and the joint re-solve (free to start: #2018 merged 2026-12-22), Mike's #1730 questions on R6; R0-R7 and R9-R11 ruled, R4 settled by Claude
+Milestone: unscheduled · Status: 🔄 2027-01-01 — a last stage does not stop while its next step would lower χ² by over 1 % (#2721, PR #2775; approved by the maintainer 2027-01-01). 2026-12-28: R11 marks a joint fit's strain esds too (PR #2670). 2026-12-22: R7 amended, the merge is the maintainer's: a Rietveld stage whose sized windows cut off its walk starts over on 0.3°. Loose ends (PR #2410): a stage records its shift test's reading (`StageResult.shift_over_esd`), the shift test's audit rows carry the one fit it stops 1.08 esd short and the settlement that kept 0.1, R10's two loose ends kept with their reasons, the series result fields on their own manual page; open: R10 at overlap weight 0 (measure on the user's data, then the maintainer's call), the joint re-solve (measured 2026-12-28: three synthetic joint fits need it, no measured one does), Mike's #1730 questions on R6; R0-R7 and R9-R11 ruled, R4 settled by Claude
 Track: A large cell
 Depends on: —
 Priority: P2 2026-11-27 — the scoping WP of a track the maintainer opened for a user at the wall (slowdowns on a large cell); 2314, 2315 and 2316 read its case, its bar and its rulings
@@ -604,6 +604,33 @@ what it costs here.
 
 ### Inherited
 
+- **2026-12-30, from the issue triage (#2721, a wrong number reported `converged`): the shift test can stop a stage well above its
+  minimum when parameters are strongly correlated.** Reproduced at `4240f87aa2` (Windows, `[dev]`) with the issue's script, on simulated NiO: two
+  reflections, 4 million counts in the strongest, a scale and two B values free. R6's test stops the last stage when no single parameter would
+  move by 0.1 esd. Correlated parameters have large single esds, so a joint step the data feel strongly passes.
+
+  | | χ²_red at the stop | iterations | esd of the scale |
+  |---|---|---|---|
+  | as shipped | 1.2067 | 2 | 0.0449 |
+  | the joint shift read instead (scratch patch) | 1.0608 | 4 | 0.0311 |
+
+  The values agree within 0.05 esd. What a user reads wrong is χ², the residual and esds 45 % too large.
+  *The decision.* What does the test read?
+  1. *The joint shift*, √(ΔᵀAΔ/χ²_red), as the sparse branch of `_max_shift_over_esd` already does (there it is a cheap upper bound).
+     It cannot miss this case. It costs iterations on fits that were fine: at least one more on 435 of the suite's 7125 stops (the
+     reporter's count).
+  2. *The joint shift over √p*, p the number of free parameters. It costs less on a large fit and is looser. Not run.
+  3. *The test as it is, with the predicted fall in χ² as a field.* No fit slows, and the wrong esds stay in the result.
+  4. *Nothing.*
+
+  *Lean: the first, after a measurement* (picked blind by a second reader too, also a lean). Rule 5's *Arithmetic accuracy* covers each
+  quantity a user reads, and an esd is one. The cost decides between the first two, and it is not known: R6's gain was
+  largest on series. So run R6's own bench first (five single fits and two series, `2317-probe/convnoise/`) under both. *Then it goes
+  to the maintainer.* It changes what a default does for every fit, and it amends the test he let stand on 2026-11-27, which was stated per parameter.
+  McCusker et al. (1999) § 7 states the one-parameter test. The 2026-12-10 settlement kept 0.1 for another failure.
+  *Measured 2026-12-31 (handover entry of that date), and the lean moved off option 1.
+  Settled by Claude 2027-01-01 under R0 clarified and built (that date's entry), which withdraws "then it goes to
+  the maintainer" for the rule and its number.*
 - **2026-12-13, from WP-2314 (closed; PR #2211): the structural Jacobian's figures on
   `bigcell-structural`.** Measured interleaved on one Mac against main before WP-2314's
   first step (94804b716): one Jacobian of the Biso stage, with 117 columns, costs 15.4-16.3
@@ -873,6 +900,13 @@ what it costs here.
       windows goes to Mike. Settled by Claude under Rule 5 *Direction* and
       `/pr-review`'s contributor order, checked blind (handover, 2026-12-20).
       2026-12-22: #2018 merged, so the measurement can start.*
+      *Measured 2026-12-28 (handover): no joint fit of measured data ends past its
+      tolerance (0.083 % lost at most on a declared last stage against 2 %, and 2.5e-5
+      against 1e-3 on a closing stage). Three synthetic X-ray + X-ray fits do, at their own plans. A
+      re-solve moves the specimen's size width by 2-3 esd in two of them,
+      onto its known value in the one checked. Recommended: build R7's one
+      re-solve in the joint runner. Its trigger on a time-of-flight bank,
+      whose `window_loss` is `None`, is Mike's.*
 - [x] The Stephens cone's step on a large Pawley block. On the user's case the
       Stephens fit spends 84 % of its time in `scipy.optimize.nnls`, inside the
       least-distance problem `lm._solve_constrained_step` builds over every
@@ -964,7 +998,12 @@ what it costs here.
       turns it into `STEPHENS_ESD_UNAVAILABLE` and `STEPHENS_ESD_FACE_DEPENDENT`.
       The line moved to half the variance on 2026-12-05, as ruled (option (c),
       `_FACE_ABSENT_SHARE`).*
-- [ ] R11 in a joint fit. `run_multi_least_squares` forms its covariance
+- [x] The shift test on correlated parameters (#2721, § Inherited): R6's bench under the joint shift, and under the
+      joint shift over √p, then the choice to the maintainer. The issue's script ends at χ²_red 1.061 from both starts.
+      *Measured 2026-12-31 (`2317-probe/joint_shift/RESULTS.md`). Built 2027-01-01 as the lean had it: today's test, and no stop
+      while the predicted fall is over 1 % of χ², with that fall recorded on the stage. Settled by Claude under
+      R0 clarified. The maintainer approved the rule, the `run_stage` keyword and the history field on 2027-01-01.*
+- [x] R11 in a joint fit. `run_multi_least_squares` forms its covariance
       without the test, so a joint Stephens fit's S esds on the face keep the
       floor's number, unmarked (`multi.DIAGNOSTIC_SCOPES` says so). The test
       needs each histogram's σ² at the answer and the combined free paths;
@@ -975,6 +1014,10 @@ what it costs here.
       contributor order, checked blind; build it if #2018 stalls a week while
       a joint Stephens user exists (handover, 2026-12-20).
       2026-12-22: #2018 merged, so this can start.*
+      *Done 2026-12-28 (joint runner, handover): `run_multi_least_squares` runs
+      the single fit's `_face_esd_ratios` on the joint covariance, each
+      pattern's σ² at its own floor. A time-of-flight bank has no σ²(M):
+      its compile refuses a Stephens block, so nothing goes to Mike.*
 - [x] `backend="jax"` on the three bench cases once, under a runaway guard: wall,
       compile time, Rwp.
       *Done 2026-12-10 (measurement runner): none of the three finished a stage
@@ -1015,6 +1058,571 @@ what it costs here.
 - `docs/practice.md` § Structure-free fitting, § When a fit stops, § Peak-width limits.
 
 ## Handover log
+
+### 2027-01-01 — a last stage no longer stops while its next step would lower χ² by over 1 % (#2721; stop-build runner; PR #2775)
+
+The last stage of a fit could stop, and report `converged`, with a large improvement still one step
+away. It no longer does. On #2721's two simulated peaks the fit now reaches the lower χ², and its error
+bars are no longer 45 % too wide. The result also says how much was predicted to be left. Every bench
+fit and series came out identical to the last bit, so an ordinary user sees no change.
+
+**Approved by the maintainer, 2027-01-01, in two answers.** He approved merging the rule once the full suite
+passes, on a brief that named the 1 %. He then ruled that a caller running a single stage may change the
+limit, that the value is saved in the history, and that no extra flag is added for a delayed stop.
+Claude measured and chose the 1 %, under R0 clarified (2026-11-27), before he was asked. Two blind checks were made. The first leaned to a limit of 0.1 %, GSAS-II's number, and the
+second to 1 %. MINUIT supplies the form, a stop on the predicted fall, and not the number.
+
+**The ground for 1 % was wrong as first written, and was replaced.** It said an esd grows as √χ², so 1 %
+left widens it by 0.5 %. That holds for the plain esd. The one a user reads also carries the factor for
+serially correlated residuals, which a leftover misfit raises. Measured on #2721's fit
+(`joint_shift/esd_left.py`): 1 % left makes the reported esds 1.0-1.3 % too wide, 2 % left about 3 %,
+5 % left 8-11 %. So 1 % is worth at most about one in the second printed digit, and the number stands. LaB₆, the
+one real case, read wider: 0.8 % left and an esd 2.3 % too wide.
+
+**Done.**
+- `lm.minimize(fall_tol=)`: the shift test does not end a run while the same undamped step is predicted
+  to lower S by more than `fall_tol` of it. It can delay a stop and never cause one.
+- `schemas.plan.PREDICTED_CHI2_REDUCTION_TOL` = 0.01, wherever the shift test runs, a joint fit included
+  (read on the stacked χ²). `solver="trf"` has no shift test, so neither check runs there.
+- `StageResult.predicted_chi2_reduction`, the reading, as a fraction of χ²; `None` where no shift test ran.
+- `NodeAction.predicted_chi2_reduction_tol` and the `run_stage` keyword of the same name. A node written
+  before this has `None`, and its `cherry_pick`, its report trials and its printed line stop on the
+  shifts alone, as it did.
+- *No plan field.* The keyword exists because a recorded stage must be repeatable. Nothing yet needs a
+  plan with the shift test on and this check off, and two settings for one stop invite setting one of
+  them. `shift_over_esd_tol=None` still turns the whole test off.
+- Two audit rows, the equation in the Theory tab, the manual's stopping page, schema and release notes.
+
+**Measured** (Windows, Python 3.12.16, `[dev]` without jax, rietx-kernels 1.5.0, numpy 2.6.0, scipy 1.18.1).
+- #2721 from B = 0.7: χ²_red 1.2067 to 1.0608, five evaluations, the scale's esd 0.0449 to 0.0310.
+- R6's bench with the check on, off and as recorded on 2026-12-31: bit-identical, evaluations equal (SRM 660c
+  69, fluorapatite 38, NAC 47, cpd-1a 145, large cell Pawley 45 and structural 104, CuCr₂O₄ 604, cpd-1 457).
+- Fast suite, 27 min: 30 129 passed, 668 skipped, 30 xfailed, 2 failed (a comment's file path and this WP's index
+  row). Both were fixed and their files re-run. Seven added tests, 4.7 s together.
+- In it 7 636 solves ended on the shift test, and the check held back 5. Four are this entry's own tests. The
+  fifth is `test_a_split_line_measures_b_at_high_counts`, the same NiO model (12 % predicted). It still passes.
+- Acceptance suites without indexing, 13 min at `-n 4`: 218 passed, 1 xfailed. 269 solves ended on the shift
+  test and the check held back none, PowderLine's LaB₆ included.
+
+**Checked blind** (`decision-check`, no pick given). A node field with a public `run_stage` keyword: a clear
+call. No plan field: a lean. Both as built. It notes that the optimisation literature's term is "predicted
+reduction" (its recall), and that a coined public name is the maintainer's.
+Four agents asked cold what `predicted_chi2_fall` or `chi2_fall` means all read a fall still to come, and
+one missed that it is a fraction. They could see the commit titles, so this cannot rank the names.
+A fresh reader of the new fields kept all three and had five texts reworded. The release note had claimed
+that no fit reports `converged` with over 1 % left, which the other stopping rules do not promise.
+
+**Named `predicted_chi2_reduction`, settled by Claude** under DESIGN-RULES Rule 5, *Conflicts*: a name follows the
+literature's term. MINPACK's convergence text reads "both actual and predicted relative reductions in the sum
+of squares" (checked in SciPy's wrapper). The branch first said `predicted_chi2_fall`, as the probe above
+and the judge's first reading below still do. No release carried it, so nothing is migrated.
+
+**Review** (`/code-review high --fix`). Two findings, both taken. The distortion block test and the body-misfit
+trial dropped the limit beside the shift test, so on an answer stopped by shifts alone the refit went
+further than the fit it is read against. The help text said the reading was of the stage's end, which
+holds only where the shift test ended it.
+
+**Generality** (`generality-review`, run on the first text of both rows). Answers, then its sections unedited.
+- *To `PREDICTED_CHI2_REDUCTION_TOL`, weak:* the reason for 1 % was measured again and replaced, above. On its
+  point (b), 1 % left gives the same 1.2-1.3 % with 3.2 times the points, all background, because the esd
+  is diluted with the fraction. The row is no longer `approved_by="checked"`. Its date is
+  2027-01-01, the day the maintainer approved the rule at 1 %.
+- *To `run_stage:predicted_chi2_reduction_tol`, weak:* this entry is the record it found missing. The
+  maintainer approved the keyword and the history field on 2027-01-01, which dates the row.
+- *To "nothing records that it acted":* no flag is added, by the maintainer's answer of 2027-01-01.
+
+*Judged:* `rietx.schemas.plan.PREDICTED_CHI2_FALL_TOL` (the last stage of a fit does not stop while its next step is predicted to lower χ² by more than 1 %)
+
+**Verdict: `weak`.** The case for acting is the stronger side. What is weak is the reason given for 1 %: the change's own two measured cases contradict it. This row may not carry `approved_by="checked"`.
+
+| Question | Author's answer, and where | What I found | Verdict |
+|---|---|---|---|
+| 1. What it decides | "the shift test does not stop a stage while its undamped step is predicted to lower chi2 by more than this fraction of it" (`_audit.py:15904`) | Confirmed at `lm.py:852-857`. It only delays a stop that the shift test (every parameter's next move under 0.1 of its esd) would have made. It runs on every default fit's last stage, in joint fits, and in stages run by hand. | holds |
+| 2. Ambiguity | none given. A constant row need not state it; the sister default row says 1. | Kind 1 fits the act of going on. The number is rietx's own choice. | holds |
+| 3. Case against | "It fails where the linear model misreads the fall, and where the fit crawls along a degenerate direction" (`grounds`) | **(a) The link from χ² to esd is wrong on both measured cases.** The row says "1 % left widens it by 0.5 %". In #2721 (the reported two-peak fit) 12 % was left. √(1.2067/1.0608) gives esds 7 % wide, but they were 45 % wide (0.0449 against 0.0311). In PowderLine's LaB6 the fall found was 0.8 % (0.48 % predicted). That gives under 0.4 %, but the esd moved 2.3 %, a number the row itself quotes. Reported esds also carry the Bérar-Lelann factor for residuals that run in correlated stretches (`least_squares.py:6416-6419`). A leftover misfit inflates that factor too. That this explains the gap is my inference; nobody measured it. So 1 % left may widen esds by several per cent, which two printed digits can show. **(b) A fraction of χ² is diluted by points that do not see the parameters.** #2721 has 1400 points and about 204 of χ² left, a combined shift of about 14 esd. The same misfit in a pattern of about 20 000 points is under 1 %, so the stop would fire again. This is my arithmetic, not a run. The row does not name this case. **(c) The first blind check chose 0.1 %.** | weak |
+| 4. Case for | "chi2_red 1.2067 to 1.0608, esds 45 % too wide before" | Strong. A result marked `converged` had esds 45 % too wide, and going on cost one iteration. Of 277 stops on rietx's own fits, none left over 1 %. So no fit there slows, and a looser limit cannot act where 0.1 % did not (`RESULTS.md:119-120, 144-147`). At 0.1 %, LaB6 goes from 46 to 416 evaluations and ends `max_iter`, with no scale or profile value moving more than 0.02 esd. Bond lengths and angles on four fits were within 0.018 esd at the old stop. | holds |
+| 5. Tier | Tier 3: "The number is rietx's own". The form is MINUIT's (a particle-physics fitter). | Tier 3 is right, and the row says so plainly. MINUIT's limit is about 1e-4 in χ² itself, not a fraction of χ², so it lends the quantity and not the scaling. "GSAS-II and TOPAS … both at 0.001" drops two caveats in `practice.md:281-283`. TOPAS needs three cycles, and whether its change is relative "is not stated". GSAS-II caps a call at 3 cycles. These are the repository's own source and manual checks; I did not re-open the programs. | holds, wording loose |
+| 6. Support | "no ordinary fit there reaches it. The synthetic case that does is #2721's" | Not a search heuristic: `generality.md` says a stop of a least-squares fit is refinement. The solver-constant clause applies. It asks for tier 3 plus a synthetic case that reaches the constant, and that is met (`tests/test_shift_stop.py`, `tests/test_lm_solver.py`). All of it is development data, as stated. Families are not counted by laboratory, instrument and material: **none given**. No case was run where the limit acts and the fit then crawls. | holds under the clause |
+| 7. Record that it fired | none given | `StageResult.predicted_chi2_fall` holds the *last* reading. After a delayed stop that reading is small and `termination` is `shift_over_esd`, exactly as in a fit it never touched. So nothing says it acted. The limit itself is kept on the history node, and not on `StageResult`. | weak |
+
+**May it carry `approved_by="checked"`? No. It waits for the maintainer.**
+- My verdict is not `holds`, which settles it alone.
+- It would wait even on a `holds`. CONTRIBUTING sends him "a constant that sets the threshold of a warning or an automatic action". This number decides whether rietx goes on solving unasked, and whether a fit reads `converged`. It is also a tuned threshold on χ², which his trigger of 2026-11-16 names.
+- The exception for search heuristics does not reach it.
+- Precedent is mixed. `INTERIOR_FRACTION`, a solver step rule, is `"checked"`. `SLOW_DESCENT_ESD`, the closest sibling (also an own-choice stop on a fall in χ²), carries his own approval.
+
+**To repair before merge, whatever the value.** The "half the fraction" sentence also reaches users. It is in `help.py` ("makes every esd about half that fraction too large"), `stopping.md:82-83` (directly after "45 % too large"), `theory/convergence.md`, and the comments in `plan.py` and `results.py`. It holds only for the √χ² part of the esd.
+
+**What would change the verdict:** reported and uncorrected esds measured with about 1 % of χ² left on two or three fits, and the grounds rewritten on that number. A run of #2721 inside a long pattern would settle (b).
+
+*Judged:* `rietx.refine.Refinement.run_stage:predicted_chi2_fall_tol` (the same limit as a default of a stage run by hand)
+
+**Verdict: `weak`.** The case for acting is stronger: nobody shown a 12 % fall still to come would call the fit converged. The row inherits the faulty reason for 1 %, and the settlement its date rests on is not written down.
+
+| Question | Author's answer, and where | What I found | Verdict |
+|---|---|---|---|
+| 1. What it decides | "a plan's last stage runs at the same value and has no setting for it. The keyword is here so that cherry_pick and a node's printed line run a stage as it ran" (`_audit.py:16471`) | Confirmed. `None` restores the old stop, and older history nodes replay on it (tested). A caller of `fit` cannot change or switch off this check alone; `shift_over_esd_tol=None` removes both tests. | holds |
+| 2. Ambiguity | 1 | Agrees for going on. | holds |
+| 3. Case against | "No dissenter found on going on; McCusker et al. 1999 7 and FullProf test each shift alone and do not see the case" | I could name no refiner who, shown a fall over 1 % still to come, would report convergence. FullProf, Jana2020 and GSAS-I would stop there because they do not see it, which is not a dissent from someone shown the number. The nearest dissenter has a degenerate background hump: they would fix the hump rather than pay hundreds of evaluations. No measured fit of that kind leaves over 1 %. | holds |
+| 4. Case for | "no refiner would report a fit as converged with more than 1 % of chi2 still to come in the next step" | Supported by #2721. A hand-run stage stopping where a plan's last stage stops also matches its sibling `shift_over_esd_tol`. | holds |
+| 5. Tier | 3, on the constant's grounds | Right tier. It inherits the constant's weakness. | weak |
+| 6. Support | the constant's row | As above. | as above |
+| 7. Record | none given | The setting is on the history node. That it acted is recorded nowhere (Rule 4 asks a kind-1 action to record that it fired). | weak |
+
+**Is `approved="2027-01-01"` right? Not yet.**
+- *In form, yes.* `rulings.md` (2026-11-22) counts a row settled under an explicit delegation as his approval, dated at the settlement. R0 clarified leaves him out of "this tradeoff" between accuracy and compute, and where a fit stops is such a trade. The default `approved_by="maintainer"` is the right value for that route.
+- *The settlement is not on record.* The WP file still says "the choice is with the maintainer" in its status line (line 3), its task (lines 1001-1002, unticked), its triage note (lines 628-629: "*Then it goes to the maintainer.* It changes what a default does for every fit, and it amends the test he let stand") and its 2026-12-31 entry (line 1113). No 2027-01-01 entry exists. The second blind check the grounds cite is not in the WP file either; only the first is.
+- *Claude settled only part of the choice.* The row says he "has not ruled on the number or the keyword's name". A new public name with no standard term is his (`rulings.md`, 2026-11-23, confirmed 12-02). The same 2026-11-22 entry says that where Claude settled part of a choice, "the date waits for his approval of the PR". If the name is part of this row's choice, the date is his approval's.
+- CONTRIBUTING also keeps with him every tier-3 default, and every value change that alters a default for every user. I would not let the general delegation override a WP that says twice that this case is his.
+
+**What would change the verdict:** his approval of the pull request, used as the date. Failing that, a WP entry that withdraws "the choice is with the maintainer", names the delegation, and records both blind checks, with the name put to him separately.
+
+*Judged:* `OTHER_RECORD_FIELDS`: `rietx.schemas.results.StageResult.predicted_chi2_fall` (how much further χ² was predicted to fall when the stage ended)
+
+**Verdict: `holds`.** The claim is that this field reports no action, and the code bears it out.
+
+| Question | Author's answer, and where | What I found | Verdict |
+|---|---|---|---|
+| 1. What it decides | It reports no action (`_audit.py:801`) | It is a reading, set at `lm.py:852` and copied by the single-fit and joint-fit runners. The comparison that acts has its own row. Its sibling `StageResult.shift_over_esd` sits in the same list. | holds |
+| 2. Ambiguity | not required | Agrees. | holds |
+| 3. Case against | none given | It does not say that a stop was delayed, so it cannot stand as that record. That gap belongs to the two rows above. | no objection to this listing |
+| 4. Case for | "A prediction about the point the stage ended on" (`results.py:2586`) | The statistic travels with its verdict (Rule 4), and `None` means no shift test was read. | holds |
+| 5. Tier | none needed | Agrees. | holds |
+| 6. Support | not applicable | `test_lm_solver.py` checks the reading against the exact fall on a linear model, to 1e-6. | holds |
+| 7. Record | the field itself | Its help entry carries the "half that fraction" sentence, which the measured cases contradict. Correct it with the first row. | fix the text |
+
+**What would change the verdict:** a use of this field that changes what the package does, beyond the comparison already tabled.
+
+*Second reading, on the corrected ground.* `PREDICTED_CHI2_REDUCTION_TOL`: **holds**. Its corrections to the text
+were taken: the 1.0-1.3 % is one simulated fit, LaB₆ read wider, SRM 660c gave nothing, and 1 % of χ² still
+allows a combined shift of √(0.01·dof) esd (3.7 at 1400 points). It agrees with the row's settlement date.
+`run_stage:predicted_chi2_reduction_tol`: **weak** still, for one reason. Rule 4 asks a kind-1 action to record that
+it fired, and after a delayed stop nothing does. A field saying so, or the maintainer's ruling that the limit
+and the last reading are record enough, would turn it. The maintainer has since ruled so, which
+meets that condition, and the row carries his date. The judge has not read the row again.
+
+**Gotchas.**
+- The result-fields page is at the manual's cap of 50 000 characters. Three of its sentences were cut to fit
+  this field. The next field added to `StageResult` or `RefinementResult` has to split the page.
+- `esd_left.py` gives no usable reading on SRM 660c: one esd differs by over 100 % at every fraction. Not
+  looked into.
+- Nine last stages that ended on another rule left 0.12-0.40 % of χ² (2026-12-31). This check does not
+  reach them.
+
+**Next.**
+1. Read the slow run on the branch and the PR's CI, then the merge.
+2. As before: R10 at overlap weight 0, the joint re-solve, and Mike's #1730 questions.
+
+### 2026-12-31 — the stop on correlated parameters measured: one stop in 277 leaves χ² behind; the choice is the maintainer's (stopping-test runner; PR #2768)
+
+A fit can say "converged" while a step moving two correlated parameters together would still improve it.
+The refined values come out right and the esds too wide. We now know how often that happens on the
+package's own fits: at one stop in 277, on a published LaB₆ recipe that frees a background hump its
+background can already draw. There it costs 2 % of an esd. We also know that the repair the triage
+leaned towards costs a fifth more evaluations on one series and buys no accuracy a user would read. A
+narrower repair fixes the reported case and leaves every other bench fit bit-identical. Nothing in the
+package changed.
+
+**Done.** `2317-probe/joint_shift/`: the arms, the bench, a census that runs on from every stop, and
+`RESULTS.md`. `docs/practice.md` § When a fit stops says which programs' stops see a correlated step.
+
+**Measured** (Windows, `[dev]`, Python 3.12, compiled tier on; development data). All in `RESULTS.md`.
+
+| | shipped | joint shift | joint/√p | shipped, and predicted fall under 0.1 % of χ² |
+|---|---|---|---|---|
+| #2721, χ²_red (1.0608 reachable) | 1.2067 | 1.0608 | 1.0608 | 1.0608 |
+| CuCr₂O₄, 17 patterns, evaluations | 604 | 724 | 383 | 604 |
+| cpd-1, 8 patterns, evaluations | 457 | 428 | 376 | 457 |
+| five single fits, evaluations | | 0 or 1 more | 0 to 4 fewer | the same |
+| worst scale esd, cpd-1 | 1.6 % off | 1.0 % | 5.2 % | 1.6 % |
+| stops of 277 it would run on from | | 83 | 1 | 1 |
+
+- At a limit of 1 % of χ² the last arm still repairs #2721, and the LaB₆ fit keeps today's answer. At
+  0.1 % that fit goes from 46 evaluations to 416 and ends `max_iter`.
+- No measured limit between 1.7e-5 and 4.8e-3 of χ² would change which of the 277 stops goes on.
+- The issue's memory of GSAS holds: it sums (shift/esd)² over single esds, so it misses this case too.
+
+**Checked blind** (`decision-check`, given no pick). It chose the predicted fall at 0.1 % with the fall
+recorded on the stage, as a lean, and routed the call to the maintainer. We lean to 1 %, because an esd
+in two digits resolves 0.5 % at best. Its test for flipping to the joint shift was a derived quantity
+off by 0.1-0.2 esd. Bond lengths and angles on four fits are within 0.018 esd at the shipped stop
+(`derived.py`).
+
+**Gotchas.**
+- The joint reading alone gives 0 for a shift along a column with no gradient, where the shipped test
+  reads infinite. A built joint test keeps both.
+- At a bound or an inequality row the predicted fall is at least the joint form ΔᵀAΔ. It is the gain-based
+  check Mike's #1730 asks for at an active row, though it does not reach his seed 11, which ends on
+  `exhausted_fp64`.
+- `lm._predicted_fall` exists already: profile refits stop on it.
+- At 103 of the 277 stops some esd is over 1 % from the tight solve's. 73 are a Gaussian size or strain
+  near zero, #2556's subject. No arm changes them.
+- Nine last stages that ended on another rule left 0.12-0.40 % of χ² predicted. No arm reaches them.
+- The CuCr₂O₄ chain's 1 wt% CuO cell ends 4.2 esd from the tight chain under both tests. The shipped
+  chain has the lower χ² there, so it is the valley's path dependence.
+
+**Not run.** The fast suite's census: at 9 % after about ten minutes on a busy machine it held the machine's suite
+lock, so it was stopped. The reporter's count of that suite (7 of 7 125 stops leave a fall over 1)
+stands unchecked. `/code-review` was not run on the probe scripts. No test suite ran as a gate, since no
+package code changed; the acceptance suites passed under the census (201 passed, 1 xfailed).
+
+**Next.**
+1. The maintainer's choice. If it is the predicted fall: the condition in `lm.minimize`, a plan field whose
+   off state is today's stop bit for bit, the fall on `StageResult`, both audit rows, the equation in
+   the Theory tab, and the issue's script as the test.
+2. As before: R10 at overlap weight 0, the joint re-solve, and Mike's #1730 questions.
+
+### 2026-12-28 — a joint fit marks a strain esd the solver's floor sets; three joint fits end on stale windows (joint runner; PR #2670)
+
+A joint fit no longer prints an anisotropic strain esd that is the solver's convention and not the
+data's. It leaves that esd out and says why, as a single fit has done since 1.14.0, and no refined
+value moves. The second task was a measurement. Three joint fits in the tests end with their peaks
+cut off by windows sized before the peaks broadened. On the one with a known crystallite width, the
+joint fit lands 2.3 esd off it, while each pattern fitted alone comes out right. All three are
+synthetic, and no joint fit of measured data does this. The repair is not built.
+
+**Done.**
+- *R11 in a joint fit.* `run_multi_least_squares` runs `least_squares._face_esd_ratios`, the single
+  fit's function, which now takes the models, tables and column maps of a stack. A single fit is a
+  stack of one. The covariance is the joint one, with its weights, and each pattern's σ²(M) is read
+  at that pattern's own floor. `_strain_face_diagnostics` writes the same two codes, once for the
+  fit (`DIAGNOSTIC_SCOPES`: `FIT`). A block held per pattern is named with its pattern.
+- *Time of flight.* Nothing is left out and nothing goes to Mike: a bank's compile refuses a
+  Stephens block (`test_forward_tof.py`), so a bank has no σ²(M).
+- `/code-review high --fix` found two items. One is fixed: the mark now names each S_HKL row as the
+  result spells it (`joint._joint_row_reach`). The other is the proposal below.
+- *The joint re-solve* is measured only. Its task stays open, with the case written in.
+
+**Measured** (Windows 11, `[dev]` venv, Python 3.12, compiled tier on; development data).
+
+*R11.* Before the change, a synthetic brucite pair (Cu Kα1 and Mo Kα1) with no 00l strain printed
+S004 = 0 ± 0.34, where both single fits leave that esd out. Now the joint fit leaves it out too, at
+a ratio of 0.316. CPD brucite and corundum, each split into interleaved halves (ratio of the esd with
+the floor lowered tenfold; under 0.742 it is absent):
+
+| fit | dof.0 | dof.1 | dof.2 | dof.3 |
+|---|---|---|---|---|
+| brucite, whole pattern | 0.325 absent | – | 0.579 absent | 0.940 marked |
+| half 0 | 0.345 absent | 0.776 marked | 0.731 absent | – |
+| half 1 | 0.322 absent | – | 0.584 absent | 0.949 marked |
+| joint fit of the halves | 0.344 absent | 0.774 marked | 0.743 marked | – |
+| corundum, joint | – | – | – | – |
+
+A dash is an esd the test leaves alone. On corundum the whole pattern and half 0 are silent too, and
+half 1 marks dof.3 at 0.935.
+
+The joint fit's dof.2 sits 0.2 % above the ruled line, so whether it is kept could change with the
+platform. It reads −981 ± 5684, which is zero either way. Off the face every joint esd is
+bit-identical to a fit without the test, and on it only the absent ones differ. Refined values are
+identical in both. A pattern fitted beside its own copy gives the single fit's ratios to 1e-6, at
+unequal weights and in both Jacobian layouts.
+
+*The joint re-solve.* Every joint fit in the test files that build one was recorded (529 fits,
+slow rows included), with PbSO₄ and the CPD halves run beside them. A stage's tolerance is 2 % of the Bragg
+intensity, or 0.1 % on a closing stage.
+
+| joint fit | data | loss at the answer |
+|---|---|---|
+| mg090, 11-BM X-ray + BT-1 neutron, three plans | measured | 2.5e-5 at most, closing stage |
+| PbSO₄, D1A neutron + Cu Kα | measured | 8e-6, closing stage (8.3e-4 on the stage before) |
+| CPD brucite and corundum halves, X-ray + X-ray, no closing stage | measured | 9.1e-5 at most |
+| other X-ray + neutron fits | synthetic | none past |
+| one 400 Å LaB₆ specimen at 0.4139 and 0.7107 Å, `lor_size` freed last | synthetic | **7.1 %** |
+| the same, instrument X started at 0.01 and held | synthetic | **3.8 %** |
+| LaB₆ 2 % off in the cell beside a blank pattern, `mccusker_default` | synthetic | **29 %** |
+
+The patterns' own plans were used. `STAGE_WINDOWS_STALE` fires on the first two (checked); the third
+was not read for it. Solved once more from the answer on fresh windows (`refit`):
+
+| fit | Rwp | `lor_size` | scales | background, most |
+|---|---|---|---|---|
+| 400 Å specimen | 0.1074 → 0.0578 | 2.1 esd, 0.05209(56) → 0.05326(6); truth 0.05336 | 1.8 and 1.3 esd | 10 esd |
+| the same with X held | 0.0809 → 0.0606 | 3.1 esd | 2.3 and 2.0 esd | 13 esd |
+| cell 2 % off beside a blank | 0.05663 → 0.05661 | not free | ≤ 0.2 esd | 1.4 esd |
+
+The esds are the stale fit's. On the two width fits they are 9 and 3.5 times the refit's. There the
+cell moves by 0.04 esd at most, and a second refit moves `lor_size` by 0.05 esd at most, so
+one re-solve is enough. Each pattern
+fitted alone re-solves by itself (`window_refit_loss` 3.8 % and 7.5 %) and reads 0.05332(8) and
+0.09119(20), against 0.05336 and 0.09162.
+
+**The case for building the re-solve.** In the two width fits the last stage frees a specimen width
+from near zero, and no closing stage follows. A plan has had no closing stage by default since WP-2222. A joint fit's size then comes out 2-3 esd off its fresh-window answer, and the single fits
+of the same patterns do not have the problem. The task's trigger was "a real joint fit". No measured
+one goes past its tolerance, and three synthetic ones do at their own plans, so the reading of "real"
+decides. This session recommends building R7's one re-solve in `JointRefinement._run_plan`. `window_loss` is `None` on a time-of-flight bank, so a
+mixed fit would be triggered by its other patterns alone. Whether a bank needs its own reading is
+Mike's.
+
+**Proposals, not built.**
+- *Which shared-row findings a pattern's view carries.* `result.for_pattern(h)` shows a shared
+  coefficient with no esd, and `STEPHENS_ESD_UNAVAILABLE` stays on the joint result.
+  `COVARIANCE_UNAVAILABLE`, which blanks every esd, does too. Nobody has asked. A reader who holds one view
+  (the CLI's `--pattern`, `report(h)`, an exporter) would use it. The smallest form is both codes in
+  `FINDINGS_IN_EVERY_VIEW`, the strain one only where its `where` names no pattern.
+- *`STAGE_WINDOWS_STALE`'s advice on a joint fit.* It says "do not polish this answer". In the fits
+  above one `refit` is the repair. Building the re-solve removes most of the cases.
+
+**Settled by Claude**, each checked blind (`decision-check`), which agreed.
+- *A joint fit prints what a single fit prints, the info mark included.* Grounds: R11's text and Rule
+  5 *Convention*. Alternatives: no info mark; the esds as they were.
+- *The view's rule stays, with the gap recorded.* Grounds: WP-2028's documented placement, and Rule 5
+  (a convention is changed everywhere or not at all). Alternative: admit the two strain codes alone.
+
+**Generality** (the `generality-review` judge on the two changed rows, its sections as it wrote them with the
+headings turned to bold). The three evidence texts were changed on its findings: both joint readings of dof.2 are in the two
+rows, and `_FACE_ABSENT_SHARE`'s "any line from 0.24 to 0.67 gives the same split" now names the fits it covers. The judge has
+not read the new texts. The small gap it names, that a shared block's message does not say which pattern's reflection sits on the
+face, is left.
+
+Terms used in both sections:
+- **S term**: a Stephens anisotropic-strain coefficient.
+- **Face**: where a reflection's strain variance is exactly zero. The peak width has no slope there, so the derivative reads the variance at a small internal floor.
+- **Ratio**: the esd with that floor lowered tenfold, divided by the esd as computed. Below 0.742, the floor sets more than half the esd's variance.
+- **R11**: the maintainer's ruling on these esds, 2026-12-02, with the line set on 2026-12-05.
+- **dof.0 to dof.3**: brucite's four free S terms.
+
+**`STEPHENS_ESD_UNAVAILABLE` (warning: this strain coefficient has no esd)**
+
+**holds.** The case for acting is stronger: the arithmetic is the same on a joint covariance, and an exact test shows it.
+
+| Question | Author's answer (where) | What I found | Verdict |
+|---|---|---|---|
+| 1. What it decides | "quote the named anisotropic strain coefficients without an esd" (`_audit.py`, `responds`) | A joint fit now withholds an esd it used to print unmarked. On brucite that was dof.0, about 0 ± 661, and the five S terms it sets. The refined values are equal with the test on or off (log; `test_a_joint_fit_marks_the_esd_its_single_fits_mark`). | clear |
+| 2. Kind of ambiguity | `ambiguity=1` | Agree. The ruling speaks of "an S esd" and is not limited to single fits. The WP listed the joint fit as an open task under it. | agree |
+| 3. Case against acting | None given for the joint fit | A shared coefficient may be fixed by a second pattern whose reflections lie off the face. The test handles that: the floor's share is read on the joint covariance, so it falls as other data contribute. I found no refiner who would quote a number mostly set by an internal constant. No program holds the variance non-negative (`docs/practice.md`, lines 2055-2063). | weak |
+| 4. Case for acting | "A joint fit runs it on the joint covariance since 2026-12-28" (`evidence`) | One pattern fitted beside its own copy gives the single fit's ratios to 1e-6. This holds at unequal weights and in both matrix layouts (`test_one_pattern_twice_reads_the_single_fits_ratios`). Before this change, the same specimen lost its esd in a single fit and kept a meaningless one in a joint fit. | strong |
+| 5. Tier and source | tier 1 | Unchanged. The statistic is arithmetic. The line is the separate tier-3 constant `_FACE_ABSENT_SHARE`, which the maintainer approved. This change does not touch it. | holds |
+| 6. Families and reference | "brucite's two interleaved halves fitted together read x0.344 where each half alone reads x0.345 and x0.322" (`evidence`) | True for dof.0, but **selective**. The row leaves out dof.2, which every single fit withholds (0.579, 0.731, 0.584) and the joint fit keeps (0.743). A reader would conclude that joint and single fits always agree. The data are one development pattern split in two. No joint fit of two instruments, wavelengths or 2θ ranges was measured. | adequate for arithmetic; the wording misleads |
+| 7. What says it fired | `RefinedParameter.stderr is None` | The warning, with the coefficient and its S terms in `where`; a per-pattern block is named with its pattern. For a shared block, the message does not say which pattern's reflection sits on the face. | holds, small gap |
+
+Would change the verdict: a joint fit of two different patterns where an esd at a ratio near 0.32 follows the data and not the floor.
+
+**`STEPHENS_ESD_FACE_DEPENDENT` (info: this strain esd rests partly on the internal floor)**
+
+**weak**, on its evidence text only. The tier, kind and behaviour hold, and the case for reporting is stronger. But the row gives no joint measurement, although the author has two, and one lies almost on the ruled line.
+
+| Question | Author's answer (where) | What I found | Verdict |
+|---|---|---|---|
+| 1. What it decides | "the number stays and quoting it is the reader's call" (`responds`) | The same in a joint fit. It states the ratio and keeps the esd. | clear |
+| 2. Kind of ambiguity | `ambiguity=3` | Agree. It reports the statistic and stops. | agree |
+| 3. Case against acting | None given for the joint fit | In the joint brucite fit, dof.2 keeps its esd at 0.7431, against a line at 0.7416. That is a floor share of 0.498 against 0.5. The whole pattern and each half alone withhold it. The margin is 0.2 %. The same coefficient on the whole pattern reads 0.628 in the row (macOS, 2026-12-05) and 0.579 in today's log. So whether the joint fit keeps or withholds this esd could change with platform or version. | moderate |
+| 4. Case for acting | "the number stays below half, as the maintainer ruled 2026-12-05" (`evidence`) | The code follows the ruled line exactly, and any line has cases beside it. The ratio travels with the mark, so the reader sees 0.74. Little is at stake here: dof.2 is −981 ± 5684, which reads as zero either way. | strong |
+| 5. Tier and source | tier 1 | Unchanged, and I agree. The two lines are separate tier-3 rows. | holds |
+| 6. Families and reference | "A joint fit runs it on the joint covariance since 2026-12-28" (`evidence`) | Joint measurement: **none given**. The log has two firings in the joint brucite fit: dof.2 at 0.743 and dof.1 at 0.774. The dispatch does not mention dof.1. Corundum was also not wholly off the face: one half alone fires at 0.935, and the joint corundum fit is silent. All of this is development data from one round robin. | weak |
+| 7. What says it fired | the info code | `value` holds the ratio. `where` names rows the joint result really has (`test_a_per_pattern_strain_mark_names_rows_the_result_holds`). | holds |
+
+Would change the verdict to `holds`: one clause in the row, for example "in the joint fit of brucite's two halves it marks dof.1 (x0.774) and dof.2 (x0.743, at the line of 0.742; each single fit withholds dof.2)".
+
+**Checked.** On this branch with main `1f316a780` merged in (the machine and venv above): the fast suite, 28267
+passed, 655 skipped, 30 xfailed. The 8 added cases pass, and none is a skip. `added_test_times` puts
+them at 2.6 s in one run. The slow rows of the Stephens, wavelength, PbSO₄ round robin, `test_multi_histogram`
+and `test_joint_report` files: 25 passed. `tests.reader_output` is unchanged, on its one single fit. CI's
+lint steps are clean, with Vale at 0 errors. The full suite was not run. The shift lead starts the branch
+nightly once the branch is synced.
+
+**In flight.** Draft PR #2556 adds a twin of this test for the Gaussian width's floor to
+`least_squares.py` and `joint.py`. It already conflicts with main there. This branch adds three
+conflicts to the seven in `least_squares.py`, all in `run_multi_least_squares`: the face Jacobian,
+the covariance block and the outcome. It adds none in `joint.py`. #2556's joint test should
+take the stacked signature.
+
+**Next.**
+1. Decide the joint re-solve on the case above, then build it with the three fits as its tests.
+2. R10 at overlap weight 0, on a machine with the local data root.
+
+### 2026-12-26, second entry — `compare_freed` refuses two fits on different cuts (#2648, ghostshift runner)
+
+Branch `compare-cuts-1226`, from `mike-repairs-1226`. This replaces what the entry below says a user is told: the
+message about two cuts is gone from `COMPARISON_UNCONVERGED`, and no field or code waits on Yue.
+
+*Settled by Claude under Rule 5, Convention, and Rule 4, A new API; a blind check agreed.* `compare_freed` raises
+`ValueError` where the two last stages left different shares of each peak outside their windows. It raises for every other
+pair it cannot compare, and `cumulative_delta_chi2` refuses the same defect. The alternative was a warning beside the
+ΔBIC. In the second row below that ΔBIC favours a false parameter in 11 of 12 pairs, and nothing else in the
+answer shows it. A comparison with a very large gain is refused too, and one call repairs it.
+
+*The message* names the looser fit and both shares, and ends in a `run_stage` call that frees nothing new. The call was run
+as printed on 24 unequal pairs (12 seeds, either fit the looser). ΔBIC then went against the false parameter in all 24, at
+-6.9 to -8.3. It carries the fit's own settings, so it also works on a branch and where a stage held a column.
+
+*Time of flight.* A bank's χ² is read on full windows whatever cut the stage was solved on, so a coarse `lorentz_window_tol`
+leaves the fit above its minimum. `compare_freed` refuses that pair too. `distortion_block_tests` lets it through, because its
+restart is what finishes such a fit (`_test_one`). It still refuses an unequal `window_area_tol`, and a test holds that the held
+refit, the restart and the reduced child all end on a closed parent's cut.
+
+*Other callers.* `predict_then_verify` runs its trial at the fit's own cut, so no unequal pair is known to reach it. It
+caught every `ValueError` in silence. It now stays silent only where nothing was added, and otherwise `reason`
+carries the refusal. Joint and sequential refinements are refused by type before this check. The magnetic solver, `suggest` and
+the GUI's server do not call `compare_freed`.
+
+*The manual and the skill* pass `window_area_tol=ref.result_.stages[-1].window_area_tol` in their example, which works after a
+closing stage and without one.
+
+*Also on this branch* (WP-1205 and WP-2133 are closed). The File menu's Export and Save a copy started beside the project, which
+the server refuses where the project lies outside the home folder and the folder `rietx gui` was started in. `project_doc` now
+sends `save_in`: the project's folder where the window may write there, otherwise home. The refusal names the folders to
+choose from. *Settled by Claude under WP-1205's ruling on the two roots, which is unchanged.* The alternative was the project's own
+`exports/`, which suits an export and not a copy.
+
+*Checked* (Windows 11, Python 3.12, `[dev]` with playwright, `-n 3`, other sessions' tests running beside it). The report, comparison,
+refine, magnetic, distortion, FullProf, GUI server and tree-wide files with their slow rows: 8903 passed, 20 skipped, 25 xfailed,
+2 failed. The two failures are `test_gui_dist.py` on the committed page, which is built from the older source. They pass on a local
+build, which is not committed (`GUI_DIST_PUBLISH` is on). `python -m tests.reader_output` is unchanged against
+`mike-repairs-1226`. The full suite was not run.
+
+### 2026-12-26 — two fits share peak windows only where both ended on the same cut (#2648, ghostshift runner)
+
+Mike's session answered the entry of 2026-12-25 on that day, from its own measurements, and asked for one
+change here. Branch `mike-repairs-1226`.
+
+*The defect.* `compare_freed` read the restricted fit on the fuller fit's windows even where one fit had a closing
+stage and the other had none. Each answer is the optimum on its own cut, so neither set reads both. Reproduced on
+the 12 nuclear pairs of `tests/test_one_window_set.py`, error of the χ² drop against both fits closed, rms (max):
+
+| restricted / fuller | own windows | `compare_freed` before | now |
+|---|---|---|---|
+| 2 % / 2 % | 0.77 (1.66) | 0.05 (0.16) | 0.05 (0.16) |
+| 2 % / 0.1 % | 22 (32) | 30 (30) | 22 (32) |
+| 0.1 % / 2 % | 22 (34) | 22 (34) | 22 (34) |
+| 2 % / 2 % with `window_slack_deg=0.5` | 9.4 (21) | 0.75 (0.80) | 0.75 (0.80) |
+
+*Built.* `share_windows` returns its model unchanged where the two `window_area_tol` differ, so every reader of
+shared windows has the rule. A bank never shares, so its Lorentzian fraction needs no rule there. Two slacks still
+share, since sharing helps there (last row).
+
+*No pair rietx makes itself is unequal.* `predict_then_verify`, `profile_interval` and `distortion_block_tests` refit at
+the fraction their fit ended on, and `rigid_body_misfit` runs both arms at 2 %. A test now holds the first two.
+
+*What a user is told.* In the third row the pair comes out of order, and `COMPARISON_UNCONVERGED` fired in 11 of 12. It
+blamed a missed optimum and advised more iterations, which change nothing. It now names the two cuts and says to end
+both fits on one. In the second row ΔBIC favours the false parameter in 11 of 12 pairs, and 11 carry no warning. That
+code does not cover it: neither fit is short of its optimum, and nothing is out of order. The manual, the docstring and the
+release note say it. A field or a code for it waits on Yue.
+
+*Corrected.* Only a fit with a magnetic width keeps its own windows. Moments without one share, and always did. The
+docstring, the manual, the release note and the entries below said every magnetic phase.
+
+*Left to Mike's session:* sharing the magnetic windows (`win_mag`), the guard for peaks too broad extended to them, and the
+unequal cuts of a default fit that frees a magnetic width.
+
+*Checked* (Windows 11, Python 3.12, `[dev]`, `-n 3`, another session's tests running beside it). The report, comparison, interval,
+refine, extinction, FullProf, magnetic and distortion files with their slow rows: 5035 passed, 14 skipped, 19 xfailed. Indexing
+with its acceptance file, project readers, joint fits and the tree-wide checks: 7276 passed, 7 skipped, 3 xfailed. The two
+selections overlap. `python -m tests.reader_output` is unchanged against the base. The full suite was not run.
+
+### 2026-12-25, second entry — the three items the entry below left (#2648, ghostshift runner)
+
+1. **Four refits in a row fell in χ² and each read `converged`.** The mechanism is
+   [WP-2084](2084-lab6-has-two-minima-in-the-widths.md)'s: a stage that starts a hair under a Γ_G² row drops
+   the row. It is recorded there with its fix, which changes default fits and waits on Yue.
+2. **`NESTED_COST_MARGIN` = 2 is read in χ²** (`468b8e7c7c`). WP-2220's ruling of 2026-11-20 gives the margin "in
+   units of the minimised cost (data χ² plus any restraint and penalty rows)", ΔBIC's units.
+   `chi2_ordered` compared `cost_final`, half of that, so it allowed 4. No other reader has the factor.
+   `sequential._better` compares two costs, where it cancels. `_entry_cost` reads the whole χ².
+3. **The two interval ends that moved from their reference stay.** Both moves are far under 0.1 esd:
+
+| end | before | now | windows at 0.1 % | move from the reference, in the fit's esd | in the interval's own σ (end / 1.645) |
+|---|---|---|---|---|---|
+| extinction, fluorapatite (µm²) | 0.752 | 0.736 | 0.749 | 0.007 (esd 1.96) | 0.03 (0.455) |
+| Y on its floor, `test_acceptance_wavelength.py` (deg) | 0.01630 | 0.01612 | 0.01631 | 0.010 (esd 0.0181) | 0.02 (0.0099) |
+
+*Settled by Claude* (blind `decision-check`).
+- Item 2 is a fix under the 2026-11-20 ruling. The alternative was to write 4 in the comment.
+- Item 3 keeps the form, since the shifts are a tenth of the bar. The alternative was a closing stage of 1e-3 on every
+  refit, at 1.3 to 1.6 times each fit's time.
+
+*Second review* (`generality-review` on the merged batch, stack 19). The action, the margin and the joint interval's scale
+hold. What it found was wording, fixed there: the audit rows and docstrings now say which windows each χ² is read on, and
+name the fits whose stopping noise passes the margin. A fit with a magnetic width keeps its own windows, but its ordering check
+moved with the margin. Not built: a field on `FreedComparison` that says whether the pair shared one window set. Without it, a
+pair that could not share them reads like one that did. Its name would be Yue's.
+
+### 2026-12-25 — two fits rietx compares are read on one set of peak windows (#2648, ghostshift runner)
+
+A refit from a fit's own answer lands on another χ². WP-2062's 20th session measured 1.5 rms and left it
+open. The cause is the frozen window. Each fit cuts a peak where 2 % of its area is left. A width that
+moves by a tenth of its esd carries the cut across a channel, and the peak's height there enters or
+leaves Σw·Δ². Tightening the solver's stop alone leaves the scatter. Windows at 0.1 % alone remove it.
+
+*Size* (simulated, two cubic phases, half-Lorentzian peaks, 8 seeds; refit minus fit in Σw·Δ², rms / max):
+
+| what varies | scatter |
+|---|---|
+| counts in the strongest peak 10³ / 10⁴ / 10⁵ / 10⁶ | 0 / 0.30 (0.82) / 0.46 (1.06) / 3.8 (6.2) |
+| channels per FWHM 2.5 / 5 / 10 / 20 | 0.03 / 0.30 / 0.66 (1.77) / 0.39 (1.03) |
+| phases 1 / 2 / 3 / 4 | 0.06 / 0.30 / 0.41 / 0.47 (1.29) |
+| Gaussian peaks | 0 |
+| fluorapatite, SRM 660c, `bigcell-structural`, `bigcell-pawley` | 0, 0.06, 0, 0.17 |
+
+Values move by under 0.15 esd in most cases, and by 0.48 at 10⁶ counts. Esds move by under 2 %, and by 7.8 % at 10⁶ counts.
+
+*What it does to a comparison.* A nested pair whose added parameter is truly zero, 12 seeds, error of the
+χ² drop against the same pair on 0.1 % windows, rms (max):
+
+| how the pair is read | error |
+|---|---|
+| two default fits | 0.11 to 1.49 (3.7) |
+| both answers on one fit's windows | 0.02 to 0.18 for a width, 0.05 to 0.44 for an occupancy |
+| statistics evaluated once at each answer on 0.1 % windows | 0.17 at 10³ counts, 1.5 at 10⁴, 16 at 10⁵ |
+| closing stage at 1e-3 on both | 0.002 to 0.008, at 1.3 to 1.6 times the wall time (loaded PC) |
+
+The bar is a likelihood-ratio 3.84 and BIC's ln N of 8 to 10 for each parameter, so 0.1 to 0.5 is enough.
+The third row is worst because the answer is not the minimum of the model it is read on.
+
+*Built.* A pair is read on the fuller fit's windows. `model.forward.share_windows` puts one compile on
+another's, reflection by reflection. `compare_freed` reads the restricted answer there, and `chi2_ordered`
+both costs. `predict_then_verify`, `distortion_block_tests` and `rigid_body_misfit` go through the same reading.
+`profile_interval` pins what the fit freed, so its refits compile on the fit's windows
+(`_trial(on_fit_windows=True)`). A refit whose peaks outgrow them sizes its own. No fit's own number moves.
+
+`compare_freed` as committed, 12 null pairs with Y truly zero: 0.05 rms and 0.16 at most, against 0.77 and
+1.67 on each fit's own windows.
+
+A first version gave every trial its fit's windows and quadrature counts, and two rows caught it.
+A trial that freed S/L drew no asymmetry, because the fit had no FCJ nodes. A cubic and a tetragonal model
+were paired by index, although (200) is another line in each. So node counts are never shared, a trial that
+frees more sizes its own windows, and two space groups are read each on its own.
+`profile_fraction` keeps its own windows. It walks a width out to half the pattern, and it was not measured.
+
+`profile_interval` on a Lorentzian width, distance of the ends from ±1.96 esd, 6 seeds at each of 10⁴, 10⁵ and
+10⁶ counts: 0.36, 0.67 and 0.47 esd rms before, 0.06, 0.06 and 0.09 now. Ten of the 18 converged fits
+read `fit_is_minimum` before, and all 18 do now. Refits fell from 27-41 to 21-22. On BT-1 LaMnO₃ the ends sit up to 0.2 esd from those with every
+window at 0.1 %, as before.
+
+*Moved pins.* `examples/guides/next.py`: ΔBIC +30.9 → +30.5, and +30.5 is what windows at 0.1 % give.
+`examples/guides/interval.py` (fluorapatite): the upper end of the extinction interval 0.752 → 0.736 µm², against 0.749 at 0.1 %. That one
+moved away from the reference. The cut itself sets that end: at cuts from 3 % to 0.5 % it runs from 0.79 to 0.74
+on either rule, so 0.752 at 2 % was a chance match. The Ca1 Biso interval went from 0.367-0.594 to 0.368-0.593.
+`test_acceptance_wavelength.py`, the one-sided end of Y on its floor: 0.01630 → 0.01612, against 0.01631 at 0.1 %. This one is a
+bias and holds at every cut. The fit sized its windows at Y = 0, and a pinned Y adds a tail they cut. It is 0.01 esd. The
+scatter it replaces was 0.4 to 0.7 esd on the simulated widths.
+
+*Settled by Claude* (blind `decision-check`, whose picks matched).
+1. A default fit's χ² stays as it is, and the manual says how to compare two by hand. A closing stage for
+   every fit is ruled out by Yue's 2026-11-19 ruling, and a wider reading of the statistics
+   measured worse. A taper at the cut would change every number and every golden.
+2. Sharing windows inside rietx's own comparisons is a fix, under the 2026-11-22 delegation on result and
+   report fields.
+
+*Waits on Mike* (answered, entry of 2026-12-26). A fit with a magnetic width is compared as before. Moments without one
+share windows. `share_windows` returns its model
+unchanged, and one condition there turns it on. The extinction screen's class fits also keep their
+own windows. The ΔBIC of `distortion_block_tests` moves with `compare_freed`'s reading. Its refits do not. On 8
+seeds with all blocks truly zero, refits on one window set gave the same rows as before.
+
+*Found beside it.*
+- `StageResult.cost_final` is half the sum of squares. So `NESTED_COST_MARGIN` = 2 let a fuller fit end
+  4 above in χ², while its comment reads the margin in ΔBIC's units. *Fixed the same day, entry above.*
+- On SRM 660c a closing stage at 1e-3 leaves the fit short of its minimum. Four refits in turn fell by 45, 214, 241 and 329
+  in χ² (18906) while U, V and W slid by 1.4 to 3 esd, each reported `converged`.
+  Turning the shift test off changes nothing. The Gaussian width variance sits on its floor there.
+  *Explained the same day, entry above.*
+
+*Tests.* `tests/test_one_window_set.py`. Release note `issue2648-windows.numbers-that-move.md`.
+*Gates* (Windows, `[dev]`, no jax or torch, so their rows skipped): the test files the change reaches with the documents' and
+tree-wide files, 4002 passed. Backends, goldens and compiled kernels passed on the same source. Slow rows of 14 files, 46 passed and
+the one pin above moved. The printout and the audit table are unchanged against the base. The full suite did not run. Branch `refit-scatter-1225`, on `pawley-chi2-1225`, no PR.
 
 ### 2026-12-23 — R7's narrower windows lost fits that start 2 % off in the cell; the stage now starts over on the wide ones (ghostshift runner)
 

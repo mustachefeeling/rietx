@@ -38,6 +38,7 @@ block below turns on:
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -56,6 +57,7 @@ from rietx.schemas.sequential import (
     locate_onset,
 )
 from rietx.schemas.structure import (
+    MOMENT_COMPONENTS,
     MOMENT_FLOOR_MU_B,
     Atom,
     Cell,
@@ -164,7 +166,7 @@ def simulate(mz: float, seed: int, *, scale: float = 200.0,
                           sigma=np.sqrt(np.clip(counts, 1.0, None)).tolist())
 
 
-def moment_plan(max_iter: int = 100) -> rx.RefinementPlan:
+def moment_plan(max_iter: int = 100, *, also: tuple[str, ...] = ()) -> rx.RefinementPlan:
     """Scale and background, then the moment beside them, and the closing
     stage, declared rather than inherited: off by default since WP-2222, and
     the chains here were measured with it."""
@@ -174,7 +176,7 @@ def moment_plan(max_iter: int = 100) -> rx.RefinementPlan:
         rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"],
                  max_iter=max_iter),
         rx.Stage("moment", ["phases.*.atoms.*.moment.dof*", "phases.*.scale",
-                            "instrument.background.c*"], max_iter=max_iter)],
+                            "instrument.background.c*", *also], max_iter=max_iter)],
         closing_window_tol=CLOSING_WINDOW_TOL)
 
 
@@ -186,7 +188,7 @@ RAMP_T = [15.0, 35.0, 55.0, 60.0, 75.0, 95.0]
 RAMP_BRACKET = (60.0, 75.0)
 
 
-def _row(path="phases.0.atoms.0.moment.dof0", *, magnitude, esd, supported,
+def _row(path="phases.0.atoms.Mn.moment.dof0", *, magnitude, esd, supported,
          atom="Mn") -> MomentEvidence:
     return MomentEvidence(phase="MnF2", atom=atom, ion="Mn2+", path=path,
                           magnitude=magnitude, magnitude_esd=esd,
@@ -505,14 +507,14 @@ def test_a_pattern_without_the_site_is_skipped_rather_than_filled():
     traj = series.magnetic_trajectory()
 
     assert len(traj.value) == 1 and traj.x == [10.0]
-    assert series.magnetic_sites() == ["phases.0.atoms.0.moment.dof0"]
+    assert series.magnetic_sites() == ["phases.0.atoms.Mn.moment.dof0"]
 
 
 def test_two_magnetic_sites_must_be_named_and_are_not_silently_picked():
     """"The moment" is not well defined on a two-sublattice structure."""
     series = _hand_built([(10.0, 4.0, 0.05, True)])
     series.entries[0].magnetic.append(
-        _row(path="phases.0.atoms.1.moment.dof0", magnitude=1.0, esd=0.05,
+        _row(path="phases.0.atoms.Mn2.moment.dof0", magnitude=1.0, esd=0.05,
              supported=True, atom="Mn2"))
 
     assert len(series.magnetic_sites()) == 2
@@ -523,7 +525,7 @@ def test_two_magnetic_sites_must_be_named_and_are_not_silently_picked():
     # named, either way round, it resolves
     assert series.magnetic_trajectory("Mn2").value == [1.0]
     assert series.entries[0].moment(
-        "phases.0.atoms.1.moment.dof0").atom == "Mn2"
+        "phases.0.atoms.Mn2.moment.dof0").atom == "Mn2"
 
 
 def test_a_magnetic_display_path_resolves_through_the_one_dispatch():
@@ -538,7 +540,7 @@ def test_a_magnetic_display_path_resolves_through_the_one_dispatch():
     series = _hand_built([(10.0, 4.0, 0.05, True), (70.0, 0.02, 0.4, False)])
 
     for name in ("magnetic.", "magnetic.Mn",
-                 "magnetic.phases.0.atoms.0.moment.dof0"):
+                 "magnetic.phases.0.atoms.Mn.moment.dof0"):
         traj = series.resolve_trajectory(name)
         assert isinstance(traj, MagneticTrajectory), name
         assert traj.supported == [True, False], name
@@ -574,7 +576,7 @@ def test_a_magnetic_path_exports_through_to_table_and_write_csv(tmp_path):
 
     with pytest.raises(ValueError, match="no magnetic site 'Fe'") as err:
         series.to_table(paths=["magnetic.Fe"])
-    assert "phases.0.atoms.0.moment.dof0" in str(err.value)
+    assert "phases.0.atoms.Mn.moment.dof0" in str(err.value)
     assert "agreement index" not in str(err.value)
 
 
@@ -628,7 +630,7 @@ def test_the_floor_carry_scales_an_unsupported_modulus_and_keeps_its_direction()
 
     out, floored = _floor_unsupported_moments(structure, [row])
 
-    assert floored == ["phases.0.atoms.0.moment.dof0"]
+    assert floored == ["phases.0.atoms.Mn.moment.dof0"]
     components = out.phases[0].atoms[0].moment.values()
     assert components[2] == pytest.approx(MOMENT_FLOOR_MU_B)
     assert components[0] == components[1] == 0.0
@@ -645,11 +647,35 @@ def test_the_floor_carry_leaves_a_supported_site_alone_and_copies_nothing():
     assert out is structure, "a supported chain must not pay for a deep copy"
 
 
-def test_the_floor_carry_is_a_no_op_on_a_modulus_already_at_nothing():
-    """There is nothing stale to reseed, so nothing is reported as reseeded."""
-    structure = Structure(phases=[mnf2(1e-9)])
+@pytest.mark.parametrize("mz", [1e-9, -4e-15])
+def test_the_floor_carry_raises_a_modulus_under_the_floor(mz):
+    """A modulus that shrank under the floor is a start no fit can leave.
+
+    The moment's column goes as m, so from 4e-15 μ_B the solver stops where it
+    started, whatever the pattern holds.  The sign is the direction here, and
+    it is kept.
+    """
+    structure = Structure(phases=[mnf2(mz)])
     out, floored = _floor_unsupported_moments(
-        structure, [_row(magnitude=1e-9, esd=0.4, supported=False)])
+        structure, [_row(magnitude=abs(mz), esd=1e6, supported=False)])
+
+    assert floored == ["phases.0.atoms.Mn.moment.dof0"]
+    assert out.phases[0].atoms[0].moment.values()[2] == pytest.approx(
+        math.copysign(MOMENT_FLOOR_MU_B, mz))
+    # the pattern's own answer is not touched
+    assert structure.phases[0].atoms[0].moment.values()[2] == mz
+
+
+def test_the_floor_carry_leaves_a_modulus_of_exactly_nothing():
+    """No direction to keep, so nothing is reseeded and nothing is reported.
+
+    Built through the parameter, since a free moment declared at zero is
+    refused.
+    """
+    structure = Structure(phases=[mnf2(1.0)])
+    getattr(structure.phases[0].atoms[0].moment, MOMENT_COMPONENTS[2]).value = 0.0
+    out, floored = _floor_unsupported_moments(
+        structure, [_row(magnitude=0.0, esd=0.4, supported=False)])
 
     assert floored == [] and out is structure
 
@@ -714,7 +740,7 @@ def test_the_ramp_reports_both_codes_with_the_counts_and_the_bracket(ramp):
     assert hold.level == "warning"
     assert hold.value == pytest.approx(2.0), "two patterns above T_N"
     assert "2 of 6 pattern(s)" in hold.message and "33%" in hold.message
-    assert hold.where == ["phases.0.atoms.0.moment.dof0"]
+    assert hold.where == ["phases.0.atoms.Mn.moment.dof0"]
     assert "at or below" in hold.message
 
     onset = codes["SEQUENTIAL_MOMENT_ONSET"]
@@ -1283,6 +1309,86 @@ def test_patterns_with_no_verdict_alone_never_fire_the_hold():
     assert "1 more pattern(s) give no verdict at all (p1)" in hold.message
 
 
+def test_a_chain_started_above_the_transition_finds_the_moment_below_it():
+    """A ramp refined downwards, whose first patterns carry no moment.
+
+    The noise draw of the zero-moment pattern is one that asks for a negative
+    m², so each fit drives the modulus closer to zero.  Carried on as fitted it
+    shrank about tenfold a pattern, to 2e-13 μ_B after eight, and the 4.5 μ_B
+    pattern below them all stayed where it started, "converged" at GoF 48.
+    """
+    hot = simulate(0.0, 4411, scale=6.0, background=300.0)
+    cold = simulate(4.5, 4399, scale=6.0, background=300.0)
+    n_hot = 12
+    series = rx.refine_sequential(
+        [cold] + [hot] * n_hot, Structure(phases=[mnf2(4.5)]), neutron(),
+        plan=moment_plan(), x=[10.0] + [80.0 + i for i in range(n_hot)],
+        x_label="T (K)", direction="backward")
+    below, *above = series.entries
+
+    # the control: every pattern above the transition is still unsupported
+    assert [e.moment().supported for e in above] == [False] * n_hot
+    assert below.status == "converged"
+    assert below.moment().supported
+    assert below.moment().magnitude == pytest.approx(
+        4.5, abs=5 * below.moment().magnitude_esd)
+    assert below.floored == ["phases.0.atoms.Mn.moment.dof0"]
+
+
+def test_a_carry_without_the_modulus_records_no_floor():
+    """Each pattern then starts the modulus at the declared 4.5 μ_B, so neither
+    the entry nor the series' hold may say it began at the floor.
+
+    This noise draw leaves the modulus at 0.03 μ_B, unsupported and above the
+    floor.
+    """
+    hot = simulate(0.0, 5005, scale=6.0, background=300.0)
+    series = rx.refine_sequential(
+        [hot] * 3, Structure(phases=[mnf2(4.5)]), neutron(), plan=moment_plan(),
+        x=[80.0, 81.0, 82.0], x_label="T (K)",
+        carry=("phases.*.scale", "phases.*.cell.*"))
+    assert [e.moment().supported for e in series.entries] == [False] * 3
+    assert all(e.moment().magnitude > MOMENT_FLOOR_MU_B for e in series.entries)
+    assert [e.floored for e in series.entries] == [[]] * 3
+    hold, = [d for d in series.diagnostics if d.code == "SEQUENTIAL_MOMENT_HOLD"]
+    assert "reseeded" not in hold.message
+
+
+def _sets_the_modulus(index, ref):
+    ref.set_values({"phases.0.atoms.Mn.moment.dof0": 2.0})
+
+
+def _ties_it_to_a_variable(index, ref):
+    ref.add_variable("m", 4.5)
+    ref.tie("phases.0.atoms.Mn.moment.dof0", {"vars.m": 1.0})
+
+
+@pytest.mark.parametrize("hook", [_sets_the_modulus, _ties_it_to_a_variable])
+def test_a_modulus_a_hook_places_records_no_floor(hook):
+    """The entry reads what the fit started from, not what the chain handed on."""
+    hot = simulate(0.0, 5005, scale=6.0, background=300.0)
+    series = rx.refine_sequential(
+        [hot] * 2, Structure(phases=[mnf2(4.5)]), neutron(),
+        plan=moment_plan(also=("vars.*",)), carry=("phases.*", "instrument.*"),
+        constrain=hook)
+    assert not any(e.rung == "cold" for e in series.entries[1:])
+    assert [e.floored for e in series.entries] == [[]] * 2
+
+
+def test_a_renamed_site_is_floored_under_its_own_path():
+    """``prepare`` renames the atom on the second pattern; the floor follows the
+    site there, and the entry names it as this pattern does."""
+    def rename(index, data, structure, instrument):
+        if index == 1:
+            structure.phases[0].atoms[0].label = "MnX"
+
+    hot = simulate(0.0, 5005, scale=6.0, background=300.0)
+    series = rx.refine_sequential(
+        [hot] * 2, Structure(phases=[mnf2(4.5)]), neutron(), plan=moment_plan(),
+        prepare=rename)
+    assert series.entries[1].floored == ["phases.0.atoms.MnX.moment.dof0"]
+
+
 def test_an_unsupported_pattern_reseeds_its_successor_to_the_floor():
     """The hold along the series, measured on the chain that exercises it.
 
@@ -1700,7 +1806,7 @@ def _ba2fesbse5_ramp_fits():
     # 3 deg knots), seeded; asymmetry stays at its default 0 (see the PR)
     inst.background = rx.auto_background(
         first, two_theta_limits=(BA_LOW, float(first.two_theta[-1])),
-        wavelength=BA_LAMBDA, seed=True).background
+        seed=True).background
 
     bkg = ["phases.0.scale", "instrument.background.c*"]
     width = [f"instrument.profile.{k}" for k in "uvwx"]
@@ -1727,12 +1833,13 @@ def _ba2fesbse5_ramp_fits():
     child = rx.Structure(phases=[statement.phase])
     moment_atoms = [j for j, a in enumerate(statement.phase.atoms)
                     if a.moment is not None]
+    labels = [a.label for a in statement.phase.atoms]
     first_child: dict[int, int] = {}
     biso_ties = []
     for j, (parent_atom, _coset) in enumerate(statement.site_map):
         if parent_atom in first_child:
-            biso_ties.append((f"phases.0.atoms.{j}.biso",
-                              f"phases.0.atoms.{first_child[parent_atom]}.biso"))
+            biso_ties.append((f"phases.0.atoms.{labels[j]}.biso",
+                              f"phases.0.atoms.{labels[first_child[parent_atom]]}.biso"))
         else:
             first_child[parent_atom] = j
 
@@ -1743,10 +1850,10 @@ def _ba2fesbse5_ramp_fits():
             r.tie(target, source, scale=scale, offset=offset)
         followers = {t for t, *_ in ties}
         free = [j for j in moment_atoms
-                if f"phases.0.atoms.{j}.moment.dof0" not in followers]
+                if f"phases.0.atoms.{labels[j]}.moment.dof0" not in followers]
         for j in free[1:]:
-            r.tie(f"phases.0.atoms.{j}.moment.dof0",
-                  f"phases.0.atoms.{free[0]}.moment.dof0", scale=1.0)
+            r.tie(f"phases.0.atoms.{labels[j]}.moment.dof0",
+                  f"phases.0.atoms.{labels[free[0]]}.moment.dof0", scale=1.0)
         # one Biso per parent site: every child of a parent atom follows the
         # first (``site_map``), as tie_to_parent does; freed one by one, the 28
         # child Biso ran to -8..+24 A^2 on the Fe children alone

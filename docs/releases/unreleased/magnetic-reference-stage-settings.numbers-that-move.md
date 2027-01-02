@@ -8,5 +8,4 @@
   when a width starts at zero: one of twelve such patterns gave 60, now −10. A stage's
   `restraint_weight_scale` was dropped too: with a bond restraint on the phase and a
   weight of 1000, a pattern with no moment gave −2594, now −16. A fit
-  continued after `max_iter` also keeps its last stage's settings, and leaves fixed what
-  a stage's `turn_off` fixed. Without `plan=` every number is unchanged.
+  continued after `max_iter` also keeps its last stage's settings. Without `plan=` every number is unchanged.

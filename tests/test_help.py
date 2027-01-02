@@ -12,11 +12,8 @@ description is a claim about a name, and a claim nothing checks rots silently.
 ``features["indexing"]`` spent its whole life ``False`` for exactly this reason.
 
 Two fields are checked against the schemas rather than read: ``unit`` and
-``default``.  A third check reaches into ``description``, which is authored
-prose and has no authority in general — but where a sentence quotes a
-*threshold* the code owns, that number does
-(:func:`test_quoted_thresholds_are_the_codes_own`, WP-1437).  ``typical``
-deliberately has none.
+``default``.  ``description`` and ``typical`` are authored prose with no
+authority to cross them with.
 """
 
 from __future__ import annotations
@@ -62,7 +59,6 @@ from rietx.help import (
 from rietx.indexing.engines import engine_descriptions, engine_names
 from rietx.io.formats.base import READER_OPTIONS
 from rietx.params.vector import ParameterTable
-from rietx.refine import SIZE_FLAG_SIZE_A, STRAIN_FLAG_WIDTH
 from rietx.schemas.common import Parameter
 from rietx.schemas.indexing import (
     IndexCaveat,
@@ -354,8 +350,20 @@ def _distortion_phase() -> Phase:
                                 ([[1, 0, 0], [0, 1, 0], [0, 0, 2]], [0, 0, 0])).phase
 
 
+def _modulated_models() -> list[tuple[Structure, Instrument]]:
+    """A modulated copy of the default phase (WP-2420): its q is a family
+    no other model declares."""
+    from rietx.schemas.modulation import Modulation, ModulationVector
+
+    structure, instrument = _default_models()
+    phase = structure.phases[0].model_copy(update={"modulation": Modulation(
+        vectors=[ModulationVector(line="(0,0,γ)", qz=Parameter(value=0.3))],
+        satellite_orders=(1,))})
+    return [(Structure(phases=[phase]), instrument)]
+
+
 def _all_models() -> list[tuple[Structure, Instrument]]:
-    return [_default_models(), *_variant_models()]
+    return [_default_models(), *_variant_models(), *_modulated_models()]
 
 
 def _vocabulary() -> list[str]:
@@ -525,6 +533,9 @@ NOT_OPT_IN: dict[str, str] = {
     "phases.*.parent_cell.strain.*":
         "a parent-cell child's: magnetic_supercell builds it from a parent and a "
         "transform, never one assignment",
+    "phases.*.modulation.vectors.*.q*":
+        "a modulation's: Phase.modulation declares it with its line and its "
+        "satellite orders, never one assignment",
     "vars.*": "a named variable: Refinement.add_variable declares it, outside the model",
     "phases.*.peak_equations.*.*":
         "a peak equation's coefficient: named by the user's own expression",
@@ -877,7 +888,7 @@ _SPECTRUM = re.compile(
 #: A manual background's heights are a list on the schema and ``h<n>`` in the
 #: table (WP-2382).
 _HEIGHT = re.compile(r"^instrument\.background\.heights\.(\d+)$")
-_ANISO = re.compile(r"^(phases\.\d+\.atoms\.\d+)\.aniso\.(u\d\d)$")
+_ANISO = re.compile(r"^(phases\.\d+\.atoms\.\w+)\.aniso\.(u\d\d)$")
 
 
 def _schema_parameters() -> dict[str, Parameter]:
@@ -897,7 +908,8 @@ def _schema_parameters() -> dict[str, Parameter]:
                     if isinstance(item, Parameter):
                         walked[f"{path}.{i}"] = item
                     elif isinstance(item, BaseModel):
-                        walk(item, f"{path}.{i}")
+                        # an atom goes by its label, every other list by its place
+                        walk(item, f"{path}.{item.label if isinstance(item, rx.Atom) else i}")
 
     for structure, instrument in _all_models():
         walk(instrument, "instrument")
@@ -987,69 +999,13 @@ def test_defaults_are_the_schemas_own():
         f"(path, entry, schema): {wrong}")
 
 
-#: Thresholds a ``description`` quotes in words, each beside the live constant
-#: the sentence is a copy of: ``(help path, constant, value the sentence must
-#: spell, the spelling)``.  WP-1437 found the polarisation *formula* in this
-#: corpus disagreeing with the code by up to 2x, undetected because prose has no
-#: authority; a formula cannot be pinned this way and is a review rule in
-#: ``help.py``'s module docstring instead, but a number can be and is.
-#:
-#: The converters are the units the sentence chose, not the code's: a crystallite
-#: size is stored in Å and read by people in nm.  Retuning a constant therefore
-#: fails here until the sentence is rewritten, which is the whole point.
-_QUOTED_THRESHOLDS = (
-    ("phases.0.lor_size", "SIZE_FLAG_SIZE_A", SIZE_FLAG_SIZE_A / 10.0, "5 nm"),
-    ("phases.0.lor_strain", "STRAIN_FLAG_WIDTH", STRAIN_FLAG_WIDTH, "1.5 deg"),
-)
-
-
-def test_quoted_thresholds_are_the_codes_own():
-    """A number a description states in words is the live constant's, in words.
-
-    The fourth member of the ``*_are_the_…_own`` family, and the one that
-    reaches into authored prose — named for the *code* rather than the schemas
-    because a threshold is a module constant and not a field.
-    ``unit`` and ``default`` are pinned because they *are* the
-    schema's; these are pinned because a reader acts on them exactly as if they
-    were, and nothing else would notice a retune.
-
-    Two directions, as everywhere in this file.  The sentence must spell the
-    constant, so retuning ``SIZE_FLAG_SIZE_A`` to 30 Å fails until the
-    description says 3 nm.  And the spelling must be *derived* from the constant
-    rather than asserted flat, so a row whose converter is wrong fails here
-    rather than certifying its own arithmetic.
-    """
-    stale = []
-    for path, const_name, value, spelling in _QUOTED_THRESHOLDS:
-        assert spelling == _spell(value, spelling), (
-            f"{const_name} is {value:g} in the sentence's units, which spells "
-            f"{_spell(value, spelling)!r}, but the row claims {spelling!r}")
-        entry = rx.help_for(path)
-        assert entry is not None, f"{path} has no entry"
-        # Anchored, not ``in``: a sentence drifting from "5 nm" to "15 nm" still
-        # *contains* "5 nm", so a bare substring test passes on exactly the
-        # drift this guard exists to catch.
-        if not re.search(rf"(?<![\d.]){re.escape(spelling)}", entry.description):
-            stale.append((path, const_name, spelling))
-    assert not stale, (
-        "descriptions that no longer quote the constant they describe "
-        f"(path, constant, expected spelling): {stale}. Either the sentence was "
-        "rewritten away from the constant, or the constant was retuned and this "
-        "row's converter followed it while the sentence did not")
-
-
-def _spell(value: float, like: str) -> str:
-    """``value`` in the spelling ``like`` uses, so a row cannot assert itself."""
-    return f"{value:g} {like.split(' ', 1)[1]}"
-
-
 def test_a_parameter_with_no_default_says_so_rather_than_guessing():
     """A cell edge and a coordinate carry ``default=None``, not a made-up value.
 
     The WP-1076 shape: a defaulted number would read as an answer about a
     parameter that has none.
     """
-    for path in ("phases.0.cell.a", "phases.0.cell.beta", "phases.0.atoms.0.x"):
+    for path in ("phases.0.cell.a", "phases.0.cell.beta", "phases.0.atoms.La.x"):
         assert rx.help_for(path).default is None, path
 
 

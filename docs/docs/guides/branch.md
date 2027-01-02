@@ -111,8 +111,6 @@ w_first   recorded 0.0945  replayed 0.0945
 
 A replay rebuilds the reflection list and windows at the stage's final values, so it can differ from the record.
 The `RefinementResult` a stage returns is computed as a replay is, so `together.statistics.rwp` is 0.0945.
-A result carries `FROZEN_COMPILE_STALE` when its χ² and its node's differ by more than 1 %.
-Neither does here.
 Each `profile` stage widened its peaks past the windows it started on, so it solved once more on windows sized at its answer.
 `StageResult.window_refit_loss` records the 2.2 to 2.3 % of the intensity the first windows dropped.
 
@@ -127,6 +125,8 @@ Only a `stage` node can be cherry-picked.
 `Refinement.merge` combines another node's parameter values into the current one, path by path, against the latest node both descend from.
 A value changed on one side only takes that side's value, and one changed on both takes the side `prefer` names (`"theirs"` by default).
 The phases, background, free set and mode come whole from the preferred side, so read `Refinement.structure` back after a merge across a model edit.
+A value the other side changed or added is left out where the preferred side has no such parameter, or ties it to another, and a Python warning names its path.
+A merge that would break the preferred side's symmetry, such as a cubic phase given another `b`, raises `ValueError` and changes nothing.
 
 ## Keep the history between sessions
 

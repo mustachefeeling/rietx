@@ -127,6 +127,14 @@ EXCLUDED_TYPES: dict[str, str] = {
 
 # Individual names, where the *type* is on the surface but one member is not.
 EXCLUSIONS: dict[str, str] = {
+    "Base.model_validate": (
+        "pydantic's own method, overridden to name a misspelt field (WP-2421); "
+        "same arguments, same result and same exception type."
+    ),
+    "Base.model_validate_json": (
+        "pydantic's own method, overridden to name a misspelt field (WP-2421); "
+        "same arguments, same result and same exception type."
+    ),
     "RefinementPlan.lab_calibrate": (
         "the old name of a renamed plan preset, which reference/plans.md says: "
         "it runs or names the new one and is in no menu (WP-2358)."
@@ -210,11 +218,21 @@ PROVISIONAL_MODULES: dict[str, str] = {
         "candidate, its figures of merit, the caveats and the evidence "
         "projection are the shape of a search that is still changing."
     ),
+    "rietx.schemas.modulation": (
+        "the stored form of a modulation vector (Modulation, "
+        "ModulationVector) covers a profile-only fit; what is modulated is "
+        "not stored yet (yue-here/rietx#678), and adding it may change the "
+        "shape."
+    ),
     "rietx.strategy.magnetic": (
         "magnetic structure determination (solve_magnetic and the "
         "MagneticSolution it returns): the chain is settled and the ranking "
         "criterion is not, and the rungs still to come change what a trial "
         "refines and add a branch this release abstains on."
+    ),
+    "rietx.strategy.left_out": (
+        "the comparison solve_magnetic puts on each MagneticTrial "
+        "(RivalDifference): it moves with the answer that carries it."
     ),
     "rietx.io.projects": (
         "the foreign-refinement readers and the registry over them "
@@ -225,6 +243,13 @@ PROVISIONAL_MODULES: dict[str, str] = {
         "write direction landed for all four of them in the three days after "
         "(2026-09-16).  A format's own model mirrors "
         "that format, so its fields move when the reader's coverage does."
+    ),
+    "rietx.solve": (
+        "structure solution, of which the observed and difference Fourier "
+        "maps (fourier_maps and the FourierMaps it returns) are the one "
+        "exported part: the default grid and the orbit merge are measured on "
+        "one real dataset, and the GUI panel and the direct-space solver "
+        "still to come read these fields and may reshape them (WP-1901)."
     ),
 }
 

@@ -8,8 +8,8 @@ pixel. It opened the first page's Model tab until the swap, and the Structure
 graph since (WP-2378).
 
 Driven through playwright, which is not a dependency, so the module skips where
-the package or a cached chromium is missing, as its siblings do. That includes
-CI. Headless chromium draws with SwiftShader, a CPU rasteriser.
+the package or a cached chromium is missing, as its siblings do.
+Headless chromium draws with SwiftShader, a CPU rasteriser.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ playwright = pytest.importorskip("playwright")
 imread = pytest.importorskip("matplotlib.image").imread
 from playwright.sync_api import sync_playwright  # noqa: E402
 
+from tests.test_gui_layout_browser import _choose  # noqa: E402
 from tests.test_watch_browser import _chromium  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
@@ -39,7 +40,7 @@ DATA = Path(__file__).parent / "data"
 pytestmark = pytest.mark.xdist_group("structure3d-browser")
 
 
-def _serve(tmp_path_factory, cif: str, aniso: bool):
+def _serve(tmp_path_factory, cif: str | None, aniso: bool, structure=None):
     """A GUI over one CIF and any pattern: the viewer draws the model and
     never reads the data."""
     from tests.test_project import _write_xye
@@ -47,7 +48,8 @@ def _serve(tmp_path_factory, cif: str, aniso: bool):
 
     data = _write_xye(tmp_path_factory.mktemp("viewer-data") / "synth.xye", synthesize())
     _, instrument = perturbed_models()
-    structure = structure_from_cif(str(DATA / cif), aniso=aniso)
+    if structure is None:
+        structure = structure_from_cif(str(DATA / cif), aniso=aniso)
     project = rx.Project.create(tmp_path_factory.mktemp("viewer") / "phase.rex",
                                 pattern=data, instrument=instrument,
                                 structure=structure, plan="mccusker_default")
@@ -91,7 +93,8 @@ def _open(browser, url: str):
     page.on("request", lambda r: asked.append(r.url))
     page.goto(url)
     page.locator("section.graphs .tabs").get_by_role("tab", name="Structure", exact=True).click()
-    page.wait_for_selector(".structgraph .key")
+    # the choice is folded into its menu button where a phase has no atoms
+    page.wait_for_selector(".structgraph .choice button:enabled:visible")
     _first_drawing(page)
     page.asked = asked
     yield page
@@ -120,8 +123,9 @@ def _view_menu(page, item: str) -> None:
 
 
 def _mode(page, name: str) -> None:
-    """Draw the atoms as ``Balls`` or ``Ellipsoids``."""
-    page.get_by_role("group", name="Draw atoms as").get_by_role("button", name=name, exact=True).click()
+    """Draw the atoms as ``Balls`` or ``Ellipsoids``. Beside a wide atom table the
+    choice is folded into its menu button."""
+    _choose(page, "Draw atoms as", name)
 
 
 def _drawing(page):
@@ -317,11 +321,12 @@ def test_the_atoms_switch_off_and_the_polyhedra_stay(page, tmp_path):
 PARITY_LEVELS = 2.0
 
 
-@pytest.mark.parametrize("case", ["plain", "depth-cued", "planar-rings"])
+@pytest.mark.parametrize("case", ["plain", "depth-cued", "planar-rings", "occluded"])
 def test_the_python_renderer_draws_the_viewers_picture(request, case):
     """WP-1470: one scene and one view drawn by both renderers, and WP-1548's
     depth cue and filled planar rings drawn by both, ticked in the drawer and
-    asked of ``draw``.  The rings are acridine's, NAC closing none.
+    asked of ``draw``.  The rings are acridine's, NAC closing none.  WP-1538's
+    ambient occlusion too: the GUI's depth maps against ``occlusion_maps``.
 
     The Python side takes the GUI's framing (``gui_frame``: its zoom-1 fit
     and centre) and the canvas's clear colour, and the DOM letters are hidden
@@ -335,12 +340,14 @@ def test_the_python_renderer_draws_the_viewers_picture(request, case):
     from rietx.viz.figure3d.render import _png, gui_frame
 
     depth_cue, planar = case == "depth-cued", case == "planar-rings"
+    occluded = case == "occluded"
     page = request.getfixturevalue("acridine_page" if planar else "page")
     cif, aniso = ("cod_2242872.cif", False) if planar else ("cod_1000236.cif", True)
     page.add_style_tag(content=".structgraph .letters { display: none; }")
-    if depth_cue or planar:
+    if depth_cue or planar or occluded:
         pop = _drawing(page)
-        pop.get_by_label("Depth cue" if depth_cue else "Fill planar rings").check()
+        pop.get_by_label("Depth cue" if depth_cue else "Fill planar rings" if planar
+                         else "Ambient occlusion").check()
         # the pop-up sits over the canvas; close it again
         pop.get_by_role("button", name="Done", exact=True).click()
     page.mouse.move(0, 0)
@@ -369,10 +376,13 @@ def test_the_python_renderer_draws_the_viewers_picture(request, case):
         span = sc.fog_span(scene, sc.opening_view())
         shift = float(rotation[2] @ np.asarray(scene["center"]))
         fog = (span[0] + shift, span[1] + shift, sc.LOOK["fog_max"], ground)
-    ours = raster.draw(scene, rotation, frame, supersample=4, background=ground, fog=fog)
+    maps = raster.occlusion_maps(scene) if occluded else None
+    ours = raster.draw(scene, rotation, frame, supersample=4, background=ground, fog=fog,
+                       occlusion=maps)
     out = Path(__file__).parent / "output" / "figure3d"
     out.mkdir(parents=True, exist_ok=True)
-    tag = {"plain": "", "depth-cued": "_cued", "planar-rings": "_rings"}[case]
+    tag = {"plain": "", "depth-cued": "_cued", "planar-rings": "_rings",
+           "occluded": "_occluded"}[case]
     _png(out / f"parity_python{tag}.png", ours, None)
     theirs = np.concatenate([np.round(shown * 255), np.full(shown.shape[:2] + (1,), 255)],
                             axis=-1).astype(np.uint8)
@@ -391,6 +401,35 @@ def test_the_python_renderer_draws_the_viewers_picture(request, case):
         near = float(np.abs(ours[..., :3] / 255 - shown)[ink].mean() * 255)
         far = float(np.abs(plain[..., :3] / 255 - shown)[ink].mean() * 255)
         assert near < 0.5 * far, (near, far)
+    if occluded:
+        # likewise the occlusion, away from the edges the two antialias
+        # differently (where the plain pictures already differ): where it
+        # moved Python's picture the viewer is nearer the occluded picture,
+        # and darkened as much.  Measured 1.5 against 11.6 levels, and 11.97
+        # levels of darkening on both sides (WP-1538)
+        pop = _drawing(page)
+        pop.get_by_label("Ambient occlusion").uncheck()
+        pop.get_by_role("button", name="Done", exact=True).click()
+        page.mouse.move(0, 0)
+        _settle(page)
+        canvas.scroll_into_view_if_needed()
+        box = canvas.bounding_box()
+        bare_png = page.screenshot(clip={"x": round(box["x"]), "y": round(box["y"]),
+                                         "width": width, "height": height})
+        bare_shown = np.asarray(imread(io.BytesIO(bare_png)), dtype=float)[..., :3]
+        plain = raster.draw(scene, rotation, frame, supersample=4, background=ground)
+        plain = plain[..., :3] / 255
+        moved = np.abs(ours[..., :3] / 255 - plain).sum(axis=2) > 0.06
+        moved &= np.abs(bare_shown - plain).sum(axis=2) <= 0.06
+        assert moved.sum() > 1000
+        near = float(np.abs(ours[..., :3] / 255 - shown)[moved].mean() * 255)
+        far = float(np.abs(plain - shown)[moved].mean() * 255)
+        ours_dark = float((plain - ours[..., :3] / 255)[moved].mean() * 255)
+        theirs_dark = float((bare_shown - shown)[moved].mean() * 255)
+        print(f"parity{tag}: over the occluded pixels {near:.1f} against {far:.1f} levels; "
+              f"darkened {ours_dark:.2f} here, {theirs_dark:.2f} there")
+        assert near < 0.3 * far, (near, far)
+        assert abs(theirs_dark - ours_dark) < 0.1 * ours_dark, (ours_dark, theirs_dark)
     if planar:
         # likewise the rings: where filling them moved Python's picture, the
         # viewer is nearer the filled picture than the bare one
@@ -405,10 +444,66 @@ def test_the_python_renderer_draws_the_viewers_picture(request, case):
         assert near < 0.5 * far, (near, far)
 
 
+def test_refused_occlusion_maps_are_said_and_asked_for_again(page):
+    """WP-1538: a GPU with no room for the 64 MB of depth maps leaves the
+    picture as it was and says so, and ticking the box again asks again.  The
+    refusal is planted: ``texStorage3D`` allocates nothing and ``getError``
+    answers ``OUT_OF_MEMORY``.
+
+    Ticking the box draws the scene again, and a redraw rounds a few pixels the
+    other way: up to 105 of 400 000 by 1 level of 255 on Windows, with no refusal
+    planted too.  The occlusion itself moves 47 000 pixels by up to 65."""
+    canvas = page.locator(CANVAS)
+
+    def picture() -> np.ndarray:
+        return np.asarray(imread(io.BytesIO(canvas.screenshot())), dtype=float)[..., :3]
+
+    def tick(on: bool) -> np.ndarray:
+        pop = _drawing(page)
+        pop.get_by_label("Ambient occlusion").set_checked(on)
+        pop.get_by_role("button", name="Done", exact=True).click()
+        page.mouse.move(0, 0)
+        _settle(page)
+        return picture()
+
+    canvas.evaluate("""c => {
+        const gl = c.getContext("webgl2");
+        let refused = false;
+        gl.texStorage3D = () => { refused = true; };
+        gl.getError = () => {
+            if (refused) { refused = false; return gl.OUT_OF_MEMORY; }
+            return WebGL2RenderingContext.prototype.getError.call(gl);
+        };
+    }""")
+    plain = picture()
+    refused = tick(True)
+    assert np.abs(refused - plain).max() < 2.5 / 255
+    page.get_by_role("button", name="Show the console", exact=True).click()
+    said = page.get_by_text("drawn without ambient occlusion")
+    said.first.wait_for()
+    assert said.count() == 1
+    page.get_by_role("button", name="Hide the console", exact=True).click()
+    _settle(page)
+    canvas.evaluate("""c => {
+        const gl = c.getContext("webgl2");
+        delete gl.texStorage3D;
+        delete gl.getError;
+    }""")
+    tick(False)
+    shaded = tick(True)
+    assert (plain - shaded).mean() > 0.002                 # the retry drew it
+
+
 def _rasterised(browser, path: Path) -> np.ndarray:
-    """An SVG file as chromium draws it at its own size, 8-bit RGB."""
-    w, h = (int(v) for v in re.search(r'width="(\d+)" height="(\d+)"',
-                                     path.read_text(encoding="utf-8")).groups())
+    """An SVG file as chromium draws it, one CSS pixel to one of its units, 8-bit
+    RGB.  A figure states its size in inches at 300 dpi, so a copy in pixels is
+    what is drawn; a bare scene is already in pixels."""
+    text = path.read_text(encoding="utf-8")
+    w, h = (int(v) for v in re.search(r'viewBox="0 0 (\d+) (\d+)"', text).groups())
+    text = re.sub(r'width="[\d.]+in" height="[\d.]+in"', f'width="{w}" height="{h}"', text,
+                  count=1)
+    path = path.with_name("in_pixels.svg")
+    path.write_text(text, encoding="utf-8")
     page = browser.new_page(viewport={"width": w, "height": h})
     try:
         page.goto(path.resolve().as_uri())
@@ -483,3 +578,34 @@ def test_the_png_is_rendered_again_at_3000_pixels(page, tmp_path):
     image = np.asarray(imread(path), dtype=float)[..., :3]
     assert max(image.shape[:2]) == 3000
     assert _drawn(image) > 0.02
+
+
+@pytest.fixture(scope="module")
+def cell_only_gui(tmp_path_factory):
+    """A cell typed with no atoms, whose one stored atom is a placeholder."""
+    from rietx.schemas.structure import lebail_scaffold
+
+    yield from _serve(tmp_path_factory, None, aniso=False, structure=lebail_scaffold(
+        "R -3 c", (4.7591, 4.7591, 12.9918, 90, 90, 120), name="corundum"))
+
+
+def test_a_cell_only_phase_is_the_bare_cell(browser, cell_only_gui):
+    """The frame alone is drawn, the title line says why, and the view still
+    turns and still takes ellipsoids (WP-2004)."""
+    opened = _open(browser, cell_only_gui)
+    page = next(opened)
+    title = page.locator(".structgraph .gtitle")
+    note = title.get_by_text("No atoms", exact=True)
+    inside = """(e) => { const t = e.closest('.gtitle').getBoundingClientRect(), n = e.getBoundingClientRect();
+      return n.left >= t.left && n.right <= t.right + 0.5; }"""
+    assert note.evaluate(inside)
+    assert page.locator(".structgraph .key").count() == 0
+    first = _picture(page)
+    assert (first < 0.9).any()
+    page.get_by_title("Look straight down c").click()
+    _settle(page)
+    assert (_picture(page) != first).any()
+    _mode(page, "Ellipsoids")
+    _settle(page)
+    with pytest.raises(StopIteration):
+        next(opened)

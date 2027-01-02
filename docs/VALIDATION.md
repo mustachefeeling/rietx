@@ -101,6 +101,7 @@ either fine or broken depending on which seed the suite happened to pin.
 | `srm1976a_plate` | `tests/data/srm1976a_corundum_xpert.xy` | cross-code | NIST SRM 1976a sintered corundum plate, lab Cu Ka on a Philips/PANalytical X'Pert with X'Celerator, 2013; a genuinely textured flat specimen, committed with its solved TOPAS refinement (PO_Spherical_Harmonics at order 4).  The certificate certifies relative intensities on another instrument, not this texture, so every row referenced to it is cross-code |
 | `pbso4_rr` | `tests/data/gsas2_pbso4.gpx` | cross-code | The IUCr CPD Rietveld round robin on PbSO4, Hill (1992) J. Appl. Cryst. 25, 589-610 (doi:10.1107/S0021889892003649): one ILL D1A neutron pattern (lambda 1.909 A as given to the participants) and one Cu Ka Bragg-Brentano pattern of one specimen, the two histograms of the vendored GSAS-II tutorial project, read through the gsas2_gpx pattern reader.  The only published inter-laboratory spread of Rietveld parameters: 23 participants' 18 X-ray and 20 neutron refinements with 11 programs, each parameter's range, weighted mean (over 16 and 17 of them) and sigma_ext (Tables 7-9, hill1992_pbso4_round_robin.json).  Every reference is other programs' answers to the same data, so it is cross-code |
 | `acridine_ix` | `tests/data/cod_2242872.cif` | characterisation | Acridine form IX, C13H9N, P2_1/n, Stephens, Schur, Lapidus & Bernstein (2019) Acta Cryst. E75, 489: synchrotron capillary data at lambda 0.699789 A deposited with the structure in one CC0 COD file.  A molecular crystal refined as one rigid body and as free atoms; no row asserts against the deposited coordinates, cell or esds, which are another model's answer under another protocol (docs/DESIGN.md Rule 2), so every row referenced to it is about the body machinery, not the structure's accuracy |
+| `ceria_rr` | `balzar/ceria-round-robin` (fetched by `tests/local_data.py`, not committed) | characterisation | The IUCr CPD size-strain round robin on ceria, Balzar et al. (2004) J. Appl. Cryst. 37, 911-924 (doi:10.1107/S0021889804022551): one nanocrystalline specimen and one sharp standard, measured at Le Mans and Birmingham (Cu Ka), the ESRF and the NSLS (synchrotron), the ILL and NIST (constant-wavelength neutrons).  The paper certifies nothing: every size in it is an analysis of these same patterns, so no row validates.  Unused before WP-2306's first fits, which ran on an unmodified package and are the numbers recorded |
 
 `consistency` is a fence, not a label: 11-BM calibrated its wavelength against
 SRM 660a LaB6 itself, so a refined LaB6 cell from that file reproduces the
@@ -276,7 +277,7 @@ Rigid bodies (origin, rotation, torsions, Z-matrix internals; riding H).
 
 Soft restraints and their weighting (Phase.restraints).
 
-**Verified by:** unit tests `tests/test_restraints.py::test_restraint_jacobian_matches_fd_per_kind`, `tests/test_restraints.py::test_bond_restraint_recovers_perturbed_coordinate`
+**Verified by:** unit tests `tests/test_restraints.py::test_restraint_jacobian_matches_fd_per_kind`, `tests/test_restraints.py::test_bond_restraint_recovers_perturbed_coordinate`, `tests/test_expression_restraint.py::test_a_cell_lands_where_the_data_and_the_row_balance`
 
 **State:** not yet validated.
 
@@ -384,6 +385,14 @@ Flat-plate absorption (thin specimen).
 
 **State:** not yet validated.
 
+### `automatic_divergence_slit`
+
+Automatic (variable) divergence slit.
+
+**Verified by:** unit tests `tests/test_divergence_slit.py::test_the_factor_is_the_beam_an_automatic_slit_lets_through`, `tests/test_divergence_slit.py::test_the_declared_slit_recovers_biso_and_the_fractions`
+
+**State:** not yet validated.
+
 ### `surface_roughness`
 
 Surface roughness (Suortti, Pitschke).
@@ -440,6 +449,14 @@ Satellites of a propagation vector (Phase.propagation_vector).
 
 **State:** not yet validated.
 
+### `propagation_vector_search`
+
+Propagation vectors ranked against satellite positions (search_kvector).
+
+**Verified by:** unit tests `tests/test_indexing_kvector.py::test_the_poisson_binomial_tail_is_exact`, `tests/test_indexing_kvector.py::test_the_bound_is_booles_arithmetic_over_the_k_scored`, `tests/test_indexing_kvector.py::test_a_planted_line_k_scores_above_its_null`, `tests/test_indexing_ksearch.py::test_the_crowding_p_is_the_exact_form_of_the_sampled_one`
+
+**State:** not yet validated.
+
 ### `background_curve`
 
 Chebyshev / P-spline background and air scatter.
@@ -490,7 +507,7 @@ Le Bail and Pawley intensity extraction (modes).
 
 - *Reference value:* NIST's cell recomputed for this dataset's 20.85 C block, 4.156780 A, under the interim +-2e-4 A band (48 ppm).  Systematics-limited, not certificate grade: the certificate's +-8e-5 A (k = 2, 19 ppm) at 22.5 C is not claimed, the remaining offset being the non-FPA profile's, as on the Rietveld row; the 22.5 -> 20.85 C correction is NIST's own and is not yet checked against Sirota et al. (1998).  NIST certified the cell from these same counts, so this compares the extraction with NIST's FPA analysis of one dataset, not with another specimen; lambda is held on the Holzer scale and the zero at 0, so lambda is not calibrated on this pattern.  The two modes are held to each other by the smaller of their two esds
 - *Domain:* one phase (LaB6), one laboratory instrument (Cu Ka doublet, graphite analyser), the Le Bail and Pawley cells at the certification measurement's 20.85 C, the counts NIST certified from; not the certificate's own 22.5 C band
-- *Mismatch:* Pawley a = 4.156882(11) A, +1.02e-4 A = +24.6 ppm, Rwp 7.90 %; Le Bail 4.156885(11) A, +1.05e-4 A = +25.2 ppm, Rwp 7.96 %; both outside the certificate's 19 ppm by about 6 ppm, and 2.4e-6 A apart, 0.21 of either esd.  Zero held at 0.0, displacement -0.0793/-0.0794 mm against the CIF's -0.07877.  [dev] venv, win32 x86-64
+- *Mismatch:* Pawley a = 4.156882(11) A, +1.02e-4 A = +24.6 ppm, Rwp 7.90 %; Le Bail 4.156890(11) A, +1.09e-4 A = +26.3 ppm, Rwp 7.85 %; both outside the certificate's 19 ppm by 6 to 7 ppm, and 7.2e-6 A apart, 0.67 of the smaller esd.  Zero held at 0.0, displacement -0.0793/-0.0799 mm against the CIF's -0.07877.  [dev] venv, win32 x86-64
 
 **State:** validated on development data.
 
@@ -504,7 +521,7 @@ Indexing: engines, figures of merit, lattice ambiguity, supercells.
 
 - *Reference value:* P m -3 m extinguishes nothing, so if predicted_but_absent means what WP-1026 read it to mean -- space-group extinctions counted against the LATTICE group, the only model that exists before determine_extinction_symbol runs -- it must be silent here and is 11-12 on R-3c corundum.  The cell bar is 200 ppm and is set by a defect this same file measures, not by the data: a tighter one would assert the tail components below do not exist
 - *Domain:* one phase (LaB6), one laboratory pattern (Cu Ka); the cubic cell at 200 ppm
-- *Mismatch:* cubic P ranked first, a -127 ppm against the CIF's 4.156780 A; predicted_but_absent 0 of 30 and predicted_seen_fraction 1.000 against corundum's 0.58.  Still low, but the caveat list has been shrinking by evidence and is now ONE: fom_panel_disagrees.  WP-1038 cleared shift_allowance_assumed (this pattern's +0.0345 deg is measured from harmonic pairs before the search), and WP-1039 cleared engines_disagree -- trial_error was not failing to find the certified cell, it was solving from the wrong base lines, because its pool took the lowest-Q lines of the whole list and five of this pattern's low-angle components are not lines of the phase.  Drawn from the strongest-N selection instead, BOTH engines find it.  Agreement was necessary and not sufficient: a cubic-only search now promotes to high, this four-system one does not.  best_or_none() returns None
+- *Mismatch:* cubic P ranked first, a -127 ppm against the CIF's 4.156780 A; predicted_but_absent 0 of 30 and predicted_seen_fraction 1.000 against corundum's 0.58.  Medium since #1059 (low before), and the caveat list has been shrinking by evidence and is now ONE: fom_panel_disagrees.  WP-1038 cleared shift_allowance_assumed (this pattern's +0.0345 deg is measured from harmonic pairs before the search), and WP-1039 cleared engines_disagree -- trial_error was not failing to find the certified cell, it was solving from the wrong base lines, because its pool took the lowest-Q lines of the whole list and five of this pattern's low-angle components are not lines of the phase.  Drawn from the strongest-N selection instead, BOTH engines find it.  Agreement was necessary and not sufficient: a cubic-only search now promotes to high, this four-system one does not.  best_or_none() returns None
 
 **Validated by:** `test_the_shift_screen_survives_the_tail_components_but_the_search_cannot`, dataset `srm660c` (development data).
 
@@ -574,7 +591,7 @@ Bond lengths and angles with esds.
 
 Esds: Berar-Lelann inflation, intervals at a bound, scale-B separation.
 
-**Verified by:** `test_the_neutron_widths_leave_one_esd_at_every_start`
+**Verified by:** `test_the_gaussian_widths_that_trade_with_w_have_no_esd`, `test_the_neutron_widths_leave_one_esd_at_every_start`
 
 **State:** not yet validated.
 
@@ -626,6 +643,14 @@ Subgroups: t- and k-subgroups, conjugacy classes, standard settings.
 
 **State:** not yet validated.
 
+### `fourier_maps`
+
+Observed and difference Fourier maps of a Rietveld fit (fourier_maps).
+
+**Verified by:** unit tests `tests/test_fourier_map.py::test_a_model_partitioning_its_own_pattern_leaves_no_difference_density`, `tests/test_fourier_map.py::test_the_atom_a_model_lacks_is_the_top_difference_peak`, `tests/test_fourier_map.py::test_a_dispersive_source_states_its_phase_convention`
+
+**State:** not yet validated.
+
 ## The matrix
 
 ### `tests/test_acceptance_extra_peaks.py`
@@ -641,8 +666,6 @@ WP-1103's design case on real data: the SRM 660c protocol, contaminated by injec
 **Referenced to:** the *clean* arm of this same fixture, refined by the same protocol — not the NIST certificate, because what is being measured is what an unmodelled overlapping line does to the cell and its esd, and the protocol's own +24 ppm offset from the certificate is common to every arm and cancels
 
 **Measured:** declare -0.1 ppm against the clean arm, ignore -0.4 ppm (bar 20 ppm on declare); the ignore arm inflates the cell esd 9.9x (2.14e-05 -> 2.11e-04 A) against a bar of 5x, and Rwp 4.4x (0.0874 -> 0.3837).  An esd scales with the misfit, so the inflation measures no bias (WP-2036). The lines go in at the clean fit's ticks, which follow the displacement since WP-1908, 0.039 deg higher than before; 1.9.0 read -0.2 and +6.3 ppm and 10.1x, before WP-2002's width twin hold (#1113) moved the ignore arm's cell
-
-**Diagnostics:** `EXTRA_PEAK_ON_REFLECTION`
 
 #### `test_the_excluded_regions_alternative_is_quoted_and_never_gated`
 
@@ -840,7 +863,7 @@ The absolute lab anchor. NIST's own SRM 660c certification measurement, refined 
 
 **Referenced to:** NIST's cell recomputed for this dataset's 20.85 C block, 4.156780 A, under the interim +-2e-4 A band (48 ppm).  Systematics-limited, not certificate grade: the certificate's +-8e-5 A (k = 2, 19 ppm) at 22.5 C is not claimed, the remaining offset being the non-FPA profile's, as on the Rietveld row; the 22.5 -> 20.85 C correction is NIST's own and is not yet checked against Sirota et al. (1998).  NIST certified the cell from these same counts, so this compares the extraction with NIST's FPA analysis of one dataset, not with another specimen; lambda is held on the Holzer scale and the zero at 0, so lambda is not calibrated on this pattern.  The two modes are held to each other by the smaller of their two esds
 
-**Measured:** Pawley a = 4.156882(11) A, +1.02e-4 A = +24.6 ppm, Rwp 7.90 %; Le Bail 4.156885(11) A, +1.05e-4 A = +25.2 ppm, Rwp 7.96 %; both outside the certificate's 19 ppm by about 6 ppm, and 2.4e-6 A apart, 0.21 of either esd.  Zero held at 0.0, displacement -0.0793/-0.0794 mm against the CIF's -0.07877.  [dev] venv, win32 x86-64
+**Measured:** Pawley a = 4.156882(11) A, +1.02e-4 A = +24.6 ppm, Rwp 7.90 %; Le Bail 4.156890(11) A, +1.09e-4 A = +26.3 ppm, Rwp 7.85 %; both outside the certificate's 19 ppm by 6 to 7 ppm, and 7.2e-6 A apart, 0.67 of the smaller esd.  Zero held at 0.0, displacement -0.0793/-0.0799 mm against the CIF's -0.07877.  [dev] venv, win32 x86-64
 
 #### `test_srm660c_wavelength_arms_leave_the_band`
 
@@ -848,9 +871,9 @@ The absolute lab anchor. NIST's own SRM 660c certification measurement, refined 
 
 **Claims:** the band can fail: every emission line scaled by 1 +- 1e-4 moves the extracted cell by the same factor, Rwp unchanged, and both arms leave the band the true-lambda arm sits in
 
-**Referenced to:** d = lambda/(2 sin theta) with the zero held: lambda and the cell are one product, so the scaled fit is an exact reparameterisation of the unscaled one.  The bar on the ratio is 1e-9, on Rwp 1e-5 relative, since Le Bail's iterated intensities are path dependent
+**Referenced to:** d = lambda/(2 sin theta) with the zero held: lambda and the cell are one product, so the scaled fit is an exact reparameterisation of the unscaled one.  Pawley's bar on the ratio is 1e-9 and on Rwp 1e-5 relative.  Le Bail's are 0.2 esd of the cell and 3e-4, since its iterated intensities are path dependent
 
-**Measured:** Pawley +124.6 and -75.4 ppm, the ratio off the scale factor by 4e-14 and Rwp by 1e-12; Le Bail +125.2 and -74.8 ppm, ratio 5e-11, Rwp 4e-7.  [dev] venv, win32 x86-64
+**Measured:** Pawley +124.6 and -75.4 ppm, the ratio off the scale factor by 2e-13 and Rwp by 1e-13; Le Bail +126.3 and -73.7 ppm, ratio 6e-8 (0.02 esd), Rwp 4e-5.  [dev] venv, win32 x86-64
 
 ### `tests/test_acceptance_srm676a.py`
 
@@ -898,7 +921,7 @@ The only fixtures carrying **two** reference engines, and they disagree: 2668 pp
 
 **Referenced to:** the two engines' own spread on the same five free cell parameters.  A one-sided claim on purpose: it asserts WHERE in the argument this answer falls, not that either engine is right.  GSAS-II reports two SVD singularities and 100 % Mustrain;mx/;i correlation on this recipe and returns a negative crystallite size for phase 1, so neither reference is truth here
 
-**Measured:** worst deviation from TOPAS 96 ppm (bar 200) against an engine-to-engine gap of 2668 ppm (bar 1000); the ratio asserted under a tenth; 1.9.0 read 98 ppm
+**Measured:** worst deviation from TOPAS 73 ppm (bar 200) against an engine-to-engine gap of 2668 ppm (bar 1000); the ratio asserted under a tenth; 96 ppm before WP-1925 put dispersion on at 74.5 keV, 98 ppm on 1.9.0
 
 #### `test_drx_rwp_is_reported_beside_both_engines_and_gated_at_neither`
 
@@ -908,7 +931,7 @@ The only fixtures carrying **two** reference engines, and they disagree: 2668 pp
 
 **Referenced to:** deliberately nothing: an Rwp comparison is never this package's evidence, and the two references disagree by 3.5 percentage points on this specimen anyway.  The assertion is a 0.15 ceiling plus a 0.01 band on TOPAS, which is a sanity check and not an accuracy claim
 
-**Measured:** Rwp 7.322 % against TOPAS's 7.326 % and GSAS-II's 10.83 % (7.328 % on 1.9.0)
+**Measured:** Rwp 7.291 % against TOPAS's 7.326 % and GSAS-II's 10.83 % (7.328 % on 1.9.0)
 
 #### `test_drx_phase_scales_are_the_same_answer_as_topas`
 
@@ -948,7 +971,7 @@ The only fixtures carrying **two** reference engines, and they disagree: 2668 pp
 
 **Referenced to:** nothing, for the reason the DRX row gives; a 0.12 ceiling and a 0.01 band on TOPAS, which shares neither Z nor the negative-Y clamp with GSAS-II
 
-**Measured:** Rwp 8.410 % against TOPAS's 8.519 % and GSAS-II's 6.53 %; 1.9.0 read 8.801 %, before WP-2002's width twin hold and floor removal (#1113)
+**Measured:** Rwp 8.439 % against TOPAS's 8.519 % and GSAS-II's 6.53 %; 1.9.0 read 8.801 %, before WP-2002's width twin hold and floor removal (#1113)
 
 #### `test_lab6_declares_the_three_model_differences_it_has`
 
@@ -970,9 +993,9 @@ The only fixtures carrying **two** reference engines, and they disagree: 2668 pp
 
 **Referenced to:** the two engines' own answers for the same peak, from opposite ends: GSAS-II let it run to 8.77e10 deg 2theta at esd 0 (off the pattern, unmeasured) and TOPAS kept it at 1.63 deg with an esd 188x its own value.  Here it correlates with the low-order background at |rho| = 1 and its stage spends its budget.  A measured failure recorded as a result: the recipe is over-parameterised and no fit of it can say otherwise
 
-**Measured:** HIGH_CORRELATION on the peak against the background, and the last stage freeing it, the closing stage since WP-2002, never meeting the solver's own convergence test: since WP-1334 the slow-descent rule stops it at 123 evaluations (STAGE_SLOW_DESCENT), the declared extra_components stage spending its 400 (STAGE_MAX_ITER); GSAS-II's own committed position 8.77e10 with esd exactly 0
+**Measured:** HIGH_CORRELATION on the peak against the background, and the last stage freeing it, the closing stage since WP-2002, never meeting the solver's own convergence test: since WP-1334 the slow-descent rule stops it at 123 evaluations (STAGE_SLOW_DESCENT), the declared extra_components stage spending its 400 (its StageResult.status); GSAS-II's own committed position 8.77e10 with esd exactly 0
 
-**Diagnostics:** `HIGH_CORRELATION`, `STAGE_MAX_ITER`, `STAGE_SLOW_DESCENT`
+**Diagnostics:** `HIGH_CORRELATION`, `STAGE_SLOW_DESCENT`
 
 #### `test_the_written_tables_reproduce_the_answer_they_came_from`
 
@@ -1104,6 +1127,18 @@ Quantitative phase analysis against weighed truth, at tolerances referenced to w
 
 **Measured:** worst 5.10 wt % (1f zincite), traces <= 1.3, RMS 2.30; closure exact to 1e-6.  1.9.0 read 4.92, 1.1 and 2.19; WP-2002's closing stage (#1085) took them to 5.08 and 2.26 and its width twin hold (#1113) to 5.10 and 2.30
 
+#### `test_the_gaussian_widths_that_trade_with_w_have_no_esd`
+
+`identity` · dataset `qarr`
+
+**Claims:** W and the six Gaussian specimen widths print no esd where all seven are refined, and the Lorentzian sizes beside them keep theirs (#2715)
+
+**Referenced to:** 1/cos^2 = 1 + tan^2, so W - d, every gauss_size + d and every gauss_strain - d leave Gamma_G^2 the same at every angle, and a parameter that is not estimable has no standard error (Searle 1971, p. 169).  Arithmetic of the width formula: no width is compared with a measurement
+
+**Measured:** exact, all seven absent on all eight mixtures; before, one shared esd of 634 (1a), 106, 77, 0.034, 0.052, 0.034, 0.073 and 1360 deg^2 (1h), Windows x64
+
+**Diagnostics:** `COVARIANCE_DIRECTION_DISCARDED`
+
 #### `test_sample1_ponkcs_calibrated_on_1e_measures_every_mixture`
 
 `spread` `identity` · dataset `qarr`
@@ -1130,7 +1165,7 @@ Quantitative phase analysis against weighed truth, at tolerances referenced to w
 
 **Claims:** a phase the data *can* see is refined exactly as before the unsupported-phase hold existed (WP-1301)
 
-**Referenced to:** cpd-1c is 1.36 wt % fluorite by weighing — a trace phase that is genuinely there, and the counter-example params.vector.cell_window's docstring is built on: windowing every phase rather than only the invisible ones cost that fit its iteration budget and 2.7 wt % of its corundum. A hold is stronger than a window, so the same restriction has to hold, and it is asserted on the record rather than on the outcome
+**Referenced to:** cpd-1c is 1.36 wt % fluorite by weighing — a trace phase that is genuinely there: windowing every phase rather than only the invisible ones cost that fit its iteration budget and 2.7 wt % of its corundum. A hold is stronger than a window, so the same restriction has to hold, and it is asserted on the record rather than on the outcome
 
 **Measured:** no phase path held and none released across all nine stages, the closing stage included, and no PHASE_UNCONSTRAINED; from sample_broadening on the width twin hold holds U, X and Y, which the test excludes (WP-2002; 1.9.0 ran eight stages and held nothing); the fractions are the row above's
 
@@ -1168,15 +1203,15 @@ Quantitative phase analysis against weighed truth, at tolerances referenced to w
 
 **Diagnostics:** `BRINDLEY_OUTSIDE_REGIME`
 
-#### `test_flank_lobes_name_their_peak_and_buy_no_impurity`
+#### `test_flank_lobes_name_their_peak`
 
 `characterisation` · dataset `qarr`
 
-**Claims:** on each of the eight weighed three-phase mixtures, every unmatched observed peak within 0.5° of a strong reflection says it sits unresolved on a drawn peak (UnmatchedPeak.flank), and Layer 2 suggests no impurity phase
+**Claims:** on each of the eight weighed three-phase mixtures, every residual peak above the curve, over 0.08° from any tick and within 0.5° of a strong reflection, says it sits unresolved on a drawn peak (ResidualPeak.flank)
 
-**Referenced to:** **no accuracy band is claimed**.  The reference is the weighing: each mixture holds exactly the three modelled phases, so any impurity suggestion is wrong.  0.5° and a strong line's tenth of the tallest are the test's own scope, set by the lobes WP-1977 measured at 0.15-0.38°
+**Referenced to:** **no accuracy band is claimed**.  The reference is the weighing: each mixture holds exactly the three modelled phases, so no such peak is a foreign line.  0.5° and a strong line's tenth of the tallest are the test's own scope, set by the lobes WP-1977 measured at 0.15-0.38°
 
-**Measured:** 2-6 rows a mixture on a drawn flank, 0.7-1.2 FWHM below the line, none near a strong line off one; no impurity call (main's rule, on the fits of 52cec09a1: cpd-1b suggested add_impurity_phase at 0.50 from two such rows)
+**Measured:** 2-6 rows a mixture on a drawn flank, 0.7-1.2 FWHM below the line, none near a strong line off one
 
 ### `tests/test_acceptance_dispersion.py`
 
@@ -1436,9 +1471,9 @@ Anisotropic strain, and the matrix's canonical inadmissibility result — an imp
 
 `characterisation` `ceiling` · dataset `qarr`
 
-**Claims:** the control: an isotropic specimen must be reported isotropic, and must never leave the cone
+**Claims:** the control: an isotropic specimen must show no evidence of widths that depend on direction, and must never leave the cone
 
-**Referenced to:** the Layer-1 strain diagnostic's own verdict (not detected, R^2 < 0.5) plus the derived pattern count for R-3c; the anisotropy ratio of an insignificant fit carries no bar since WP-2002, having been a runaway guard at 6
+**Referenced to:** the Layer-1 strain diagnostic's own numbers (delta-BIC under 0, R^2 < 0.5) plus the derived pattern count for R-3c; the anisotropy ratio of an insignificant fit carries no bar since WP-2002, having been a runaway guard at 6
 
 **Measured:** R^2 = 0.079, anisotropy at its 1e6 cap, 4 patterns, 64 reflections, at chi2_red 2.65119: the width twin hold (#1113) keeps the instrument's Y, a reflection's specimen width clips to zero, and the ratio is infinite (lor_size 0.015).  1.9.0 read R^2 0.11 and 1.49x at 2.65202 (lor_size 0.043), and the closing stage (#1085) alone gave 4.52x, so the ratio rides the Lorentzian split's flat direction; never leaves the cone at any seed
 
@@ -1604,11 +1639,11 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 `characterisation` `ceiling` · dataset `srm676a`
 
-**Claims:** a raw lab corundum pattern is picked and indexed end to end, the corundum lattice is ranked first with the right centring, and the gate still refuses to promote it -- naming four reasons, all real
+**Claims:** a raw lab corundum pattern is picked and indexed end to end, the corundum lattice is ranked first with the right centring, and the gate still refuses to promote it to high, and names why
 
 **Referenced to:** NIST SRM 676a a = 4.759355(80), c = 12.99231(15) A (k = 2), certified for another specimen: this pattern is not 676a, so the 150 ppm bar on both axes is a regression bar on the drift and claims no accuracy (WP-2308; tiered `certificate` until 2026-12-08).  An earlier version of this row asserted c as a RANGE of 1000-5000 ppm and called it 'what an uncalibrated lab pattern costs'; it was not, it was dichotomy's duplicate-leaf hash skipping the leaf that held the certificate's c (WP-1026, _box_key)
 
-**Measured:** ranked first, trigonal R, a +89 ppm and c +60 ppm, 44 of 46 lines, chi2_red 0.55.  Confidence low on three caveats: engines_disagree, predicted_but_absent (11 -- the R-3c c-glide, not an oversized cell) and fom_panel_disagrees.  best_or_none() returns None.  WP-1038 cleared two of the former four: the shift is now MEASURED before the search from harmonic reflection pairs (-0.0641 deg, against an independently known -0.065), so shift_allowance_assumed no longer fires, and the measured window crosses the 0.9 bar unaided (indexed fraction 0.957).  WP-1110 and WP-1510 took two no_intensity components and five duplicate copies out of the usable list, so the row reads 45 of 47 where it read 51 of 55 (the 49-line and +101 ppm figures of the assumed 0.05 deg window are WP-1038's, not re-run).  The wider window is not free: a window that cannot rule out a constant must stay at |c| everywhere, where the true cos(theta) deviation has fallen to 0.26|c| by 150 deg.  1.9.0 read a +110 and c +57 ppm, 45 of 47 lines and chi2_red 0.67; the peak picker's changes before #1050 (#947 to #951, not bisected among them) took one line from the usable list
+**Measured:** ranked first, trigonal R, a +89 ppm and c +60 ppm, 44 of 46 lines, chi2_red 0.55.  Confidence medium since #1059 (low before), capped by engines_disagree and fom_panel_disagrees; the 11 absences are the R-3c c-glide's, counted and not a caveat.  best_or_none() returns None.  WP-1038 cleared two of the former four: the shift is now MEASURED before the search from harmonic reflection pairs (-0.0641 deg, against an independently known -0.065), so shift_allowance_assumed no longer fires, and the measured window crosses the 0.9 bar unaided (indexed fraction 0.957).  WP-1110 and WP-1510 took two no_intensity components and five duplicate copies out of the usable list, so the row reads 45 of 47 where it read 51 of 55 (the 49-line and +101 ppm figures of the assumed 0.05 deg window are WP-1038's, not re-run).  The wider window is not free: a window that cannot rule out a constant must stay at |c| everywhere, where the true cos(theta) deviation has fallen to 0.26|c| by 150 deg.  1.9.0 read a +110 and c +57 ppm, 45 of 47 lines and chi2_red 0.67; the peak picker's changes before #1050 (#947 to #951, not bisected among them) took one line from the usable list
 
 **Diagnostics:** `INDEX_SHIFT_FROM_PAIRS`
 
@@ -1620,7 +1655,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** The displacement was measured against SRM 676a's certified cell as a -0.065 deg cos(theta) term (WP-1023).  That cell is certified for another specimen (this pattern is not 676a), so the cell bars are regression bars on the drift and claim no accuracy (WP-2308; tiered `certificate` until 2026-12-08).  This row never supplies it: the search fits the template after each candidate survives, from the pattern alone.  The cell and the figures of merit are asserted TOGETHER, because f_n's stated blind spot is that a refined shift can manufacture a large figure of merit on its own
 
-**Measured:** fitted shift -0.0699 +/- 0.0192 deg; a +89 -> -111 ppm, c +60 -> -96 ppm, c/a -29 -> +15 ppm; M20 23.3 -> 187.1, F_N 15.3 -> 145.0, Le Bail Rwp 0.256 -> 0.176.  Since WP-1038 the two mechanisms are cleanly separated: the pair-MEASURED magnitude widens the window and finds lines (both calls index 44 of 46, so indexed_fraction_low has already cleared before the template is declared), and the DECLARED shape is what moves the cell.  Three routes to one systematic, none told the answer: -0.0641 from pairs pre-search, -0.0749 from the post-candidate fit, -0.065 measured against the certificate.  Still low, on caveats that have nothing to do with the shift.  1.9.0 read -0.0749 +/- 0.0187 deg, a +110 -> -114 and c +57 -> -109 ppm, c/a -54 -> +5, M20 23.7 -> 160.0, F_N 16.6 -> 114.9 and Le Bail Rwp 0.285 -> 0.224: the peak picker's changes before #1050 (#947 to #951, not bisected among them) took one line from the usable list, and WP-2002's closing stage and width twin hold (#1085, #1113) moved the Le Bail checks
+**Measured:** fitted shift -0.0699 +/- 0.0192 deg; a +89 -> -111 ppm, c +60 -> -96 ppm, c/a -29 -> +15 ppm; M20 23.3 -> 187.1, F_N 15.3 -> 145.0, Le Bail Rwp 0.256 -> 0.176.  Since WP-1038 the two mechanisms are cleanly separated: the pair-MEASURED magnitude widens the window and finds lines (both calls index 44 of 46, so indexed_fraction_low has already cleared before the template is declared), and the DECLARED shape is what moves the cell.  Three routes to one systematic, none told the answer: -0.0641 from pairs pre-search, -0.0749 from the post-candidate fit, -0.065 measured against the certificate.  Still not high, on caveats that have nothing to do with the shift.  1.9.0 read -0.0749 +/- 0.0187 deg, a +110 -> -114 and c +57 -> -109 ppm, c/a -54 -> +5, M20 23.7 -> 160.0, F_N 16.6 -> 114.9 and Le Bail Rwp 0.285 -> 0.224: the peak picker's changes before #1050 (#947 to #951, not bisected among them) took one line from the usable list, and WP-2002's closing stage and width twin hold (#1085, #1113) moved the Le Bail checks
 
 **Diagnostics:** `INDEX_SHIFT_FROM_PAIRS`
 
@@ -1696,7 +1731,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** P m -3 m extinguishes nothing, so if predicted_but_absent means what WP-1026 read it to mean -- space-group extinctions counted against the LATTICE group, the only model that exists before determine_extinction_symbol runs -- it must be silent here and is 11-12 on R-3c corundum.  The cell bar is 200 ppm and is set by a defect this same file measures, not by the data: a tighter one would assert the tail components below do not exist
 
-**Measured:** cubic P ranked first, a -127 ppm against the CIF's 4.156780 A; predicted_but_absent 0 of 30 and predicted_seen_fraction 1.000 against corundum's 0.58.  Still low, but the caveat list has been shrinking by evidence and is now ONE: fom_panel_disagrees.  WP-1038 cleared shift_allowance_assumed (this pattern's +0.0345 deg is measured from harmonic pairs before the search), and WP-1039 cleared engines_disagree -- trial_error was not failing to find the certified cell, it was solving from the wrong base lines, because its pool took the lowest-Q lines of the whole list and five of this pattern's low-angle components are not lines of the phase.  Drawn from the strongest-N selection instead, BOTH engines find it.  Agreement was necessary and not sufficient: a cubic-only search now promotes to high, this four-system one does not.  best_or_none() returns None
+**Measured:** cubic P ranked first, a -127 ppm against the CIF's 4.156780 A; predicted_but_absent 0 of 30 and predicted_seen_fraction 1.000 against corundum's 0.58.  Medium since #1059 (low before), and the caveat list has been shrinking by evidence and is now ONE: fom_panel_disagrees.  WP-1038 cleared shift_allowance_assumed (this pattern's +0.0345 deg is measured from harmonic pairs before the search), and WP-1039 cleared engines_disagree -- trial_error was not failing to find the certified cell, it was solving from the wrong base lines, because its pool took the lowest-Q lines of the whole list and five of this pattern's low-angle components are not lines of the phase.  Drawn from the strongest-N selection instead, BOTH engines find it.  Agreement was necessary and not sufficient: a cubic-only search now promotes to high, this four-system one does not.  best_or_none() returns None
 
 **Diagnostics:** `INDEX_SHIFT_ALLOWANCE`
 
@@ -1718,17 +1753,17 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** A literature cell for the mineral (Zigan & Rothbauer, P -3 m 1, a = 3.142, c = 4.766 A), never a certificate for this specimen -- whose a sits +1750 ppm from it, 30x the goniometer-radius floor.  So the bar is 3e-3 and asserts lattice type and centring, never a ppm figure.  WP-1026's measurement was taken before WP-1030's prunes, WP-1039's search-line ordering, WP-1040's third engine and WP-1041's dedup key, and was never a row, so it was never re-run
 
-**Measured:** truth ranked FIRST (was: every one of twelve candidates a supercell, c x 3.002 first, the truth in none of them).  a = 3.1476, c = 4.7697.  Forward coverage cannot separate them -- 25 of 28 lines for the truth and the c x 2 cell alike (it read 31, 31 and 32 of 37, the supercells indexing MORE, before the peak list lost its duplicate copies) -- while predicted_seen_fraction reads 0.86 against 0.43, the exact 1/2 an exact supercell must give (no c x 3 cell is in the list any more; it read 0.32).  Still low on predicted_but_absent (1 of 28, the 6_3 screw); indexed_fraction_low, 0.89 of the lines, cleared with WP-1969, which reads the 0.98 of the intensity, and the line count under the bar is now the capping indexed_lines_low, so the grade is still low; best_or_none() returns None.  RANK RE-MEASURED 2026-09-22 (WP-1442): an a x 2 supercell had taken the rank on one extra panel line, 34 against 33, and WP-1446 measured that the peak list alone cannot order the pair.  RANK RESTORED 2026-09-27 (WP-1449) by the supercell check: of the 25 added lines no extinction could remove, 2 sit on an observed line where chance puts 2.6 (p = 0.76), so the a x 2 cell sits below the truth with supercell_refuted.  Measured on a finished search (900 s a unit, [dev], Linux x86-64): truth first and second (hexagonal, trigonal), a x 2 third and fourth; on a finished 1.7.0 search (52 s, [dev], darwin/arm64) the c x 2 cells are third and fourth and the a x 2 ones fifth and sixth.  The rank reads the order, so it waits for a finished search.  1.9.0 read 25 of 29 lines: the peak picker's changes before #1050 (#947 to #951, not bisected among them) took one line from the usable list
+**Measured:** truth ranked FIRST (was: every one of twelve candidates a supercell, c x 3.002 first, the truth in none of them).  a = 3.1476, c = 4.7697.  Forward coverage cannot separate them -- 25 of 28 lines for the truth and the c x 2 cell alike (it read 31, 31 and 32 of 37, the supercells indexing MORE, before the peak list lost its duplicate copies) -- while predicted_seen_fraction reads 0.86 against 0.43, the exact 1/2 an exact supercell must give (no c x 3 cell is in the list any more; it read 0.32).  It was low on predicted_but_absent (1 of 28, the 6_3 screw); indexed_fraction_low, 0.89 of the lines, cleared with WP-1969, which reads the 0.98 of the intensity, and the line count under the bar is now the capping indexed_lines_low, so the grade is medium since #1059; best_or_none() returns None.  RANK RE-MEASURED 2026-09-22 (WP-1442): an a x 2 supercell had taken the rank on one extra panel line, 34 against 33, and WP-1446 measured that the peak list alone cannot order the pair.  RANK RESTORED 2026-09-27 (WP-1449) by the supercell check: of the 25 added lines no extinction could remove, 2 sit on an observed line where chance puts 2.6 (p = 0.76), so the a x 2 cell sits below the truth with supercell_refuted.  Measured on a finished search (900 s a unit, [dev], Linux x86-64): truth first and second (hexagonal, trigonal), a x 2 third and fourth; on a finished 1.7.0 search (52 s, [dev], darwin/arm64) the c x 2 cells are third and fourth and the a x 2 ones fifth and sixth.  The rank reads the order, so it waits for a finished search.  1.9.0 read 25 of 29 lines: the peak picker's changes before #1050 (#947 to #951, not bisected among them) took one line from the usable list
 
-#### `test_magnetites_correct_cell_is_ranked_first_and_graded_below_its_rival`
+#### `test_magnetites_correct_cell_is_ranked_and_graded_above_its_rival`
 
 `characterisation` · dataset `qarr`
 
-**Claims:** the panel ranks the cubic F truth first and the GATE grades it below its own primitive rival -- a measured inversion, not a tolerance
+**Claims:** the panel ranks the cubic F truth first and the gate grades it above its own primitive rival, whose own fit misses most of its absent lines
 
-**Referenced to:** A literature cell (F d -3 m, a = 8.3941 A), so 1e-3 and no ppm claim.  The inversion is referenced to nothing external: it is asserted structurally, as the presence of predicted_but_absent on the correct cell and its ABSENCE on the wrong one -- and since WP-1043 the mechanism is regenerated, not quoted
+**Referenced to:** A literature cell (F d -3 m, a = 8.3941 A), so 1e-3 and no ppm claim.  The rival's Le Bail fit is held to its own Pawley fit's Rwp and to the true cell's Pawley background, and its own absence count to the line screen's, each regenerated in the row
 
-**Measured:** cubic F first at -334 ppm, its P description of identical axes second; predicted_seen_fraction 0.46 against 0.19 and n_indexed identical at 17 of 17, so the reversed member is the whole separation.  The detector then fires on the truth and not on the rival: F d -3 m's d-glide refutes the CORRECT cell (3 of 52) while P's Le Bail fit predicts 163 reflections on a 17-line pattern and reports ZERO absent.  The grade no longer inverts: both are low, P held there by supercell_refuted and engines_disagree (it was medium before WP-1449 and WP-1510 refuted the P description as an index-2 superlattice, and the list lost six lines).  WP-1043 measured why: the detector's inputs are the candidate's to buy -- the rival's own fit drives the co-refined background NEGATIVE (mean -7.3 counts, -5.8 on 1.9.0; no physical floor in the validation plan), so net clears 3 sigma at 99.6 % of channels and nothing can read absent; with the truth's background under the same positions 8-14 absences return, while swapping widths alone (inflated 2-3x in both fits) restores none.  Rwp 0.21 against 0.65 (0.72 on 1.9.0) is the same corrupted fit seen by a different instrument, so it stays surfaced and never ranked on.  best_or_none() returns None either way.  The 99.6 % was measured on 1.9.0 and not re-run
+**Measured:** cubic F first at -334 ppm, its P description of identical axes second; predicted_seen_fraction 0.46 against 0.19 and n_indexed identical at 17 of 17, so the reversed member is the whole separation.  The line screen finds 54 of the rival's 92 lines absent and 13 of the truth's 38, where the rival's own fit finds 3 of 163 under Pawley and Le Bail alike.  The truth is medium since #1059, and P is low by supercell_refuted (an index-2 superlattice, WP-1449 and WP-1510).  Rwp 0.174 for the rival and 0.181 for the truth under Pawley, 0.186 and 0.182 under Le Bail.  Mean background of the rival: 13.1 counts under Pawley and 7.8 under Le Bail, the truth's 15.2.  Until #1552 the Le Bail extraction dropped the counts below the background, and the rival read -7.3 counts, Rwp 0.61 and ZERO of 163 absent, which WP-1043 took for what a wrong cell buys.  best_or_none() returns None either way
 
 #### `test_the_tail_components_escape_not_separable_and_are_flagged_by_cause`
 
@@ -1806,7 +1841,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Measured:** 17 usable; supports_indexing True with m20/f_n absent for cause; four systems searched to completion; 12 candidates, certified cell first at -18 ppm, caveats exactly [fom_panel_reduced] so the grade holds at medium and best_or_none() still refuses -- the capping caveat is what keeps a 17-line high unreachable
 
-**Diagnostics:** `INDEX_PANEL_REDUCED`, `INDEX_DATA_INSUFFICIENT` asserted *absent*
+**Diagnostics:** `PEAK_LIST_TOO_SHORT`, `INDEX_DATA_INSUFFICIENT` asserted *absent*
 
 #### `test_a_hexagonal_lab_pattern_recovers_its_lattice`
 
@@ -1816,7 +1851,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** Kihara & Donnay (1985) for ZnO wurtzite.  A LITERATURE cell for the mineral, never a certificate for this specimen -- brucite in the same series sits +1750 ppm from its own literature cell, 30x the goniometer-radius floor, which is why these rows assert lattice type and centring at a lab d-scale level and not a ppm number
 
-**Measured:** a -217 ppm, c -185 ppm; ALL 27 usable lines indexed; M20 910; both engines.  predicted_but_absent = 4 (the 6_3 screw and c-glide of P 6_3 m c, invisible to the lattice hexagonal P), so graded low and best_or_none() is None
+**Measured:** a -217 ppm, c -185 ppm; ALL 27 usable lines indexed; M20 910; both engines.  predicted_but_absent = 4 (the 6_3 screw and c-glide of P 6_3 m c, invisible to the lattice hexagonal P), which no longer costs a grade; medium since #1059 (low before) on fom_panel_disagrees alone, so best_or_none() is None
 
 #### `test_a_centred_tetragonal_lattice_is_recovered_with_its_centring`
 
@@ -1826,7 +1861,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** Hazen & Finger (1979) for ZrSiO4.  Two centrings of one metric are deliberately NOT merged (engines.dedup_groups) because they predict different numbers of lines; the panel chooses.  The primitive twin indexes exactly as many OBSERVED lines, so forward coverage cannot separate them -- only coverage scored in the other direction can
 
-**Measured:** tetragonal I ranked first, a +140 ppm and c +2011 ppm, 45 of 55 lines; the P twin indexes 45 too and loses on predicted_seen_fraction 0.53 against 0.27.  predicted_but_absent = 7 (4_1 screw and glides on top of the centring); low, best_or_none() None.  1.9.0 read 45 of 56, the P twin 44, and 6 absent: the peak picker's changes before #1050 took one line from the usable list, and WP-2002's width twin hold moved the Le Bail check
+**Measured:** tetragonal I ranked first, a +140 ppm and c +2011 ppm, 45 of 55 lines; the P twin indexes 45 too and loses on predicted_seen_fraction 0.53 against 0.27.  predicted_but_absent = 7 (4_1 screw and glides on top of the centring); medium since #1059 (low before), best_or_none() None.  1.9.0 read 45 of 56, the P twin 44, and 6 absent: the peak picker's changes before #1050 took one line from the usable list, and WP-2002's width twin hold moved the Le Bail check
 
 #### `test_short_wavelength_data_is_indexed_by_the_engines_that_enumerate_nothing`
 
@@ -1836,7 +1871,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** lambda = 0.4139 A to 57.4 deg gives d_min = 0.43 A, at which a 10.25 A cubic cell exceeds engines.reflection_ceiling_ok -- the crash guard in front of every generate_reflections call -- so the dichotomy rejects its first box.  search_svd sizes its prediction set from the CURRENT trial metric under Coelho's N_c/N_o gate, and search_trial_error solves the metric from a few base lines; neither meets that resolution
 
-**Measured:** zero boxes explored by the dichotomy, premise unchanged; svd AND trial_error both return a = 10.2512 A, +21 ppm (+19 on 1.9.0) from the certified 10.2510, in both the P and the I description of identical axes.  Le Bail chooses: I predicts 0 of 837 absent at Rwp 0.155, P predicts 80 of 1668 at Rwp 0.193.  The panel does NOT -- borda leads with P 4-3 on margins of 0.5 % and 0.01 % against m_rev separating them 961x (1425.5 vs 1.48; 693x on 1.9.0) and m_sym 1926x (399x); pinned until 2026-09-27, when the supercell check inverted it (WP-1449): the P description is an index-2 superlattice of the I cell, and 1 of its 187 added lines no extinction could remove sits on an observed line at p0 = 0.030 (p = 1.0), so P now sits below I with supercell_refuted.  No aggregate of the panel was needed.  Still low / best_or_none() None on engines_disagree.  This row has now turned over TWICE -- 'cannot be indexed' died in WP-1040, 'only svd can' in WP-1041, where trial_error turned out to have reached the cell all along and discarded it: its dedup key was scale-invariant (every cubic candidate hashing to one entry) and carried no centring across the centring loop, so P claimed the metric and I was dropped unscored.  Three recorded no-goes have died on this one dataset.  A recorded no-go inherits the defects of the run that produced it
+**Measured:** zero boxes explored by the dichotomy, premise unchanged; svd AND trial_error both return a = 10.2512 A, +21 ppm (+19 on 1.9.0) from the certified 10.2510, in both the P and the I description of identical axes.  Le Bail chooses: I predicts 0 of 837 absent at Rwp 0.155, P predicts 80 of 1668 at Rwp 0.193.  The panel does NOT -- borda leads with P 4-3 on margins of 0.5 % and 0.01 % against m_rev separating them 961x (1425.5 vs 1.48; 693x on 1.9.0) and m_sym 1926x (399x); pinned until 2026-09-27, when the supercell check inverted it (WP-1449): the P description is an index-2 superlattice of the I cell, and 1 of its 187 added lines no extinction could remove sits on an observed line at p0 = 0.030 (p = 1.0), so P now sits below I with supercell_refuted.  No aggregate of the panel was needed.  I is medium since #1059 (low before) and P low; best_or_none() None.  This row has now turned over TWICE -- 'cannot be indexed' died in WP-1040, 'only svd can' in WP-1041, where trial_error turned out to have reached the cell all along and discarded it: its dedup key was scale-invariant (every cubic candidate hashing to one entry) and carried no centring across the centring loop, so P claimed the metric and I was dropped unscored.  Three recorded no-goes have died on this one dataset.  A recorded no-go inherits the defects of the run that produced it
 
 **Diagnostics:** `INDEX_SEARCH_INCOMPLETE`
 
@@ -1868,7 +1903,7 @@ The only externally *graded* feature in the package. Bergmann et al. (2004) publ
 
 **Referenced to:** Every other real-data row has a known answer and measures whether it is found; this measures the opposite half, which no benchmark can.  The trap it guards is that forward coverage READS like a solution -- the leaders index 73 of 74 lines.  What refuses them is M20 an order below anything publishable (de Wolff's own guidance is M20 > 10; the bethanechol synchrotron set reaches 197 in this same file)
 
-**Measured:** 12 candidates, all low, M20 3.1-4.7, none validated, best_or_none() None; systems_searched reported and search_complete False on two of the four, so the null is not dressed up as an exhausted domain
+**Measured:** 12 candidates, none high: 10 medium and 2 low since #1059 (all low before), M20 of the first three 4.6-4.8, none validated, best_or_none() None; systems_searched reported and search_complete False on two of the four, so the null is not dressed up as an exhausted domain
 
 **Diagnostics:** `INDEX_SEARCH_INCOMPLETE`
 
@@ -2098,11 +2133,9 @@ The single-pattern refinable wavelength, on NIST SRM 640c silicon at APS 11-BM, 
 
 **Claims:** the fitted term is a *background* term -- its width comes from disorder and not from the goniometer -- and describing it returns precision to the structural parameters rather than moving them
 
-**Referenced to:** the instrumental FWHM at the peak's own position from CompiledModel.instrument_fwhm_deg -- the same function check_hump_width (HUMP_MIN_WIDTH_MULT) measures against, called rather than re-derived, so the two stay equal if a later revision frees the Lorentzian X/Y this protocol holds at zero -- and the peak-free arm's own esds.  The refined *position* is deliberately NOT referenced to the halo: a symmetric Gaussian over 2-50 deg also absorbs the residual direct-beam rise, so it lands at 4.16(9) deg where the envelope reads 4.98 deg, and the band here is wide enough to say so
+**Referenced to:** the instrumental FWHM at the peak's own position from CompiledModel.instrument_fwhm_deg -- the same function RefinementResult.hump_width_ratios divides by, called rather than re-derived, so the two stay equal if a later revision frees the Lorentzian X/Y this protocol holds at zero -- and the peak-free arm's own esds.  The refined *position* is deliberately NOT referenced to the halo: a symmetric Gaussian over 2-50 deg also absorbs the residual direct-beam rise, so it lands at 4.16(9) deg where the envelope reads 4.98 deg, and the band here is wide enough to say so
 
-**Measured:** FWHM 5.607(223) deg against an instrumental 0.00347 deg at 4.162 deg -- 1618x, where the guard is 4x and the bar here 1000x; Biso(Si) esd falls 6.4x and lambda's 6.3x while neither value moves by 0.12 of the wider esd.  1.9.0 read 5.567(220) at 4.178 deg, 1608x, 6.5x and 6.4x, and 0.11
-
-**Diagnostics:** `HUMP_TOO_NARROW` asserted *absent*
+**Measured:** FWHM 5.607(223) deg against an instrumental 0.00347 deg at 4.162 deg -- 1618x, against a bar here of 1000x; Biso(Si) esd falls 6.4x and lambda's 6.3x while neither value moves by 0.12 of the wider esd.  1.9.0 read 5.567(220) at 4.178 deg, 1608x, 6.5x and 6.4x, and 0.11
 
 #### `test_the_chebyshev6_arm_relaxes_the_peak_onto_the_envelope`
 
@@ -2112,9 +2145,9 @@ The single-pattern refinable wavelength, on NIST SRM 640c silicon at APS 11-BM, 
 
 **Referenced to:** this package's own two peak arms under the one protocol: the Chebyshev-3 arm, whose short polynomial cannot take the residual direct-beam rise, against the Chebyshev-6 arm, whose can.  Not referenced to any external number -- the halo's position is separate evidence (the blank and the envelope)
 
-**Measured:** the peak moves from 4.16(9) deg / 5.61(22) deg with three Chebyshev terms onto the envelope at 5.238(31) deg and narrows to 1.92(8) deg with six, while Rwp moves only 0.082134 -> 0.076711; zero HIGH_CORRELATION or HUMP_TOO_NARROW in either arm.  1.9.0 read 4.18(9) / 5.57(22), 5.245(32) and 1.94(8), Rwp 0.082503 -> 0.077152
+**Measured:** the peak moves from 4.16(9) deg / 5.61(22) deg with three Chebyshev terms onto the envelope at 5.238(31) deg and narrows to 1.92(8) deg with six, while Rwp moves only 0.082134 -> 0.076711; zero HIGH_CORRELATION in either arm.  1.9.0 read 4.18(9) / 5.57(22), 5.245(32) and 1.94(8), Rwp 0.082503 -> 0.077152
 
-**Diagnostics:** `HIGH_CORRELATION` asserted *absent*, `HUMP_TOO_NARROW` asserted *absent*
+**Diagnostics:** `HIGH_CORRELATION` asserted *absent*
 
 #### `test_a_measured_blank_beats_the_polynomial_and_the_fitted_hump`
 
@@ -2530,6 +2563,40 @@ WP-1943: the IUCr CPD Rietveld round robin on PbSO4 (Hill 1992), the **inter-lab
 
 **Measured:** worst 5.0e-8 esd (neutron zero), esds 7e-9 relative, Rwp 2.4e-13 relative, 97 evaluations each; eigenvalue margin 5.0e11
 
+### `tests/test_acceptance_ceria_round_robin.py`
+
+WP-2306: the IUCr CPD size-strain round robin on ceria (Balzar et al. 2004).  Six instruments measured one nanocrystalline specimen and one sharp standard; the standard gives each instrument's profile, and the specimen's size is refined with that profile held.  The size compared is the paper's: volume-weighted, from the integral breadth of the Voigt that both size terms make, with K = 1.  rietx prints each term alone and not this number.  The comparison and its bar were written down before the first fit.  Every reference is an analysis of the same patterns, so nothing here validates; the electron-microscopy size distribution the paper cites for the specimen (Armstrong et al. 2004) is the independent measurement that could.  Strain is not assessed.  The data states no licence, so it is fetched and never committed, and the suite skips without it.
+
+#### `test_the_ceria_size_lies_in_the_participants_spread`
+
+`characterisation` · dataset `ceria_rr`
+
+**Claims:** the volume-weighted size of the ceria specimen, from both size terms with the strain at zero and the instrument profile held from the sharp standard, lies inside the round robin's spread on each of six instruments; strain is not assessed
+
+**Referenced to:** Balzar et al. (2004) eq. 20 p. 923: 226(9) A over the participants' results without significant strain, by every method.  The bar was written down before the first fit.  They are answers to the same patterns, so the comparison is a characterisation, not a validation
+
+**Measured:** A, with esd: Birmingham 228.1(12), Le Mans 225.8(8), ESRF 220.5(8), NSLS 224.7(14), ILL 222.0(10), NIST 223.7(97); worst 5.5 from the mean, bar 9
+
+#### `test_the_ceria_size_against_the_papers_own_refinement`
+
+`characterisation` · dataset `ceria_rr`
+
+**Claims:** the same size against the paper's own GSAS refinement of the same pattern, instrument by instrument, with the strain at zero and refined
+
+**Referenced to:** Balzar et al. (2004) Table 4; each bar is the column's own span over the instruments, 11 and 15 A.  The paper's protocol is followed where it states one, and it states no channel counts, so the row is a characterisation and not cross-code
+
+**Measured:** A, rietx less GSAS: strain at zero +1.1, +1.8, +1.5, +0.7, +2.0, +7.7; strain refined +1.1, +1.7, +2.0, +3.2, +5.6, -0.5 (Birmingham, Le Mans, ESRF, NSLS, ILL, NIST)
+
+#### `test_a_lorentzian_only_size_reads_the_ceria_too_large`
+
+`characterisation` · dataset `ceria_rr`
+
+**Claims:** with the Gaussian size term left out the size comes out above the spread on every instrument and the Gaussian strain takes up the width: the negative control of the row above it
+
+**Referenced to:** Balzar et al. (2004): a Lorentzian-only size reads 390 A for 226 A.  Only the direction is asserted
+
+**Measured:** 256 to 299 A against 225 to 239 A with both size terms
+
 ## The one default this matrix decided
 
 `Source.dispersion` shipped opt-in through v0.6 so that landing it did not
@@ -2600,4 +2667,8 @@ should know about before trusting a number, each with what would close it.
 
 - **An emission line's own |F|^2 is not yet validated.** A line whose f' or f'' differs from line 0's by more than 0.5 % of Z gets a structure factor of its own (WP-2416).  It is verified against the one-line path, central differences and simulated patterns (tests/test_line_dispersion.py), and no measured pattern in tests/data declares a Kb line.  What would close it: an unfiltered Cu pattern of a weighed mixture holding Ni, Co or Fe, whose fractions the composition checks.
 
+- **Anomalous scattering above 70 keV is not yet validated.** f' and f'' from 70 to 200 keV are computed from EPDL2025 cross sections (WP-1925).  They are verified against Kissel's S-matrix factors, GSAS-II's printed values at 74.5 keV and McMaster's cross sections (tests/test_dispersion_high_energy.py): each is a calculation or a compilation, and no measured f' or f'' is compared.  What would close it: a pattern of a weighed mixture holding a Z > 56 phase, taken above 80 keV, whose fractions the composition checks.
+
 - **The manual background is not yet validated.** Its real-data rows compare it with the measured-blank arm on SRM 640c (WP-2382), and that arm's level is fitted: the blank's scale (0.84) and three Chebyshev terms.  So they verify the curve against another of this package's backgrounds.  What would close it: a background known without a refinement, such as an empty-container scan at the specimen scan's own monitor count with the specimen's transmission measured, so that its scale is computed rather than fitted.
+
+- **The refined modulation vector is not yet validated.** A Pawley fit refines the components of an incommensurate q with the cell (WP-2420).  It is verified on synthetic patterns, where a planted q comes back from starts either side, and against central differences and the positions of a rational k (tests/test_modulation.py, tests/test_cross_backend.py).  A published q is another program's fit under another protocol, so it validates nothing.  What would close it: a pattern whose own specimen's q was measured by another probe, such as single-crystal or electron diffraction from the same batch at the same temperature.

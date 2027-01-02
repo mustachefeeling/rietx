@@ -57,9 +57,9 @@ LINES = [
 def _hand(sg, q, *, pm):
     """The hand rule of the step-0 spike, independent of the door's code:
     Rᵀd = d (or −d) and Rᵀr ∓ r ∈ L*, on gemmi's representatives."""
-    from rietx.crystallography.superspace import ModulationVector
+    from rietx.crystallography.superspace import ModulationLine
 
-    qv = ModulationVector.parse(q)
+    qv = ModulationLine.parse(q)
     g = ir._resolve(sg)
     cens = ir._centrings(g)
     keep = []
@@ -628,7 +628,7 @@ def test_lambdas_given_as_a_mapping_are_refused_as_one_value(door, lambdas):
 
 
 # every public entry point that reads λ through ``irreps._line_group``, and the
-# call its refusal names (``line_irreps`` is a convenience over the first)
+# call its refusal names: its own, the one the caller wrote
 LINE_DOORS = {
     "little_group_on_line": (
         "little_group_on_line",
@@ -637,7 +637,7 @@ LINE_DOORS = {
         "extended_little_group_on_line",
         lambda sg, q, lam: ir.extended_little_group_on_line(sg, q, lambdas=lam)),
     "line_irreps": (
-        "little_group_on_line",
+        "line_irreps",
         lambda sg, q, lam: inc.line_irreps(sg, q, lam)),
 }
 

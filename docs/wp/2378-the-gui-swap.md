@@ -129,22 +129,25 @@ No flag, threshold or automatic action. The inventory walk is a test.
 
 ### Inherited
 
-- **A stage that frees nothing makes the Text tab's document unreadable (2026-12-23, seen in the
-  browser).** Add a stage in the Plan tab, apply it empty, and the Text tab prints `stage stage 6
-  free` with nothing after `free`. The parser refuses that line, so no edit in the tab can apply
-  until the stage frees something. `textdoc`'s renderer and parser need one spelling for an empty
-  list.
+- **A stage that frees nothing made the Text tab's document unreadable (2026-12-23). Built
+  2026-12-25** (branch `silent-reads-1225`): `free` may have nothing after it. A second cause was
+  found: the Plan tab names a stage `stage 6`, and a name with a space did not read back whether
+  or not the stage freed anything, so such a name is now double-quoted. No document that parsed
+  parses differently, so `rxt 1` stands. Settled by Claude, checked blind.
 - **Where the browser tests run, proposed 2026-12-23 and not built.** No CI job installs a
   browser, so all 27 files skip there. The proposal and its cost are in the handover entry of
   2026-12-23. The maintainer's word starts it.
-
-- **From WP-2221 (2026-12-19), the symmetry line the old Model panel drew.** The swap deleted
-  `panels/Model.svelte`, the only caller of `lib/symmetry.symmetryLine`, which with its vitest
-  now has no caller. The maintainer had ruled on 2026-11-21 (WP-2221 task (c)) what that line
-  says for a group no tabulated setting names; the server half landed in WP-2221, and the
-  route now serves the operators' facts with the reason in `setting_error`. Whether the new
-  page shows that line, and where, waits on the maintainer (WP-2221's handover entry has the
-  question). Delete or re-home `symmetryLine` once he answers.
+- **A library block can still lose an edit's warning (2027-01-01).** Scipy warns of a pick with no width
+  or prominence. `indexing/peaks.py:_census`, `background/diagnostics.py:_median_steps_per_fwhm`
+  and two places in `report/layer0.py` hide that with `warnings.catch_warnings()`, which changes
+  the whole process. Where one of them overlaps an edit on another thread, the filters are left
+  changed. The handover entry of 2027-01-01 has the rate. Python 3.14 can keep the filters to one thread
+  (`-X context_aware_warnings`). Before that, the four calls would have to avoid the warning itself.
+- **An agent's running fit lay over the last fit on the Peaks graph (2027-01-01). Built the same
+  day** (branch `live-fit-under-0101`): it is drawn first, as on the Pattern graph.
+- **The instrument menu is built (2026-12-30, PR #2746).** The instrument band's `⋯` gives surface
+  roughness, a broad background peak and an extra peak. The handover entry of that day has where it
+  differs from the drawing.
 
 ## Non-goals
 
@@ -685,6 +688,11 @@ The walk's gaps, each a row of WP-2214's inventory that `/next` does not reach. 
 - [x] **The browser tests on a Windows desktop** (from § Inherited, 2026-12-23): WP-2414's five,
       WP-2385's six and the ones that failed now and then. Four defects of the pages are fixed,
       and the tests wait for what they read.
+- [x] **Seven faults the GUI hunt of 2026-12-25 met by hand**: a limit, target or σ typed below a
+      value was lost on Enter (every box now follows one rule); the word Restrain closed the
+      editor; a formula did not know a name waiting for Apply; the background sliders took one
+      arrow key; a region's bar counted channels twice; the filter's count was the whole
+      project's; a saved PNG had no axis titles.
 
 ## Acceptance
 
@@ -714,6 +722,443 @@ npm --prefix gui test && npm --prefix gui run check
 
 ## Handover log
 
+- **2027-01-01** (ghostshift runner, branch `live-fit-under-0101`) — On the Peaks graph, an agent's
+  running fit is now drawn under the last fit, as it already was on the Pattern graph. Both of the graph's
+  views drew it over.
+
+  *Done.* `Peaks.svelte` has one drawing function for both views. It draws the dashed fit before the
+  observed points, and its residual before the last fit's. A compared step is still drawn last. The
+  manual already said "drawn under yours", so no page changed.
+
+  *Measured.* A browser test follows a real fit in an agent's copy with a step compared at the same
+  time, and reads the order of the strokes on each canvas. On main it passes on the Pattern graph and
+  fails on the Peaks graph. It passes on both now. A vitest holds the same order in both views.
+
+  *Settled by Claude* under `gui/STYLE.md` § Plots, checked blind by `decision-check`: the running fit
+  lies under. That check did not ask about the observed points. It lies under them too, because the
+  Pattern graph draws it there.
+
+  *Left alone.* With a preview and a compared step both drawn, the Peaks graph puts the compared step
+  on top and the Pattern graph puts the preview on top. The rule does not say which. A person's own
+  running fit is not drawn live on any graph (WP-2434).
+
+  *Review.* `/code-review medium` found nothing. *Generality.* No heuristic was added and `_audit.py` is
+  unchanged.
+
+  *Gates.* Windows 11, Python 3.12, `[dev]` with playwright, four workers. The GUI, browser, manual and
+  docs test files give 1895 passed, 1 failed and 11 skipped. The failure was
+  `test_refused_occlusion_maps_are_said_and_asked_for_again`, which compares two pictures of the 3D
+  viewer byte for byte. Its file run alone failed twice in two on main's build and passed twice in two on
+  this one, so it fails now and then on this machine without this change. It is not fixed here. The full
+  suite did not run, since only the page changed. Vitest gives 1549 passed. Svelte-check, ruff and Vale report no
+  errors. The new browser test takes about 14 s with its fixture.
+
+  *Next.* Nothing from this entry.
+
+- **2027-01-01** (ghostshift runner, branch `wp2378-peaks-compared-fit`) — On the Peaks graph,
+  `Peak shape alone` now draws a compared step beside the last fit, each over its own background.
+  Before, it drew the last fit alone while History still showed `Compare` pressed. An agent's running
+  fit had the same gap. Computing a curve also no longer switches off python's warnings for the whole
+  server, so an edit made meanwhile keeps its sentence in the Console.
+
+  *Done.*
+  1. **The compared fit** (`36fbb185f5`). The note in § Inherited was wrong on one point: neither
+     route sent a background. `GET /api/history/curves` and `GET /api/agent/live` now send
+     `y_background`. `Peaks.svelte` draws both views from one list, so the line, its colour and its
+     dash are those of `Data and model`. `shapeRange` holds the other fit as `windowRange` does.
+     The Peaks graph has no key in either view, and none was added.
+  2. **The warnings** (`3eda73d75a`, `d139709232`). Five places in `session.py` and `watching.py` hid
+     python's warnings on a server thread without `_WARNINGS_STATE`. They hide nothing now. A
+     comment at the lock says why a curve takes no lock.
+
+  *Measured.* All on Windows, with the fluorapatite example.
+  - Two browser tests failed before and pass now. One compares a step 1.6 times as tall. The other
+    follows an agent's running fit.
+  - With real timings and nothing patched, 9 of 200 edits sent near the end of an esd computation
+    left python ignoring every later warning. In a test where the curve ends during the edit, the
+    Console lost the sentence.
+  - Over the GUI tests the five places ran 748 times and hid no warning of rietx's.
+  - An edit takes 0.03 s and a fit 0.33 s while a curve is held open for 3 s, so neither waits for it.
+  - The library's own blocks inside a drawing are left (§ Inherited). They last 0.15 ms of its 260 ms.
+    In four runs of 200 edits aimed anywhere in the computation, they left the filters changed 3
+    times in 800. The old code did so 15 times in 600.
+
+  *Settled by Claude*, checked blind by `decision-check`. The five silences are deleted. The first build
+  kept them in one shared block that took the lock only at its two ends. The check preferred deleting
+  them, unless a stored step with a stale hold or tie filled the terminal. Neither does: a stale hold
+  draws without a word, and a stale tie is refused. So its answer was adopted. Holding the lock for a whole
+  computation was the third option, and it makes an edit wait.
+
+  *Review.* `/code-review high --fix` found nothing to fix. It read the tree before the silences were
+  deleted, and was told of that change.
+
+  *Generality.* No heuristic was added and `_audit.py` is unchanged.
+
+  *Gates.* Windows 11, Python 3.12, `[dev]` with playwright. The fast suite gives 30597 passed, 1 failed,
+  642 skipped and 30 xfailed, with 582 of the passes in browser files. The failure was a manual page 92
+  characters over its cap. The page was cut after the run and the manual's tests pass. The added tests
+  take 3.3 s together.
+  Vitest gives 1545 passed. Svelte-check and ruff are clean.
+
+  *Next.* The two notes this entry adds to § Inherited. Then where the browser tests run, which waits
+  on the maintainer's word.
+
+- **2026-12-30** (ghostshift runner, branch `wp2378-recorded-faults`) — Seven faults recorded here
+  without an owner are fixed. One could change a fit without a word. Deleting a background peak, an
+  emission line or a rigid body from Python left each restraint on its old number. The restraint then
+  pulled whatever took that number. The other six are in the window: ticks that came back, a refused
+  switch, a cut-off line, a sideways scroll, a false "Not run yet." and a test that read the page too
+  early.
+
+  *Done.*
+  1. **`Refinement.edit` and list entries** (`3b63898855`, `9f8ebb6ca3`). Restraints are read into the
+     new numbering with the ties, on an instrument-only edit too and in a series' `prepare` hook.
+     `entry_moves` now covers rigid bodies, their torsions and distortion modes. Two components alike
+     with a tie or a restraint on one refuse the delete, and the message asks for a `label` first. A
+     parameter the edit removes takes its tie, restraint and free row along. The GUI routes' own
+     renumbering is deleted, since the core does it.
+  2. **The exported script** (`1e7961dba0`). The free set is cleared in `edit`, so the window and the
+     script share one path. The script labels the peak it deletes where two are alike.
+  3. **`Anisotropic ADPs`** (`859a99f5f5`) unticks a ticked Biso.
+  4. **The refused run's line** (`4c4d1314e5`) puts the ways out first and the names last.
+  5. **The window's floor** (`500db8b918`) is 382 px at Reading too. Compact keeps its 366.
+  6. **A finished series read late** (`c5402f4aea`, and a commit from the review) says "Reading the
+     results…". The graph's title no longer says "not fitted" meanwhile.
+  7. **The strip's test** (`a1d7f70511`) waits for the page to open on Series.
+
+  *The class.* Atoms are told by label and phases by name, and both followed already. A Chebyshev
+  term's number is its order, so a shorter list drops what named the lost terms. **Left alone:** a
+  background changed to another kind keeps a tie or restraint on `c3`, though `c3` may then mean
+  something else. That is a redefinition and no deletion.
+
+  *Measured.* In the added test a height restrained to 25 went to 44 before the fix, and the peak
+  after it was held at 25. The status line took 1005 px of the 712 it has at 1440. Its ways out now
+  end inside the 712.
+
+  *Settled by Claude*, checked blind by `decision-check`.
+  - Refuse to delete one of two alike, where the old edit dropped both ties. Ground: Rule 1, an input
+    that leaves a choice open is surfaced.
+  - A removed parameter comes back left to the plan, with no warning. The alternative was to keep the
+    old tick.
+  - A restraint on a removed parameter is dropped with a warning, as one on a deleted atom is.
+  - Biso's tick is not handed to the tensor. The alternative ticks up to six rows nobody asked for.
+  - A harmonic coefficient keeps its tick when the order changes. The first build cleared it. The
+    check found that `c4_1` is the same quantity at any order, and its answer was adopted.
+
+  *Review.* `/code-review high --fix` found one fault, fixed: a first fit that ended while the record
+  was being read brought "Not run yet." back.
+
+  *Generality.* No heuristic was added and `_audit.py` is unchanged.
+
+  *With PR #2748.* The two merge without a conflict. On the merged tree the restraint, renumbering,
+  site-twin, series and echo tests pass.
+
+  *Gates.* Windows 11, Python 3.12, `[dev]` with playwright, on the final tree. The fast suite
+  gives 30053 passed, 642 skipped and 30 xfailed, with 518 of the passes in browser files.
+  Vitest gives 1474 passed, and svelte-check, ruff, vale and the PR-only checks are clean. The added
+  tests take 4.8 s together. The default fit's printout does not move.
+
+  *Gotchas.*
+  - The inventory walk's rows 83 and 234 fail at times on this Windows machine, on main too. The walk
+    presses `/` and reads the focus two frames later. They failed in three runs and passed in the
+    fast suite. With a 0.4 s wait the filter has the focus.
+  - A wavelength ticked beside a cell the plan frees is refused in the library's words, `vary=True`
+    among them, and the status bar cuts that sentence too.
+
+  *Next.* Yue's word on one case: an atom whose Biso a person fixed gets tensor rows left to the plan
+  when `Anisotropic ADPs` goes on, so a plan can free a displacement they had fixed. It was so before
+  this branch. Then the compared fit on the Peaks graph (§ Inherited), and where the browser tests run.
+
+- **2026-12-30** (ghostshift runner, branch `wp2378-instrument-menu`, PR #2746) — A person can now
+  add surface roughness, a broad background peak or an extra peak from the window, and delete a peak
+  from its own row. Before, only Python or an agent could. Yue saw the menu drawn and asked for it as
+  its own pull request.
+
+  *Done.*
+  1. **The route.** `POST /api/instrument/feature` makes one `Refinement.edit` a click.
+     `gui/instrument_features.py` holds what each item adds. `GET /api/instrument` says which
+     roughness is on, and why none can be. The schema's own validators decide where roughness
+     applies: the route tries the block on a copy.
+  2. **The menu.** Three rows stand under `Source and geometry…`. The two peak rows open a small form.
+     A 2θ outside the pattern, or a height that is not above 0, is refused in the form.
+  3. **The table.** Each peak is a group of its own under Background, titled by its 2θ. Its `⋯`, or a
+     right-click, has `Delete`. Deleting one renumbers the free paths, holds, ties and restraints of
+     the later ones.
+  4. **Two more ways in.** The command palette lists the rows, and the filter box offers one that its
+     text names.
+
+  *Starting values.* All are the schema's defaults but one. Suortti a 0.5 and b 0, Pitschke c 0 and
+  τ 0.05, a broad peak 5° wide, an extra peak 0.1° wide with η 0.5 and area 0. An extra peak's 2θ
+  must have limits and the schema gives none, so it takes the pattern's 2θ range.
+
+  *Settled.*
+  - An extra peak's 2θ keeps the pattern's whole range as its limits. Ground: Yue's ruling of
+    2026-10-21 that a default bound is not the package's to set. The manual tells the reader to narrow
+    it. On fluorapatite with a 0.12° line added, the whole range and ±0.5° landed alike in 11 of 12
+    fits, and in the twelfth only the whole range found the line. A limit past about 172° under Cu Kα
+    drops the Kα2 image, so the upper limit stops where the longest line stops diffracting.
+  - Roughness is grey too where every phase is fitted by Pawley or Le Bail, since it reaches no
+    refined intensity (`gui/STYLE.md`, "only when certain"). The alternative was the spec's two
+    conditions alone. One phase still in Rietveld keeps the row live. `decision-check` reached the same
+    answer on both, with the build in view.
+
+  *Where it differs from the drawing.* A peak's group title carries its position. Its rows are named
+  2θ, Height, Width, Area and Mixing. The peak's `⋯` stands at the right end of its row, under the
+  band's own, and shows on hover.
+
+  *Checked, no code needed.* The window has no joint fit, and a time-of-flight pattern is refused
+  when a project is made. A series uses the project's instrument, so what is added here is in it. In a
+  running or a watching window the rows are disabled and the route refuses.
+
+  *Review.* `/code-review high --fix` found four faults, all fixed. A delete refused over its restraint
+  list left the peak relabelled. A tick made while a delete was on its way landed on the next peak. A
+  menu left open over a changed list could delete the wrong peak. One import was out of order. No
+  heuristic entered the audit table, so the generality judge was not dispatched.
+
+  *Gotchas.*
+  - `Refinement.edit` matches a component by its whole content. Two alike leave it unsure which one
+    went, and it then drops the ties of both. The route marks the one to delete with a temporary label.
+    Plain Python meets this still, and its restraints on a later component are not renumbered.
+  - The exported script's `ref.edit(…)` does not clear what a run left free. Roughness switched off and
+    on after a fit can come back ticked in the script's copy, as with the phase menu's corrections.
+
+  *Measured* (Windows, `[dev]` with playwright, CPython 3.12). The 41 `*_browser.py`
+  files, which CI skips: 511 passed, 10 skipped, 1 failed. The failure is a focus check on the key page
+  (`test_gui_access_browser.py`), and its file passed alone (6). The fast selection without those
+  files: 28930 passed, 626 skipped, 30 xfailed, 1 failed. The failure was real: `gui-guide.md` was over
+  its 50 000 characters (below). vitest
+  1454 passed, svelte-check clean. The 14 added server tests (34 cases) took 12 s in that run. With the
+  free-path filter, the restraint renumbering, the temporary label or the upper-limit stop taken out,
+  the tests written for each fail. The slow tests did not run, since nothing outside `gui/` changed.
+
+  *Joined with the Peaks view* (PR #2743, merged into this branch and tested with it; it reached main first, the same day).
+  - `gui-guide.md` § Changing the model moved to `gui-workflows.md`, whole, since the two pages'
+    edits together left no room. Its old heading stays with a link. The page is back to 47 000 of its
+    50 000 characters.
+  - The Peaks graph reads a hump as background and an extra peak as one stop named `(extra)`. A peak
+    with no area yet stood at its Kα2 image, 37.40° for one placed at 37.30°. `peakList` now keeps it
+    at its first line. A second extra peak with no area has no window until it has one.
+  - The gates on the joined tree. The 42 `*_browser.py` files: 517 passed, 10 skipped. The fast
+    selection without them: 28931 passed, 626 skipped, 30 xfailed. vitest 1471 passed, svelte-check
+    clean. `test_gui_access_browser.py` alone, five times: 6 passed each time, so its one failure
+    above came under load.
+
+  *Next.* The two `Anisotropic ADPs` faults in § Inherited. Then the TOPAS transparency line, which
+  waits on Mike.
+
+- **2026-12-30** (ghostshift runner, branch `wp2378-phase-menu-features`, PR #2742) — A person can now
+  switch on a phase's anisotropic strain, preferred orientation or extinction from the window. Before,
+  only Python or an agent could. Yue asked for it after testing the GUI ("Can't find some features like
+  anisotropic strain") and approved the drawing on 2026-12-30.
+
+  *Done.*
+  1. **The route.** `POST /api/structure/feature` switches one correction, as one `Refinement.edit`.
+     `gui/phase_features.py` holds what each one is, its seed and why a phase cannot take it.
+     `GET /api/structure` carries that per phase as `features`.
+  2. **The menu.** Three rows stand between `Add atom…` and `Replace from CIF…`, as drawn.
+     Choosing a ticked one, or `None`, takes it off.
+  3. **The table.** The March-Dollase row shows its axis where a unit stands. The strain's free
+     directions are drawn by the coefficient that names each, S₄₀₀, S₂₀₂ and S₀₀₄ for fluorapatite,
+     and the other twelve coefficients fold into one line read off the server's ties.
+  4. **Two more ways in.** The command palette lists the rows. The filter box matches parameter paths,
+     so where nothing matches it offers the correction its text names.
+
+  *Settled by Claude.*
+  - Preferred orientation and extinction are grey on a Pawley or Le Bail phase, since neither reaches
+    a refined intensity (`model/forward.py`). The alternative was to add a row no fit can move.
+  - Taking a correction off drops the restraints on it and names them. `Refinement.edit` drops a tie
+    whose parameter went and keeps such a restraint, and the next fit then raised.
+  - Adding the strain unticks Lorentzian strain, since the schema refuses the pair. The alternative was
+    a refusal, which would have met every user who had ticked it. Taking the strain off brings the
+    value back, unticked.
+  - The strain group is titled `Stephens strain`. The drawing had `Stephens strain coefficient`, which
+    took two lines.
+
+  *Not done.* `/code-review` was skipped to save quota, on the coordinator's word: the runner read the
+  source diff once, which found that a linear restraint on a removed row survived (fixed, with a test).
+  To change the axis, take March–Dollase off and add it again.
+
+  *Measured* (Windows, `[dev]`, CPython 3.12). The GUI's Python tests with the docs, manual,
+  portability and audit files: 1302 passed and 2 failed, both fixed and passed on a rerun of their
+  files. Six browser files: 102 passed and 1 failed, a test that listed the old menu, fixed and passed
+  alone. vitest 1439 passed, svelte-check clean. The other browser files and the full suite were not run.
+
+  *Next.* The instrument menu, in § Inherited, once Yue approves it by name. (Built the same day, PR #2746.)
+
+- **2026-12-29** (ghostshift runner, branch `wp2378-late-font-and-settings-save`, PR #2709) — The
+  parameter panel now always opens at the width its atom table needs, and two settings chosen
+  quickly are both kept. Before, the panel opened too narrow whenever the page's fonts arrived after
+  the table, and its table then scrolled sideways by 2 px after a refinement. Nothing on screen moves
+  that did not move before.
+
+  *Done.*
+  1. **The panel's width.** Parameters' first load waits for the two faces the table is set in
+     (`next/fonts.ts:tableFonts`), beside the two reads it already waits for. A face that fails ends
+     the wait at once. One that hangs ends it after 3 s, about the wait CSS Fonts 4 gives a browser, and
+     the table is then measured in the fallback face. The one measurement stays one. Measuring again
+     later would move the panel once it is on screen, which is the maintainer's call.
+  2. **The settings file.** `settings.json` had two writers, `GuiSession.settings_patch` and
+     `theme.set_theme_choice` (the theme button of `rietx watch`). Each read, merged and wrote with
+     no lock, and both used one temporary file. Each now holds `_writer.turn` on the state directory,
+     and `theme.store_ui` alone writes the file. The settings route also dropped any key outside `ui`,
+     which `set_theme_choice` kept, and now keeps it. No third writer was found.
+  3. **The recent list** had the same fault: of rows removed together, some came back. Its six
+     changes take the same turn.
+
+  *Measured* (this Windows machine, `[dev]`, Python 3.12, playwright 1.66).
+  `test_the_table_stays_whole_through_anisotropic_atoms_and_a_refinement` run alone failed 8 of 8
+  without the wait (817 px of table in 815) and passed 16 of 16 with it. Two settings sent together
+  lost one in 200 of 200 pairs before the fix, and in 0 of 200 after it. GUI browser tests: 364
+  passed, 10 skipped. Page tests: 1425 passed in vitest, and svelte-check is clean. The server,
+  watcher, telemetry, palette and portability tests: 609 passed, 2 skipped. Four tests are new,
+  eight cases in all.
+
+  *Not found.* Why PR #2705's branch failed that test more often than main. Its change to
+  `Frame.svelte` adds nothing before the measurement for this example. The failure depends only on
+  whether the fonts or the table come first, and main itself failed 8 of 8 here.
+
+  *Gotchas.* Between two processes the turn holds on macOS and Linux. Windows has no lock for a
+  folder, so two programs writing at the same moment there can still lose one. `plans.json` takes
+  turns inside one process only, as it did. `/code-review` was not run, to save quota. The diff was
+  read by hand.
+
+  *Next.* Nothing follows from these two. The other notes under § Inherited stand, and the TOPAS
+  transparency line still waits on Mike's run.
+
+- **2026-12-27** (ghostshift runner, branch `gui-echo-1227`) — Each Python line the Console prints now
+  does what the click did, and a test runs the lines to hold it. Two differences in the exported
+  script remain, listed under *Open*.
+
+  *The class.* The page's source holds 97 call lines, and the server words others. Each was read
+  against the verb behind it. 24 of the 97 were wrong, with one comment that hid an act, and six of
+  the server's (a suggestion's stage, an adopted cell, three peak lines, a redeclared variable).
+  - *A missing argument or call*: a built-in plan without its geometry (the report); a geometry edit,
+    a method switch, a restored structure and an adopted cell without the plan that follows; Run plan
+    under Pawley with no stored plan; Run this stage without its other fields; the search and the
+    extinction screen without the form's settings and the range; the series and its first fit without
+    mode, plan, range and labels; the GSAS export without its title; an agent's step without the
+    settings the window kept; a declined proposal without its reason.
+  - *A name nothing binds*: `data` and `notes` in the four other-program exports, `data` in a
+    suggestion's stage, `patterns` in the exported script, and `rx.viz.html`, which `import rietx`
+    does not load.
+  - *A value changed*: a peak's 2θ at six figures (`:g`); a redeclared variable without its unit; a
+    value typed with its limit set twice; the result's JSON written in Windows' own encoding.
+  - *Left out of the exported script*: limits and restraints, a space group, a CIF or an instrument
+    profile read in, an adopted cell, and the anisotropic toggle.
+
+  *Done.* `tests/test_gui_echo.py` reads each line's template off the page, drives the act through
+  `GuiSession` on one copy of a project, runs the line on another, and compares settings, models,
+  rows, ties and the step reached. Each line has a case or a written reason it cannot run alone, held
+  both ways. The server answers with the calls an edit needs after it (`calls`, `kept`, `declined`,
+  `stage_call`, and `api_call` for a search), so the page repeats what ran and works nothing out.
+  A comment may carry a runnable form. Copy takes that form wherever the shown line cannot run. A
+  window that watches a script no longer puts an elided edit into its export.
+  An instrument edit whose rows already refine records no second, empty step.
+
+  *Settled by Claude.* Lines that name one changed field (`structure.phases[0].name = …`) keep their
+  wording, since the wording on screen is the maintainer's, and their script is the whole model.
+  A file read from the browser is repeated as the model it held, since the browser gives no folder.
+
+  *Open.*
+  1. A cleared tick is one step in the window and two in the script (`set_vary(…, False)`, then
+     `None`), so a later `ref.checkout("n0012")` in an exported script names the step before. A switch
+     that first marks a whole Pawley fit's phases has the same gap. Closing it needs a second History
+     row per cleared tick, or a public argument for what the window does privately
+     (`Refinement._write_vary(release=True)`).
+  2. A switch back to Rietveld puts ticks back in the plan's free set, which no public verb writes.
+     Its line, `ref.set_vary(…, True)`, ticks the same rows and also marks them to refine.
+
+- **2026-12-26** (ghostshift runner, branch `gui-nightly-chores`) — In a narrow window the GUI cut
+  controls and names, and it cuts none of them now. The GUI's browser tests also run in the nightly,
+  as a job of their own that reports without blocking.
+
+  *Done.*
+  1. The controls of the Peaks, Background, Structure and Map graphs ran past the graph's right edge.
+     At 1100 px a graph is 382 px wide beside the atom table. With two phases the Structure graph lost
+     its View menu at 1440 px too. A title line now breaks once its title is at its floor
+     (`next.css:.ghead`). A line that fits is as it was, at all three densities.
+  2. The Structure title is whole beside "No atoms". The Background graph's two choices stand over each
+     other where they do not share a line, so "Preview" arrives without moving the plot.
+  3. Add atom had a width of 420 px and its boxes need 463. It is as wide as its boxes now, wraps in a
+     narrower window and stays inside the window's bottom edge.
+  4. At 382 px, Settings ran off both sides, a plan's stage names were two letters long, the crystal
+     system list was cut and the plan's + Add list scrolled sideways.
+  5. `nightly.yml` has the job `browser`, and `gh workflow run nightly.yml --ref <branch> -f
+     scope=browser` runs it alone. It builds the page, installs playwright 1.66.1 with its Chromium and
+     Firefox, and stops where the full Chromium is missing, since each file would skip there.
+     `slow-due.yml` does not count such a run as a run of the slow suite.
+
+  *Found.* The two failing rows of `test_gui_agent_browser.py` needed no change here. They drive a
+  person's change of window, and the headless shell keeps the focus in every page. The lookup of the
+  full Chromium missed Windows' cache folder until `23fff2db` (WP-2385). Both pass since, alone and
+  beside two other workers.
+
+  *Measured* (Windows 11, Python 3.12, `[dev]` with playwright 1.66.1, the page built from this branch).
+  The window was swept at 1440, 1100, 852, 851 and 382 px on three projects: every tab, step, menu and
+  dialog, each word's ink and each control against the box that clips it.
+  `tests/test_gui_narrow_browser.py` has 10 rows, and 9 fail on the page as it was; the tenth, the
+  Structure title at 382 px, holds a floor. All `*_browser.py`, three workers: 415 passed, 10 skipped
+  (no Firefox here), in 10 min. Vitest: 1370 passed. svelte-check: 0 errors.
+  The job on GitHub, alone on this branch, takes 15 min and its guard is 90. Run 51993646238 passed 423
+  of 425. Both failures were the tests', and Linux showed them. One read only wholly covered pixels of
+  a thin ring. The other saved a report beside a project in a temporary folder, which no root of the
+  server holds there. Run 51996641142, with both mended, passed all 425, Firefox's rows included.
+
+  *Left for the maintainer's eye*, each a choice of look, all at 382 px unless said:
+  - Parameters: the units (Å, mm, ° 2θ) stand up to 84 px past the edge, and the table scrolls sideways.
+  - The filter's hint, "Filter, for example biso or Ca1", loses its last 35 px.
+  - History: Compare and Restore stand up to 87 px past the edge, in the list that scrolls sideways by
+    WP-1217.
+  - The Pattern title gives up "GoF" and "In stages" at 1100 px, by the rule that a title gives way.
+
+  *Left open.* A report cannot be saved beside a project that lies outside both the home folder and the
+  folder `rietx gui` was started in, and that is where the export dialog points first. The two roots
+  are WP-1205's decision, so they are not widened here.
+
+  *Next.* `browser` loses its `continue-on-error` after two weeks of green nights.
+- **2026-12-25** (ghostshift runner, branch `gui-page-1225`) — A limit, a restraint's target or a σ
+  typed below a value in the Parameters tab was lost when it was closed with Enter, and nothing said
+  so. It is kept now. Six smaller faults of the same hunt are fixed with it: rows 1, 3, 8, 9, 10, 11
+  and 13 of its list. The server-side rows went to another runner.
+
+  *Done.*
+  1. One rule for every box that is taken as it is left: Enter, Tab and a click elsewhere keep what is
+     typed, and Esc drops the text being typed. `Params.svelte:closeEditor` reads the popover's boxes
+     itself, since a key that closes it comes before their `change`. The two limits are read as a pair.
+     An empty target is refused. `lib/typedbox.ts` is the Esc half for the other boxes: a region's
+     bounds, the search settings, the series values and the Map's width. In the Interactive tab a click
+     elsewhere now takes the typed number, as it already took a range's end.
+  2. The word Restrain ticks its box. Chromium drops a click on a label while text is selected, so the
+     label is no selectable text.
+  3. `next/formula.ts:storedNames` writes a name that waits for Apply as the name the server has,
+     before the formula is checked or kept. A word that already names something keeps its meaning.
+  4. The background sliders, Type and Curve stay enabled while their own edit is on its way. Edits go
+     one at a time, and keys pressed meanwhile go as one edit at the last value.
+  5. The bar over a region or the fitted range counts the pattern's own 2θ list (`Window.channels`).
+     A region deleted since the fit was missed, where one drawn since was counted twice.
+  6. The filter's count is over the rows shown. With no filter it is the server's `n_free`.
+  7. `next/rxplot.mjs:image` redraws the panes from their spec, as the SVG does, so a PNG has the
+     titles. A title longer than its pane runs on past it in both. The Map's colour key was cut on
+     screen and in its picture, and moves left where its label is long.
+
+  *Measured* (Windows 11, Python 3.12, `[dev]` with playwright 1.66.1).
+  `tests/test_gui_typed_boxes_browser.py` holds six of the seven as real clicks and keys, and
+  `gui/src/next/heldrows.test.ts` the filter's count. All pass, and each failed without its fix. Every `test_gui_*_browser.py` on a scratch
+  build: 267 passed, 10 skipped (no Firefox here), 2 failed. The two are
+  `test_gui_agent_browser.py`'s zoom-and-row and removed-atom tests, and both also fail on the page
+  as it was before this branch. Vitest: 1354 passed. svelte-check: 0 errors. The other GUI, manual and
+  tree-wide files: 1282 passed, 1 skipped, and 3 failed. Two are the stale dist, which CI rebuilds. The
+  third was the guide's 50,000-character cap. The page was cut to fit and that test passes now. The
+  guide has almost no room left for the next change. The fast and full suites were not run.
+
+  *Settled by Claude.* Esc drops the text being typed and keeps an earlier box that Tab left, as
+  `tests/test_gui_inventory_browser.py` row 94 already expected. Dropping everything since the
+  popover opened was the alternative.
+
+  *Not generalised.* A formula typed while an Apply that renames its atom is on its way is refused at
+  the next Apply, by name. `gui/src/lib/pattern.ts` has a second `windowOf` that only its test reads.
+  Neither a PNG nor an SVG names the phases beside their ticks, which the window does. That is a change
+  to the figure's look, so it is a question for the maintainer.
 - **2026-12-23, second session** (ghostshift runner, PR #2553) — An
   edit made in the GUI while an Apply was on its way left the screen without a word. It stays now, as
   the next pending edit. In the Text tab it often has to be typed again, and the tab says so. A click
@@ -1172,6 +1617,9 @@ npm --prefix gui test && npm --prefix gui run check
   in `PLAN_INFO`, so `capabilities()` and its meta-tests do not move. It sits in Python
   rather than TypeScript because the applicability tests read the model and the package's
   anode table, and one table then carries both facts.
+  *Amended 2026-12-24.* The order within a group was by internal name, so WP-2358's rename of
+  `lab_calibrate` moved the calibration above `lab_bragg_brentano`. `PLAN_GROUPS` now lists the
+  presets in the menu's order, and the menu is back as it was.
 
   *What decides each preset.*
 
@@ -1537,7 +1985,8 @@ npm --prefix gui test && npm --prefix gui run check
   question. The `.prm`'s `ZERO` in centidegrees is the PR's open question 3.
   *Questions for Yue*: none new. The open ones on this PR stand (`strict`, the two code
   names, the writers' default). The TOPAS absorption and the GSAS refusals above join
-  the default question.
+  the default question. *(The TOPAS half was answered on 2026-12-24 in WP-1911, PR #2628: a typed
+  radius or thickness is refused at the default, and so is every transmission plate.)*
   Next: Yue reads the list on the review page.
 
 - **2026-12-17, export dialog words** — The export dialog's two lists now name each

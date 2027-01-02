@@ -29,7 +29,8 @@ commands:
                                     (rietx skill --help)
 ```
 
-An unknown command exits 2.
+An unknown command or option exits 2, and the message names the one it is close to.
+A `--port` that is out of range exits 2, and so does one already in use, except that `rietx gui` then takes a free port.
 No subcommand refines a structure.
 A refinement is a sequence of decisions about a model, and it runs from the Python API ([a first fit in Python](../start/first-fit.md)) or the GUI.
 
@@ -53,7 +54,7 @@ The last block is the run's diagnostics, where a truncated search says so.
 | `--wavelength` | required, in Å, and a single line. For a lab Kα doublet, build the instrument in Python and call `index_pattern`. Peak picking recognises each line's Kα2 alias, and a one-line source cannot |
 | `--geometry`, `--radius` | `debye_scherrer` (default), `bragg_brentano` (which needs the goniometer radius in mm) or `flat_plate_transmission` |
 | `--systems` | comma-separated crystal systems; the default is all seven. A restricted search reports what it did not cover and concludes nothing about it |
-| `--engines` | comma-separated engines; the default is all of them. `high` confidence means every engine that ran agreed |
+| `--engines` | comma-separated engines; the default is all of them. As with `--systems` and `--preset`, a name no search knows exits 2. `high` confidence means every engine that ran agreed |
 | `--max-d`, `--min-d` | the longest and shortest principal d-spacing of the search domain, in Å (defaults 25 and 2). The domain size sets the cost of an exhaustive search |
 | `--budget` | wall-clock seconds per (engine × crystal system) slice of the search (default 30) |
 | `--total-budget` | wall-clock ceiling for the whole run, search, probe and validation together. It overrides the preset's ceiling, and `INDEX_BUDGET_EXHAUSTED` names the systems it cut short |
@@ -66,7 +67,9 @@ The last block is the run's diagnostics, where a truncated search says so.
 | `--no-validate` | skip the Pawley validation fit, which caps every candidate at `medium` |
 | `--json FILE` | also write the whole `IndexingResult` as JSON |
 
-A formula the parser cannot read, or a temperature that is not a positive finite number of kelvin, is refused before the pattern is read, as a usage error with exit code 2.
+An option the run cannot honour is refused in one line before the search, as a usage error with exit code 2.
+Examples are a wavelength that is not above 0, a negative time budget, a formula the parser cannot read, and a `--json` file in a folder that does not exist.
+So is a pattern file that is missing or that no reader can read.
 Anything the pattern reader repaired or assumed goes to stderr before the answer.
 A reversed scan or a dropped duplicate changes every number under it.
 
@@ -76,22 +79,24 @@ A reversed scan or a dropped duplicate changes every number under it.
 
 ```console
 $ rietx index corundum.prn --wavelength 1.540596 --ceiling
-worst case: 1518 s   (search 630 + probe 360, arithmetic on the per-system budgets; + validation 12 fits x 0.6-44 s, a measured range — the fit's cost is data-dependent)
-measured typical: 4-440 s per real dataset (searches finish their systems early far more often than not)
-a --total-budget binds within ~10 s (the longest uninterruptible stretch)
+worst case: 130 s   (the 'quick' preset stops the run at 120 s, and ~10 s is its longest uninterruptible stretch)
+with no such stop: 1518 s   (search 630 + probe 360, arithmetic on the per-system budgets; + validation 12 fits x 0.6-44 s, a measured range — the fit's cost is data-dependent)
+measured typical: 1-126 s per real dataset (searches finish their systems early far more often than not)
 ```
 
-The worst case is what the budgets permit, and a real dataset usually costs far less.
+The first line is the run you asked for: the preset's stop, or your own `--total-budget`.
+With `--preset full` there is no stop, and the worst case is the second line's 1518 s.
+A real dataset usually costs far less.
 Restricting `--systems` to where the answer can be shortens a run more than raising a budget does.
 
 ### Exit status
 
-`rietx index` exits 0 when it lists any candidate and 1 when it lists none.
+`rietx index` exits 0 when it lists any candidate, 1 when it lists none and 2 when it was asked something it cannot do.
 Exit 0 says that something was printed, not that a cell is right.
 Each row prints its grade and the caveats that hold it down, and choosing among the rows is yours.
 To branch on the grade, write the result with `--json` and read each candidate's `confidence`, or call [`IndexingResult.best_or_none`](indexing.md#the-result-object) from Python.
 
-This run on the round-robin corundum scan took the 45 s it was given (2026-12-22, a Windows desktop):
+This run on the round-robin corundum scan took the 45 s it was given (2026-12-24, a Linux workstation):
 
 ```console
 $ rietx index corundum.prn --wavelength 1.540596 --systems trigonal --total-budget 45
@@ -99,14 +104,14 @@ engines: dichotomy, svd, trial_error   systems: trigonal   lines: 63   validated
 search INCOMPLETE in: trigonal — a negative result there is not evidence
 
  1. [ low  ] trigonal R   4.75954 4.75954 12.99279 Å  90.000 90.000 120.000°   V = 254.90 Å³
-      found by dichotomy;  indexed 44/63 lines;  chi2_red 1.14;  Pawley Rwp 0.2610, 17 of 70 lines absent
-      not higher because: engines_disagree, geometric_ambiguity, fom_panel_disagrees, indexed_lines_low, search_incomplete, shift_allowance_assumed
+      found by dichotomy (one engine found it, so it grades low);  indexed 44/63 lines;  chi2_red 1.14;  Pawley Rwp 0.2610, 17 of 70 lines absent
+      not higher because: engines_disagree, ambiguity_unchecked, fom_panel_disagrees, indexed_lines_low, search_incomplete, shift_allowance_assumed
 ...
 $ echo $?
 0
 ```
 
-The corundum cell is candidate 1, and its row grades it `low` with six caveats.
+The corundum cell is candidate 1, and it grades `low` because one engine found it; none of its six caveats speaks against the cell.
 The list and the ranking depend on the wall clock a run is given, so a second run can differ.
 
 ## `rietx watch`
@@ -144,6 +149,7 @@ $ rietx watch ./my_sample.rex/live
 The list is one panel and the selected run is the other.
 With no run in the URL the page follows the newest run, so opening it beside an agent's job shows what is happening now.
 Selecting a run pins it.
+The list holds the 500 runs written to last, and in a folder with more the top bar says how many there are.
 
 The list has seven columns:
 
@@ -271,7 +277,7 @@ These routes carry everything the page shows, and any of them can be read direct
 
 | Route | Returns |
 |---|---|
-| `/api/runs` | every run under the scanned root, with its state |
+| `/api/runs` | the runs the page lists, each with its state, and how many there are |
 | `/api/run/<id>` | one run's row |
 | `/api/run/<id>/events?offset=&limit=&end=` | events from a byte offset, with the next offset. `limit` keeps the newest that many and counts the rest in `skipped`; `end=1` starts from the end of the file |
 | `/api/run/<id>/snapshot` | the stage's curves, ticks and statistics as JSON |
@@ -352,6 +358,18 @@ A fit's cost is `fit_start` to `fit_end`.
 The stage spans do not add up to it, because a stage report or a recompile between stages is outside every span.
 A fit run with `stage_reports=True` adds `s of it stage reports` to its line, read from the `stage_report_seconds` key of `fit_end`.
 
+A structure solution's log has no fit in it.
+Its line counts solves, units and heartbeats instead, `solve_end`'s status beside each ended solve, and its table lists one row per unit: a race round, a seed, a control seed, a `score` unit (a placement with no free parameter, scored once with no search), or a group's consensus.
+A unit evaluates no least-squares residual and ends on no termination criterion, so the table has no `evals` column and no `termination` line follows it.
+
+```text
+  solves 1 (1 ended: done 1)   units 3 ended (3 started)   heartbeats 8
+  unit                      n    seconds
+  seed:P 1 21/n 1:s0        1       3.53
+  control:P 1 21/n 1:s0     1       2.64
+  consensus:P 1 21/n 1      1       0.00
+```
+
 A line that is not JSON is counted and skipped.
 The half line a running writer has not finished is left alone, so a running job can be summarised.
 
@@ -416,7 +434,9 @@ It gives no elapsed time, so two calls on a directory that has not changed print
 ## `rietx html`
 
 `rietx html` writes a saved `RefinementResult` as a standalone HTML page.
-It takes exactly two arguments, and anything else exits 2.
+It takes the saved result and the file to write.
+A joint fit of several patterns needs `--pattern N`, counting from 0, because a page draws one pattern.
+Without it the command exits 2 and lists the patterns with their Rwp.
 
 ```console
 $ rietx html result.json fit.html
@@ -512,7 +532,7 @@ A project that will not open exits 2 and prints the reason.
 | `--port N` | the port to serve on (default 8731) |
 | `--no-open` | do not open a browser |
 | `--scratch` | open a copy of the project in a temporary directory; the project you named is never written to |
-| `--watch` | follow a project another process is refining, or the newest run in a folder, and change nothing in it; needs the path, and a project's need not exist yet |
+| `--watch` | follow a project another process is refining, or the runs in a folder, the newest first, and change nothing in it; needs the path, and a project's need not exist yet |
 | `--state-dir PATH` | keep the recent list and the theme here; default `$RIETX_STATE_DIR`, else `~/.rietx` |
 | `--machine` | print one JSON boot line (`url`, `port`, `project`, `pid`, `scratch_of`) and nothing else, for a supervising process; `url` carries {ref}`the key <gui-key>` |
 | `--backend`, `--solver` | the Jacobian backend and the least-squares driver, by the names `capabilities()` reports |

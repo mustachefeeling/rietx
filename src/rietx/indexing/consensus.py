@@ -26,7 +26,8 @@ it is the same opinion measured again.
 a refuting caveat is positive evidence against the cell (or evidence that the
 data cannot choose between it and another) and drops it to ``low``; the others cap
 it at ``medium``.  Everything else with at least two engines behind it is
-``medium``.
+``medium``: nothing has been found against the cell so far.  Several cells can be
+``medium``, and the true one may not be listed.
 
 One consequence is worth stating rather than discovering: **on real data with no
 measured systematic shift, ``high`` is currently unreachable, by design.** Both
@@ -83,7 +84,7 @@ from .fom import fom_panel_disagrees
 # the *same* slack, so a cell the search could reach is never flagged for
 # having been reached — the flag fires only when a caller widened
 # ``max_volume`` past the slack too.
-from .quality import VOLUME_ENVELOPE_SLACK
+from .quality import VOLUME_ENVELOPE_SLACK, positions_coarse
 
 #: Candidates that get the **expensive** per-candidate checks — geometrical
 #: ambiguity (which enumerates 55 derivative lattices and predicts reflections for
@@ -115,9 +116,13 @@ class ConsensusOutcome:
     #: except under a fired token (WP-1037), where the enumeration is the
     #: measured long pole (12 × 3.75 s on the corundum run) and is skipped for
     #: the remaining candidates — which must then read "not enumerated",
-    #: never "no ambiguity found".  The gate writes ``geometric_ambiguity``
-    #: for it, a refuting caveat, so such a candidate grades ``low``
+    #: never "no ambiguity found".  The gate writes ``ambiguity_unchecked``
+    #: for it, a capping caveat
     ambiguity_checked: list[int] = field(default_factory=list)
+    #: candidates the enumeration owed a sweep and a fired token left without
+    #: one, which ``INDEX_BUDGET_EXHAUSTED`` counts.  A sweep that refused its
+    #: cell is not here: more time would not answer it
+    ambiguity_cut: list[int] = field(default_factory=list)
     fom_panel_disagrees: bool = False
     #: was any engine's tolerance widened by an *assumed* systematic?  Read from
     #: the engines' own ``INDEX_SHIFT_ALLOWANCE`` diagnostic rather than
@@ -210,6 +215,7 @@ def bravais_opinion(cell: Sequence[float], centring: str,
     return BravaisOpinion(
         system=screen.system, system_loosest=screen.system_loosest,
         system_gemmi=screen.system_gemmi, system_spglib=screen.system_spglib,
+        obliquity_deg=screen.obliquity_deg,
         ambiguous=screen.ambiguous, methods_disagree=screen.methods_disagree,
         reduced_cell=tuple(float(v) for v in screen.reduced.cell))
 
@@ -479,7 +485,8 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
               top: int = CONSENSUS_CHECK_TOP,
               cancel=None, ambiguity: bool = True,
               priors: Sequence[EngineCandidate] = (),
-              screen=None) -> ConsensusOutcome:
+              screen=None,
+              requested: Sequence[str] = ()) -> ConsensusOutcome:
     """Merge, rank, classify and enumerate ambiguity — everything but validation.
 
     Order matters and it is the WP's: reduce and merge (so ``found_by`` is
@@ -499,13 +506,17 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
     ``ambiguity=False`` (WP-1042) skips the enumeration entirely — it is what
     makes this callable per **completed system** mid-run, since everything else
     here is the cheap part.  ``ambiguity_checked`` then stays empty and the
-    gate reads every candidate as unchecked.  It writes
-    ``geometric_ambiguity`` for each, a refuting caveat, so every streamed
-    grade is ``low``: it can rise when the full consensus runs, never fall.
+    gate reads every candidate as unchecked, a capping caveat.  A grade read
+    then could still fall when the sweep runs, so the stream carries the
+    caveats and no grade.
 
     ``screen`` is the run's :class:`~rietx.indexing.screen.PatternScreen`
     (C3), handed to :func:`supercell_checks`; built from the peak list when
     ``None``.
+
+    ``requested`` names the engines the caller asked for, so an engine the
+    clock never let start is on each candidate's ``engines_unfinished`` too;
+    empty reads the engines in ``results``.
 
     ``priors`` (WP-1045) are checked prior cells (finder ``"prior"``, from
     ``priors.build_prior_candidates``).  They join the *merge* — a prior that
@@ -610,7 +621,7 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
     out.candidates = [
         to_cell_candidate(c, peaks, k_sigma=spec.k_sigma,
                           n_unindexed=trim, q_match=q_match,
-                          search=driven)
+                          search=driven, c_asked=spec.asks_c(c.system))
         for c in ranked]
     # a supercell the data refute sits below its parent (WP-1449), and one the
     # data support sits above it (WP-1510).  Here, on the engines' list, so
@@ -634,9 +645,13 @@ def consensus(results: Sequence[EngineResult], peaks: PeakList, *,
         out.candidates += [
             to_cell_candidate(c, peaks, k_sigma=spec.k_sigma,
                               n_unindexed=trim, q_match=q_match,
-                              search=driven)
+                              search=driven, c_asked=spec.asks_c(c.system))
             for c in tail]
+    finished = {r.engine: r.search_complete for r in results}
     for cand in out.candidates:
+        cand.engines_unfinished = [
+            name for name in requested or finished
+            if not finished.get(name, {}).get(cand.system, False)]
         cand.bravais = bravais_opinion(cand.cell, cand.centring,
                                        cell_esd=np.asarray(cand.cell_esd))
     if ambiguity:
@@ -658,17 +673,24 @@ def enumerate_ambiguity(outcome: ConsensusOutcome, peaks: PeakList, *,
     than a whole sweep.  A candidate the clock stops before or during its
     sweep stays out of ``ambiguity_checked`` with no partners written, which
     the gate reads as an unasked question, never a clean answer: it writes
-    ``geometric_ambiguity``, a refuting caveat.
+    ``ambiguity_unchecked``, a capping caveat, and the candidate is listed in
+    ``ambiguity_cut``.
     A sweep that refuses (the parent's own lines cannot be predicted) is the
     same unasked question, so its candidate stays out too (WP-1924).
     """
+    def stopped() -> bool:
+        return cancel is not None and bool(cancel)
+
     checked = set(checked_indices(outcome.candidates, outcome.engines_run,
                                   top=top))
+    outcome.ambiguity_cut = []
     for i, cand in enumerate(outcome.candidates):
-        if i in checked and i not in outcome.ambiguity_checked \
-                and not (cancel is not None and bool(cancel)):
-            partners = _partners(cand, peaks, cancel=cancel)
+        if i in checked and i not in outcome.ambiguity_checked:
+            partners = (None if stopped()
+                        else _partners(cand, peaks, cancel=cancel))
             if partners is None:
+                if stopped():
+                    outcome.ambiguity_cut.append(i)
                 continue
             cand.ambiguity = partners
             outcome.ambiguity_checked.append(i)
@@ -698,6 +720,7 @@ def caveats_for(cand: CellCandidate, *, engines_run: Sequence[str],
                 shift_allowance_assumed: bool,
                 checked: bool = True,
                 panel_reduced: bool = False,
+                precision_low: bool = False,
                 min_indexed_fraction: float = INDEX_MIN_INDEXED_FRACTION,
                 volume_max: float | None = None) -> list[IndexCaveat]:
     """Every reason this candidate is not ``"high"``, from the closed vocabulary.
@@ -727,9 +750,9 @@ def caveats_for(cand: CellCandidate, *, engines_run: Sequence[str],
     if cand.ambiguity:
         out.append("geometric_ambiguity")
     elif not checked:
-        # not enumerated is not "none found"; the honest reading is that the
-        # question was not asked, and it must not read as a clean answer
-        out.append("geometric_ambiguity")
+        # not enumerated is not "none found": the question was not asked, so
+        # it caps under its own name and never reads as a clean answer
+        out.append("ambiguity_unchecked")
     if panel_disagrees:
         out.append("fom_panel_disagrees")
     if panel_reduced:
@@ -738,9 +761,18 @@ def caveats_for(cand: CellCandidate, *, engines_run: Sequence[str],
         # as the old abstention made it — capping, because a short list is not
         # evidence against the cell
         out.append("fom_panel_reduced")
-    if not validated or cand.pawley is None:
+    if precision_low:
+        # coarse measured positions (Mike, #1059 answer 4): close cells fit the
+        # lines alike, which is a limit of the list and not evidence against
+        # this cell
+        out.append("position_precision_low")
+    if cand.pawley is not None and cand.pawley.status == "failed":
+        # the fit raised, so it measured nothing (WP-2076).  Read before
+        # ``validated``, which is False when every fit raised
+        out.append("validation_raised")
+    elif not validated or cand.pawley is None:
         out.append("not_validated")
-    elif cand.pawley.status in ("failed", "diverged"):
+    elif cand.pawley.status == "diverged":
         out.append("validation_failed")
     elif (cand.pawley.absent_source == "line_screen"
           and cand.pawley.predicted_but_absent_uncancellable is None
@@ -805,11 +837,14 @@ def grade(caveats: Sequence[str], found_by: Sequence[str],
 
     * ``low`` — fewer than two engines behind it, or **any** refuting caveat.
       One engine is not agreement, and a refuting caveat is evidence against the
-      cell rather than a qualification of it.
+      cell rather than a qualification of it.  The first is a label and refutes
+      nothing: the cell stays listed, and its row says one engine found it.
     * ``high`` — every engine that ran found this lattice and there is *nothing*
       to qualify.
     * ``medium`` — everything else: at least two independent searches agree and
-      the only outstanding caveats are ones that cap rather than refute.
+      nothing has been found against the cell so far.  A question nobody asked
+      caps too, so several cells can be ``medium``, and the true one may not be
+      listed.
 
     The WP's "≥2 engines, or all with one caveat" is this, read with the first
     clause as the fallback: caveat *count* is not what separates medium from low,
@@ -855,6 +890,7 @@ def apply_gate(candidates: Sequence[CellCandidate], *,
     """
     was_checked = set(range(len(candidates)) if checked is None else checked)
     panel_reduced = quality is not None and bool(quality.fom_undefined)
+    precision_low = quality is not None and positions_coarse(quality)
     for i, cand in enumerate(candidates):
         volume_max = None
         if quality is not None:
@@ -864,6 +900,7 @@ def apply_gate(candidates: Sequence[CellCandidate], *,
             validated=validated, search_complete=search_complete,
             shift_allowance_assumed=shift_allowance_assumed,
             checked=i in was_checked, panel_reduced=panel_reduced,
+            precision_low=precision_low,
             min_indexed_fraction=min_indexed_fraction, volume_max=volume_max)
         cand.confidence = grade(cand.confidence_caveats, cand.found_by,
                                 engines_run)
