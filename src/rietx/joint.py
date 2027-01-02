@@ -3188,7 +3188,7 @@ class JointRefinement:
                     _refuse_unreadable_rows(s, t, phase_modes(s, mode), h)
         # an "auto" closing window is settled from the joint table's rows, as
         # ``Refinement.fit`` settles it from its table (#1854)
-        plan = plan._settled_for(self.mtable.would_move(plan._stage_globs()))
+        plan = self._settled_plan(plan)
         if not plan.stages:
             # refused before an event is emitted or a run recorded, as
             # ``Refinement.fit`` refuses it (WP-1110 item 6)
@@ -5075,6 +5075,10 @@ class JointRefinement:
                         equations=equations.get(row, [])))
         return params
 
+    def _settled_plan(self, plan: RefinementPlan) -> RefinementPlan:
+        """``plan`` with an ``"auto"`` closing window settled from the joint table."""
+        return plan._settled_for(self.mtable.would_move(plan._stage_globs()))
+
     def _leave_one_out(self, data, limits, weights, stream,
                        cancel, plan) -> list[Diagnostic]:
         """``BANK_LEAVE_ONE_OUT``: each pattern's pull on the shared answer.
@@ -5097,6 +5101,7 @@ class JointRefinement:
         carries ``value=None`` and says so, its shifts quoted as where it
         stopped (#2018 round 2).
         """
+        plan = self._settled_plan(plan)    # the fit's own already is
         res = self.result_
         mt = self.mtable
         shared = list(mt.free_paths[:mt.n_shared])
