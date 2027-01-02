@@ -100,9 +100,7 @@ def _phase(name, sg, cell, atoms, **kw):
     a, b, c, al, be, ga = cell
     return rx.Phase(
         name=name, space_group=sg,
-        # cell bounds left open on purpose: the default per-stage window
-        # (params.vector.cell_window) is anchored on the value each stage
-        # starts from, and a finite bound here would suppress it
+        # cell bounds left open on purpose: a finite bound is the caller's claim
         cell=rx.Cell(a=_p(a), b=_p(b), c=_p(c),
                      alpha=_p(al), beta=_p(be), gamma=_p(ga)),
         atoms=[rx.Atom(label=lab, species=sp, x=_p(x), y=_p(y), z=_p(z),
@@ -333,12 +331,30 @@ def test_sample1_fractions_within_participant_spread(sample1_results, sample):
 @pytest.mark.slow
 @pytest.mark.xdist_group("qpa-sample1")
 @pytest.mark.parametrize("sample", SAMPLE1)
+def test_the_gaussian_widths_that_trade_with_w_have_no_esd(sample1_results, sample):
+    """W, every ``gauss_size`` and every ``gauss_strain`` trade exactly, so none
+    is measured (#2715).  They read 634 deg² on cpd-1a and 0.034 to 0.073 on
+    cpd-1d to 1g, where a width at its floor bends the difference columns.  The
+    Lorentzian widths beside them keep theirs."""
+    rows = {p.path: p for p in sample1_results[sample].parameters}
+    lost = {"instrument.profile.w",
+            *(f"phases.{i}.gauss_{t}" for i in range(3) for t in ("size", "strain"))}
+    assert {p for p in lost if rows[p].stderr is not None} == set()
+    assert all(rows[f"phases.{i}.lor_size"].stderr > 0.0 for i in range(3))
+    (d,) = [d for d in sample1_results[sample].diagnostics
+            if d.code == "COVARIANCE_DIRECTION_DISCARDED"]
+    assert set(d.where) == lost
+
+
+@pytest.mark.slow
+@pytest.mark.xdist_group("qpa-sample1")
+@pytest.mark.parametrize("sample", SAMPLE1)
 def test_flank_lobes_name_their_peak(sample1_results, sample):
     """WP-1977's acceptance.  Each strong line leaves a misfit lobe on its
     flank, 0.15-0.29° below it on cpd-1c and cpd-1f, and with the ticks on the
-    peaks (WP-1908) the 0.08° window lists them.  Each such row within 0.5°
+    peaks (WP-1908) they lie past 0.08° from any tick.  Each such row within 0.5°
     of a strong line (drawn height above a tenth of the pattern's tallest)
-    now says it sits unresolved on a drawn peak (``UnmatchedPeak.flank``).
+    says it sits unresolved on a drawn peak (``ResidualPeak.flank``).
     The mixtures were weighed from three known phases."""
     result = sample1_results[sample]
     tt = np.asarray(result.two_theta)
@@ -347,7 +363,8 @@ def test_flank_lobes_name_their_peak(sample1_results, sample):
     height = bragg[np.clip(np.searchsorted(tt, ticks), 0, len(tt) - 1)]
     strong = ticks[height > 0.1 * bragg.max()]
     report = rx.build_report(result)
-    near = [u for u in report.unmatched if u.kind == "unmatched_obs"
+    near = [u for u in report.residual_peaks if u.height_over_sigma > 0
+            and np.min(np.abs(ticks - u.two_theta)) > 0.08
             and np.min(np.abs(strong - u.two_theta)) < 0.5]
     loose = [(round(u.two_theta, 2), round(u.height_over_sigma, 1))
              for u in near if not u.flank.on_flank]
@@ -357,7 +374,7 @@ def test_flank_lobes_name_their_peak(sample1_results, sample):
 @pytest.mark.slow
 @pytest.mark.xdist_group("qpa-sample1")
 def test_a_supported_trace_phase_is_never_held(sample1_results):
-    """``cell_window``'s own counter-example, one tier up (WP-1301).
+    """A bound on every cell cost this fit its answer; a hold must not (WP-1301).
 
     Lives here rather than beside the rest of the hold's tests
     (``tests/test_held_phase.py``) because it reads this suite's shared
@@ -425,8 +442,8 @@ def test_sample2_brucite_march_dollase():
     ``brucite_phase``); brucite index 3 in the phase list below."""
     _require_data()
     biso = ("phases.0.atoms.*.biso", "phases.1.atoms.*.biso",
-            "phases.2.atoms.*.biso", "phases.3.atoms.0.biso",
-            "phases.3.atoms.1.biso")
+            "phases.2.atoms.*.biso", "phases.3.atoms.Mg.biso",
+            "phases.3.atoms.O.biso")
     ref, result = _fit(
         "cpd-2",
         [corundum_phase(), zincite_phase(), fluorite_phase(),
@@ -471,8 +488,8 @@ def test_sample2_brucite_spherical_harmonics(order):
     in the frame of WP-1960 D2 (ψ = 0 on a reflection plate) is positive."""
     _require_data()
     biso = ("phases.0.atoms.*.biso", "phases.1.atoms.*.biso",
-            "phases.2.atoms.*.biso", "phases.3.atoms.0.biso",
-            "phases.3.atoms.1.biso")
+            "phases.2.atoms.*.biso", "phases.3.atoms.Mg.biso",
+            "phases.3.atoms.O.biso")
     _ref, result = _fit(
         "cpd-2",
         [corundum_phase(), zincite_phase(), fluorite_phase(),

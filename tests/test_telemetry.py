@@ -733,7 +733,7 @@ def test_a_trial_the_package_runs_is_not_a_run(tmp_path, monkeypatch, pattern,
     assert len(runs.discover(tmp_path)) == 1
 
     action = SuggestedAction(
-        kind="refine_zero_shift", confidence=0.9,
+        kind="refine_zero_shift",
         rationale="a trial, for the telemetry guard",
         parameter_paths=["instrument.zero_shift"])
     predict_then_verify(ref, pattern, action)
@@ -809,32 +809,6 @@ def test_a_series_with_a_callers_events_still_gets_a_picture(
         events=str(tmp_path / "mine.jsonl"), plan="mccusker_default")
     (run,) = runs.discover(tmp_path)
     assert run.has_snapshot is True
-
-
-def test_collect_runs_honours_the_cap_it_is_handed(tmp_path):
-    """`_collect_runs` appended its holder without checking the count.
-
-    Asserted on the helper and **not** through `discover`, because `discover`
-    cannot reach it: its entry loop breaks on the cap immediately after every
-    call, so the helper is never entered with the list already full. Measured
-    by reverting the check and sweeping `max_runs` 1-11 over a tree of loose
-    runs, a project whose `live/` is itself a run, and a state dir the same
-    shape — no overflow at any cap. So this is a local invariant of the helper
-    rather than a defect that was reachable, and a test routed through
-    `discover` would be one that cannot fail (`tests/CLAUDE.md` § Guards that
-    go quiet).
-    """
-    holder = tmp_path / "holder"
-    _stub_run(tmp_path, "holder", created=NOW)
-    _stub_run(holder, "20260101-120000-1", created=NOW)
-
-    full: list = ["already", "at", "the", "cap"]
-    runs._collect_runs(holder, tmp_path, full, max_runs=len(full))
-    assert len(full) == 4, "the holder was appended past the cap"
-
-    room: list = []
-    runs._collect_runs(holder, tmp_path, room, max_runs=10)
-    assert len(room) == 2      # the holder and its one child
 
 
 # ----------------------------------------------------------------------

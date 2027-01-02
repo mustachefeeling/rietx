@@ -21,17 +21,17 @@ export type HelpBoxEntry = {
 };
 
 export const MODEL_HELP: Record<ModelTab, HelpBoxEntry> = {
-  agent: {
-    title: "Agent",
-    lead: "What you and your coding agent did, oldest first. The agent works in a copy, and its proposals land here.",
+  history: {
+    title: "History",
+    lead: "What you and your coding agent did. Click a row to see its steps, and a step to see its details.",
     items: [
-      "Click a row to see its reason and its steps.",
-      "A note goes with the 2θ range you have zoomed to.",
-      "The status bar says what the agent sees of your screen.",
-      "The menu at the top says whether a proposal waits for you.",
+      "Timeline is in the order things were done. Graph draws what came from what. Table lists every step, and a click on a heading sorts it.",
+      "Compare overlays a fit on the pattern. Press it again to take it off.",
+      "Restore goes back to that step: its model, plan and fitted range. Every later step stays in the list.",
+      "Right-click a row to branch from it, name it or write a note on it.",
+      "Your coding agent joins this window with rietx.gui.attach(). Its offers land here, and you can send it notes.",
     ],
-    anchor: "working-with-your-agent",
-    page: "gui-agent",
+    anchor: "history",
   },
   params: {
     title: "Parameters",
@@ -87,9 +87,12 @@ export const GRAPH_HELP: Record<GraphTab, HelpBoxEntry> = {
   },
   peaks: {
     title: "Peaks",
-    lead: "Each window shows the strongest reflection in its part of the pattern.",
+    lead: "Each window shows one peak, numbered on the pattern above. Show chooses which ones open.",
     items: [
-      "‹ and › step to the next one.",
+      "Click a peak on the pattern to show and pin it. Drag a number to move its window.",
+      "Drag across the pattern to zoom in, or scroll over it. Double-click it to zoom out.",
+      "Red under the pattern marks where the fit is worst.",
+      "‹ and › step to the next peak no window shows. Type a 2θ to go straight to it.",
       "The scale stays at the last fit, so a preview that grows a peak runs off the top.",
     ],
     anchor: "the-peaks-graph",
@@ -101,6 +104,7 @@ export const GRAPH_HELP: Record<GraphTab, HelpBoxEntry> = {
       "Chebyshev: a held term keeps its value from the last fit.",
       "P-spline: stiffness sets how smooth the curve must be.",
       "Manual background: click to add a point and drag to move one. Option-click or Delete removes one. A filled point is held at its height.",
+      "Drag from empty space to zoom, and scroll to zoom in 2θ. Double-click, or press Show all, to zoom out.",
     ],
     anchor: "the-background",
   },
@@ -136,20 +140,6 @@ export const GRAPH_HELP: Record<GraphTab, HelpBoxEntry> = {
     ],
     anchor: "series",
   },
-};
-
-/** The bottom panel's History tab (WP-2211), in the design's words, with the
- *  node's menu named where the screen cannot say it. */
-export const HISTORY_HELP: HelpBoxEntry = {
-  title: "History",
-  lead: "Each refinement adds a row, the newest at the bottom.",
-  items: [
-    "Compare overlays that fit on the pattern. Press it again to take it off.",
-    "Restore loads its values as pending edits. Nothing changes until Apply.",
-    "Click a row to read its details at the right: the call that made it, how it ended, its note and its diagnostics.",
-    "Right-click a row to compare its values with the current state, make it current, branch from it, name it or write a note on it.",
-  ],
-  anchor: "history",
 };
 
 /** What the Report tab's `?` box says (WP-2247). */

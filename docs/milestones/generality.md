@@ -6,7 +6,7 @@ general-purpose package. The block 20xx is claimed for it. [`../ROADMAP.md`](../
 § generality carries the short prose, and the WP index lists the rows.
 
 Narrative about the WPs below goes to the record of the release in flight,
-[v1.15](v1.15.md) today, as for every other WP (protocol rule 5).
+[v1.16](v1.16.md) today, as for every other WP (protocol rule 5).
 
 ## Scope
 
@@ -279,8 +279,8 @@ clauses give the aim teeth.
    paths its result numbers depend on, as globs in one table, each row citing the physics
    that couples the number to the path. A diagnostic's level under a purpose is then
    computed: its response where any of its `where` paths matches the purpose's globs,
-   `info` elsewhere. A code with no `where` declares its scope in its audit row (the
-   purposes it bears on, or all), and a code with neither fails a test rather than
+   `info` elsewhere. A code whose `where` cannot carry that declares its scope in its
+   audit row (the purposes it bears on, or all), which counts beside the paths (approved by Yue 2026-12-26, "Yes, allow B"), and a code with neither fails a test rather than
    reading `info` by default: by WP-1076's rule, a pairing nobody checked must not read as
    "not your concern". A level is never authored per code per purpose, and a new purpose
    is one row.

@@ -13,6 +13,7 @@ black-box (each item it reads has a row).
 
 from __future__ import annotations
 
+import math
 import re
 
 import gemmi
@@ -984,13 +985,28 @@ def _macromolecular(text: str) -> str:
 
 def test_a_rich_file_reads_the_same_in_the_macromolecular_names(tmp_path):
     text = _macromolecular(_RICH_SYMMETRY)
-    assert all(f"\n{name}" in text for name in cifmod._MMCIF_NAMES)
+    # the fixture's tensor is a U one, and a block states one kind
+    assert all(f"\n{name}" in text for name in cifmod._MMCIF_NAMES if ".B[" not in name)
     for aniso in (True, False):
         classic, said = _read(tmp_path, _RICH_SYMMETRY, aniso=aniso)
         mm, said_too = _read(tmp_path, text, aniso=aniso)
         assert mm.model_dump() == classic.model_dump()
         assert [d.code for d in said_too] == [d.code for d in said]
     assert "CIF_ANISO_COLLAPSED" in [d.code for d in said]
+
+
+def test_a_b_tensor_reads_the_same_in_the_macromolecular_names(tmp_path):
+    """B_ij = 8 pi^2 U_ij: dropped before under these names, with nothing said."""
+    classic = _RICH_B.replace("_atom_site_aniso_U_", "_atom_site_aniso_B_").replace(
+        "Fe1 0.010 0.012 0.013 0.0 0.002 0.0", "Fe1 0.790 0.947 1.026 0.0 0.158 0.0")
+    text = _macromolecular(classic)
+    assert "\n_atom_site_anisotrop.B[1][1]" in text
+    ddl1, said = _read(tmp_path, classic, aniso=True)
+    mm, said_too = _read(tmp_path, text, aniso=True)
+    assert mm.model_dump() == ddl1.model_dump()
+    assert [d.code for d in said_too] == [d.code for d in said]
+    site = mm.phases[0].atoms[0]
+    assert site.aniso.values()[0] == pytest.approx(0.790 / (8 * math.pi**2))
 
 
 @pytest.mark.parametrize("name, value", [
@@ -1130,10 +1146,12 @@ def test_operators_at_an_untabulated_origin_settle_a_hall_symbol_too(tmp_path):
     assert gemmi.find_spacegroup_by_ops(gemmi.GroupOps([gemmi.Op(t) for t in moved])) is None
     loop = _loop(_LOOP_TAGS[0], moved)
     structure, _ = _read(tmp_path, _symbol_and_hall("P n m a", "-P 1", loop))
-    assert _group(structure) == "P n m a"
-    # of one type, so the list is no evidence for either setting
-    with pytest.raises(ValueError, match="does not settle which is right"):
-        _read(tmp_path, _symbol_and_hall("P n m a", gemmi.SpaceGroup("P b n m").hall, loop))
+    assert _group(structure) == "P n m a [unnamed in this cell]"
+    # of one type with both symbols, and the list is still the group read
+    text = _symbol_and_hall("P n m a", gemmi.SpaceGroup("P b n m").hall, loop)
+    structure, _ = _read(tmp_path, text)
+    assert _group(structure) == "P n m a [unnamed in this cell]"
+    assert len(structure.phases[0].symmetry_operations) == len(moved)
 
 
 def test_a_list_nothing_can_use_does_not_settle_a_hall_symbol(tmp_path):

@@ -222,7 +222,9 @@ describe("the rebuilt frame's one-column threshold (WP-2231)", () => {
       fileURLToPath(new URL("../next/Frame.svelte", import.meta.url)), "utf-8");
     expect(svelte).toContain("frameStacks(windowWidth, graphsMin, modelMin)");
     expect(svelte).toContain("keep={stacked ? FRAME_MIN_HEIGHT : graphsMin}");
-    expect(svelte).toContain('setProperty("--frame-min-width", `${graphsMin}px`)');
+    // the window's own floor never passes the default stop's: a window that
+    // narrow has its graph tabs in the rail, whatever the words' size
+    expect(svelte).toContain("Math.min(graphsMin, GRAPHS_MIN_BY_DENSITY.default)");
   });
 
   // the model's floor is the action bar at its narrowest at the stop's
@@ -243,13 +245,13 @@ describe("the stacked frame's one-pane threshold (WP-2409)", () => {
 
   it("is the sum of the two panes' height floors", () => {
     expect(frameShortThreshold()).toBe(FRAME_MIN_HEIGHT + MODEL_MIN_HEIGHT_BY_DENSITY.default);
-    expect(frameShortThreshold()).toBe(569);
+    expect(frameShortThreshold()).toBe(593);
     expect(frameShort(frameShortThreshold() - 1)).toBe(true);
     expect(frameShort(frameShortThreshold())).toBe(false);
   });
 
   // the measured case: 800 x 800 leaves 735 px of room, and the Console open
-  // at its default 200 px leaves 535, where the Agent list was 47 px high
+  // at its default 200 px leaves 535, where the agent's list was 47 px high
   it("holds one pane at 800 x 800 with the Console open, and both with it shut", () => {
     expect(frameShort(535)).toBe(true);
     expect(frameShort(735)).toBe(false);
@@ -262,8 +264,8 @@ describe("the stacked frame's one-pane threshold (WP-2409)", () => {
   it("takes the model's floor of the density in force", () => {
     expect(MODEL_MIN_HEIGHT_BY_DENSITY.reading).toBeGreaterThan(MODEL_MIN_HEIGHT_BY_DENSITY.default);
     expect(MODEL_MIN_HEIGHT_BY_DENSITY.compact).toBeLessThan(MODEL_MIN_HEIGHT_BY_DENSITY.default);
-    expect(frameShort(570, FRAME_MIN_HEIGHT, MODEL_MIN_HEIGHT_BY_DENSITY.reading)).toBe(true);
-    expect(frameShort(566, FRAME_MIN_HEIGHT, MODEL_MIN_HEIGHT_BY_DENSITY.compact)).toBe(false);
+    expect(frameShort(594, FRAME_MIN_HEIGHT, MODEL_MIN_HEIGHT_BY_DENSITY.reading)).toBe(true);
+    expect(frameShort(592, FRAME_MIN_HEIGHT, MODEL_MIN_HEIGHT_BY_DENSITY.compact)).toBe(false);
     const text = svelte();
     expect(text).toContain("const modelMinHeight = $derived(MODEL_MIN_HEIGHT_BY_DENSITY[density]);");
     expect(text).toContain("frameShort(room, FRAME_MIN_HEIGHT, modelMinHeight)");
