@@ -1175,6 +1175,32 @@ def any_phase_needs_p1(structure) -> bool:
     return False
 
 
+def _unmatched_free(refined, structure, instrument) -> list[str]:
+    """The entries of a ``free=`` list of paths that free nothing.
+
+    The list is read literally, so a glob never matches, and neither does a path
+    that no row of the model has. Without ``instrument`` an ``instrument.`` path
+    is not judged: a structure-only file holds none of them.
+    """
+    if refined.free_paths is None:      # a fit's own rows, or the stored flags
+        return []
+    from ...params.vector import ParameterTable, is_literal_path
+    from ...schemas.instrument import Instrument
+
+    try:
+        known = {e.path for e in ParameterTable(
+            structure,
+            instrument or Instrument.constant_wavelength_neutron(1.0),
+            joint=True).entries}
+    except ValueError:      # stored flags the table refuses, which free= replaces
+        known = None
+    written = {path for path, _, _ in refined.carriers.values()} | refined.unnamed
+    return sorted(
+        p for p in refined.free_paths - written
+        if (instrument is not None or not p.startswith("instrument."))
+        and (not is_literal_path(p) or (known is not None and p not in known)))
+
+
 def from_structure_refined(structure, *, free: Any = None, scale: str | None = None,
                            instrument=None, pattern=None, data_name: str | None = None,
                            p1_expand: bool | Literal["auto"] = False, diagnostics=None,
@@ -1183,11 +1209,12 @@ def from_structure_refined(structure, *, free: Any = None, scale: str | None = N
     check_p1_expand(p1_expand)
     from ..._about import DIST_NAME
     from ...crystallography.symmetry import refuse_modulation
-    from .export_loss import background_freed, flags_left_out
+    from .export_loss import background_freed, flags_left_out, free_unmatched
     from .topas import (
         _GroupIdentityRefusal,
         _magnetic_group_line,
         _refined_diagnostics,
+        _refuse_propagation_vector,
         _sign_first,
         refuse_distortion_modes,
         refuse_operation_list,
@@ -1208,6 +1235,7 @@ def from_structure_refined(structure, *, free: Any = None, scale: str | None = N
                              f"`.inp`: it carries a double quote or a line break. "
                              f"Set phase.name to a name without it")
         refuse_modulation(phase, "a TOPAS `.inp`")
+        _refuse_propagation_vector(phase)
         refuse_operation_list(phase, "a TOPAS `.inp`")
         refuse_distortion_modes(phase, "a TOPAS `.inp`")
         refuse_parent_cell(phase, "a TOPAS `.inp`")
@@ -1277,13 +1305,17 @@ def from_structure_refined(structure, *, free: Any = None, scale: str | None = N
         diagnostics.extend(_refined_diagnostics(structure, instrument, pattern))
         named = {w for d in diagnostics[start:] if d.level == "warning"
                  for w in d.where}
+        unmatched = _unmatched_free(refined, structure, instrument)
+        free_unmatched(diagnostics, unmatched)
+        named.update(unmatched)
         # what the caller asked this file to hold: a structure alone, its peak
         # shape too, or the whole instrument
         parts = ("phases.",) if instrument is None else (
             ("phases.", "instrument.profile.") if pattern is None
             else ("phases.", "instrument."))
         flags_left_out(diagnostics, structure,
-                       [p for p in refined.unwritten() if p.startswith(parts)],
+                       [p for p in refined.unwritten()
+                        if p.startswith(parts) and p not in unmatched],
                        named, code="TOPAS_FIELD_NOT_WRITTEN", file=".inp",
                        program="TOPAS")
         background_freed(diagnostics, refined.freed)

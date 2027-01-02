@@ -96,7 +96,8 @@ The anti-translation partners of a supercell, and a `tie_equal` across copies, c
 `p1_expand="auto"` restates only a phase TOPAS cannot name as it stands (a k ≠ 0 supercell, a family group with no tabulated number, a non-standard setting, one of the nine numbers that name two settings, a larger nuclear parent) and writes every other phase in its own group.
 When it restates a phase it writes the tied form, and names each phase it restated with [`TOPAS_PHASE_RESTATED_IN_P1`](diagnostics-projects.md#topas_phase_restated_in_p1).
 When nothing needs restating it writes the plain form.
-It does not lift the refusal of a magnetic group with no moment or of a phase's own k.
+It does not lift the refusal of a magnetic group with no moment.
+Neither it nor `p1_expand=True` lifts the refusal of a phase's own k.
 
 A magnetic-only width (`magnetic_lor_size`, `magnetic_lor_strain`) has no keyword in a TOPAS `str`, which has one peak shape.
 With `instrument=`, a phase that carries one is written as two `str` sharing every parameter: the nuclear part, and `"<name> magnetic part"`, which lists only the moment-bearing sites, each `mag_only`, under the magnetic group, with the two widths added to its Lorentzian terms.

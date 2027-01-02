@@ -496,3 +496,22 @@ def test_stored_flags_free_a_flagged_width_on_either_route(kwargs):
     text = from_structure(structure, **kwargs)
     assert "prm p0_lor_size 0 min 0" in text
     assert "lor_fwhm = (p0_lor_size)/Cos(Th);" in text
+
+
+def test_a_free_entry_that_names_no_parameter_is_named(tmp_path):
+    """``free=`` reads its list literally, so a glob or a misspelling frees nothing."""
+    structure = _stored_flags_phase()
+
+    def said(free):
+        diags = []
+        text = from_structure(structure, free=free, diagnostics=diags)
+        return text, [d for d in diags if d.message.startswith("free=")]
+
+    wrong = ["*cell*", "phases.*.scale", "phases.0.cel.a"]
+    text, (note,) = said(["phases.0.scale", *wrong])
+    assert (note.code, note.level) == ("TOPAS_FIELD_NOT_WRITTEN", "warning")
+    assert note.where == sorted(wrong)
+    right, none = said(["phases.0.scale"])
+    assert not none and text == right      # the note changes nothing in the file
+    # a structure-only file holds no instrument term, so none is judged
+    assert not said(["phases.0.scale", "instrument.zero_shift"])[1]

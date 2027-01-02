@@ -372,6 +372,20 @@ def flags_left_out(diagnostics: list | None, structure, paths, named, *,
                     f"{'it' if one else 'each'} in {program} where it can be."))
 
 
+def free_unmatched(diagnostics: list, paths: list[str]) -> None:
+    """Name the ``free=`` entries of a TOPAS write that free nothing."""
+    if not paths:
+        return
+    one = len(paths) == 1
+    _left_out(
+        diagnostics, "TOPAS_FIELD_NOT_WRITTEN", where=paths,
+        message=(f"free= refined nothing for {and_list([repr(p) for p in paths])}, "
+                 f"which {'names' if one else 'name'} no parameter of this model. "
+                 f"It takes full dot-paths, not patterns."),
+        suggestion="Pass the paths Refinement.parameters() lists, or pass the "
+                   "Refinement itself as free=.")
+
+
 def background_freed(diagnostics: list, paths: list[str]) -> None:
     """Name the held background coefficients a TOPAS file refines all the same."""
     if not paths:

@@ -7058,6 +7058,22 @@ class _GroupIdentityRefusal(ValueError):
     phase's own k, which P 1 carries no better."""
 
 
+def _refuse_propagation_vector(phase) -> None:
+    """Refuse a phase's k hypothesis (``Phase.propagation_vector``).
+
+    A ``str`` has no keyword for one. Called on every route before any P 1
+    restatement, which clears the field.
+    """
+    if phase.propagation_vector is not None:
+        raise ValueError(
+            f"phase {phase.name!r} cannot be written to a TOPAS `.inp`: it "
+            f"carries the propagation vector k = "
+            f"({', '.join(phase.propagation_vector)}), and a TOPAS `str` has no "
+            f"keyword for one, so the file would read back as k = 0. The "
+            f"Structure's own JSON (Structure.model_dump_json) carries a k "
+            f"hypothesis; no CIF this package writes does")
+
+
 def _magnetic_group_line(phase, *, ion_species_ok: bool = False) -> str | None:
     """The ``mag_space_group`` value to write for ``phase``, or a refusal.
 
@@ -7110,13 +7126,7 @@ def _magnetic_group_line(phase, *, ion_species_ok: bool = False) -> str | None:
     from ...schemas.structure import MagneticSymmetry
 
     where = f"phase {phase.name!r} cannot be written to a TOPAS `.inp`"
-    if getattr(phase, "propagation_vector", None) is not None:
-        raise ValueError(
-            f"{where}: it carries the propagation vector k = "
-            f"({', '.join(phase.propagation_vector)}), and a TOPAS `str` has no "
-            f"keyword for one, so the file would read back as k = 0. The "
-            f"Structure's own JSON (Structure.model_dump_json) carries a k "
-            f"hypothesis; no CIF this package writes does")
+    _refuse_propagation_vector(phase)
     mag = phase.magnetic_symmetry
     if mag is None:
         return None
@@ -7552,6 +7562,7 @@ def from_structure(structure: Structure, *,
     check_p1_expand(p1_expand)
     for phase in structure.phases:
         refuse_modulation(phase, "a TOPAS `.inp`")
+        _refuse_propagation_vector(phase)
     refined_path = (free is not None or scale is not None
                     or instrument is not None or pattern is not None
                     or _flags_misstate_the_table(structure))

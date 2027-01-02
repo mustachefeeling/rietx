@@ -6624,7 +6624,8 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "rietx refined or held without the atoms, and so does an instrument term, "
             "such as the zero shift, which is named when the file was written without the measured pattern. Restraints, "
             "rigid bodies and refine flags do not move the calculated pattern, but "
-            "TOPAS refines without them."
+            "TOPAS refines without them. An entry of a free= list that names no "
+            "parameter is named here too: TOPAS refines nothing for it."
         ),
     ),
     "TOPAS_FIRST_RUN_READ": HelpEntry(

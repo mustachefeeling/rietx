@@ -166,9 +166,9 @@ def test_auto_does_not_swallow_a_refusal_p1_does_not_fix(tmp_path):
     with pytest.raises(ValueError, match="no site moment"):
         rx.write_topas_inp(_child_structure(atoms=bare), tmp_path / "a.inp",
                            p1_expand="auto", scale="rietx")
-    with pytest.raises(ValueError, match="propagation vector"):
-        rx.write_topas_inp(_child_structure(propagation_vector=("1/2", "0", "0")),
-                           tmp_path / "b.inp", p1_expand="auto", scale="rietx")
+    with pytest.raises(ValueError, match=r"propagation vector k = \(0, 0, 1/2\)"):
+        rx.write_topas_inp(_k_hypothesis()[2], tmp_path / "b.inp",
+                           p1_expand="auto", scale="rietx")
     rx.write_topas_inp(_child_structure(), tmp_path / "c.inp",       # positive arm
                        p1_expand="auto", scale="rietx")
 
@@ -209,3 +209,28 @@ def test_run_control_needs_a_pattern_as_well_as_an_instrument(tmp_path):
     assert "r_wp 0" not in (tmp_path / "i.inp").read_text(encoding="utf-8")
     rx.write_topas_inp(ref.fitted_structure, tmp_path / "p.inp", pattern=pattern, **kw)
     assert "r_wp 0" in (tmp_path / "p.inp").read_text(encoding="utf-8")
+
+
+def _k_hypothesis():
+    """A nuclear phase with its own k. The schema refuses k beside a moment model."""
+    from tests.topas_export_cases import case_nacl_neutron
+    ref, pattern = case_nacl_neutron()
+    phase = ref.fitted_structure.phases[0].model_copy(
+        update={"propagation_vector": ("0", "0", "1/2")})
+    return ref, pattern, rx.Structure(phases=[phase])
+
+
+@pytest.mark.parametrize("route", ["held", "free", "instrument", "whole"])
+def test_p1_expand_true_does_not_drop_a_phases_own_k(tmp_path, route):
+    """The P 1 restatement clears ``propagation_vector``, so the refusal comes first."""
+    ref, pattern, stated = _k_hypothesis()
+    kw = {"held": {}, "free": {"free": ["phases.0.scale"]},
+          "instrument": {"instrument": ref.fitted_instrument},
+          "whole": {"instrument": ref.fitted_instrument, "pattern": pattern}}[route]
+    with pytest.raises(ValueError, match=r"propagation vector k = \(0, 0, 1/2\)"):
+        rx.write_topas_inp(stated, tmp_path / "k.inp", p1_expand=True, **kw)
+    assert not (tmp_path / "k.inp").exists()
+    # positive arm: a supercell that records its parent k still writes
+    child = _child_structure()
+    assert child.phases[0].magnetic_symmetry.parent.propagation_vectors
+    rx.write_topas_inp(child, tmp_path / "child.inp", p1_expand=True)
