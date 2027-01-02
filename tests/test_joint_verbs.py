@@ -827,6 +827,61 @@ def test_refit_solves_at_the_closing_stages_tolerance(pair):
     assert _ref().refit(pair, result=saved, telemetry=False).stages[0].ftol == 1e-7
 
 
+@pytest.mark.parametrize(("stage", "plan"), [
+    ({}, {"phase_support_sigma": None}),
+    ({}, {"correlation_guard": 0.5}),
+    ({}, {"shift_over_esd_tol": None}),
+    ({"window_slack_deg": 0.1}, {}),
+    ({"lorentz_window_tol": 1e-3}, {"closing_window_tol": None}),
+    ({"ftol": 1e-7}, {}),
+], ids=lambda kw: next(iter(kw), ""))
+def test_refit_runs_under_every_setting_the_fit_ended_on(pair, monkeypatch, stage, plan):
+    """The restart is the stage a leave-one-out refit runs (``_refit_plan``):
+    the last stage's settings and the plan's."""
+    stages = list(_cheap_joint_plan().stages)
+    stages[-1] = dataclasses.replace(stages[-1], **stage)
+    ref = _ref()
+    ref.fit(pair, plan=RefinementPlan(stages=stages, **plan), telemetry=False)
+    ran = []
+    run = JointRefinement._run_plan
+    monkeypatch.setattr(JointRefinement, "_run_plan", lambda self, p, *a, **kw: (
+        ran.append(p), run(self, p, *a, **kw))[1])
+    ref.refit(pair, telemetry=False)
+    ref.refit(pair, telemetry=False)        # and a restart of the restart
+    for p in ran:
+        (one,) = p.run_stages()
+        assert one.name == "restart"
+        for name, value in stage.items():
+            assert getattr(one, name) == value
+        for name, value in plan.items():
+            if name != "closing_window_tol":
+                assert getattr(p, name) == value
+
+
+def test_refit_frees_a_weak_phase_the_fit_was_told_to_free():
+    """Ni at about 2σ under ``phase_support_sigma=None``: the fit refined its
+    cell, and the restart held it and dropped the row."""
+    from rietx.schemas.structure import Structure
+    from tests.test_joint_report import LAMS, _lab6, _ni, _simulated, _staged
+
+    ratio = LAMS[1] / LAMS[0]
+    made = [_simulated([_lab6(0.02 * x), _ni(2e-8, 0.02 * x)], lam, lo, hi, seed)
+            for x, lam, lo, hi, seed in ((1.0, LAMS[0], 3.0, 20.0, 1),
+                                         (ratio, LAMS[1], 6.0, 34.0, 51))]
+    data = [d for d, _ in made]
+    got = {}
+    for sigma in (None, 3.0):
+        ref = JointRefinement(Structure(phases=[_lab6(0.02), _ni(2e-8, 0.02)]),
+                              [ins.model_copy(deep=True) for _, ins in made])
+        plan = dataclasses.replace(_staged("phases.*.cell.*"), phase_support_sigma=sigma)
+        results = [ref.fit(data, plan=plan, telemetry=False),
+                   ref.refit(data, telemetry=False)]
+        assert max(h.qpa.phases[1].support_sigma for h in results[0].patterns) < 3.0
+        got[sigma] = ["phases.1.cell.a" in {p.path for p in r.parameters if p.vary}
+                      for r in results]
+    assert got == {None: [True, True], 3.0: [False, False]}
+
+
 def test_refit_restarts_at_the_fits_restraint_weight():
     """A fit whose last stage weights its restraints at c_w = 0.25 restarted
     at c_w = 1, the ``Stage`` default, and moved.  The restart stage takes the

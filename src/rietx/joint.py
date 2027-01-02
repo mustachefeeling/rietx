@@ -2839,11 +2839,14 @@ class JointRefinement:
         them, unless its window is passed.  A rigid body is turned to where
         the result's atoms are (:func:`_write_restart`).
 
-        The stage solves as the fit's closing stage did: at its ``ftol``
-        (``StageResult.ftol``) and at the restraint weight c_w the result
-        reports (``RestraintReport.weight_scale``), as a plan's closing stage
-        copies its last stage's.  At c_w = 1 or the default tolerance a
-        restart of a fit that ended elsewhere would move it.
+        The stage solves as the fit's closing stage did, under every setting
+        of the plan that fit ran (:func:`_refit_plan`), so a phase the plan
+        freed below ``phase_support_sigma`` is free in the restart too.  A
+        saved ``result`` records three of them: the ``ftol``
+        (``StageResult.ftol``), the window fraction, and the restraint weight
+        c_w (``RestraintReport.weight_scale``).  At c_w = 1 or the default
+        tolerance a restart of a fit that ended elsewhere would move it.  The
+        plan's other settings are the defaults there.
 
         A restart of a converged fit stops in that one stage and moves nothing
         by more than 0.01 esd.  Holds and ties declared since are honoured,
@@ -2879,14 +2882,19 @@ class JointRefinement:
         known = self.mtable.known_paths()
         free = [p.path for p in start.parameters if p.vary and p.path in known
                 and self.mtable.held_by(p.path) != "caller"]
-        last = start.stages[-1] if start.stages else None
-        # the closing stage's tolerance and c_w, which it took from the
-        # plan's last stage (``RefinementPlan.closing_stage``)
-        c_w = 1.0 if start.restraints is None else start.restraints.weight_scale
-        stage = Stage("restart", free, ftol=None if last is None else last.ftol,
-                      restraint_weight_scale=c_w)
-        plan = _RestartPlan(stages=[stage],
-                            window_tol=None if last is None else last.window_area_tol)
+        if result is None:
+            # every setting the fit ended on, as leave-one-out's refits take it
+            plan = _refit_plan(self._answer_plan, "restart", free)
+        else:
+            # what a saved result records of them: the closing stage's
+            # tolerance, windows and c_w, which it took from the plan's last
+            # stage (``RefinementPlan.closing_stage``)
+            last = start.stages[-1] if start.stages else None
+            c_w = 1.0 if start.restraints is None else start.restraints.weight_scale
+            stage = Stage("restart", free, ftol=None if last is None else last.ftol,
+                          restraint_weight_scale=c_w)
+            plan = _RestartPlan(stages=[stage],
+                                window_tol=None if last is None else last.window_area_tol)
         kw.setdefault("mode", start.mode)
         kw.setdefault("weights", [h.weight for h in start.patterns])
         return self.fit(data, plan=plan, **kw)
