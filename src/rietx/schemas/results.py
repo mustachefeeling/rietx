@@ -4172,8 +4172,10 @@ def _names_pattern(d: Diagnostic, h: int) -> bool:
         return d.value is not None and int(d.value) == h
     if d.code in FINDINGS_IN_EVERY_VIEW:
         return True
-    prefix = f"pattern.{h}."
-    return any(p.startswith(prefix) for p in d.where)
+    # the pattern itself (``BANK_LEAVE_ONE_OUT``) or a row of it; the dot keeps
+    # pattern 10 out of pattern 1's view
+    name = f"pattern.{h}"
+    return any(p == name or p.startswith(name + ".") for p in d.where)
 
 
 class MagneticWidthRungs(Base):
@@ -4791,8 +4793,8 @@ class RefinementResult(Base):
 
         The view's ``diagnostics`` are pattern ``h``'s own, then the
         joint result's top-level findings that a reader of this pattern must
-        see, each once (WP-2028): a finding whose ``where`` names a
-        ``pattern.<h>.`` row, ``STAGE_FREED_NOTHING`` whose ``value`` is ``h``,
+        see, each once (WP-2028): a finding whose ``where`` names
+        ``pattern.<h>`` or a row of it, ``STAGE_FREED_NOTHING`` whose ``value`` is ``h``,
         and the fit-wide :data:`FINDINGS_IN_EVERY_VIEW`.  Their ``where``
         keeps the joint spelling.  The rest stay on the joint result.
         """

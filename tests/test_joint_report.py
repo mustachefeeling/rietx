@@ -27,6 +27,7 @@ from rietx.schemas.plan import PREDICTED_CHI2_REDUCTION_TOL
 from rietx.strategy.staged import RefinementPlan
 from tests.test_multi_histogram import (
     _broadened,
+    _cheap_joint_plan,
     _width_plan,
     _width_start,
     perturbed_inputs,
@@ -1774,3 +1775,25 @@ def test_a_strain_an_equation_sets_is_each_patterns_to_quote():
             assert term.coefficient == row.value == pytest.approx(truth, abs=0.005)
             assert term.value == pytest.approx(math.pi / 360.0 * row.value, rel=1e-12)
             assert term.esd == pytest.approx(math.pi / 360.0 * row.stderr, rel=1e-12)
+
+
+def test_a_finding_that_names_a_pattern_reaches_its_view(two_patterns):
+    """``BANK_LEAVE_ONE_OUT`` names ``pattern.<h>`` and no row of it."""
+    structure, instruments = perturbed_inputs()
+    result = JointRefinement(structure, instruments).fit(
+        two_patterns, plan=_cheap_joint_plan(), telemetry=False, leave_one_out=True)
+    for h, top in enumerate(_codes(result, "BANK_LEAVE_ONE_OUT")):
+        assert top.where == [f"pattern.{h}"]
+        assert [d for d in result.for_pattern(h).diagnostics
+                if d.code == "BANK_LEAVE_ONE_OUT"] == [top]
+
+
+def test_pattern_ten_is_not_pattern_one(two_patterns):
+    result = _one_stage(two_patterns, [])
+    many = result.model_copy(update={
+        "patterns": [result.patterns[h % 2] for h in range(11)],
+        "diagnostics": [Diagnostic(level="info", code="BANK_LEAVE_ONE_OUT", message=w,
+                                   where=[w]) for w in ("pattern.1", "pattern.10")]})
+    got = {h: [d.message for d in many.for_pattern(h).diagnostics
+               if d.code == "BANK_LEAVE_ONE_OUT"] for h in (0, 1, 10)}
+    assert got == {0: [], 1: ["pattern.1"], 10: ["pattern.10"]}
