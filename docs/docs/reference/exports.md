@@ -238,6 +238,7 @@ Every emission line has its own rows, so under a Cu Kα doublet a reflection app
 Reflections that coincide stay separate rows, such as LaB6's (2 2 1) and (3 0 0); add their intensities for the height of the line a diffractometer draws.
 
 A range has no pattern to take intensities from, so they come from each phase's atoms, or from the table a phase with `intensities="extracted"` holds.
+A satellite row of a phase without that table has neither, so its `intensity` and `relative_intensity` are `None`: skip those rows before you format or add them.
 The call raises `ValueError` before any work in these cases.
 
 | Case | What to do instead |

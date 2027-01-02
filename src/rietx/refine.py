@@ -13142,8 +13142,9 @@ class Refinement:
 
         Notes
         -----
-        See :func:`rietx.io.exporters.reflection_table`.  In Le Bail/Pawley
-        mode the intensities are the extracted/refined ones held on the model,
+        See :func:`rietx.io.exporters.reflection_table`.  In Rietveld mode a
+        satellite's intensity is ``None`` unless the phase holds a table of
+        them, since no atom states it.  In Le Bail/Pawley mode the intensities are the extracted/refined ones held on the model,
         and ``None`` where no emission line is centred between the ends of the
         fitted data, or no fitted point lies under any line.
         On a time-of-flight bank there is one row per reflection, placed by
