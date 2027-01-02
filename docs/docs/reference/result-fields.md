@@ -1,10 +1,10 @@
 # Result fields
 
 This page says what each field of a `RefinementResult`, a `StageResult`, and the report's `ResidualPeak`, `TOFResidualPeak`, `FlankEvidence` and `StrainAnalysis` holds, and what it means when it is empty.
-The fields of a `SeriesResult` and a `SeriesEntry` are on [Series result fields](result-fields-series.md), and those of an `AbsorptionCorrection` and a `RestraintRow` on [Absorption and restraint fields](result-fields-records.md).
+Two more pages hold the [series result fields](result-fields-series.md) and the [absorption and restraint fields](result-fields-records.md).
 
-A number in a field costs nothing until you read it, so a statistic that does not tell one fit from another is kept in a field and explained here, rather than raised as a diagnostic on every run.
-The entries are generated from `rietx.help.RESULT_FIELD_HELP`, the one place each is written.
+A number in a field costs nothing until you read it, so a statistic that does not tell one fit from another is kept in a field and explained here, not raised as a diagnostic on every run.
+The entries are generated from `rietx.help.RESULT_FIELD_HELP`.
 [The refinement result](result.md) and the [report reference](report.md) show the same types in use.
 
 ## Looking one up in code
@@ -17,13 +17,11 @@ from rietx.help import explain
 
 entry = explain("RefinementResult.status")
 print(entry.title)
-print(explain("BOUND_HIT") is not None)
 print(explain("NO_SUCH_CODE"))
 ```
 
 ```text
 Solver exit
-True
 None
 ```
 
