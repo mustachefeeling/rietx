@@ -1,0 +1,1 @@
+- `RESTRAINT_BODY_CONTACTS_UNCHECKED` no longer names a torsion or a Z-matrix dihedral at 180° as moved when the fit wrote it back one rounding past 180, which reads as −180°.

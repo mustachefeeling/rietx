@@ -20505,7 +20505,9 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
     phase as the run started (:func:`_anti_bump_start_phases`), so a phase
     without an anti-bump row is never searched, and a torsion or internal
     that did not move cannot have folded anything the caller did not start
-    from.  Dihedrals are compared wrapped, as torsion angles are.
+    from.  Dihedrals and torsion angles are compared by their wrapped
+    difference, since 180 written back with its last digit rounded up is stored
+    just inside −180.
     """
     from ._display import moved
     from .model.restraints import body_own_rows
@@ -20515,6 +20517,10 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
         # every internal by (line, name), a dihedral wrapped like a torsion
         return {(k, n): (wrap_degrees(p.value) if n == "dihedral" else p.value)
                 for k, line in enumerate(body.zmatrix) for n, p in line.internals()}
+
+    def same(a: float, b: float, *, turn: bool) -> bool:
+        return math.isclose(a + wrap_degrees(b - a) if turn else b, a,
+                            rel_tol=1e-12, abs_tol=1e-12)
 
     out: list[Diagnostic] = []
     for phase, start in zip(structure.phases, since, strict=True):
@@ -20530,15 +20536,13 @@ def _body_contacts_unchecked_diagnostics(structure: Structure,
         for body in phase.rigid_bodies:
             was = before.get(body.name, {})
             turns = [(t.name, was[t.name], t.angle) for t in body.torsions
-                     if t.name in was and not math.isclose(
-                         wrap_degrees(t.angle), was[t.name],
-                         rel_tol=1e-12, abs_tol=1e-12)]
+                     if t.name in was and not same(was[t.name], t.angle, turn=True)]
             if turns:
                 turned_in[body.name] = turns
             was_z = before_z.get(body.name, {})
             moved_z = [(key, was_z[key], v) for key, v in internals(body).items()
-                       if key in was_z and not math.isclose(
-                           v, was_z[key], rel_tol=1e-12, abs_tol=1e-12)]
+                       if key in was_z
+                       and not same(was_z[key], v, turn=key[1] == "dihedral")]
             if moved_z:
                 moved_in[body.name] = moved_z
         # the row count reads every row's image, so it runs only where a

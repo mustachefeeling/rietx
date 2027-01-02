@@ -412,6 +412,10 @@ def _zchain_phase(dihedral: float = 180.0, r5: float = 1.5) -> Phase:
                     zmatrix=lines)
 
 
+#: The largest angle below 180° that a float holds.
+PAST_180 = float(np.nextafter(180.0, 0.0))
+
+
 def _zchain_run(dihedral: float, r5: float = 1.5) -> tuple[Structure, list]:
     """The Z chain listed extended and answered at ``dihedral`` (and ``r5``)."""
     start = _zchain_phase()
@@ -451,6 +455,23 @@ def test_z_internals_that_fold_a_body_warn_that_its_contacts_are_unchecked():
     assert "torsion(s)" not in d.message
     assert "contacts inside the molecule are not checked" in d.message
     assert "hold the Z-matrix internal" in d.suggestion
+
+
+@pytest.mark.parametrize("run", [_zchain_run, lambda v: _chain_run(v, 0.0)],
+                         ids=["Z-matrix dihedral", "torsion"])
+@pytest.mark.parametrize("before, after", [(180.0, -PAST_180), (-PAST_180, 180.0)])
+def test_a_dihedral_at_180_rounded_past_it_did_not_move(run, before, after):
+    """A write-back that rounds 180° up by its last digit stores the angle one
+    digit inside −180°, and that was named as a turn of a whole circle.  A
+    small turn across 180° is still named."""
+    from rietx.refine import _body_contacts_unchecked_diagnostics
+
+    since = [run(before)[0].phases[0]]
+    assert since[0].restraints
+    assert _body_contacts_unchecked_diagnostics(run(after)[0], since) == []
+    (d,) = _body_contacts_unchecked_diagnostics(
+        run(float(np.copysign(179.9, after)))[0], since)
+    assert "180.0° → " in d.message and "179.9°" in d.message
 
 
 def test_a_moved_z_length_counts_and_unmoved_z_internals_stay_silent():
