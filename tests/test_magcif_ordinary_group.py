@@ -382,6 +382,34 @@ def test_two_ordinary_statements_that_contradict_leave_the_operators_group(
     assert "CIF_MAGNETIC_NUCLEAR_SETTING" in [d.code for d in notes]
 
 
+@pytest.mark.parametrize("magnetic", [
+    "_space_group_magn.name_BNS  \"P m' m' 2\"", "_space_group_magn.number_BNS  ?"],
+    ids=["a name", "a null number"])
+@pytest.mark.parametrize("stated", [
+    "_space_group_name_H-M_alt 'P n m a'\n_space_group_name_Hall 'P 2 -2'",
+    "_space_group_name_H-M_alt 'P m m 2'\n_symmetry_space_group_name_H-M 'P n m a'",
+    "_space_group_name_H-M_alt 'P n m a'\n"
+    + _loop(["x,y,z", "-x,-y,z", "x,-y,z", "-x,y,z"]),
+], ids=["Hall symbol", "older tag", "operator loop"])
+def test_no_magnetic_operators_are_offered_where_the_file_states_none(
+        tmp_path, stated, magnetic):
+    """A magnetic tag is no operator list.  The refusal offered
+    nuclear_group='file' there, which then raised an AttributeError."""
+    path = tmp_path / "tags_only.cif"
+    path.write_text(
+        f"data_tags\n{magnetic}\n{stated}\n"
+        "_cell_length_a 5\n_cell_length_b 6\n_cell_length_c 7\n"
+        "_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n"
+        "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n"
+        "_atom_site_fract_y\n_atom_site_fract_z\nFe1 Fe3+ 0.1 0.2 0.3\n",
+        encoding="utf-8")
+    for choice in ("auto", "file"):
+        with pytest.raises(ValueError, match="P n m a.*P m m 2|P m m 2.*P n m a") as said:
+            structure_from_cif(str(path), nuclear_group=choice)
+        assert "nuclear_group" not in str(said.value)
+        assert "magnetic operators" not in str(said.value)
+
+
 def test_parent_refused_says_nothing_of_auto_where_auto_refuses_too(tmp_path):
     path = _write(tmp_path, "_space_group_name_H-M_alt 'P n m a'",
                   **{**_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1"]), "parent": "P n n n:1",

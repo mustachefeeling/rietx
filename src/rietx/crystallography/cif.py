@@ -2857,18 +2857,22 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     # only, so a DDLm-spelled cell, operator loop or site was dropped (#2324)
     file_tags = _read_ddlm_names(source, path)
 
-    nothing = ("no ordinary statement in the file" if _magnetic_content(text)
+    # the operators themselves: a BNS name or number alone gives no group to
+    # build the atoms under
+    has_operators = _magnetic_content(text) and any(
+        magcif._column(source, "_space_group_symop_magn_operation.xyz"))
+    nothing = ("no ordinary statement in the file" if has_operators
                else "nothing in the file")
 
     def contradict(check, *args, **kwargs) -> bool:
         """Whether two ordinary statements of the group contradict each other
-        and the caller has said that neither counts.  A magnetic CIF has a
-        third statement, its magnetic operators, which nuclear_group='file'
-        takes; the refusal says so there."""
+        and the caller has said that neither counts.  A CIF with magnetic
+        operators has a third statement, which nuclear_group='file' takes; the
+        refusal says so there, and only there."""
         try:
             check(*args, **kwargs)
         except ValueError as exc:
-            if not _magnetic_content(text):
+            if not has_operators:
                 raise
             if nuclear_group == "file":
                 return True
