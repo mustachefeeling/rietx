@@ -671,6 +671,17 @@ def mode_fixed_column(reached: list[str], mode: "Mode | Sequence[Mode]") -> bool
     return bool(moved) and all(mode_fixed_path(p, mode) for p in moved)
 
 
+def settle_closing(plan: RefinementPlan, table: ParameterTable,
+                   mode: "Mode | Sequence[Mode]") -> RefinementPlan:
+    """``plan`` with an ``"auto"`` closing window settled from ``table`` under ``mode``.
+
+    The rows the stages would move, less those ``mode`` force-fixes: Le Bail
+    and Pawley hold a magnetic width, so there it turns no closing stage on.
+    """
+    return plan._settled_for(p for p in table.would_move(plan._stage_globs())
+                             if not mode_fixed_path(p, mode))
+
+
 def _fixed_for_the_mode(table: ParameterTable, paths: Iterable[str],
                         mode: "Mode | Sequence[Mode]") -> list[str]:
     """The ``paths`` that ``mode`` fixes and ``table`` has fixed (WP-2062)."""
@@ -10316,14 +10327,14 @@ class Refinement:
             if claim is not None:
                 _writer.release(claim)
 
-    def _settled_plan(self, plan: RefinementPlan) -> RefinementPlan:
+    def _settled_plan(self, plan: RefinementPlan, mode: Mode = "rietveld") -> RefinementPlan:
         """``plan`` with an ``"auto"`` closing window settled as :meth:`fit` settles it.
 
         For a caller that counts or lists a plan's stages before the fit runs
         (the window's progress line), on this refinement's own table.
         """
-        table = self._prepare_table(restore=False)
-        return plan._settled_for(table.would_move(plan._stage_globs()))
+        return settle_closing(plan, self._prepare_table(restore=False),
+                              phase_modes(self.structure, mode))
 
     def _plan_frees(self, plan: RefinementPlan) -> frozenset[str]:
         """The paths ``plan`` leaves free at its end, asked of the table.
@@ -10898,7 +10909,7 @@ class Refinement:
         # the record, the events and every stage read the settled plan.
         table = self._prepare_table(restore=False)
         table.reopen_limits(self._opened_limits)
-        plan = plan._settled_for(table.would_move(plan._stage_globs()))
+        plan = settle_closing(plan, table, phase_modes(self.structure, mode))
         # state summary() reads for the "protocol actually run" section —
         # nothing computes from these, they are only ever printed back
         self._last_plan = plan

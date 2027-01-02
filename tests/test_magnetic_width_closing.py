@@ -383,9 +383,12 @@ def test_a_joint_fit_settles_the_closing_stage_from_its_own_table(tied, globs, c
     ref = rx.JointRefinement(rx.Structure(phases=[start]), [ins, ins.model_copy(deep=True)])
     if tied:
         _follow(ref)
-    res = ref.fit([data, data], plan=rx.RefinementPlan(stages=[
+    plan = rx.RefinementPlan(stages=[
         Stage("s", ["phases.*.scale", "instrument.background.c*",
-                    "phases.*.atoms.*.moment.dof*", *globs], max_iter=8)]))
+                    "phases.*.atoms.*.moment.dof*", *globs], max_iter=8)])
+    # Pawley holds the width, so there none of the three closes
+    assert ref._settled_plan(plan, "pawley").closing_window_tol is None
+    res = ref.fit([data, data], plan=plan)
     ran = [(s.name, s.window_area_tol) for s in res.stages]
     assert ran == [("s", None)] + ([(CLOSING_STAGE_NAME, CLOSING_WINDOW_TOL)] if closes else [])
 

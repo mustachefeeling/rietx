@@ -222,7 +222,7 @@ def default_closing_window_tol(moving: Iterable[str]) -> float | None:
     **The table decides, never the text of a glob** (Yue, 2026-12-07, option
     C on #1854).  A catch-all such as ``*`` or ``phases.*`` on a nuclear fit
     reaches no magnetic width, so that fit keeps ``None``; a locked or held
-    width, or one the pattern's source cannot draw (force-fixed), does not
+    width, or one the pattern's source or the fit's mode force-fixes, does not
     move and does not count.  A width tied to a freed variable moves, so it
     counts (Mike on #1854, 2026-12-15): on #1850's MnF₂ repro such a fit
     stopped 0.60 plain esd from its closing-stage answer.  An explicit ``None`` still declines it, and
@@ -683,8 +683,9 @@ class PlanSpec(Base):
         ``"auto"`` there, which the fit's table completes when it runs (#1854),
         so a recorded run, which carries the number the closing stage ran at,
         is a plan of its own.  A ``None`` there still matches a preset with no
-        stage for a magnetic width: ``"auto"`` settles to ``None`` for it in
-        every fit, so the two are one plan, and 1.14.0 stored every preset so.
+        stage for a magnetic width: ``"auto"`` settles to ``None`` for it unless
+        the model ties such a width to what it frees, and 1.14.0 stored every
+        preset so.
         So does its ``lebail_passes`` of 1 where ``mode`` is not Le Bail, since
         nothing else reads the field.  A switch to Le Bail then expands the
         preset again, at today's cap (``gui.method.follow_plan``).
@@ -728,7 +729,7 @@ class PlanSpec(Base):
     def _runs_as(self, preset: PlanSpec, mode: str | None,
                  modulated: bool = False) -> bool:
         """Equal, or equal once ``preset``'s ``"auto"`` closing window is the
-        ``None`` it settles to in every fit, and its Le Bail cap the 1 that was
+        ``None`` it settles to where no tie moves a magnetic width, and its Le Bail cap the 1 that was
         the default through 1.14, where ``mode`` runs no Le Bail pass, and its
         cell stage frees no q, where no phase has one."""
         if not modulated and not any(Q_GLOB in s.turn_on for s in self.stages):

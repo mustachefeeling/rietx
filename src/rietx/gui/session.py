@@ -82,6 +82,7 @@ from ..refine import (
     NoPhasesError,
     _refuse_without_phases,
     mode_fixed_column,
+    settle_closing,
 )
 from ..report.apply import api_call, describe_action, refusal, stage_for
 from ..schemas.common import EDIT_CANDIDATE, Diagnostic, phase_modes
@@ -2215,7 +2216,7 @@ class GuiSession:
         table = p.refinement._prepare_table(restore=False)
         # an "auto" closing window is settled from this table, as a fit settles
         # it from its own (#1854)
-        plan = plan._settled_for(table.would_move(plan._stage_globs()))
+        plan = settle_closing(plan, table, phase_modes(p.refinement.structure, mode))
 
         stages: list[dict] = []
         for stage in plan.stages:
@@ -3505,7 +3506,7 @@ class GuiSession:
 
             summarize = _summarize_first_fit
             label = member.label
-            n_stages = len(first._settled_plan(plan).run_stages())
+            n_stages = _count_stages(first, plan, p.doc.mode)
         elif kind == "series":
             # One run on the one machine (WP-1008's charter): a series is N fits,
             # but it is *one* long computation with one cancel token, and
@@ -3659,8 +3660,8 @@ class GuiSession:
 
             label = TICKED_RUN if ticked else ""
             # the closing stage counts, which the model's own table decides
-            n_stages = len(p.refinement._settled_plan(
-                _all_at_once(plan) if staged is False else plan).run_stages())
+            n_stages = _count_stages(
+                p.refinement, _all_at_once(plan) if staged is False else plan, p.doc.mode)
 
         if kind in ("fit", "stage"):
             # first, since the line below reads models a run in flight writes
@@ -7399,6 +7400,14 @@ class GuiSession:
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
+def _count_stages(refinement, plan, mode: str) -> int:
+    """How many stages a fit of ``plan`` will run, its closing stage included."""
+    try:
+        return len(refinement._settled_plan(plan, mode).run_stages())
+    except ValueError as exc:    # a path the model's table refuses
+        raise GuiError(str(exc), where=["plan"]) from None
+
+
 #: a Refine ticked run's name, which the page reads (``gui/src/lib/refine.ts``)
 TICKED_RUN = "cycle"
 

@@ -683,7 +683,7 @@ class RefinementPlan:
             raise ValueError(
                 f"closing_window_tol is a number strictly between 0 and 1, None "
                 f"for no closing stage, or 'auto' for the fit's parameter table "
-                f"to decide (1e-3 where it frees a magnetic width); got {value!r}")
+                f"to decide (1e-3 where a magnetic width refines); got {value!r}")
         return value
 
     def _stage_globs(self) -> list[str]:

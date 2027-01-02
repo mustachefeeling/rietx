@@ -937,7 +937,7 @@ def parse(text: str) -> ParsedDocument:
                 fail(n, "closing takes one number between 0 and 1 — the "
                         "fraction of each peak's area the closing stage's "
                         "windows may drop — 'auto' to let the fit's table "
-                        "decide (1e-3 where it frees a magnetic width), or "
+                        "decide (1e-3 where a magnetic width refines), or "
                         "'none' for no closing stage",
                      raw, "closing")
             else:

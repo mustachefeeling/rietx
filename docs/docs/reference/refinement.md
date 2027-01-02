@@ -168,8 +168,9 @@ The harmonic stage needs a converged model, and it finds a contamination whose p
 A plan can end with one more stage than it declares.
 The closing stage compiles the model again at the answer, with peak windows that drop `RefinementPlan.closing_window_tol` of each peak's area, and solves once more with every pattern any declared stage freed.
 The default, `closing_window_tol="auto"`, lets the fit's parameter table decide when the fit starts.
-A fit that frees no magnetic width runs no closing stage.
-A fit whose table frees a [magnetic width](magnetic.md#magnetic-peak-width) runs one at 1e-3, and so does one that frees a variable a magnetic width is tied to.
+A fit that refines no magnetic width runs no closing stage.
+A fit whose table frees a [magnetic width](magnetic.md#magnetic-peak-width) runs one at 1e-3, and so does one that frees a parameter a magnetic width is tied to.
+Le Bail and Pawley fits hold the magnetic widths fixed, so there neither counts.
 The fit records the number its closing stage ran at, never `"auto"`.
 A project file, a `PlanSpec` and the [text document](gui-power.md) spell the default `"auto"` too.
 `instrument_calibrate` keeps it, since every later fit inherits a calibration's error.

@@ -3188,7 +3188,7 @@ class JointRefinement:
                     _refuse_unreadable_rows(s, t, phase_modes(s, mode), h)
         # an "auto" closing window is settled from the joint table's rows, as
         # ``Refinement.fit`` settles it from its table (#1854)
-        plan = self._settled_plan(plan)
+        plan = self._settled_plan(plan, mode)
         if not plan.stages:
             # refused before an event is emitted or a run recorded, as
             # ``Refinement.fit`` refuses it (WP-1110 item 6)
@@ -5075,9 +5075,13 @@ class JointRefinement:
                         equations=equations.get(row, [])))
         return params
 
-    def _settled_plan(self, plan: RefinementPlan) -> RefinementPlan:
-        """``plan`` with an ``"auto"`` closing window settled from the joint table."""
-        return plan._settled_for(self.mtable.would_move(plan._stage_globs()))
+    def _settled_plan(self, plan: RefinementPlan, mode: str) -> RefinementPlan:
+        """``plan`` with an ``"auto"`` closing window settled from the joint table,
+        as ``refine.settle_closing`` settles it from one pattern's."""
+        pmodes = phase_modes(self.mtable.structures[0], mode)
+        return plan._settled_for(
+            p for p in self.mtable.would_move(plan._stage_globs())
+            if not mode_fixed_path(_unscoped(p), pmodes))
 
     def _leave_one_out(self, data, limits, weights, stream,
                        cancel, plan) -> list[Diagnostic]:
@@ -5101,8 +5105,8 @@ class JointRefinement:
         carries ``value=None`` and says so, its shifts quoted as where it
         stopped (#2018 round 2).
         """
-        plan = self._settled_plan(plan)    # the fit's own already is
         res = self.result_
+        plan = self._settled_plan(plan, res.mode)    # the fit's own already is
         mt = self.mtable
         shared = list(mt.free_paths[:mt.n_shared])
         esd = {p.path: p.stderr for p in res.parameters}

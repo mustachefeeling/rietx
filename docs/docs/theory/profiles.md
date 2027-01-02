@@ -658,7 +658,7 @@ such compiles. That rule keeps
 the composite peak within a tenth of the counting noise of a 512-node
 reference on lab and synchrotron peaks. The declared stages' rule misses it by
 up to eight times on a lab Lorentzian. A default fit runs no closing stage
-unless it frees a magnetic width, so its answer takes the declared stages' rule.
+unless a magnetic width refines, so its answer takes the declared stages' rule.
 
 With one aperture at zero the trapezoid {eq}`prof-fcj-weight` has no height,
 and {eq}`prof-fcj-integral` is a ratio of two zeros. Its limit as $h \to 0^+$
