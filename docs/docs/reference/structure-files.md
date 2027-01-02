@@ -346,8 +346,11 @@ The loop is refused, naming the rows, where it does not say which row is the BNS
 Two `BNS` rows are refused even where they agree.
 The matrix spelling, `_space_group_magn.transform_BNS_Pp` or the `Pp` of a `BNS` row, is not read, and a file stating its BNS transform there is refused: the phase would otherwise carry no setting and a rewrite would state none.
 Beside `transform_BNS_Pp_abc` the setting is read from that item, and the matrix and the loop's other rows are read past.
-A `BNS` row beside it has to state the same transform, however it is spelled; one that differs, or that does not read as a transform, is refused, naming both or the value.
-A superspace-group, modulation-dimension or transform item whose own value is `?` or `.` states nothing, and refuses nothing, wherever the file writes it: on the line after its tag, second on a line, or as the only row of a loop.
+A `BNS` row beside it that gives `Pp_abc` has to state the same transform, however it is spelled; one that differs, or that does not read as a transform, is refused, naming both or the value.
+Two transforms that reach the BNS setting by different axes or origins count as different, although both may be right.
+`transform_BNS_Pp_abc` stated twice with different values is refused too.
+A `BNS` row whose `Pp_abc` is `?` or `.`, with no `transform_BNS_Pp_abc`, is refused: delete the row, or the whole loop where it has no other.
+A superspace-group item, a modulation dimension or a transform under `_space_group_magn` whose own value is `?` or `.` states nothing, and refuses nothing, wherever the file writes it: on the line after its tag, second on a line, or as the only row of a loop.
 
 `MagneticSymmetry.uni_number` is derived from the operators through spglib, so it is the same on both sides of a round trip.
 Where no tabulated magnetic group matches, it is `None`, with [`CIF_MAGNETIC_UNIDENTIFIED`](diagnostics-structures.md#cif_magnetic_unidentified).

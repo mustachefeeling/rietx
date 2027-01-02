@@ -166,7 +166,8 @@ def test_a_bns_row_that_is_no_transform_is_refused(tmp_path, item):
     assert "'b,-a,,c;0,0,0'" in message
     assert "does not read as a (P,p) transform" in message
     # '?' there would leave a BNS row with no Pp_abc, which is refused too
-    assert "or delete the row where the transform is not known" in message
+    assert "or delete the row" in message
+    assert "where the transform is not known" in message
 
 
 @pytest.mark.parametrize("value", ["'a,b,c;0,0,0'", "'b,-a,c;0,0,1/2'"],
@@ -178,7 +179,10 @@ def test_a_bns_row_that_disagrees_with_the_item_is_refused(tmp_path, value):
     assert ("_space_group_magn.transform_BNS_Pp_abc 'b,-a,c;0,0,0', and "
             f"_space_group_magn_transforms.Pp_abc {value} (id 2, source BNS)"
             ) in message
-    assert "delete the one that is wrong" in message
+    # two transforms to the BNS setting can both be right (they may differ by
+    # an operation that leaves the group as it is), so neither is called wrong
+    assert "delete the one not meant" in message
+    assert "wrong" not in message
 
 
 @pytest.mark.parametrize("rows", [
@@ -225,3 +229,29 @@ def test_a_latin_1_file_reads_its_bns_row(tmp_path):
                    + _transforms_loop([("1", _BNS_PP, "BNS")]), "latin")
     path.write_bytes(path.read_bytes().decode("utf-8").encode("latin-1"))
     assert _setting(path) == "b,-a,c;0,0,0"
+
+
+@pytest.mark.parametrize("item, value", [
+    ("", "'b,-a,,c;0,0,0'"), (_TRANSFORM_LINE, "'a,b,c;0,0,0'"), ("", "?")],
+    ids=["unreadable", "disagrees", "unknown"])
+def test_the_advice_to_delete_a_loops_only_row_says_to_delete_the_loop(
+        tmp_path, item, value):
+    """A loop left with no row is not a CIF.  Without the loop the file reads,
+    with the item's setting or none."""
+    message = _refusal(_cr2wo6(tmp_path, item + "\n" + _transforms_loop(
+        [("1", value, "BNS")]), "only_row"))
+    assert "the whole loop where it has no other" in message
+    assert _setting(_cr2wo6(tmp_path, item, "followed")) == (
+        "b,-a,c;0,0,0" if item else None)
+
+
+def test_a_bns_row_in_a_save_frame_is_not_the_setting(tmp_path):
+    """The item is not read from a save frame, and neither is the row.  Alone it
+    refuses the file, as every spelling the reader does not take does; beside
+    the item it is read past."""
+    frame = ("save_other\n" + _transforms_loop([("1", "'a,b,c;0,0,0'", "BNS")])
+             + "\nsave_\n")
+    message = _refusal(_cr2wo6(tmp_path, frame, "frame"))
+    assert "id 1 (source BNS, in a save frame)" in message
+    beside = _cr2wo6(tmp_path, f"{_TRANSFORM_LINE}\n{frame}", "beside")
+    assert _setting(beside) == "b,-a,c;0,0,0"
