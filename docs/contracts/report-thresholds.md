@@ -628,7 +628,7 @@ channels there.  It gave them only where they passed ``OFF_REGION_CHI2_RED_HIGH`
 (1.5) and ``OFF_REGION_DW_LOW`` (1), which are removed with
 ``rietx.report.too_stiff``.  Both are fields of ``BackgroundEvidence`` as before.
 
-Also in 1.37 (#1692, Mike's ruling of 2026-12-23): a mixed-occupancy position
+1.37 → 1.38 (#1692, Mike's ruling of 2026-12-23): a mixed-occupancy position
 is tested with every moment on it at zero, where only the sum was.
 ``COSITED_SUPPORT_DELTA_CHI2`` (9) keeps its value and is the cut for one free
 moment; two are read at 11.83.  A site refined with one modulus for both atoms
