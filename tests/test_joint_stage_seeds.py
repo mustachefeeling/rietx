@@ -400,3 +400,6 @@ def test_a_refit_pass_that_moves_the_block_records_the_value_it_first_moved(
     else:
         assert set(stage.strain_start_moved) == set(caller)
         assert stage.strain_start_moved != pytest.approx(caller, rel=1e-6)
+    # the seed on record is the one the last solve started from, in both arms
+    assert {p: v for p, v in stage.seeded.items() if ".microstrain." in p} == \
+        pytest.approx(_dofs(rx.StephensStrain.isotropic(1000.0, _cell())), rel=1e-9)

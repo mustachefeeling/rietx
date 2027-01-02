@@ -1032,7 +1032,11 @@ class _Eval:
                 gb = b * xp.power(base, b - 1.0)
                 d = {k: gb * g for k, g in da.items()}
             if db:
-                lg = v * xp.log(_guard(xp, live, a, _SAFE["log"]))
+                # a^b·log(a) has the limit 0 at a = 0 for b > 0, where the
+                # product reads 0·(−inf) = nan
+                flat = (a == 0.0) & (b > 0.0)
+                lg = v * xp.log(xp.where(flat, _SAFE["log"],
+                                         _guard(xp, live, a, _SAFE["log"])))
                 d = self._add(d, {k: lg * g for k, g in db.items()})
             return v, d
         b, db = self(node.right, live)

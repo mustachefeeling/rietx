@@ -301,6 +301,11 @@ def test_the_debye_quadrature_is_exact_to_rounding(monkeypatch):
     ("min(x, y)", {"x": 1.0, "y": 1.0}, "x", 1.0),
     ("max(x, y)", {"x": 1.0, "y": 1.0}, "y", 0.0),
     ("x^2", {"x": -3.0}, "x", -6.0),
+    # x^n·log(x) tends to 0 as x does, for n > 0
+    ("x^n", {"x": 0.0, "n": 0.5}, "n", 0.0),
+    ("x^n", {"x": 0.0, "n": 2.0}, "n", 0.0),
+    ("x^n", {"x": 0.0, "n": 2.0}, "x", 0.0),
+    ("x^n", {"x": 2.0, "n": 0.0}, "n", math.log(2.0)),
     ("if(x >= 0, sqrt(x), -1)", {"x": -4.0}, "x", 0.0),
     ("if(x > 0, log(x), 0)", {"x": -4.0}, "x", 0.0),
     ("if(x > 1, x/(x - 1), 0)", {"x": 1.0}, "x", 0.0),
@@ -320,6 +325,7 @@ def test_adversarial_points_have_the_stated_derivative(text, point, wrt, want):
     ("b0 + b1*debye(theta_d/T)", {"b0": 0.1, "b1": 0.4, "theta_d": 5.0, "T": 290.0}),
     ("min(a, b) * max(a, b)^2 + abs(a - 2*b)", {"a": 0.7, "b": 1.3}),
     ("if(x >= 0, sqrt(x), -1) + log(1 + x^2)", {"x": -4.0}),
+    ("x^n", {"x": 0.0, "n": 2.0}),
 ])
 def test_autodiff_matches_the_numpy_rules(backend, text, point):
     """The traced backends differentiate :meth:`Expression.evaluate`; the

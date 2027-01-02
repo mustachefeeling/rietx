@@ -9165,8 +9165,10 @@ class Refinement:
         hold = dataclasses.replace(
             hold, **why,
             # what the stage did before the refit stays on its record:
-            # its seeds, what it put back, the Le Bail cycles it ran
-            seeded=first_hold.seeded,
+            # its seeds, what it put back, the Le Bail cycles it ran.  A
+            # Stephens block the refit moved again started its last solve at
+            # the refit's value, so that one is the seed on record
+            seeded={**first_hold.seeded, **hold.seeded},
             tied={**first_hold.tied, **hold.tied},
             strain_start_moved={**hold.strain_start_moved,
                                 **first_hold.strain_start_moved},
