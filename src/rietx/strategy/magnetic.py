@@ -545,14 +545,16 @@ class MomentRow:
         tested = self.pair_supported if self.paired_with else self.supported
         return None if tested is None else "unsupported"
 
-    def _tested(self) -> str:
-        """What passed the null test and by how much, in words."""
+    def _tested(self, *others: str) -> str:
+        """What passed the null test and by how much, in words; ``others`` are the
+        labels of the atoms that share the number."""
+        who = " and ".join((self.label, *others))
         if self.cosited_with and self.cosited_delta_chi2_zero is not None:
-            return (f"the position of {self.label}, whose moment held at zero "
+            return (f"the position of {who}, whose moment held at zero "
                     f"raises chi2 by {self.cosited_delta_chi2_zero:.1f} × "
                     f"chi2_red × f^2")
         what, size = ((f"{self.label} |m|", self.sigma) if self.supported else
-                      (f"{self.label} paired quadrature sum", self.pair_sigma))
+                      (f"{who} paired quadrature sum", self.pair_sigma))
         return (f"{what} has an esd of zero" if size is None else
                 f"{what} is {size:.1f} esds from zero")
 
@@ -588,8 +590,8 @@ class MomentMinimum:
         moment first and then all of them.
     chi2
         The weighted sum of squared residuals of the best of them, not divided by
-        anything. It is of the fit that was ranked, and not of the winner's closing
-        stage. A lower one fits better.
+        anything. It is of the fit that was ranked, and not of the closing stage of
+        the class that leads alone. A lower one fits better.
     moduli
         The size of each site's moment at the best of them, in μ_B, as pairs of the
         atom's label and the size.
@@ -622,7 +624,8 @@ class MagneticTrial:
     candidate's magnetic orbit cannot cover the nuclear one" is information
     about the candidate set and not a failure of the run.
 
-    The winner's ``rwp``, ``gof``, ``r_magnetic``, ``moments``, ``held``,
+    Where one class leads alone, the winner or the best class of an abstention, its
+    ``rwp``, ``gof``, ``r_magnetic``, ``moments``, ``held``,
     ``anti_translation_drift`` and ``fit_status`` are those of a closing stage run
     after the ranking (:func:`_close`), unless the caller passed a plan or that
     stage failed.  Everything else, and every other trial, is the ranked fit's.
@@ -665,8 +668,8 @@ class MagneticTrial:
         Why it could not, as a sentence. ``None`` on a refined trial.
     rwp, gof
         The Rwp, as a fraction, and the goodness of fit of the trial. Nothing is
-        ranked by them. The winner's come from a last stage run after the ranking, as
-        do its ``r_magnetic``, ``moments`` and ``held``, unless the caller passed a
+        ranked by them. Those of a class that leads alone, chosen or not, come from a
+        last stage run after the ranking, as do its ``r_magnetic``, ``moments`` and ``held``, unless the caller passed a
         plan. ``None`` on a refused trial.
     delta_bic
         How much better the trial is than the nuclear reference, as a difference in
@@ -713,9 +716,9 @@ class MagneticTrial:
         ``None`` on a refused trial.
     fit_status
         ``converged``, ``max_iter`` or ``diverged``, as a fit's own status. A trial
-        whose ranked fit did not converge is listed and cannot win. The winner's
-        status is that of the last stage run after the ranking, as its ``rwp`` is. So
-        a winner can read ``max_iter``, and ``MagneticSolution.caveats`` then says so.
+        whose ranked fit did not converge is listed and cannot win. The status of a
+        class that leads alone is that of the last stage run after the ranking, as its
+        ``rwp`` is. So a winner can read ``max_iter``, and ``MagneticSolution.caveats`` then says so.
         ``None`` on a refused trial.
     reference_status
         The same for the nuclear reference that ``delta_bic`` compares with. A
@@ -871,7 +874,8 @@ class KTrialSummary:
 class SubgroupAudit:
     """One maximal magnetic subgroup of the winner, refit and compared.
 
-    Issue #390's descent audit: after :func:`_rank` picks a winner, it
+    Issue #390's descent audit: after :func:`_rank` puts one class ahead (the
+    winner here, and also the best class of an abstention it leads alone), it
     looks one step down its own group-subgroup lattice — among the classes
     already enumerated *at the winner's own k*, whichever have a magnetic
     group that is a genuine operator-list subgroup of the winner's, keeping
@@ -1156,7 +1160,7 @@ class MagneticSolution:
             undecided = [m for m in trial.moments if m.support == "undecided"]
             if undecided:
                 rows.append(f"  class {trial.class_index}: undecided. "
-                            f"{', '.join(m._tested() for m in undecided)}, but "
+                            f"{', '.join(_tested_once(undecided))}, but "
                             f"{_undecided_because(trial, leader, self.tie_width, self.tied)}")
         for trial in self.trials:
             if len(trial.members) > 1:
@@ -1900,7 +1904,7 @@ def _descend(parent, winner_trial: "MagneticTrial",
                 _solve_inflation(result), pairs,
                 name=_class_name(index, None) + " (descent refit)", refit=True,
                 phase=ip)))
-    held_note = (f"; {', '.join(sorted(apart))} was held in the winner or in a "
+    held_note = (f"; {', '.join(sorted(apart))} was held in {named} or in a "
                  f"subgroup's refit alone, for want of support for that phase"
                  if apart else "")
     if beat:
@@ -2991,6 +2995,29 @@ def _support_mark(row: MomentRow) -> str:
     return "" if word == "supported" else f" ({word})"
 
 
+def _tested_once(rows: Sequence[MomentRow]) -> list[str]:
+    """Each row's :meth:`MomentRow._tested`, a number two atoms share said once:
+    the one refit of a mixed position, or a degenerate pair's one sum."""
+    def shares(a: MomentRow, b: MomentRow) -> bool:
+        if a.cosited_with and b.cosited_with:
+            one, paths = (a.cosited_delta_chi2_zero is not None
+                          and a.cosited_delta_chi2_zero == b.cosited_delta_chi2_zero,
+                          a.cosited_with)
+        else:
+            one, paths = (a.paired_magnitude is not None
+                          and not a.supported and not b.supported
+                          and a.paired_magnitude == b.paired_magnitude, a.paired_with)
+        return one and any(f".atoms.{b.label}.moment." in p for p in paths)
+
+    said, left = [], list(rows)
+    while left:
+        first = left.pop(0)
+        others = [m for m in left if shares(first, m)]
+        left = [m for m in left if not any(m is o for o in others)]
+        said.append(first._tested(*(m.label for m in others)))
+    return said
+
+
 def _undecided_because(trial, leader, tie_width: float, tied=()) -> str:
     """Why a class whose moment passed the null test is not supported, and what
     that leaves open.  ``leader`` is the best eligible class, if there is one:
@@ -3625,10 +3652,10 @@ def solve_magnetic(refinement, data, *, phase: int = 0,
     its end in some candidate class is refused before any fit, since that class
     could not be tested: ``phases.*.atoms.*.moment.dof*`` frees every class's.
     Without one, the trials and the
-    reference run no closing stage, and the winner then runs one
+    reference run no closing stage, and a class that leads alone then runs one
     (:func:`_close`), so its moments and their esds are measured on peaks with
     their tails; a caller's plan keeps its own ``closing_window_tol`` for every
-    fit, the winner's included.
+    fit, that class's included.
 
     **A class the parent's group cannot state** (for example a k that lowers
     the crystal class), under the default ``nuclear_group="parent"`` (the

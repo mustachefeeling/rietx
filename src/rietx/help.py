@@ -4673,7 +4673,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "After the ranking put one class ahead of the rest (the winner, or the best "
             "class of an abstention), a maximal magnetic subgroup of it was "
             "refitted from its solution. It fitted better by more than the tie "
-            "width, in ΔBIC counting N/f² observations (N fitted points, f the winner's "
+            "width, in ΔBIC counting N/f² observations (N fitted points, f the leading class's "
             "Bérar-Lelann factor). The ranking had not treated the subgroup as a "
             "competitor, so the "
             "ranked list is unchanged. The data prefer the lower symmetry, and you "

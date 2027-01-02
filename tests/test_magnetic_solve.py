@@ -3099,7 +3099,26 @@ def test_a_degenerate_pairs_word_is_the_pairs():
     assert {r.support for r in weak.moments} == {"undecided"}
     text = str(_solution((weak,), (0,), "solved", "for the test"))
     assert "(pair undecided)" in text
-    assert "Mn1 paired quadrature sum is 62.9 esds from zero" in text
+    # the two rows hold one sum, so the line under the table says it once
+    assert text.count("paired quadrature sum is 62.9 esds from zero") == 1
+    assert "Mn1 and Mn2 paired quadrature sum" in text
+
+
+def test_a_shared_positions_one_refit_is_said_once():
+    """Two atoms on one position carry one zero-moment refit.  Another position
+    with its own number keeps its own words."""
+    def row(label, other, rise):
+        return MomentRow(label=label, ion="Mn3+", magnitude=1.2, esd=0.9,
+                         crystalaxis=(1.2, 0.0, 0.0), supported=True,
+                         cosited_with=(f"phases.0.atoms.{other}.moment.dof0",),
+                         cosited_delta_chi2_zero=rise, delta_bic=3.0)
+
+    trial = replace(_trial(0, delta_bic=3.0, r_mag=0.1, free=1), moments=(
+        row("Mn1", "Fe1", 12.0), row("Fe1", "Mn1", 12.0), row("Mn2", "Fe2", 14.0)))
+    text = str(_solution((trial,), (0,), "abstained", "for the test"))
+    assert text.count("raises chi2 by 12.0") == 1
+    assert "the position of Mn1 and Fe1, whose moment" in text
+    assert "the position of Mn2, whose moment" in text
 
 
 def _one_amplitude_solve(moment):

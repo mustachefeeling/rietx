@@ -579,7 +579,7 @@ TECHNIQUES: dict[str, tuple[str, str, tuple[tuple[str, str, tuple[str, ...]], ..
                 "amplitudes always fit better. Classes inside the tie width "
                 "abstain together rather than name a winner, listed fewest "
                 "moment parameters first, and a class with no "
-                "moment past three of its own esds cannot win. A row's word is "
+                "moment that passes its test against zero cannot win. A row's word is "
                 "`MomentRow.support`, which asks for ΔBIC above 6 as well. A non-neutron pattern, and a "
                 "`plan=` that fits no moment in some class, are refused by "
                 "name; everything else, \"nothing to solve\" included, is "

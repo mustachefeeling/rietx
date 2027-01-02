@@ -336,8 +336,9 @@ Before 1.10 the count was N.
 On the Cr<sub>2</sub>WO<sub>6</sub> 4 K tutorial pattern f is 3.38, so ΔBIC charges 153 of the 1749 channels, and the winner's lead over the next class falls from 1682 to 143, still far past the tie width.
 `MagneticTrial.r_magnetic` is a profile R over the channels the nuclear model puts nothing on, where 1 means it explains none of the intensity there and 0 all of it.
 It is reported and ranks nothing.
-A moment above three of its own esds is a condition for winning.
-A trial whose every moment fails that test cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
+A moment that passes its test against zero is a condition for winning.
+The test is three of its own esds on the modulus, or on the quadrature sum of a pair the powder cannot separate, and the rise of χ² with the moment held at zero on a position that two magnetic atoms share.
+A trial whose every moment fails it cannot win whatever its ΔBIC, and neither can one whose ΔBIC is not positive.
 When no trial passes both, the verdict is `"nothing to solve"`, or `"abstained"` if no moment has an esd.
 When the best class's ΔBIC is above 0 and not above 6, the verdict is `"abstained"` too, whatever `tie_width` you pass, and the reason gives the ΔBIC.
 `MagneticSolution.best` is then empty. A best class that leads alone is `trials[0]`, and still gets the closing stage and the subgroup audit of a winner.

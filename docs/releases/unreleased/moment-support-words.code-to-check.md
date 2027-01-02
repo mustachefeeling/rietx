@@ -1,6 +1,7 @@
 - **`solve_magnetic`'s table calls a moment supported only when the fit gain agrees.** A
   moment now reads "supported" when it is above three of its own esds and its class's
-  ΔBIC is above 6. It reads "undecided" when only the first holds, with both numbers
+  ΔBIC is above 6. On a position two magnetic atoms share, the rise of χ² with the moment
+  held at zero stands in for the esds. It reads "undecided" when only the first holds, with both numbers
   printed: the pattern neither establishes the moment nor excludes it. A magnetic
   intensity goes as m², so three esds on the modulus are 1.5 on the intensity, and a
   pattern with no moment could print a supported row. `MomentRow.support` holds the word
