@@ -274,7 +274,7 @@ Pass `pattern=` to write the ones TOPAS has a statement for.
 The refine flags are the stored `Parameter.vary` ones, or the fit's own under `free=`, and those of the instrument's parameters are written too.
 `TOPAS_FIELD_NOT_WRITTEN` names a flag that the file cannot state, such as a wavelength's.
 TOPAS does not refine that parameter.
-It also names an entry of a `free=` list that frees nothing, such as a pattern, a misspelt path or a named variable.
+It also names an entry of a `free=` list that frees nothing, such as a pattern, a misspelled path or a named variable.
 A list takes the full dot-paths of the model's own parameters, so pass the `Refinement` for its named variables.
 Without `instrument=`, an `instrument.` path is not checked.
 TOPAS's `bkg` takes one flag for every Chebyshev coefficient, so a held coefficient beside a free one is refined there, and the same code names it.

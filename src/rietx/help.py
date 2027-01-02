@@ -6625,7 +6625,7 @@ DIAGNOSTIC_HELP: dict[str, HelpEntry] = {
             "such as the zero shift, which is named when the file was written without the measured pattern. Restraints, "
             "rigid bodies and refine flags do not move the calculated pattern, but "
             "TOPAS refines without them. An entry of a free= list that frees nothing, "
-            "such as a pattern, a misspelt path or a named variable, is named here too."
+            "such as a pattern, a misspelled path or a named variable, is named here too."
         ),
     ),
     "TOPAS_FIRST_RUN_READ": HelpEntry(
