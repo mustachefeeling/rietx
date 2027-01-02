@@ -1821,7 +1821,8 @@ def _join_split_loops(block) -> None:
                 moved[k] = values[row * width + column]
 
 
-def _compare_symbols(block, path: str, spelled: dict[str, str]) -> None:
+def _compare_symbols(block, path: str, spelled: dict[str, str], *,
+                     nothing: str = "nothing in the file") -> None:
     """Read the H-M symbol that says more, or that the operators bear out.
 
     ``name_H-M_alt`` and ``name_H-M_full`` (``_symmetry_space_group_name_H-M``)
@@ -1833,7 +1834,9 @@ def _compare_symbols(block, path: str, spelled: dict[str, str]) -> None:
     Two symbols that share no setting contradict each other.  Operators or a
     Hall symbol then decide which is read (:func:`_symbol_settled`): the
     dictionary lets ``alt`` name an unconventional setting.  With neither, the
-    file is refused, however its tags are spelled.
+    file is refused, however its tags are spelled.  ``nothing`` is what the
+    refusal says does not settle it: a magnetic CIF holds its magnetic operators
+    besides, which are not compared here.
     """
     columns = [block.find_values(tag) for tag in _HM_TAGS]
     if any(len(c) != 1 or _states_nothing(c[0]) for c in columns):
@@ -1862,13 +1865,28 @@ def _compare_symbols(block, path: str, spelled: dict[str, str]) -> None:
                 f"the file does not settle which is right: it "
                 f"{' and '.join(unusable)}. So it is not read; correct that, or "
                 f"delete the symbol that is wrong" if unusable else
-                "nothing in the file settles which is right (its symmetry "
+                f"{nothing} settles which is right (its symmetry "
                 "operators or a Hall symbol would), so it is not read; delete "
                 "the one that is wrong, or correct it"))
     if read != alt:
         # looked up again: _symbol_settled may have moved the block's items
         block.find_values(_HM_TAGS[0])[0] = full
         spelled[_HM_TAGS[0].lower()] = spelled.get(_HM_TAGS[1].lower(), _HM_TAGS[1])
+
+
+def _numbers_the_sites(block) -> bool:
+    """Whether ``_atom_site.id`` counts the rows of sites a label names.
+
+    The macromolecular dictionary makes it the key of the loop, and its files
+    write a serial number there.  The core dictionary gives it as an alias of
+    the label, so alone it is read as one.  A tensor loop keyed by it
+    (``_atom_site_anisotrop.id``) needs it, and the two are then compared.
+    """
+    ids = [gemmi.cif.as_string(v) for v in block.find_values("_atom_site.id")]
+    return (bool(ids) and all(re.fullmatch(r"\d+", i) for i in ids)
+            and any(len(block.find_values(tag)) == len(ids)
+                    for tag in ("_atom_site_label", "_atom_site.label"))
+            and not block.find_values("_atom_site_anisotrop.id"))
 
 
 def _read_ddlm_names(block, path: str) -> dict[str, str]:
@@ -1880,7 +1898,8 @@ def _read_ddlm_names(block, path: str) -> dict[str, str]:
     A block that states an item under both spellings with different values is
     refused, naming both, since the file does not say which it means.  Two H-M
     symbols are the exception where the file's operators or Hall symbol settle
-    the setting (:func:`_symbol_settled`).  Two
+    the setting (:func:`_symbol_settled`); the two H-M *items* are
+    :func:`_compare_symbols`'s, which the caller runs next.  Two
     tokens that mean one value are one statement (:func:`_one_statement`), and
     so are two operator lists that hold the same operations in any order.  A
     null (``?`` or ``.``) states nothing, so beside a value it is not a second
@@ -1903,7 +1922,7 @@ def _read_ddlm_names(block, path: str) -> dict[str, str]:
             (ddlm, name, aliases) for ddlm, aliases in _DDLM_NAMES.items()
             for name in _dotted_spellings(ddlm)]:
         dotted = block.find_values(name)
-        if not dotted:
+        if not dotted or name == "_atom_site.id" and _numbers_the_sites(block):
             continue
         # gemmi takes the first DDL1 symmetry item present, null or not: a null
         # one renamed would hide the symbol or operators the file states under
@@ -1974,7 +1993,6 @@ def _read_ddlm_names(block, path: str) -> dict[str, str]:
         if not stated:
             spelled[aliases[0].lower()] = dotted.tag
             dotted.tag = aliases[0]
-    _compare_symbols(block, path, spelled)
     return spelled
 
 
@@ -2202,7 +2220,8 @@ _OPERATOR_TAGS = ("_space_group_symop_operation_xyz", "_symmetry_equiv_pos_as_xy
 _HALL_TAGS = ("_space_group_name_Hall", "_symmetry_space_group_name_Hall")
 
 
-def _refuse_hall_against_symbol(path: str, block, spelled: dict[str, str]) -> None:
+def _refuse_hall_against_symbol(path: str, block, spelled: dict[str, str], *,
+                                nothing: str = "nothing in the file") -> None:
     """Refuse a file whose Hall symbol and H-M symbol cannot name one setting,
     where no operator list settles which is right.
 
@@ -2267,7 +2286,7 @@ def _refuse_hall_against_symbol(path: str, block, spelled: dict[str, str]) -> No
             f"the file does not settle which is right: it "
             f"{' and '.join(unusable)}. So it is not read; correct that, or "
             f"delete the symbol that is wrong" if unusable else
-            "nothing in the file settles which is right (its symmetry "
+            f"{nothing} settles which is right (its symmetry "
             "operators would), so it is not read; delete the one that is "
             "wrong, or correct it"))
 
@@ -2837,6 +2856,29 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     # before gemmi's builder and every reader below: they take the DDL1 names
     # only, so a DDLm-spelled cell, operator loop or site was dropped (#2324)
     file_tags = _read_ddlm_names(source, path)
+
+    nothing = ("no ordinary statement in the file" if _magnetic_content(text)
+               else "nothing in the file")
+
+    def contradict(check, *args, **kwargs) -> bool:
+        """Whether two ordinary statements of the group contradict each other
+        and the caller has said that neither counts.  A magnetic CIF has a
+        third statement, its magnetic operators, which nuclear_group='file'
+        takes; the refusal says so there."""
+        try:
+            check(*args, **kwargs)
+        except ValueError as exc:
+            if not _magnetic_content(text):
+                raise
+            if nuclear_group == "file":
+                return True
+            raise ValueError(
+                f"{exc}; or pass nuclear_group='file' to build the atoms under "
+                f"the group of the file's magnetic operators") from None
+        return False
+
+    apart = contradict(_compare_symbols, source, path, file_tags,
+                       nothing=nothing)
     renames = _rename_labels(source, path, file_tags)
     # a caller keys moment_ions and moment_g by the file's own label; a label
     # stated once and renamed for being no path segment (``Mn(1)`` to
@@ -2920,19 +2962,20 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     listed = None
     if split_group_label(small.spacegroup_hm or "") is not None and small.symops:
         listed = [str(op) for op in small.symops]
-    elif small.symops and (small.spacegroup_hm or "").strip():
-        _refuse_operators_against_symbol(path, source, small.spacegroup_hm,
-                                         [str(op) for op in small.symops],
-                                         spelled=file_tags)
+    elif small.symops and (small.spacegroup_hm or "").strip() and not apart:
+        apart = contradict(
+            _refuse_operators_against_symbol, path, source, small.spacegroup_hm,
+            [str(op) for op in small.symops], spelled=file_tags)
     sg = (OperatorGroup(label=small.spacegroup_hm.strip(), xyz=tuple(listed))
           if listed else small.spacegroup)
-    if block is None and listed is None and small.symops:
+    if listed is None and small.symops and not apart:
         own = _untabulated_loop_group([str(op) for op in small.symops])
         if own is not None:
             sg, listed = own, list(own.xyz)
-    if listed is None:
+    if listed is None and not apart:
         # operators that are the group read have settled the two symbols
-        _refuse_hall_against_symbol(path, source, file_tags)
+        apart = contradict(_refuse_hall_against_symbol, path, source, file_tags,
+                           nothing=nothing)
     # A bare two-origin symbol that neither the operators nor a Hall symbol
     # settle leaves the origin open, and gemmi's small-structure read takes
     # origin choice 2.  Where the legacy H-M tag names the origin, that is the
@@ -2946,18 +2989,31 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
     ordinary = next((gemmi.cif.as_string(value).strip() for tag in reversed(_HM_TAGS)
                      if (value := source.find_value(tag)) is not None
                      and not _states_nothing(value)), None)
-    if sg is None and ordinary is not None and magnetic_symmetry is not None:
+    if apart:
+        sg = listed = None      # the magnetic operators' own group, below
+    elif (sg is None and ordinary is not None and magnetic_symmetry is not None
+          and not (small.symops and _closed_operations(
+              [str(op) for op in small.symops]) is not None)):
         # MAGNDATA's spelling of a screw axis, ``P 6_3 c m``, which gemmi's
-        # table does not hold
+        # table does not hold.  A loop that makes a group and was not read is in
+        # axes no table holds, and the symbol's operations are not that loop's
         sg = gemmi.find_spacegroup_by_name(ordinary.replace("_", ""))
     if sg is not None and magnetic_symmetry is not None:
         # An ordinary space group beside the magnetic operators is taken where
         # it carries the atoms they act on, and nuclear_group= then changes
         # nothing.  Where it does not, the argument is the caller's answer.
+        # gemmi gives the label as the type where the file has no type column
+        typed = len(source.find_values("_atom_site_type_symbol")) > 0
+        written = {new: old for _, old, new in renames}
         sites = [(site.label, (site.fract.x, site.fract.y, site.fract.z),
-                  site.type_symbol) for site in small.sites]
+                  site.type_symbol if typed else
+                  _label_species(written.get(site.label, site.label))[0],
+                  site.occ) for site in small.sites]
+        # a symbol that repeats the parent's is no second statement of the
+        # file's own group, and the parent is resolve_nuclear_symmetry's
         parent_hm = (magcif.parent_space_group(source, path)
-                     if nuclear_group == "parent" else None)
+                     if nuclear_group == "parent" else
+                     magcif.parent_named_by(sg, source, path))
         taken = magcif.ordinary_group_carries_atoms(
             [sg, *map(gemmi.SpaceGroup, _bare_two_origin(source, small, sg) or ())],
             magnetic_symmetry, path, sites,
@@ -2971,9 +3027,10 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
             taken = magcif.resolve_nuclear_symmetry(
                 parent_hm or (sg.xhm() if listed is None else None),
                 magnetic_symmetry, path, diagnostics=diagnostics,
-                nuclear_group="parent" if parent_hm else "file",
+                nuclear_group=nuclear_group if parent_hm else "file",
                 sites=[site[:2] for site in sites],
-                named_as="parent" if parent_hm else "ordinary space group")
+                named_as="parent" if parent_hm else "ordinary space group",
+                beside=sg.xhm())
             listed = list(taken.xyz) if isinstance(taken, OperatorGroup) else None
         sg = taken
     if sg is None:
@@ -3026,6 +3083,7 @@ def structure_from_cif(path: str | os.PathLike[str], *, phase_name: str | None =
             sg = magcif.resolve_nuclear_symmetry(
                 hm, magnetic_symmetry, path, diagnostics=diagnostics,
                 nuclear_group=nuclear_group,
+                named_as="parent" if ordinary is None else "ordinary space group",
                 sites=[(site.label, (site.fract.x, site.fract.y, site.fract.z))
                        for site in small.sites])
             if isinstance(sg, OperatorGroup):

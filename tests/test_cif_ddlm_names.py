@@ -1048,6 +1048,17 @@ def test_a_site_loop_split_under_a_macromolecular_key_is_joined(tmp_path):
     assert structure.phases[0].atoms[0].occ.value == 0.5
 
 
+@pytest.mark.parametrize("label", ["_atom_site_label", "_atom_site.label"])
+def test_a_serial_number_beside_the_labels_is_no_second_label(tmp_path, label):
+    """Macromolecular files number their atoms in ``_atom_site.id``.  A value
+    that is no number is still held against the label."""
+    text = _diamond("").replace("_atom_site_label\n", f"{label}\n_atom_site.id\n")
+    structure, _ = _read(tmp_path, text.replace("C1 C ", "C1 1 C "))
+    assert [a.label for a in structure.phases[0].atoms] == ["C1"]
+    with pytest.raises(ValueError, match="_atom_site.id and .* are one item"):
+        _read(tmp_path, text.replace("C1 C ", "C1 C2 C "))
+
+
 # --- sites with no fractional coordinate --------------------------------------
 
 @pytest.mark.parametrize("names, said", [

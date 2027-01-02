@@ -68,6 +68,7 @@ A Hall symbol that contradicts the Hermann-Mauguin symbol is refused in the same
 The operators decide there too, where the file lists a set the reader can use or a group of one symbol's type and centring and not the other's.
 A tag can have its older name (`_atom_site_label`), the dotted name of the core CIF dictionary (`_atom_site.label`) or the dotted name of a macromolecular CIF (`_atom_site.id`, `_symmetry.space_group_name_H-M`, `_symmetry_equiv.pos_as_xyz`, `_atom_site_anisotrop.U[1][1]`).
 All three name one item, so a file that gives two of them different values is refused.
+A serial number in `_atom_site.id` beside the labels is not a second label.
 A U is converted to B = 8π²U.
 A site with no isotropic column takes the equivalent isotropic U of its anisotropic tensor, else 0.5 Å².
 A missing occupancy is 1.
@@ -261,10 +262,14 @@ The IUCr underscore spelling of a screw axis (`P 2_1/c`) is normalised to the on
 A file can also state an ordinary space group, as an ISODISTORT export or a file written by `Structure.to_cif` does.
 It may be a symbol, a Hall symbol or an operator loop, under any of the names an ordinary CIF uses, and it is held to the magnetic operators:
 
+- where it is the parent's symbol, the file is read as if it stated the parent alone;
 - where both build the same atoms from the listed sites, the ordinary group is taken as stated and `nuclear_group=` has no effect;
-- where the ordinary group contains every magnetic operator and puts no two listed sites together that the operators keep apart, it is taken as stated too. The sites are then its own asymmetric unit, and the magnetic order lowers a symmetry the atoms keep;
+- where the ordinary group contains every magnetic operator and puts no two listed sites together that the operators keep apart, it is taken as stated too. Two elements that fill one position between them, stated at equivalent positions, are one mixed site and not two sites put together. The sites are then its own asymmetric unit, and the magnetic order lowers a symmetry the atoms keep;
 - where the two are one space-group type in two settings or origins, the operators settle it, and `CIF_MAGNETIC_NUCLEAR_SETTING` says so;
 - any other pair is refused, naming both groups and the first site, or pair of sites, they disagree on. `nuclear_group="file"` reads such a file under the operators' own group.
+
+An operator loop at an origin that no table holds is the ordinary group itself, and the phase carries its operations.
+Two ordinary statements that contradict each other, such as a symbol and a Hall symbol, are refused as in any CIF, and `nuclear_group="file"` reads that file under the operators' own group too.
 
 Two sites count as one position within 0.005 of a cell edge on every axis.
 Where a list holds each orbit of a larger ordinary group as two sites that have moved further apart than that, it reads under the larger group as two orbits, since nothing in the file tells them from two sites of that group.

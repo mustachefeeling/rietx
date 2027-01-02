@@ -245,11 +245,175 @@ def test_two_ordinary_statements_that_contradict_are_refused_as_in_any_cif(tmp_p
 def test_an_operator_gemmi_cannot_parse_is_no_parser_error(tmp_path):
     """``-2y+z`` is an integer rotation row in an oblique cell."""
     spec = dict(
-        parent="P -1", it=2, bns="2.4", symbol="P -1",
+        parent="P 1 m 1", it=6, bns="6.18", symbol="P m",
         cell=(5.0, 6.0, 7.0, 90.0, 100.0, 90.0),
         operations=("x,y,z,+1", "x,-y,-2y+z,+1"),
         sites=("Fe1 Fe3+ 0.1 0.2 0.3 1",),
         moment_loop=_moment_loop([("Fe1", "0.0", "0.0", "0.0", "0,0,0")]))
     path = _write(tmp_path, "_space_group_name_H-M_alt 'P -1'", **spec)
-    with pytest.raises(MagCifError, match="'P -1'"):
+    with pytest.raises(MagCifError, match="'P -1'.*do not build the same atoms"):
+        _read(path)
+
+
+# --- an operator loop at an origin no table holds --------------------------
+
+def _images(structure, atom=0) -> int:
+    """How many atoms a cell the phase builds from one of its sites."""
+    import gemmi
+
+    phase = structure.phases[0]
+    triplets = phase.symmetry_operations or [
+        op.triplet() for op in gemmi.SpaceGroup(phase.space_group).operations()]
+    site = phase.atoms[atom]
+    xyz = [site.x.value, site.y.value, site.z.value]
+    return len({tuple(round(v % 1.0, 4) % 1.0 for v in gemmi.Op(t).apply_to_xyz(xyz))
+                for t in triplets})
+
+
+#: ``P m m m`` with its z mirror at 1/8 in place of 0.
+_SHIFTED = [f"{sx}x,{sy}y,{z}" for sx, sy in (("", ""), ("-", "-"), ("", "-"), ("-", ""))
+            for z in ("z", "-z+1/4")]
+_QUARTZ = ["x,y,z", "-y,x-y,z+1/3", "-x+y,-x,z+2/3", "y,x,-z+1/3",
+           "x-y,-y,-z", "-x,-x+y,-z+2/3"]
+
+
+@pytest.mark.parametrize("choice", ["auto", "file"])
+@pytest.mark.parametrize("stated, spec, atoms", [
+    ("P m m m", _pmm2(["Fe1 Fe3+ 0.1 0.2 0.125 1"]), 4),
+    ("P 31 2 1", dict(
+        parent="P 31 2 1", it=152, bns="144.4", symbol="P 31",
+        cell=(4.9, 4.9, 5.4, 90.0, 90.0, 120.0),
+        operations=("x,y,z,+1", "-y,x-y,z+1/3,+1", "-x+y,-x,z+2/3,+1"),
+        sites=("Fe1 Fe3+ 0.4697 0 0 1",),
+        moment_loop=_moment_loop([("Fe1", "0.0", "0.0", "0.0", "0,0,0")])), 3),
+], ids=["a mirror at 1/8", "quartz over -z+1/3"])
+def test_a_loop_at_an_untabulated_origin_is_the_ordinary_group(
+        tmp_path, stated, spec, atoms, choice):
+    """gemmi finds no table entry for the loop, and the symbol's own operations
+    act about another origin: they built each atom twice."""
+    loop = _loop(_SHIFTED if stated == "P m m m" else _QUARTZ)
+    path = _write(tmp_path, f"_space_group_name_H-M_alt '{stated}'\n{loop}", **spec)
+    structure, _ = _read(path, nuclear_group=choice)
+    assert _images(structure) == atoms
+    assert _group(structure).startswith(f"{stated} [")
+
+
+def test_an_untabulated_loop_is_held_to_the_magnetic_operators(tmp_path):
+    """With and without a symbol beside it."""
+    loop = _loop(["x,y,z", "-x+1/3,-y,-z"])
+    for stated in ("", "_space_group_name_H-M_alt 'P -1'\n"):
+        path = _write(tmp_path, stated + loop, **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1"]))
+        with pytest.raises(MagCifError, match="do not build the same atoms") as said:
+            _read(path)
+        assert "_space_group_symop_operation_xyz" in str(said.value)
+        structure, notes = _read(path, nuclear_group="file")
+        assert _group(structure) == "P m m 2"
+        assert "CIF_MAGNETIC_NUCLEAR_SETTING" in [d.code for d in notes]
+
+
+# --- what was refused and is no contradiction ------------------------------
+
+def test_sites_with_no_type_column_are_compared_by_element(tmp_path):
+    """gemmi gives the label as the type there, and Fe1 is no other element
+    than Fe2."""
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P 1 1 2'",
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1", "Fe2 Fe3+ 0.1 -0.2 0.3 1"]))
+    text = path.read_text(encoding="utf-8")
+    assert "_atom_site_type_symbol\n" in text
+    path.write_text(text.replace("_atom_site_type_symbol\n", "")
+                    .replace("Fe1 Fe3+ ", "Fe1 ").replace("Fe2 Fe3+ ", "Fe2 "),
+                    encoding="utf-8")
+    structure = structure_from_cif(
+        str(path), moment_ions={"Fe1": "Fe3+", "Fe2": "Fe3+"})
+    assert _group(structure) == "P 1 1 2"
+
+
+def test_a_mixed_site_at_equivalent_positions_reads(tmp_path):
+    """Two elements that fill one site of the larger group between them."""
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P m m m'",
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 0.5", "Mn9 Mn3+ 0.1 0.2 -0.3 0.5"]))
+    structure, _ = _read(path)
+    assert _group(structure) == "P m m m"
+    structure.to_cif(tmp_path / "again.mcif")
+    assert _group(rx.Structure.from_cif(tmp_path / "again.mcif")) == "P m m m"
+
+
+def test_a_half_filled_orbit_listed_twice_is_no_mixed_site(tmp_path):
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P m m m'",
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 0.5", "Fe2 Fe3+ 0.1 0.2 -0.3 0.5"]))
+    with pytest.raises(MagCifError, match="'Fe1' and 'Fe2' on the same positions"):
+        _read(path)
+
+
+@pytest.mark.parametrize("tag", _SPELLINGS)
+def test_a_symbol_that_repeats_the_parent_is_the_parent(tmp_path, tag):
+    """The magnetic operators split an orbit of the parent, and the file lists
+    both halves.  The parent's name is no second statement of the file's own
+    group, whichever item holds it."""
+    spec = _pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1", "Fe2 Fe3+ 0.1 0.2 -0.3 1"])
+    spec.update(parent="P m m m", it=47)
+    structure, said = _read(_write(tmp_path, f"{tag} 'P m m m'", **spec))
+    alone, also = _read(_magcif(tmp_path, "alone", **spec))
+    assert _group(structure) == _group(alone) == "P m m 2"
+    assert [d.code for d in said] == [d.code for d in also]
+    assert "CIF_MAGNETIC_NUCLEAR_SETTING" in [d.code for d in said]
+
+
+# --- the caller's answer ---------------------------------------------------
+
+@pytest.mark.parametrize("stated", [
+    "_space_group_name_H-M_alt 'P n m a'\n_space_group_name_Hall 'P 2 -2'",
+    "_space_group_name_H-M_alt 'P m m 2'\n_symmetry_space_group_name_H-M 'P n m a'",
+    "_space_group_name_H-M_alt 'P n m a'\n"
+    + _loop(["x,y,z", "-x,-y,z", "x,-y,z", "-x,y,z"]),
+], ids=["Hall symbol", "older tag", "operator loop"])
+def test_two_ordinary_statements_that_contradict_leave_the_operators_group(
+        tmp_path, stated):
+    """Refused, and the refusal says what the file's magnetic operators can do
+    about it; the caller who names their group gets it."""
+    path = _write(tmp_path, stated, **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1"]))
+    with pytest.raises(ValueError) as said:
+        _read(path)
+    text = str(said.value)
+    assert "nuclear_group='file'" in text
+    assert "nothing in the file settles" not in text
+    structure, notes = _read(path, nuclear_group="file")
+    assert _group(structure) == "P m m 2"
+    assert "CIF_MAGNETIC_NUCLEAR_SETTING" in [d.code for d in notes]
+
+
+def test_parent_refused_says_nothing_of_auto_where_auto_refuses_too(tmp_path):
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P n m a'",
+                  **{**_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1"]), "parent": "P n n n:1",
+                     "it": 48})
+    with pytest.raises(MagCifError, match="does not say which is right"):
+        _read(path)
+    with pytest.raises(MagCifError, match="nuclear_group='parent'") as said:
+        _read(path, nuclear_group="parent")
+    assert "'auto' would" not in str(said.value)
+    assert "nuclear_group='file'" in str(said.value)
+
+
+def test_the_file_group_with_an_operator_gemmi_cannot_parse_names_the_file(tmp_path):
+    """The advice of ``test_an_operator_gemmi_cannot_parse_is_no_parser_error``
+    followed: gemmi's own error named neither file nor operator list."""
+    spec = dict(
+        parent="P 1 m 1", it=6, bns="6.18", symbol="P m",
+        cell=(5.0, 6.0, 7.0, 90.0, 100.0, 90.0),
+        operations=("x,y,z,+1", "x,-y,-2y+z,+1"),
+        sites=("Fe1 Fe3+ 0.1 0.2 0.3 1",),
+        moment_loop=_moment_loop([("Fe1", "0.0", "0.0", "0.0", "0,0,0")]))
+    path = _write(tmp_path, "_space_group_name_H-M_alt 'P -1'", **spec)
+    with pytest.raises(MagCifError, match="2y.*coefficient") as said:
+        _read(path, nuclear_group="file")
+    assert str(path) in str(said.value)
+
+
+@pytest.mark.parametrize("symbol, said", [
+    ("P 2_1/c", "'P 1 21/c 1'.*do not build the same atoms"),
+    ("unknown", "unrecognised space group 'unknown'")])
+def test_a_symbol_gemmi_cannot_look_up_with_no_loop_beside_it(tmp_path, symbol, said):
+    path = _write(tmp_path, f"_space_group_name_H-M_alt '{symbol}'",
+                  **_pmm2(["Fe1 Fe3+ 0.1 0.2 0.3 1"]))
+    with pytest.raises(ValueError, match=said):
         _read(path)

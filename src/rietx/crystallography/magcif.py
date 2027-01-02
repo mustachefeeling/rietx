@@ -1805,7 +1805,7 @@ class _PlainOp(NamedTuple):
 def _other_atoms(stated_ops, own_ops, sites) -> str | None:
     """Why the atoms of an ordinary group are not a magnetic one's, or ``None``.
 
-    ``sites`` is ``[(label, xyz, type symbol)]``, ``stated_ops`` the ordinary
+    ``sites`` is ``[(label, xyz, element, occupancy)]``, ``stated_ops`` the ordinary
     group's operations and ``own_ops`` the magnetic operators with time
     reversal dropped.  Two readings of the list agree:
 
@@ -1819,17 +1819,21 @@ def _other_atoms(stated_ops, own_ops, sites) -> str | None:
     Under either one the ordinary group joins no two sites the magnetic
     operators keep apart.  A list written for the smaller group and read under
     the larger one holds each split orbit twice.  Two sites on one position
-    are joined by both groups, whatever they are.  A split orbit whose halves
+    are joined by both groups, whatever they are.  Sites of different elements
+    that fill one position between them (occupancies summing to no more than 1)
+    are a mixed site of the larger group, stated at equivalent positions, and
+    are no split orbit.  A split orbit whose halves
     have moved further apart than :data:`~.symmetry.DUPLICATE_COORD_TOL`, where
     the reader stops taking two sites for one, is not seen: nothing separates
     it from two sites of the larger group.
     """
     from scipy.spatial import cKDTree
 
+    from .cif import OCCUPANCY_TOLERANCE
     from .symmetry import DUPLICATE_COORD_TOL, operator_key
 
-    where = np.array([xyz for _, xyz, _ in sites], dtype=np.float64)
-    kinds = np.array([kind for _, _, kind in sites])
+    where = np.array([xyz for _, xyz, _, _ in sites], dtype=np.float64)
+    kinds = np.array([kind for _, _, kind, _ in sites])
     keys, images = [], []
     for ops in (stated_ops, own_ops):
         rot = np.array([op.rot for op in ops], dtype=np.float64) / ops[0].DEN
@@ -1849,7 +1853,7 @@ def _other_atoms(stated_ops, own_ops, sites) -> str | None:
                 far = tree(other).query(one, p=np.inf)[0] >= _ORBIT_MERGE_TOL
                 missing[np.flatnonzero(kinds == kind)[far.any(axis=1)]] = True
         if missing.any():
-            label, xyz, _ = sites[int(np.argmax(missing))]
+            label, xyz, *_ = sites[int(np.argmax(missing))]
             stated, own = (_orbit_size(ops, xyz) for ops in (stated_ops, own_ops))
             if stated != own:
                 return (f"it gives site {label!r} {_positions(stated)} in "
@@ -1860,7 +1864,13 @@ def _other_atoms(stated_ops, own_ops, sites) -> str | None:
     joined = [{(min(i, j), max(i, j)) for i, site in enumerate(im)
                for hits in listed.query_ball_point(site, DUPLICATE_COORD_TOL, p=np.inf)
                for j in hits if j != i} for im in images]
-    if apart := joined[0] - joined[1]:
+
+    def mixed(pair) -> bool:
+        on = {pair[0]} | {k for p in joined[0] if pair[0] in p for k in p}
+        return (len({kinds[k] for k in on}) == len(on)
+                and sum(sites[k][3] for k in on) <= 1.0 + OCCUPANCY_TOLERANCE)
+
+    if apart := {p for p in joined[0] - joined[1] if not mixed(p)}:
         one, other = (sites[k][0] for k in min(apart))
         return (f"it puts sites {one!r} and {other!r} on the same positions, "
                 f"and the magnetic operators keep them apart")
@@ -1922,6 +1932,22 @@ def ordinary_group_carries_atoms(settings, magnetic_symmetry, path: str, sites, 
         f"does not say which is right, so it is not read; correct the one that "
         f"is wrong, or pass nuclear_group='file' to build the atoms under the "
         f"magnetic operators' group")
+
+
+def parent_named_by(group, block, path: str) -> str | None:
+    """The file's parent symbol where ``group``, its ordinary one, is the same
+    group, whatever origin either names; else ``None``."""
+    import gemmi
+
+    if not isinstance(group, gemmi.SpaceGroup):
+        return None
+    try:
+        stated = parent_space_group(block, path)
+    except MagCifError:                 # two parents: neither is named
+        return None
+    parent = gemmi.find_spacegroup_by_name(
+        str(stated or "").strip("'\"").replace("_", ""))
+    return stated if parent is not None and parent.hm == group.hm else None
 
 
 #: The values ``structure_from_cif(nuclear_group=...)`` takes: which group a
@@ -2002,12 +2028,32 @@ def _unnamed_nuclear_group(triplets: tuple[str, ...], path: str, why: str):
                          xyz=tuple(triplets))
 
 
+def _gemmi_operations(triplets, path: str) -> list:
+    """``triplets`` as gemmi operations, which the nuclear group is carried in.
+    gemmi reads no coefficient but 1, and an oblique cell can need a 2."""
+    import gemmi
+
+    found = []
+    for triplet in triplets:
+        try:
+            found.append(gemmi.Op(triplet))
+        except (RuntimeError, ValueError):
+            raise MagCifError(
+                f"{path}: the magnetic operator {triplet!r} (time reversal "
+                f"dropped) has a coefficient the nuclear group cannot be "
+                f"carried with, so the atoms are not built under the magnetic "
+                f"operators' group. State the structure on axes where every "
+                f"coefficient is 1 or -1") from None
+    return found
+
+
 def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
                              path: str, *,
                              sites=(),
                              diagnostics: list[Diagnostic] | None = None,
                              nuclear_group: str = "auto",
                              named_as: str = "parent",
+                             beside: str | None = None,
                              ):
     """The group a magCIF's nuclear phase is built under.
 
@@ -2074,7 +2120,8 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
 
     ``named_as`` is what the messages call ``hm_symbol``: a file with no parent
     symbol can name its group by an ordinary one
-    (:func:`ordinary_group_carries_atoms`).
+    (:func:`ordinary_group_carries_atoms`).  ``beside`` is the ordinary group
+    the file states and this call replaces, by symbol or by bracketed label.
     """
     import gemmi
 
@@ -2093,7 +2140,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
 
     own_triplets = nuclear_operations(magnetic_symmetry)
     if hm_symbol is None:
-        derived = keys(gemmi.Op(o) for o in own_triplets)
+        derived = keys(_gemmi_operations(own_triplets, path))
         if nuclear_group == "parent":
             raise MagCifError(
                 f"{path}: nuclear_group='parent' asks for the positions to "
@@ -2102,8 +2149,19 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
         taken = next((other for other in gemmi.spacegroup_table()
                       if keys(other.operations()) == derived), None)
         if taken is None:
-            return _unnamed_nuclear_group(
+            taken = _unnamed_nuclear_group(
                 own_triplets, path, "the file names no parent")
+        if beside is not None and diagnostics is not None:
+            diagnostics.append(Diagnostic(
+                level="info", code="CIF_MAGNETIC_NUCLEAR_SETTING",
+                where=["phases.0.space_group"],
+                message=(
+                    f"{path}: positions refine under {taken.xhm()!r}, the "
+                    f"file's own group, instead of the {named_as} {beside!r} it "
+                    f"states by its operations, because the caller asked for it "
+                    f"(nuclear_group='file'); moments under "
+                    f"{_magnetic_group_phrase(magnetic_symmetry)}."),
+                suggestion=None))
         return taken
 
     # MAGNDATA writes the IUCr screw-axis subscript with an underscore
@@ -2119,7 +2177,7 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
         sg = get_spacegroup(raw_hm.replace("_", ""))
     except ValueError as exc:
         raise ValueError(f"unrecognised space group {hm_symbol!r} in {path}") from exc
-    own_ops = [gemmi.Op(o) for o in own_triplets]
+    own_ops = _gemmi_operations(own_triplets, path)
     derived = keys(own_ops)
     parent_keys = keys(sg.operations())
     contained = derived <= parent_keys
@@ -2170,11 +2228,15 @@ def resolve_nuclear_symmetry(hm_symbol: str | None, magnetic_symmetry,
         why = "the caller asked for it (nuclear_group='file')"
     taken = family()
     if nuclear_group == "parent":
-        instead = (f"nuclear_group='auto' would have taken the file's own "
+        # beside an ordinary group 'auto' may refuse the file, so what reads is
+        # named by the choice that always takes the file's own group
+        takes = ("nuclear_group='auto' would have taken" if beside is None else
+                 "nuclear_group='file' takes")
+        instead = (f"{takes} the file's own "
                    f"group {taken.xhm()!r}" if taken is not None else
-                   "nuclear_group='auto' would have taken the file's own "
-                   "group as its operation list, no tabulated setting having "
-                   "exactly its operations")
+                   f"{takes} the file's own "
+                   f"group as its operation list, no tabulated setting having "
+                   f"exactly its operations")
         raise MagCifError(
             f"{path}: nuclear_group='parent' asks for the positions to refine "
             f"under {hm_symbol!r}, and they cannot: {why}. {instead}.")
