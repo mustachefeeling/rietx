@@ -179,7 +179,8 @@ IGNORED_TAGS: tuple[tuple[str, str], ...] = (
 #: key names.  ``_structure.id`` and ``_atom_site.structure_id`` are only linked
 #: to in ``cif_mag.dic`` 0.9.9, which defines neither.  The keys of the refused
 #: families (:data:`REFUSED_TAGS`) are not here: a file stating one is refused
-#: for the family.
+#: for the family.  A row of a list (:data:`_LIST_KEYS`) names a group or a
+#: structure and holds no operator, centring, site or moment.
 LINK_KEYS: tuple[tuple[str, str], ...] = (
     ("_space_group_magn.id", "magnetic group"),
     ("_space_group_symop_magn_operation.space_group_magn_id",
@@ -194,6 +195,9 @@ LINK_KEYS: tuple[tuple[str, str], ...] = (
     ("_atom_site.structure_id", "structure"),
     ("_atom_site_moment.structure_id", "structure"),
 )
+
+_LIST_KEYS = frozenset({"_space_group_magn.id", "_structure.id",
+                        "_structure.space_group_magn_id"})
 
 #: The magnetic items the writer emits.  A subset of :data:`READ_TAGS` — the
 #: reader takes the spherical and Cartesian moment forms and the parent-cell
@@ -930,7 +934,8 @@ def _stated_values(block, wanted) -> list[tuple[str, str]]:
     """``(tag, value)`` for every value ``block`` states under a tag for which
     ``wanted(tag)`` holds, the tag as written and the value unquoted, in file
     order: :func:`_stated_tags` with the values.  A value ``?`` or ``.`` states
-    nothing and is left out, whichever row of a loop it stands in."""
+    nothing and is left out, whichever row of a loop it stands in.  So is a
+    save frame's: no reader takes a row from one, so its names mix nothing."""
     import gemmi
 
     found: list[tuple[str, str]] = []
@@ -939,21 +944,16 @@ def _stated_values(block, wanted) -> list[tuple[str, str]]:
         if not _states_nothing(raw):
             found.append((tag, gemmi.cif.as_string(raw).strip()))
 
-    def walk(items) -> None:
-        for item in items:
-            if item.frame is not None:
-                walk(item.frame)
-            elif item.pair is not None:
-                if wanted(item.pair[0]):
-                    take(*item.pair)
-            elif item.loop is not None:
-                loop = item.loop
-                for k, tag in enumerate(loop.tags):
-                    if wanted(tag):
-                        for r in range(loop.length()):
-                            take(tag, loop[r, k])
-
-    walk(block)
+    for item in block:
+        if item.pair is not None:
+            if wanted(item.pair[0]):
+                take(*item.pair)
+        elif item.loop is not None:
+            loop = item.loop
+            for k, tag in enumerate(loop.tags):
+                if wanted(tag):
+                    for r in range(loop.length()):
+                        take(tag, loop[r, k])
     return found
 
 
@@ -979,7 +979,7 @@ def _on_a_decodable_block(read, block, path: str):
         return read(gemmi.cif.read_string(decoded).find_block(block.name))
 
 
-def refuse_several_structures(block, path: str) -> None:
+def refuse_several_structures(block, text: str, path: str) -> None:
     """Raise where the block's :data:`LINK_KEYS` name more than one magnetic
     group, or more than one structure, listing each with the keys naming it.
 
@@ -996,8 +996,13 @@ def refuse_several_structures(block, path: str) -> None:
     keys ``Word``, which ``ddl.dic`` 4.2.0 defines as case-sensitive.  A row
     whose key is ``?`` or ``.`` names nothing.  A block whose keys name one
     group and one structure reads as the same block without them.
+
+    A modulation or a magnetic supercell is refused first: each half of the
+    split file would be refused for it again.
     """
     kinds = {spelling.lower(): what for tag, what in LINK_KEYS
+             for spelling in (tag, _flat(tag))}
+    lists = {spelling.lower() for tag in _LIST_KEYS
              for spelling in (tag, _flat(tag))}
     named: dict[str, dict[str, list[str]]] = {}
     for tag, value in _on_a_decodable_block(
@@ -1010,11 +1015,30 @@ def refuse_several_structures(block, path: str) -> None:
                if len(values) > 1}
     if not several:
         return
-    stated = "; ".join(
-        f"{len(values)} {what}s, " + " and ".join(
-            f"{value!r} ({', '.join(tags)})"
-            for value, tags in values.items())
-        for what, values in several.items())
+    refuse_modulation(block, text, path)
+    refuse_a_magnetic_supercell(block, text, path)
+
+    def shown(values: dict[str, list[str]]) -> str:
+        names = [f"{value!r} ({', '.join(tags)})"
+                 for value, tags in list(values.items())[:3]]
+        if len(values) > 3:
+            names.append(f"{len(values) - 3} more")
+        return ", ".join(names[:-1]) + " and " + names[-1]
+
+    stated = "; ".join(f"{len(values)} {what}s, {shown(values)}"
+                       for what, values in several.items())
+    # deleting a listed name costs no operator, site or moment; deleting a row
+    # of the other loops would, with nothing in the file left to say so
+    unused = [value for values in several.values()
+              for value, tags in values.items()
+              if all(tag.lower() in lists for tag in tags)]
+    used = any(tag.lower() not in lists for values in several.values()
+               for tags in values.values() for tag in tags)
+    delete = ""
+    if used and unused:
+        delete = (f" {unused[0]!r} is named in a list alone, and no operator, "
+                  f"centring, site or moment row is keyed to it: if the file "
+                  f"holds nothing of it, delete its entry there.")
     kind = " and ".join(f"one {what}" for what in several)
     raise MagCifError(
         f"{path} names {stated}, in one data block. rietx reads {kind} from a "
@@ -1022,8 +1046,7 @@ def refuse_several_structures(block, path: str) -> None:
         f"to a file of its own, with the cell, atom sites, magnetic operators "
         f"and moments it uses. If these are names for the same "
         f"{' and the same '.join(several)}, list each row once and give every "
-        f"key the same value. If no other row uses one of the names, delete "
-        f"the row that states it.")
+        f"key the same value.{delete}")
 
 
 def refuse_modulation(block, text: str, path: str) -> None:

@@ -142,10 +142,9 @@ def test_a_key_with_one_value_reads_as_the_file_without_it(
       f"{_OPERATOR_TAG}.space_group_magn_id")),
     ("loop_\n_structure.id\n_structure.space_group_magn_id\nS1 G1\nS2 G1\n",
      ("'S1'", "'S2'", "_structure.id")),
-    # any case, and in a save frame
-    ("save_other\n_SPACE_GROUP_MAGN.ID G2\nsave_\n",
-     ("'G1'", "'G2'", "_SPACE_GROUP_MAGN.ID")),
-], ids=["group list", "structure list's group", "structure list", "frame"])
+    # any case
+    ("_SPACE_GROUP_MAGN.ID G2\n", ("'G1'", "'G2'", "_SPACE_GROUP_MAGN.ID")),
+], ids=["group list", "structure list's group", "structure list", "case"])
 def test_a_second_name_is_found_wherever_the_block_states_it(
         tmp_path, extra, named):
     text = _keyed(_two_ions(tmp_path), _OPERATOR_TAG, ["G1"])
@@ -194,7 +193,8 @@ def test_the_refusal_says_nothing_the_file_contradicts(tmp_path):
     message = _refused(tmp_path, f"{text}\n{group_list}G2\n")
     assert "picks no rows by these keys" in message
     assert "does not say" not in message
-    assert "delete the row that states it" in message
+    assert "'G2' is named in a list alone" in message
+    assert "'G1' is named in a list alone" not in message
     assert _read(tmp_path, f"{text}\n{group_list}") == _read(
         tmp_path, _two_ions(tmp_path))
 
@@ -210,3 +210,48 @@ def test_the_advice_reads(tmp_path):
                     and not line.startswith(moment)))
         phase, _codes = _read(tmp_path, kept, {label: "Mn3+"})
         assert [a["label"] for a in phase["atoms"] if a["moment"]] == [label]
+
+
+def test_a_moment_row_with_a_mistyped_key_is_not_advised_away(tmp_path):
+    """Each name is used by one moment row: deleting either row would give a
+    file that reads with a moment gone and nothing to say so."""
+    message = _refused(tmp_path, _keyed(
+        _two_ions(tmp_path), "_atom_site_moment", ["AFM", "AFN"],
+        tag="structure_id"))
+    assert "give every key the same value" in message
+    assert "delete" not in message
+
+
+def test_a_name_in_a_save_frame_is_not_the_blocks(tmp_path):
+    """No reader takes a row from a save frame, so its key mixes nothing."""
+    text = _keyed(_two_ions(tmp_path), _OPERATOR_TAG, ["G1"])
+    frame = (f"save_other\nloop_\n{_OPERATOR_TAG}.id\n{_OPERATOR_TAG}.xyz\n"
+             f"{_OPERATOR_TAG}.space_group_magn_id\n1 x,y,z,+1 G2\nsave_\n")
+    assert _read(tmp_path, f"{text}\n{frame}") == _read(
+        tmp_path, _two_ions(tmp_path))
+
+
+@pytest.mark.parametrize("extra, named", [
+    ("loop_\n_atom_site_moment_Fourier.atom_site_label\n"
+     "_atom_site_moment_Fourier.wave_vector_seq_id\nMn1 1\n", "modulated"),
+    ("_parent_space_group.child_transform_Pp_abc 'a,b,2c;0,0,0'\n"
+     "loop_\n_parent_propagation_vector.id\n_parent_propagation_vector.kxkykz\n"
+     "k1 '[0 0 1/2]'\n", "supercell"),
+], ids=["modulated", "supercell"])
+def test_what_splitting_the_file_would_not_cure_is_said_first(
+        tmp_path, extra, named):
+    """Each half would be refused for it again."""
+    text = "\n".join(
+        line for line in _keyed(_two_ions(tmp_path), _OPERATOR_TAG,
+                                ["G1", "G2"]).split("\n")
+        if not line.startswith("_parent_space_group.child_transform"))
+    message = _refused(tmp_path, f"{text}\n{extra}")
+    assert named in message and "a file of its own" not in message
+
+
+def test_many_names_are_counted_and_three_are_shown(tmp_path):
+    """Row numbers written in the key column."""
+    message = _refused(tmp_path, _keyed(
+        _two_ions(tmp_path), _OPERATOR_TAG, [f"r{n}" for n in range(12)]))
+    assert "12 magnetic groups" in message and "and 9 more" in message
+    assert "'r2'" in message and "'r3'" not in message

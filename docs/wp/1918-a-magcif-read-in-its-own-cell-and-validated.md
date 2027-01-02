@@ -607,10 +607,10 @@ transcriptions were deliberately not copied. TOPAS is a black box.
 
 ## Handover log
 
-- **2026-12-26** — A magnetic CIF whose one data block holds two magnetic groups, or two structures, is refused, and the message lists each name with the items that state it. It was read as one phase carrying every operator and every moment, without a word. The magnetic dictionary allows such a block: a row says which group or structure it belongs to by a key.
+- **2026-12-26** — A magnetic CIF whose one data block holds two magnetic groups, or two structures, is refused, and the message lists each name with the items that state it. Where the joined operators happened to form a group and no site label repeated, it was read as one phase carrying every operator and every moment, without a word. The magnetic dictionary allows such a block: a row says which group or structure it belongs to by a key.
   - *Done.* `magcif.LINK_KEYS` lists the nine keys and `refuse_several_structures` compares their values. A key with one value throughout changes nothing. The values are compared with case, as the dictionary's `Word` type is; it types seven of the nine keys so and does not define the other two. Six items leave the census's open table. The check runs before the site labels are read, because two structures share labels.
   - *Decided:* refuse, over reading the first or asking for a choice, because the file does not say which is meant.
-  - *Left:* a `_space_group_magn` loop of two rows with no `id` column states two groups without a key. Neither row is read, as before.
+  - *Left:* a `_space_group_magn` loop of two rows with no `id` column states two groups without a key. Neither row is read, as before. An operator list written twice with no key column still reads as a group with each operator twice.
   - Next: unchanged by this entry, V-a first.
 
 - **2026-12-23** — A CIF saved in Latin-1 now reads as the same file in UTF-8 does (issue #2508, PR #2544). A file with an accented author name in one block and the structure in another raised a bare `UnicodeDecodeError` that named no file. The block chooser of PR #1257, recorded here, asks gemmi for every value of every block, and gemmi decodes a value as UTF-8 only when asked.
