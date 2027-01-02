@@ -231,20 +231,19 @@ def test_a_name_in_a_save_frame_is_not_the_blocks(tmp_path):
         tmp_path, _two_ions(tmp_path))
 
 
-@pytest.mark.parametrize("extra, named", [
-    ("loop_\n_atom_site_moment_Fourier.atom_site_label\n"
+@pytest.mark.parametrize("edits, extra, named", [
+    ({}, "loop_\n_atom_site_moment_Fourier.atom_site_label\n"
      "_atom_site_moment_Fourier.wave_vector_seq_id\nMn1 1\n", "modulated"),
-    ("_parent_space_group.child_transform_Pp_abc 'a,b,2c;0,0,0'\n"
-     "loop_\n_parent_propagation_vector.id\n_parent_propagation_vector.kxkykz\n"
-     "k1 '[0 0 1/2]'\n", "supercell"),
+    ({"child_transform_Pp_abc  'a,b,c;0,0,0'": "child_transform_Pp_abc  'a,b,2c;0,0,0'",
+      "k1 [0 0 0]": "k1 [0 0 1/2]"}, "", "supercell"),
 ], ids=["modulated", "supercell"])
 def test_what_splitting_the_file_would_not_cure_is_said_first(
-        tmp_path, extra, named):
+        tmp_path, edits, extra, named):
     """Each half would be refused for it again."""
-    text = "\n".join(
-        line for line in _keyed(_two_ions(tmp_path), _OPERATOR_TAG,
-                                ["G1", "G2"]).split("\n")
-        if not line.startswith("_parent_space_group.child_transform"))
+    text = _keyed(_two_ions(tmp_path), _OPERATOR_TAG, ["G1", "G2"])
+    for old, new in edits.items():
+        assert text.count(old) == 1
+        text = text.replace(old, new)
     message = _refused(tmp_path, f"{text}\n{extra}")
     assert named in message and "a file of its own" not in message
 
