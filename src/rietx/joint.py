@@ -6841,9 +6841,10 @@ def _joint_held_moments(plan, mtable, mode) -> list[Diagnostic]:
     One a sharing map makes per pattern is a finding of its pattern, its rows
     named as the joint result names them.  An X-ray pattern sees no moment, so
     it is asked only where the fit has no neutron pattern, as the single fit
-    asks it.
+    asks it.  A restart (:meth:`JointRefinement.refit`) is not asked: it frees
+    what the fit before it ended with, and that fit's plan has had its finding.
     """
-    if mode != "rietveld":
+    if mode != "rietveld" or isinstance(plan, _RestartPlan):
         return []
     neutron = [h for h, ins in enumerate(mtable.instruments)
                if ins.source.kind.startswith("neutron")]

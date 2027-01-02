@@ -388,8 +388,8 @@ class MomentRow:
         Whether the data support a moment here: it is above 0.001 μ_B and more than 3
         times its esd. On a row with ``cosited_with`` it speaks for the position, and
         is read on ``cosited_delta_chi2_zero``. ``None`` where nothing was tested,
-        which is not a measured absence: there is no esd, or no usable refit with the
-        position's moment at zero. Each row of a pair in ``paired_with`` can fail
+        which is not a measured absence: there is no esd, or no usable refit with every
+        moment on the position at zero. Each row of a pair in ``paired_with`` can fail
         alone, so read ``pair_supported`` there.
     unmeasured_directions
         The angles of the moment that the powder average does not determine,
@@ -417,9 +417,10 @@ class MomentRow:
         because symmetry fixes the direction they sit on. Empty where none was, and
         without that esd.
     cosited_delta_chi2_zero
-        How far χ² rises when the position's moment is held at zero and the rest is
-        refined again, in units of the fit's reduced χ² times the squared
-        Bérar-Lelann factor. The position is supported above 9. Negative where that
+        How far χ² rises when every moment on the position is held at zero and the
+        rest is refined again, in units of the fit's reduced χ² times the squared
+        Bérar-Lelann factor. The position is supported above 9 where the fit moved
+        one moment, and above 11.83 where it moved two. Negative where that
         refit found a lower χ² than the fit. ``None`` for an atom alone on its
         position, and where no such refit gave a number.
     """

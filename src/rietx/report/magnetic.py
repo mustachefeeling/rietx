@@ -275,7 +275,7 @@ def position_cut(moments: int) -> float:
 
     :data:`~rietx.report.schemas.COSITED_SUPPORT_DELTA_CHI2` (9) for one.  For
     more, the χ² value with that many degrees of freedom at the size 9 has for
-    one, 0.27 %, so 11.83 for two (ruled by Mike on issue #1692, 2026-12-23).
+    one, 0.27 %, so 11.83 for two (issue #1692).
     Holding two moments at zero raises χ² by more than 9 by chance more often
     than holding one does: 7 of 300 simulated Gd³⁺/Mn²⁺ positions with no moment
     passed 9.  The largest component of the null's mixture (Self & Liang, 1987,
@@ -559,7 +559,9 @@ def _position_note(c: CositedMoment) -> str:
         return f" Its support is not tested: {null.reason}."
     if null.withheld:
         start = ", ".join(f"{p} = {v:.4g}" for p, v in null.start.items())
-        return (f" Holding the position's moment at zero and refitting the rest "
+        what = ("every moment on the position" if null.delta <= null.lowest
+                else "only the position's sum occ*m")
+        return (f" Holding {what} at zero and refitting the rest "
                 f"found the data chi2 {-null.lowest:.3g} x chi2_red x f^2 below "
                 f"the fit, a full cut of {null.cut:.3g} or more: the fit did not "
                 f"reach its minimum, so neither the moment nor its support is "

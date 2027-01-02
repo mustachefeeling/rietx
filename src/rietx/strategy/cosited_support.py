@@ -19,7 +19,7 @@ data χ² reached less the fit's own, in units of the fit's χ²_red·f² (the s
 every esd and profile cut is read in), and the verdict is
 :func:`~rietx.report.magnetic.position_supported`, at a cut that follows how many
 moments were held (:func:`~rietx.report.magnetic.position_cut`).  The null was
-Σ occ·m = 0 until 2026-12-23 (ruled on #1692): two unlike ions meet that with
+Σ occ·m = 0 until 2026-12-23 (#1692): two unlike ions meet that with
 large opposed moments, which still scatter, so it missed a real moment seen only
 at low angle in all of 171 simulated fits, where every moment at zero found all
 171.
@@ -276,7 +276,7 @@ def _every_modulus(refinement, g: _Group, free: set[str], fitted, values
     for p in sorted(set().union(*(_followers(refinement, q) for q in rows))
                     - set(g.dof0)):
         # with one moment refined for the position, whatever else follows it
-        # leaves it untested (ruled on #1692).  Two free moments may be those of
+        # leaves it untested (#1692).  Two free moments may be those of
         # an equivalent position too, which then goes to zero with this one
         # (:func:`_not_an_equivalent`)
         found = _sources(refinement, p) if p.endswith(".moment.dof0") else None
@@ -687,6 +687,8 @@ def _position_profile(refinement, data, c, *, cancel=None):
             return None
         pins = (f"vars.{_V}",)
 
+        limit = np.inf
+
         def at(v: float) -> dict[str, float]:
             return {f"vars.{_V}": v}
     else:
@@ -702,10 +704,16 @@ def _position_profile(refinement, data, c, *, cancel=None):
             return None
         base, starts, pins = refinement._trial(record=False), [{}], tuple(held.rows)
 
+        # the answer's own sign, which goes with the answer's angles
+        ((row, x),) = held.rows.items()
+        per = (abs(x) if g.n > 1 else x) / v0
+        # the row may be the caller's own variable, with limits of its own
+        entry = next(e for e in refinement._working_table().entries if e.path == row)
+        lo, hi = float(entry.lo), float(entry.hi)
+        limit = (hi if per > 0.0 else lo) / per
+
         def at(v: float) -> dict[str, float]:
-            # the answer's own sign, which goes with the answer's angles
-            return {p: abs(x) * v / v0 if g.n > 1 else x * v / v0
-                    for p, x in held.rows.items()}
+            return {row: min(max(per * v, lo), hi)}
 
         probe = refinement._trial(record=False)
         probe.set_values(at(v0))
@@ -764,8 +772,15 @@ def _position_profile(refinement, data, c, *, cancel=None):
                     if measured[0.0] < cut:
                         return 0.0, "bound"
                     v = 0.0
+                at_limit = sign > 0 and v >= limit
+                if at_limit:
+                    v = limit
+                    if v <= inner:
+                        return limit, "bound"
                 if delta(v) >= cut:
                     break
+                if at_limit:
+                    return limit, "bound"
                 inner, k = v, k + 1
             a, b = sorted((inner, v))
             root = float(brentq(lambda x: delta(x) - cut, a, b,

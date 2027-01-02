@@ -329,6 +329,19 @@ def test_a_joint_plan_that_frees_no_moment_says_so_once():
     assert "In pattern" not in diag.message
 
 
+def test_a_joint_refit_is_not_told_that_its_plan_frees_no_moment():
+    """A restart's one stage names the rows the fit ended with free, so a moment
+    the fit held as unseen read as one that no plan frees, with advice to name a
+    plan that ``refit`` refuses."""
+    from rietx.joint import _joint_held_moments
+    from rietx.strategy.refit import _RestartPlan
+
+    table = _per_pattern_moments([_instrument(), _instrument()])
+    stages = [rx.Stage("restart", ["phases.0.scale"])]
+    assert _joint_held_moments(RefinementPlan(stages=stages), table, "rietveld")
+    assert _joint_held_moments(_RestartPlan(stages=stages), table, "rietveld") == []
+
+
 @pytest.mark.parametrize("glob", ["phases.*.atoms.*.moment.dof0", MODULI[0]])
 def test_a_joint_plan_that_frees_the_moment_says_nothing(glob):
     plan = RefinementPlan(stages=[SCALE, rx.Stage("moment", [glob], max_iter=2)])

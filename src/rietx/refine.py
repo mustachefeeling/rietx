@@ -4440,8 +4440,8 @@ class Refinement:
         #: whether ``fit`` and ``run_stage`` refit each mixed-occupancy
         #: position with its moment held at zero, the statistic its support
         #: verdict is read on (issue #1692, the #1725 build;
-        #: ``strategy.cosited_support.attach_position_support``).  Two refits a
-        #: position, so unlike ``_auto_intervals`` it stays on in the solve's
+        #: ``strategy.cosited_support.attach_position_support``).  One to
+        #: three refits a position, so unlike ``_auto_intervals`` it stays on in the solve's
         #: and a series' own fits, whose eligibility reads that verdict;
         #: :meth:`_trial` turns it off, which also keeps the refits from
         #: starting refits of their own.

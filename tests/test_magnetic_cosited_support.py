@@ -1031,6 +1031,29 @@ def _shared(truth, *, scale=1.0, how="pair", free_angles=False, others=()):
     return ref
 
 
+def test_a_position_interval_ends_at_the_limit_of_the_callers_variable():
+    """Both moduli follow a variable the caller bounded, and the interval's
+    search steps that variable: a step past the limit raised out of the fit."""
+    def interval(**bounds):
+        ref = rx.Refinement(rx.Structure(phases=[mixed(0.3, 0.3)]), neutron())
+        ref.add_variable("m", 0.1, vary=True, **bounds)
+        for p in PAIR:
+            ref.tie(p, "vars.m")
+        res = ref.fit(simulate(mixed(0.0, 0.0)), plan=rx.RefinementPlan(stages=[
+            rx.Stage("scale", ["phases.*.scale", "instrument.background.c*"]),
+            rx.Stage("moment", ["vars.*"])]))
+        return {p.path: p for p in res.parameters}[PAIR[0]].interval
+
+    free = interval()
+    assert free.upper_stop == "threshold"
+    # equal moduli along one direction at full occupancy: |M| is the variable
+    edge = 0.5 * free.upper
+    assert free.value < edge
+    ended = interval(min=-edge, max=edge)
+    assert ended.upper_stop == "bound"
+    assert ended.upper == pytest.approx(edge)
+
+
 @pytest.mark.parametrize("how, scale, free_angles", [
     ("pair", 1.0, False), ("pair", 0.5, False), ("variable", 1.0, False),
     ("pair", 1.0, True)])

@@ -3664,7 +3664,7 @@ ROWS: tuple[Row, ...] = (
                   "scatters from one position, the module's F_m split by position; ruled by "
                   "Mike on #1692, 2026-11-18), read through report.magnetic."
                   "position_supported: the rise of chi2 when every moment on the position is "
-                  "held at zero (ruled by Mike, 2026-12-23), past "
+                  "held at zero (#1692), past "
                   "COSITED_SUPPORT_DELTA_CHI2 for one free moment and 11.83 for two (its "
                   "own row has the measurements). A joint fit does not make the test. That reading is kind 2, "
                   "not 1: the usual per-parameter Student t test on value/esd would keep the "
@@ -4617,7 +4617,8 @@ ROWS: tuple[Row, ...] = (
                   "structure and qpa); takes no action (WP-1418, #1082: a "
                   "synthetic k = (0, 0, 1/2) child under mccusker_default and "
                   "mccusker_structural kept 3.6 against 3.0 mu_B and said nothing; a joint "
-                  "fit asks it of every pattern's rows, #1692)"),
+                  "fit asks it of its neutron patterns' rows, and of an X-ray one's only where "
+                  "it has no neutron pattern, #1692)"),
         response="warning",
         responds=("read every moment in result as the value supplied, not refined, and refit "
                   "under a plan that frees phases.*.atoms.*.moment.dof* before quoting a "
@@ -13748,7 +13749,7 @@ ROWS: tuple[Row, ...] = (
                  "section 4 reads a mixed null by its largest component, chi-squared with "
                  "the position's DOFs. Ruled by Mike on PR #1725, 2026-12-10 (card 3 of "
                  "the review), on the 2026-12-09 measurements above. Every moment at zero, and "
-                 "11.83 for two free moments, ruled by Mike on 2026-12-23. The 2026-12-29 "
+                 "11.83 for two free moments (#1692). The 2026-12-29 "
                  "figures are not part of either ruling."),
         approved="2026-12-10", approved_by="maintainer"),
     Row("rietx.report.schemas.LEBAIL_GAP_TOL", "constant", tier=3, value=1e-3,

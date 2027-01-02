@@ -215,6 +215,7 @@ A pair's sum and a shared position's moment keep their esds there, scaled as eve
 A pair is found among the fit's five strongest correlations, as in a single fit, and a joint fit has five for all its patterns together.
 So a pattern's report can lack a sum that a fit of that pattern alone prints.
 `MomentEvidence.supported` is `None` for a shared position, because a joint fit runs no refit with that moment at zero.
+It is false where that moment is 0.001 μ<sub>B</sub> or less.
 
 ### Directions a powder cannot see
 
