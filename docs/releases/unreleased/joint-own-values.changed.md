@@ -6,4 +6,4 @@
   `shift_over_esd_tol`.
 - A finding that names a whole pattern, such as `BANK_LEAVE_ONE_OUT`, reaches that pattern's view.
 - `WAVELENGTH_CALIBRATION` in a joint fit says so where no pattern with a held wavelength shows the
-  phase the refined wavelength is measured on.
+  phase the refined wavelength is measured on, and no cell it shows is held.

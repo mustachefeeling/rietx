@@ -196,7 +196,7 @@ Two refusals are the joint fit's own.
 One number across patterns is `declare=`, never a tie, so a tie whose source is in another pattern, or a bare target tied to one pattern's row, raises and says so.
 A shared target cannot follow a per-pattern source, which would give it a value per pattern.
 
-`JointRefinement.refit` compiles its stage at the window fraction the answer was solved at, so a converged fit restarted stops after one iteration of that one stage and moves no parameter by more than 0.01 esd (0.0 esd on the two LaB6 patterns below, in process and from saved JSON).
+`JointRefinement.refit` compiles its stage at the window fraction the answer was solved at, so a converged fit restarted stops after one iteration and, on the default shift test, moves no parameter by more than 0.01 esd (0.0 esd on the two LaB6 patterns below, in process and from saved JSON).
 That is TOPAS's restart from stored values: a hold or a tie declared after the fit is honoured by the restart, so it is how a 100-pattern fit is rerun after one edit without starting again.
 A row held since the fit is left out of the stage, so it stays put and no `HOLD_BLOCKED_PLAN` names the stage `restart`, which the caller did not write.
 The restart runs under the fit's own `weights` and fit ranges unless they are passed, and under the settings its plan ended on (`phase_support_sigma` too).
@@ -294,7 +294,7 @@ result = rx.refine_joint([xray, neutron], structure, [ins_x, ins_n], plan=plan)
 The number to read is the [`WAVELENGTH_CALIBRATION`](diagnostics-refinement.md#wavelength_calibration) diagnostic on that pattern.
 It reports how far λ moved from its declared value in ppm, the unit a calibration error is quoted in, and how that compares with its own esd.
 A refined λ inside its own esd measured nothing, and the diagnostic says so.
-It also says where no held-wavelength pattern shows the phase.
+It also names what pins the cell λ is read against, if anything.
 
 Only line 0's wavelength refines, because the ratio between lines of one source is atomic physics.
 A known ratio such as a λ/2 harmonic is a `Refinement.tie` with `scale=0.5` in a single fit, and a neutron `Harmonic` follows its fundamental.
@@ -538,7 +538,7 @@ The joint path runs no screen for exchangeable parameters, so that table is empt
 
 A shared width is one size, so every pattern's report carries the joint result's microstructure block, read off the shared column at pattern 0's wavelength.
 A size or strain with a `pattern.<h>.` row, made per pattern or set by an equation, is read off that row, at that pattern's wavelength.
-Where a pattern held a width another refined, its block leaves the term out.
+A pattern that held a width another refined leaves the term out.
 On a two-wavelength pair in `tests/test_joint_report.py` both reports quote 408.82(4.86) Å, and the two patterns refined alone give 408.71(8.05) Å and 409.20(6.43) Å.
 
 A joint result's curves come from a compile at its answer, as a single fit's do.

@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from rietx import Declaration, JointRefinement, Refinement, Stage, runs
+from rietx import Declaration, JointRefinement, PatternData, Refinement, Stage, runs
 from rietx.history.events import as_event_stream, read_events
 from rietx.joint import _joint_fixed_literals, _joint_site_globs
 from rietx.model.forward import WINDOW_MIN_DEG
@@ -1636,7 +1636,6 @@ def _ni(scale=5e-4, size_coefficient=0.0, a=3.5238):
 
 def _simulated(phases, lam, lo, hi, seed):
     """Counting data of ``phases`` at ``lam``, and the instrument that made it."""
-    from rietx import PatternData
     from rietx.schemas.structure import Structure
 
     ins = _width_start(lam)[1]
@@ -1891,3 +1890,109 @@ def test_a_refined_wavelength_names_a_held_pattern_only_where_it_shows_the_phase
     pinned = "pinned by the pattern whose wavelength is held" in said.message
     assert pinned is both
     assert ("a phase that no pattern with a held wavelength shows" in said.message) is not both
+
+
+def _pinned_clause(result):
+    (said,) = [d for d in result.for_pattern(1).diagnostics
+               if d.code == "WAVELENGTH_CALIBRATION"]
+    return said.message.split("The shift is ")[1]
+
+
+def test_a_phase_whose_scale_is_held_at_zero_is_not_shown():
+    """Each pattern lists both phases and holds the absent one's scale at 0.
+    With these seeds a step freeing pattern 1's Ni scale would reach 3.7 esd,
+    noise, and that read as pattern 1 showing Ni."""
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_ni(size_coefficient=0.02)], LAMS[0], 3.0, 20.0, 15),
+            _simulated([_lab6(0.02)], LAMS[1], 6.0, 34.0, 16)]
+    made[1][1].source.lines[0].wavelength.value *= 1.0005
+    structures = [Structure(phases=[_lab6(0.02, scale=0.0), _ni(size_coefficient=0.02)]),
+                  Structure(phases=[_lab6(0.02), _ni(0.0, 0.02)])]
+    first = ["instrument.background.*", "pattern.0.phases.1.scale",
+             "pattern.1.phases.0.scale"]
+    result = JointRefinement(structures, [i for _, i in made]).fit(
+        [d for d, _ in made], telemetry=False, plan=RefinementPlan(stages=[
+            Stage("first", first), Stage("all", [
+                *first, "phases.*.cell.*",
+                "pattern.1.instrument.source.lines.0.wavelength"])]))
+    assert "no pattern with a held wavelength shows" in _pinned_clause(result)
+
+
+@pytest.mark.parametrize(("case", "says"), [
+    ("disjoint", "no pattern with a held wavelength shows"),
+    ("tied", "pinned by the pattern whose wavelength is held"),
+    ("held", "against the held cell"),
+    ("bank", "pinned by the pattern whose wavelength is held"),
+])
+def test_a_wavelength_names_what_pins_the_cell_it_is_read_against(case, says):
+    """Pattern 0, its wavelength held, shows only Ni and pattern 1 only LaB6.
+    A tie between the cells or a bank that shows both phases carries the scale
+    over, and a held LaB6 cell is a standard of its own."""
+    from rietx.joint import _wavelength_pins
+    from rietx.schemas.structure import Structure
+    from tests.test_tof_multibank import BANK_90, bank
+
+    instruments = [_width_start(lam)[1] for lam in LAMS]
+    shows = [{1}, {0}]
+    if case == "bank":
+        instruments.append(bank(**BANK_90))
+        shows.append({0, 1})
+    ref = JointRefinement(Structure(phases=[_lab6(), _ni()]), instruments)
+    if case == "tied":
+        ref.tie("phases.0.cell.a", "phases.1.cell.a", scale=4.15689 / 3.5238)
+    ref.mtable.set_vary(["*"], False)
+    ref.mtable.set_vary(["phases.1.cell.*" if case == "held" else "phases.*.cell.*",
+                         "pattern.1.instrument.source.lines.0.wavelength"], True)
+    assert says in _wavelength_pins(ref.mtable, shows)[1]
+
+
+def test_a_width_tied_to_a_floored_one_reads_at_zero_in_the_view():
+    """``FLOOR_HIT`` names the source alone.  Under ``trf`` the follower's
+    coefficient is a hair above zero, and read 1e28 Å."""
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_lab6(_coefficient(600.0, lam)),
+                        _ni(size_coefficient=_coefficient(600.0, lam))]
+                       if lam == LAMS[0] else [_lab6(), _ni()], lam, *span)
+            for lam, span in zip(LAMS, ((3.0, 24.0, 1), (6.0, 42.0, 5)), strict=True)]
+    for _, ins in made:
+        ins.profile.w.value *= 1.15
+    ref = JointRefinement(
+        Structure(phases=[_lab6(0.02), _ni(size_coefficient=0.02)]),
+        [i for _, i in made], solver="trf",
+        declare=Declaration(per_pattern=["phases.*.lor_size"]))
+    ref.tie("phases.1.lor_size", "phases.0.lor_size")
+    result = ref.fit([d for d, _ in made], telemetry=False,
+                     plan=_staged("phases.*.cell.*", "phases.*.lor_size"))
+    assert [d.where for d in _codes(result, "FLOOR_HIT")] == [
+        ["pattern.1.phases.0.lor_size"]]
+    for block in result.for_pattern(1).microstructure:
+        assert block.term("lor_size").unavailable == "at_zero"
+    for block in result.for_pattern(0).microstructure:
+        assert block.term("lor_size").unavailable is None
+
+
+def test_a_report_reads_a_size_at_the_heavier_second_line():
+    """A held line weight is not in the result, so the report takes the main
+    line from the model."""
+    from rietx.schemas.common import Parameter
+    from rietx.schemas.instrument import EmissionLine
+    from rietx.schemas.structure import Structure
+
+    made = [_simulated([_lab6(_coefficient(600.0, LAMS[0]))], LAMS[0], 3.0, 24.0, 1)]
+    ins = made[0][1].model_copy(deep=True)
+    ins.source.lines = [_width_start(LAMS[1])[1].source.lines[0],
+                        EmissionLine(wavelength=0.62, weight=Parameter(value=2.0))]
+    grid = np.arange(6.0, 42.0, 0.01)
+    y = np.asarray(Refinement(Structure(phases=[_lab6(_coefficient(1500.0, 0.62))]),
+                              ins, history=False).predict(grid))
+    y = np.random.default_rng(2).poisson(np.maximum(y, 1.0)).astype(float)
+    data = [made[0][0], PatternData(two_theta=grid.tolist(), intensity=y.tolist())]
+    ref = JointRefinement(Structure(phases=[_lab6(0.02)]), [made[0][1], ins],
+                          declare=Declaration(per_pattern=["phases.*.lor_size"]))
+    ref.fit(data, telemetry=False, plan=_staged("phases.*.cell.*", "phases.*.lor_size"))
+    (block,) = ref.report(1).microstructure
+    size = block.term("lor_size")
+    assert block.wavelength == 0.62
+    assert abs(size.value - 1500.0) < 3.0 * size.esd

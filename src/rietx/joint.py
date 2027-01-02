@@ -44,7 +44,7 @@ import functools
 import math
 import re
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from contextlib import contextmanager
 
 import numpy as np
@@ -81,6 +81,7 @@ from .model.forward import (
 from .model.microstructure import (
     floored_paths,
     microstructure_table,
+    pattern_microstructure,
     undetermined_paths,
 )
 from .model.origin import check_joint_origin_sharing, check_origin_ties
@@ -116,7 +117,9 @@ from .params.multi import (
     MultiParameterTable,
     SharingMap,
     _display_unit,
+    _driving_columns,
     _main_wavelength,
+    _metric_held,
     _unscoped,
     row_shared,
     size_value_scales,
@@ -134,6 +137,7 @@ from .refine import (
     _JUDGE_GROUPS,
     _PHASE_PREFIX,
     _VERSION,
+    _WAVELENGTH_PINNED_BY_HELD_CELL,
     _WAVELENGTH_PINNED_BY_HELD_PATTERN,
     INSTRUMENT_Y,
     SCALE_B_SEPARATION_FLOOR,
@@ -1127,41 +1131,53 @@ def _joint_unmeasured_phases(models, mtable,
     return out
 
 
-#: the ``WAVELENGTH_CALIBRATION`` clause where no held wavelength reaches the
-#: pattern's cell, beside ``refine._WAVELENGTH_PINNED_BY_HELD_PATTERN``
+#: the ``WAVELENGTH_CALIBRATION`` clause where no held wavelength reaches a cell
+#: the pattern shows and it shows no held cell, beside the two clauses of
+#: ``refine``
 _WAVELENGTH_PINNED_BY_NO_PATTERN = (
     "taken against the cell of a phase that no pattern with a held wavelength "
     "shows")
 
 
-def _pinned_by_a_held_wavelength(mtable, support, sigma: float) -> set[int]:
-    """The patterns a held wavelength reaches through a phase they both show.
+def _wavelength_pins(mtable, shows: Sequence[Collection[int]]) -> list[str]:
+    """What pins the cell each pattern's refined wavelength is read against, as
+    the clause ``WAVELENGTH_CALIBRATION`` ends with.
 
-    A held λ pins the cells of the phases its pattern shows, and a refined λ
-    is measured only against one of those.  A pattern reached so pins its own
-    other phases in turn, as :func:`~rietx.params.multi.check_calibration_freedom`
-    links banks.  ``check_wavelength_freedom`` counts wavelengths and not
-    phases, so a fit it admits can leave a pattern out.  ``support()`` is each
-    pattern's significance per phase, a phase shown where it is at least
-    ``sigma``, the number the support hold reads.  It is asked only where a
-    wavelength moves.
+    ``shows`` is the phases each pattern shows.  A held λ pins the cells of the
+    phases its pattern shows, and a pattern that shows a pinned cell pins its
+    other phases' in turn, a time-of-flight bank as a scan does.  A cell is the
+    column that moves it, so a cell tied to a pinned one is pinned
+    (:func:`~rietx.params.multi.check_calibration_freedom`'s rule).  A pattern
+    no held λ reaches is measured against a phase whose cell is held, where it
+    shows one.  ``check_wavelength_freedom`` counts wavelengths and not phases,
+    so a fit it admits can leave a pattern with neither.
     """
-    held, free = set(), set()
-    for h, table in enumerate(mtable.tables):
+    cells: list[set[str]] = []
+    standard: list[bool] = []
+    reached: set[int] = set()
+    for h, (table, phases) in enumerate(zip(mtable.tables, shows, strict=True)):
+        cells.append({c for k in phases for c in
+                      (_driving_columns(mtable, h, k) or [f"phases.{k}"])})
+        standard.append(any(_metric_held(table, k) for k in phases))
         lines = {e.path for e in table.entries if _is_wavelength(e.path)}
-        if lines:
-            (free if lines & set(table.moving_paths) else held).add(h)
-    if not free:
-        return held
-    shows = [{ip for ip, z in enumerate(row) if z >= sigma} for row in support()]
-    seen = set().union(*(shows[h] for h in held))
-    grew = True
-    while grew:
-        reached = {h for h in free - held if shows[h] & seen}
-        held |= reached
-        seen |= set().union(*(shows[h] for h in reached))
-        grew = bool(reached)
-    return held
+        if lines and not lines & set(table.moving_paths):
+            reached.add(h)
+    pinned = set().union(*(cells[h] for h in reached))
+    while new := {h for h, c in enumerate(cells) if h not in reached and c & pinned}:
+        reached |= new
+        pinned.update(*(cells[h] for h in new))
+    return [_WAVELENGTH_PINNED_BY_HELD_PATTERN if h in reached
+            else _WAVELENGTH_PINNED_BY_HELD_CELL if standard[h]
+            else _WAVELENGTH_PINNED_BY_NO_PATTERN for h in range(len(cells))]
+
+
+def _joint_shows(models, mtable, significance, sigma: float) -> list[set[int]]:
+    """The phases each pattern shows: a contribution of ``sigma`` or more, and
+    the full test's z too where it was asked.  The z alone is not enough, since
+    for a scale held at zero it is the one a step freeing it would reach."""
+    return [{k for k, z in enumerate(row) if z >= sigma
+             and (significance is None or significance[h][k] >= sigma)}
+            for h, row in enumerate(_joint_screen(models, mtable))]
 
 
 def _constant_link_reach(mtable) -> list[set[str]]:
@@ -2887,9 +2903,9 @@ class JointRefinement:
         tolerance a restart of a fit that ended elsewhere would move it.  The
         plan's other settings are the defaults there.
 
-        A restart of a converged fit stops in that one stage and moves nothing
-        by more than 0.01 esd.  Holds and ties declared since are honoured,
-        so this is the way to rerun after editing one: a row you held since
+        A restart of a converged fit stops in that one stage and, where the fit
+        ended on the default shift test, moves nothing by more than 0.01 esd.
+        Holds and ties declared since are honoured, so this is the way to rerun after editing one: a row you held since
         is left out of the stage, so it stays put and no ``HOLD_BLOCKED_PLAN``
         names the stage ``"restart"``, which you did not write.  A held row
         tied onto a refined ``vars.<name>`` still moves with the variable,
@@ -3548,6 +3564,10 @@ class JointRefinement:
                 [m.geometry_kind for m in self._models], self.mtable)[pattern])
         answer = self._answer[pattern]
         view = self.result_.for_pattern(pattern)
+        # the model has the weight of every line, and the result only some
+        view.microstructure = [b.model_copy(deep=True) for b in pattern_microstructure(
+            self.result_, pattern, wavelength=_main_line_wavelength(
+                self._models[pattern], answer["values"]))]
         table, theta, cols, solved = answer["covariance"]
         # ``Refinement._answer_covariance``'s tuple, for this pattern's columns
         kw.setdefault("covariance", (_bare_angle_tests(view, pattern), table, theta,
@@ -4495,9 +4515,10 @@ class JointRefinement:
         peak_table: dict[str, float] = {}
         rough_table: dict[str, float] = {}
         joint_unmeasured = _joint_unmeasured_phases(models, mt, stage_results)
-        pinned = _pinned_by_a_held_wavelength(
-            mt, lambda: significance if significance is not None
-            else _joint_screen(models, mt), support_sigma)
+        pins = ([""] * len(models)
+                if not any(_is_wavelength(_unscoped(p)) for p in mt.moving_paths)
+                else _wavelength_pins(mt, _joint_shows(
+                    models, mt, significance, support_sigma)))
         # which restraints the joint residual held once (WP-1995)
         shared = _joint_restraint_shared(models, mt)
         restraint_reports = []
@@ -4634,8 +4655,7 @@ class JointRefinement:
                 unsupported_resolution=check_resolution_supported(table, model))))
             diags.extend(_wavelength_calibration_diagnostics(
                 self._declared_wavelengths[h], table, values, esd_h,
-                pinned_by=(_WAVELENGTH_PINNED_BY_HELD_PATTERN if h in pinned
-                           else _WAVELENGTH_PINNED_BY_NO_PATTERN), h=h))
+                pinned_by=pins[h], h=h))
             # The data-side width check (WP-1336), per pattern for the same
             # reason: its comparator is this instrument's fitted widths on this
             # pattern's channels, the one place a too-narrow declared profile

@@ -284,7 +284,8 @@ def microstructure_table(structure: Structure, values: dict[str, float], *,
     return out
 
 
-def pattern_microstructure(result: RefinementResult, h: int
+def pattern_microstructure(result: RefinementResult, h: int, *,
+                           wavelength: float | None = None
                            ) -> list[PhaseMicrostructure]:
     """The microstructure blocks of a joint result as pattern ``h`` has them.
 
@@ -301,9 +302,10 @@ def pattern_microstructure(result: RefinementResult, h: int
     A size of its own is read at pattern ``h``'s wavelength, which the block
     then carries, and a shared size beside it is restated as the coefficient
     that wavelength gives the same size.  The wavelength is the heaviest line's
-    (``_heaviest_line``).  The result records a line's weight only where it
-    was refined or held at the package's default, so a line with neither is
-    taken as lighter than the first, which ``Radiation`` names the primary.
+    (``_heaviest_line``), or ``wavelength`` where the caller has it.  The result
+    records a line's weight only where it was refined or held at the package's
+    default, so without it a line with neither is taken as lighter than the
+    first, which ``Radiation`` names the primary.
     """
     from ..params.multi import _heaviest_line
 
@@ -330,8 +332,17 @@ def pattern_microstructure(result: RefinementResult, h: int
             return own[path].value
         return held.get(prefix + path, 1.0 if il == 0 else 0.0)
 
-    lines = () if pattern.radiation is None else pattern.radiation.wavelengths
-    wavelength = _heaviest_line((lam, weight(il)) for il, lam in enumerate(lines))
+    if wavelength is None:
+        lines = () if pattern.radiation is None else pattern.radiation.wavelengths
+        wavelength = _heaviest_line((lam, weight(il)) for il, lam in enumerate(lines))
+
+    def follows_a_floor(row) -> bool:
+        """A tied row that is a multiple of a floored one: the two have one
+        relative esd.  The result records no tie for :func:`floored_paths`."""
+        return not row.vary and row.stderr is not None and any(
+            p.stderr is not None and math.isclose(
+                row.value * p.stderr, p.value * row.stderr)
+            for p in own.values() if p.path in floors)
 
     def unit(lam: float | None, bank: bool) -> float | None:
         """A size coefficient per K/L: 1 on a bank, (180/π)·λ on a scan."""
@@ -364,7 +375,7 @@ def pattern_microstructure(result: RefinementResult, h: int
                 row = own[t.path]
                 value, esd, why, lower, upper = _reading(
                     t.kind, row.value, variance, row.stderr, lam, k, tof,
-                    on_floor=prefix + t.path in floors)
+                    on_floor=row.path in floors or follows_a_floor(row))
                 terms.append(MicrostructureTerm(
                     path=t.path, kind=t.kind, coefficient=row.value,
                     value=value, esd=esd, unavailable=why,
