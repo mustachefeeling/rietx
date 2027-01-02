@@ -384,11 +384,14 @@ unit, and each other task is ticked or declined with its reason.
 - **2026-12-31** — three follow-ups from Yue's review of PR #2744. (1) `per-phase profile` and
   `per-phase calibration` name the parameters that differ, phase by phase, and quote the text of `str` 1 and
   of the first phase that differs from it. (2) `Min` and `Max` of constants read in every equation. One that reaches
-  `D_spacing` is refused, since it is one law over part of the range and another over the rest. (3) An
+  `D_spacing` is refused, since it can be one law over part of the range and another over the rest. (3) An
   `extra_X_left` or `extra_X_right` that does not read is no longer taken as 0.5 where a law can bend: the
   law is refused, as beside an end that does not read. That retires the first line of *Left as it was* in the entry below.
-  - *Measured.* Over the 4,970 different `.inp` files held, no value moves and no bank is newly refused; four files get
-    the longer message. None of the 31 banks that state an `extra_X` states one that does not read.
+  - *Measured.* Over the 4,970 different TOPAS files held (2,652 `.inp`, 2,318 `.out`; 665 banks in 294 of them), no value moves and no
+    bank is newly refused; four files get the longer message. None of the 31 banks that state an `extra_X` states one that
+    does not read.
+  - *Left as it was.* A file's own macro named after a built-in function (`macro Max(a, b)`) is not seen in an equation
+    outside the bank's laws: the built-in is taken, as it was for `Abs`. No held file defines one.
   - *Next:* the open boxes in § Tasks.
 - **2026-12-30** — A TOPAS time-of-flight file no longer loses part of a peak-shape equation in
   silence in three more cases. (1) TOPAS computes a width, a rate, a fraction or a position for each

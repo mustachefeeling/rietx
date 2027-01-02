@@ -10271,9 +10271,10 @@ ROWS: tuple[Row, ...] = (
                   "calibration that reads, and one, a POWGEN calibration, states a law "
                   "of the bending kind in a keyword the reader reads, in a bank refused "
                   "for other constructs.  None of the 695 states an end that does not "
-                  "read (2026-12-25), and in a later count, over the 4970 "
-                  "different .inp files held, the 31 of 665 banks that state an extra_X_left or "
-                  "extra_X_right all state one that reads (2026-12-31), so that refusal meets no held file and rests on planted "
+                  "read (2026-12-25).  In a later count, over the 4970 TOPAS input and "
+                  "output files held once the copies are taken out, 294 hold 665 banks, and "
+                  "the 31 that state an extra_X_left or extra_X_right all state one that "
+                  "reads (2026-12-31).  So that refusal meets no held file and rests on planted "
                   "terms (tests/test_projects_topas_tof.py::"
                   "test_a_law_that_can_bend_is_refused_where_an_end_does_not_read and ::"
                   "test_a_law_that_can_bend_is_refused_where_an_extra_range_does_not_read)"),

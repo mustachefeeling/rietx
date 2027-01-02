@@ -85,9 +85,9 @@ def test_min_and_max_take_any_number_of_constants(expr, value):
 
 @pytest.mark.parametrize("expr", ["Max(D_spacing, 1)", "2 + Min(3, 2 w)"])
 def test_min_or_max_of_a_law_of_d_is_refused(expr):
-    """It takes one law over part of the range and another over the rest."""
+    """It can take one law over part of the range and another over the rest."""
     law, why = TT._law(expr, {"w": "3 D_spacing"})
-    assert law is None and "one law over part of the range" in why
+    assert law is None and "can take one law over part of the range" in why
 
 
 @pytest.mark.parametrize("expr", ["Sqrt(4, 9)", "Max(1, 2", "Max()", "Max(1, , 2)"])
@@ -368,6 +368,39 @@ def test_a_name_is_worth_what_its_own_phase_gives_it(tmp_path, difc):
     why = dict(bank.refused)["per-phase profile"]
     assert "where `t1` is 10000 and `str` 2" in why and "where `t1` is 9000" in why
     assert "10050" not in why
+
+
+@pytest.mark.parametrize("first, second, one, two", [
+    # each phase has a name of its own for a width no one refines
+    ("w1, 50, @, 0.3, u1", "w2, 50, @, 0.3, u1", "`u1` is 10000", "`u1` is 9000"),
+    ("w1,50,@,0.3,u1", "w1, 50.0, @, 0.3, u1", "`u1` is 10000", "`u1` is 9000")])
+def test_the_value_that_differs_is_given_where_the_texts_differ_too(tmp_path, first, second, one, two):
+    phase = "".join(_PHASE + f"    local u1 {u}\n" + _SHAPE.replace("TOF_PV(@, 50, @, 0.3, t1)", f"TOF_PV({args})")
+                    for u, args in ((10000, first), (9000, second)))
+    _, bank = _bank(tmp_path, phase=phase)
+    why = dict(bank.refused)["per-phase profile"]
+    left, right = why.split(" and `str` 2 ")
+    assert one in left and two in right
+    assert "`w1` is" not in why and "has no value" not in why      # a name one phase lacks is no value that moved
+
+
+def test_a_phase_whose_width_sits_in_a_macro_is_not_said_to_state_none(tmp_path):
+    head = "macro Sh(w) { TOF_PV(@, w, @, 0.3, t1) }\n" + _HEAD
+    other = _SHAPE.replace("TOF_PV(@, 50, @, 0.3, t1)", "Sh(50)")
+    _, bank = _bank(tmp_path, head=head, phase=_PHASE + _SHAPE + _PHASE + other)
+    assert "and `str` 2 none that this reader finds." in dict(bank.refused)["per-phase profile"]
+
+
+def test_a_statement_both_phases_read_alike_is_not_quoted(tmp_path):
+    """A `prm` over `str` 2's own `local` has one value, whichever phase reads it."""
+    law = "    exp_conv_const = Ln(0.001) / q;\n"
+    early = next(x for x in _SHAPE.splitlines(keepends=True) if "-)" in x)
+    shape = _SHAPE.replace(early, law)
+    phase = (_PHASE + shape + _PHASE + "    local w 4\n    prm q = 0.025 w + 0.4 / D_spacing;\n"
+             + shape.replace("!b0, 2", "!b0, 3"))
+    _, bank = _bank(tmp_path, phase=phase)
+    why = dict(bank.refused)["per-phase profile"]
+    assert "exponentials (beta0)" in why and "!b0, 3" in why and "exp_conv_const" not in why
 
 
 def test_phases_that_place_their_peaks_differently_are_quoted(tmp_path):
@@ -1058,6 +1091,18 @@ def test_a_side_of_the_extra_range_not_given_is_written_as_rietxs_own():
         text = TT.from_tof(st, ins, data_file="bank.xye", x_range=ends, extra_x=given)
         sides = [float(re.search(rf"extra_X_{side} (\S+)", text)[1]) for side in ("left", "right")]
         assert sides == pytest.approx(written)
+
+
+@pytest.mark.parametrize("given", [(40.0, 50.0), np.array([40.0, 50.0]), (40.0, None)])
+def test_a_side_of_the_extra_range_that_is_given_is_not_worked_out(given):
+    """With DIFB no d answers a time this early, and the writer needs none for a side it was given."""
+    st, ins = _model(difb=1.0)
+    with pytest.raises(ValueError, match="did not converge"):
+        TT.from_tof(st, ins, data_file="bank.xye", x_range=(0.0, 30000.0))
+    text = TT.from_tof(st, ins, data_file="bank.xye", x_range=(0.0, 30000.0), extra_x=given)
+    assert "extra_X_left 40.0\n" in text
+    right = TT._extra_x(ins.source, (5000.0, 30000.0))[1] if given[1] is None else 50.0
+    assert float(re.search(r"extra_X_right (\S+)", text)[1]) == pytest.approx(right)
 
 
 def test_the_written_extra_range_holds_a_lorentzian_banks_pattern_at_start_x():

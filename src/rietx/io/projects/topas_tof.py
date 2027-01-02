@@ -231,9 +231,9 @@ class _Eq:
                     raise _Unreadable(f"`{self.text}`: {val}( is not closed")
                 if val in self._OF_MANY:
                     if _reads_d(self.toks[start:self.i], self.names):
-                        raise _Unreadable(f"`{val}(…)` of `D_spacing` takes one law "
-                                          f"over part of the range and another over "
-                                          f"the rest")
+                        raise _Unreadable(f"`{val}(…)` of `D_spacing` can take one "
+                                          f"law over part of the range and another "
+                                          f"over the rest")
                     args = [args]
                 self.i += 1
                 return self._FUNCS[val](*args)
@@ -1335,30 +1335,32 @@ def _statements(text: str, macros: tuple, keywords: tuple) -> list[str]:
 def _per_phase(differ: dict, texts: list, banks: list) -> str:
     """How the phases of a dataset differ in what rietx keeps once for the bank,
     as words for a refusal: the fields (``differ``, by phase), and what the
-    first phase and the first that differs from it write for them.  Where the
-    two write the same, the value behind each name that is not the same."""
+    first phase and the first that differs from it write for them, with the
+    value behind each name that has another value in the other phase."""
     n, *others = differ
 
     def behind(statement: str, i: int) -> dict:
         """What each name in ``statement`` is worth to phase ``i``, which reads
         the name its own calibration gives DIFC as that number."""
         names, bank = texts[i][1], banks[i]
-        out = {x: names.get(x) for x in _reached(statement, names)}
+        out = {_as_written(x): _as_written(v) if isinstance(v := names.get(x), str) else v
+               for x in _reached(statement, names)}
         if bank.sources.get("difc_name") in out and "difc" in bank.calibration:
             out[bank.sources["difc_name"]] = float(bank.calibration["difc"].value)
         return out
 
     def apart(statements: list, others: list, here: int, there: int) -> list[str]:
         """Those of phase ``here`` that phase ``there`` does not write, or gives
-        another value to a name of."""
+        another value to a name of.  In one it does not write, a name only
+        phase ``here`` has is no value that differs."""
         said = []
         for statement in statements:
             mine, theirs = behind(statement, here), behind(statement, there)
-            moved = [x for x in mine if mine[x] != theirs.get(x)]
-            if statement not in others:
-                said.append(f"`{statement}`")
-            elif moved:
-                said.append(f"`{statement}` where " + " and ".join(
+            written = statement in others
+            moved = [x for x in mine if mine[x] != theirs.get(x)
+                     and (written or None not in (mine[x], theirs.get(x)))]
+            if moved or not written:
+                said.append(f"`{statement}`" + " where " * bool(moved) + " and ".join(
                     f"`{x}` " + ("has no value" if mine[x] is None else f"is {mine[x]:.12g}"
                                  if not isinstance(mine[x], str) else f"is `{mine[x].strip()}`")
                     for x in moved))
@@ -1367,7 +1369,7 @@ def _per_phase(differ: dict, texts: list, banks: list) -> str:
     def fields(i: int, starts: tuple) -> str:
         return ", ".join(k for k in differ[i] if k.startswith(starts))
 
-    parts = []
+    parts, none = [], "none that this reader finds"     # a macro's argument may hold one
     for words, starts, macros, keywords in _STATED_BY:
         if keys := fields(n, starts):
             a, b = (_statements(texts[i][0], macros, keywords) for i in (0, n))
@@ -1375,8 +1377,8 @@ def _per_phase(differ: dict, texts: list, banks: list) -> str:
             if not (one and two):       # one of them adds to what both write
                 one, two = ([f"`{x}`" for x in said] for said in (a, b))
             parts.append(f"different {words} ({keys}): `str` 1 states "
-                         f"{' and '.join(one) or 'none'} and `str` {n + 1} "
-                         f"{' and '.join(two) or 'none'}")
+                         f"{' and '.join(one) or none} and `str` {n + 1} "
+                         f"{' and '.join(two) or none}")
     more: dict[str, list[str]] = {}
     for i in others:
         what = " and ".join(f"{words} ({keys})" for words, starts, *_ in _STATED_BY
@@ -1914,8 +1916,7 @@ def from_tof(structure, instrument, *, data_file: str, x_range: tuple | None = N
     if x_range is not None:
         lines.append(f"   start_X {_fmt(x_range[0])}")
         lines.append(f"   finish_X {_fmt(x_range[1])}")
-        left, right = (own if given is None else given for given, own in
-                       zip(extra_x or (None, None), _extra_x(src, x_range), strict=True))
+        left, right = _extra_x(src, x_range, (None, None) if extra_x is None else extra_x)
         lines.append(f"   extra_X_left {_fmt(left)}")
         lines.append(f"   extra_X_right {_fmt(right)}")
     bkg = getattr(instrument.background, "coefficients", None)
@@ -1958,9 +1959,9 @@ def from_tof(structure, instrument, *, data_file: str, x_range: tuple | None = N
 _TAIL_EFOLDS = -math.log(TOF_WINDOW_AREA_TOL)
 
 
-def _extra_x(src, x_range) -> tuple[float, float]:
+def _extra_x(src, x_range, given=(None, None)) -> tuple[float, float]:
     """How far outside ``x_range`` TOPAS must generate reflections for the
-    pattern to hold what rietx's does.
+    pattern to hold what rietx's does, but for a side ``given``.
 
     TOPAS generates a reflection only within ``extra_X_left``/``extra_X_right``
     of the range (reference: "the extra x-axis range for hkl generation",
@@ -1973,7 +1974,10 @@ def _extra_x(src, x_range) -> tuple[float, float]:
     """
     pr = src.profile_tof
     out = []
-    for x, rate in ((x_range[0], "beta"), (x_range[1], "alpha")):
+    for x, rate, stated in zip(x_range, ("beta", "alpha"), given, strict=True):
+        if stated is not None:
+            out.append(float(stated))
+            continue
         d = float(src.d_from_tof(x))
         a = pr.alpha0.value + pr.alpha1.value / d
         b = pr.beta0.value + pr.beta1.value / d ** 4
