@@ -272,6 +272,25 @@ def test_a_tied_width_lands_on_the_closing_stage_answer():
     assert _worst(declined, closed)[0] > ESD_BAR
 
 
+@pytest.mark.parametrize("tied", [False, True], ids=["named", "tied"])
+@pytest.mark.parametrize("mode", ["lebail", "pawley"])
+def test_a_width_the_mode_holds_runs_no_closing_stage(mode, tied):
+    """Le Bail and Pawley fix a magnetic width, so nothing there moves one.  A
+    Le Bail fit whose width followed ``lor_size`` ran the closing stage, which
+    moved ``lor_size`` by 2.4 plain esd."""
+    data, ins = _data_and_instrument()
+    ref = rx.Refinement(rx.Structure(phases=[_mnf2()]), ins, history=False)
+    if tied:
+        ref.tie(SIZE_PATH, {"phases.0.lor_size": 1.0})
+    plan = rx.RefinementPlan(stages=[Stage("s", [
+        "instrument.background.c*", "phases.*.cell.*", "phases.*.lor_size",
+        *([] if tied else [SIZE_PATH])], max_iter=3)])
+    res = ref.fit(data, mode=mode, plan=plan)
+    assert [s.name for s in res.stages] == ["s"]
+    # Rietveld draws it, so there the same plan closes
+    assert [s.name for s in ref.fit(data, plan=plan).stages] == ["s", CLOSING_STAGE_NAME]
+
+
 # =================== a plan nobody has settled does not list its stages (#1854)
 
 @pytest.mark.parametrize("read", [
@@ -286,9 +305,8 @@ def test_an_unsettled_plan_refuses_to_list_its_stages(read):
         assert len(settled) == len(plan.stages) + 1
 
 
-@pytest.mark.parametrize("staged", [True, False])
-def test_the_window_counts_the_closing_stage_from_the_start(tmp_path, monkeypatch, staged):
-    """The progress line's stage count, before the fit's first event corrects it."""
+def _window(tmp_path, monkeypatch):
+    """A page on MnF₂ under ``magnetic_width``, whose runs are never started."""
     from rietx.gui.session import GuiSession
 
     data, ins = _data_and_instrument()
@@ -304,9 +322,29 @@ def test_the_window_counts_the_closing_stage_from_the_start(tmp_path, monkeypatc
     # the run is not started, so no event can correct the count
     monkeypatch.setattr(GuiSession, "_work", lambda self, call, stream, summarize:
                         stream.close())
+    return session
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_the_window_counts_the_closing_stage_from_the_start(tmp_path, monkeypatch, staged):
+    """The progress line's stage count, before the fit's first event corrects it."""
+    session = _window(tmp_path, monkeypatch)
     frame = session.run({"kind": "fit", "staged": staged})
     assert frame["run"]["n_stages"] == (len(PLAN_PRESETS["magnetic_width"]().stages)
                                         if staged else 1) + 1
+
+
+def test_the_window_refuses_a_plan_it_cannot_count_in_its_own_words(tmp_path, monkeypatch):
+    """A plan naming an atom by its place is refused by the table the count
+    asks, and the page shows the reason, not an internal error."""
+    from rietx.gui.session import GuiError
+
+    session = _window(tmp_path, monkeypatch)
+    session._need_project().refinement.set_vary(["*"], None)
+    plan = {"stages": [{"name": "s", "turn_on": ["phases.0.atoms.0.biso"]}]}
+    with pytest.raises(GuiError, match="atoms") as refused:
+        session.run({"kind": "fit", "plan": plan})
+    assert refused.value.where == ["plan"]
 
 
 # ======================================================= a joint fit settles too
